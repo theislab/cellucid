@@ -17,7 +17,7 @@ version of it is being read. The data-source classes that use these
 | `link-text.js` | What a message says of a link, built on the public form: `textWithPublicLinks` (every address in a text made public), `linkLeavesOutParts`. Apart from `link-credentials.js`, so that wording a link changes no code fingerprint. |
 | `access.js` | Access of files behind a sign-in or an expiring link, owned by the page; registered once a file is described, released with the source that reads it (or an opening not adopted); revocation. |
 | `api-request.js` | One JSON request to a provider API (Drive, Graph, Figshare) with the byte layer's retry rules. |
-| `auth/` | Google and Microsoft sign-in with no server (`google.js`, `microsoft.js`, `pkce.js`), the tab's token store (`token-store.js`, `sessionStorage` only), sign-in steps waiting on the person (`sign-in.js`). |
+| `auth/` | Google and Microsoft sign-in with no server (`google.js`, `microsoft.js`, `pkce.js`), each in a window of its own: the link between a sign-in window and the page that opened it (`window-link.js`), Google's window, the one page that runs Google's scripts (`google-window.js`, `google-window-page.js`, `assets/auth/google.html`), Microsoft's return page (`callback-page.js`, `assets/auth/callback.html`); where the page stands (`page-context.js`); the tab's token store (`token-store.js`, `sessionStorage` only); sign-in steps waiting on the person (`sign-in.js`). |
 | `provider-config.js` | Public client identifiers for Drive and OneDrive. |
 
 ## Invariants
@@ -41,4 +41,4 @@ has the per-source pipeline.
 ## Decision records
 
 Why this code is the way it is (dated decisions, measurements per engine,
-what was tried and reverted, open items): `cellucid-python/docs/user_guide/web_app/p_developer_docs/22_decisions_link_model_and_request_planning.md`. Update them in the same change as the code.
+what was tried and reverted, open items): `cellucid-python/docs/user_guide/web_app/p_developer_docs/22_decisions_link_model_and_request_planning.md`; for sign-in windows on a cross-origin isolated page, `39_decisions_cross_origin_isolation.md`. Update them in the same change as the code.

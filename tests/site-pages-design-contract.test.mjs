@@ -14,7 +14,11 @@ import { fileURLToPath } from 'node:url';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = name => readFile(path.join(ROOT, name), 'utf8');
 
-const PAGES = ['404.html', 'privacy.html', 'terms.html', 'accessibility.html', 'assets/auth/callback.html'];
+const PAGES = ['404.html', 'privacy.html', 'terms.html', 'accessibility.html', 'assets/auth/callback.html', 'assets/auth/google.html'];
+// Google's sign-in window runs Google's scripts, which add style elements of
+// their own: its policy, the one page's that allows inline styles, is held
+// with the sign-in (source-sign-in-contract). Its own markup has none.
+const RUNS_GOOGLE_SCRIPTS = 'assets/auth/google.html';
 // The reading pages: the brand card widened for text, linked from the app's
 // footer and from each other.
 const READING_PAGES = ['privacy.html', 'terms.html', 'accessibility.html'];
@@ -39,7 +43,7 @@ test('the standalone pages are the brand card on the shared page stylesheet', as
     const policy = /<meta http-equiv="Content-Security-Policy" content="([^"]+)" \/>/.exec(html)?.[1];
     assert.ok(policy, `${name} declares a Content-Security-Policy`);
     assert.match(policy, /style-src 'self'/, name);
-    assert.doesNotMatch(policy, /unsafe-inline|unsafe-eval/, name);
+    assert.doesNotMatch(policy, name === RUNS_GOOGLE_SCRIPTS ? /unsafe-eval/ : /unsafe-inline|unsafe-eval/, name);
   }
 });
 

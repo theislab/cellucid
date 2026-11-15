@@ -142,3 +142,17 @@ Three small pages here are harnesses, not data: `webgl-harness.html` (an empty p
 specs draw on), `analysis-plot-harness.html` (the analysis plots' layout, opened through
 `tests/browser/helpers/plot-harness.mjs`) and `community-annotation-harness.html` (the page
 `tests/browser/community-annotation-startup-lifecycle.spec.mjs` starts the module in).
+
+`embedding-page.html` is a page that frames the address its `?src=` names,
+with the permissions a notebook widget gives its viewer. A spec opens it
+under a host name that is not the app's, so the framed app is embedded in
+another site's page (`data-link-drive-onedrive-figshare.spec.mjs`: a sign-in
+window answering an embedded app).
+
+`isolation/shared-memory-worker.mjs` is the module worker
+`tests/browser/cross-origin-isolation.spec.mjs` hands shared memory to on a
+page served under the isolation headers. `service-workers/` holds service
+workers a spec registers for the whole application in place of the site's own
+(the test server answers that folder's scripts with `Service-Worker-Allowed: /`):
+`without-embedder-policy.js` answers every worker's script as a host that
+declares no embedder policy would (`tests/browser/code-cache.spec.mjs`).

@@ -15,22 +15,30 @@
  *    and then sent to Microsoft is an ordinary window: Microsoft's sign-in
  *    page, for any account.
  * 2. Microsoft sends the popup back to `assets/auth/callback.html`, which
- *    posts the code and `state` on a `BroadcastChannel` (a channel, because
- *    Microsoft's pages may cut the popup off from its opener). This page
- *    answers that it received them, and the popup then closes. A popup found
- *    closed before that offers the step again, and this page keeps listening
- *    until the step ends: a popup cut off from this page reads as closed
- *    while the person still signs in there, and its message still counts.
+ *    hands Microsoft's answer over the attempt's link (`window-link.js`,
+ *    named by the attempt's `state`): this page asks for it, and ends the
+ *    link once it has it, on which the popup closes. The link takes the
+ *    channel, always: the popup comes back from pages of Microsoft's, or of
+ *    an organization's own sign-in, any of which may cut it off from its
+ *    opener, and a channel reaches this page all the same.
  * 3. This page redeems the code with the verifier it kept in memory: a
  *    single-page application needs no client secret, and none exists.
  *
+ * Nothing is claimed about a popup the person closed. What a page can read
+ * of a window it opened (`closed`) says only that the page no longer sees
+ * it, which is also what the browser reports of a window that is still open
+ * and cut off: by this page when it is cross-origin isolated, or by any page
+ * the sign-in passes through (39_decisions_cross_origin_isolation.md). The
+ * step under way keeps its button, and the attempt listens until the step
+ * ends.
+ *
  * A channel reaches only pages that share storage. A page embedded in another
- * site (a notebook's viewer) has storage of its own, so the popup's message
+ * site (a notebook's viewer) has storage of its own, so the popup's answer
  * never reaches it: Cellucid says so before opening the popup when it can
- * tell, and when the popup closes otherwise. Microsoft accepts plain `http://`
- * only for this computer's own addresses, and the browser computes PKCE only
- * on a secure page, so a plain `http://` page on another host is refused
- * first.
+ * tell, and the popup's own page says so otherwise. Microsoft accepts plain
+ * `http://` only for this computer's own addresses, and the browser computes
+ * PKCE only on a secure page, so a plain `http://` page on another host is
+ * refused first.
  *
  * Cellucid asks for `Files.Read` first: enough for personal accounts and the
  * files shared with them, and for a work account's own files. Reading a file
@@ -55,18 +63,18 @@ import { embeddedInOtherSite, embeddingOrigin, pageOrigin } from './page-context
 import { createPkce } from './pkce.js';
 import { finalSignInFailure, getSignInSteps } from './sign-in.js';
 import { readSignInRecord, removeSignIn, setSignInExpiry, writeSignInRecord } from './token-store.js';
-import { abortReason, onAbort } from '../../../utils/abort.js';
+import { pageEnd } from './window-link.js';
+import { abortReason } from '../../../utils/abort.js';
 
 export const GRAPH = 'https://graph.microsoft.com';
 export const FILES_READ = `${GRAPH}/Files.Read`;
 export const FILES_READ_ALL = `${GRAPH}/Files.Read.All`;
 export const CALLBACK_PATH = '/assets/auth/callback.html';
-export const SIGN_IN_CHANNEL = 'cellucid-sign-in';
+/** The one request this page makes of the popup's return page: Microsoft's answer. */
+export const CALLBACK_ANSWER = Object.freeze({ ask: 'answer' });
 /** The sign-in window: one, which a second click brings back and sends to Microsoft again. */
 const SIGN_IN_WINDOW = 'cellucid-microsoft-sign-in';
 const SIGN_IN_WINDOW_FEATURES = 'popup=yes,width=520,height=680';
-/** How often the page looks whether the sign-in window is still open. */
-const POPUP_WATCH_MS = 500;
 /** A single-page application's refresh token lasts 24 hours and is not extended (Microsoft's rule). */
 const SPA_REFRESH_LIFETIME_MS = 24 * 60 * 60 * 1000;
 const STORE_NAME = 'microsoft';
@@ -253,14 +261,6 @@ export function createMicrosoftAuth({
     return null;
   }
 
-  /** What the person reads when the sign-in window closed without a sign-in. */
-  function closedText() {
-    const text = 'Microsoft\'s sign-in window was closed before it finished.';
-    return embeddingOrigin(win) === null
-      ? text
-      : `${text} If you signed in, the browser kept the sign-in from this embedded page: open Cellucid in its own tab.`;
-  }
-
   function adopt(answer, askedAt, previous = null) {
     if (typeof answer?.access_token !== 'string' || !Number.isFinite(Number(answer.expires_in))) {
       throw new MicrosoftSignInError('Microsoft did not return a sign-in.', 'NO_TOKEN');
@@ -363,14 +363,13 @@ export function createMicrosoftAuth({
   /**
    * One attempt, from the step's button: the popup opens inside the click,
    * empty and of this site, before anything is awaited, then goes to
-   * Microsoft; the code its return page posts is redeemed here. The attempt
-   * listens until the step ends (`signal`); a popup found closed is
-   * reported, and the step offered again, without ending it.
+   * Microsoft; the code its return page hands over is redeemed here. The
+   * attempt listens until the step ends (`signal`).
    *
    * @param {boolean} more
    * @param {import('./sign-in.js').SignInAttempt} attempt
    */
-  function popupSignIn(more, { signal, report }) {
+  function popupSignIn(more, { signal }) {
     const popup = win.open('', SIGN_IN_WINDOW, SIGN_IN_WINDOW_FEATURES);
     // A pop-up blocker answers with no window, or with one already closed.
     if (popup === null || popup === undefined || popup.closed === true) {
@@ -381,64 +380,44 @@ export function createMicrosoftAuth({
     }
     // The window of an earlier attempt, still open, comes to the front.
     popup.focus?.();
-    return createPkce().then(pkce => new Promise((resolve, reject) => {
-      const { state } = pkce;
-      const channel = new win.BroadcastChannel(SIGN_IN_CHANNEL);
-      let watch = null;
-      let stopWaiting = () => {};
-      const stop = () => {
-        clearInterval(watch);
-        channel.close();
-        stopWaiting();
-      };
-      const ended = () => {
-        stop();
-        reject(abortReason(signal));
-      };
-      const settle = token => {
-        nextPrompt = null;
-        resolve(token);
-      };
-      const fail = error => {
-        stop();
-        // An account that cannot sign in: the next attempt chooses one.
-        nextPrompt = typeof error?.prompt === 'string' ? error.prompt : nextPrompt;
-        reject(error);
-      };
+    return createPkce().then(async pkce => {
       // The step ended while the verifier was made: the window has nothing to show.
       if (signal.aborted) {
         popup.close();
-        ended();
-        return;
+        throw abortReason(signal);
       }
-      stopWaiting = onAbort(signal, ended);
-      channel.onmessage = event => {
-        const message = event.data;
-        if (message?.state !== state || message.received === true) return;
-        channel.postMessage({ state, received: true });
-        stop();
-        if (typeof message.code !== 'string') {
-          fail(describeMicrosoftError(message.error, message.errorDescription, message.errorSubcode ?? null));
-          return;
+      // The attempt's `state` names its link: the return page finds it in
+      // the address Microsoft sends the popup back to. On the channel, which
+      // reaches this page whatever the pages in between did to the popup.
+      const link = pageEnd({ win, nonce: pkce.state, route: 'channel' });
+      let answer;
+      try {
+        popup.location.replace(authorizeUrl(more, pkce));
+        answer = await link.request(CALLBACK_ANSWER, { signal });
+      } finally {
+        // Ends the link, on which the return page closes its window.
+        link.close();
+      }
+      try {
+        if (typeof answer?.code !== 'string') {
+          throw describeMicrosoftError(answer?.error ?? null, answer?.errorDescription ?? '', answer?.errorSubcode ?? null);
         }
-        tokenRequest({
+        const redeemed = await tokenRequest({
           grant_type: 'authorization_code',
-          code: message.code,
+          code: answer.code,
           redirect_uri: redirectUri(),
           code_verifier: pkce.verifier,
           scope: scopesFor(more),
-        }).then(({ answer, askedAt }) => settle(adopt(answer, askedAt)), fail);
-      };
-      // The window closes only after this page answers its message, so a
-      // window found closed before that most likely brought no sign-in; one
-      // that did after all is still heard (the channel stays open).
-      watch = setInterval(() => {
-        if (popup.closed !== true) return;
-        clearInterval(watch);
-        report(new MicrosoftSignInError(closedText(), 'POPUP_CLOSED'));
-      }, POPUP_WATCH_MS);
-      popup.location.replace(authorizeUrl(more, pkce));
-    }));
+        });
+        const token = adopt(redeemed.answer, redeemed.askedAt);
+        nextPrompt = null;
+        return token;
+      } catch (error) {
+        // An account that cannot sign in: the next attempt chooses one.
+        nextPrompt = typeof error?.prompt === 'string' ? error.prompt : nextPrompt;
+        throw error;
+      }
+    });
   }
 
   /**

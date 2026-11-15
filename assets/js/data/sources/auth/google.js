@@ -1,7 +1,31 @@
 /**
  * Google sign-in for Google Drive, with no server: Google Identity Services'
- * token model (`initTokenClient`) and the Google Picker, both Google's own
- * scripts, loaded only when a Drive file needs them.
+ * token model and the Google Picker, both Google's own scripts, run in a
+ * window of their own (`assets/auth/google.html`, `google-window-page.js`)
+ * and never in this page.
+ *
+ * Why a window: a cross-origin isolated page cannot see the window Google's
+ * sign-in opens, nor frame Google's picker, so both live in a page of this
+ * site that is served outside that isolation, and this page asks it over a
+ * link (`window-link.js`). It is the one way Cellucid signs in to Google,
+ * however the page is served (39_decisions_cross_origin_isolation.md).
+ *
+ * One click, one window: the step's button opens the window, which signs in
+ * (the person clicks **Continue to Google** there, because Google opens its
+ * own window from that one) and then, in the same window, shows the picker
+ * when the file is not yet granted to Cellucid (`inWindow`).
+ *
+ * The route of the link follows where this page stands. In its own tab it
+ * listens on the link's channel, which reaches it whether or not it is
+ * isolated. Embedded in another page (a notebook's viewer) it listens for
+ * its window's messages instead: its channel is partitioned away from the
+ * window, and the window keeps it as its opener unless the page it is
+ * embedded in is itself isolated, where no route is left and the step says
+ * so.
+ *
+ * Nothing is claimed about a window the person closed: the step under way
+ * keeps its button, and taking it again opens a new window and closes the
+ * old one.
  *
  * Cellucid asks for one scope, `drive.file`: access to the files the person
  * chooses for Cellucid in Google's file picker, and to nothing else. A pasted
@@ -17,24 +41,39 @@
  * (the token model has no refresh token), so an expired one shows the calm
  * "Sign in again" step and the reads waiting on it resume after the click.
  * Sign out revokes the token at Google's revocation endpoint
- * (`REVOKE_URL`), whether or not Google's scripts were loaded in this page.
+ * (`REVOKE_URL`).
  *
  * @module data/sources/auth/google
  */
 
 import { PROVIDER_CONFIG } from '../provider-config.js';
+import { DRIVE_FILE_SCOPE, GOOGLE_WINDOW_PATH, pickRequest, signInRequest } from './google-window.js';
 import { embeddingOrigin, isLocalOrigin, pageOrigin } from './page-context.js';
 import { finalSignInFailure, getSignInSteps } from './sign-in.js';
 import { readSignInRecord, removeSignIn, setSignInExpiry, writeSignInRecord } from './token-store.js';
-import { whileWaitingOnPerson } from '../../../utils/person-wait.js';
-import { abortReason, onAbort, throwIfAborted } from '../../../utils/abort.js';
+import { createLinkNonce, pageEnd } from './window-link.js';
+import { awaitWithSignal } from '../../../utils/abort.js';
 
-export const DRIVE_FILE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
-export const GIS_SCRIPT_URL = 'https://accounts.google.com/gsi/client';
-export const GAPI_SCRIPT_URL = 'https://apis.google.com/js/api.js';
 /** Google's OAuth 2.0 token revocation endpoint (RFC 7009). */
 export const REVOKE_URL = 'https://oauth2.googleapis.com/revoke';
 const STORE_NAME = 'google';
+/** Google's window: a pop-up with room for Google's file picker. */
+const WINDOW_FEATURES = 'popup=yes,width=960,height=720';
+/**
+ * How long the page waits for its window's hello before saying the window
+ * did not answer, in milliseconds. The hello is the window's first act, sent
+ * before anything of Google's loads, so this covers only the window's own
+ * page arriving from this site. The page keeps listening: a later hello
+ * still signs in.
+ */
+const HELLO_WAIT_MS = 10_000;
+
+/** The button of each step Google's window takes. */
+const STEP_ACTIONS = Object.freeze({
+  'sign-in': 'Sign in to Google',
+  expired: 'Sign in again',
+  pick: 'Open Google\'s picker',
+});
 
 function validRecord(record) {
   return typeof record.accessToken === 'string' && record.accessToken !== '' &&
@@ -66,13 +105,14 @@ function signInFailure(message, code, { final = false, retryAction = null, help 
 }
 
 /**
- * What an error of Google's sign-in means, for the person, and what is
- * offered next: the OAuth error of a token answer (`access_denied`,
- * `admin_policy_enforced`, …), or the type of a window that did not finish
- * (`popup_closed`, `popup_failed_to_open`). Google shows "Access blocked"
- * (its administrator's policy) in its own window, which the person may
- * close instead: that comes back as a closed window, so its message names
- * both.
+ * What an error of Google's window means, for the person, and what is
+ * offered next (`google-window.js` lists them): the OAuth error of a token
+ * answer (`access_denied`, `admin_policy_enforced`, …), what Google's own
+ * script said of the window it opened (`popup_closed`,
+ * `popup_failed_to_open`), or `script_blocked`. Google shows "Access
+ * blocked" (its administrator's policy) in its own window, which the person
+ * may close instead: that comes back as a closed window, so its message
+ * names both.
  *
  * @param {string} error
  * @returns {GoogleSignInError}
@@ -109,6 +149,11 @@ export function describeGoogleError(error) {
         'The browser blocked Google\'s sign-in window. Allow pop-ups for this site and try again.',
         'POPUP_BLOCKED'
       );
+    case 'script_blocked':
+      return signInFailure(
+        'Google\'s sign-in could not be loaded: the network or a browser extension blocked accounts.google.com or apis.google.com.',
+        'SCRIPT_BLOCKED'
+      );
     case 'popup_closed':
       return signInFailure(
         'Google\'s sign-in window was closed before it finished. If Google said "Access blocked", your ' +
@@ -121,6 +166,15 @@ export function describeGoogleError(error) {
       return signInFailure(`Google sign-in did not finish (${error}).`, 'DECLINED');
   }
 }
+
+/**
+ * Google's window while an attempt has it open: what `inWindow`'s work asks
+ * of it. `signIn()` resolves with the token, kept for the tab; `pick(fileId)`
+ * with the id of the file the person selected in Google's picker. Either
+ * fails as a sign-in does (`GoogleSignInError`).
+ *
+ * @typedef {{signIn: () => Promise<string>, pick: (fileId: string) => Promise<string>}} GoogleWindow
+ */
 
 /**
  * @param {{config?: Object, steps?: import('./sign-in.js').SignInSteps, win?: Object,
@@ -136,11 +190,10 @@ export function createGoogleAuth({
   let session = readSignInRecord(STORE_NAME, validRecord);
   // The token model has no refresh token: the sign-in ends with its token.
   setSignInExpiry(STORE_NAME, session?.expiresAt ?? null, now);
-  let scripts = null;
-  let tokenClient = null;
-  let pendingToken = null;
   /** How the next sign-in asks Google: '' (as Google decides), or to choose an account after one that cannot sign in. */
   let nextPrompt = '';
+  /** The link of the window an attempt has open, or null: the next attempt closes it. */
+  let openLink = null;
 
   /**
    * Why Google refuses this page's origin, or null. The API key's website
@@ -176,41 +229,6 @@ export function createGoogleAuth({
     return whyNotThisOrigin();
   }
 
-  function loadScript(url) {
-    const documentRef = win.document;
-    return new Promise((resolve, reject) => {
-      const script = documentRef.createElement('script');
-      script.src = url;
-      script.async = true;
-      script.onload = () => resolve();
-      script.onerror = () => reject(new GoogleSignInError(
-        'Google\'s sign-in could not be loaded: the network or a browser extension blocked accounts.google.com or apis.google.com.',
-        'SCRIPT_BLOCKED'
-      ));
-      documentRef.head.appendChild(script);
-    });
-  }
-
-  /** Load Google's sign-in and Picker scripts once; nothing of Google loads before. */
-  function loadScripts() {
-    scripts ??= (async () => {
-      const loads = [];
-      if (win.google?.accounts?.oauth2 === undefined) loads.push(loadScript(GIS_SCRIPT_URL));
-      if (win.gapi === undefined) loads.push(loadScript(GAPI_SCRIPT_URL));
-      await Promise.all(loads);
-      if (win.google?.picker === undefined) {
-        await new Promise((resolve, reject) => win.gapi.load('picker', {
-          callback: resolve,
-          onerror: () => reject(new GoogleSignInError('Google\'s file picker could not be loaded.', 'SCRIPT_BLOCKED')),
-        }));
-      }
-    })();
-    scripts.catch(() => {
-      scripts = null;
-    });
-    return scripts;
-  }
-
   /** The stored token while it has not expired, else null. */
   function validToken() {
     if (session === null) return null;
@@ -218,11 +236,12 @@ export function createGoogleAuth({
     return session.accessToken;
   }
 
-  function adopt(response, askedAt) {
-    if (typeof response?.access_token !== 'string' || !Number.isFinite(Number(response.expires_in))) {
+  /** Keep the sign-in the window answered with (`google-window.js`), asked for at `askedAt`. */
+  function adopt(answer, askedAt) {
+    if (typeof answer?.accessToken !== 'string' || answer.accessToken === '' || !Number.isFinite(Number(answer.expiresIn))) {
       throw new GoogleSignInError('Google did not return a sign-in.', 'NO_TOKEN');
     }
-    if (!String(response.scope ?? '').split(' ').includes(DRIVE_FILE_SCOPE)) {
+    if (!String(answer.scope ?? '').split(' ').includes(DRIVE_FILE_SCOPE)) {
       throw new GoogleSignInError(
         'Google did not grant access to the files you choose for Cellucid. Sign in again and allow it.',
         'SCOPE_DENIED'
@@ -230,9 +249,9 @@ export function createGoogleAuth({
     }
     // Counted from when the token was asked for: it cannot have been issued earlier.
     session = {
-      accessToken: response.access_token,
-      expiresAt: askedAt + Number(response.expires_in) * 1000,
-      scope: String(response.scope),
+      accessToken: answer.accessToken,
+      expiresAt: askedAt + Number(answer.expiresIn) * 1000,
+      scope: String(answer.scope),
     };
     writeSignInRecord(STORE_NAME, session);
     setSignInExpiry(STORE_NAME, session.expiresAt, now);
@@ -240,120 +259,159 @@ export function createGoogleAuth({
   }
 
   /**
-   * Ask Google for a token. Must run inside a click: GIS opens its popup at
-   * once. The popup closes by itself when consent was given before.
+   * The route this page's link takes (`window-link.js`): the channel in a tab
+   * of its own, its window's messages when it is embedded, where the channel
+   * is partitioned away from the window.
    */
-  function requestToken() {
-    if (pendingToken !== null) return pendingToken;
-    const oauth2 = win.google.accounts.oauth2;
+  function linkRoute() {
+    return embeddingOrigin(win) === null ? 'channel' : 'opener';
+  }
+
+  /** The page this one is embedded in, in parentheses, or nothing when the browser does not name it. */
+  function embedderWords() {
+    const top = embeddingOrigin(win);
+    return top === null || top === '' ? '' : ` (${top})`;
+  }
+
+  /** What the person reads when `open()` gave this page no window. */
+  function noWindow() {
+    // A pop-up blocker gives no window; so does a browser to a page embedded
+    // in an isolated one, while opening a window that cannot reach it.
+    return embeddingOrigin(win) === null
+      ? describeGoogleError('popup_failed_to_open')
+      : new GoogleSignInError(
+        `No sign-in window opened for Cellucid inside this page${embedderWords()}. ` +
+        'Allow pop-ups, or open Cellucid in its own tab, such as www.cellucid.com.',
+        'POPUP_BLOCKED'
+      );
+  }
+
+  /** What the person reads when the window that opened never said hello. */
+  function noAnswer() {
+    return new GoogleSignInError(
+      embeddingOrigin(win) === null
+        ? 'Google\'s sign-in window did not answer. Close it and click the button again.'
+        : `Google's sign-in window did not reach Cellucid inside this page${embedderWords()}. ` +
+          'Open Cellucid in its own tab, such as www.cellucid.com.',
+      'NO_ANSWER'
+    );
+  }
+
+  /** Sign in through the window of `link`: the token, kept. */
+  async function windowSignIn(link, signal) {
     const askedAt = now();
-    pendingToken = new Promise((resolve, reject) => {
-      tokenClient ??= oauth2.initTokenClient({
-        client_id: config.clientId,
-        scope: DRIVE_FILE_SCOPE,
-        prompt: '',
-        callback: () => {},
-      });
-      const fail = error => {
-        // An account that cannot sign in: the next attempt chooses one.
-        nextPrompt = typeof error?.prompt === 'string' ? error.prompt : nextPrompt;
-        reject(error);
-      };
-      tokenClient.callback = response => {
-        if (response?.error) {
-          fail(describeGoogleError(String(response.error)));
-          return;
-        }
-        try {
-          resolve(adopt(response, askedAt));
-          nextPrompt = '';
-        } catch (error) {
-          fail(error);
-        }
-      };
-      tokenClient.error_callback = error => fail(describeGoogleError(
-        error?.type === 'popup_failed_to_open' ? 'popup_failed_to_open' : 'popup_closed'
-      ));
-      tokenClient.requestAccessToken({ prompt: nextPrompt });
-    }).finally(() => {
-      pendingToken = null;
+    const answer = await link.request(signInRequest(nextPrompt), { signal });
+    if (typeof answer?.error === 'string') {
+      const error = describeGoogleError(answer.error);
+      // An account that cannot sign in: the next attempt chooses one.
+      nextPrompt = typeof error.prompt === 'string' ? error.prompt : nextPrompt;
+      throw error;
+    }
+    const token = adopt(answer, askedAt);
+    nextPrompt = '';
+    return token;
+  }
+
+  /** Show Google's picker on `fileId` in the window of `link`: the id the person selected. */
+  async function windowPick(link, fileId, signal) {
+    const token = validToken();
+    if (token === null) throw new GoogleSignInError('Google sign-in expired.', 'EXPIRED');
+    const answer = await link.request(pickRequest(fileId, token), { signal });
+    if (typeof answer?.picked === 'string') return answer.picked;
+    if (answer?.picked === null) {
+      throw new GoogleSignInError(
+        'Google\'s file picker was closed without choosing the file, so Cellucid cannot read it. ' +
+        'If the picker showed no file, your Google account has no access to it: ask its owner to share it with you.',
+        'NOT_PICKED'
+      );
+    }
+    if (answer?.error === 'script_blocked') throw describeGoogleError('script_blocked');
+    throw new GoogleSignInError('Google\'s file picker returned no file.', 'NOT_PICKED');
+  }
+
+  /**
+   * One attempt, from the step's button: Google's window opens inside the
+   * click, before anything is awaited, and `work` runs once it has said
+   * hello. The window closes when the attempt ends, however it ends.
+   *
+   * @param {(googleWindow: GoogleWindow, signal: AbortSignal) => Promise<unknown>} work
+   * @param {import('./sign-in.js').SignInAttempt} attempt
+   */
+  function windowAttempt(work, { signal, report }) {
+    const earlier = openLink;
+    const nonce = createLinkNonce();
+    const link = pageEnd({ win, nonce, route: linkRoute() });
+    openLink = link;
+    const release = () => {
+      link.close();
+      if (openLink === link) openLink = null;
+    };
+    // The nonce rides in the fragment, which is sent to no server.
+    const opened = win.open(`${pageOrigin(win)}${GOOGLE_WINDOW_PATH}#${nonce}`, '_blank', WINDOW_FEATURES);
+    // The window of an earlier attempt would wait on a page that moved on.
+    // It is told once this turn has opened its window, not before: a channel
+    // message posted in a turn that goes on to open a window can be lost
+    // (measured: 39_decisions_cross_origin_isolation.md).
+    earlier?.close();
+    if (opened === null || opened === undefined || opened.closed === true) {
+      release();
+      return Promise.reject(noWindow());
+    }
+    const silent = setTimeout(() => {
+      if (!link.greeted) report(noAnswer());
+    }, HELLO_WAIT_MS);
+    // An attempt waiting on its window keeps nothing running (Node's timers can say so).
+    silent?.unref?.();
+    /** @type {GoogleWindow} */
+    const googleWindow = Object.freeze({
+      signIn: () => windowSignIn(link, signal),
+      pick: fileId => windowPick(link, fileId, signal),
     });
-    return pendingToken;
+    return awaitWithSignal(link.hello, signal)
+      .then(() => work(googleWindow, signal))
+      .finally(() => {
+        clearTimeout(silent);
+        release();
+      });
+  }
+
+  /**
+   * Run `work` with Google's window open, as one step the person takes with
+   * one click: `work` signs in, shows the picker, or both, in that one
+   * window, and what it resolves with ends the step. A failure it throws
+   * offers the button again, as a failed sign-in does.
+   *
+   * @param {{kind: 'sign-in'|'expired'|'pick', text: string, subject?: string|null, signal?: AbortSignal|null}} step
+   *   `subject`: the file the work is about, when it is about one (requests
+   *   join a step only for the same file)
+   * @param {(googleWindow: GoogleWindow, signal: AbortSignal) => Promise<unknown>} work
+   * @returns {Promise<unknown>} What `work` resolved with
+   */
+  function inWindow({ kind, text, subject = null, signal = null }, work) {
+    const refusal = whyNoSignIn();
+    if (refusal !== null) return Promise.reject(new GoogleSignInError(refusal, 'NOT_AVAILABLE'));
+    return steps.request({
+      account: 'google',
+      kind,
+      subject,
+      text,
+      action: STEP_ACTIONS[kind],
+      act: attempt => windowAttempt(work, attempt),
+      signal,
+    });
   }
 
   /**
    * A valid token: the stored one, or one the person signs in for through
    * the step `kind` (`sign-in` or `expired`).
    *
-   * @param {{kind?: string, text?: string, signal?: AbortSignal|null}} [options]
+   * @param {{kind?: 'sign-in'|'expired', text?: string, signal?: AbortSignal|null}} [options]
    * @returns {Promise<string>}
    */
   async function authorize({ kind = 'sign-in', text = 'Sign in to Google to open this file.', signal = null } = {}) {
     const token = validToken();
     if (token !== null) return token;
-    const refusal = whyNoSignIn();
-    if (refusal !== null) throw new GoogleSignInError(refusal, 'NOT_AVAILABLE');
-    return steps.request({
-      account: 'google',
-      kind,
-      text,
-      action: kind === 'expired' ? 'Sign in again' : 'Sign in to Google',
-      ready: loadScripts(),
-      act: () => requestToken(),
-      signal,
-    });
-  }
-
-  /**
-   * Open Google's file picker on one file; resolves with the id the person
-   * selected. Granting it to Cellucid is Google's part of the click. The
-   * picker is a wait on the person (`utils/person-wait.js`).
-   *
-   * @param {string} fileId
-   * @param {{signal?: AbortSignal|null}} [options]
-   * @returns {Promise<string>}
-   */
-  async function pick(fileId, { signal = null } = {}) {
-    await loadScripts();
-    const token = validToken();
-    if (token === null) throw new GoogleSignInError('Google sign-in expired.', 'EXPIRED');
-    // Stopped while the scripts loaded: no picker is shown.
-    throwIfAborted(signal);
-    const pickerApi = win.google.picker;
-    return whileWaitingOnPerson(new Promise((resolve, reject) => {
-      const view = new pickerApi.DocsView(pickerApi.ViewId.DOCS)
-        .setFileIds(fileId)
-        .setMode(pickerApi.DocsViewMode.LIST);
-      let picker = null;
-      const stopWaiting = onAbort(signal, () => {
-        picker?.setVisible(false);
-        reject(abortReason(signal));
-      });
-      picker = new pickerApi.PickerBuilder()
-        .addView(view)
-        .setOAuthToken(token)
-        .setDeveloperKey(config.apiKey)
-        .setAppId(config.projectNumber)
-        .setTitle('Choose the file to open in Cellucid')
-        .setCallback(data => {
-          const action = data?.[pickerApi.Response.ACTION];
-          if (action === pickerApi.Action.PICKED) {
-            stopWaiting();
-            const picked = data[pickerApi.Response.DOCUMENTS]?.[0]?.[pickerApi.Document.ID] ?? null;
-            if (picked === null) reject(new GoogleSignInError('Google\'s file picker returned no file.', 'NOT_PICKED'));
-            else resolve(picked);
-          } else if (action === pickerApi.Action.CANCEL) {
-            stopWaiting();
-            reject(new GoogleSignInError(
-              'Google\'s file picker was closed without choosing the file, so Cellucid cannot read it. ' +
-              'If the picker showed no file, your Google account has no access to it: ask its owner to share it with you.',
-              'NOT_PICKED'
-            ));
-          }
-        })
-        .build();
-      picker.setVisible(true);
-    }));
+    return /** @type {Promise<string>} */ (inWindow({ kind, text, signal }, googleWindow => googleWindow.signIn()));
   }
 
   /**
@@ -411,10 +469,9 @@ export function createGoogleAuth({
   return Object.freeze({
     whyNoPublicAccess,
     whyNoSignIn,
-    loadScripts,
     validToken,
     authorize,
-    pick,
+    inWindow,
     signOut,
     signedIn,
     refused,

@@ -136,7 +136,6 @@ function fakeGoogle({ signedIn = false } = {}) {
     apiKey: 'AIza-PUBLIC-KEY',
     whyNoPublicAccess: () => null,
     whyNoSignIn: () => null,
-    loadScripts: async () => {},
     validToken: () => state.token,
     authorize: async () => {
       state.token = `${TOKEN}-1`;
@@ -146,6 +145,7 @@ function fakeGoogle({ signedIn = false } = {}) {
       state.picked.push(id);
       return id;
     },
+    inWindow: (step, work) => work({ signIn: () => state.authorize(), pick: id => state.pick(id) }),
     refused: () => {},
     signOut: () => {},
     signedIn: () => state.token !== null,

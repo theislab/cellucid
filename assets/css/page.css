@@ -16,5 +16,5 @@
 @import 'base/_index.css?v=a6dd32822bcc' layer(base);
 
 @import 'components/_welcome.css?v=0a3f7b2745fa' layer(components);
-@import 'layouts/_page.css?v=467569f78436' layer(layouts);
+@import 'layouts/_page.css?v=54618d48a83a' layer(layouts);
 @import 'layouts/_responsive.css?v=f22d4de6962e' layer(layouts);

@@ -213,12 +213,11 @@ test('Figshare: an institutional DOI opens the item it resolves to', async t => 
 
 /** A Google sign-in that answers from memory. */
 function fakeGoogle({ apiKey = KEY, signIn = null, token = null, picks = [] } = {}) {
-  const state = { token, authorized: 0, picked: [], refusedTokens: [] };
+  const state = { token, authorized: 0, picked: [], refusedTokens: [], windows: [] };
   return Object.assign(state, {
     apiKey,
     whyNoPublicAccess: () => (apiKey ? null : 'Google Drive is not configured on this site yet.'),
     whyNoSignIn: () => signIn,
-    loadScripts: async () => {},
     validToken: () => state.token,
     authorize: async ({ kind }) => {
       state.authorized += 1;
@@ -229,6 +228,12 @@ function fakeGoogle({ apiKey = KEY, signIn = null, token = null, picks = [] } = 
     pick: async id => {
       state.picked.push(id);
       return picks.shift() ?? id;
+    },
+    // Google's window, opened by one click: its work signs in and picks
+    // through it (`authorize` and `pick` above, which a test may replace).
+    inWindow: ({ kind, text }, work) => {
+      state.windows.push(kind);
+      return work({ signIn: () => state.authorize({ kind, text }), pick: id => state.pick(id) });
     },
     refused: given => {
       state.refusedTokens.push(given);

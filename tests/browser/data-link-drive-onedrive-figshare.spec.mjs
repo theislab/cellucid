@@ -2,7 +2,9 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 
 import { expect, test } from './helpers/test.mjs';
-import { APP_ORIGIN, ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
+import { GOOGLE_SCRIPT_HEADERS } from './helpers/google-hosts.mjs';
+import { serveIsolated } from './helpers/isolation.mjs';
+import { APP_ORIGIN, ENCODED_SAMPLE_CATALOG_URL, SAMPLE_PORT } from './helpers/origins.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 
 /**
@@ -15,9 +17,14 @@ const openPanels = page => openCollapsedPanels(page, { sessionSections: false })
 // Google Drive and OneDrive against fake hosts (Figshare is held by the
 // provider contract tests): Google's Drive API, Identity Services and Picker (small stubs in
 // place of Google's scripts), and Microsoft's sign-in page, token endpoint,
-// Graph and download host. Each answers as the real one does (CORS headers
-// included), from the same fixture file. The site's provider configuration
-// is replaced by test values, which name this page's origin.
+// Graph and download host. Each answers as the real one does (its CORS and
+// resource-policy headers included), from the same fixture file. The site's
+// provider configuration is replaced by test values, which name this page's
+// origin.
+//
+// Google's scripts run in Google's sign-in window (assets/auth/google.html),
+// never in the app's page: a spec walks that window as a person does, with
+// **Continue to Google** there and **Select** in the picker.
 
 const FIXTURE = fileURLToPath(new URL('./fixtures/current-ui-smoke.h5ad', import.meta.url));
 const PINNED = `sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&`;
@@ -42,9 +49,10 @@ window.google.accounts = { oauth2: {
   revoke(token, done) { done(); },
 } };`;
 
-// The Picker: shows nothing, and "selects" the one file it was set to.
+// The Picker: one button, **Select**, which selects the one file it was set to.
 const GAPI = `window.gapi = { load(name, options) {
   let fileIds = null;
+  window.google = window.google || {};
   window.google.picker = {
     Response: { ACTION: 'action', DOCUMENTS: 'docs' }, Action: { PICKED: 'picked', CANCEL: 'cancel' },
     Document: { ID: 'id' }, ViewId: { DOCS: 'all' }, DocsViewMode: { LIST: 'list' },
@@ -54,13 +62,21 @@ const GAPI = `window.gapi = { load(name, options) {
       setAppId() { return this; } setTitle() { return this; }
       setCallback(callback) { this.callback = callback; return this; }
       build() { const callback = this.callback; return { setVisible() {
-        fetch('https://picker.fake.test/picked?id=' + encodeURIComponent(fileIds), { mode: 'no-cors' })
-          .finally(() => callback({ action: 'picked', docs: [{ id: fileIds }] }));
+        const select = document.createElement('button');
+        select.id = 'google-picker-select';
+        select.textContent = 'Select';
+        select.dataset.file = fileIds;
+        select.addEventListener('click', () => {
+          select.remove();
+          callback({ action: 'picked', docs: [{ id: fileIds }] });
+        });
+        document.body.append(select);
       } }; }
     },
   };
   options.callback();
 } };`;
+
 
 async function fixtureBytes() {
   return new Uint8Array(await readFile(FIXTURE));
@@ -90,15 +106,24 @@ async function useTestConfig(context) {
   }));
 }
 
-function watchErrors(page, { expected404 = false } = {}) {
+/**
+ * Every error of `page`, and with `itsWindows` of each window it opens (a
+ * sign-in window of the site: what its own policy refuses is an error
+ * there), and any token in a console.
+ */
+function watchErrors(page, { expected404 = false, itsWindows = false } = {}) {
   const errors = [];
-  page.on('console', message => {
-    // A private file answers the public attempt with 404, as Drive does.
-    const expected = expected404 && /status of 404/.test(message.text());
-    if (message.type() === 'error' && !expected) errors.push(message.text());
-    if (message.text().includes(TOKEN)) errors.push(`token in console: ${message.text()}`);
-  });
-  page.on('pageerror', error => errors.push(error.message));
+  const watch = watched => {
+    watched.on('console', message => {
+      // A private file answers the public attempt with 404, as Drive does.
+      const expected = expected404 && /status of 404/.test(message.text());
+      if (message.type() === 'error' && !expected) errors.push(message.text());
+      if (message.text().includes(TOKEN)) errors.push(`token in console: ${message.text()}`);
+    });
+    watched.on('pageerror', error => errors.push(error.message));
+  };
+  watch(page);
+  if (itsWindows) page.on('popup', watch);
   return errors;
 }
 
@@ -112,19 +137,21 @@ function statusLines(page) {
 
 /**
  * Drive's API: the item and the bytes, public (key) or for a token once the
- * picker granted it. `heldBack`: the key's downloads fail as Google's answer
- * to a network it holds back does (an HTML 403 without CORS headers).
+ * picker granted it (`picked`, set when the person selects the file).
+ * `heldBack`: the key's downloads fail as Google's answer to a network it
+ * holds back does (an HTML 403 without CORS headers). `scripts`: the page
+ * each of Google's scripts was loaded by.
  */
 async function routeDrive(context, bytes, { isPublic, heldBack = false }) {
-  const state = { picked: false, requests: [] };
-  await context.route('https://picker.fake.test/**', route => {
-    state.picked = true;
-    return route.fulfill({ status: 204, headers: CORS });
-  });
-  await context.route('https://accounts.google.com/gsi/client', route => route.fulfill({ status: 200, contentType: 'application/javascript', body: GIS }));
+  const state = { picked: false, requests: [], scripts: [] };
+  const script = body => route => {
+    state.scripts.push(route.request().frame().url());
+    return route.fulfill({ status: 200, headers: GOOGLE_SCRIPT_HEADERS, contentType: 'application/javascript', body });
+  };
+  await context.route('https://accounts.google.com/gsi/client', script(GIS));
   // Sign out takes the token back: answered here, as every host a spec reads from.
   await context.route('https://oauth2.googleapis.com/revoke', route => route.fulfill({ status: 200, headers: { 'access-control-allow-origin': '*' }, body: '{}' }));
-  await context.route('https://apis.google.com/js/api.js', route => route.fulfill({ status: 200, contentType: 'application/javascript', body: GAPI }));
+  await context.route('https://apis.google.com/js/api.js', script(GAPI));
   await context.route(`https://www.googleapis.com/drive/v3/files/${DRIVE_ID}?**`, route => {
     const request = route.request();
     if (request.method() === 'OPTIONS') return route.fulfill({ status: 200, headers: CORS });
@@ -151,6 +178,52 @@ async function routeDrive(context, bytes, { isPublic, heldBack = false }) {
   return state;
 }
 
+/**
+ * A sign-in walked both ways a host may serve the site: on a page that is
+ * not cross-origin isolated, and on one that is (`helpers/isolation.mjs`).
+ * Isolated, the browser gives the page no handle to a window it opened and
+ * tells it nothing true of that window; the sign-in must not depend on
+ * either. The sign-in window's own page is served outside the isolation
+ * both ways, as a host's rule leaves it.
+ */
+function eachWay(title, body) {
+  for (const isolated of [false, true]) {
+    test(`${title}${isolated ? ' (cross-origin isolated page)' : ''}`, async ({ page }) => {
+      await serveIsolated(page.context(), isolated);
+      await body({ page, isolated });
+    });
+  }
+}
+
+/** Whether `page` is cross-origin isolated, as it finds itself. */
+const isIsolated = page => page.evaluate(() => crossOriginIsolated);
+
+/**
+ * The person's part of a Google sign-in: the step's button in the app, then,
+ * in the window it opens, **Continue to Google** and, when Google's picker
+ * shows the file, **Select**. Resolves with the window, which closes by
+ * itself once the app has what it asked for.
+ */
+async function signInToGoogle(page, drive, { select = true, button = page.locator('#data-sign-in-btn'), inWindow = null } = {}) {
+  // The window is the context's next page whoever opened it: the page, or a frame of another site in it.
+  const opened = page.context().waitForEvent('page');
+  await button.click();
+  const googleWindow = await opened;
+  await expect(googleWindow.locator('#continue')).toBeVisible();
+  await inWindow?.(googleWindow);
+  await googleWindow.locator('#continue').click();
+  if (select) await selectInPicker(googleWindow, drive);
+  return googleWindow;
+}
+
+/** **Select** in Google's picker, which grants the one file it shows to Cellucid. */
+async function selectInPicker(googleWindow, drive) {
+  const button = googleWindow.locator('#google-picker-select');
+  await expect(button).toHaveAttribute('data-file', DRIVE_ID);
+  drive.picked = true;
+  await button.click();
+}
+
 test('a public Google Drive file opens with the key, no sign-in and no header but Range', async ({ page }) => {
   const bytes = await fixtureBytes();
   await useTestConfig(page.context());
@@ -169,12 +242,13 @@ test('a public Google Drive file opens with the key, no sign-in and no header bu
   expect(errors).toEqual([]);
 });
 
-test('a private Google Drive file: Sign in to Google, the picker on that file, then it opens; a reload keeps the sign-in', async ({ page }) => {
+eachWay('a private Google Drive file: Sign in to Google, the picker on that file, then it opens; a reload keeps the sign-in', async ({ page, isolated }) => {
   const bytes = await fixtureBytes();
   await useTestConfig(page.context());
   const drive = await routeDrive(page.context(), bytes, { isPublic: false });
-  const errors = watchErrors(page, { expected404: true });
+  const errors = watchErrors(page, { expected404: true, itsWindows: true });
   await page.goto(`/?${PINNED}data=gdrive:${DRIVE_ID}`, { waitUntil: 'domcontentloaded' });
+  expect(await isIsolated(page)).toBe(isolated);
   await openPanels(page);
   const step = page.locator('#data-sign-in-step');
   await expect(step).toBeVisible();
@@ -185,12 +259,27 @@ test('a private Google Drive file: Sign in to Google, the picker on that file, t
   expect(await statusLines(page)).toBe(1);
   // The same step as a notification, for a closed panel.
   await expect(page.locator('#notification-center .notification-action', { hasText: 'Sign in to Google' })).toHaveCount(1);
-  await page.locator('#data-sign-in-btn').click();
+  // Nothing of Google's has loaded, and no window is open, before the click.
+  expect(drive.scripts).toEqual([]);
+  expect(page.context().pages()).toHaveLength(1);
+  const googleWindow = await signInToGoogle(page, drive, {
+    // Google's window is a page of this site that is never isolated, and its address keeps nothing of the link.
+    inWindow: async opened => {
+      expect(await isIsolated(opened)).toBe(false);
+      expect(opened.url()).toBe(`${APP_ORIGIN}/assets/auth/google.html`);
+    },
+  });
   await expect(page.locator('#dataset-cells')).toHaveText('120');
   // No step waits any more: the line says who is signed in, with Sign out.
   await expect(page.locator('#data-sign-in-text')).toHaveText('Signed in to Google');
   await expect(page.locator('#data-sign-in-btn')).toHaveText('Sign out');
-  expect(drive.picked).toBe(true);
+  // One window did both, and closed once the app had the file.
+  await expect.poll(() => googleWindow.isClosed()).toBe(true);
+  expect(page.context().pages()).toHaveLength(1);
+  // Google's scripts ran in that window only, never in the app's page.
+  expect(drive.scripts.length).toBeGreaterThan(0);
+  expect(drive.scripts.every(address => new URL(address).pathname === '/assets/auth/google.html')).toBe(true);
+  expect(await page.evaluate(() => typeof window.google)).toBe('undefined');
   // Signed requests go to googleapis.com only, without the key.
   const signed = drive.requests.filter(request => request.authorization !== null);
   expect(signed.length).toBeGreaterThan(0);
@@ -231,13 +320,103 @@ test('a public Google Drive file whose download Google holds back opens after Si
   await openPanels(page);
   await expect(page.locator('#data-sign-in-text')).toHaveText('Google Drive sends this file only with a Google sign-in for now.');
   await expect(page.locator('#data-sign-in-btn')).toHaveText('Sign in to Google');
-  await page.locator('#data-sign-in-btn').click();
+  await signInToGoogle(page, drive);
   await expect(page.locator('#dataset-cells')).toHaveText('120');
-  expect(drive.picked).toBe(true);
   // The bytes came with the sign-in; the key's head was asked once, then confirmed with one byte.
   const keyedMedia = drive.requests.filter(request => request.authorization === null && request.url.includes('alt=media'));
   expect(keyedMedia).toHaveLength(2);
   expect(drive.requests.filter(request => request.authorization !== null && request.url.includes('alt=media')).length).toBeGreaterThan(0);
+  expect(errors).toEqual([]);
+});
+
+test('signed in to Google, a file not granted yet: Open Google\'s picker, Select, and it opens with no second sign-in', async ({ page }) => {
+  const bytes = await fixtureBytes();
+  await useTestConfig(page.context());
+  const drive = await routeDrive(page.context(), bytes, { isPublic: false });
+  const errors = watchErrors(page, { expected404: true, itsWindows: true });
+  await page.goto(`/?${PINNED}data=gdrive:${DRIVE_ID}`, { waitUntil: 'domcontentloaded' });
+  await openPanels(page);
+  await signInToGoogle(page, drive);
+  await expect(page.locator('#dataset-cells')).toHaveText('120');
+  // Signed in, and Google no longer reads the file with that sign-in (as for
+  // any file the person has not chosen for Cellucid): the page asks for the
+  // picker, never for a sign-in, and opens nothing by itself.
+  drive.picked = false;
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await openPanels(page);
+  await expect(page.locator('#data-sign-in-text')).toHaveText('Choose this file in Google\'s picker.');
+  await expect(page.locator('#data-sign-in-btn')).toHaveText('Open Google\'s picker');
+  expect(await statusLines(page)).toBe(1);
+  expect(page.context().pages()).toHaveLength(1);
+  const opened = page.waitForEvent('popup');
+  await page.locator('#data-sign-in-btn').click();
+  const googleWindow = await opened;
+  // The picker shows at once: the window asks for no click of its own, since Google opens no window.
+  await expect(googleWindow.locator('#google-picker-select')).toBeVisible();
+  await expect(googleWindow.locator('#continue')).toBeHidden();
+  await selectInPicker(googleWindow, drive);
+  await expect(page.locator('#dataset-cells')).toHaveText('120');
+  await expect.poll(() => googleWindow.isClosed()).toBe(true);
+  await expect(page.locator('#data-sign-in-text')).toHaveText('Signed in to Google');
+  expect(errors).toEqual([]);
+});
+
+test('taking the Google step again closes the window it had open and signs in through a new one', async ({ page }) => {
+  const bytes = await fixtureBytes();
+  await useTestConfig(page.context());
+  const drive = await routeDrive(page.context(), bytes, { isPublic: false });
+  const errors = watchErrors(page, { expected404: true, itsWindows: true });
+  await page.goto(`/?${PINNED}data=gdrive:${DRIVE_ID}`, { waitUntil: 'domcontentloaded' });
+  await openPanels(page);
+  const opened = page.waitForEvent('popup');
+  await page.locator('#data-sign-in-btn').click();
+  const first = await opened;
+  await expect(first.locator('#continue')).toBeVisible();
+  // The person leaves that window where it is, lost behind others or forgotten: the step under way
+  // says so and keeps its button, on the line and in its notification, and claims nothing else.
+  await expect(page.locator('#data-sign-in-text')).toHaveText('Finish in the window that opened.');
+  expect(await statusLines(page)).toBe(1);
+  await expect(page.locator('#data-sign-in-btn')).toHaveText('Sign in to Google');
+  await expect(page.locator('#notification-center .notification-action', { hasText: 'Sign in to Google' })).toHaveCount(1);
+  const second = await signInToGoogle(page, drive);
+  expect(second).not.toBe(first);
+  await expect.poll(() => first.isClosed()).toBe(true);
+  await expect(page.locator('#dataset-cells')).toHaveText('120');
+  await expect.poll(() => second.isClosed()).toBe(true);
+  await expect(page.locator('#data-sign-in-text')).toHaveText('Signed in to Google');
+  expect(errors).toEqual([]);
+});
+
+test('a Cellucid embedded in another site\'s page signs in to Google through its window, which answers its opener', async ({ page }) => {
+  const bytes = await fixtureBytes();
+  const context = page.context();
+  await useTestConfig(context);
+  const drive = await routeDrive(context, bytes, { isPublic: false });
+  // A page of another site that frames the app as a notebook widget does
+  // (`fixtures/embedding-page.html`): served by the suite's own server on the
+  // port that never sends the isolation headers, under a name that is not the
+  // app's (every engine resolves `<name>.localhost` to this machine).
+  const app = `${APP_ORIGIN}/?${PINNED}data=gdrive:${DRIVE_ID}`;
+  const notebook = `http://notebook.localhost:${SAMPLE_PORT}/tests/browser/fixtures/embedding-page.html?src=${encodeURIComponent(app)}`;
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.goto(notebook, { waitUntil: 'domcontentloaded' });
+  const viewer = page.frameLocator('#viewer');
+  await expect(viewer.locator('#data-sign-in-text')).toHaveText('Private file on Google Drive.');
+  // The step as a notification, which a person finds whatever panel is open.
+  const signIn = viewer.locator('#notification-center .notification-action', { hasText: 'Sign in to Google' });
+  await expect(signIn).toHaveCount(1);
+  const googleWindow = await signInToGoogle(page, drive, {
+    button: signIn,
+    // A window of the site's own, in its own tab: the embedded page's storage is partitioned away
+    // from it, so the page listens for its window's messages, and the window keeps it as its opener.
+    inWindow: async opened => {
+      expect(await opened.evaluate(() => window.top === window.self && window.opener !== null)).toBe(true);
+    },
+  });
+  await expect(viewer.locator('#dataset-cells')).toHaveText('120');
+  await expect.poll(() => googleWindow.isClosed()).toBe(true);
+  expect(drive.scripts.every(address => new URL(address).pathname === '/assets/auth/google.html')).toBe(true);
   expect(errors).toEqual([]);
 });
 
@@ -259,9 +438,8 @@ test('a sign-in that takes longer than the startup deadline: the opening waits f
   await expect(page.locator('#data-sign-in-btn')).toHaveText('Sign in to Google');
   await expect(page.locator('#cellucid-startup-failure')).toHaveCount(0);
   await expect(page.locator('.notification-error')).toHaveCount(0);
-  await page.locator('#data-sign-in-btn').click();
+  await signInToGoogle(page, drive);
   await expect(page.locator('#dataset-cells')).toHaveText('120');
-  expect(drive.picked).toBe(true);
   expect(errors).toEqual([]);
 });
 
@@ -330,7 +508,7 @@ async function recordWindowOpens(page) {
   return () => page.evaluate(() => window.__cellucidOpens);
 }
 
-test('a OneDrive share link: Sign in with Microsoft (PKCE popup), then read from its download URL by drive and item', async ({ page }) => {
+eachWay('a OneDrive share link: Sign in with Microsoft (PKCE popup), then read from its download URL by drive and item', async ({ page, isolated }) => {
   const bytes = await fixtureBytes();
   const context = page.context();
   await useTestConfig(context);
@@ -340,6 +518,7 @@ test('a OneDrive share link: Sign in with Microsoft (PKCE popup), then read from
   const errors = watchErrors(page);
   const share = 'https://1drv.ms/u/c/12a1b84edebf20f7/EVjJu5abc';
   await page.goto(`/?${PINNED}data=${encodeURIComponent(share)}`, { waitUntil: 'domcontentloaded' });
+  expect(await isIsolated(page)).toBe(isolated);
   await openPanels(page);
   await expect(page.locator('#data-sign-in-text')).toHaveText('OneDrive files open after a sign-in.');
   expect(await statusLines(page)).toBe(1);
@@ -378,12 +557,13 @@ test('a OneDrive share link: Sign in with Microsoft (PKCE popup), then read from
   expect(errors).toEqual([]);
 });
 
-test('a Microsoft sign-in window cut off from Cellucid (Cross-Origin-Opener-Policy) still signs in when it returns', async ({ page, browserName }) => {
+eachWay('a Microsoft sign-in window cut off from Cellucid (Cross-Origin-Opener-Policy) is never called closed, and signs in when it returns', async ({ page, isolated }) => {
   const bytes = await fixtureBytes();
   const context = page.context();
   await useTestConfig(context);
   // The sign-in page cuts its window off from the opener, and the person
-  // takes a while: the opener may find the window "closed" meanwhile.
+  // takes a while: the browser then tells the opener its window is "closed",
+  // though it is open and the person is signing in there.
   const seen = await routeOneDrive(context, bytes, { returnAfterMs: 2500, headers: { 'Cross-Origin-Opener-Policy': 'same-origin' } });
   // Every line the sign-in step shows, in order.
   await page.addInitScript(() => {
@@ -396,20 +576,24 @@ test('a Microsoft sign-in window cut off from Cellucid (Cross-Origin-Opener-Poli
   });
   const errors = watchErrors(page);
   await page.goto(`/?${PINNED}data=${encodeURIComponent('https://1drv.ms/u/c/12a1b84edebf20f7/EVjJu5abc')}`, { waitUntil: 'domcontentloaded' });
+  // Isolated, the page's own policy cuts the window off as well, before Microsoft's page does.
+  expect(await isIsolated(page)).toBe(isolated);
   await openPanels(page);
   await expect(page.locator('#data-sign-in-btn')).toBeEnabled();
   const popup = page.waitForEvent('popup');
   await page.locator('#data-sign-in-btn').click();
   await popup;
   await expect.poll(() => seen.authorize.length).toBe(1);
+  // Under way, the step keeps its button on the line and in its notification.
+  await expect(page.locator('#data-sign-in-text')).toHaveText('Finish in the window that opened.');
+  expect(await statusLines(page)).toBe(1);
+  await expect(page.locator('#data-sign-in-btn')).toBeEnabled();
+  await expect(page.locator('#notification-center .notification-action', { hasText: 'Sign in with Microsoft' })).toHaveCount(1);
   // The window's return page reaches this page all the same.
   await expect(page.locator('#dataset-cells')).toHaveText('120');
   const lines = await page.evaluate(() => window.__cellucidSignInLines);
-  const closed = 'OneDrive files open after a sign-in. Microsoft\'s sign-in window was closed before it finished.';
-  // Chromium and Firefox report a window cut off this way as closed
-  // (WebKit does not): the step says so and offers the
-  // button again, and the sign-in finished in that window still counts.
-  if (browserName !== 'webkit') expect(lines).toContain(closed);
+  // Nothing was said of the window, in any engine: only that the step was under way, then who is signed in.
+  expect(lines.filter(line => /closed/i.test(line))).toEqual([]);
   expect(lines.at(-1)).toBe('Signed in to Microsoft');
   expect(seen.tokenBodies).toHaveLength(1);
   expect(seen.tokenBodies[0].code).toBe('CODE-1');
@@ -418,28 +602,48 @@ test('a Microsoft sign-in window cut off from Cellucid (Cross-Origin-Opener-Poli
   expect(errors).toEqual([]);
 });
 
-test('a Microsoft sign-in window closed without signing in ends the attempt, and the button offers it again', async ({ page }) => {
+eachWay('a Microsoft sign-in window the person closes leaves the step with its button, and the next click signs in', async ({ page, isolated }) => {
+  const bytes = await fixtureBytes();
   const context = page.context();
   await useTestConfig(context);
-  // The person closes Microsoft's window: it never returns to the callback.
-  // Its sign-in page is refused, so the window never shows an http(s) page:
-  // macOS WebKit can end its browser process when a window is closed moments
-  // after it showed one (its Screen Time observer, `helpers/downloads.mjs`).
-  // What this page does is the same either way: it only watches the window close.
-  await context.route('https://login.microsoftonline.com/common/oauth2/v2.0/authorize?**', route => route.abort());
+  const seen = await routeOneDrive(context, bytes);
+  // The first window never reaches Microsoft's page, and the person closes it.
+  // It never shows an http(s) page: macOS WebKit can end its browser process
+  // when a window is closed moments after it showed one (its Screen Time
+  // observer, `helpers/downloads.mjs`). What this page does is the same
+  // either way: it is told nothing of a window that closes.
+  let refused = 0;
+  await context.route('https://login.microsoftonline.com/common/oauth2/v2.0/authorize?**', route => {
+    if (refused > 0) return route.fallback();
+    refused += 1;
+    return route.abort();
+  });
   const errors = watchErrors(page);
   await page.goto(`/?${PINNED}data=${encodeURIComponent('https://1drv.ms/u/c/12a1b84edebf20f7/EVjJu5abc')}`, { waitUntil: 'domcontentloaded' });
+  expect(await isIsolated(page)).toBe(isolated);
   await openPanels(page);
   await expect(page.locator('#data-sign-in-btn')).toBeEnabled();
   const opened = page.waitForEvent('popup');
   await page.locator('#data-sign-in-btn').click();
   const popup = await opened;
-  await expect(page.locator('#data-sign-in-text')).toContainText('Finish signing in in the window that opened.');
+  const underWay = 'Finish in the window that opened.';
+  await expect(page.locator('#data-sign-in-text')).toHaveText(underWay);
+  await expect.poll(() => refused).toBe(1);
   await popup.close();
-  await expect(page.locator('#data-sign-in-text')).toHaveText(
-    'OneDrive files open after a sign-in. Microsoft\'s sign-in window was closed before it finished.'
-  );
+  // Nothing is claimed about the window: the step stays as it was, its button
+  // one click away on the line and in its notification.
+  await expect(page.locator('#data-sign-in-text')).toHaveText(underWay);
+  await expect(page.locator('#data-sign-in-btn')).toHaveText('Sign in with Microsoft');
   await expect(page.locator('#data-sign-in-btn')).toBeEnabled();
+  await expect(page.locator('#notification-center .notification-action', { hasText: 'Sign in with Microsoft' })).toHaveCount(1);
+  // The same button opens the window again, and this time Microsoft answers.
+  const reopened = page.waitForEvent('popup');
+  await page.locator('#data-sign-in-btn').click();
+  const second = await reopened;
+  await expect(page.locator('#dataset-cells')).toHaveText('120');
+  await expect.poll(() => second.isClosed()).toBe(true);
+  expect(seen.tokenBodies).toHaveLength(1);
+  await expect(page.locator('#data-sign-in-text')).toHaveText('Signed in to Microsoft');
   expect(errors).toEqual([]);
 });
 

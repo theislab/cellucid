@@ -74,7 +74,9 @@ consoles are the owner's to open.
 8. **Clients → Create client → Web application**, named "Cellucid web":
    - Authorized JavaScript origins: `https://www.cellucid.com`,
      `http://127.0.0.1:8765`, `http://localhost:8765`, no trailing `/`.
-   - No redirect URIs (the popup token model needs none).
+   - No redirect URIs (the popup token model needs none). The sign-in runs
+     in a window of the site's own, `assets/auth/google.html`, at the same
+     origin: nothing is registered for it.
    - Copy the **Client ID** into `google.clientId`. Do not copy the client
      secret. Google deletes a client unused for six months.
 9. **Brand verification** (the consent screen names "Cellucid" instead of
@@ -92,6 +94,18 @@ and has no port wildcard, so a public file and a sign-in work on the same
 pages. On any other page Cellucid says where Drive works (a local
 `cellucid serve` on another port, a notebook viewer on its free port, another
 host) before any request.
+
+Google's own scripts (its sign-in and its file picker) run in one page only,
+`assets/auth/google.html`, which the app opens in a window of its own and
+talks to over a link (`assets/js/data/sources/auth/google-window-page.js`,
+`window-link.js`). A host that serves the site cross-origin isolated
+(`Cross-Origin-Opener-Policy: same-origin` with
+`Cross-Origin-Embedder-Policy: require-corp`) must leave that one path out of
+those headers: under them Google's sign-in window cannot find the page that
+opened it, and Google's picker, a frame without an embedder policy, is
+blocked. The page has a Content-Security-Policy of its own, which allows
+Google's two scripts by exact path, their frames and nothing else; the app's
+page allows none of them.
 
 Quotas: no billing account is needed. Every Drive read by any Cellucid user
 counts against this one project (projects created after 2026-05-01: 1 TB of
@@ -158,9 +172,12 @@ browser computes PKCE only on a secure page, so a plain `http://` page on
 another host is refused before the popup. The popup reports back over a
 `BroadcastChannel`, which a page embedded in another site (a notebook at
 `localhost` showing a viewer at `127.0.0.1`) cannot hear: Cellucid refuses
-that case before the popup when the sites can be told apart. A popup found
-closed offers the step again, and the page keeps listening until the step
-ends. The popup opens empty on the page's own origin and only then goes to
+that case before the popup when the sites can be told apart. Nothing is said
+of a popup the person closed: a page cannot tell a closed window from one
+that Microsoft's pages, an organization's own sign-in or the page's own
+isolation cut off from it, so the step under way keeps its button and the
+page keeps listening until the step ends. The popup opens empty on the page's
+own origin and only then goes to
 `login.microsoftonline.com`: Safari hands a popup opened at that address to a
 Mac's single sign-on extension (Microsoft's, from Company Portal), which
 signs in in a hidden window and closes it before the callback is reached
@@ -172,9 +189,11 @@ signs in in a hidden window and closes it before the callback is reached
    regenerate the asset inventory (`node scripts/generate-web-asset-inventory.mjs`)
    and run `npm test`.
 2. Run the checks below with real accounts.
-3. If the real Picker needs a host the fakes did not (a `gstatic.com` script, a
-   frame host), add it to the `Content-Security-Policy` in `index.html` and to
-   `tests/seo-head-contract.test.mjs` in the same change.
+3. If Google's real sign-in or Picker needs a host the fakes did not (a
+   `gstatic.com` script, a frame host, a connection), add it to the
+   `Content-Security-Policy` of `assets/auth/google.html` and to
+   `tests/source-sign-in-contract.test.mjs` in the same change; the app's
+   page (`index.html`) allows nothing of Google's sign-in.
 4. Write down the measured OneDrive download-URL lifetime, the Drive quota
    units per range read and the cold-open round trips in the data-loading
    developer page (`09_data_loading_pipeline_and_caching.md` under
@@ -183,10 +202,14 @@ signs in in a hidden window and closes it before the callback is reached
 ## Checks only real accounts can make
 
 1. Consent screens and their wording, Google's and Microsoft's.
-2. Google: the Picker opens already showing the pasted file
-   (`DocsView.setFileIds`); **Select** grants it; the CSP lets the Picker
-   load (scripts and frames); Safari with tracking prevention; a file in a
-   shared drive (`supportsAllDrives`).
+2. Google: **Sign in to Google** opens Cellucid's own window, **Continue to
+   Google** there opens Google's, and the Picker then shows in that window,
+   already on the pasted file (`DocsView.setFileIds`); **Select** grants it
+   and the window closes; the window's CSP lets Google's sign-in and Picker
+   load (scripts, frames, no connection refused in its console); Safari with
+   tracking prevention; a file in a shared drive (`supportsAllDrives`). Once
+   on the hosted site and once in a notebook widget, before the site is
+   served cross-origin isolated, and again after.
 3. Google: a `drive.file` grant persists after the tab is closed and a new
    token is issued (the file then opens without the Picker); whether picking a
    folder grants its files (folders are refused either way).

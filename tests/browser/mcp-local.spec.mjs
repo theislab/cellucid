@@ -255,6 +255,8 @@ test('cellucid mcp --open serves a file in a viewer of its own and drives it; th
     url = /Cellucid viewer: (\S+)/.exec(app.stderr())[1];
     await page.goto(url, { waitUntil: 'domcontentloaded' });
     await waitForHistory(page);
+    // The app is the package's own to serve here, so it is served isolated.
+    expect(await page.evaluate(() => globalThis.crossOriginIsolated)).toBe(true);
     await expect.poll(async () => resultJson((await request('tools/call', { name: 'cellucid_status', arguments: {} })).result.content[0].text).connected, { timeout: 60_000 }).toBe(true);
     const field = await fieldNotShown(page);
     const colored = (await request('tools/call', { name: 'color_by', arguments: { field: { source: 'obs', key: field } } })).result;

@@ -7,6 +7,16 @@
  * change under it. Every other spec runs without service workers
  * (playwright.config.mjs), since `page.route` cannot see their requests.
  *
+ * What it keeps is a file's bytes; the headers a host answers with are its
+ * configuration of the day. A host may start serving the site under the
+ * isolation headers after a browser kept the code without them, and a page
+ * under an embedder policy starts a worker only from a script that declares
+ * the policy: so a worker's script leaves the code cache declaring it,
+ * whenever it was kept, and a service worker of other code than the page's
+ * build ships is unregistered before the page's code starts (a worker's
+ * script reaches the registered service worker whether or not it controls
+ * the page, and the network once it is unregistered).
+ *
  * Playwright's Firefox cannot run the next visit: under its automation
  * protocol (Juggler) a navigation the worker leaves to the network, as this
  * one leaves the page, commits uncontrolled, in every context and from
@@ -16,11 +26,14 @@
  * "Build, run, and deployment", the code cache). Firefox runs the first
  * visit here.
  */
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 
 import { expect, test } from './helpers/test.mjs';
+import { serveIsolated } from './helpers/isolation.mjs';
 import { DEPLOYED_APP_ORIGIN, ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
+import { WORKER_SCRIPTS } from './helpers/worker-scripts.mjs';
 
 test.use({ serviceWorkers: 'allow' });
 
@@ -28,6 +41,14 @@ const INDEX_HTML = readFileSync(new URL('../../index.html', import.meta.url), 'u
 const BOOT = /<script id="cellucid-page-boot">([\s\S]*?)<\/script>/.exec(INDEX_HTML)[1];
 const STARTUP_FILES = [...BOOT.matchAll(/"(assets\/page\/[^"]+)"/g)].map(match => `/${match[1]}`);
 const STYLESHEET = /<link rel="stylesheet" href="(assets\/css\/main\.css\?v=[0-9a-f]{12})"/.exec(INDEX_HTML)[1];
+// The code cache is registered at an address naming its own bytes.
+const CODE_CACHE_VERSION = createHash('sha256')
+  .update(readFileSync(new URL('../../service-worker.js', import.meta.url))).digest('hex').slice(0, 12);
+const codeCacheAddress = build => `${DEPLOYED_APP_ORIGIN}/service-worker.js?build=${encodeURIComponent(build)}&v=${CODE_CACHE_VERSION}`;
+const registeredWorker = page => page.evaluate(async () => (await navigator.serviceWorker.getRegistration())?.active?.scriptURL ?? null);
+const POLICY = 'cross-origin-embedder-policy';
+// A service worker of other code, which answers worker scripts without the policy.
+const OTHER_SERVICE_WORKER = '/tests/browser/fixtures/service-workers/without-embedder-policy.js';
 const DEPLOYED_DATASET_URL = `${DEPLOYED_APP_ORIGIN}/?sampleCatalog=${encodeURIComponent(
   `${DEPLOYED_APP_ORIGIN}/tests/browser/fixtures/catalog/`,
 )}&dataset=current-ui`;
@@ -58,8 +79,7 @@ async function firstVisit(page) {
   await openDataset(page, DEPLOYED_DATASET_URL);
   // Registered once the page loaded, for this build; the page is not taken over.
   const build = await page.locator('meta[name="cellucid-web-build-id"]').getAttribute('content');
-  await expect.poll(() => page.evaluate(async () => (await navigator.serviceWorker.getRegistration())?.active?.scriptURL ?? null))
-    .toBe(`${DEPLOYED_APP_ORIGIN}/service-worker.js?build=${encodeURIComponent(build)}`);
+  await expect.poll(() => registeredWorker(page)).toBe(codeCacheAddress(build));
   expect(await page.evaluate(() => navigator.serviceWorker.controller)).toBe(null);
   // Every startup file and the stylesheet are kept, under this build's cache.
   await expect.poll(() => keptFiles(page)).toEqual(expect.arrayContaining([...STARTUP_FILES, `/${STYLESHEET}`]));
@@ -92,7 +112,127 @@ test('a deployed page keeps its code in this browser, and its next visit takes i
     expect(answered.filter(({ viaWorker }) => !viaWorker)).toEqual([]);
     // A dataset request of this site is not the cache's: it is never kept.
     expect((await keptFiles(page)).filter(path => path.startsWith('/tests/'))).toEqual([]);
+    // A worker started from a kept script has the address it is asked for
+    // at, each time: what its starter hands it is in the fragment.
+    for (const fragment of ['handed=%7B%22first%22%3A1%7D', 'handed=%7B%22second%22%3A2%7D']) {
+      expect(await fragmentAWorkerReads(page, fragment)).toBe(`#${fragment}`);
+    }
   });
+});
+
+/** The page's reader worker (the dataset is read there), once the page has started it. */
+async function readerWorker(page) {
+  const script = `${DEPLOYED_APP_ORIGIN}${WORKER_SCRIPTS.get('annDataReaderWorker').bundle}`;
+  const reader = () => page.workers().find(worker => worker.url().split('#')[0] === script);
+  await expect.poll(() => reader() !== undefined).toBe(true);
+  return reader();
+}
+
+/**
+ * Whether a worker started from inside `worker`, from the decode worker's
+ * script as the reader's decode pool starts its own, runs: it answers a
+ * message. A script the engine refuses fires `error` instead.
+ */
+function startsItsOwnWorker(worker) {
+  return worker.evaluate(script => new Promise(resolve => {
+    const nested = new Worker(new URL(script, self.location.origin), { type: 'module' });
+    nested.onmessage = event => {
+      nested.terminate();
+      resolve(event.data.id === 7 ? 'answers' : 'answers something else');
+    };
+    nested.onerror = event => resolve(`refused: ${event.message ?? ''}`);
+    nested.postMessage({ id: 7, kind: 'a kind no decode worker has', description: {}, input: new Uint8Array(1) });
+  }), WORKER_SCRIPTS.get('decodeWorker').bundle);
+}
+
+/**
+ * The address a worker reads as its own when the page starts it from the
+ * reader's script at `#<fragment>`: what a starter hands its workers travels
+ * in the fragment (`assets/js/workers/worker-script.js`), so a worker started
+ * from a kept script must have the address it was asked for at.
+ */
+async function fragmentAWorkerReads(page, fragment) {
+  const script = `${DEPLOYED_APP_ORIGIN}${WORKER_SCRIPTS.get('annDataReaderWorker').bundle}`;
+  const started = page.waitForEvent('worker', worker => worker.url().split('#')[0] === script);
+  await page.evaluate(address => {
+    window.__fragmentWorker = new Worker(address, { type: 'module' });
+  }, `${script}#${fragment}`);
+  const read = await (await started).evaluate(() => self.location.hash);
+  await page.evaluate(() => window.__fragmentWorker.terminate());
+  return read;
+}
+
+/** Each worker script the code cache keeps, with the embedder policy its kept answer declares and the address that answer has. */
+function keptWorkerScripts(page) {
+  return page.evaluate(async policy => {
+    const kept = [];
+    for (const name of await caches.keys()) {
+      const cache = await caches.open(name);
+      for (const request of await cache.keys()) {
+        const { pathname } = new URL(request.url);
+        if (/^\/assets\/workers\/[^/]+\.[0-9a-f]{12}\.js$/.test(pathname)) {
+          const answer = await cache.match(request);
+          kept.push({ path: pathname, policy: answer.headers.get(policy), address: answer.url });
+        }
+      }
+    }
+    return kept;
+  }, POLICY);
+}
+
+test('code kept from a host that sent no isolation headers starts its workers there, and when the host sends them', async ({ page, context, browserName }) => {
+  const reader = WORKER_SCRIPTS.get('annDataReaderWorker').bundle;
+
+  await test.step('a host that sends none: the code is kept, each worker script declaring the policy the host did not', async () => {
+    await serveIsolated(context, false);
+    await firstVisit(page);
+    expect(await page.evaluate(() => globalThis.crossOriginIsolated)).toBe(false);
+    await expect.poll(async () => (await keptWorkerScripts(page)).map(({ path }) => path)).toContain(reader);
+    // Kept as it is answered: under the policy, and with no address of its
+    // own for a worker started from it to take.
+    expect((await keptWorkerScripts(page)).filter(({ policy, address }) => policy !== 'require-corp' || address !== '')).toEqual([]);
+  });
+
+  await test.step('the next visit there starts the reader from the kept script, and the reader its own workers', async () => {
+    await openDataset(page, DEPLOYED_DATASET_URL);
+    expect(await page.evaluate(() => globalThis.crossOriginIsolated)).toBe(false);
+    const worker = await readerWorker(page);
+    // The host sends no policy: one on the worker's own address is the code
+    // cache's answer. Playwright's Firefox leaves the page uncontrolled (the
+    // header of this file), so the reader asks the network.
+    if (browserName !== 'firefox') {
+      expect(await worker.evaluate(async policy => (await fetch(self.location.href.split('#')[0])).headers.get(policy), POLICY))
+        .toBe('require-corp');
+    }
+    expect(await startsItsOwnWorker(worker)).toBe('answers');
+  });
+
+  await test.step('the host starts sending the headers: the page is isolated, and every worker starts', async () => {
+    await serveIsolated(context, true);
+    await openDataset(page, DEPLOYED_DATASET_URL);
+    expect(await page.evaluate(() => globalThis.crossOriginIsolated)).toBe(true);
+    expect(await startsItsOwnWorker(await readerWorker(page))).toBe('answers');
+  });
+});
+
+test('a service worker of other code is unregistered before an isolated page starts, and the page starts its workers', async ({ page, context }) => {
+  await serveIsolated(context, true);
+  // A browser that visited when the site registered other code: that worker
+  // answers the whole application, and a worker's script without the policy.
+  await page.goto(`${DEPLOYED_APP_ORIGIN}/_cellucid/health`);
+  await page.evaluate(async script => {
+    await navigator.serviceWorker.register(script, { scope: '/' });
+    await navigator.serviceWorker.ready;
+  }, OTHER_SERVICE_WORKER);
+  await expect.poll(() => registeredWorker(page)).toBe(`${DEPLOYED_APP_ORIGIN}${OTHER_SERVICE_WORKER}`);
+
+  await openDataset(page, DEPLOYED_DATASET_URL);
+  expect(await page.evaluate(() => globalThis.crossOriginIsolated)).toBe(true);
+  expect(await startsItsOwnWorker(await readerWorker(page))).toBe('answers');
+  // The page was loaded once, and registers its own code cache once loaded.
+  expect(await page.evaluate(() => performance.getEntriesByType('navigation')[0].type)).toBe('navigate');
+  const build = await page.locator('meta[name="cellucid-web-build-id"]').getAttribute('content');
+  await expect.poll(() => registeredWorker(page)).toBe(codeCacheAddress(build));
 });
 
 test('a page on this machine registers no code cache', async ({ page }) => {

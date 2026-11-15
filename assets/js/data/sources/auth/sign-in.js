@@ -4,12 +4,18 @@
  *
  * A provider that cannot go on without the person asks for a step and waits
  * on it. The step's button runs `act` inside the click, because a sign-in
- * popup opens only from a click. Reads waiting on a step pause; nothing is
+ * window opens only from a click. Reads waiting on a step pause; nothing is
  * cancelled unless the person cancels. One step per account is shown at a
- * time: a second request for the same account and kind joins the first, so
- * twenty parallel reads whose token expired show one "Sign in again". Each
- * request is a wait on the person (`utils/person-wait.js`) until it settles:
- * a deadline measuring the network's silence stands still meanwhile.
+ * time: a second request for the same account, kind and subject joins the
+ * first, so twenty parallel reads whose token expired show one "Sign in
+ * again". Each request is a wait on the person (`utils/person-wait.js`)
+ * until it settles: a deadline measuring the network's silence stands still
+ * meanwhile.
+ *
+ * A step under way keeps its button. Nothing can tell a sign-in window the
+ * person closed from one the browser cut off from this page, so nothing is
+ * claimed about it: taking the step again opens the window again, and a step
+ * nobody waits for any more goes, under way or not.
  *
  * This module holds state only; `app/source-sign-in-view.js` shows it, in the
  * Session panel under the address bar and as a notification.
@@ -28,7 +34,6 @@ import { createListenerSet } from '../../../utils/listener-set.js';
  * @property {string} kind - `sign-in`, `expired`, `more-access`, `pick`
  * @property {string} text - One short line: what is needed
  * @property {string} action - The button's label
- * @property {boolean} ready - The button works now (the provider's script has loaded)
  * @property {boolean} working - The sign-in it started is under way
  * @property {string|null} problem - Why the last attempt did not finish
  * @property {{url: string, label: string}|null} help - Where the person reads
@@ -38,8 +43,8 @@ import { createListenerSet } from '../../../utils/listener-set.js';
 /**
  * What a step's action is given when the person takes it: `signal`, aborted
  * once the step ends (it succeeded, it was dismissed, nobody waits for it),
- * and `report(error)`, which says an attempt did not finish (its window was
- * found closed) while the action still listens: a sign-in that finishes after
+ * and `report(error)`, which says an attempt did not finish (its window never
+ * answered) while the action still listens: a sign-in that finishes after
  * all still ends the step, and the button is offered again meanwhile.
  *
  * @typedef {{signal: AbortSignal, report: (error: SignInFailure) => void}} SignInAttempt
@@ -65,26 +70,28 @@ export class SignInSteps {
   /**
    * Ask the person for a step and wait until its action succeeds.
    *
-   * @param {{account: string, kind: string, text: string, action: string,
-   *   act: (attempt: SignInAttempt) => Promise<unknown>, ready?: Promise<unknown>|null,
-   *   signal?: AbortSignal|null}} request
-   *   `act` runs inside the button's click; it must open any popup before
-   *   its first `await`. `ready` settles once the button can work.
+   * @param {{account: string, kind: string, subject?: string|null, text: string, action: string,
+   *   act: (attempt: SignInAttempt) => Promise<unknown>, signal?: AbortSignal|null}} request
+   *   `act` runs inside the button's click; it must open any window before
+   *   its first `await`. `subject`: what the step is about beyond its account
+   *   and kind (the file a Google step grants): a request joins a step of
+   *   the same subject only, because what `act` resolves with is about it.
    * @returns {Promise<unknown>} What `act` resolved with
    */
-  request({ account, kind, text, action, act, ready = null, signal = null }) {
+  request({ account, kind, subject = null, text, action, act, signal = null }) {
     if (typeof act !== 'function') throw new TypeError('A sign-in step needs act().');
     if (signal?.aborted) return Promise.reject(abortReason(signal));
-    let step = [...this._steps.values()].find(item => item.account === account && item.kind === kind) ?? null;
+    let step = [...this._steps.values()]
+      .find(item => item.account === account && item.kind === kind && item.subject === subject) ?? null;
     if (step === null) {
       step = {
         id: this._nextId++,
         account,
         kind,
+        subject,
         text,
         action,
         act,
-        ready: ready === null,
         working: false,
         attempt: 0,
         problem: null,
@@ -94,18 +101,6 @@ export class SignInSteps {
         ended: new AbortController(),
       };
       this._steps.set(step.id, step);
-      if (ready !== null) {
-        const id = step.id;
-        Promise.resolve(ready).then(
-          () => {
-            const current = this._steps.get(id);
-            if (current === undefined) return;
-            current.ready = true;
-            this._publish();
-          },
-          error => this._reject(id, error)
-        );
-      }
     }
     const current = step;
     const promise = new Promise((resolve, reject) => {
@@ -114,8 +109,11 @@ export class SignInSteps {
       waiter.stop = onAbort(signal, () => {
         current.waiters.delete(waiter);
         reject(abortReason(signal));
-        // Nobody waits any more: the step goes.
-        if (current.waiters.size === 0 && this._steps.get(current.id) === current && !current.working) {
+        // Nobody waits any more: the step goes, and what an attempt under
+        // way still listens on (a window's link) closes with it. Nothing
+        // would end that attempt otherwise: a window the person closed says
+        // nothing.
+        if (current.waiters.size === 0 && this._steps.get(current.id) === current) {
           this._end(current);
           this._publish();
         }
@@ -136,7 +134,7 @@ export class SignInSteps {
    */
   run(id) {
     const step = this._steps.get(id);
-    if (step === undefined || !step.ready) return;
+    if (step === undefined) return;
     const attempt = ++step.attempt;
     step.working = true;
     step.problem = null;
@@ -146,14 +144,6 @@ export class SignInSteps {
     // to read about it, and how the next attempt differs.
     const offerAgain = error => {
       step.working = false;
-      // Everyone who waited left during the attempt: nobody is left to sign
-      // in for, so the step goes (and what its attempt still listens on, a
-      // popup's channel, closes with it) instead of staying on screen.
-      if (step.waiters.size === 0) {
-        if (this._steps.get(id) === step) this._end(step);
-        this._publish();
-        return;
-      }
       step.problem = error?.message ?? String(error);
       step.help = validHelp(error?.help);
       step.retryAction = typeof error?.retryAction === 'string' && error.retryAction.trim() !== '' ? error.retryAction : null;
@@ -207,7 +197,6 @@ export class SignInSteps {
       kind: step.kind,
       text: step.text,
       action: step.retryAction ?? step.action,
-      ready: step.ready,
       working: step.working,
       problem: step.problem,
       help: step.help,

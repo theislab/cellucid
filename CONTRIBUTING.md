@@ -294,9 +294,20 @@ What to run when:
 | When | Run | About |
 |---|---|---|
 | After a change, while working | `npm run check`, `npm run test:core`, the contract files and specs of what you changed, then `npm run test:browser:smoke -- --project=chromium` | 15 seconds, then about 6 minutes |
-| Before the change is called done | `npm run test:browser:smoke` (every engine) | about 20 minutes with one worker |
+| Before the change is called done | `npm run test:browser:smoke` (every engine), and `npm run test:browser:smoke:other -- --project=chromium` (the application served the other way: below) | about 20 minutes with one worker, then about 6 |
 | When a piece of work is complete | `npm test` and `npm run test:browser -- --project=chromium` | 2 minutes, then every spec in one engine |
 | Before `main` is pushed | `npm run test:browser` in Firefox and WebKit too | CI runs the same on every push |
+
+A host decides whether Cellucid's pages are cross-origin isolated: it sends
+the isolation headers on every answer, or none, and the app runs either way
+(developer docs, record 39). So the browser specs run served either way:
+`CELLUCID_BROWSER_TEST_ISOLATED=1 npm run test:browser -- …` serves the
+application under the headers, `=0` without them, and a run that says
+nothing as `scripts/browser-test-ports.mjs` decides (one constant). The full
+suite runs in that default way; the smoke specs also run the other way before
+a change is called done (`npm run test:browser:smoke:other`), and CI does the
+same. A spec about the headers themselves does not depend on the run: it asks
+for its own browser to be served one way (`tests/browser/helpers/isolation.mjs`).
 
 `npm test` and the full browser suite are the gate; the two short sets only
 answer first. Both are lists in `scripts/test-suites.mjs`, held to the tree by

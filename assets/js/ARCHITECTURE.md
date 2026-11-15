@@ -37,9 +37,10 @@ measured per engine, what was tried and reverted, and the open items, in
 | Figure export | `36_decisions_figure_export.md` |
 | Analysis | `37_decisions_analysis.md` |
 | Testing, hosted runners, the build and the code cache | `38_decisions_testing_and_hosted_runners.md` |
+| Cross-origin isolation (the headers a host may send, the code cache under an embedder policy, what a page that is not isolated is still bound by) | `39_decisions_cross_origin_isolation.md` |
 
 Update the page in the same change as the code it describes. Each decisions
-record (pages 21 to 28 and 33 to 38) ends its text with **Known limits and
+record (pages 21 to 28 and 33 to 39) ends its text with **Known limits and
 open items**: the defects, unverified measurements and limits known now,
 each removed in the change that fixes or verifies it.
 

@@ -36,9 +36,10 @@ test('the committed page bundle is exactly what the page sources build', async (
   );
 });
 
-test('the boot script names the bundle entry and every file it imports at startup', () => {
+test('the boot script names the bundle entry and every file it imports at startup', async () => {
   const boot = /<script id="cellucid-page-boot">([\s\S]*?)<\/script>/.exec(INDEX)?.[1];
-  assert.equal(boot, renderPageBoot(built), 'regenerate with `node scripts/generate-web-asset-inventory.mjs`.');
+  const codeCache = version(await readFile(join(ROOT, 'service-worker.js')));
+  assert.equal(boot, renderPageBoot({ ...built, codeCache }), 'regenerate with `node scripts/generate-web-asset-inventory.mjs`.');
   assert.ok(built.entry.startsWith(`${PAGE_DIR}/main.`));
   // Every file the entry imports statically, through any other, is preloaded;
   // none it imports on demand is.

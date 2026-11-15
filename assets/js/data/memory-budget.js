@@ -331,7 +331,7 @@ export function setOpenCells(count) {
   if (count === openCells) return;
   openCells = count;
   setWorkingSet('cells', count * CELL_WORKING_SET_BYTES);
-  sampleMeasuredMemory();
+  void sampleMeasuredMemory();
 }
 
 /** What each part of the working set draws, when it is one object (a graph). @type {Map<string, Object>} */
@@ -844,19 +844,30 @@ let measuring = false;
  * (`performance.measureUserAgentSpecificMemory`, which exists only in
  * cross-origin isolated pages of Chromium), what it uses beyond everything
  * counted (the working set, every holder) is counted as working set too.
- * Elsewhere (Firefox, Safari, pages that are not isolated, as Cellucid's
- * hosts are not) the model is what it counts.
+ * Elsewhere (Firefox, Safari, a page that is not isolated: a notebook
+ * widget or any other frame, a host that sends no isolation headers) the
+ * model is what it counts.
+ *
+ * The measurement is advice, asked for while the open cells are being set:
+ * whatever the browser does with the call (no promise, a throw, a refusal,
+ * an answer without a byte count) leaves the model as it is and never
+ * reaches that caller.
  */
-function sampleMeasuredMemory() {
+async function sampleMeasuredMemory() {
   const measure = globalThis.performance?.measureUserAgentSpecificMemory;
   if (handed !== null || measuring || globalThis.crossOriginIsolated !== true || typeof measure !== 'function') return;
   measuring = true;
-  measure.call(globalThis.performance).then(result => {
-    const counted = workingSetBytes() - (workingSet.get('unaccounted') ?? 0) + heldBytes();
-    setWorkingSet('unaccounted', Math.max(0, Number(result?.bytes ?? 0) - counted));
-  }, () => {}).finally(() => {
+  let measured;
+  try {
+    measured = (await measure.call(globalThis.performance))?.bytes;
+  } catch {
+    return;
+  } finally {
     measuring = false;
-  });
+  }
+  if (!Number.isFinite(measured)) return;
+  const counted = workingSetBytes() - (workingSet.get('unaccounted') ?? 0) + heldBytes();
+  setWorkingSet('unaccounted', Math.max(0, measured - counted));
 }
 
 // ---------------------------------------------------------------------------

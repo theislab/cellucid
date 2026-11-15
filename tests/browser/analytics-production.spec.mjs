@@ -15,6 +15,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { expect, test } from './helpers/test.mjs';
+import { GOOGLE_SCRIPT_HEADERS } from './helpers/google-hosts.mjs';
 import { APP_ORIGIN, appUrl } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
 import {
@@ -65,6 +66,7 @@ async function routeProduction(context) {
     return route.fulfill({
       status: 200,
       contentType: 'text/javascript',
+      headers: GOOGLE_SCRIPT_HEADERS,
       body: '/* gtag.js stub: calls stay queued in dataLayer */',
     });
   });

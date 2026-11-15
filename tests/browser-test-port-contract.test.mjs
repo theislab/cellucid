@@ -31,9 +31,12 @@ import { fileURLToPath } from 'node:url';
 import {
   BROWSER_TEST_APP_HOST_VARIABLE,
   BROWSER_TEST_HOST,
+  BROWSER_TEST_ISOLATED_VARIABLE,
   BROWSER_TEST_PORT_VARIABLE,
   BROWSER_TEST_SAMPLE_PORT_VARIABLE,
   DEFAULT_BROWSER_TEST_PORT,
+  ISOLATION_COOKIE,
+  answersIsolated,
   describePortInUse,
   resolveBrowserTestPorts,
 } from '../scripts/browser-test-ports.mjs';
@@ -79,8 +82,9 @@ const [configSource, serverSource, gitignore] = await Promise.all([
 ]);
 
 test('the default addresses are the ones that were literals', () => {
-  const ports = resolveBrowserTestPorts({});
-  assert.deepEqual({ ...ports }, {
+  const { isolated, ...ports } = resolveBrowserTestPorts({});
+  assert.equal(typeof isolated, 'boolean');
+  assert.deepEqual(ports, {
     host: '127.0.0.1',
     appHost: '127.0.0.1',
     port: 4173,
@@ -130,6 +134,34 @@ test('the app can be opened under a .localhost name, as a deployed site, from th
       `${JSON.stringify(value)} must be refused by name`
     );
   }
+});
+
+test('a run is served one way, said in one variable; one browser may be served the other way; a page the site serves without the headers never has them', () => {
+  const served = value => resolveBrowserTestPorts({ [BROWSER_TEST_ISOLATED_VARIABLE]: value }).isolated;
+  assert.equal(served('1'), true);
+  assert.equal(served('0'), false);
+  // A run that says nothing is served as the module decides, and an empty variable says nothing.
+  assert.equal(served(''), resolveBrowserTestPorts({}).isolated);
+  for (const value of ['true', 'yes', '2', ' 1']) {
+    assert.throws(() => served(value), new RegExp(BROWSER_TEST_ISOLATED_VARIABLE), `${JSON.stringify(value)} must be refused by name`);
+  }
+
+  // The inventory's pages served without the headers, as it lists them.
+  const unisolatedPages = ['assets/auth/window.html'];
+  for (const isolated of [false, true]) {
+    const answers = (pathname, cookie) => answersIsolated({ pathname, cookie, isolated, unisolatedPages });
+    assert.equal(answers('/'), isolated);
+    assert.equal(answers('/', 'theme=dark'), isolated);
+    assert.equal(answers('/', `theme=dark; ${ISOLATION_COOKIE}=1`), true);
+    assert.equal(answers('/', `${ISOLATION_COOKIE}=0; theme=dark`), false);
+    assert.equal(answers('/assets/auth/window.html', `${ISOLATION_COOKIE}=1`), false);
+    assert.equal(answers('/assets/auth/callback.html', `${ISOLATION_COOKIE}=1`), true);
+  }
+  // A listed page is the file served, so a folder's address is its index page.
+  const folder = pathname => answersIsolated({ pathname, isolated: true, unisolatedPages: ['index.html', 'docs/index.html'] });
+  assert.equal(folder('/'), false);
+  assert.equal(folder('/docs/'), false);
+  assert.equal(folder('/docs/page.html'), true);
 });
 
 test('an unusable address is named rather than accepted', () => {

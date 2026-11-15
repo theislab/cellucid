@@ -30,7 +30,8 @@
 
 Every screen of www.cellucid.com is one product: the app, its dialogs, the
 standalone pages (`404.html`, the reading pages `privacy.html`, `terms.html`
-and `accessibility.html`, `assets/auth/callback.html`) and
+and `accessibility.html`, the sign-in windows `assets/auth/callback.html` and
+`assets/auth/google.html`) and
 the screens shown when the app cannot run (startup failure, code-load failure,
 `<noscript>`). Each says its own thing, built from the same principles:
 

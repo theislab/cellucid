@@ -1,6 +1,6 @@
 /**
  * The standalone pages (404.html, privacy.html, terms.html,
- * accessibility.html, assets/auth/callback.html) are the brand card in the
+ * accessibility.html, assets/auth/callback.html, assets/auth/google.html) are the brand card in the
  * visitor's theme, fit a phone without sideways scrolling, and show keyboard
  * focus (assets/css/README.md, "Site Design Principles";
  * tests/site-pages-design-contract.test.mjs holds their markup). The app's
@@ -16,6 +16,7 @@ const PAGES = [
   ['/terms.html', 'Terms of use'],
   ['/accessibility.html', 'Accessibility'],
   ['/assets/auth/callback.html', 'Sign-in'],
+  ['/assets/auth/google.html', 'Google sign-in'],
 ];
 
 for (const [address, heading] of PAGES) {

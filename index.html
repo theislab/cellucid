@@ -45,7 +45,7 @@
     Release validation owns this immutable value and changes it only together
     with the exact web-asset inventory after the complete build is accepted.
   -->
-  <meta name="cellucid-web-build-id" content="2026-11-13.1e24a9c1" />
+  <meta name="cellucid-web-build-id" content="2026-11-15.36229236" />
   <!--
     The release version the web app shares with the Python and R packages. A
     deployment is still identified by the build id above; the version names
@@ -80,25 +80,28 @@
     c-blosc, built from pinned sources by scripts/build-wasm-codecs.mjs) and nothing
     else: JavaScript evaluation (`'unsafe-eval'`) stays refused. Only this page runs
     the readers, so only this page grants it.
-    Third-party scripts are allowed by exact path, never by host: Google Analytics'
-    tag (www.googletagmanager.com/gtag/, production hosts only; ga-init.js), and
-    Google's sign-in (accounts.google.com/gsi/) and file picker loader
-    (apis.google.com/js/api.js and the modules it loads from apis.google.com/_/scs/),
-    only when a Drive file needs them, with the picker in a frame from
-    docs.google.com. A whole Google host would also serve scripts anyone can
-    publish there (a Tag Manager container, a JSONP endpoint). No page submits a
+    One third-party script is allowed, by exact path, never by host: Google Analytics'
+    tag (www.googletagmanager.com/gtag/, production hosts only; ga-init.js). A whole
+    Google host would also serve scripts anyone can publish there (a Tag Manager
+    container, a JSONP endpoint). Google's sign-in and file picker never run in this
+    page: they run in a window of their own (assets/auth/google.html), which has its
+    own policy, so this page frames nothing but itself. No page submits a
     form (`form-action 'none'`). Images may be `blob:` URLs: an analysis plot's PNG
     export draws the plot's SVG through an image of one (Plotly `downloadImage`).
     Framing stays open: a notebook widget frames
-    the app (GitHub Pages sets no headers; a meta policy cannot restrict it).
+    the app (`frame-ancestors` is a directive of a response header, which a
+    meta policy cannot carry, and the app asks no host for one). Whether this
+    page is cross-origin isolated is its host's choice too: a host may send
+    the isolation headers on every answer or none of them, and the app runs
+    either way (the developer docs, page 39).
   -->
   <meta http-equiv="Content-Security-Policy" content="
     default-src 'self';
     base-uri 'none';
     object-src 'none';
     form-action 'none';
-    script-src 'self' 'wasm-unsafe-eval' https://www.googletagmanager.com/gtag/ https://accounts.google.com/gsi/ https://apis.google.com/js/api.js https://apis.google.com/_/scs/ 'sha256-9Br4fPZIt09nK/0PN+AOTgKTeciHcLYYEVUrRQ0A9yM=' 'sha256-kPPB9foxp/8gUGa8BJP8NQxSAidrxNAJLIaTG0fwVo0=' 'sha256-95ADNwqzGmBnejWJ2AA1/Re+Vu52dAHDShaa7MxR39Q=' 'sha256-UOEHgN4fdMfmwdl/Aa/vEENTTxrMdgE2HHOJc/J/eQQ=';
-    frame-src 'self' https://accounts.google.com https://docs.google.com https://drive.google.com;
+    script-src 'self' 'wasm-unsafe-eval' https://www.googletagmanager.com/gtag/ 'sha256-EZeLuz5hyIe5DbtI7uB0zzEUUzS37FecyNd095feQAA=' 'sha256-sF7v0oxKl5nj7PQ5fSbD288vAtoKhy9PQf1u8OOq99I=' 'sha256-95ADNwqzGmBnejWJ2AA1/Re+Vu52dAHDShaa7MxR39Q=' 'sha256-UOEHgN4fdMfmwdl/Aa/vEENTTxrMdgE2HHOJc/J/eQQ=';
+    frame-src 'self';
     style-src 'self' 'unsafe-inline';
     img-src 'self' data: https: blob:;
     font-src 'self' data:;
@@ -440,7 +443,7 @@
     "./assets/js/app/session/share-scope.js": "./assets/js/app/session/share-scope.js?v=78bcad3f8a14",
     "./assets/js/app/session/view-carry.js": "./assets/js/app/session/view-carry.js?v=76f42f00cf23",
     "./assets/js/app/sidebar-metrics.js": "./assets/js/app/sidebar-metrics.js?v=aaf24d3f9f8b",
-    "./assets/js/app/source-sign-in-view.js": "./assets/js/app/source-sign-in-view.js?v=6fed626c8062",
+    "./assets/js/app/source-sign-in-view.js": "./assets/js/app/source-sign-in-view.js?v=a50dce0eaa59",
     "./assets/js/app/startup-failure.js": "./assets/js/app/startup-failure.js?v=1fd8ec05e7eb",
     "./assets/js/app/startup-phase.js": "./assets/js/app/startup-phase.js?v=533d5ea59e2d",
     "./assets/js/app/startup-url-intent.js": "./assets/js/app/startup-url-intent.js?v=d480640f60e3",
@@ -729,7 +732,7 @@
     "./assets/js/app/ui/modules/visualization-reset.js": "./assets/js/app/ui/modules/visualization-reset.js?v=35212e1a744c",
     "./assets/js/app/ui/no-dataset.js": "./assets/js/app/ui/no-dataset.js?v=77ca95c9efe6",
     "./assets/js/app/ui/onboarding/index.js": "./assets/js/app/ui/onboarding/index.js?v=e835d4ab4521",
-    "./assets/js/app/ui/onboarding/keyboard-shortcuts.js": "./assets/js/app/ui/onboarding/keyboard-shortcuts.js?v=45fc90344840",
+    "./assets/js/app/ui/onboarding/keyboard-shortcuts.js": "./assets/js/app/ui/onboarding/keyboard-shortcuts.js?v=467f4ae944d5",
     "./assets/js/app/ui/onboarding/quotes.js": "./assets/js/app/ui/onboarding/quotes.js?v=a22c8e4fcf7c",
     "./assets/js/app/ui/onboarding/shortcut-table.js": "./assets/js/app/ui/onboarding/shortcut-table.js?v=9fd0ecbf5984",
     "./assets/js/app/ui/onboarding/welcome-modal.js": "./assets/js/app/ui/onboarding/welcome-modal.js?v=ce28e8d319f2",
@@ -892,7 +895,7 @@
     "./assets/js/data/local-folder.js": "./assets/js/data/local-folder.js?v=4132abe049b6",
     "./assets/js/data/local-user-source.js": "./assets/js/data/local-user-source.js?v=cbb19c4e1b14",
     "./assets/js/data/matrix-market-files.js": "./assets/js/data/matrix-market-files.js?v=950ec92523df",
-    "./assets/js/data/memory-budget.js": "./assets/js/data/memory-budget.js?v=1d805db0f946",
+    "./assets/js/data/memory-budget.js": "./assets/js/data/memory-budget.js?v=59a659a7d6ad",
     "./assets/js/data/memory-census.js": "./assets/js/data/memory-census.js?v=e59389c8527d",
     "./assets/js/data/metadata-load-contract.js": "./assets/js/data/metadata-load-contract.js?v=4cce3e379d95",
     "./assets/js/data/open-cells-work.js": "./assets/js/data/open-cells-work.js?v=78b5de8df848",
@@ -908,13 +911,16 @@
     "./assets/js/data/sources/access.js": "./assets/js/data/sources/access.js?v=2f582c37b6f4",
     "./assets/js/data/sources/anndata-catalog.js": "./assets/js/data/sources/anndata-catalog.js?v=c55bfc7cef69",
     "./assets/js/data/sources/api-request.js": "./assets/js/data/sources/api-request.js?v=a0d7a7bfb3d1",
-    "./assets/js/data/sources/auth/callback-page.js": "./assets/js/data/sources/auth/callback-page.js?v=ec311018ae81",
-    "./assets/js/data/sources/auth/google.js": "./assets/js/data/sources/auth/google.js?v=8077e957ab37",
-    "./assets/js/data/sources/auth/microsoft.js": "./assets/js/data/sources/auth/microsoft.js?v=e78f35f8f8d8",
+    "./assets/js/data/sources/auth/callback-page.js": "./assets/js/data/sources/auth/callback-page.js?v=c4f1034e1015",
+    "./assets/js/data/sources/auth/google-window-page.js": "./assets/js/data/sources/auth/google-window-page.js?v=02055fb7f645",
+    "./assets/js/data/sources/auth/google-window.js": "./assets/js/data/sources/auth/google-window.js?v=e4fa515a02d4",
+    "./assets/js/data/sources/auth/google.js": "./assets/js/data/sources/auth/google.js?v=50f6e3c6709f",
+    "./assets/js/data/sources/auth/microsoft.js": "./assets/js/data/sources/auth/microsoft.js?v=4f53d771e920",
     "./assets/js/data/sources/auth/page-context.js": "./assets/js/data/sources/auth/page-context.js?v=abbd762f3c36",
     "./assets/js/data/sources/auth/pkce.js": "./assets/js/data/sources/auth/pkce.js?v=d1b908dc2857",
-    "./assets/js/data/sources/auth/sign-in.js": "./assets/js/data/sources/auth/sign-in.js?v=2870320d4d7b",
+    "./assets/js/data/sources/auth/sign-in.js": "./assets/js/data/sources/auth/sign-in.js?v=9773b0790261",
     "./assets/js/data/sources/auth/token-store.js": "./assets/js/data/sources/auth/token-store.js?v=f0054bb3b8a4",
+    "./assets/js/data/sources/auth/window-link.js": "./assets/js/data/sources/auth/window-link.js?v=717a5e8878ca",
     "./assets/js/data/sources/identity.js": "./assets/js/data/sources/identity.js?v=1965421d1c0f",
     "./assets/js/data/sources/link-credentials.js": "./assets/js/data/sources/link-credentials.js?v=aea7bc42bbd2",
     "./assets/js/data/sources/link-text.js": "./assets/js/data/sources/link-text.js?v=18ee984cf2f3",
@@ -922,7 +928,7 @@
     "./assets/js/data/sources/providers/cellxgene.js": "./assets/js/data/sources/providers/cellxgene.js?v=c38c5e7f1692",
     "./assets/js/data/sources/providers/dropbox.js": "./assets/js/data/sources/providers/dropbox.js?v=54d0b8acfb5a",
     "./assets/js/data/sources/providers/figshare.js": "./assets/js/data/sources/providers/figshare.js?v=91b21542214a",
-    "./assets/js/data/sources/providers/gdrive.js": "./assets/js/data/sources/providers/gdrive.js?v=b2eed1ddaab2",
+    "./assets/js/data/sources/providers/gdrive.js": "./assets/js/data/sources/providers/gdrive.js?v=6dd2a7265e09",
     "./assets/js/data/sources/providers/geo.js": "./assets/js/data/sources/providers/geo.js?v=68aa5dd541d1",
     "./assets/js/data/sources/providers/github.js": "./assets/js/data/sources/providers/github.js?v=5263e345e36c",
     "./assets/js/data/sources/providers/http.js": "./assets/js/data/sources/providers/http.js?v=0504a35ddb54",
@@ -930,7 +936,7 @@
     "./assets/js/data/sources/providers/onedrive.js": "./assets/js/data/sources/providers/onedrive.js?v=47a7fbd4602f",
     "./assets/js/data/sources/providers/zenodo.js": "./assets/js/data/sources/providers/zenodo.js?v=a8b0dd4175e8",
     "./assets/js/data/sources/registry.js": "./assets/js/data/sources/registry.js?v=80a2b7362a9c",
-    "./assets/js/data/sources/remote-file.js": "./assets/js/data/sources/remote-file.js?v=7d9359e2f5d5",
+    "./assets/js/data/sources/remote-file.js": "./assets/js/data/sources/remote-file.js?v=c69ad311c2b8",
     "./assets/js/data/sparse-column-index.js": "./assets/js/data/sparse-column-index.js?v=a8b3be15a72e",
     "./assets/js/data/subsample.js": "./assets/js/data/subsample.js?v=7a18fab00979",
     "./assets/js/data/transfer-log.js": "./assets/js/data/transfer-log.js?v=81c3cecbac9c",
@@ -1119,6 +1125,7 @@
     "./assets/js/utils/deadline.js": "./assets/js/utils/deadline.js?v=78d12cf97c3d",
     "./assets/js/utils/debounce.js": "./assets/js/utils/debounce.js?v=e84a03ce5584",
     "./assets/js/utils/debug.js": "./assets/js/utils/debug.js?v=ebe655fa137f",
+    "./assets/js/utils/embedder-policy.js": "./assets/js/utils/embedder-policy.js?v=bf9eaf2bb081",
     "./assets/js/utils/error-wire.js": "./assets/js/utils/error-wire.js?v=e535374f6533",
     "./assets/js/utils/errors.js": "./assets/js/utils/errors.js?v=b1fc1e3279b4",
     "./assets/js/utils/exact-record.js": "./assets/js/utils/exact-record.js?v=03033ddb63e4",
@@ -1175,11 +1182,12 @@
     (() => {
       const thisMachine = ["localhost","127.0.0.1","[::1]"].includes(location.hostname);
       const bundle = [
-      "assets/page/main.TFNHFPSV.js",
-      "assets/page/chunk.2ANJGQAG.js",
+      "assets/page/main.CWURWM6M.js",
       "assets/page/chunk.2O7JTDLD.js",
-      "assets/page/chunk.3FMXTPEG.js",
-      "assets/page/chunk.4R2E534O.js",
+      "assets/page/chunk.2QMXVP56.js",
+      "assets/page/chunk.3LFGYTU6.js",
+      "assets/page/chunk.6LKJZTOK.js",
+      "assets/page/chunk.7VGMNZN6.js",
       "assets/page/chunk.BA7JGFZP.js",
       "assets/page/chunk.BLB2Q6XA.js",
       "assets/page/chunk.BTAFNS5O.js",
@@ -1189,23 +1197,24 @@
       "assets/page/chunk.G2UNGDUF.js",
       "assets/page/chunk.G6N2TMUW.js",
       "assets/page/chunk.H3XBQNQF.js",
-      "assets/page/chunk.HTCGUBER.js",
+      "assets/page/chunk.H4DGCLI2.js",
+      "assets/page/chunk.HBA6O4Q6.js",
       "assets/page/chunk.JXULP3NN.js",
       "assets/page/chunk.M7VME5XV.js",
       "assets/page/chunk.MUJ6YSPL.js",
-      "assets/page/chunk.NZV7CEXT.js",
       "assets/page/chunk.PML24Y6D.js",
-      "assets/page/chunk.RNNNXFPH.js",
+      "assets/page/chunk.SBNJRK6W.js",
       "assets/page/chunk.SXKYEXCV.js",
       "assets/page/chunk.V7HYQ3BA.js",
+      "assets/page/chunk.W6LJUY5V.js",
       "assets/page/chunk.W7E46JFE.js",
       "assets/page/chunk.XS2XEPTS.js",
       "assets/page/chunk.XWGKXXGS.js",
-      "assets/page/chunk.YEYLDYYP.js",
-      "assets/page/chunk.ZB7OM3WB.js",
-      "assets/page/chunk.ZHZD74GR.js"
+      "assets/page/chunk.ZB7OM3WB.js"
       ];
       const entry = new URL(thisMachine ? "assets/js/app/main.js" : bundle[0], document.baseURI).href;
+      // Settled once this page's code may start.
+      let codeCacheChecked = Promise.resolve();
       if (!thisMachine) {
         // Each startup file's preload, settled once the file is in or failed.
         const preloaded = bundle.map(path => {
@@ -1219,18 +1228,37 @@
           document.head.append(link);
           return settled;
         });
-        // The code cache (service-worker.js), once the page has loaded: a
-        // later visit takes every file whose address names its bytes from
-        // this browser. It is told the startup files and every other file
-        // this visit loaded, so the next one already finds them, once the
-        // startup files are in: the page's load does not wait for a module
-        // preload, and a file still arriving is in neither the page's
-        // resource timing nor the browser's HTTP cache, so the worker would
-        // fetch it a second time.
         if ('serviceWorker' in navigator) {
+          // The code cache (service-worker.js) is registered at an address
+          // that names its own bytes (v) and this page's build.
+          const codeCache = "585cfeb1889f";
+          // A service worker of other code than this build ships answers as
+          // its code says, not as this page needs: one written before the
+          // host sent an embedder policy answers a worker's script without
+          // it, and a page under the policy then starts no worker. A
+          // worker's script reaches the registered service worker whether
+          // or not that worker controls the page, and goes to the network
+          // as soon as it is unregistered, also from a page it still
+          // controls. So it is looked for in the registration, not in this
+          // page's controller, and unregistered before this page's code
+          // starts.
+          codeCacheChecked = (async () => {
+            const registration = await navigator.serviceWorker.getRegistration();
+            const others = [registration?.installing, registration?.waiting, registration?.active]
+              .filter(worker => worker && new URL(worker.scriptURL).searchParams.get('v') !== codeCache);
+            if (others.length > 0) await registration.unregister();
+          })().catch(() => {});
+          // Registered once the page has loaded: a later visit takes every
+          // file whose address names its bytes from this browser. It is told
+          // the startup files and every other file this visit loaded, so the
+          // next one already finds them, once the startup files are in: the
+          // page's load does not wait for a module preload, and a file still
+          // arriving is in neither the page's resource timing nor the
+          // browser's HTTP cache, so the worker would fetch it a second time.
           window.addEventListener('load', () => {
             const build = document.querySelector('meta[name="cellucid-web-build-id"]')?.content ?? '';
-            navigator.serviceWorker.register(`service-worker.js?build=${encodeURIComponent(build)}`)
+            codeCacheChecked
+              .then(() => navigator.serviceWorker.register(`service-worker.js?build=${encodeURIComponent(build)}&v=${codeCache}`))
               .then(() => Promise.all([navigator.serviceWorker.ready, ...preloaded]))
               .then(([registration]) => registration.active?.postMessage({
                 keep: [...new Set([
@@ -1256,8 +1284,10 @@
           window.dispatchEvent(new CustomEvent('cellucid-code-load-failed', { detail: { entry, error } }));
         });
       };
-      if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, { once: true });
-      else start();
+      codeCacheChecked.then(() => {
+        if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, { once: true });
+        else start();
+      });
     })();
   </script>
 
@@ -1429,12 +1459,12 @@
   <link rel="preload" as="style" href="assets/css/components/_state.css?v=df739634ceb5" />
   <link rel="preload" as="style" href="assets/css/components/_library.css?v=73ca11a8c2f7" />
   <link rel="preload" as="style" href="assets/css/components/_agents.css?v=ba2f61433114" />
-  <link rel="preload" as="style" href="assets/css/layouts/_index.css?v=1527e9c76a42" />
+  <link rel="preload" as="style" href="assets/css/layouts/_index.css?v=ed460304b9d0" />
   <link rel="preload" as="style" href="assets/css/layouts/_app.css?v=c5f098d048d1" />
-  <link rel="preload" as="style" href="assets/css/layouts/_page.css?v=467569f78436" />
+  <link rel="preload" as="style" href="assets/css/layouts/_page.css?v=54618d48a83a" />
   <link rel="preload" as="style" href="assets/css/layouts/_responsive.css?v=f22d4de6962e" />
   <link rel="preload" as="style" href="assets/css/layouts/_print.css?v=99e66148fc48" />
-  <link rel="stylesheet" href="assets/css/main.css?v=ad3b699499c3" />
+  <link rel="stylesheet" href="assets/css/main.css?v=ee852f68b47b" />
 
   <!--
     CELLUCID_STYLE_GATE

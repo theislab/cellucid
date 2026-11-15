@@ -274,10 +274,9 @@ test('the page waits on the person while a sign-in step, the picker or a choice 
   assert.equal(isWaitingOnPerson(), false);
   assert.deepEqual(heard, [false, true, false]);
   stop();
-  // Every wait on the person registers: the sign-in steps (held in source-sign-in-contract),
-  // Google's picker and an R file's question which object to open.
+  // Every wait on the person registers: the sign-in steps, Google's picker among them (held in
+  // source-sign-in-contract), and an R file's question which object to open.
   const read = path => readFile(new URL(`../assets/js/${path}`, import.meta.url), 'utf8');
-  assert.match(await read('data/sources/auth/google.js'), /return whileWaitingOnPerson\(new Promise\(\(resolve, reject\) => \{\n\s+const view = new pickerApi\.DocsView/);
   assert.match(await read('data/opening-progress.js'), /choose: \(\{ question, options \}\) => whileWaitingOnPerson\(/);
   // The startup owner listens by default, and a data link's step says what it does.
   assert.match(await read('app/startup-phase.js'), /const personWaits = options\.personWaits \?\? onWaitingOnPerson;/);

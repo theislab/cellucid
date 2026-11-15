@@ -27,8 +27,11 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import {
+  BROWSER_TEST_ISOLATED_VARIABLE,
   BROWSER_TEST_PORT_VARIABLE,
   BROWSER_TEST_SAMPLE_PORT_VARIABLE,
+  ISOLATION_COOKIE,
+  ISOLATION_HEADERS,
 } from '../scripts/browser-test-ports.mjs';
 
 const REPOSITORY_ROOT = fileURLToPath(new URL('..', import.meta.url));
@@ -56,12 +59,13 @@ async function reservePortPair() {
   return ports;
 }
 
-async function startServer() {
+async function startServer(environment = {}) {
   const [port, samplePort] = await reservePortPair();
   const child = spawn(process.execPath, [SERVER_SCRIPT], {
     cwd: REPOSITORY_ROOT,
     env: {
       ...process.env,
+      ...environment,
       [BROWSER_TEST_PORT_VARIABLE]: String(port),
       [BROWSER_TEST_SAMPLE_PORT_VARIABLE]: String(samplePort),
     },
@@ -252,6 +256,55 @@ test('the CORS port serves every file of a dataset as its bytes; the application
   const site = await fetch(`http://${HOST}:${server.port}/${classes}/cells.loom`, { cache: 'no-store' });
   assert.equal(site.status, 415, 'the site port types only what the site serves');
   await site.arrayBuffer();
+});
+
+test('the application port answers under the isolation headers as the run or one browser says, whatever it answers; a page the site serves without them and the dataset port never do', async t => {
+  /** The isolation headers of an answer, by name: the ones it carries. */
+  const isolationOf = response => Object.fromEntries(Object.keys(ISOLATION_HEADERS)
+    .filter(name => response.headers.has(name))
+    .map(name => [name, response.headers.get(name)]));
+  const ask = async (url, init = {}) => {
+    const response = await fetch(url, { cache: 'no-store', ...init });
+    await response.arrayBuffer();
+    return response;
+  };
+  const cookie = value => ({ headers: { Cookie: `theme=dark; ${ISOLATION_COOKIE}=${value}` } });
+  // Every kind of answer: the page, a worker's script, a part of a file, a
+  // HEAD, a file that is not there, a method refused.
+  const answers = (origin, init) => Promise.all([
+    ask(`${origin}/`, init),
+    ask(`${origin}/assets/workers/scripts.js`, init),
+    ask(`${origin}/favicon.ico`, { ...init, headers: { ...init?.headers, Range: 'bytes=0-9' } }),
+    ask(`${origin}/index.html`, { ...init, method: 'HEAD' }),
+    ask(`${origin}/no-such-file.js`, init),
+    ask(`${origin}/`, { ...init, method: 'POST' }),
+  ]);
+
+  for (const isolated of [false, true]) {
+    const server = await startServer({ [BROWSER_TEST_ISOLATED_VARIABLE]: isolated ? '1' : '0' });
+    t.after(() => {
+      server.child.kill('SIGKILL');
+    });
+    const origin = `http://${HOST}:${server.port}`;
+    const served = isolated ? ISOLATION_HEADERS : {};
+    const other = isolated ? {} : ISOLATION_HEADERS;
+    // As the run is served; a browser's cookie serves it the other way, or the same.
+    for (const response of await answers(origin)) assert.deepEqual(isolationOf(response), served, `${response.url} ${response.status}`);
+    for (const response of await answers(origin, cookie(isolated ? '0' : '1'))) assert.deepEqual(isolationOf(response), other, `${response.url} ${response.status}`);
+    for (const response of await answers(origin, cookie(isolated ? '1' : '0'))) assert.deepEqual(isolationOf(response), served, `${response.url} ${response.status}`);
+    // The pages the inventory names as served without the headers, and a
+    // dataset host, under neither.
+    const inventory = await (await fetch(`${origin}/cellucid-web-assets.json`, { cache: 'no-store' })).json();
+    for (const path of inventory.pages_without_isolation_headers) {
+      const page = await ask(`${origin}/${path}`, cookie('1'));
+      assert.equal(page.status, 200, path);
+      assert.deepEqual(isolationOf(page), {}, path);
+    }
+    const dataset = await ask(`http://${HOST}:${server.samplePort}/index.html`, cookie('1'));
+    assert.deepEqual(isolationOf(dataset), {});
+    assert.equal(dataset.headers.get('access-control-allow-origin'), '*');
+    server.child.kill('SIGKILL');
+  }
 });
 
 test('the server still refuses to start on an address it cannot take', async t => {

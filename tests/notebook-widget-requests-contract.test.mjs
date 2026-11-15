@@ -95,6 +95,7 @@ async function renderedWidget(t, source, state = {}) {
   });
   let probes = 0;
   return {
+    frame,
     page,
     answers,
     /**
@@ -128,6 +129,13 @@ test('the Python and R packages ship the same widget front end', () => {
 });
 
 for (const { repository, file } of COPIES) {
+  test(`${repository}: the app's frame is allowed to be cross-origin isolated where the notebook's page is`, async t => {
+    const { frame } = await renderedWidget(t, file);
+    // A frame is isolated only when the page around it is and allows it this
+    // feature; without the word the app in an isolated notebook page has no shared memory.
+    assert.equal(frame.allow.split(';').map(feature => feature.trim()).includes('cross-origin-isolated'), true);
+  });
+
   test(`${repository}: requests of one task go to the kernel as one message at once, whatever is still unanswered; one withdrawn before it went is never sent`, async t => {
     const widget = await renderedWidget(t, file);
     const ask = id => widget.page.postMessage({ t: 'fetch', id, method: 'GET', path: `p${id}`, range: null });

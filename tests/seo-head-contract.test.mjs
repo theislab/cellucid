@@ -263,11 +263,13 @@ test('the Content-Security-Policy allows exactly the import map, the boot script
   );
 });
 
-test('the Content-Security-Policy adds only Google Analytics, sign-in and its file picker to scripts, by exact path, and frames', () => {
+test('the Content-Security-Policy adds only Google Analytics to scripts, by exact path, and frames no other site', () => {
   const policy = only(/<meta http-equiv="Content-Security-Policy" content="([\s\S]*?)" \/>/g, INDEX, 'CSP');
   const directive = name => only(new RegExp(`\\b${name} ([^;]+);`, 'g'), policy, name).trim().split(/\s+/);
   // By path, never a whole host: a Google host also serves scripts anyone
-  // can publish there (Tag Manager containers, JSONP endpoints).
+  // can publish there (Tag Manager containers, JSONP endpoints). Google's
+  // sign-in and file picker run in a window of their own, under its own
+  // policy (source-sign-in-contract holds that one), never in this page.
   assert.deepEqual(
     directive('script-src').filter(source => !source.startsWith("'sha256-")),
     [
@@ -275,32 +277,16 @@ test('the Content-Security-Policy adds only Google Analytics, sign-in and its fi
       // The WebAssembly decoders compile (assets/wasm/codecs.wasm); no JavaScript is evaluated.
       "'wasm-unsafe-eval'",
       'https://www.googletagmanager.com/gtag/',
-      'https://accounts.google.com/gsi/',
-      'https://apis.google.com/js/api.js',
-      'https://apis.google.com/_/scs/',
     ]
   );
-  // Every script the app loads from Google is one those paths allow.
-  const google = readFileSync(new URL('../assets/js/data/sources/auth/google.js', import.meta.url), 'utf8');
+  // The one script the app loads from another site is one that path allows.
   const gaInit = readFileSync(new URL('../assets/js/app/ui/core/ga-init.js', import.meta.url), 'utf8');
-  const loaded = [
-    ...[...google.matchAll(/_SCRIPT_URL = '([^']+)'/g)].map(match => match[1]),
-    /`(https:\/\/www\.googletagmanager\.com\/gtag\/js)\?id=/.exec(gaInit.replace(/\s+/g, ''))?.[1],
-  ];
-  assert.equal(loaded.length, 3);
-  for (const url of loaded) {
-    assert.ok(
-      directive('script-src').some(source => (source.endsWith('/') ? url.startsWith(source) : url === source)),
-      `${url} is allowed by the policy`
-    );
-  }
+  const tag = /`(https:\/\/www\.googletagmanager\.com\/gtag\/js)\?id=/.exec(gaInit.replace(/\s+/g, ''))?.[1];
+  assert.ok(tag !== undefined && directive('script-src').some(source => tag.startsWith(source)), 'the analytics tag is allowed by the policy');
   assert.deepEqual(directive('form-action'), ["'none'"]);
   assert.deepEqual(directive('object-src'), ["'none'"]);
   assert.deepEqual(directive('base-uri'), ["'none'"]);
-  assert.deepEqual(
-    directive('frame-src'),
-    ["'self'", 'https://accounts.google.com', 'https://docs.google.com', 'https://drive.google.com']
-  );
+  assert.deepEqual(directive('frame-src'), ["'self'"]);
 });
 
 test('crawlable text says what Cellucid is and links out without taking Tab stops', () => {

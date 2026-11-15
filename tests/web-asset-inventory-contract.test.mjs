@@ -15,6 +15,7 @@ import test, { after } from 'node:test';
 
 import {
   assertPortableAssetPath,
+  PAGES_WITHOUT_ISOLATION_HEADERS,
   STAMPED_BUILD_ID_PATTERN,
   buildWebAssetInventory,
   computeBuildDigest,
@@ -251,7 +252,7 @@ test('web inventory binds exact bytes to the single index build id', async () =>
   });
   assert.deepEqual(
     Object.keys(inventory),
-    ['version', 'build_id', 'assets']
+    ['version', 'build_id', 'pages_without_isolation_headers', 'assets']
   );
   assert.equal(inventory.version, 1);
   assert.equal(inventory.build_id, 'build-1');
@@ -279,6 +280,19 @@ test('web inventory binds exact bytes to the single index build id', async () =>
     inventory.assets[3].content_type,
     'application/javascript; charset=utf-8'
   );
+
+  // The pages a host serves without the isolation headers are declared once,
+  // in the generator; the inventory names the declared ones it ships (a
+  // declared page a tree does not hold is not served at all).
+  const pathsOf = ({ assets }) => assets.map(asset => asset.path);
+  for (const path of PAGES_WITHOUT_ISOLATION_HEADERS) assert.equal(pathsOf(inventory).includes(path), false);
+  assert.deepEqual(inventory.pages_without_isolation_headers, []);
+  const declared = paths => buildWebAssetInventory({ rootDir, paths: pathsOf(inventory), unisolatedPages: paths });
+  assert.deepEqual(
+    (await declared(['terms.html', 'assets/auth/absent.html', 'privacy.html', 'terms.html'])).pages_without_isolation_headers,
+    ['privacy.html', 'terms.html']
+  );
+  await assert.rejects(declared(['service-worker.js']), /Only a page is served without the isolation headers/);
 
   const serialized = serializeWebAssetInventory(inventory);
   assert.equal(serialized.at(-1), 0x0a);
@@ -529,13 +543,18 @@ test('a stylesheet names what it imports and uses by their bytes, and a page pre
   );
 });
 
-test('a page with a boot script starts its sources on this machine and its bundle anywhere else', async () => {
-  const versions = new Map([['assets/js/app/main.js', 'aaaaaaaaaaaa']]);
+test('a page with a boot script starts its sources on this machine and its bundle anywhere else, under no service worker of other code than its build ships', async () => {
+  const versions = new Map([['assets/js/app/main.js', 'aaaaaaaaaaaa'], ['service-worker.js', 'cccccccccccc']]);
   const page = { entry: 'assets/page/main.ABCDEFGH.js', preload: ['assets/page/chunk.IJKLMNOP.js'] };
   const html = '<head><script type="importmap"></script><script id="cellucid-page-boot"></script></head>';
   const stamped = stampPage({ html, pagePath: 'index.html', versions, page });
   const boot = /<script id="cellucid-page-boot">([\s\S]*?)<\/script>/.exec(stamped)[1];
-  assert.equal(boot, renderPageBoot(page));
+  assert.equal(boot, renderPageBoot({ ...page, codeCache: 'cccccccccccc' }));
+  // The code cache is named by its bytes: a page cannot be stamped without them.
+  assert.throws(
+    () => stampPage({ html, pagePath: 'index.html', versions: new Map([['assets/js/app/main.js', 'aaaaaaaaaaaa']]), page }),
+    /content version of service-worker\.js/
+  );
   assert.match(boot, /\["localhost","127\.0\.0\.1","\[::1\]"\]\.includes\(location\.hostname\)/);
   assert.match(boot, /"assets\/page\/main\.ABCDEFGH\.js",\s*"assets\/page\/chunk\.IJKLMNOP\.js"/);
   assert.match(boot, /thisMachine \? "assets\/js\/app\/main\.js" : bundle\[0\]/);
@@ -555,17 +574,27 @@ test('a page with a boot script starts its sources on this machine and its bundl
 
   // Run in a page of either kind: what it preloads, what it imports, and the
   // code cache it registers once the page has loaded, and the files it names
-  // to keep once every startup file is in.
-  const run = async (hostname, { styleLoadFailed = false } = {}) => {
+  // to keep once every startup file is in. `registeredBefore`: the service
+  // worker already registered for the site, by its script's address;
+  // `controlled`: whether it controls this page; `serviceWorkers`: false
+  // where the browser refuses them to the page.
+  const run = async (hostname, {
+    styleLoadFailed = false, registeredBefore = null, controlled = false, serviceWorkers = true,
+  } = {}) => {
     const appended = [];
     const imported = [];
     const registered = [];
     const posted = [];
     const failures = [];
+    const unregistered = [];
+    let reloads = 0;
+    // What the page had started when the worker was unregistered.
+    let startedAtUnregister = null;
     const listeners = new Map();
     const windowListeners = new Map();
+    const worker = registeredBefore === null ? null : { scriptURL: `https://${hostname}/${registeredBefore}` };
     const scope = {
-      location: { hostname },
+      location: { hostname, reload: () => { reloads += 1; } },
       document: {
         baseURI: `https://${hostname}/`,
         readyState: 'loading',
@@ -586,12 +615,26 @@ test('a page with a boot script starts its sources on this machine and its bundl
       },
       window: { dispatchEvent: event => failures.push(event), addEventListener: (type, listener) => windowListeners.set(type, listener) },
       navigator: {
-        serviceWorker: {
-          register: url => {
-            registered.push(url);
-            return Promise.resolve();
-          },
-          ready: Promise.resolve({ active: { postMessage: message => posted.push(message) } }),
+        get serviceWorker() {
+          if (!serviceWorkers) throw new DOMException('The operation is insecure.', 'SecurityError');
+          return {
+            controller: controlled ? worker : null,
+            getRegistration: async () => (worker === null ? undefined : {
+              installing: null,
+              waiting: null,
+              active: worker,
+              unregister: async () => {
+                unregistered.push(worker.scriptURL);
+                startedAtUnregister = [...imported];
+                return true;
+              },
+            }),
+            register: url => {
+              registered.push(url);
+              return Promise.resolve();
+            },
+            ready: Promise.resolve({ active: { postMessage: message => posted.push(message) } }),
+          };
         },
       },
       performance: { getEntriesByType: () => [{ name: `https://${hostname}/assets/css/main.css?v=0123456789ab` }, { name: `https://${hostname}/assets/page/chunk.IJKLMNOP.js` }] },
@@ -608,10 +651,12 @@ test('a page with a boot script starts its sources on this machine and its bundl
       },
     };
     new Function(...Object.keys(scope), boot.replace('import(entry)', 'importModule(entry)'))(...Object.values(scope));
-    assert.deepEqual(imported, [], 'nothing is imported before the document is parsed');
-    listeners.get('DOMContentLoaded')();
-    windowListeners.get('load')?.();
     const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+    // The registered worker is looked at first; the page's code waits for that.
+    await settle();
+    assert.deepEqual(imported, [], 'nothing is imported before the document is parsed');
+    listeners.get('DOMContentLoaded')?.();
+    windowListeners.get('load')?.();
     await settle();
     // Nothing is named while a startup file is still arriving; a file that
     // failed is named too (the worker refuses what is not there).
@@ -628,8 +673,13 @@ test('a page with a boot script starts its sources on this machine and its bundl
       postedBefore: [beforeAllIn, withOneIn],
       kept: posted.map(message => message.keep),
       failures,
+      unregistered,
+      startedAtUnregister,
+      reloads,
     };
   };
+  const untouched = { unregistered: [], startedAtUnregister: null, reloads: 0 };
+  const CODE_CACHE = 'service-worker.js?build=2026-10-29.0123abcd&v=cccccccccccc';
   assert.deepEqual(await run('localhost'), {
     preloaded: [],
     imported: ['https://localhost/assets/js/app/main.js'],
@@ -637,11 +687,13 @@ test('a page with a boot script starts its sources on this machine and its bundl
     postedBefore: [0, 0],
     kept: [],
     failures: [],
+    ...untouched,
   });
-  assert.deepEqual(await run('www.cellucid.com'), {
+  const deployed = {
     preloaded: ['modulepreload assets/page/main.ABCDEFGH.js', 'modulepreload assets/page/chunk.IJKLMNOP.js'],
     imported: ['https://www.cellucid.com/assets/page/main.ABCDEFGH.js'],
-    registered: ['service-worker.js?build=2026-10-29.0123abcd'],
+    // At an address naming this page's build and the worker's own bytes.
+    registered: [CODE_CACHE],
     postedBefore: [0, 0],
     // Every startup file, whether or not the page's resource timing has it, then the rest it loaded, once each.
     kept: [[
@@ -650,7 +702,28 @@ test('a page with a boot script starts its sources on this machine and its bundl
       'https://www.cellucid.com/assets/css/main.css?v=0123456789ab',
     ]],
     failures: [],
-  });
+    ...untouched,
+  };
+  assert.deepEqual(await run('www.cellucid.com'), deployed);
+  // A worker of this code, registered by another build's page, stays: the
+  // page starts under it, and registers its own build's once it has loaded.
+  const sameCode = 'service-worker.js?build=2026-10-01.aaaaaaaa&v=cccccccccccc';
+  assert.deepEqual(await run('www.cellucid.com', { registeredBefore: sameCode, controlled: true }), deployed);
+  // A worker of other code answers as its code says: it is unregistered
+  // before the page's code starts, whether or not it controls the page (a
+  // worker's script reaches it either way, and the network once it is
+  // unregistered). The page is not reloaded, and registers its own.
+  for (const otherCode of ['service-worker.js?build=2026-10-01.aaaaaaaa', 'service-worker.js?build=2026-10-01.aaaaaaaa&v=bbbbbbbbbbbb']) {
+    for (const controlled of [true, false]) {
+      assert.deepEqual(
+        await run('www.cellucid.com', { registeredBefore: otherCode, controlled }),
+        { ...deployed, unregistered: [`https://www.cellucid.com/${otherCode}`], startedAtUnregister: [] },
+        `${otherCode} ${controlled ? 'controls' : 'does not control'} the page`
+      );
+    }
+  }
+  // A browser that refuses the page its service workers starts the code, and keeps none.
+  assert.deepEqual(await run('www.cellucid.com', { serviceWorkers: false }), { ...deployed, registered: [], kept: [] });
   // A page whose stylesheet did not load starts no code: it reports the stylesheet.
   const unstyled = await run('www.cellucid.com', { styleLoadFailed: true });
   assert.deepEqual(unstyled.imported, []);
@@ -708,5 +781,19 @@ test('every shipped page and stylesheet names the current bytes of every file it
   assert.deepEqual(
     imports,
     Object.fromEntries(scripts.map(asset => [`./${asset.path}`, `./${asset.path}?v=${asset.sha256.slice(0, 12)}`]))
+  );
+});
+
+test('the window Google sign-in runs in is a page the inventory serves without the isolation headers', async () => {
+  // A host that isolates the app reads this field to know which pages to
+  // leave out. Google's sign-in and picker work only in a window that is not
+  // isolated, so the path the app opens and the field must name one page.
+  const { GOOGLE_WINDOW_PATH } = await import('../assets/js/data/sources/auth/google-window.js');
+  const shipped = JSON.parse(
+    await readFile(new URL('../cellucid-web-assets.json', import.meta.url), 'utf8')
+  );
+  assert.deepEqual(
+    shipped.pages_without_isolation_headers.map(path => `/${path}`),
+    [GOOGLE_WINDOW_PATH]
   );
 });

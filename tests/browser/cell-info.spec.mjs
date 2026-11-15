@@ -220,8 +220,10 @@ test('the hover card in one pane: off it shows nothing; on it names the category
     }, { type, params });
     await dispatch('category.rename', { field: { source: 'obs', key: 'cell_type' }, category, name: label });
     await dispatch('field.rename', { field: { source: 'obs', key: 'cell_type' }, name: fieldName });
-    await page.mouse.move(cell.x - 10, cell.y - 10);
-    await page.mouse.move(cell.x, cell.y, { steps: 3 });
+    // The card follows the pointer's rests: a pause between two steps of the move shows it
+    // for the spot passed, and the next step takes it away until the pointer rests again.
+    // Its words stay in the hidden card, so the card is waited for before anything is read.
+    await hoverAndRest(page, cell);
     const card = page.locator('#cell-info-card');
     await expect(card.locator('.cell-info-value')).toHaveText(label);
     await expect(card.locator('.cell-info-field')).toHaveText(fieldName);
@@ -243,6 +245,7 @@ test('the hover card in one pane: off it shows nothing; on it names the category
     await page.mouse.move(cell.x, cell.y);
     await expect(card.locator('.cell-info-rows dt')).toHaveText([fieldName]);
     await expect(card.locator('.cell-info-rows dd')).toHaveText([label]);
+    await expect(card).toBeVisible();
     for (const part of ['.cell-info-rows dt', '.cell-info-rows dd']) {
       expect(await card.locator(part).evaluate(element => element.scrollWidth <= element.clientWidth), part).toBe(true);
     }

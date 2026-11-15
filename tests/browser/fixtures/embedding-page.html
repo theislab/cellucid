@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>A page that embeds Cellucid</title>
+</head>
+<body>
+  <!--
+    A page that frames the address its `?src=` names, with the permissions a
+    notebook widget gives its viewer (the Python and R packages' widget.js).
+    Served under another host name than the app's, it is a page of another
+    site: the framed app's storage is partitioned from its own windows', and
+    a window the app opens keeps the app as its opener.
+  -->
+  <iframe id="viewer" title="Cellucid" allow="clipboard-write; fullscreen" width="1200" height="680"></iframe>
+  <script>
+    document.getElementById('viewer').src = new URLSearchParams(location.search).get('src');
+  </script>
+</body>
+</html>

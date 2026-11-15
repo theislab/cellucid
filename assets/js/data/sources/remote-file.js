@@ -51,6 +51,7 @@ import { decompressed } from '../../formats/rds/stream.js';
 import { writeVersion } from './identity.js';
 import { noEmbeddingRefusal, tenxEmbeddingHint } from '../anndata/views/refusal.js';
 import { isCancellation } from '../../utils/abort.js';
+import { embedderPolicy } from '../../utils/embedder-policy.js';
 
 /**
  * How much of a file's head a provider reads beside its own request for the
@@ -132,6 +133,17 @@ export function nextStepWithoutTheHost(name, format) {
  * answer (`no-cors`): a host that answers, whatever it answers, is there and
  * refuses to let this site read it (CORS); one that cannot be reached (a
  * mistyped name, no connection, a network that blocks it) fails.
+ *
+ * A page served under `Cross-Origin-Embedder-Policy: require-corp` is
+ * refused an answer it does not read as well, unless the host marks it for
+ * other sites (`Cross-Origin-Resource-Policy`): there a failure is what both
+ * hosts give, and tells nothing. Which page this is, its own policy says
+ * (`utils/embedder-policy.js`: a framed page is bound by the policy without
+ * being isolated, so `crossOriginIsolated` does not), asked only once the
+ * probe has failed.
+ *
+ * @returns {Promise<boolean|null>} true: the host answers; false: it cannot
+ *   be reached; null: this page cannot tell the two apart
  */
 async function hostAnswers(url, signal) {
   try {
@@ -140,8 +152,8 @@ async function hostAnswers(url, signal) {
     return true;
   } catch (error) {
     if (isCancellation(error)) throw error;
-    return false;
   }
+  return (await embedderPolicy({ signal })) === 'require-corp' ? null : false;
 }
 
 /**
@@ -200,7 +212,9 @@ async function readableAgain(other, url, signal) {
  *   host is asked once more without reading its answer (`hostAnswers`): one
  *   that answers does not let other websites read its files (CORS), and the
  *   way on is what can succeed for this file (`nextStepWithoutTheHost`); one
- *   that does not could not be reached.
+ *   that does not could not be reached; and where this page cannot tell the
+ *   two apart (its embedder policy refuses both answers), both are said,
+ *   with both ways on.
  */
 async function hostRefusal({ url, name, format, error, signal, answeredBefore, nextStep = nextStepWithoutTheHost(name, format) }) {
   const status = Number.isInteger(error?.status) ? error.status : null;
@@ -254,11 +268,18 @@ async function hostRefusal({ url, name, format, error, signal, answeredBefore, n
     }
     return fault('refusing');
   }
-  if (await hostAnswers(url, signal)) {
+  const answers = await hostAnswers(url, signal);
+  if (answers === true) {
     return refuse(
       `${host} does not let other websites read its files, so this site cannot read ${name}. ` +
         nextStep,
       DataSourceErrorCode.PERMISSION_DENIED
+    );
+  }
+  if (answers === null) {
+    return refuse(
+      `${host} could not be reached or does not let other websites read it. Check the address. ${nextStep}`,
+      DataSourceErrorCode.NETWORK_ERROR
     );
   }
   return refuse(

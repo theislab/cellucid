@@ -9,6 +9,7 @@
     "test:core": "node scripts/run-web-tests.mjs --core",
     "test:browser": "playwright test",
     "test:browser:smoke": "node scripts/run-browser-smoke.mjs",
+    "test:browser:smoke:other": "node scripts/run-browser-smoke.mjs --served-the-other-way",
     "test:browser:bounded": "node scripts/run-browser-shard-bounded.mjs",
     "test:browser:repeat": "node scripts/run-browser-specs-repeat.mjs",
     "test:live-agents": "CELLUCID_LIVE_AGENTS=1 playwright test tests/browser/live-agents --project=chromium --workers=1",

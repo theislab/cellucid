@@ -3,13 +3,14 @@
 // is, in one sentence, with a next step that can succeed for that file, and
 // the host's own answer under Details. A host that does not let other
 // websites read its files (CORS) is told apart from one that cannot be
-// reached; a file whose format holds no embedding is not answered with
+// reached, where the page can tell (under an embedder policy that refuses
+// both answers it says both); a file whose format holds no embedding is not answered with
 // "download it and open it from your computer", which would be refused too.
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-const { describeRemoteFile } = await import('../assets/js/data/sources/remote-file.js');
+const { describeRemoteFile, nextStepWithoutTheHost } = await import('../assets/js/data/sources/remote-file.js');
 
 /** Answer every request with `answer(url, init)`; restored after the test. */
 function serve(t, answer) {
@@ -174,6 +175,94 @@ test('a host that cannot be reached says to check the address and the connection
     'nonexistent-host-cellucid.invalid could not be reached. Check the address and your connection, then try again.'
   );
   assert.doesNotMatch(error.message, /CORS|Download/);
+});
+
+test('a page whose embedder policy refuses an answer it does not read cannot tell the two apart: it says both, with both ways on', async t => {
+  // The page's own address answers with the policy it is served under; one
+  // host answers the probe (its answer marked for other sites), every other
+  // gives no answer the page may have.
+  const VIEWER = 'https://viewer.example';
+  const policies = new Map([
+    ['/require-corp/', 'require-corp; report-to="default"'],
+    ['/credentialless/', 'credentialless'],
+    ['/no-policy/', null],
+  ]);
+  const location = Object.getOwnPropertyDescriptor(globalThis, 'location');
+  t.after(() => {
+    if (location === undefined) delete globalThis.location;
+    else Object.defineProperty(globalThis, 'location', location);
+  });
+  const servedAt = pathname => Object.defineProperty(globalThis, 'location', {
+    configurable: true,
+    value: { origin: VIEWER, pathname },
+  });
+  let hostOfThePageAnswers = true;
+  const asked = serve(t, (url, init) => {
+    const address = new URL(url);
+    if (address.origin === VIEWER) {
+      if (!hostOfThePageAnswers) throw new TypeError('Failed to fetch');
+      const policy = policies.get(address.pathname);
+      return new Response(null, { status: 200, headers: policy === null ? {} : { 'Cross-Origin-Embedder-Policy': policy } });
+    }
+    if (address.host === 'marked.example' && init.mode === 'no-cors') return new Response(null, { status: 200 });
+    throw new TypeError('Failed to fetch');
+  });
+  const policyRequests = () => asked.filter(request => new URL(request.url).origin === VIEWER);
+  const nextStep = nextStepWithoutTheHost('atlas.h5ad', null);
+
+  // Under `require-corp` a failed probe is what both hosts give: neither
+  // cause is claimed, and the file's own way on is offered beside the address.
+  servedAt('/require-corp/');
+  const untold = await refusalOf('https://lab.example/atlas.h5ad');
+  assert.equal(untold.code, 'NETWORK_ERROR');
+  assert.equal(untold.message.endsWith(nextStep), true);
+  assert.match(untold.message, /^lab\.example /);
+  // The page's policy was asked for after the probe failed, once, without reading the page.
+  assert.deepEqual(policyRequests(), [{ url: `${VIEWER}/require-corp/`, mode: 'cors', method: 'HEAD' }]);
+  assert.equal(asked.findIndex(request => request.mode === 'no-cors') < asked.findIndex(request => request.url === `${VIEWER}/require-corp/`), true);
+  // A page keeps its policy: it is not asked for again.
+  assert.equal((await refusalOf('https://lab.example/other.h5ad')).message, untold.message.replace(nextStep, nextStepWithoutTheHost('other.h5ad', null)));
+  assert.equal(policyRequests().length, 1);
+  // A probe that is answered says what it says on any page, and the policy is not asked for.
+  const cors = await refusalOf('https://marked.example/atlas.h5ad');
+  assert.equal(cors.code, 'PERMISSION_DENIED');
+  assert.equal(cors.message.endsWith(nextStep), true);
+  assert.equal(policyRequests().length, 1);
+
+  // Under any other policy (a page isolated under `credentialless` may have
+  // the answer), or none, a failed probe is a host that cannot be reached.
+  const unreachable = [];
+  for (const pathname of ['/credentialless/', '/no-policy/']) {
+    servedAt(pathname);
+    unreachable.push(await refusalOf('https://lab.example/atlas.h5ad'));
+  }
+  // A page whose own host could not be asked knows no policy, and asks
+  // again the next time: a failure to ask is not kept as an answer.
+  servedAt('/require-corp/asked-later/');
+  policies.set('/require-corp/asked-later/', 'require-corp');
+  hostOfThePageAnswers = false;
+  unreachable.push(await refusalOf('https://lab.example/atlas.h5ad'));
+  hostOfThePageAnswers = true;
+  assert.equal((await refusalOf('https://lab.example/atlas.h5ad')).message, untold.message);
+  // A page that is not a secure context is under no policy, whatever its
+  // host sends: the browser applies none there, and the host is not asked.
+  servedAt('/require-corp/plain-http/');
+  policies.set('/require-corp/plain-http/', 'require-corp');
+  const secure = Object.getOwnPropertyDescriptor(globalThis, 'isSecureContext');
+  t.after(() => {
+    if (secure === undefined) delete globalThis.isSecureContext;
+    else Object.defineProperty(globalThis, 'isSecureContext', secure);
+  });
+  Object.defineProperty(globalThis, 'isSecureContext', { configurable: true, value: false });
+  const askedBefore = policyRequests().length;
+  unreachable.push(await refusalOf('https://lab.example/atlas.h5ad'));
+  assert.equal(policyRequests().length, askedBefore);
+  for (const error of unreachable) {
+    assert.equal(error.code, 'NETWORK_ERROR');
+    assert.equal(error.message, unreachable[0].message);
+    assert.equal(error.message.includes(nextStep), false);
+    assert.notEqual(error.message, untold.message);
+  }
 });
 
 test('a host that answered before and gives no answer while this computer is offline is not said to refuse', async t => {

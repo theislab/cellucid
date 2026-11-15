@@ -1,7 +1,9 @@
 // The code cache (service-worker.js): a deployed page's service worker keeps
 // every file whose address names its bytes and answers later visits from it.
 // These contracts run the worker in a stand-in of its global scope and pin
-// what it answers, what it keeps, what it refuses to keep and what it forgets.
+// what it answers, what it keeps, what it refuses to keep and what it forgets,
+// and that a worker's script leaves it and enters its caches declaring an
+// embedder policy, whatever its host declared when it was fetched.
 
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -20,9 +22,16 @@ function cacheStorage() {
     if (!caches.has(name)) caches.set(name, new Map());
     const entries = caches.get(name);
     return {
-      match: async url => entries.get(url)?.clone(),
+      match: async url => {
+        const kept = entries.get(url);
+        return kept === undefined ? undefined : Object.defineProperty(kept.response.clone(), 'url', { value: kept.address });
+      },
+      // A kept answer keeps the address it had, as a browser's cache does.
       put: async (url, response) => {
-        entries.set(url, new Response(await response.arrayBuffer(), { status: response.status, headers: response.headers }));
+        entries.set(url, {
+          address: response.url,
+          response: new Response(await response.arrayBuffer(), { status: response.status, headers: response.headers }),
+        });
       },
       keys: async () => [...entries.keys()],
     };
@@ -34,7 +43,10 @@ function cacheStorage() {
       keys: async () => [...caches.keys()],
       delete: async name => caches.delete(name),
       match: async url => {
-        for (const entries of caches.values()) if (entries.has(url)) return entries.get(url).clone();
+        for (const name of caches.keys()) {
+          const kept = await open(name).match(url);
+          if (kept !== undefined) return kept;
+        }
         return undefined;
       },
     },
@@ -42,8 +54,9 @@ function cacheStorage() {
 }
 
 /**
- * The worker of `build`, with the network answering from `files` (by URL),
- * each answer once `answering` has resolved.
+ * The worker of `build`, with the network answering from `files` (by URL:
+ * a file's text, or its text and the headers its host sends), each answer
+ * once `answering` has resolved.
  */
 function startWorker({ build, storage = cacheStorage(), files = new Map(), answering = Promise.resolve() }) {
   const listeners = new Map();
@@ -60,8 +73,11 @@ function startWorker({ build, storage = cacheStorage(), files = new Map(), answe
     network.push(url);
     await answering;
     if (!files.has(url)) return Object.assign(new Response('missing', { status: 404 }), {});
-    const response = new Response(files.get(url), { status: 200, headers: { 'content-type': 'text/javascript' } });
+    const file = files.get(url);
+    const response = new Response(file.text ?? file, { status: 200, headers: { 'content-type': 'text/javascript', ...file.headers } });
     Object.defineProperty(response, 'type', { value: 'basic' });
+    // The network's answer has the address it was asked for at.
+    Object.defineProperty(response, 'url', { value: url });
     return response;
   };
   new Function('self', 'caches', 'fetch', 'crypto', 'URLPattern', SOURCE)(
@@ -180,6 +196,79 @@ test('a new build reuses what an earlier one kept and forgets all but the newest
     [...storage.caches.keys()].sort(),
     ['cellucid-code-2026-10-15.22222222', 'cellucid-code-2026-10-29.33333333']
   );
+});
+
+test('a worker\'s script is answered and kept declaring an embedder policy, whenever and however it was kept; no other file is touched', async () => {
+  const POLICY = 'cross-origin-embedder-policy';
+  const reader = `${SCOPE}assets/workers/anndata-reader-worker.0123456789ab.js`;
+  const decode = `${SCOPE}assets/workers/decode-worker.0123456789ab.js`;
+  const figure = `${SCOPE}assets/workers/figure-export-worker.0123456789ab.js`;
+  const pool = `${SCOPE}assets/workers/data-worker.0123456789ab.js`;
+  const gone = `${SCOPE}assets/workers/gunzip-worker.0123456789ab.js`;
+  const chunk = `${SCOPE}assets/page/main.ABCDEFGH.js`;
+  const module = `${SCOPE}assets/js/app/main.js?v=${version('main')}`;
+  const storage = cacheStorage();
+  // As a worker of other code kept an answer: the host's own, with its address.
+  const asKeptBefore = (build, url, text) => storage.api.open(`cellucid-code-${build}`).then(cache =>
+    cache.put(url, Object.defineProperty(
+      new Response(text, { status: 200, headers: { 'content-type': 'text/javascript' } }), 'url', { value: url }
+    )));
+  const keptAt = async (build, url) => (await storage.api.open(`cellucid-code-${build}`)).match(url);
+  const policyKept = async (build, url) => (await keptAt(build, url))?.headers.get(POLICY);
+  const build = '2026-10-29.33333333';
+  const files = new Map([
+    // A host that declares no policy.
+    [reader, 'reader'], [decode, 'decode'], [chunk, 'entry'], [module, 'main'],
+    // A host under a policy of its own.
+    [pool, { text: 'pool', headers: { [POLICY]: 'credentialless' } }],
+  ]);
+  // Kept before, as a host that declared no policy answered them: by an
+  // earlier build's worker, and under this build's name by a worker of
+  // other code.
+  await asKeptBefore('2026-10-15.22222222', figure, 'figure');
+  await asKeptBefore('2026-10-15.22222222', chunk, 'entry');
+  await asKeptBefore(build, decode, 'decode');
+  const worker = startWorker({ build, storage, files });
+
+  // From the network, from an earlier build's cache, from this build's: the
+  // bytes as they are, the policy declared, on the first answer and on the
+  // kept one.
+  for (const [url, text] of [[reader, 'reader'], [figure, 'figure'], [decode, 'decode']]) {
+    for (const visit of ['first', 'next']) {
+      const response = await worker.request(url);
+      assert.equal(response.status, 200, `${url} ${visit}`);
+      assert.equal(response.headers.get(POLICY), 'require-corp', `${url} ${visit}`);
+      assert.equal(response.headers.get('content-type'), 'text/javascript', `${url} ${visit}`);
+      // No address of its own: a worker started from it has the address it
+      // was asked for at, with what its starter hands it.
+      assert.equal(response.url, '', `${url} ${visit}`);
+      assert.equal(await response.text(), text, `${url} ${visit}`);
+    }
+    assert.equal(await policyKept(build, url), 'require-corp', `${url} is kept as it is answered`);
+    assert.equal((await keptAt(build, url)).url, '', `${url} is kept as it is answered`);
+  }
+  assert.deepEqual(worker.network, [reader], 'what was kept before is not fetched again');
+  // Named by the page once it has loaded: kept the same way.
+  await startWorker({ build: '2026-11-05.44444444', storage, files }).keep([reader, chunk]);
+  assert.equal(await policyKept('2026-11-05.44444444', reader), 'require-corp');
+  // A host's own policy stands, answered and kept, without the answer's address.
+  for (const visit of ['first', 'next']) {
+    const response = await worker.request(pool);
+    assert.deepEqual([response.headers.get(POLICY), response.url, await response.text()], ['credentialless', '', 'pool'], visit);
+  }
+  assert.equal(await policyKept(build, pool), 'credentialless');
+  // A worker's script the host does not have is its error, under the policy, and is not kept.
+  const missing = await worker.request(gone);
+  assert.deepEqual([missing.status, missing.headers.get(POLICY)], [404, 'require-corp']);
+  assert.equal(await policyKept(build, gone), undefined);
+  // Any other file is answered and kept as its host answered it: the
+  // network's answer itself, address and all.
+  const fromNetwork = await worker.request(module);
+  assert.deepEqual([fromNetwork.headers.has(POLICY), fromNetwork.url], [false, module]);
+  for (const url of [chunk, module]) {
+    assert.equal((await worker.request(url)).headers.has(POLICY), false, url);
+    assert.equal(await policyKept(build, url), null, url);
+  }
 });
 
 test('when this browser refuses to keep anything, the network answers', async () => {

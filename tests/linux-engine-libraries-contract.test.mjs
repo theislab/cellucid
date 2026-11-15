@@ -157,10 +157,12 @@ test('apt --print-uris and Playwright dry-run output are read as they are printe
 
 test('the Linux browser jobs install the engine libraries through the script, not through apt downloads', () => {
   const workflow = readFileSync(path.join(ROOT, '.github', 'workflows', 'test.yml'), 'utf8');
-  // The browser job anchors the step; the control-walk and viewers jobs repeat it by alias.
+  // The browser job anchors the step; every other job that installs an engine repeats it by alias.
   const step = /- &install-linux-libraries\n\s+name: Install the Linux libraries the selected engine needs\n([\s\S]*?)\n\n/.exec(workflow)?.[1];
   assert.ok(step, 'the step exists');
-  assert.equal((workflow.match(/^\s+- \*install-linux-libraries$/gm) ?? []).length, 2, 'the control-walk and viewers jobs run the same step');
+  const repeated = name => (workflow.match(new RegExp(`^\\s+- \\*${name}$`, 'gm')) ?? []).length;
+  assert.ok(repeated('install-engine') > 0);
+  assert.equal(repeated('install-linux-libraries'), repeated('install-engine'), 'a job that installs an engine installs its libraries by the same step');
   assert.match(step, /run: node scripts\/install-linux-engine-libraries\.mjs \$\{\{ matrix\.browser \}\}/);
   assert.doesNotMatch(workflow, /playwright install-deps/);
 });

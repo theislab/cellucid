@@ -16,13 +16,14 @@
  * token store (`onSignInChange`): it hides once a sign-in expires, and names
  * one made or renewed elsewhere.
  *
- * The button takes the step inside the click, so a sign-in popup opens. It
- * waits while the provider's script loads (Google's), and a step whose
- * attempt did not finish (a window closed, a pop-up blocked) says why and
- * offers the button again: labeled for what the next attempt does ("Use
- * another account" where this account's organization lets only an
- * administrator approve Cellucid), with a link to what to do about it
- * (`help`) beside the line's text.
+ * The button takes the step inside the click, so a sign-in window opens. A
+ * step under way says so and keeps its button, in both places: taking it
+ * again opens the window again, since nothing tells this page that a window
+ * was closed. A step whose attempt did not finish (a pop-up blocked, a
+ * sign-in declined) says why and offers the button again: labeled for what
+ * the next attempt does ("Use another account" where this account's
+ * organization lets only an administrator approve Cellucid), with a link to
+ * what to do about it (`help`) beside the line's text.
  *
  * @module app/source-sign-in-view
  */
@@ -65,10 +66,10 @@ function signedInAccounts() {
   });
 }
 
+/** The one short line a step is said in: what is needed, or, under way, where to go on. */
 function lineText(step) {
   if (step.problem !== null) return `${step.text} ${step.problem}`;
-  if (!step.ready) return `${step.text} Getting the sign-in ready…`;
-  if (step.working) return `${step.text} Finish signing in in the window that opened.`;
+  if (step.working) return 'Finish in the window that opened.';
   return step.text;
 }
 
@@ -86,7 +87,7 @@ export function showSourceSignIn({ notifications, documentRef = document, steps 
   const help = documentRef.getElementById('data-sign-in-help');
   const hasLine = line !== null && text !== null && button !== null;
   let shown = null;
-  /** The notification each step is shown in, and the words it was shown with. */
+  /** The notification each step is shown in, the words it was shown with, and whether its button was taken. */
   const notices = new Map();
 
   const onClick = () => {
@@ -123,14 +124,12 @@ export function showSourceSignIn({ notifications, documentRef = document, steps 
       if (accounts.length === 0) return;
       text.textContent = `Signed in to ${accounts.map(account => account.name).join(' and ')}`;
       button.textContent = 'Sign out';
-      button.disabled = false;
       if (tooltip !== null && tooltip.dataset.infoTip !== accounts[0].tip) renderInfoTip(tooltip, accounts[0].tip);
       return;
     }
     line.hidden = false;
     text.textContent = lineText(step);
     button.textContent = step.action;
-    button.disabled = !step.ready;
     const tip = ACCOUNTS[step.account]?.tip ?? null;
     if (tooltip !== null && tip !== null && tooltip.dataset.infoTip !== tip) renderInfoTip(tooltip, tip);
   }
@@ -143,20 +142,30 @@ export function showSourceSignIn({ notifications, documentRef = document, steps 
       if (notifications.hasNotification(notice.id)) notifications.dismiss(notice.id);
     }
     for (const step of list) {
-      // Shown once its button works; shown again when an attempt did not finish.
-      if (!step.ready || step.working) continue;
-      const message = step.problem === null ? step.text : `${step.text} ${step.problem}`;
+      // The line's words, shown again whenever they change, and again once
+      // its own button was taken (which dismisses a notification): a step
+      // under way stays one click away, since nothing tells this page that
+      // its window was closed.
+      const message = lineText(step);
       const notice = notices.get(step.id);
-      if (notice !== undefined && notice.message === message) continue;
+      if (notice !== undefined && notice.message === message && !notice.taken) continue;
       if (notice !== undefined && notifications.hasNotification(notice.id)) notifications.dismiss(notice.id);
-      notices.set(step.id, {
+      const shownNotice = {
         message,
+        taken: false,
         id: notifications.info(message, {
           category: 'connectivity',
           duration: 0,
-          action: { label: step.action, run: () => steps.run(step.id) },
+          action: {
+            label: step.action,
+            run: () => {
+              shownNotice.taken = true;
+              steps.run(step.id);
+            },
+          },
         }),
-      });
+      };
+      notices.set(step.id, shownNotice);
     }
   }
 

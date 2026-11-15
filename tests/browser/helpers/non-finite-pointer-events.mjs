@@ -54,8 +54,14 @@ export async function watchNonFinitePointerEvents(context) {
   if (watched.has(context)) return;
   watched.add(context);
   await context.addInitScript(() => {
-    const seen = [];
-    Object.defineProperty(window, '__cellucidNonFinitePointerEvents', { value: seen });
+    // A window a page opens on its own site keeps the window object of the
+    // empty page it starts on (HTML reuses it for a page of the same origin).
+    // Where this script ran for that empty page too, it runs twice on one
+    // object: the list is made once, and never redefined.
+    const seen = window.__cellucidNonFinitePointerEvents ?? [];
+    if (!Object.hasOwn(window, '__cellucidNonFinitePointerEvents')) {
+      Object.defineProperty(window, '__cellucidNonFinitePointerEvents', { value: seen });
+    }
     const describe = element => (element instanceof Element
       ? `${element.localName}${element.id === '' ? '' : `#${element.id}`}`
       : String(element));

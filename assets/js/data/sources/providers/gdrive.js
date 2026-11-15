@@ -22,15 +22,18 @@
  *   public or not.
  * - **Signed in, and the file not granted yet** (a `drive.file` sign-in
  *   reads only the files the person chose for Cellucid, so Google answers
- *   any other file, public or not, "not found"): Google's file picker opens
- *   at once, already showing the file; one click on Select grants it and it
- *   is read with the sign-in, which Google never holds back. Nobody signed
- *   in is asked to sign in. Closed without choosing, a public file is read
- *   with the key unless Google holds it back now.
+ *   any other file, public or not, "not found"): "Choose this file in
+ *   Google's picker. [Open Google's picker]". The click opens Google's
+ *   window (`auth/google.js`) with the picker already
+ *   showing the file; one click on Select grants it and it is read with the
+ *   sign-in, which Google never holds back. Nobody signed in is asked to
+ *   sign in. Closed without choosing, a public file is read with the key
+ *   unless Google holds it back now.
  * - **Private, shared with the person:** "Private file on Google Drive.
- *   [Sign in to Google]". The click signs in (scope `drive.file`, which
- *   grants only the files the person chooses for Cellucid) and Google's file
- *   picker opens already showing the file: one click on Select grants it.
+ *   [Sign in to Google]". The click opens Google's window, which signs in
+ *   (scope `drive.file`, which grants only the files the person chooses for
+ *   Cellucid) and then, in the same window, shows Google's file picker on
+ *   the file when it is not granted yet: one click on Select grants it.
  *   Granted once, it opens straight away next time. Reads carry the token,
  *   which the page renews with one click when it expires (`sources/access.js`).
  *
@@ -455,8 +458,30 @@ export function createDriveProvider({ google = null } = {}) {
   }
 
   /**
-   * Open a file signed in: granted already, or granted now in Google's file
-   * picker.
+   * One question of Drive about a file, with a sign-in: `{answer, head}` (its
+   * item and its first bytes) when the sign-in reads it; `'expired'` when
+   * Google refused the sign-in, which is forgotten here; `'private'` when
+   * the sign-in does not read the file (not granted to Cellucid yet, or not
+   * shared with the account). Any other answer is the file's failure, thrown.
+   */
+  async function askSignedIn(id, resourceKey, token, signal) {
+    const request = ask(id, resourceKey, token, signal);
+    const answer = await request.answer;
+    if (answer.ok) return { answer, head: request.head };
+    request.stop(cancelled('superseded', 'The file is not readable yet.'));
+    if (answer.status === 401) {
+      auth().refused(token);
+      return 'expired';
+    }
+    if (!isPrivateAnswer(answer)) throw driveFailure(answer, id);
+    return 'private';
+  }
+
+  /**
+   * Open a file signed in: granted already, or signed in for and granted
+   * now, in Google's window (`auth/google.js` `inWindow`): one click opens
+   * it, and it signs in, shows Google's file picker, or both, as the file
+   * needs.
    *
    * @param {string} id - The file's id
    * @param {string|null} resourceKey - Its resource key, when its link has one
@@ -465,74 +490,105 @@ export function createDriveProvider({ google = null } = {}) {
    * @param {{text: string, notGrantedTo?: string|null, readPublic?: (() => Promise<Object|null>)|null}} reasons
    *   `text`: why a sign-in is asked for, when nobody is signed in;
    *   `notGrantedTo`: the token Google just answered "not found" for this
-   *   file (not granted to Cellucid yet), so with it the picker opens at once;
-   *   `readPublic()`: the file is public, and read with the key when the
-   *   picker is closed without choosing it (null when Google holds it back
-   *   now)
+   *   file (not granted to Cellucid yet), so with it the picker is offered
+   *   at once; `readPublic()`: the file is public, and read with the key
+   *   when the picker is closed without choosing it (null when Google holds
+   *   it back now)
    */
   async function openSignedIn(id, resourceKey, signal, onStep, { text, notGrantedTo = null, readPublic = null }) {
     const google = auth();
-    let token = google.validToken();
-    if (token === null) {
-      onStep?.('Waiting for you to sign in to Google');
-      token = await google.authorize({ kind: 'sign-in', text, signal });
+    const read = granted => describe(
+      id, resourceKey, granted.answer.body ?? {}, granted.head,
+      () => signedAccess(id, resourceKey, granted.answer.body ?? {}), signal, onStep
+    );
+    // Signed in, and perhaps granted already: asked with no window.
+    const held = google.validToken();
+    /** @type {'signed-out'|'expired'|'private'} */
+    let needs = held === null ? 'signed-out' : 'private';
+    if (held !== null && held !== notGrantedTo) {
+      onStep?.('Reading the file\'s details on Google Drive');
+      const asked = await askSignedIn(id, resourceKey, held, signal);
+      if (typeof asked !== 'string') return read(asked);
+      needs = asked;
     }
-    let picked = false;
-    let granted = token !== notGrantedTo;
-    for (;;) {
-      if (granted) {
-        onStep?.('Reading the file\'s details on Google Drive');
-        const request = ask(id, resourceKey, token, signal);
-        const answer = await request.answer;
-        if (answer.ok) {
-          return describe(id, resourceKey, answer.body ?? {}, request.head, () => signedAccess(id, resourceKey, answer.body ?? {}), signal, onStep);
+    // What the window ends with is told apart here, outside the step: only
+    // a sign-in that did not finish offers the step's button again.
+    const outcome = /** @type {{granted?: Object, failed?: unknown, notPicked?: unknown}} */ (await google.inWindow({
+      kind: needs === 'private' ? 'pick' : needs === 'expired' ? 'expired' : 'sign-in',
+      text: needs === 'private'
+        ? 'Choose this file in Google\'s picker.'
+        : needs === 'expired' ? 'Google sign-in expired.' : text,
+      subject: id,
+      signal,
+    }, async googleWindow => {
+      let token = google.validToken();
+      let notGranted = needs === 'private';
+      let picked = false;
+      for (;;) {
+        if (token === null) {
+          onStep?.('Waiting for you to sign in to Google');
+          token = await googleWindow.signIn();
         }
-        request.stop(cancelled('superseded', 'The file is not readable yet.'));
-        if (answer.status === 401) {
-          google.refused(token);
-          onStep?.('Waiting for you to sign in to Google again');
-          token = await google.authorize({ kind: 'expired', text: 'Google sign-in expired.', signal });
-          continue;
+        if (!notGranted) {
+          onStep?.('Reading the file\'s details on Google Drive');
+          let asked;
+          try {
+            asked = await askSignedIn(id, resourceKey, token, signal);
+          } catch (error) {
+            return { failed: error };
+          }
+          if (typeof asked !== 'string') return { granted: asked };
+          if (asked === 'expired') {
+            token = null;
+            continue;
+          }
+          if (picked) {
+            return {
+              failed: refusal(
+                'Your Google account cannot open this file: it was not shared with you, or the link is wrong. ' +
+                'Ask its owner to share it with your Google account.',
+                DataSourceErrorCode.PERMISSION_DENIED,
+                { id }
+              ),
+            };
+          }
         }
-        if (!isPrivateAnswer(answer)) throw driveFailure(answer, id);
-        if (picked) {
-          throw refusal(
-            'Your Google account cannot open this file: it was not shared with you, or the link is wrong. ' +
-            'Ask its owner to share it with your Google account.',
-            DataSourceErrorCode.PERMISSION_DENIED,
-            { id }
-          );
+        notGranted = false;
+        // Not granted to Cellucid yet: Google's picker, already on this file.
+        onStep?.('Choose the file in Google\'s file picker (Select) to let Cellucid read it');
+        let chosen;
+        try {
+          chosen = await googleWindow.pick(id);
+        } catch (error) {
+          if (error?.code !== 'NOT_PICKED') throw error;
+          return { notPicked: error };
+        }
+        picked = true;
+        if (chosen !== id) {
+          return {
+            failed: refusal(
+              'A different file was chosen in Google\'s file picker. Choose the file the link names.',
+              DataSourceErrorCode.VALIDATION_ERROR,
+              { id }
+            ),
+          };
         }
       }
-      granted = true;
-      // Not granted to Cellucid yet: Google's picker, already on this file.
-      onStep?.('Choose the file in Google\'s file picker (Select) to let Cellucid read it');
-      let chosen;
-      try {
-        chosen = await google.pick(id, { signal });
-      } catch (error) {
-        if (signal?.aborted || readPublic === null || error?.code !== 'NOT_PICKED') throw error;
-        // Closed without choosing it: a public file is read with the key,
-        // unless Google holds its downloads back now.
-        onStep?.('Reading the file\'s details on Google Drive');
-        const file = await readPublic();
-        if (file !== null) return file;
-        throw refusal(
-          `${HELD_BACK} Choose the file in Google's file picker to read it with your Google account, or try ` +
-          'again in a few minutes.',
-          DataSourceErrorCode.NETWORK_ERROR,
-          { id }
-        );
-      }
-      picked = true;
-      if (chosen !== id) {
-        throw refusal(
-          'A different file was chosen in Google\'s file picker. Choose the file the link names.',
-          DataSourceErrorCode.VALIDATION_ERROR,
-          { id }
-        );
-      }
-    }
+    }));
+    if (outcome.granted !== undefined) return read(outcome.granted);
+    if (outcome.failed !== undefined) throw outcome.failed;
+    // The picker was closed without the file: a public one is read with the
+    // key, unless Google holds its downloads back now.
+    if (readPublic === null) throw outcome.notPicked;
+    onStep?.('Reading the file\'s details on Google Drive');
+    const file = await readPublic();
+    if (file !== null) return file;
+    throw refusal(
+      `${HELD_BACK} Choose the file in Google's file picker to read it with your Google account, or try ` +
+      'again in a few minutes.',
+      DataSourceErrorCode.NETWORK_ERROR,
+      { id }
+    );
   }
 
   async function signIn() {
@@ -643,8 +699,6 @@ export function createDriveProvider({ google = null } = {}) {
             { input: value }
           );
       }
-      // Google's scripts load while the person reads the step.
-      google.loadScripts().catch(() => {});
       return opened(await openSignedIn(id, resourceKey, signal, onStep, {
         text: answer.ok ? 'Google Drive sends this file only with a Google sign-in for now.' : 'Private file on Google Drive.',
         notGrantedTo,

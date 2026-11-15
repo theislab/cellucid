@@ -2,7 +2,7 @@
    when it is the whole screen:
 
    - the standalone pages (404.html, privacy.html, terms.html,
-     accessibility.html, assets/auth/callback.html):
+     accessibility.html, assets/auth/callback.html, assets/auth/google.html):
      `body.page` > `main.page-screen`, on the viewer's backdrop, scrolling on a
      short screen;
    - the startup failure screen inside the app: `.page-screen.page-screen-fixed`

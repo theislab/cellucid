@@ -1,17 +1,20 @@
 /**
  * The page Microsoft's sign-in returns to (`assets/auth/callback.html`). It
- * hands the authorization code and `state` to the Cellucid tab that opened
- * the sign-in, over a `BroadcastChannel` (Microsoft's pages may cut a popup
- * off from its opener), removes them from its own address, and closes once
- * that tab answers that it received them: the tab takes a window that closed
- * before then for a sign-in that did not finish. It keeps nothing, loads
+ * hands Microsoft's answer, the authorization code or an error, to the
+ * Cellucid tab that opened the sign-in, over the attempt's link
+ * (`window-link.js`): the `state` in its address names the link, the tab
+ * asks for the answer, and this window closes once the tab ends the link. It
+ * speaks on the link's channel only: Microsoft's pages, or an organization's
+ * own sign-in before them, may have cut this window off from its opener. It
+ * removes the code and `state` from its own address, keeps nothing, loads
  * nothing else, and redeems nothing: the opener alone holds the verifier the
  * code is redeemed with.
  *
  * @module data/sources/auth/callback-page
  */
 
-import { SIGN_IN_CHANNEL } from './microsoft.js';
+import { CALLBACK_ANSWER } from './microsoft.js';
+import { isLinkNonce, windowEnd } from './window-link.js';
 
 /**
  * The message a callback address carries, or null: `{state, code}` or
@@ -35,26 +38,47 @@ export function callbackMessage(hash) {
   };
 }
 
+/**
+ * Hand the answer `hash` carries to the tab that started its sign-in.
+ *
+ * @param {{win: Object, hash: string, show: (status: string) => void}} options
+ *   `win`: the return page's window; `show`: what the window says
+ * @returns {{close: () => void}|null} The link's end here, or null when the
+ *   address carries no sign-in to finish
+ */
+export function serveCallback({ win, hash, show }) {
+  const message = callbackMessage(hash);
+  // A `state` that names no link is not a sign-in this site started.
+  if (message === null || !isLinkNonce(message.state)) {
+    show('There is no sign-in to finish here. You can close this window.');
+    return null;
+  }
+  const { state, ...answer } = message;
+  // A tab embedded in another site's page cannot hear this window.
+  show('Finishing sign-in… If this window stays open, close it and open Cellucid in its own tab.');
+  return windowEnd({
+    win,
+    nonce: state,
+    routes: ['channel'],
+    serve: ask => (ask?.ask === CALLBACK_ANSWER.ask ? answer : { error: 'bad_request' }),
+    closed: () => {
+      show(answer.code === undefined
+        ? 'The sign-in did not finish; Cellucid says why. You can close this window.'
+        : 'Signed in. You can close this window.');
+      win.close();
+    },
+  });
+}
+
 if (typeof document !== 'undefined' && typeof window !== 'undefined') {
-  const message = callbackMessage(window.location.hash);
+  const { hash } = window.location;
   history.replaceState(null, '', window.location.pathname);
   const status = document.getElementById('status');
-  if (message === null) {
-    if (status) status.textContent = 'There is no sign-in to finish here. You can close this window.';
-  } else {
-    const channel = new BroadcastChannel(SIGN_IN_CHANNEL);
-    channel.onmessage = event => {
-      if (event.data?.state !== message.state || event.data.received !== true) return;
-      channel.close();
-      if (status) {
-        status.textContent = message.code === undefined
-          ? 'The sign-in did not finish; Cellucid says why. You can close this window.'
-          : 'Signed in. You can close this window.';
-      }
-      window.close();
-    };
-    // A tab embedded in another site's page cannot hear this window.
-    if (status) status.textContent = 'Finishing sign-in… If this window stays open, close it and open Cellucid in its own tab.';
-    channel.postMessage(message);
-  }
+  serveCallback({
+    win: window,
+    hash,
+    show: text => {
+      if (status) status.textContent = text;
+    },
+  });
 }

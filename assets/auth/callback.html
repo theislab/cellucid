@@ -10,7 +10,7 @@
     the viewer's backdrop like every other page of the site (page.css), in the
     theme the visitor chose in the app (theme-init.js).
   -->
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'sha256-xZlIil0z4EVmTEMiveTJFo1tnEk95j04iT2QIg0r6sY='; style-src 'self'; img-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'sha256-kYMWXpJIU6+nsu4y4pOI+wnogSkOD6q0Az8fThJnRZw='; style-src 'self'; img-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'" />
   <meta name="referrer" content="no-referrer" />
   <title>Cellucid sign-in</title>
   <link rel="icon" type="image/svg+xml" href="/assets/img/favicon.svg" />
@@ -337,7 +337,7 @@
     "../js/app/session/share-scope.js": "../js/app/session/share-scope.js?v=78bcad3f8a14",
     "../js/app/session/view-carry.js": "../js/app/session/view-carry.js?v=76f42f00cf23",
     "../js/app/sidebar-metrics.js": "../js/app/sidebar-metrics.js?v=aaf24d3f9f8b",
-    "../js/app/source-sign-in-view.js": "../js/app/source-sign-in-view.js?v=6fed626c8062",
+    "../js/app/source-sign-in-view.js": "../js/app/source-sign-in-view.js?v=a50dce0eaa59",
     "../js/app/startup-failure.js": "../js/app/startup-failure.js?v=1fd8ec05e7eb",
     "../js/app/startup-phase.js": "../js/app/startup-phase.js?v=533d5ea59e2d",
     "../js/app/startup-url-intent.js": "../js/app/startup-url-intent.js?v=d480640f60e3",
@@ -626,7 +626,7 @@
     "../js/app/ui/modules/visualization-reset.js": "../js/app/ui/modules/visualization-reset.js?v=35212e1a744c",
     "../js/app/ui/no-dataset.js": "../js/app/ui/no-dataset.js?v=77ca95c9efe6",
     "../js/app/ui/onboarding/index.js": "../js/app/ui/onboarding/index.js?v=e835d4ab4521",
-    "../js/app/ui/onboarding/keyboard-shortcuts.js": "../js/app/ui/onboarding/keyboard-shortcuts.js?v=45fc90344840",
+    "../js/app/ui/onboarding/keyboard-shortcuts.js": "../js/app/ui/onboarding/keyboard-shortcuts.js?v=467f4ae944d5",
     "../js/app/ui/onboarding/quotes.js": "../js/app/ui/onboarding/quotes.js?v=a22c8e4fcf7c",
     "../js/app/ui/onboarding/shortcut-table.js": "../js/app/ui/onboarding/shortcut-table.js?v=9fd0ecbf5984",
     "../js/app/ui/onboarding/welcome-modal.js": "../js/app/ui/onboarding/welcome-modal.js?v=ce28e8d319f2",
@@ -789,7 +789,7 @@
     "../js/data/local-folder.js": "../js/data/local-folder.js?v=4132abe049b6",
     "../js/data/local-user-source.js": "../js/data/local-user-source.js?v=cbb19c4e1b14",
     "../js/data/matrix-market-files.js": "../js/data/matrix-market-files.js?v=950ec92523df",
-    "../js/data/memory-budget.js": "../js/data/memory-budget.js?v=1d805db0f946",
+    "../js/data/memory-budget.js": "../js/data/memory-budget.js?v=59a659a7d6ad",
     "../js/data/memory-census.js": "../js/data/memory-census.js?v=e59389c8527d",
     "../js/data/metadata-load-contract.js": "../js/data/metadata-load-contract.js?v=4cce3e379d95",
     "../js/data/open-cells-work.js": "../js/data/open-cells-work.js?v=78b5de8df848",
@@ -805,13 +805,16 @@
     "../js/data/sources/access.js": "../js/data/sources/access.js?v=2f582c37b6f4",
     "../js/data/sources/anndata-catalog.js": "../js/data/sources/anndata-catalog.js?v=c55bfc7cef69",
     "../js/data/sources/api-request.js": "../js/data/sources/api-request.js?v=a0d7a7bfb3d1",
-    "../js/data/sources/auth/callback-page.js": "../js/data/sources/auth/callback-page.js?v=ec311018ae81",
-    "../js/data/sources/auth/google.js": "../js/data/sources/auth/google.js?v=8077e957ab37",
-    "../js/data/sources/auth/microsoft.js": "../js/data/sources/auth/microsoft.js?v=e78f35f8f8d8",
+    "../js/data/sources/auth/callback-page.js": "../js/data/sources/auth/callback-page.js?v=c4f1034e1015",
+    "../js/data/sources/auth/google-window-page.js": "../js/data/sources/auth/google-window-page.js?v=02055fb7f645",
+    "../js/data/sources/auth/google-window.js": "../js/data/sources/auth/google-window.js?v=e4fa515a02d4",
+    "../js/data/sources/auth/google.js": "../js/data/sources/auth/google.js?v=50f6e3c6709f",
+    "../js/data/sources/auth/microsoft.js": "../js/data/sources/auth/microsoft.js?v=4f53d771e920",
     "../js/data/sources/auth/page-context.js": "../js/data/sources/auth/page-context.js?v=abbd762f3c36",
     "../js/data/sources/auth/pkce.js": "../js/data/sources/auth/pkce.js?v=d1b908dc2857",
-    "../js/data/sources/auth/sign-in.js": "../js/data/sources/auth/sign-in.js?v=2870320d4d7b",
+    "../js/data/sources/auth/sign-in.js": "../js/data/sources/auth/sign-in.js?v=9773b0790261",
     "../js/data/sources/auth/token-store.js": "../js/data/sources/auth/token-store.js?v=f0054bb3b8a4",
+    "../js/data/sources/auth/window-link.js": "../js/data/sources/auth/window-link.js?v=717a5e8878ca",
     "../js/data/sources/identity.js": "../js/data/sources/identity.js?v=1965421d1c0f",
     "../js/data/sources/link-credentials.js": "../js/data/sources/link-credentials.js?v=aea7bc42bbd2",
     "../js/data/sources/link-text.js": "../js/data/sources/link-text.js?v=18ee984cf2f3",
@@ -819,7 +822,7 @@
     "../js/data/sources/providers/cellxgene.js": "../js/data/sources/providers/cellxgene.js?v=c38c5e7f1692",
     "../js/data/sources/providers/dropbox.js": "../js/data/sources/providers/dropbox.js?v=54d0b8acfb5a",
     "../js/data/sources/providers/figshare.js": "../js/data/sources/providers/figshare.js?v=91b21542214a",
-    "../js/data/sources/providers/gdrive.js": "../js/data/sources/providers/gdrive.js?v=b2eed1ddaab2",
+    "../js/data/sources/providers/gdrive.js": "../js/data/sources/providers/gdrive.js?v=6dd2a7265e09",
     "../js/data/sources/providers/geo.js": "../js/data/sources/providers/geo.js?v=68aa5dd541d1",
     "../js/data/sources/providers/github.js": "../js/data/sources/providers/github.js?v=5263e345e36c",
     "../js/data/sources/providers/http.js": "../js/data/sources/providers/http.js?v=0504a35ddb54",
@@ -827,7 +830,7 @@
     "../js/data/sources/providers/onedrive.js": "../js/data/sources/providers/onedrive.js?v=47a7fbd4602f",
     "../js/data/sources/providers/zenodo.js": "../js/data/sources/providers/zenodo.js?v=a8b0dd4175e8",
     "../js/data/sources/registry.js": "../js/data/sources/registry.js?v=80a2b7362a9c",
-    "../js/data/sources/remote-file.js": "../js/data/sources/remote-file.js?v=7d9359e2f5d5",
+    "../js/data/sources/remote-file.js": "../js/data/sources/remote-file.js?v=c69ad311c2b8",
     "../js/data/sparse-column-index.js": "../js/data/sparse-column-index.js?v=a8b3be15a72e",
     "../js/data/subsample.js": "../js/data/subsample.js?v=7a18fab00979",
     "../js/data/transfer-log.js": "../js/data/transfer-log.js?v=81c3cecbac9c",
@@ -1016,6 +1019,7 @@
     "../js/utils/deadline.js": "../js/utils/deadline.js?v=78d12cf97c3d",
     "../js/utils/debounce.js": "../js/utils/debounce.js?v=e84a03ce5584",
     "../js/utils/debug.js": "../js/utils/debug.js?v=ebe655fa137f",
+    "../js/utils/embedder-policy.js": "../js/utils/embedder-policy.js?v=bf9eaf2bb081",
     "../js/utils/error-wire.js": "../js/utils/error-wire.js?v=e535374f6533",
     "../js/utils/errors.js": "../js/utils/errors.js?v=b1fc1e3279b4",
     "../js/utils/exact-record.js": "../js/utils/exact-record.js?v=03033ddb63e4",
@@ -1074,9 +1078,9 @@
   <link rel="preload" as="style" href="/assets/css/base/_global.css?v=868783a495f0" />
   <link rel="preload" as="style" href="/assets/css/base/_accessibility.css?v=fd0cc1f87560" />
   <link rel="preload" as="style" href="/assets/css/components/_welcome.css?v=0a3f7b2745fa" />
-  <link rel="preload" as="style" href="/assets/css/layouts/_page.css?v=467569f78436" />
+  <link rel="preload" as="style" href="/assets/css/layouts/_page.css?v=54618d48a83a" />
   <link rel="preload" as="style" href="/assets/css/layouts/_responsive.css?v=f22d4de6962e" />
-  <link rel="stylesheet" href="/assets/css/page.css?v=412e292f0881" />
+  <link rel="stylesheet" href="/assets/css/page.css?v=7ab8efdaa16b" />
 </head>
 <body class="page">
   <main class="page-screen" aria-labelledby="sign-in-title">
@@ -1094,6 +1098,6 @@
       </div>
     </div>
   </main>
-  <script type="module" src="/assets/js/data/sources/auth/callback-page.js?v=ec311018ae81"></script>
+  <script type="module" src="/assets/js/data/sources/auth/callback-page.js?v=c4f1034e1015"></script>
 </body>
 </html>

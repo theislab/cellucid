@@ -307,7 +307,7 @@ test('a failure one surface showed is marked, and only what is marked', () => {
 
 // --- a sign-in step nobody waits for goes -----------------------------------
 
-test('a sign-in step whose every waiter left during an attempt goes when the attempt fails', async () => {
+test('a sign-in step whose every waiter left goes at once, under way or not, and its attempt is told', async () => {
   const steps = new SignInSteps();
   let attemptSignal = null;
   let failAttempt = null;
@@ -328,11 +328,14 @@ test('a sign-in step whose every waiter left during an attempt goes when the att
   steps.run(step.id);
   cancel(waiter, 'user', 'The opening was cancelled.');
   await assert.rejects(waiting, error => cancellationKind(error) === 'user');
-  assert.equal(steps.list().length, 1, 'kept while its attempt runs');
-  failAttempt(new Error('The window was closed before signing in.'));
-  await turn();
-  assert.equal(steps.list().length, 0, 'nobody waits: the step goes');
+  // Nothing tells a page that a sign-in window was closed, so a step that
+  // waited for its attempt to end could stay on screen for nobody.
+  assert.equal(steps.list().length, 0, 'nobody waits: the step goes, though its attempt has not ended');
   assert.equal(attemptSignal.aborted, true, 'and what its attempt listens on ends');
+  // The attempt ending afterwards is nobody's failure and brings nothing back.
+  failAttempt(new Error('The sign-in did not finish.'));
+  await turn();
+  assert.equal(steps.list().length, 0);
 });
 
 // --- background work is observed ---------------------------------------------

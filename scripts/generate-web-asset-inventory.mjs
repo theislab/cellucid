@@ -405,6 +405,9 @@ export function renderImportMap({ pagePath, versions }) {
   return `\n  {\n  "imports": {\n${entries.join(',\n')}\n  }\n  }\n  `;
 }
 
+/** The code cache a deployed page registers: a root file, since a service worker controls only the pages below its folder. */
+const CODE_CACHE_PATH = 'service-worker.js';
+
 /**
  * The text of the page's boot script (`<script id="cellucid-page-boot">`):
  * where the page's code starts, and when.
@@ -420,9 +423,18 @@ export function renderImportMap({ pagePath, versions }) {
  * the code-load watch (`ui/core/code-load-watch.js`) as a
  * `cellucid-code-load-failed` event.
  *
- * @param {{ entry: string, preload: string[] }} page the page bundle's entry and startup chunks
+ * A deployed page also registers the code cache (`service-worker.js`), at an
+ * address naming that file's bytes (`codeCache`), and starts its code only
+ * once no service worker of other code answers for the site.
+ *
+ * @param {{ entry: string, preload: string[], codeCache: string }} page the
+ *   page bundle's entry and startup chunks, and the content version of
+ *   `service-worker.js`
  */
-export function renderPageBoot({ entry, preload }) {
+export function renderPageBoot({ entry, preload, codeCache }) {
+  if (!/^[0-9a-f]{12}$/.test(codeCache ?? '')) {
+    throw new TypeError('The boot script names the code cache by the content version of service-worker.js.');
+  }
   const list = paths => paths.map(path => `\n      ${JSON.stringify(path)}`).join(',');
   return `
     // Written by scripts/generate-web-asset-inventory.mjs (renderPageBoot):
@@ -432,6 +444,8 @@ export function renderPageBoot({ entry, preload }) {
       const bundle = [${list([entry, ...preload])}
       ];
       const entry = new URL(thisMachine ? ${JSON.stringify(PAGE_ENTRY)} : bundle[0], document.baseURI).href;
+      // Settled once this page's code may start.
+      let codeCacheChecked = Promise.resolve();
       if (!thisMachine) {
         // Each startup file's preload, settled once the file is in or failed.
         const preloaded = bundle.map(path => {
@@ -445,18 +459,37 @@ export function renderPageBoot({ entry, preload }) {
           document.head.append(link);
           return settled;
         });
-        // The code cache (service-worker.js), once the page has loaded: a
-        // later visit takes every file whose address names its bytes from
-        // this browser. It is told the startup files and every other file
-        // this visit loaded, so the next one already finds them, once the
-        // startup files are in: the page's load does not wait for a module
-        // preload, and a file still arriving is in neither the page's
-        // resource timing nor the browser's HTTP cache, so the worker would
-        // fetch it a second time.
         if ('serviceWorker' in navigator) {
+          // The code cache (${CODE_CACHE_PATH}) is registered at an address
+          // that names its own bytes (v) and this page's build.
+          const codeCache = ${JSON.stringify(codeCache)};
+          // A service worker of other code than this build ships answers as
+          // its code says, not as this page needs: one written before the
+          // host sent an embedder policy answers a worker's script without
+          // it, and a page under the policy then starts no worker. A
+          // worker's script reaches the registered service worker whether
+          // or not that worker controls the page, and goes to the network
+          // as soon as it is unregistered, also from a page it still
+          // controls. So it is looked for in the registration, not in this
+          // page's controller, and unregistered before this page's code
+          // starts.
+          codeCacheChecked = (async () => {
+            const registration = await navigator.serviceWorker.getRegistration();
+            const others = [registration?.installing, registration?.waiting, registration?.active]
+              .filter(worker => worker && new URL(worker.scriptURL).searchParams.get('v') !== codeCache);
+            if (others.length > 0) await registration.unregister();
+          })().catch(() => {});
+          // Registered once the page has loaded: a later visit takes every
+          // file whose address names its bytes from this browser. It is told
+          // the startup files and every other file this visit loaded, so the
+          // next one already finds them, once the startup files are in: the
+          // page's load does not wait for a module preload, and a file still
+          // arriving is in neither the page's resource timing nor the
+          // browser's HTTP cache, so the worker would fetch it a second time.
           window.addEventListener('load', () => {
             const build = document.querySelector('meta[name="cellucid-web-build-id"]')?.content ?? '';
-            navigator.serviceWorker.register(\`service-worker.js?build=\${encodeURIComponent(build)}\`)
+            codeCacheChecked
+              .then(() => navigator.serviceWorker.register(\`${CODE_CACHE_PATH}?build=\${encodeURIComponent(build)}&v=\${codeCache}\`))
               .then(() => Promise.all([navigator.serviceWorker.ready, ...preloaded]))
               .then(([registration]) => registration.active?.postMessage({
                 keep: [...new Set([
@@ -482,8 +515,10 @@ export function renderPageBoot({ entry, preload }) {
           window.dispatchEvent(new CustomEvent('cellucid-code-load-failed', { detail: { entry, error } }));
         });
       };
-      if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, { once: true });
-      else start();
+      codeCacheChecked.then(() => {
+        if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, { once: true });
+        else start();
+      });
     })();
   `;
 }
@@ -519,7 +554,7 @@ function stampScriptElement({ element, pagePath, versions, page }) {
     if (page === null || page === undefined) {
       throw new TypeError(`${pagePath} has a boot script, so it needs the page bundle's entry and chunks.`);
     }
-    return `<script${attributes}>${renderPageBoot(page)}</script>`;
+    return `<script${attributes}>${renderPageBoot({ ...page, codeCache: versions.get(CODE_CACHE_PATH) })}</script>`;
   }
   const source = SCRIPT_SRC.exec(attributes);
   if (source === null || isExternalReference(source[2])) {
@@ -582,7 +617,8 @@ function stampPageStyles({ html, pagePath, versions, stylesheets }) {
  * @param {{ html: string, pagePath: string, versions: Map<string, string>,
  *   stylesheets?: Map<string, string>, page?: { entry: string, preload: string[] } }} options
  *   `stylesheets`: the stamped stylesheets (`stampedStylesheets`); `page`:
- *   the page bundle's entry and startup chunks, for a page with a boot script
+ *   the page bundle's entry and startup chunks, for a page with a boot
+ *   script, whose `versions` then hold `service-worker.js` too
  */
 export function stampPage({ html, pagePath, versions, stylesheets = new Map(), page = null }) {
   const elements = scriptElements(html);
@@ -652,9 +688,11 @@ async function readContentVersions({ rootDir, paths, stylesheets }) {
  */
 export async function stalePages({ rootDir, paths, stylesheets, page }) {
   const exactRoot = resolve(rootDir);
+  // Every file a page names at its version: the assets, and the code cache
+  // its boot script registers.
   const versions = await readContentVersions({
     rootDir,
-    paths: paths.filter(path => path.startsWith('assets/')),
+    paths: paths.filter(path => path.startsWith('assets/') || path === CODE_CACHE_PATH),
     stylesheets,
   });
   const stale = [];
@@ -723,7 +761,29 @@ export function renderSitemap(buildId) {
   );
 }
 
-export async function buildWebAssetInventory({ rootDir, paths }) {
+/**
+ * The pages a host serves without the isolation headers, when it serves the
+ * rest of the site under them (`Cross-Origin-Opener-Policy`,
+ * `Cross-Origin-Embedder-Policy`, `Cross-Origin-Resource-Policy`): pages that
+ * must stay outside the policies to do their work. The sign-in window for
+ * Google is one: the window Google's script opens from it must keep it as
+ * its opener, and it frames Google's picker, which declares no embedder
+ * policy.
+ *
+ * This is the one declaration. The inventory carries it
+ * (`pages_without_isolation_headers`: the declared pages that are shipped),
+ * and every server reads it there: the browser tests' server, the Python and
+ * R packages' servers, and the rule of the proxy in front of the hosted site
+ * is written from it (the developer docs' page 39).
+ */
+export const PAGES_WITHOUT_ISOLATION_HEADERS = Object.freeze(['assets/auth/google.html']);
+
+/**
+ * @param {{ rootDir: string, paths: string[], unisolatedPages?: readonly string[] }} options
+ *   `unisolatedPages`: the declared pages served without the isolation
+ *   headers; one that is not among `paths` is not shipped, and is left out
+ */
+export async function buildWebAssetInventory({ rootDir, paths, unisolatedPages = PAGES_WITHOUT_ISOLATION_HEADERS }) {
   if (typeof rootDir !== 'string' || rootDir.length === 0) {
     throw new TypeError('Web inventory rootDir must be a non-empty string.');
   }
@@ -779,9 +839,15 @@ export async function buildWebAssetInventory({ rootDir, paths }) {
     });
   }
 
+  for (const path of unisolatedPages) {
+    if (extname(path) !== '.html') {
+      throw new TypeError(`Only a page is served without the isolation headers, and ${path} is not one.`);
+    }
+  }
   return {
     version: 1,
     build_id: extractBuildId(indexBytes),
+    pages_without_isolation_headers: [...new Set(unisolatedPages)].filter(path => uniquePaths.has(path)).sort(),
     assets,
   };
 }

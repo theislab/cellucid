@@ -461,6 +461,49 @@ jobs:
       - *record-macos-host
       - *upload-failure-evidence
 
+  # The smoke specs with the application served the other way. A host decides
+  # whether Cellucid's pages are cross-origin isolated: it sends the isolation
+  # headers on every answer, or none, and the app runs either way. The
+  # `browsers` job runs every spec served as a run that says nothing is
+  # (`scripts/browser-test-ports.mjs` decides, in one constant); this job runs
+  # the short walk from start to export served the way that run is not
+  # (`npm run test:browser:smoke:other`), in every engine on Linux. A spec
+  # about the headers themselves asks for its own serving
+  # (`tests/browser/helpers/isolation.mjs`) and runs in the `browsers` job.
+  smoke-served-the-other-way:
+    name: ${{ matrix.os }} / ${{ matrix.browser }} / smoke specs, served the other way
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+        browser: [chromium, firefox, webkit]
+
+    steps:
+      - *check-out
+      - *install-node
+      - *install-dependencies
+      - *install-linux-libraries
+      - *install-engine
+
+      - name: Run the headed Firefox smoke specs, served the other way
+        if: matrix.browser == 'firefox'
+        run: >-
+          xvfb-run --auto-servernum --
+          npm run test:browser:smoke:other --
+          --project=firefox
+          --headed
+
+      - name: Run the smoke specs, served the other way
+        if: matrix.browser != 'firefox'
+        run: >-
+          npm run test:browser:smoke:other --
+          --project=${{ matrix.browser }}
+
+      - *record-linux-host
+      - *upload-failure-evidence
+
   # The specs that run the viewer against the real Python and R packages
   # (`viewer-channel`, `viewer-history`, `viewer-round-trip`, `mcp-local`,
   # `notebook-widget-jupyterlab` with `CELLUCID_PYTHON`; `r-viewer-channel`,

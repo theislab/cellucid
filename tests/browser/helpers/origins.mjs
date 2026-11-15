@@ -27,7 +27,7 @@ import {
   resolveBrowserTestPorts,
 } from '../../../scripts/browser-test-ports.mjs';
 
-const { host, port, samplePort, origin, sampleOrigin } =
+const { host, port, samplePort, origin, sampleOrigin, isolated } =
   resolveBrowserTestPorts();
 
 /** Loopback host both browser-test servers bind. */
@@ -44,6 +44,14 @@ export const APP_ORIGIN = origin;
 
 /** Origin of the permissive-CORS server, e.g. `http://<host>:<samplePort>`. */
 export const SAMPLE_ORIGIN = sampleOrigin;
+
+/**
+ * Whether this run's application is served under the isolation headers
+ * (`CELLUCID_BROWSER_TEST_ISOLATED`): its pages are then cross-origin
+ * isolated. A spec that needs the other way for one browser asks for it
+ * (`helpers/isolation.mjs`).
+ */
+export const RUN_ISOLATED = isolated;
 
 /**
  * The application server under a name that is not this machine's

@@ -37,14 +37,18 @@ export function provideShortcut(command, handler) {
   };
 }
 
-function toggleFullscreen() {
-  if (!document.fullscreenElement) {
-    document.documentElement.requestFullscreen().catch((err) => {
-      console.warn('Fullscreen request failed:', err);
-    });
-    return;
+/**
+ * Enter or leave fullscreen. Whatever the browser does with the request (a
+ * refusal, a throw, no promise at all) is a warning, never a failure of the
+ * key that asked.
+ */
+async function toggleFullscreen() {
+  try {
+    if (document.fullscreenElement) await document.exitFullscreen();
+    else await document.documentElement.requestFullscreen();
+  } catch (err) {
+    console.warn('Fullscreen request failed:', err);
   }
-  document.exitFullscreen();
 }
 
 /**
@@ -114,7 +118,7 @@ export function initKeyboardShortcuts({ ownerDocument = document } = {}) {
   if (shortcutsListenerAttached) return;
   shortcutsListenerAttached = true;
   renderShortcutPanel(ownerDocument);
-  provideShortcut('fullscreen.toggle', () => toggleFullscreen());
+  provideShortcut('fullscreen.toggle', () => void toggleFullscreen());
   provideShortcut('shortcuts.show', () => showShortcutsHelp(ownerDocument));
   ownerDocument.addEventListener('keydown', answerShortcutKey);
 }

@@ -277,6 +277,66 @@ test('a worker\'s part of the working set (a graph it builds) is counted by the 
   worker.resetMemoryModel();
 });
 
+test('the browser\'s own measurement of an isolated page is advice: only a byte count moves the model, and nothing it does reaches whoever sets the open cells', async t => {
+  const before = {
+    isolated: Object.getOwnPropertyDescriptor(globalThis, 'crossOriginIsolated'),
+    measure: Object.getOwnPropertyDescriptor(globalThis.performance, 'measureUserAgentSpecificMemory'),
+  };
+  t.after(() => {
+    for (const [owner, name, descriptor] of [
+      [globalThis, 'crossOriginIsolated', before.isolated],
+      [globalThis.performance, 'measureUserAgentSpecificMemory', before.measure],
+    ]) {
+      if (descriptor === undefined) delete owner[name];
+      else Object.defineProperty(owner, name, descriptor);
+    }
+  });
+  /** An isolated page whose browser answers the measurement with `answer()`: how often it was asked. */
+  const isolated = answer => {
+    const asked = { count: 0 };
+    Object.defineProperty(globalThis, 'crossOriginIsolated', { configurable: true, value: true });
+    Object.defineProperty(globalThis.performance, 'measureUserAgentSpecificMemory', {
+      configurable: true,
+      value: () => {
+        asked.count += 1;
+        return answer();
+      },
+    });
+    return asked;
+  };
+  const drawn = cells => cells * CELL_WORKING_SET_BYTES;
+  // One measurement at a time: the browser is asked again only once the one
+  // before has ended, so a later ask proves the earlier one is over.
+  let cells = 0;
+  const openMoreCellsUntilAsked = (asked, times) => until(() => {
+    cells += 1;
+    setOpenCells(cells);
+    return asked.count >= times;
+  }, `the browser to be asked ${times} times`);
+
+  // No promise (a page whose `performance` a test harness replaced), a
+  // throw, a refusal, an answer without a byte count: the cells are set, and
+  // the model counts what it counted.
+  for (const answer of [
+    () => undefined,
+    () => {
+      throw new DOMException('refused', 'SecurityError');
+    },
+    () => Promise.reject(new DOMException('refused', 'SecurityError')),
+    () => Promise.resolve({}),
+    () => Promise.resolve({ bytes: 'many' }),
+  ]) {
+    await openMoreCellsUntilAsked(isolated(answer), 2);
+    assert.deepEqual(memoryReport().workingSet, { cells: drawn(cells) });
+  }
+
+  // A byte count: what the page uses beyond everything counted is drawn too.
+  const asked = isolated(() => Promise.resolve({ bytes: drawn(cells) + 5 * MiB }));
+  await openMoreCellsUntilAsked(asked, 1);
+  await until(() => memoryReport().workingSet.unaccounted !== undefined, 'the measured memory to be counted');
+  assert.deepEqual(memoryReport().workingSet, { cells: drawn(cells), unaccounted: 5 * MiB });
+});
+
 test('the decode pool reads its own share', () => {
   const cores = count => ({ navigator: { hardwareConcurrency: count } });
   assert.equal(decodeWorkerCount(Infinity, cores(10)), 8);

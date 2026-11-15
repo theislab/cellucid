@@ -1,4 +1,6 @@
-// Single source of truth for the loopback ports the browser-test servers bind.
+// Single source of truth for the loopback ports the browser-test servers bind,
+// and for how the application is served there (under the isolation headers
+// or without them).
 //
 // The Playwright config and the static server it launches resolve their
 // addresses here, so a run can be moved to a free port in one place. The
@@ -27,6 +29,42 @@ export const BROWSER_TEST_SAMPLE_PORT_VARIABLE =
 export const BROWSER_TEST_APP_HOST_VARIABLE = 'CELLUCID_BROWSER_TEST_APP_HOST';
 /** The name a spec opens to see the app as a deployed site, whatever the run's own. */
 export const DEPLOYED_BROWSER_TEST_HOST = 'deployed.localhost';
+
+/**
+ * Whether the application is served under the isolation headers
+ * (`ISOLATION_HEADERS`): `1` every answer of the application port carries
+ * them, `0` none does. A host decides this for the real site (a rule of its
+ * proxy; the Python and R packages' servers), and the app runs either way, so
+ * the suites run either way: the same specs, served the other way.
+ */
+export const BROWSER_TEST_ISOLATED_VARIABLE = 'CELLUCID_BROWSER_TEST_ISOLATED';
+/**
+ * How a run is served when it does not say (`BROWSER_TEST_ISOLATED_VARIABLE`
+ * unset): the one place that decides it, for the server, the config and the
+ * specs alike.
+ */
+const ISOLATED_BY_DEFAULT = false;
+/**
+ * What a host sends to make its tabs cross-origin isolated, on every answer:
+ * the opener and embedder policies isolate the page; a worker's script must
+ * declare the embedder policy itself; the resource policy lets a page of
+ * another site that is itself isolated frame the app.
+ */
+export const ISOLATION_HEADERS = Object.freeze({
+  'Cross-Origin-Opener-Policy': 'same-origin',
+  'Cross-Origin-Embedder-Policy': 'require-corp',
+  'Cross-Origin-Resource-Policy': 'cross-origin',
+});
+/**
+ * A cookie of the application's origin that serves one browser the other
+ * way, whatever the run's: `1` under the headers, `0` without. A spec sets
+ * it to be an isolated page in a plain run, or to turn the headers on for a
+ * browser that visited without them (`tests/browser/helpers/isolation.mjs`).
+ * It reaches every request a page, its workers and its service worker make
+ * of their own origin with credentials, which is every one whose answer's
+ * policy matters: the document and each worker's script.
+ */
+export const ISOLATION_COOKIE = 'cellucid-browser-test-isolated';
 
 const LOWEST_PORT = 1024;
 const HIGHEST_PORT = 65535;
@@ -90,6 +128,41 @@ function assertPortUsableByBrowsers(value, variable) {
   }
 }
 
+function readIsolated(environment) {
+  const raw = environment[BROWSER_TEST_ISOLATED_VARIABLE];
+  if (raw === undefined || raw === '') return ISOLATED_BY_DEFAULT;
+  if (raw !== '0' && raw !== '1') {
+    throw new RangeError(
+      `${BROWSER_TEST_ISOLATED_VARIABLE} must be 1 (served under the isolation headers) or 0 ` +
+        `(without them); received ${JSON.stringify(raw)}.`
+    );
+  }
+  return raw === '1';
+}
+
+/**
+ * Whether an answer carries the isolation headers: never for a page the
+ * site serves without them (the web asset inventory's
+ * `pages_without_isolation_headers`, written by
+ * `scripts/generate-web-asset-inventory.mjs`); for any other path as the
+ * request's cookie says (`ISOLATION_COOKIE`), else as the run is served.
+ *
+ * @param {{ pathname: string, cookie?: string, isolated: boolean, unisolatedPages: readonly string[] }} request
+ *   its path, its `Cookie` header, how the run is served, and the
+ *   inventory's pages served without the headers (inventory paths: no
+ *   leading slash)
+ * @returns {boolean}
+ */
+export function answersIsolated({ pathname, cookie = '', isolated, unisolatedPages }) {
+  // The file the path is answered with: a folder's address is its index page.
+  const served = pathname.replace(/^\//, '').replace(/(^|\/)$/, '$1index.html');
+  if (unisolatedPages.includes(served)) return false;
+  const asked = cookie.split(';')
+    .map(pair => pair.trim().split('='))
+    .find(([name]) => name === ISOLATION_COOKIE)?.[1];
+  return asked === '1' || (asked !== '0' && isolated);
+}
+
 function readAppHost(environment) {
   const raw = environment[BROWSER_TEST_APP_HOST_VARIABLE];
   if (raw === undefined || raw === '') return BROWSER_TEST_HOST;
@@ -110,6 +183,10 @@ function readAppHost(environment) {
  * sample port defaults to the port immediately after the main one.
  *
  * @param {Record<string, string | undefined>} [environment]
+ * `isolated`: whether the application port answers under the isolation
+ * headers (`BROWSER_TEST_ISOLATED_VARIABLE`). The sample port never does: it
+ * stands for a dataset host, which sends CORS headers and nothing else.
+ *
  * @returns {Readonly<{
  *   host: string,
  *   appHost: string,
@@ -117,6 +194,7 @@ function readAppHost(environment) {
  *   samplePort: number,
  *   origin: string,
  *   sampleOrigin: string,
+ *   isolated: boolean,
  * }>}
  */
 export function resolveBrowserTestPorts(environment = process.env) {
@@ -157,6 +235,7 @@ export function resolveBrowserTestPorts(environment = process.env) {
     samplePort,
     origin: `http://${appHost}:${port}`,
     sampleOrigin: `http://${BROWSER_TEST_HOST}:${samplePort}`,
+    isolated: readIsolated(environment),
   });
 }
 

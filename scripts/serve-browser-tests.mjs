@@ -8,6 +8,8 @@ import { fileURLToPath } from 'node:url';
 import {
   BROWSER_TEST_PORT_VARIABLE,
   BROWSER_TEST_SAMPLE_PORT_VARIABLE,
+  ISOLATION_HEADERS,
+  answersIsolated,
   describePortInUse,
   resolveBrowserTestPorts,
 } from './browser-test-ports.mjs';
@@ -19,13 +21,17 @@ const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url))
 // way every answer is `Cache-Control: no-store`, so an edited module is the
 // one the next reload runs (a server without cache headers, such as
 // `python -m http.server`, lets the browser keep a module it guessed fresh).
+//
+// How the application port answers is the run's, or one browser's
+// (`hostHeaders`): under the isolation headers a host may send, or without
+// them (`CELLUCID_BROWSER_TEST_ISOLATED`, `scripts/browser-test-ports.mjs`).
 const PUBLISHED_CATALOG_FLAG = '--published-catalog';
 const unknownArguments = process.argv.slice(2).filter(argument => argument !== PUBLISHED_CATALOG_FLAG);
 if (unknownArguments.length > 0) {
   throw new TypeError(`serve-browser-tests.mjs takes only ${PUBLISHED_CATALOG_FLAG}; received ${unknownArguments.join(' ')}.`);
 }
 const publishedCatalog = process.argv.includes(PUBLISHED_CATALOG_FLAG);
-const { host, port, samplePort } = resolveBrowserTestPorts();
+const { host, port, samplePort, isolated } = resolveBrowserTestPorts();
 const inventory = JSON.parse(
   await readFile(
     path.join(repositoryRoot, 'cellucid-web-assets.json'),
@@ -37,7 +43,9 @@ if (
   typeof inventory !== 'object' ||
   Array.isArray(inventory) ||
   inventory.version !== 1 ||
-  !Array.isArray(inventory.assets)
+  !Array.isArray(inventory.assets) ||
+  !Array.isArray(inventory.pages_without_isolation_headers) ||
+  inventory.pages_without_isolation_headers.some(path => typeof path !== 'string')
 ) {
   throw new TypeError(
     'Browser-test server requires the exact web asset inventory v1.'
@@ -86,12 +94,44 @@ const contentTypes = new Map([
   ['.zip', 'application/zip'],
 ]);
 
-function send(response, statusCode, message, allowCors) {
+/**
+ * The headers every answer to `request` carries, whatever it answers (a file,
+ * a part of one, a `HEAD`, an error), as a host's rule adds them to every
+ * response it sends:
+ *
+ * - the CORS sample port stands for a dataset host: it lets every site read
+ *   it, and sends nothing else;
+ * - the application port answers under the isolation headers when the run
+ *   is served so, or the request's cookie says so, on every path the rule
+ *   covers, which is every path but the pages the inventory names as served
+ *   without them (`answersIsolated`, `scripts/browser-test-ports.mjs`). A worker
+ *   started by a page under them must find the embedder policy on its own
+ *   script, and a page asks for its policy with a `HEAD`
+ *   (`assets/js/utils/embedder-policy.js`), so no kind of answer is left out.
+ *
+ * @param {import('node:http').IncomingMessage} request
+ * @param {string} pathname the path asked for; empty when it could not be read
+ * @returns {Record<string, string>}
+ */
+function hostHeaders(request, pathname) {
+  if (request.socket.localPort === samplePort) return { 'Access-Control-Allow-Origin': '*' };
+  return answersIsolated({
+    pathname,
+    cookie: request.headers.cookie,
+    isolated,
+    unisolatedPages: inventory.pages_without_isolation_headers,
+  }) ? ISOLATION_HEADERS : {};
+}
+
+// A fixture service worker may take the application's whole scope, as the
+// site's own does from the root: a worker's script may only control paths
+// below its own folder unless its answer allows more.
+const SERVICE_WORKER_FIXTURES = /^\/tests\/browser\/fixtures\/service-workers\/[^/]+\.js$/;
+
+function send(response, statusCode, message, common) {
   const body = `${message}\n`;
   response.writeHead(statusCode, {
-    ...(allowCors
-      ? { 'Access-Control-Allow-Origin': '*' }
-      : {}),
+    ...common,
     'Cache-Control': 'no-store',
     'Content-Length': Buffer.byteLength(body),
     'Content-Type': 'text/plain; charset=utf-8',
@@ -99,9 +139,9 @@ function send(response, statusCode, message, allowCors) {
   response.end(body);
 }
 
-function sendBytes(request, response, bytes, contentType, allowCors) {
+function sendBytes(request, response, bytes, contentType, common) {
   response.writeHead(200, {
-    ...(allowCors ? { 'Access-Control-Allow-Origin': '*' } : {}),
+    ...common,
     'Accept-Ranges': 'bytes',
     'Cache-Control': 'no-store',
     'Content-Length': bytes.length,
@@ -147,7 +187,7 @@ async function servedInventory(request) {
 async function serve(request, response) {
   const allowCors = request.socket.localPort === samplePort;
   if (request.method !== 'GET' && request.method !== 'HEAD') {
-    send(response, 405, 'Method Not Allowed', allowCors);
+    send(response, 405, 'Method Not Allowed', hostHeaders(request, ''));
     return;
   }
 
@@ -155,21 +195,25 @@ async function serve(request, response) {
   try {
     pathname = decodeURIComponent(new URL(request.url, `http://${host}:${port}`).pathname);
   } catch {
-    send(response, 400, 'Invalid request URL', allowCors);
+    send(response, 400, 'Invalid request URL', hostHeaders(request, ''));
     return;
   }
+  const common = {
+    ...hostHeaders(request, pathname),
+    ...(SERVICE_WORKER_FIXTURES.test(pathname) ? { 'Service-Worker-Allowed': '/' } : {}),
+  };
   if (pathname === '/') pathname = '/index.html';
 
   const candidate = path.resolve(repositoryRoot, `.${pathname}`);
   const relative = path.relative(repositoryRoot, candidate);
   if (relative.startsWith('..') || path.isAbsolute(relative)) {
-    send(response, 403, 'Forbidden', allowCors);
+    send(response, 403, 'Forbidden', common);
     return;
   }
   // Developer secrets (`.env`: API keys for the live agent tests) and the
   // repository's own metadata are never served, though they sit in the root.
   if (relative.split(path.sep).some(segment => segment === '.git' || /^\.env(?:\.|$)/.test(segment))) {
-    send(response, 403, 'Forbidden', allowCors);
+    send(response, 403, 'Forbidden', common);
     return;
   }
 
@@ -177,11 +221,11 @@ async function serve(request, response) {
   try {
     metadata = await lstat(candidate);
   } catch {
-    send(response, 404, 'Not Found', allowCors);
+    send(response, 404, 'Not Found', common);
     return;
   }
   if (!metadata.isFile() || metadata.isSymbolicLink()) {
-    send(response, 404, 'Not Found', allowCors);
+    send(response, 404, 'Not Found', common);
     return;
   }
 
@@ -203,17 +247,17 @@ async function serve(request, response) {
       response,
       415,
       `Unsupported file type: ${extension || '(none)'}`,
-      allowCors
+      common
     );
     return;
   }
 
   if (portableRelative === 'index.html') {
-    sendBytes(request, response, await servedIndexPage(request), contentType, allowCors);
+    sendBytes(request, response, await servedIndexPage(request), contentType, common);
     return;
   }
   if (portableRelative === 'cellucid-web-assets.json') {
-    sendBytes(request, response, await servedInventory(request), contentType, allowCors);
+    sendBytes(request, response, await servedInventory(request), contentType, common);
     return;
   }
 
@@ -224,16 +268,14 @@ async function serve(request, response) {
   const end = range === null ? metadata.size - 1 : Math.min(Number(range[2]), metadata.size - 1);
   if (range !== null && start > end) {
     response.writeHead(416, {
-      ...(allowCors ? { 'Access-Control-Allow-Origin': '*' } : {}),
+      ...common,
       'Content-Range': `bytes */${metadata.size}`,
     });
     response.end();
     return;
   }
   response.writeHead(range === null ? 200 : 206, {
-    ...(allowCors
-      ? { 'Access-Control-Allow-Origin': '*' }
-      : {}),
+    ...common,
     'Accept-Ranges': 'bytes',
     'Cache-Control': 'no-store',
     'Content-Length': end - start + 1,
@@ -250,7 +292,7 @@ async function serve(request, response) {
   const stream = createReadStream(candidate, { start, end });
   stream.on('error', () => {
     if (!response.headersSent) {
-      send(response, 500, 'Read failure', allowCors);
+      send(response, 500, 'Read failure', common);
     } else {
       response.destroy();
     }

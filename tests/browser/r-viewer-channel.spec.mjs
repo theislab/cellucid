@@ -10,6 +10,8 @@
  * - On the viewer channel, R's highlight and visibility actions arrive as
  *   binary frames, the cells R named, 0-based, in its order; a selection the page makes
  *   reaches R whole; stopping the viewer ends the page's channel.
+ * - The app R serves itself (`serve_web_ui = TRUE`) is cross-origin isolated:
+ *   R's server sends the isolation headers with every file of the app.
  *
  * Needs CELLUCID_RSCRIPT set to an Rscript whose library (R_LIBS) has cellucid
  * and SingleCellExperiment installed; without it the file is skipped, as the
@@ -17,11 +19,12 @@
  * job that runs this spec) makes that a failure.
  */
 import { spawn } from 'node:child_process';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 
+import { APP_ORIGIN } from './helpers/origins.mjs';
 import { expect, test } from './helpers/test.mjs';
 import { viewerInterpreter } from './helpers/viewer-interpreters.mjs';
 
@@ -183,5 +186,52 @@ test('the R viewer serves its object uncompressed and talks binary frames on the
       child.kill('SIGTERM');
       await exited;
     }
+  }
+});
+
+// R serving the app itself: the app's files come from the web tree under
+// test, kept in a folder of this test's own.
+const APP_SERVER = `
+suppressMessages({library(cellucid); library(SingleCellExperiment)})
+arguments <- commandArgs(TRUE)
+set.seed(11)
+counts <- Matrix::rsparsematrix(30L, 400L, density = 0.2, rand.x = function(k) round(runif(k, 0.25, 9), 3))
+dimnames(counts) <- list(paste0("g", seq_len(30L)), paste0("cell", seq_len(400L)))
+sce <- SingleCellExperiment(assays = list(logcounts = counts))
+reducedDim(sce, "UMAP") <- matrix(rnorm(800L), ncol = 2L)
+v <- cellucid_serve(sce, dataset_id = "r-app", dataset_name = "R app", serve_web_ui = TRUE,
+                    web_source_url = arguments[[2L]], web_cache_dir = arguments[[3L]], port = 0L, quiet = TRUE)
+cat(jsonlite::toJSON(list(url = v$url), auto_unbox = TRUE), "\\n", sep = ""); flush(stdout())
+while (!file.exists(file.path(arguments[[1L]], "stop"))) later::run_now(0.02)
+cellucid_stop(v)
+`;
+
+test('the app R serves itself is cross-origin isolated, and opens R\'s object', async ({ page }) => {
+  test.setTimeout(240_000);
+  const control = mkdtempSync(path.join(os.tmpdir(), 'cellucid-r-app-'));
+  const script = path.join(control, 'server.R');
+  writeFileSync(script, APP_SERVER);
+  const child = spawn(RSCRIPT, [script, control, APP_ORIGIN, path.join(control, 'web')], { stdio: ['ignore', 'pipe', 'pipe'] });
+  let stderr = '';
+  child.stderr.on('data', chunk => { stderr += chunk; });
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  try {
+    const line = await lines.next();
+    if (line.done) throw new Error(`the R server exited: ${stderr}`);
+    const { url } = JSON.parse(line.value);
+    expect(new URL(url).origin).not.toBe(APP_ORIGIN);
+    await page.goto(url, { waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => {
+      const failure = document.getElementById('cellucid-startup-failure');
+      if (failure) throw new Error(failure.textContent);
+      return document.documentElement.dataset.startupPhase === 'ready' &&
+        (window._cellucidViewer?.getPointCount?.() ?? 0) > 0;
+    }, null, { timeout: 120_000 });
+    expect(await page.evaluate(() => window._cellucidViewer.getPointCount())).toBe(400);
+    expect(await page.evaluate(() => globalThis.crossOriginIsolated)).toBe(true);
+  } finally {
+    writeFileSync(path.join(control, 'stop'), '');
+    await (child.exitCode !== null ? Promise.resolve() : new Promise(resolve => child.once('exit', resolve)));
+    rmSync(control, { recursive: true, force: true });
   }
 });
