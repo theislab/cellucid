@@ -42,7 +42,7 @@
  * @module data/latent-outliers
  */
 
-import { radixSort64, sortedAscending } from '../app/analysis/compute/math-utils.js';
+import { radixSort64, sortedAscending } from '../app/analysis/operations/math-utils.js';
 import { formatCountOf } from '../utils/format-units.js';
 import { allocateTypedArray } from './sparse-column-index.js';
 

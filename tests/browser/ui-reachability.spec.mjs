@@ -44,8 +44,6 @@ const LAYOUTS = [
   { name: 'phone landscape 844×390', use: { viewport: { width: 844, height: 390 }, hasTouch: true } },
 ];
 
-const ANALYSIS_MODES = ['simple', 'detailed', 'correlation', 'differential', 'signature', 'genesPanel', 'dotplot', 'composition'];
-
 /**
  * Walk the interactive controls under `scope` and return one line per
  * offender. Runs in the page.
@@ -375,7 +373,21 @@ for (const layout of LAYOUTS) {
 
       await test.step('every sidebar control is reachable, panel by panel and mode by mode', async () => {
         await expectReachable(page, '#sidebar', `${layout.name} sidebar`, 60);
-        for (const mode of ANALYSIS_MODES) {
+        // Every row the Analysis accordion draws, whatever it shows. The Computed row holds a result here (an
+        // embedding handed over as a notebook hands one), so its row, its details and its buttons are walked.
+        // Left to `compute-rows.spec.mjs`, each for the state it needs: Cancel and the lines of the queue (they
+        // exist only while a computation is under way), Run again and Make (a method's own result, and one whose
+        // values left this browser); that spec holds them inside the sidebar at its narrowest and widest.
+        await page.evaluate(async () => {
+          const { getActions } = await import('/assets/js/app/actions/index.js');
+          const n = window._cellucidState.cellIdentity.nOriginal;
+          const values = Float32Array.from({ length: n * 2 }, (_, i) => Math.fround(i & 1 ? Math.sin((i >> 1) / 9) : Math.cos((i >> 1) / 9)));
+          await getActions().dispatch('embedding.push', { key: 'X_reachability', n_obs: n, cells: null, dimensions: 2, values, show: false });
+        });
+        const rows = await page.locator('#page-analysis-section .analysis-mode')
+          .evaluateAll(items => items.map(item => item.dataset.mode));
+        expect(rows.length, 'the Analysis accordion has rows').toBeGreaterThan(0);
+        for (const mode of rows) {
           const header = page.locator(`#analysis-header-${mode}`);
           await header.scrollIntoViewIfNeeded();
           if ((await header.getAttribute('aria-expanded')) !== 'true') await header.click();
@@ -386,19 +398,23 @@ for (const layout of LAYOUTS) {
           // clicked, once it is done.
           await expect(page.locator(`#analysis-panel-${mode}`)).not.toHaveAttribute('aria-busy', 'true');
           await page.evaluate(region => {
+            // What a row folds away is opened too: an analysis's further options, a computed result's details.
             for (const inner of document.querySelectorAll(
-              `#${region} .disclosure-header[aria-expanded="false"]`,
+              `#${region} .disclosure-header[aria-expanded="false"], #${region} .compute-result-header[aria-expanded="false"]`,
             )) inner.click();
           }, `analysis-panel-${mode}`);
-          await expectReachable(
-            page, `#analysis-panel-${mode}`, `${layout.name} analysis ${mode}`,
-          );
+          await expectReachable(page, `#analysis-panel-${mode}`, `${layout.name} analysis ${mode}`, mode === 'computed' ? 3 : 1);
         }
         // The modes open one at a time: close the one the walk ended on.
-        const last = page.locator(`#analysis-header-${ANALYSIS_MODES.at(-1)}`);
+        const last = page.locator(`#analysis-header-${rows.at(-1)}`);
         await last.scrollIntoViewIfNeeded();
         await last.click();
         await expect(last).toHaveAttribute('aria-expanded', 'false');
+        // The pushed embedding is taken back: the rest of the walk meets the dataset as it opened.
+        await page.evaluate(async () => {
+          const { getActions } = await import('/assets/js/app/actions/index.js');
+          await getActions().dispatch('compute.remove', { result: 'obsm/X_reachability' });
+        });
       });
 
       await test.step('a standing notification never hides a control on the sidebar or the selection bar', async () => {

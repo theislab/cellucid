@@ -18,7 +18,7 @@
  */
 
 import { openCellList, originalCellList } from './cell-positions.js';
-import { differingViews, inEachView, requireViewsFit, viewIdsOf, viewOwner, viewReadPart } from './view-list.js';
+import { differingViews, inEachView, requireViewsFit, viewIdsOf, viewOwner, viewPart, viewPartRead } from './view-list.js';
 import { viewNameInValue } from '../../actions/targets/views.js';
 import { cellVisibilityMaskWrites, isAllShownCellVisibilityMask } from '../managers/per-cell-array-ownership.js';
 import { formatCountOf } from '../../../utils/format-units.js';
@@ -60,7 +60,8 @@ function sameCells(a, b) {
 export function createVisibilityDomain({ state, viewer, refreshUi }) {
   return {
     // A step read the view it acted in: staleness compares that view's part alone.
-    readPart: viewReadPart,
+    partRead: viewPartRead,
+    part: viewPart,
     capture() {
       return { views: viewIdsOf(viewer).map(id => captureViewHidden(viewOwner(state, id), state.cellIdentity)) };
     },

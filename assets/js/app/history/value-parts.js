@@ -30,7 +30,7 @@
  * @module app/history/value-parts
  */
 
-import { ARRAY_KEY, NUMBER_KEY, PART_KEY, requireUnreservedKeys, specialNumberName, typedArrayDigest } from './value-pool.js';
+import { ARRAY_KEY, NUMBER_KEY, PART_KEY, arrayNamed, requireUnreservedKeys, specialNumberName, typedArrayDigest } from './value-pool.js';
 import { sha256Hex } from '../../utils/sha256.js';
 import { formatCountOf } from '../../utils/format-units.js';
 
@@ -110,7 +110,10 @@ function pendingName(index) {
  * The skeleton of `value`, adding every typed array it holds to `arrays`
  * (digest → array; shared between the values of one save) and, when `parts`
  * is given, every sub-value at least {@link PART_MIN_CHARS} characters long
- * to it (name → skeleton; shared likewise).
+ * to it (name → skeleton; shared likewise). `value` may be a shape
+ * (`value-pool.js` `shapeOf`): an array it names by digest is added to
+ * `arrays` as null unless the map holds it, for the caller to find where
+ * the pool keeps it.
  *
  * The arrays' digests are taken first (cached per array), then the skeleton
  * is made in one synchronous pass, each part's name left pending (a
@@ -119,7 +122,7 @@ function pendingName(index) {
  * many nodes waits once per array and once per part, not once per node.
  *
  * @param {unknown} value
- * @param {Map<string, ArrayBufferView>} arrays
+ * @param {Map<string, ArrayBufferView|null>} arrays
  * @param {Map<string, unknown>|null} [parts]
  * @returns {Promise<unknown>}
  */
@@ -157,6 +160,13 @@ export async function splitValue(value, arrays, parts = null) {
     } else if (typeof node === 'object') {
       if (!isPlainObject(node)) {
         throw new TypeError(`A state value holds a ${Object.getPrototypeOf(node)?.constructor?.name ?? 'non-plain'} object at ${path}`);
+      }
+      const named = arrayNamed(node);
+      if (named !== null) {
+        parseArrayDigest(named);
+        if (!arrays.has(named)) arrays.set(named, null);
+        const name = { [ARRAY_KEY]: named };
+        return [name, parts === null ? '' : JSON.stringify(name)];
       }
       requireUnreservedKeys(node, path);
       out = {};

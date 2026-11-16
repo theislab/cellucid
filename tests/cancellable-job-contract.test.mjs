@@ -10,7 +10,7 @@ import test from 'node:test';
 
 import { CancellableJob, JOB_READ_KINDS, isJobRead } from '../assets/js/app/jobs/cancellable-job.js';
 import { awaitWithSignal, cancelled, isCancellation } from '../assets/js/utils/abort.js';
-import { ABANDONED_TASK_GRACE_MS, WorkerPool } from '../assets/js/app/analysis/compute/worker-pool.js';
+import { ABANDONED_TASK_GRACE_MS, WorkerPool } from '../assets/js/app/worker-pool/worker-pool.js';
 import { showReadProgress } from '../assets/js/app/read-progress-notifications.js';
 import { DataLayer } from '../assets/js/app/analysis/data/data-layer.js';
 import { MultiVariableAnalysis } from '../assets/js/app/analysis/stats/multi-variable-analysis.js';
@@ -184,6 +184,23 @@ test('a job follows the reads of every cell it owns (a copy of the dataset), and
   assert.equal(isJobRead(copyRead), false, 'an ended job shows nothing');
   assert.deepEqual(notifications.calls.at(-1), ['success', 'Saved copy.zarr.zip (1 MB): 3 changes applied.', { category: 'calculation', details: 'Left out:\n• Colors', duration: 0 }]);
   assert.throws(() => new CancellableJob({ title: 'x', readKind: 'genes', notifications, log }), /Unknown job read kind/);
+
+  // A job that ends with something left to do says so with that button, whether it was quick or its card was up:
+  // the card of work in progress goes, and the outcome's card with the button takes its place.
+  const show = { label: 'Show', run: () => {} };
+  const quick = new CancellableJob({ title: 'Computing UMAP', notifications, log, notifyAfterMs: Infinity });
+  quick.succeed('UMAP computed', { action: show });
+  assert.deepEqual(notifications.calls.at(-1), ['success', 'UMAP computed', { category: 'calculation', action: show, duration: 0 }], 'it stays until taken or closed');
+});
+
+test('a long job that ends with something left to do: its card goes and the outcome is a card with the button', async () => {
+  const notifications = fakeNotifications();
+  notifications.success = (message, options) => notifications.calls.push(['success', message, options]);
+  const show = { label: 'Show', run: () => {} };
+  const long = new CancellableJob({ title: 'Computing UMAP', notifications, log: fakeLog(), notifyAfterMs: 0 });
+  await wait(5);
+  long.succeed('UMAP computed', { action: show });
+  assert.deepEqual(notifications.calls.slice(-2), [['dismiss', 'n1'], ['success', 'UMAP computed', { category: 'calculation', action: show, duration: 0 }]]);
 });
 
 test('a job joining a gene load a view started adopts its reads: one notification for the run, the job\'s', async t => {

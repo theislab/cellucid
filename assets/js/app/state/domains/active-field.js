@@ -16,7 +16,7 @@
  */
 
 import { fieldName, fieldRef, loadField, requireField, whenGenesListed } from './fields.js';
-import { differingViews, inEachView, requireViewsFit, viewIdsOf, viewOwner, viewReadPart } from './view-list.js';
+import { differingViews, inEachView, requireViewsFit, viewIdsOf, viewOwner, viewPart, viewPartRead } from './view-list.js';
 import { viewNameInValue } from '../../actions/targets/views.js';
 
 /** What one view (the state or a view context) is colored by. */
@@ -51,7 +51,8 @@ async function restoreFocusedActiveField(state, ref, signal) {
 export function createActiveFieldDomain({ state, viewer, refreshUi }) {
   return {
     // A step read the view it acted in: staleness compares that view's part alone.
-    readPart: viewReadPart,
+    partRead: viewPartRead,
+    part: viewPart,
     capture() {
       return { views: viewIdsOf(viewer).map(id => captureViewActiveField(viewOwner(state, id))) };
     },

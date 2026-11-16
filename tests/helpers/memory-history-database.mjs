@@ -10,7 +10,7 @@
 import { READ_AFTER_WRITE } from '../../assets/js/utils/indexed-db-database.js';
 
 /** The object stores of `cellucid-history` (`autosave-store.js`). */
-export const STORE_NAMES = Object.freeze(['entries', 'trackers', 'steps', 'turns', 'journal', 'chats', 'messages', 'values', 'parts', 'arrays']);
+export const STORE_NAMES = Object.freeze(['entries', 'trackers', 'steps', 'turns', 'journal', 'chats', 'messages', 'values', 'parts', 'arrays', 'held']);
 
 /** IndexedDB's key order: numbers < strings < arrays, arrays element by element. */
 function compareKeys(a, b) {

@@ -85,6 +85,7 @@ jobs:
             docs/**/*.md
             docs/conf.py
             src/cellucid/action_catalog.json
+            src/cellucid/computed_structures.json
             src/cellucid/history_model.schema.json
             src/cellucid/input_formats.json
             src/cellucid/jupyter/static/widget.js
@@ -118,6 +119,7 @@ jobs:
           filter: blob:none
           sparse-checkout: |
             inst/action_catalog.json
+            inst/computed_structures.json
             inst/extdata/history_golden.cellucid-session
             inst/history_model.schema.json
             inst/input_formats.json

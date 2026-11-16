@@ -36,7 +36,7 @@ export class GeneRoute {
    * null when the dataset cannot deliver its genes (its reader is not a
    * worker): the run then reads its genes here.
    *
-   * @param {{dataLayer: Object, pool: import('../compute/worker-pool.js').WorkerPool, signal?: AbortSignal|null}} options -
+   * @param {{dataLayer: Object, pool: import('../../worker-pool/worker-pool.js').WorkerPool, signal?: AbortSignal|null}} options -
    *   `pool` ready
    * @returns {Promise<GeneRoute|null>}
    */

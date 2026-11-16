@@ -21,7 +21,7 @@ import {
   mannWhitneyU as computeMannWhitneyU,
   tTwoSidedPValue,
   welchTTestFromMoments
-} from '../compute/math-utils.js';
+} from '../operations/math-utils.js';
 import { isFiniteNumber } from '../shared/number-utils.js';
 import { chiSquaredIndependence, fisherExact2x2 } from './categorical-tests.js';
 import { categoryCounts } from '../shared/category-counts.js';

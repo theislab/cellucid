@@ -16,6 +16,7 @@ import { FieldCategoryOpsMethods } from './field/category-ops.js';
 import { FieldLoadingMethods } from './field/loading.js';
 import { FieldSummaryMethods } from './field/summary.js';
 import { FieldGeneSampleMethods } from './field/gene-sample.js';
+import { FieldDatasetListMethods } from './field/dataset-fields.js';
 
 export class DataStateFieldMethods {}
 
@@ -25,6 +26,7 @@ applyMixin(DataStateFieldMethods.prototype, FieldCategoryOpsMethods.prototype);
 applyMixin(DataStateFieldMethods.prototype, FieldLoadingMethods.prototype);
 applyMixin(DataStateFieldMethods.prototype, FieldSummaryMethods.prototype);
 applyMixin(DataStateFieldMethods.prototype, FieldGeneSampleMethods.prototype);
+applyMixin(DataStateFieldMethods.prototype, FieldDatasetListMethods.prototype);
 
 export class FieldManager extends BaseManager {
   constructor(coordinator) {

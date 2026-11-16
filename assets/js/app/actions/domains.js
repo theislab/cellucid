@@ -24,10 +24,15 @@
  * `cells` comes first: reading other cells makes the dataset's state again
  * (every other value names cells by original position, so it applies to
  * whatever cells are open), and a restore that reads them captures every
- * domain again before comparing the next (`REREADING_DOMAINS`).
+ * domain again before comparing the next (`REREADING_DOMAINS`). `computed`
+ * comes next: the arrays it presents are named by the data mapping, the
+ * views, the colorings and the filters as the file's own are, so they are
+ * there before any of those is put back (and leave only once all are:
+ * `settle`).
  */
 export const DOMAINS = Object.freeze([
   ['cells', 'Open cells', 'Which cells are open (every cell, or a subsample) and how many of them genes are read for.'],
+  ['computed', 'Computed data', 'The results of computations the dataset is shown with (clusterings, embeddings, neighbor graphs, scores), each by its recipe.'],
   ['mapping', 'Data mapping', 'Which stored arrays are plotted and read (the data mapping).'],
   ['expression', 'Expression values', 'The values the genes are shown and analyzed in: normalized to 10,000 counts per cell, log1p, or as stored.'],
   ['field-overlays', 'Fields and labels', 'Field and category renames, deleted fields, user-defined fields with their values.'],
@@ -69,13 +74,36 @@ export const REREADING_DOMAINS = Object.freeze(['cells']);
  * it follows, after an action and after a restore, so the change is part of
  * the step that caused it and never one made outside the history.
  * `derived → [the domains it follows]`.
+ *
+ * What names a computed array follows `computed`: an array that leaves, or
+ * that another one replaces under its key, takes with it what was held of
+ * it (the data mapping no longer names it and the views move off it, a view
+ * colored by it is colored by nothing, its filter and its colors go, a
+ * highlight group made from it keeps its cells and names it no more;
+ * `app/compute/computed-data.js`, `state/managers/field/dataset-fields.js`).
  */
-export const DERIVED_DOMAINS = Object.freeze({ analysis: Object.freeze(['highlights']) });
+const FOLLOWS_COMPUTED = Object.freeze(['computed']);
+export const DERIVED_DOMAINS = Object.freeze({
+  mapping: FOLLOWS_COMPUTED,
+  views: FOLLOWS_COMPUTED,
+  'active-field': FOLLOWS_COMPUTED,
+  filters: FOLLOWS_COMPUTED,
+  colors: FOLLOWS_COMPUTED,
+  highlights: FOLLOWS_COMPUTED,
+  analysis: Object.freeze(['highlights']),
+});
 
-/** `ids` with every domain that follows one of them (`DERIVED_DOMAINS`), in domain order. */
+/** `ids` with every domain that follows one of them, directly or through another (`DERIVED_DOMAINS`), in domain order. */
 export function withDerivedDomains(ids) {
   const out = new Set(ids);
-  for (const [derived, follows] of Object.entries(DERIVED_DOMAINS)) if (follows.some(id => out.has(id))) out.add(derived);
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const [derived, follows] of Object.entries(DERIVED_DOMAINS)) {
+      if (out.has(derived) || !follows.some(id => out.has(id))) continue;
+      out.add(derived);
+      grew = true;
+    }
+  }
   return DOMAIN_IDS.filter(id => out.has(id));
 }
 
@@ -113,14 +141,61 @@ export function domainDescription(id) {
  * `absent`, a saved state that does not hold the domain keeps its value
  * shown.
  *
- * An owner whose value is held per view (`{views: [...]}`, one entry per
- * view by position) gives `readPart(value, views)`: the part a step that
- * acted in one view read, `views` being the `views` value it ran with (its
- * `focus`). A step whose input differs only outside that part (another view
- * kept, another view's filters) is not stale (`provenance.js`).
+ * An owner whose value holds more than one thing a step can make or read on
+ * its own (an entry per view; every result of a kind under its key) says
+ * which part a step is about, and gives that part of any value:
+ * - `partRead(of)`: which part of the value the step read, as a small plain
+ *   value (JSON), or undefined for the whole value;
+ * - `partMade(of)`: which part the step made, or undefined when it made none
+ *   that stands on its own (the whole value is what it left);
+ * - `part(value, which)`: that part of `value` (what one of the two
+ *   answered), plain data compared by content; undefined when `value` has
+ *   none.
+ * `of` is the step's own facts (`app/history/parts.js`): `{type, params,
+ * outcome, views, before, after, arrays}`, its action, parameters and
+ * outcome as recorded, the `views` value it ran with, this domain's value
+ * before and after it (undefined when it did not change the domain), and
+ * the stored arrays its parameters name (`[{slot, key}]`, read from the
+ * action's parameter schema: `app/actions/param-names.js` `arraysNamed`). A step whose
+ * input differs only outside the part it read is not stale, a step is looked
+ * at for as long as the part it made is in the value shown, and the step
+ * named as the cause is the one that changed that part (`provenance.js`); a
+ * delete applies a step again for an input only when the part it read
+ * changed (`delete-restore.js`). The per-view owners say the entry of the
+ * view the step acted in (`app/state/domains/view-list.js`).
+ *
+ * **What compares reads no array.** `canonical`, `partRead`, `partMade` and
+ * `part` are given a value's shape (`app/history/value-pool.js` `shapeOf`):
+ * the value itself, with each typed array named by its digest,
+ * `{"$array": "<digest>"}`. They read and rebuild structure and pass such a
+ * name on as they would the array, never looking inside it: the history may
+ * keep the array in the browser's storage, and two arrays are the same
+ * exactly when their digests are. `restore` and `describe` are given values
+ * whole.
+ *
+ * An owner whose value holds stored arrays a step can name by slot and key
+ * (a computed column a view is colored by, a computed graph the mapping is
+ * set to) gives `holds(value, {slot, key})`: whether `value` presents that
+ * array. A step whose parameters name an array the value shown holds reads
+ * the domain, whatever its action declares (`history.js`): the hash is
+ * recorded with its other inputs, and with `partRead` answering that array
+ * the step is out of date once another array is under the key, or none.
+ * No action is listed anywhere for it: the parameter's schema says what it
+ * names.
+ *
+ * An owner whose restore must keep something the value it leaves named until
+ * the other domains are back gives `settle()`: its `restore(value)` then only
+ * adds what `value` names to what it holds, and `settle()` drops what the
+ * value now put back does not name. The history calls it once every domain of
+ * a move is back (`history.js` `putBack`), in domain order, so a domain
+ * restored later (the data mapping, the views, the coloring) never names
+ * something its owner has already let go. Between the two, `capture()`
+ * answers the value put back.
  * @returns {{
- *   provide: (id: string, owner: {capture: Function, restore: Function, describe?: Function, canonical?: Function, absent?: Function, readPart?: Function}) => () => void,
- *   owner: (id: string) => {capture: Function, restore: Function, describe?: Function, canonical?: Function, absent?: Function, readPart?: Function},
+ *   provide: (id: string, owner: {capture: Function, restore: Function, settle?: Function, describe?: Function, canonical?: Function, absent?: Function, partRead?: Function, partMade?: Function, part?: Function}) => () => void,
+ *   owner: (id: string) => {capture: Function, restore: Function, settle?: Function, describe?: Function, canonical?: Function, absent?: Function, partRead?: Function, partMade?: Function, part?: Function},
+ *   has: (id: string) => boolean,
+ *   settle: (ids: Iterable<string>) => Promise<void>,
  *   missing: () => string[],
  * }}
  */
@@ -140,8 +215,17 @@ export function createDomainRegistry() {
       if (owner.absent !== undefined && typeof owner.absent !== 'function') {
         throw new TypeError(`State domain "${id}" owner's absent must be a function giving the value a saved state without the domain means`);
       }
-      if (owner.readPart !== undefined && typeof owner.readPart !== 'function') {
-        throw new TypeError(`State domain "${id}" owner's readPart must be a function of a value and the views value, giving the part one view reads`);
+      if (owner.settle !== undefined && typeof owner.settle !== 'function') {
+        throw new TypeError(`State domain "${id}" owner's settle must be a function that drops what the value put back no longer names`);
+      }
+      for (const name of ['partRead', 'partMade', 'part', 'holds']) {
+        if (owner[name] !== undefined && typeof owner[name] !== 'function') throw new TypeError(`State domain "${id}" owner's ${name} must be a function`);
+      }
+      if ((owner.partRead !== undefined || owner.partMade !== undefined) !== (owner.part !== undefined)) {
+        throw new TypeError(`State domain "${id}" owner says which part a step read or made (partRead, partMade) exactly when it gives that part of a value (part)`);
+      }
+      if (owner.holds !== undefined && owner.partRead === undefined) {
+        throw new TypeError(`State domain "${id}" owner says which stored arrays its value holds (holds) only when it says which part a step that names one read (partRead)`);
       }
       owners.set(id, owner);
       return () => { if (owners.get(id) === owner) owners.delete(id); };
@@ -152,6 +236,27 @@ export function createDomainRegistry() {
       return owner;
     },
     has: id => owners.has(id),
+    /**
+     * Settle the owners of `ids` that have `settle`, in domain order: what
+     * whoever restored those domains does once every one of them is back.
+     * Each is settled even when one before it failed; the first failure is
+     * thrown once all were asked.
+     * @param {Iterable<string>} ids
+     */
+    async settle(ids) {
+      const asked = new Set(ids);
+      let failure = null;
+      for (const id of DOMAIN_IDS) {
+        const owner = asked.has(id) ? owners.get(id) : undefined;
+        if (typeof owner?.settle !== 'function') continue;
+        try {
+          await owner.settle();
+        } catch (error) {
+          failure ??= { error };
+        }
+      }
+      if (failure !== null) throw failure.error;
+    },
     missing: () => DOMAIN_IDS.filter(id => !owners.has(id)),
   });
 }

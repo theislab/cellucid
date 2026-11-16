@@ -30,7 +30,8 @@ hosts.js    per-origin knowledge shared by every request: answer time,
 Decoding: `decode-pool.js` sends chunks to `decode-worker.js` on other cores
 (small chunks travel together; background tasks wait); `decoder-choice.js`
 picks a decoder per codec family by measuring them on the pool, kept by
-`decoder-memory.js`; `inflate.js` (native `DecompressionStream` or fflate),
+`decoder-memory.js` as where the next visit starts (each visit measures the
+keys it meets again once, while idle); `inflate.js` (native `DecompressionStream` or fflate),
 `wasm-codecs.js` (zstd, lz4, c-blosc in `assets/wasm/codecs.wasm`),
 `shuffle.js`, `lz-match.js`, `byte-order.js`.
 
@@ -44,12 +45,12 @@ picks a decoder per codec family by measuring them on the pool, kept by
 | `hosts.js` | What this realm knows of each web host (by origin), shared across readers and tabs (`BroadcastChannel`). |
 | `mirrors.js`, `s3.js` | Other addresses of the same bytes (public S3 mirrors). |
 | `read-witness.js` | What was read, as checksums: when a host's validator moves, the bytes decide whether the file changed (a redeployed site gives every file new validators although its bytes are the same). Used by `byte-source.js` and `zarr/stores/http.js`. |
-| `kept-parts.js` | Bytes of remote files kept in the origin-private file system across visits, as journals filed under the file's identity and size; checked by `page-checks.js`, written through `sync-access.js`. Storage itself is `data/anndata/transcode/space.js`; what a journal's files hold is `data/anndata/transcode/kept-format.js` and `kept-journal.js` (with `page-checks.js`, all that the code fingerprint of kept parts covers). |
+| `kept-parts.js` | Bytes of remote files kept in the origin-private file system across visits, as journals filed under the file's identity and size; checked by `page-checks.js`, written through `sync-access.js`. A file's journals are merged into one once an opening's reads went quiet. Storage itself is `data/anndata/transcode/space.js`, recorded in the catalog of kept data (`data/kept/`); what a journal's files hold is `data/anndata/transcode/kept-format.js` and `kept-journal.js` (with `page-checks.js`, all that the code fingerprint of kept parts covers). |
 | `range-cache.js` | Worker side of the page's range cache (`data/byte-range-cache.js` is the page side). |
 | `activity.js` | `ReadActivity`: what one operation read (requests, bytes, chunks), for progress and the read activity log. |
 | `decode-pool.js`, `decode-worker.js`, `decoded-budget.js` | Decoding off the reader thread; one byte budget for decoded chunks of a store. |
 | `byte-cache.js` | The one least-recently-used cache of decoded pieces of a store (`ByteCache`): a Zarr store's decoded chunks and shard indexes, an HDF5 file's decoded chunks and global heap collections, charged to a `decoded-budget.js` budget. |
-| `decoder-choice.js`, `decoder-memory.js` | Measured decoder choice per family, kept in IndexedDB. |
+| `decoder-choice.js`, `decoder-memory.js` | Measured decoder choice per family, kept in IndexedDB: a starting point each visit measures again. |
 | `inflate.js`, `wasm-codecs.js`, `shuffle.js`, `lz-match.js`, `byte-order.js` | Codecs and byte-level primitives. |
 | `deflate-seek.js` | Random access into an unindexed DEFLATE stream (rapidgzip technique). Imported only by `tests/text-matrix-stream-contract.test.mjs` and `tests/per-cell-allocation-contract.test.mjs`. |
 | `host-fetch.js` | Requests to a notebook kernel through the widget's frame. |

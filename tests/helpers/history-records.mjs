@@ -104,7 +104,11 @@ export async function recordsHistory({ trackers: count = 1, now = (() => { let t
   }
 
   const history = {
-    pool: { get: hash => pool.get(hash), has: hash => pool.has(hash), adopt: (hash, value) => pool.set(hash, value), hold: () => () => {} },
+    // The pool as its readers call it, every value in memory: a value is its own shape, and no array is named apart from its value.
+    pool: {
+      get: hash => pool.get(hash), shape: hash => pool.get(hash), arrayNow: () => undefined, has: hash => pool.has(hash),
+      adopt: (hash, value) => pool.set(hash, value), hold: () => () => {}, load: async () => () => {}, stores: false,
+    },
     get active() { return active; },
     trackers: () => trees.filter(tree => tree.removed === null),
     allTrackers: () => trees,

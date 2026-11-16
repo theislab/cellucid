@@ -64,6 +64,15 @@ export const CATEGORY_FIELD = Object.freeze({
   },
 });
 
+/**
+ * A column of the cells named by its name alone, where a parameter takes a
+ * field as a string (an analysis's and a computation's options do). The
+ * annotation says the string names an `obs` array, so a replay on another
+ * dataset follows a column made there under another key (`schema.js`
+ * `x-array`).
+ */
+export const OBS_FIELD_KEY = Object.freeze({ type: 'string', minLength: 1, 'x-array': 'obs' });
+
 /** One category label as the legend shows it. */
 export const CATEGORY_LABEL = Object.freeze({
   type: 'string',

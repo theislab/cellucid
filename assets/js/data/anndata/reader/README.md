@@ -28,6 +28,21 @@ every member stays an own member of `AnnDataReader.prototype`.
 | `row-pointers.js` | `AnnDataReaderRowPointerMethods` | Row pointers of CSR matrices and the open rows readied for a read. |
 | `matrices.js` | `AnnDataReaderMatrixMethods` | Expression matrices: an element resolved, its column and row access, its index's options, what stays and its release. |
 | `gene-segments.js` | `AnnDataReaderGeneSegmentMethods` | The gene index of a cell-major matrix in segments: carried, built in doubling segments or in store order, restricted, grown. |
+| `mounted.js` | `AnnDataReaderMountedMethods` | Mounted elements: what a computation made, presented as part of the dataset (`mount`, the mount table, the two roots built from their bases, the cells and placements of the scopes of mounted elements (held while one is of them, counted in the working set), a result standing in while its values are not here, the mount carried to an opening read again). |
+
+`compute-reads.js` is no group: it is a module of functions that take the
+reader, which the reader worker calls from one line of its method table
+each. What a computation reads of the open dataset is there: the cells it
+runs on (`defineScope`: named by the reader, `mounted.js` `_noteScope`,
+which tells the computed store; the store keeps a scope's cells for as long
+as something names the scope, `releaseScopes` says the work that named them
+ended, and the reader holds them only while a mounted element is of the
+scope), a latent
+space's rows (`fillObsmRows`) and a neighbor graph
+in rows (`graphShape`, `fillGraph`), each put where the computation holds it
+(`numerics/engine/handoff.js`), and an `uns` record with its arrays
+(`readUns`). It reads the store as stored (`_fullRoot`), at the rows of a
+scope's cells, whichever cells are open; it writes no field of the reader.
 
 Each module's header names the fields it writes; every other field it only
 reads. The gene-index groups (`matrices.js`, `row-pointers.js`,
@@ -56,4 +71,7 @@ through `this` in every direction.
 ## Tests
 
 The reader's: `grep -lE "anndata/reader\.js|anndata-reader-worker\.js" tests/*.test.mjs`;
-`tests/anndata-reader-contract.test.mjs` first.
+`tests/anndata-reader-contract.test.mjs` first. What a computation reads:
+`tests/compute-reads-contract.test.mjs` and `tests/graph-csr-contract.test.mjs`,
+against what anndata, mudata and scipy read from the same files
+(`tests/fixtures/graph-csr/`, made by its `generate.py`).

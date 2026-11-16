@@ -33,22 +33,88 @@
  * row): their pointers and entries, through the chunks that hold them, or
  * the graph streamed when that reads no more (`stream`).
  *
+ * `storedGraph` finds and checks one graph of a store without reading it,
+ * and `graphLinesOn` names which of the lines above some cells of it are:
+ * what the drawn edges and a computation's rows are both made of.
+ *
  * @module data/anndata/graph-lines
  */
 
+import { isAnnDataMatrixDataKind } from '../anndata-value-kinds.js';
 import { connectivityEdgeBytes, denseConnectivitySlab } from '../connectivity-edges.js';
 import { allocateTypedArray } from '../sparse-column-index.js';
-import { AnnDataFormatError, elementBytes, encodingType } from './elements.js';
+import { AnnDataFormatError, elementBytes, encodingType, requireMapping, shapeOf, validateArrayEncoding, valueKind } from './elements.js';
 import { checkPointers, sparseContract } from './sparse.js';
 import { SLAB_BYTES, asNumbers, axisPositionWriter, readConvertedRange, readIntegers, readNumbers, readRowSlabs, readStored } from './values.js';
 import { CellRows, KeptPositions, gatheredArray, keptEntries, readKeptRowPointers } from './views/cell-subset.js';
 import { isArrayNode, isGroup } from '../../formats/store.js';
 import { orderByKey } from '../../utils/radix-order.js';
+import { formatCountOf } from '../../utils/format-units.js';
 import { yieldToMacrotask } from '../../utils/yield-macrotask.js';
 
 /**
  * @typedef {import('../connectivity-edges.js').ConnectivityLines & {format: 'csr'|'csc'|'dense', shape: number[]}} GraphLines
  */
+
+/**
+ * One neighbor graph of a store, `obsp[key]` of `root`, checked without
+ * reading it: a sparse matrix or a dense array of `nRows × nRows` numbers.
+ * Null when `obsp` has no such key.
+ *
+ * @param {Object} root - A store root whose `obsp` is loaded
+ * @param {string} key
+ * @param {number} nRows - The store's cells
+ * @param {import('./elements.js').AnnDataFormat} format
+ * @returns {{kind: 'sparse', node: Object}|{kind: 'dense', node: Object, shape: number[]}|null}
+ */
+export function storedGraph(root, key, nRows, format) {
+  if (!root.has('obsp')) return null;
+  const obsp = requireMapping(root.get('obsp'), format, `${format.file} obsp mapping`);
+  if (!obsp.has(key)) return null;
+  const conn = obsp.get(key);
+  const mismatch = shape => new AnnDataFormatError(`Connectivity matrix shape ${shape[0]}×${shape[1]} does not match ${formatCountOf(nRows, 'cell')}`);
+  if (isGroup(conn)) {
+    const sparse = sparseContract(conn, format, 'Connectivity matrix');
+    if (sparse.shape[0] !== nRows || sparse.shape[1] !== nRows) throw mismatch(sparse.shape);
+    return { kind: 'sparse', node: conn };
+  }
+  validateArrayEncoding(conn, format, 'Dense connectivity matrix', 'array');
+  const shape = shapeOf(conn, 'Dense connectivity matrix', 2);
+  if (shape[0] !== nRows || shape[1] !== nRows) throw mismatch(shape);
+  if (!isAnnDataMatrixDataKind(valueKind(conn))) throw new AnnDataFormatError('Dense connectivity matrix must use a numeric dtype');
+  return { kind: 'dense', node: conn, shape };
+}
+
+/**
+ * The lines of a stored graph (`storedGraph`) as some of its cells see it,
+ * streamed: `rows` null, every stored row in its order (a sparse graph as
+ * stored, a MuData modality's placed on the cells in its own rows, a dense
+ * one by row slab); else the induced subgraph of `rows` (`inducedGraphLines`:
+ * a slab of them at a time, in the stored order, placed on the cells by
+ * `relabel`; a dense one, small by nature, held). `onShare({kept, of})` is
+ * told how much of the rows' graph an induced subgraph keeps.
+ *
+ * @param {{kind: 'sparse'|'dense', node: Object, shape?: number[]}} graph
+ * @param {import('./views/cell-subset.js').CellRows|null} rows
+ * @param {number} nRows - The store's cells
+ * @param {{format: import('./elements.js').AnnDataFormat, readOptions?: Object, mergeGapBytes: () => number, roundTripBytes?: () => number,
+ *   chunks?: Object|null, choose?: (target: {group: Object, rows: Uint32Array, nRows: number}) => Promise<GraphReadPlan>|GraphReadPlan,
+ *   onShare?: (share: {kept: number, of: number}) => void, inFlightEntries?: number}} options - As `inducedGraphLines`
+ * @returns {Promise<GraphLines>}
+ */
+export async function graphLinesOn(graph, rows, nRows, { format, readOptions = {}, mergeGapBytes, roundTripBytes = () => 0, chunks = null, choose = () => 'rows', onShare = () => {}, inFlightEntries = 0 }) {
+  const induced = { mergeGapBytes, roundTripBytes, readOptions, chunks, choose, inFlightEntries };
+  if (rows !== null && graph.kind === 'sparse') return inducedGraphLines(graph.node, rows, { ...induced, onShare });
+  if (rows !== null) {
+    const { share, ...held } = await readInducedGraph(graph.node, rows, induced);
+    onShare(share);
+    return heldGraphLines(held);
+  }
+  // A MuData modality's graph placed on the cells, streamed in its own rows.
+  if (typeof graph.node.graphPlacement === 'function') return placedGraphLines(graph.node, nRows, { readOptions });
+  if (graph.kind === 'dense') return denseGraphLines(graph.node, graph.shape[0], readOptions);
+  return sparseGraphLines(graph.node, format, 'Connectivity matrix', readOptions);
+}
 
 /** Whether weights of this dtype are float32 (held as float32), else held as float64. */
 function float32Weights(array) {
@@ -338,13 +404,16 @@ function narrowIntegers(values) {
  * subgraph's. `onShare({kept, of})` is told, once every slab is read, how
  * many of the open rows' entries the subgraph keeps. `streamPointers`: a
  * stream's row pointers already asked for (`streamRowPointers`).
+ * `everyColumn`: every column is open (the open rows are every stored row),
+ * so the lines also say each line's first entry among those handed out
+ * (`pointers`), before any is read.
  *
  * @param {Object} group - A `csr_matrix` / `csc_matrix` group
  * @param {{rows: Uint32Array, lines: Uint32Array|null}} order - `storedRowOrder`, or the open rows' (`CellRows` `byRow`)
  * @param {Object} options
  * @returns {Promise<GraphLines>}
  */
-async function openRowLines(group, order, { k, nStored, positionOf, plan, streamPointers = null, format, label, mergeGapBytes, roundTripBytes, readOptions, chunks, onShare, inFlightEntries = 0 }) {
+async function openRowLines(group, order, { k, nStored, positionOf, plan, streamPointers = null, everyColumn = false, format, label, mergeGapBytes, roundTripBytes, readOptions, chunks, onShare, inFlightEntries = 0 }) {
   const indexNode = group.get('indices');
   const dataNode = group.get('data');
   const pointerNode = group.get('indptr');
@@ -379,6 +448,8 @@ async function openRowLines(group, order, { k, nStored, positionOf, plan, stream
     return { columns, keptCount };
   };
   let bound;
+  // Each line's first entry among those handed out, where every column of every line is kept.
+  let linePointers = null;
   let read;
   let nextSlab;
   if (plan === 'stream') {
@@ -396,7 +467,11 @@ async function openRowLines(group, order, { k, nStored, positionOf, plan, stream
       if (pointers[pointers.length - 1] > nnz) throw new AnnDataFormatError(`${group.path}: row pointers reach past its ${nnz} stored values`);
     }
     bound = 0;
-    for (let i = 0; i < count; i++) bound += pointers[order.rows[i] - lo + 1] - pointers[order.rows[i] - lo];
+    if (everyColumn) linePointers = allocateTypedArray(Float64Array, count + 1, `${label} pointers`);
+    for (let i = 0; i < count; i++) {
+      bound += pointers[order.rows[i] - lo + 1] - pointers[order.rows[i] - lo];
+      if (linePointers !== null) linePointers[i + 1] = bound;
+    }
     // Stored rows `[start, end)` read as contiguous ranges, holding open lines `[first, last)`.
     read = (start, end, first, last) => {
       const from = pointers[start - lo];
@@ -445,6 +520,7 @@ async function openRowLines(group, order, { k, nStored, positionOf, plan, stream
     const stored = await readKeptRowPointers(pointerNode, sortedRows, { mergeGapBytes, readOptions, chunks });
     const { rowPointers } = keptEntries(stored, sortedRows);
     bound = rowPointers[count];
+    if (everyColumn) linePointers = rowPointers;
     if (bound > indexNode.shape[0]) throw new AnnDataFormatError(`${group.path}: row pointers reach past its ${indexNode.shape[0]} stored values`);
     const chunkEntries = Array.isArray(dataNode.chunks) && dataNode.chunks.length > 0 && dataNode.partialChunks !== true ? dataNode.chunks[0] : null;
     read = async (first, last) => {
@@ -531,7 +607,7 @@ async function openRowLines(group, order, { k, nStored, positionOf, plan, stream
     nCells: k,
     wholeBuildBytes: connectivityEdgeBytes({ nCells: nStored, nnz: indexNode.shape[0], float32: float32Weights(dataNode) }).build,
   };
-  return { format, shape: [k, k], nnz: bound, float32: float32Weights(dataNode), relabel, slabs: slabs() };
+  return { format, shape: [k, k], nnz: bound, float32: float32Weights(dataNode), relabel, ...(linePointers === null ? {} : { pointers: linePointers }), slabs: slabs() };
 }
 
 /**
@@ -609,6 +685,8 @@ export async function inducedGraphLines(graph, rows, { mergeGapBytes, roundTripB
   const ranks = order.lines === null ? rows.positions() : new KeptPositions(order.rows, rows.nOriginal);
   return openRowLines(graph, order, {
     k, nStored: rows.nOriginal, format, label, plan, streamPointers,
+    // Every stored row is open: no entry is left out, so each line's count is known from its pointers.
+    everyColumn: k === rows.nOriginal,
     positionOf: ranks.table ?? (column => ranks.get(column)),
     mergeGapBytes, roundTripBytes, readOptions, chunks, onShare, inFlightEntries,
   });

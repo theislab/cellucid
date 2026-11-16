@@ -78,7 +78,7 @@ export async function recomputeLeftOutResults({ history, dispatcher, signal = nu
   const ran = [];
   const notRun = [];
   if (history?.active == null) return { ran, notRun };
-  const leftOut = leftOutResultsOf(history.valueAt(history.active.headId, 'analysis'));
+  const leftOut = leftOutResultsOf(history.shapeAt(history.active.headId, 'analysis'));
   for (const entry of leftOut) {
     if (signal?.aborted) break;
     const what = placeOf(entry);
@@ -89,7 +89,7 @@ export async function recomputeLeftOutResults({ history, dispatcher, signal = nu
     try {
       const { step } = await dispatcher.dispatch('analysis.run', { analysis: entry.analysis, in: entry.in }, { origin: 'session', signal });
       // The result computed here, as the history keeps it at its step.
-      const value = step === null ? null : history.valueAt(step.id, 'analysis');
+      const value = step === null ? null : history.shapeAt(step.id, 'analysis');
       const now = entry.in === 'panel' ? value?.docked?.modes?.[entry.modeId]?.result : value?.windows?.[entry.in - 1]?.result;
       ran.push({ what, differs: now?.provenance === undefined ? [] : differences(entry.provenance, now.provenance) });
     } catch (error) {

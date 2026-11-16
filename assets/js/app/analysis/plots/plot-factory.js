@@ -22,7 +22,7 @@ import {
   getHeatmapTraceType
 } from './plotly-loader.js';
 import { finiteNumbers, mean, std } from '../shared/number-utils.js';
-import { selectSorted } from '../compute/math-utils.js';
+import { selectSorted } from '../operations/math-utils.js';
 import { applyLegendPosition } from '../shared/legend-utils.js';
 import { getPlotTheme } from '../shared/plot-theme.js';
 import { escapeHtml } from '../../utils/dom-utils.js';

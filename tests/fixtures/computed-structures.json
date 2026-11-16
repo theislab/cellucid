@@ -1,0 +1,53 @@
+{
+  "schema": 1,
+  "encodings": {
+    "categorical": "A categorical column: one code a cell, and the categories in order.",
+    "array": "A dense array of float32 rows, one a cell.",
+    "csr_matrix": "A sparse matrix in rows, cells by cells, with float32 values.",
+    "dict": "A record of parameters and names: text, numbers, booleans and records of them."
+  },
+  "outside": {
+    "missing": "No value: the column's missing value (a categorical's code -1).",
+    "nan": "A row of NaN.",
+    "masked": "A value under the column's mask.",
+    "no-edge": "An empty row and an empty column."
+  },
+  "lands": {
+    "color": "A field of the cells; when asked to show it, the view in focus is colored by it.",
+    "embedding": "Enabled in the data mapping as an embedding; when asked to show it (or when the dataset shows none), the view in focus shows it.",
+    "latent": "The data mapping's latent space when it names none.",
+    "graph": "The data mapping's neighbor graph when it names none, or when asked to show it."
+  },
+  "structures": {
+    "obs.labels": {
+      "slot": "obs",
+      "encoding": "categorical",
+      "outside": "missing",
+      "lands": "color"
+    },
+    "obsm.embedding": {
+      "slot": "obsm",
+      "encoding": "array",
+      "outside": "nan",
+      "lands": "embedding"
+    },
+    "obsp.connectivities": {
+      "slot": "obsp",
+      "encoding": "csr_matrix",
+      "outside": "no-edge",
+      "lands": "graph"
+    },
+    "obsp.distances": {
+      "slot": "obsp",
+      "encoding": "csr_matrix",
+      "outside": "no-edge",
+      "lands": null
+    },
+    "uns.record": {
+      "slot": "uns",
+      "encoding": "dict",
+      "outside": null,
+      "lands": null
+    }
+  }
+}

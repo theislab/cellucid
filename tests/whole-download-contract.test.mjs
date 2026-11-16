@@ -31,10 +31,9 @@ const RDS = new Uint8Array((await archive.entry('rds/seurat5_gzip.rds').read()).
 /** This page's navigator, with the on-disk storage, for the test. */
 function withStorage(t, handles = 'page') {
   const disk = opfsOnDisk({ handles });
-  const original = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
-  Object.defineProperty(globalThis, 'navigator', { value: disk.environment.navigator, configurable: true, writable: true });
+  const restore = disk.installAsGlobal();
   t.after(() => {
-    if (original) Object.defineProperty(globalThis, 'navigator', original);
+    restore();
     disk.cleanup();
   });
   return disk;

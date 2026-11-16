@@ -86,8 +86,8 @@ test('an obs column of identifiers past 2^53 is listed as numbers and reads exac
     assert.deepEqual(labelsOf(payload), expected, `${key}: every value exactly, as its decimal text`);
     // The field is listed as the text column it is now.
     assert.deepEqual(
-      { kind: payload.descriptor.kind, discovered: payload.descriptor.discovered, categories: payload.descriptor.categories },
-      { kind: 'category', discovered: true, categories: null },
+      { kind: payload.descriptor.kind, discovered: payload.descriptor.discovered, categories: payload.descriptor.categories, categoryCount: payload.descriptor.categoryCount },
+      { kind: 'category', discovered: true, categories: null, categoryCount: null },
       key,
     );
     assert.equal(adapter.getObsFields().fields.find(field => field.key === key).kind, 'category', key);

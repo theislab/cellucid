@@ -3,6 +3,20 @@
    its header standing while the text scrolls under it.
    ========================================================================= */
 
+/* Set by scripts while the page is used: the smallest an analysis window's
+   content may be made (analysis/ui/components/modal.js), on that content.
+   Each is read by the element it is set on, so none inherits: a write
+   restyles that element and nothing under it (the rule and its reason:
+   base/_global.css). */
+@property --modal-min-height {
+  syntax: "*";
+  inherits: false;
+}
+@property --modal-min-width {
+  syntax: "*";
+  inherits: false;
+}
+
 .app-dialog.license-dialog {
   width: min(600px, calc(100vw - 2 * var(--space-4)));
   max-height: min(80dvh, calc(100dvh - 2 * var(--space-4)));

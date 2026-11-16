@@ -20,7 +20,7 @@
  */
 
 import { cameraStatesHaveSamePose, cloneCameraState } from '../../../rendering/camera-state-contract.js';
-import { requireViewsFit, viewIdsOf, viewReadPart } from './view-list.js';
+import { requireViewsFit, viewIdsOf, viewPart, viewPartRead } from './view-list.js';
 import { viewNameInValue } from '../../actions/targets/views.js';
 
 const MODE_NAMES = Object.freeze({ orbit: 'orbit', planar: 'planar', free: 'free-fly' });
@@ -31,7 +31,8 @@ const MODE_NAMES = Object.freeze({ orbit: 'orbit', planar: 'planar', free: 'free
 export function createCameraDomain({ viewer, refreshUi }) {
   return {
     // A step read the view it acted in: staleness compares that view's part alone.
-    readPart: viewReadPart,
+    partRead: viewPartRead,
+    part: viewPart,
     capture() {
       return { views: viewIdsOf(viewer).map(id => cloneCameraState(viewer.getViewCameraState(id), `Camera of view "${id}"`)) };
     },

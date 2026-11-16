@@ -18,7 +18,13 @@
  * checksums (`formats/io/page-checks.js`). A reader's journal is closed --
  * never appended to again, so another reader may read it -- once its reads
  * go quiet for the link's retransmission timeout, when the page is hidden
- * or left, and when the reader closes; the next piece begins a new one. A read
+ * or left, and when the reader closes; the next piece begins a new one.
+ * The journals an opening finds of its file are merged into one once its
+ * reads went quiet (`_merge`: their kept ranges copied into a new journal,
+ * the old ones let go), so the journals a file's first byte waits for do
+ * not grow with the visits made to it; a journal larger than every smaller
+ * one together stays as it is, so what is copied over the visits stays
+ * near what was kept (measured: 23_decisions_partial_reading.md). A read
  * does not wait for its write, and a write is the operating system's once it
  * returns, so a visit of any length keeps what it fetched: a tab closed at once,
  * a worker ended, a browser that crashes loses at most the pieces still waiting
@@ -104,6 +110,7 @@ import {
   THIS_TAB,
   findKeptStores,
   forgetKeptFile,
+  heldByOneOnly,
   openKeptJournal,
 } from '../../data/anndata/transcode/space.js';
 import { identityDigest, keptAbout } from '../../data/anndata/transcode/kept-format.js';
@@ -115,6 +122,9 @@ import { debounce } from '../../utils/debounce.js';
 
 /** The kept parts in this realm that write a journal: what `flushKeptParts` asks to hold. */
 const live = new Set();
+
+/** The most of a kept range one read of a merge holds in memory while it is copied (a scheduling choice). */
+const MERGE_PIECE_BYTES = 16 * 1024 * 1024;
 
 /**
  * Have the disk hold what every reader of this realm wrote (the page is
@@ -277,7 +287,7 @@ export class KeptParts {
     if (size !== null) this._info.set('', { size, validator: null });
     /** The objects of a folder its host answered as absent (under a content name they stay so). */
     this._absent = new Set();
-    /** Every journal whose ranges are used: `{directory, release, discard, own: boolean}`. */
+    /** Every journal whose ranges are used: `{directory, release, discard, own: boolean, found?: boolean}` (`found`: by this opening, kept by an earlier one). */
     this._batches = new Set();
     /** This reader's own journal, once one is begun (a promise of it; null inside when none can be kept). */
     this._journal = null;
@@ -289,6 +299,12 @@ export class KeptParts {
     this._unconfirmed = 0;
     /** Closes the journal once the reads went quiet for the link's retransmission timeout (`_quietMs`). */
     this._closeWhenQuiet = debounce(() => void this.flush(), () => this._quietMs(), { unref: true });
+    /** Merges the journals found once neither a read of kept bytes nor a write came for that long (`_merge`). */
+    this._mergeWhenQuiet = debounce(() => {
+      this._queue = this._queue.then(() => this._merge()).catch(() => {});
+    }, () => this._quietMs(), { unref: true });
+    /** The reads of kept bytes under way: a merged journal's files go only once those that began before it are done. */
+    this._reading = new Set();
     this._stats = { keptReads: 0, keptBytes: 0, written: 0 };
     this.loaded = false;
     this.ready = null;
@@ -331,7 +347,7 @@ export class KeptParts {
     const pieces = new Map();
     for (const candidate of found) {
       const { manifest, journal } = candidate;
-      const batch = { directory: candidate.directory, release: candidate.release, discard: candidate.discard, own: false };
+      const batch = { directory: candidate.directory, release: candidate.release, discard: candidate.discard, own: false, found: true };
       const ranges = journal == null ? null : manifest.confirms === true ? journal.ranges.slice(0, journal.confirmed) : journal.ranges;
       // Not a journal of this file's parts, damaged, or holding nothing (its
       // writer stopped before its first piece; pieces never confirmed): removed.
@@ -358,6 +374,102 @@ export class KeptParts {
       await this._handOver(batch);
     }
     for (const [key, list] of pieces) this._objects.set(key, SortedRanges.of(list));
+    // More than one journal found: one, once the opening's reads went quiet.
+    if (this._batches.size > 1) this._mergeWhenQuiet();
+  }
+
+  /**
+   * Merge the journals of this file this opening found, when only this tab
+   * uses them, into one (what this visit writes is merged by a later one): every kept range they hold is copied into a new journal (through
+   * its page checksums, a piece at a time), the ranges then read from it,
+   * and the old journals are let go (the page told `replaced`,
+   * `space.js` `letGoTranscodedStore`) once the reads that began on them
+   * are done. A journal larger than all the smaller ones together stays
+   * out. Nothing changes when a copy fails, the file changed meanwhile, or
+   * another tab uses one of them. Never throws.
+   */
+  async _merge() {
+    if (!this._keeping) return;
+    // The journals this opening found: one this reader wrote and closed since is still held by it and by the page.
+    const held = new Map();
+    for (const batch of this._batches) if (batch.found === true) held.set(batch, 0);
+    for (const ranges of this._objects.values()) {
+      for (const entry of ranges) if (held.has(entry.batch)) held.set(entry.batch, held.get(entry.batch) + entry.end - entry.start);
+    }
+    // Largest first; one that outweighs the rest together is left as it is.
+    const order = [...held.keys()].sort((a, b) => held.get(b) - held.get(a));
+    let rest = order.reduce((sum, batch) => sum + held.get(batch), 0);
+    let from = 0;
+    for (; from < order.length; from++) {
+      rest -= held.get(order[from]);
+      if (held.get(order[from]) <= rest) break;
+    }
+    const merged = new Set(order.slice(from));
+    if (merged.size < 2 || !(await heldByOneOnly([...merged].map(batch => batch.directory), this._environment))) return;
+    const writer = await openKeptJournal(this.filed, {
+      environment: this._environment,
+      tab: this._tab,
+      manifest: await this._journalManifest(),
+      merges: [...merged].map(batch => batch.directory),
+    }).catch(() => null);
+    if (writer === null) return;
+    const moved = [];
+    try {
+      for (const [key, info] of this._info) if (key !== '') await writer.appendObject(key, info);
+      for (const key of this._absent) await writer.appendAbsent(key);
+      for (const [key, ranges] of this._objects) {
+        for (const entry of ranges) {
+          if (!merged.has(entry.batch)) continue;
+          let offset = null;
+          for (let at = entry.start; at < entry.end; at += MERGE_PIECE_BYTES) {
+            const length = Math.min(MERGE_PIECE_BYTES, entry.end - at);
+            const bytes = await entry.blob.read(entry.offset + (at - entry.start), length);
+            if (bytes.length !== length) throw new KeptCopyDamage('The downloaded parts of a file', 0);
+            // Pieces of one range follow one another in the journal's bytes: the range stays one.
+            const placed = await writer.appendRange(key, at, bytes);
+            offset ??= placed;
+          }
+          moved.push({ entry, offset });
+        }
+      }
+      // Every range copied was usable, so confirmed where the source needs it.
+      if (this._confirm !== null) await writer.appendConfirmed();
+      await writer.close();
+      const blob = await writer.reader();
+      if (!this._keeping || [...merged].some(batch => !this._batches.has(batch))) throw new Error('The kept parts changed while they were merged.');
+      const batch = { directory: writer.directory, release: () => writer.release(), discard: () => writer.discard(), own: false };
+      this._batches.add(batch);
+      const before = [...this._reading];
+      for (const { entry, offset } of moved) {
+        entry.blob = blob;
+        entry.offset = offset;
+        entry.batch = batch;
+      }
+      for (const old of merged) this._batches.delete(old);
+      await this._handOver(batch);
+      // A read that began on an old journal ends before its files go.
+      await Promise.allSettled(before);
+      for (const old of merged) {
+        old.release();
+        if (this._onStore === null) await settleQuietly(old.discard(), 'removing a merged parts journal');
+        else await settleQuietly(Promise.resolve(this._onStore({ directory: old.directory, state: 'replaced' })), 'letting a merged parts journal go');
+      }
+    } catch {
+      await settleQuietly(writer.discard(), 'discarding a merge of parts journals that did not finish');
+    }
+  }
+
+  /** What a journal of this file says of itself in its manifest. */
+  async _journalManifest() {
+    return {
+      kind: 'parts',
+      // The file it is of, by its identity's digest: the Session panel lists a file once.
+      source: await identityDigest(this.identity),
+      about: this._about,
+      size: this.size,
+      // Its pieces are used only as far as a confirmation follows them.
+      ...(this._confirm === null ? {} : { confirms: true }),
+    };
   }
 
   /** Whether a kept range of an object (or what is known of the object, `length` 0) fits it: its key and its bytes in the object. */
@@ -409,6 +521,7 @@ export class KeptParts {
   async _forgetAll() {
     this._keeping = false;
     this._closeWhenQuiet.cancel();
+    this._mergeWhenQuiet.cancel();
     this._objects.clear();
     const batches = [...this._batches];
     this._batches.clear();
@@ -482,7 +595,17 @@ export class KeptParts {
    * them kept: `missing` is empty). A damaged page forgets its journal and
    * rejects with `KeptCopyDamage`: the caller fetches the bytes instead.
    */
-  async read(offset, length, key = '') {
+  read(offset, length, key = '') {
+    // A merge waiting for quiet waits for the reads too.
+    if (this._mergeWhenQuiet.pending) this._mergeWhenQuiet();
+    const reading = this._read(offset, length, key);
+    this._reading.add(reading);
+    const done = () => this._reading.delete(reading);
+    reading.then(done, done);
+    return reading;
+  }
+
+  async _read(offset, length, key) {
     const end = offset + length;
     const pieces = [];
     const ranges = this._objects.get(key);
@@ -551,15 +674,7 @@ export class KeptParts {
       const writer = await openKeptJournal(this.filed, {
         environment: this._environment,
         tab: this._tab,
-        manifest: {
-          kind: 'parts',
-          // The file it is of, by its identity's digest: the Session panel lists a file once.
-          source: await identityDigest(this.identity),
-          about: this._about,
-          size: this.size,
-          // Its pieces are used only as far as a confirmation follows them.
-          ...(this._confirm === null ? {} : { confirms: true }),
-        },
+        manifest: await this._journalManifest(),
       }).catch(() => null);
       if (writer === null) {
         this._keeping = false;
@@ -606,6 +721,7 @@ export class KeptParts {
     // journal is closed: another reader (a tab, the next generation of this
     // dataset in another worker) reads a journal only once its writer closed it.
     this._closeWhenQuiet();
+    if (this._mergeWhenQuiet.pending) this._mergeWhenQuiet();
   }
 
   /**
@@ -641,7 +757,7 @@ export class KeptParts {
       await journal.writer.appendConfirmed().catch(() => {});
       this._unconfirmed = 0;
     }
-    journal.writer.close();
+    await journal.writer.close();
     // Its bytes are read from its file from now on; it is no longer this reader's to write.
     const blob = await journal.writer.reader().catch(() => null);
     const { batch } = journal;
@@ -666,6 +782,7 @@ export class KeptParts {
     await this.flush();
     this._keeping = false;
     this._closeWhenQuiet.cancel();
+    this._mergeWhenQuiet.cancel();
     live.delete(this);
     for (const batch of this._batches) batch.release();
   }

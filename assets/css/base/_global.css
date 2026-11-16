@@ -12,6 +12,36 @@ html, body {
   color: var(--color-text-primary);
 }
 
+/* Lengths other parts of the page keep clear of, published by scripts while
+   the page is used: the agents' side panel on the right and the agents' bar
+   at the bottom (app/agent/dock.js), and the selection bar at the bottom
+   (ui/modules/select-bar-placement.js).
+
+   None of them inherits, and this is the rule for every custom property a
+   script sets (tests/runtime-custom-properties-contract.test.mjs holds it):
+   a custom property inherits unless it is registered otherwise, so one
+   written on the root or on <body> has every element of the document compute
+   its style again at each write, which on a page of five thousand elements
+   is a late frame (measured: 40_decisions_compute.md). Registered as here
+   and set on the element whose rule reads it, a write restyles that element
+   and nothing under it. These three have several readers, so the script
+   sets each on every one of them (app/ui/core/published-lengths.js). */
+@property --agent-panel-inline-size {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+@property --agent-dock-block-size {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+@property --select-bar-block-size {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
 /* Native checkboxes, radios and progress bars take the theme's ink instead of
    the browser's blue, so every one of them matches the filled pressed buttons
    beside it in light and dark alike. `accent-color` inherits, so this single

@@ -46,6 +46,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -80,6 +81,7 @@
         "properties": {},
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": null,
       "summary": "Close the analysis open in the Analysis panel (its settings and result stay).",
@@ -120,6 +122,7 @@
         },
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -282,7 +285,8 @@
               },
               "cellTypes": {
                 "description": "Cell types",
-                "type": "string"
+                "type": "string",
+                "x-array": "obs"
               },
               "cells": {
                 "description": "Cells: all, visible (the cells the view shows) or page:<page name> (a highlight page's cells)",
@@ -290,7 +294,8 @@
               },
               "condition": {
                 "description": "Condition: a categorical field whose groups are compared (bin a continuous one such as age into a field first; empty: no test)",
-                "type": "string"
+                "type": "string",
+                "x-array": "obs"
               },
               "correction": {
                 "description": "Multiple testing",
@@ -364,7 +369,8 @@
               },
               "samples": {
                 "description": "Samples: a sample or donor field: the replicate the tests run across (empty: none)",
-                "type": "string"
+                "type": "string",
+                "x-array": "obs"
               },
               "values": {
                 "description": "Show",
@@ -458,7 +464,8 @@
               },
               "cellTypes": {
                 "description": "Cell types",
-                "type": "string"
+                "type": "string",
+                "x-array": "obs"
               },
               "cells": {
                 "description": "Cells: all, visible (the cells the view shows) or page:<page name> (a highlight page's cells)",
@@ -466,7 +473,8 @@
               },
               "condition": {
                 "description": "Condition: a categorical field whose groups are compared (bin a continuous one such as age into a field first; empty: no test)",
-                "type": "string"
+                "type": "string",
+                "x-array": "obs"
               },
               "correction": {
                 "description": "Multiple testing",
@@ -540,7 +548,8 @@
               },
               "samples": {
                 "description": "Samples: a sample or donor field: the replicate the tests run across (empty: none)",
-                "type": "string"
+                "type": "string",
+                "x-array": "obs"
               },
               "values": {
                 "description": "Show",
@@ -564,6 +573,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [
         "active-field",
         "field-overlays",
@@ -609,6 +619,7 @@
         },
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -763,7 +774,8 @@
             "properties": {
               "colorBy": {
                 "description": "Color by",
-                "type": "string"
+                "type": "string",
+                "x-array": "obs"
               },
               "method": {
                 "description": "Method",
@@ -907,7 +919,8 @@
             "properties": {
               "colorBy": {
                 "description": "Color by",
-                "type": "string"
+                "type": "string",
+                "x-array": "obs"
               },
               "method": {
                 "description": "Method",
@@ -989,6 +1002,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [
         "active-field",
         "field-overlays",
@@ -1109,6 +1123,7 @@
         },
         "type": "object"
       },
+      "prepares": false,
       "reads": [
         "cells",
         "mapping",
@@ -1158,6 +1173,7 @@
         },
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -1420,7 +1436,8 @@
               },
               "field": {
                 "description": "Field",
-                "type": "string"
+                "type": "string",
+                "x-array": "obs"
               },
               "foldChange": {
                 "description": "Fold change from",
@@ -1507,7 +1524,8 @@
               },
               "replicates": {
                 "description": "Replicates: empty: each cell an observation; or a sample or donor field: pseudobulk, each sample's cells of a group one observation (counts: its raw summed counts, TMM-normalized log-CPM; otherwise its mean), limma's moderated t across samples (the test to trust when groups come from different donors)",
-                "type": "string"
+                "type": "string",
+                "x-array": "obs"
               },
               "within": {
                 "description": "Within: all, visible (the cells the view shows) or page:<page name> (a highlight page's cells), or category (the cells of Within categories of Within field)",
@@ -1555,7 +1573,8 @@
               },
               "withinField": {
                 "description": "Within field",
-                "type": "string"
+                "type": "string",
+                "x-array": "obs"
               }
             },
             "type": "object"
@@ -1741,7 +1760,8 @@
               },
               "field": {
                 "description": "Field",
-                "type": "string"
+                "type": "string",
+                "x-array": "obs"
               },
               "foldChange": {
                 "description": "Fold change from",
@@ -1828,7 +1848,8 @@
               },
               "replicates": {
                 "description": "Replicates: empty: each cell an observation; or a sample or donor field: pseudobulk, each sample's cells of a group one observation (counts: its raw summed counts, TMM-normalized log-CPM; otherwise its mean), limma's moderated t across samples (the test to trust when groups come from different donors)",
-                "type": "string"
+                "type": "string",
+                "x-array": "obs"
               },
               "within": {
                 "description": "Within: all, visible (the cells the view shows) or page:<page name> (a highlight page's cells), or category (the cells of Within categories of Within field)",
@@ -1876,7 +1897,8 @@
               },
               "withinField": {
                 "description": "Within field",
-                "type": "string"
+                "type": "string",
+                "x-array": "obs"
               }
             },
             "type": "object"
@@ -1892,6 +1914,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [
         "active-field",
         "field-overlays",
@@ -1937,6 +1960,7 @@
         },
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -2133,7 +2157,8 @@
               },
               "groupBy": {
                 "description": "Group by",
-                "type": "string"
+                "type": "string",
+                "x-array": "obs"
               },
               "groupOrder": {
                 "description": "Group order",
@@ -2343,7 +2368,8 @@
               },
               "groupBy": {
                 "description": "Group by",
-                "type": "string"
+                "type": "string",
+                "x-array": "obs"
               },
               "groupOrder": {
                 "description": "Group order",
@@ -2449,6 +2475,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [
         "active-field",
         "field-overlays",
@@ -2516,6 +2543,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -2560,6 +2588,7 @@
         "properties": {},
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -2810,6 +2839,7 @@
         },
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -3014,7 +3044,8 @@
               },
               "groupBy": {
                 "description": "Group by",
-                "type": "string"
+                "type": "string",
+                "x-array": "obs"
               },
               "matrix": {
                 "description": "Expression matrix: mapped (the Data mapping's), X, raw or layer:<name>; the result says when it holds counts",
@@ -3277,7 +3308,8 @@
               },
               "groupBy": {
                 "description": "Group by",
-                "type": "string"
+                "type": "string",
+                "x-array": "obs"
               },
               "matrix": {
                 "description": "Expression matrix: mapped (the Data mapping's), X, raw or layer:<name>; the result says when it holds counts",
@@ -3428,6 +3460,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [
         "active-field",
         "field-overlays",
@@ -3458,7 +3491,7 @@
         "additionalProperties": false,
         "properties": {
           "analysis": {
-            "description": "The analysis: markers (marker genes), differential (differential expression), dotplot, signature (gene signature), composition, quick, detailed, correlation.",
+            "description": "The analysis: markers (marker genes), differential (differential expression), dotplot, signature (gene signature), composition, quick, detailed, correlation. Or a row of Compute: neighbors (neighbors and embeddings), clustering (clustering), computed (what was computed).",
             "enum": [
               "markers",
               "differential",
@@ -3467,7 +3500,10 @@
               "composition",
               "quick",
               "detailed",
-              "correlation"
+              "correlation",
+              "neighbors",
+              "clustering",
+              "computed"
             ],
             "type": "string"
           },
@@ -3482,6 +3518,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [
         "cells",
         "mapping",
@@ -3494,7 +3531,7 @@
         "active-field"
       ],
       "result": null,
-      "summary": "Show an analysis in the Analysis panel, or open it in a new floating window with the panel's settings.",
+      "summary": "Show an analysis or a row of Compute in the Analysis panel, or open an analysis in a new floating window with the panel's settings.",
       "title": "Open an analysis",
       "tool": "analysis_open",
       "touches": [
@@ -3502,7 +3539,7 @@
         "layout"
       ],
       "type": "analysis.open",
-      "version": 1
+      "version": 2
     },
     {
       "captures": [],
@@ -3562,6 +3599,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [
         "cells",
         "mapping",
@@ -3608,7 +3646,8 @@
             "description": "Categorical columns of the cells, by name (their composition).",
             "items": {
               "minLength": 1,
-              "type": "string"
+              "type": "string",
+              "x-array": "obs"
             },
             "type": "array",
             "uniqueItems": true
@@ -3617,7 +3656,8 @@
             "description": "Continuous columns of the cells, by name (their statistics).",
             "items": {
               "minLength": 1,
-              "type": "string"
+              "type": "string",
+              "x-array": "obs"
             },
             "type": "array",
             "uniqueItems": true
@@ -3640,6 +3680,7 @@
         },
         "type": "object"
       },
+      "prepares": false,
       "reads": [
         "cells",
         "mapping",
@@ -3712,6 +3753,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -4205,6 +4247,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [
         "cells",
         "mapping",
@@ -4254,6 +4297,7 @@
         },
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -4447,7 +4491,8 @@
               },
               "groupBy": {
                 "description": "Group by: empty: the highlight pages chosen; or a categorical field: each of its categories scored and compared, no highlight page needed",
-                "type": "string"
+                "type": "string",
+                "x-array": "obs"
               },
               "groups": {
                 "description": "Groups to score: all, or the categories (or pages) by name",
@@ -4651,7 +4696,8 @@
               },
               "groupBy": {
                 "description": "Group by: empty: the highlight pages chosen; or a categorical field: each of its categories scored and compared, no highlight page needed",
-                "type": "string"
+                "type": "string",
+                "x-array": "obs"
               },
               "groups": {
                 "description": "Groups to score: all, or the categories (or pages) by name",
@@ -4754,6 +4800,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [
         "active-field",
         "field-overlays",
@@ -4860,6 +4907,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": null,
       "summary": "The size and splits an analysis's expanded view opens at, remembered per analysis; a person sets them by resizing it.",
@@ -5053,6 +5101,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": null,
       "summary": "Open or close its option groups, and choose what its result shows (marker genes: list or heatmap, the group listed, the heatmap's look; gene signature: the set shown; the options of the plot its expanded view draws); nothing runs.",
@@ -5088,6 +5137,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": null,
       "summary": "Close a floating analysis window (its settings and result go with it; undo brings it back).",
@@ -5132,6 +5182,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": null,
       "summary": "Fold a floating analysis window to its title bar, or unfold it again; its analysis is kept.",
@@ -5167,6 +5218,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [
         "cells",
         "mapping",
@@ -5236,6 +5288,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": null,
       "summary": "Give a floating analysis window a place and size; it is kept inside the window.",
@@ -5397,6 +5450,7 @@
         },
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -5581,6 +5635,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -5799,6 +5854,7 @@
         "properties": {},
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": null,
       "summary": "Delete every keyframe of the camera path; playback stops where the camera is.",
@@ -5843,6 +5899,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": null,
       "summary": "Set how long the camera takes from one keyframe to the next, or from every keyframe to its next.",
@@ -5867,6 +5924,7 @@
         "properties": {},
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -6133,6 +6191,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": null,
       "summary": "Set how long the camera rests at one keyframe, or at every keyframe, before moving on (0 for no rest). The path grows by the hold; each transition keeps its time.",
@@ -6297,6 +6356,7 @@
         },
         "type": "object"
       },
+      "prepares": false,
       "reads": [
         "camera"
       ],
@@ -6344,6 +6404,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": null,
       "summary": "Move a keyframe one place earlier (up) or later (down) in the camera path.",
@@ -6380,6 +6441,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": null,
       "summary": "Delete one keyframe of the camera path.",
@@ -6424,6 +6486,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": null,
       "summary": "Give a keyframe another label, unique among the keyframes.",
@@ -6458,6 +6521,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": null,
       "summary": "Add or remove a last keyframe that returns the camera to the first one (two keyframes or more).",
@@ -6486,6 +6550,7 @@
         "properties": {},
         "type": "object"
       },
+      "prepares": false,
       "reads": [
         "camera-path"
       ],
@@ -6555,6 +6620,7 @@
         },
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": null,
       "summary": "Set how the camera path plays: interpolation, easing, speed of automatic transitions, loop, autoplay and captions.",
@@ -6579,6 +6645,7 @@
         "properties": {},
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -6679,6 +6746,7 @@
         },
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -7216,6 +7284,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": null,
       "summary": "Navigate a view by orbit, planar or free-fly (O, P and G); views with linked cameras share one mode.",
@@ -7256,6 +7325,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": null,
       "summary": "Put a view's camera back to its starting place, keeping its navigation mode (the R key).",
@@ -7400,6 +7470,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": null,
       "summary": "Set the camera of a view (views with linked cameras follow); a camera gesture records one of these.",
@@ -7480,6 +7551,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": null,
       "summary": "Move every cell of one category into the Unassigned category. A column from the file becomes a new column (the original moves to Deleted fields); a column made in the app is edited in place.",
@@ -7574,6 +7646,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": null,
       "summary": "Move every cell of one category into another. The merged category is named \"merged <category> + <into>\" (as the legend's drag names it) unless label names it: give label the into category's own name to keep it. A column from the file becomes a new column (the original moves to Deleted fields); a column made in the app is edited in place.",
@@ -7658,6 +7731,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": null,
       "summary": "Give one category of a categorical column another label; its original label stays known.",
@@ -7704,6 +7778,7 @@
         },
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -7851,6 +7926,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": null,
       "summary": "Read the dataset again with every cell, or with a subsample: an exact `count` of cells or a `fraction` of them, chosen by a subsample method; highlights, labels, views and filters are kept for the cells still open.",
@@ -7899,6 +7975,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": null,
       "summary": "Read every gene for the first `cells` open cells (a dataset stored cell by cell reads genes for a sample of the open cells); stopping keeps what was read.",
@@ -7982,6 +8059,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -8135,6 +8213,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": null,
       "summary": "Hide or show cells one by one in the selected view, on top of every filter.",
@@ -8205,6 +8284,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": null,
       "summary": "Color the view in focus by a column of the cells (source \"obs\") or a gene (source \"var\"), reading it first when needed; null clears the coloring.",
@@ -8289,6 +8369,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": null,
       "summary": "Give one category of a categorical column another color in the view in focus: each view keeps its own colors, so view_focus first selects the view to change (a view not colored by the column shows no change).",
@@ -8410,6 +8491,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": null,
       "summary": "The color map a continuous field or gene is drawn with in the view in focus (each view keeps its own).",
@@ -8484,6 +8566,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": null,
       "summary": "Color a continuous field or gene on a log scale, or a linear one, in the view in focus (each view keeps its own).",
@@ -8564,6 +8647,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": null,
       "summary": "The values the color map spans for a continuous field or gene that is rescaled to a range, in the view in focus (each view keeps its own).",
@@ -8638,6 +8722,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [
         "filters",
         "cells"
@@ -8715,6 +8800,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": null,
       "summary": "Draw a gene's zeros in gray beneath the expressing cells, or in the color map's lowest color, in the view in focus (each view keeps its own).",
@@ -8724,6 +8810,1473 @@
         "colors"
       ],
       "type": "color.continuous.zero-gray",
+      "version": 1
+    },
+    {
+      "captures": [],
+      "confirm": null,
+      "context": [],
+      "effect": "control",
+      "example": {},
+      "group": "Compute",
+      "opensLinks": false,
+      "params": {
+        "additionalProperties": false,
+        "properties": {
+          "run": {
+            "default": null,
+            "description": "Its place in the queue, as compute_list gives it (null: the running one).",
+            "minimum": 1,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "prepares": false,
+      "reads": [],
+      "result": {
+        "additionalProperties": false,
+        "properties": {
+          "stopped": {
+            "description": "False when nothing was running or waiting there.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "stopped"
+        ],
+        "type": "object"
+      },
+      "summary": "Stop a computation that is running or waiting, at once: nothing it was computing is added, and the steps it already made stay.",
+      "title": "Stop a computation",
+      "tool": "compute_cancel",
+      "touches": [],
+      "type": "compute.cancel",
+      "version": null
+    },
+    {
+      "captures": [],
+      "confirm": null,
+      "context": [],
+      "effect": "state",
+      "example": {},
+      "group": "Compute",
+      "opensLinks": false,
+      "params": {
+        "additionalProperties": false,
+        "properties": {
+          "cells": {
+            "default": "all",
+            "oneOf": [
+              {
+                "pattern": "^(all|visible|page:.+)$",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "categories": {
+                    "items": {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "minItems": 1,
+                    "type": "array",
+                    "uniqueItems": true
+                  },
+                  "field": {
+                    "minLength": 1,
+                    "type": "string",
+                    "x-array": "obs"
+                  }
+                },
+                "required": [
+                  "field",
+                  "categories"
+                ],
+                "type": "object"
+              }
+            ],
+            "x-doc": "The cells it is computed on: every open cell, the cells the view in focus shows, a highlight page, or some categories of a field. The other cells get no value: a missing label, no position, no edge."
+          },
+          "graph": {
+            "default": null,
+            "description": "The obsp graph (null: the mapped one).",
+            "minLength": 1,
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-array": "obsp"
+          },
+          "if_exists": {
+            "default": "replace",
+            "enum": [
+              "replace",
+              "keep"
+            ],
+            "type": "string",
+            "x-doc": "What happens when an earlier computed result has the name. Replace it: the earlier one leaves with this step, and Undo brings it back. Keep both: this one gets the next free number (leiden_2)."
+          },
+          "key_added": {
+            "default": null,
+            "minLength": 1,
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-doc": "The name the result is written under, as scanpy's key_added. Left blank, it is the method's usual name (leiden, X_umap, neighbors). A name the file already stores is never replaced: the usual name then gets a number (leiden_2), and a name you typed is refused with one that is free."
+          },
+          "n_iterations": {
+            "default": 2,
+            "minimum": 1,
+            "type": "integer",
+            "x-doc": "How many times the algorithm passes over the graph, each starting from the clusters of the pass before. Two is what scanpy advises for its igraph flavor; more take longer in proportion."
+          },
+          "random_state": {
+            "default": 0,
+            "maximum": 4294967295,
+            "minimum": 0,
+            "type": "integer",
+            "x-doc": "The seed of its random draws. The same seed gives the same result in every browser and on any number of cores; another seed gives another result of the same kind."
+          },
+          "resolution": {
+            "default": 1,
+            "exclusiveMinimum": 0,
+            "type": "number",
+            "x-doc": "How fine the clusters are. Higher values give more, smaller clusters; lower values fewer, larger ones. A resolution other than 1 is written under its own name (leiden_r0.5)."
+          },
+          "show": {
+            "default": false,
+            "type": "boolean",
+            "x-doc": "Show the result in the view in focus once it is computed: color by the new field, show the new embedding, draw the new graph. If you do something else in the view meanwhile, the result is added without being shown, and its notification and its row in Computed offer Show. Without it the result is added to the dataset and nothing shown changes."
+          }
+        },
+        "type": "object"
+      },
+      "prepares": true,
+      "reads": [
+        "cells",
+        "computed",
+        "mapping",
+        "field-overlays",
+        "filters",
+        "visibility",
+        "views",
+        "highlights"
+      ],
+      "result": {
+        "additionalProperties": false,
+        "properties": {
+          "arrays": {
+            "description": "The elements it wrote, each by its slot and key.",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "key": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "slot": {
+                  "enum": [
+                    "obs",
+                    "var",
+                    "obsm",
+                    "varm",
+                    "obsp",
+                    "uns"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "slot",
+                "key"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "cells": {
+            "description": "Cells",
+            "type": "integer"
+          },
+          "cite": {
+            "description": "What to cite for it.",
+            "type": "string"
+          },
+          "clusters": {
+            "description": "Clusters",
+            "type": "integer"
+          },
+          "edgeless": {
+            "description": "Cells in no cluster",
+            "type": "integer"
+          },
+          "followed": {
+            "description": "The data mapping's roles an input was left to (knn, latent), apart by spaces.",
+            "type": "string"
+          },
+          "largest": {
+            "description": "Largest cluster (cells)",
+            "type": "integer"
+          },
+          "modularity": {
+            "description": "Modularity",
+            "type": "number"
+          },
+          "name": {
+            "description": "The name it was written under.",
+            "type": "string"
+          },
+          "notes": {
+            "description": "What to know before relying on it.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "result": {
+            "description": "The result's id: the hash of what it was computed from.",
+            "type": "string"
+          },
+          "shown": {
+            "description": "With show: whether it was shown. False when something else was done in the view meanwhile; the result is then there to be shown.",
+            "type": "boolean"
+          },
+          "smallest": {
+            "description": "Smallest cluster (cells)",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "result",
+          "name",
+          "arrays",
+          "cells",
+          "clusters",
+          "modularity",
+          "largest",
+          "smallest",
+          "edgeless",
+          "notes",
+          "cite"
+        ],
+        "type": "object"
+      },
+      "summary": "Leiden clusters of a neighbor graph (sc.tl.leiden): obs leiden, or leiden_r<resolution> when it is not 1. Computes neighbors first when there is no neighbor graph.",
+      "title": "Compute Leiden clusters",
+      "tool": "compute_leiden",
+      "touches": [
+        "computed",
+        "mapping",
+        "views",
+        "active-field",
+        "filters",
+        "colors",
+        "highlights",
+        "camera"
+      ],
+      "type": "compute.leiden",
+      "version": 1
+    },
+    {
+      "captures": [],
+      "confirm": null,
+      "context": [],
+      "effect": "read",
+      "example": {},
+      "group": "Compute",
+      "opensLinks": false,
+      "params": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "prepares": false,
+      "reads": [],
+      "result": {
+        "additionalProperties": false,
+        "properties": {
+          "queue": {
+            "description": "The computations under way, the running one first.",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "method": {
+                  "description": "A method, by its id.",
+                  "enum": [
+                    "neighbors",
+                    "umap",
+                    "leiden"
+                  ],
+                  "type": "string"
+                },
+                "progress": {
+                  "description": "The share done, 0 to 1 (null: not started, or not known).",
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "remaining_ms": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "run": {
+                  "description": "Its place in the queue (1 is running).",
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "state": {
+                  "enum": [
+                    "running",
+                    "queued"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "run",
+                "method",
+                "state",
+                "progress",
+                "remaining_ms"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "results": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "cells": {
+                  "description": "The cells it was computed on.",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "keys": {
+                  "description": "Every element it wrote, as slot/key.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "method": {
+                  "description": "Its method, by its id; pushed for an embedding or a graph a notebook pushed.",
+                  "enum": [
+                    "neighbors",
+                    "umap",
+                    "leiden",
+                    "pushed"
+                  ],
+                  "type": "string"
+                },
+                "result": {
+                  "description": "Its name: the element it is found by, as slot/key (a clustering, an embedding, the connectivities of a neighbor graph).",
+                  "type": "string"
+                },
+                "stale": {
+                  "description": "It no longer matches what it was computed from (the reasons say what changed).",
+                  "type": "boolean"
+                },
+                "stale_reasons": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "state": {
+                  "description": "ready; not-made (its values are computed when first needed); out-of-date (an input it recorded changed since); values-changed (other code made it again with other values); input-changed (a result it was computed from is one of the last two).",
+                  "enum": [
+                    "ready",
+                    "not-made",
+                    "out-of-date",
+                    "values-changed",
+                    "input-changed"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "result",
+                "method",
+                "keys",
+                "cells",
+                "state",
+                "stale",
+                "stale_reasons"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "results",
+          "queue"
+        ],
+        "type": "object"
+      },
+      "summary": "Each computed result the dataset is shown with (its method, the elements it wrote, its cells, its state, whether it is stale and why), and the computations running or waiting.",
+      "title": "List the computed results",
+      "tool": "compute_list",
+      "touches": [],
+      "type": "compute.list",
+      "version": null
+    },
+    {
+      "captures": [],
+      "confirm": null,
+      "context": [],
+      "effect": "state",
+      "example": {},
+      "group": "Compute",
+      "opensLinks": false,
+      "params": {
+        "additionalProperties": false,
+        "properties": {
+          "cells": {
+            "default": "all",
+            "oneOf": [
+              {
+                "pattern": "^(all|visible|page:.+)$",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "categories": {
+                    "items": {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "minItems": 1,
+                    "type": "array",
+                    "uniqueItems": true
+                  },
+                  "field": {
+                    "minLength": 1,
+                    "type": "string",
+                    "x-array": "obs"
+                  }
+                },
+                "required": [
+                  "field",
+                  "categories"
+                ],
+                "type": "object"
+              }
+            ],
+            "x-doc": "The cells it is computed on: every open cell, the cells the view in focus shows, a highlight page, or some categories of a field. The other cells get no value: a missing label, no position, no edge."
+          },
+          "if_exists": {
+            "default": "replace",
+            "enum": [
+              "replace",
+              "keep"
+            ],
+            "type": "string",
+            "x-doc": "What happens when an earlier computed result has the name. Replace it: the earlier one leaves with this step, and Undo brings it back. Keep both: this one gets the next free number (leiden_2)."
+          },
+          "key_added": {
+            "default": null,
+            "minLength": 1,
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-doc": "The name the result is written under, as scanpy's key_added. Left blank, it is the method's usual name (leiden, X_umap, neighbors). A name the file already stores is never replaced: the usual name then gets a number (leiden_2), and a name you typed is refused with one that is free."
+          },
+          "n_neighbors": {
+            "default": 15,
+            "description": "The cell itself counted.",
+            "minimum": 2,
+            "type": "integer"
+          },
+          "n_pcs": {
+            "default": null,
+            "description": "The latent's first columns (null: all).",
+            "minimum": 1,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "random_state": {
+            "default": 0,
+            "maximum": 4294967295,
+            "minimum": 0,
+            "type": "integer",
+            "x-doc": "The seed of its random draws. The same seed gives the same result in every browser and on any number of cores; another seed gives another result of the same kind."
+          },
+          "show": {
+            "default": false,
+            "type": "boolean",
+            "x-doc": "Show the result in the view in focus once it is computed: color by the new field, show the new embedding, draw the new graph. If you do something else in the view meanwhile, the result is added without being shown, and its notification and its row in Computed offer Show. Without it the result is added to the dataset and nothing shown changes."
+          },
+          "use_rep": {
+            "default": null,
+            "description": "The obsm latent space (null: the mapped one, else the best ranked).",
+            "minLength": 1,
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-array": "obsm"
+          }
+        },
+        "type": "object"
+      },
+      "prepares": true,
+      "reads": [
+        "cells",
+        "computed",
+        "mapping",
+        "field-overlays",
+        "filters",
+        "visibility",
+        "views",
+        "highlights"
+      ],
+      "result": {
+        "additionalProperties": false,
+        "properties": {
+          "arrays": {
+            "description": "The elements it wrote, each by its slot and key.",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "key": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "slot": {
+                  "enum": [
+                    "obs",
+                    "var",
+                    "obsm",
+                    "varm",
+                    "obsp",
+                    "uns"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "slot",
+                "key"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "cells": {
+            "description": "Cells",
+            "type": "integer"
+          },
+          "cite": {
+            "description": "What to cite for it.",
+            "type": "string"
+          },
+          "edges": {
+            "description": "Edges",
+            "type": "integer"
+          },
+          "exact": {
+            "description": "Exact search",
+            "type": "boolean"
+          },
+          "followed": {
+            "description": "The data mapping's roles an input was left to (knn, latent), apart by spaces.",
+            "type": "string"
+          },
+          "name": {
+            "description": "The name it was written under.",
+            "type": "string"
+          },
+          "non_finite": {
+            "description": "Cells left out",
+            "type": "integer"
+          },
+          "notes": {
+            "description": "What to know before relying on it.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "recall_mean": {
+            "description": "Recall, mean",
+            "type": "number"
+          },
+          "recall_p01": {
+            "description": "Recall, 1st percentile",
+            "type": "number"
+          },
+          "result": {
+            "description": "The result's id: the hash of what it was computed from.",
+            "type": "string"
+          },
+          "shown": {
+            "description": "With show: whether it was shown. False when something else was done in the view meanwhile; the result is then there to be shown.",
+            "type": "boolean"
+          },
+          "under_bar": {
+            "description": "Recall under the bar",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "result",
+          "name",
+          "arrays",
+          "cells",
+          "edges",
+          "recall_mean",
+          "recall_p01",
+          "under_bar",
+          "exact",
+          "non_finite",
+          "notes",
+          "cite"
+        ],
+        "type": "object"
+      },
+      "summary": "The k-nearest-neighbor graph of a latent space, with the recall of its search (sc.pp.neighbors): obsp distances and connectivities, uns neighbors.",
+      "title": "Compute neighbors",
+      "tool": "compute_neighbors",
+      "touches": [
+        "computed",
+        "mapping",
+        "views",
+        "active-field",
+        "filters",
+        "colors",
+        "highlights",
+        "camera"
+      ],
+      "type": "compute.neighbors",
+      "version": 1
+    },
+    {
+      "captures": [],
+      "confirm": null,
+      "context": [],
+      "effect": "read",
+      "example": {
+        "method": "neighbors"
+      },
+      "group": "Compute",
+      "opensLinks": false,
+      "params": {
+        "additionalProperties": false,
+        "properties": {
+          "cells": {
+            "default": "all",
+            "oneOf": [
+              {
+                "pattern": "^(all|visible|page:.+)$",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "categories": {
+                    "items": {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "minItems": 1,
+                    "type": "array",
+                    "uniqueItems": true
+                  },
+                  "field": {
+                    "minLength": 1,
+                    "type": "string",
+                    "x-array": "obs"
+                  }
+                },
+                "required": [
+                  "field",
+                  "categories"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "method": {
+            "description": "A method, by its id.",
+            "enum": [
+              "neighbors",
+              "umap",
+              "leiden"
+            ],
+            "type": "string"
+          },
+          "options": {
+            "description": "The method's options that are not at their default, each by its name and value.",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "option": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "value": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "option",
+                "value"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "method"
+        ],
+        "type": "object"
+      },
+      "prepares": false,
+      "reads": [],
+      "result": {
+        "additionalProperties": false,
+        "properties": {
+          "download_bytes": {
+            "description": "What it reads of the file that is not read yet.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "estimated": {
+            "description": "A time rests on a rate not measured on this machine.",
+            "type": "boolean"
+          },
+          "limit": {
+            "description": "Why it may not finish here, or null.",
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "what": {
+                    "type": "string"
+                  },
+                  "words": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "what",
+                  "words"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "ms": {
+            "description": "Its time (null: a program has not run here yet and states no rate).",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "peak_bytes": {
+            "description": "The memory it holds at its peak.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "smaller": {
+            "description": "A number of cells it would fit at, where it has a limit; else null.",
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "cells": {
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "ms": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  },
+                  "peak_bytes": {
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "cells",
+                  "ms",
+                  "peak_bytes"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "steps": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "method": {
+                  "description": "A method, by its id.",
+                  "enum": [
+                    "neighbors",
+                    "umap",
+                    "leiden"
+                  ],
+                  "type": "string"
+                },
+                "ms": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "reuse": {
+                  "description": "Its result is kept already: it costs nothing.",
+                  "type": "boolean"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "why": {
+                  "description": "asked for; needed first; or needed and out of date, so computed again.",
+                  "enum": [
+                    "asked",
+                    "needs",
+                    "out of date"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "method",
+                "title",
+                "ms",
+                "why",
+                "reuse"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "transport": {
+            "description": "Whether its workers share memory with the page.",
+            "enum": [
+              "shared",
+              "handed"
+            ],
+            "type": "string"
+          },
+          "words": {
+            "description": "The price in one line, as the form says it.",
+            "type": "string"
+          },
+          "workers": {
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "ms",
+          "peak_bytes",
+          "download_bytes",
+          "workers",
+          "transport",
+          "estimated",
+          "steps",
+          "limit",
+          "smaller",
+          "words"
+        ],
+        "type": "object"
+      },
+      "summary": "What a method would cost here before it runs: time, memory, what it needs first and what it reuses. It never refuses: a limit is said, and the run stays the person's to start.",
+      "title": "Price a computation",
+      "tool": "compute_price",
+      "touches": [],
+      "type": "compute.price",
+      "version": null
+    },
+    {
+      "captures": [],
+      "confirm": null,
+      "context": [],
+      "effect": "state",
+      "example": {
+        "result": "obs/leiden"
+      },
+      "group": "Compute",
+      "opensLinks": false,
+      "params": {
+        "additionalProperties": false,
+        "properties": {
+          "result": {
+            "description": "A computed result, by an element it wrote as slot/key.",
+            "examples": [
+              "obs/leiden"
+            ],
+            "pattern": "^(obs|var|obsm|varm|obsp|uns)/.+$",
+            "type": "string",
+            "x-array": "slot/key"
+          },
+          "with_dependents": {
+            "default": false,
+            "description": "Also remove the results computed from it. Left false, a result others were computed from is refused, naming them.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object"
+      },
+      "prepares": false,
+      "reads": [],
+      "result": null,
+      "summary": "Remove a computed result from the dataset: its fields, embeddings and graphs leave what showed them. What the file stores is never removed.",
+      "title": "Remove a computed result",
+      "tool": "compute_remove",
+      "touches": [
+        "computed",
+        "mapping",
+        "views",
+        "active-field",
+        "filters",
+        "colors",
+        "highlights",
+        "camera"
+      ],
+      "type": "compute.remove",
+      "version": 1
+    },
+    {
+      "captures": [],
+      "confirm": null,
+      "context": [],
+      "effect": "read",
+      "example": {
+        "result": "obs/leiden"
+      },
+      "group": "Compute",
+      "opensLinks": false,
+      "params": {
+        "additionalProperties": false,
+        "properties": {
+          "result": {
+            "description": "A computed result, by an element it wrote as slot/key.",
+            "examples": [
+              "obs/leiden"
+            ],
+            "pattern": "^(obs|var|obsm|varm|obsp|uns)/.+$",
+            "type": "string",
+            "x-array": "slot/key"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object"
+      },
+      "prepares": false,
+      "reads": [],
+      "result": {
+        "additionalProperties": false,
+        "properties": {
+          "cite": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "differs_from_scanpy": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "elements": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "categories": {
+                  "description": "A categorical's categories with their cells.",
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "cells": {
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "name": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "name",
+                      "cells"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "cells_without_value": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "encoding": {
+                  "type": "string"
+                },
+                "entries": {
+                  "description": "A sparse matrix's stored entries.",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "final": {
+                  "description": "False for an element a later step is computed from (a neighbor graph).",
+                  "type": "boolean"
+                },
+                "key": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "shape": {
+                  "items": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "type": "array"
+                },
+                "slot": {
+                  "enum": [
+                    "obs",
+                    "var",
+                    "obsm",
+                    "varm",
+                    "obsp",
+                    "uns"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "slot",
+                "key",
+                "final",
+                "encoding",
+                "shape"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "method": {
+            "description": "Its method, by its id; pushed for an embedding or a graph a notebook pushed.",
+            "enum": [
+              "neighbors",
+              "umap",
+              "leiden",
+              "pushed"
+            ],
+            "type": "string"
+          },
+          "notes": {
+            "description": "What to know before relying on it.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "recipe": {
+            "description": "What it was computed from, a row each: the method's parameters as they were resolved, its inputs, its cells, its seed.",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "value": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "name",
+                "value"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "result": {
+            "type": "string"
+          },
+          "scanpy": {
+            "description": "The scanpy line that asks for the same.",
+            "type": "string"
+          },
+          "stale": {
+            "description": "It no longer matches what it was computed from (the reasons say what changed).",
+            "type": "boolean"
+          },
+          "stale_reasons": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "state": {
+            "description": "ready; not-made (its values are computed when first needed); out-of-date (an input it recorded changed since); values-changed (other code made it again with other values); input-changed (a result it was computed from is one of the last two).",
+            "enum": [
+              "ready",
+              "not-made",
+              "out-of-date",
+              "values-changed",
+              "input-changed"
+            ],
+            "type": "string"
+          },
+          "summary": {
+            "additionalProperties": false,
+            "description": "The numbers its method answers.",
+            "properties": {
+              "cells": {
+                "type": "integer"
+              },
+              "clusters": {
+                "type": "integer"
+              },
+              "dimensions": {
+                "type": "integer"
+              },
+              "edgeless": {
+                "type": "integer"
+              },
+              "edges": {
+                "type": "integer"
+              },
+              "epochs": {
+                "type": "integer"
+              },
+              "exact": {
+                "type": "boolean"
+              },
+              "largest": {
+                "type": "integer"
+              },
+              "modularity": {
+                "type": "number"
+              },
+              "non_finite": {
+                "type": "integer"
+              },
+              "recall_mean": {
+                "type": "number"
+              },
+              "recall_p01": {
+                "type": "number"
+              },
+              "smallest": {
+                "type": "integer"
+              },
+              "under_bar": {
+                "type": "boolean"
+              }
+            },
+            "type": "object"
+          }
+        },
+        "required": [
+          "result",
+          "method",
+          "state",
+          "recipe",
+          "elements",
+          "summary",
+          "notes",
+          "scanpy",
+          "differs_from_scanpy",
+          "cite",
+          "stale",
+          "stale_reasons"
+        ],
+        "type": "object"
+      },
+      "summary": "One computed result: what it was computed from, the elements it wrote, the numbers its method answers, the scanpy line that asks for the same, where it differs from scanpy, and whether it is stale.",
+      "title": "Read a computed result",
+      "tool": "compute_result",
+      "touches": [],
+      "type": "compute.result",
+      "version": null
+    },
+    {
+      "captures": [],
+      "confirm": null,
+      "context": [],
+      "effect": "state",
+      "example": {},
+      "group": "Compute",
+      "opensLinks": false,
+      "params": {
+        "additionalProperties": false,
+        "properties": {
+          "alpha": {
+            "default": 1,
+            "exclusiveMinimum": 0,
+            "type": "number",
+            "x-doc": "How far a pull or a push moves a cell in the first pass; it falls to zero over the epochs. Smaller values move the cells less, so the layout stays nearer its start."
+          },
+          "cells": {
+            "default": "all",
+            "oneOf": [
+              {
+                "pattern": "^(all|visible|page:.+)$",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "categories": {
+                    "items": {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "minItems": 1,
+                    "type": "array",
+                    "uniqueItems": true
+                  },
+                  "field": {
+                    "minLength": 1,
+                    "type": "string",
+                    "x-array": "obs"
+                  }
+                },
+                "required": [
+                  "field",
+                  "categories"
+                ],
+                "type": "object"
+              }
+            ],
+            "x-doc": "The cells it is computed on: every open cell, the cells the view in focus shows, a highlight page, or some categories of a field. The other cells get no value: a missing label, no position, no edge."
+          },
+          "gamma": {
+            "default": 1,
+            "minimum": 0,
+            "type": "number",
+            "x-doc": "How strongly cells that are not neighbors are pushed apart. Larger values separate groups more."
+          },
+          "graph": {
+            "default": null,
+            "description": "The obsp graph (null: the mapped one).",
+            "minLength": 1,
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-array": "obsp"
+          },
+          "if_exists": {
+            "default": "replace",
+            "enum": [
+              "replace",
+              "keep"
+            ],
+            "type": "string",
+            "x-doc": "What happens when an earlier computed result has the name. Replace it: the earlier one leaves with this step, and Undo brings it back. Keep both: this one gets the next free number (leiden_2)."
+          },
+          "key_added": {
+            "default": null,
+            "minLength": 1,
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-doc": "The name the result is written under, as scanpy's key_added. Left blank, it is the method's usual name (leiden, X_umap, neighbors). A name the file already stores is never replaced: the usual name then gets a number (leiden_2), and a name you typed is refused with one that is free."
+          },
+          "maxiter": {
+            "default": 300,
+            "minimum": 1,
+            "type": "integer",
+            "x-doc": "How many passes the layout is refined for. More passes take longer in proportion and change a settled layout little."
+          },
+          "min_dist": {
+            "default": 0.5,
+            "minimum": 0,
+            "type": "number",
+            "x-doc": "How tightly neighbors are packed. Smaller values draw dense, separate clumps; larger values spread the cells evenly and keep the broad shape."
+          },
+          "n_components": {
+            "default": 2,
+            "enum": [
+              2,
+              3
+            ],
+            "type": "integer",
+            "x-doc": "A layout in two or in three dimensions. Each is a result of its own (X_umap, X_umap_3d), so a view can show either."
+          },
+          "negative_sample_rate": {
+            "default": 5,
+            "minimum": 1,
+            "type": "integer",
+            "x-doc": "How many cells drawn at random push a cell away each time one of its neighbors pulls it. More takes longer in proportion."
+          },
+          "random_state": {
+            "default": 0,
+            "maximum": 4294967295,
+            "minimum": 0,
+            "type": "integer",
+            "x-doc": "The seed of its random draws. The same seed gives the same result in every browser and on any number of cores; another seed gives another result of the same kind."
+          },
+          "show": {
+            "default": false,
+            "type": "boolean",
+            "x-doc": "Show the result in the view in focus once it is computed: color by the new field, show the new embedding, draw the new graph. If you do something else in the view meanwhile, the result is added without being shown, and its notification and its row in Computed offer Show. Without it the result is added to the dataset and nothing shown changes."
+          },
+          "spread": {
+            "default": 1,
+            "exclusiveMinimum": 0,
+            "type": "number",
+            "x-doc": "The scale of the layout. With the minimum distance it sets how clumped the cells are drawn."
+          }
+        },
+        "type": "object"
+      },
+      "prepares": true,
+      "reads": [
+        "cells",
+        "computed",
+        "mapping",
+        "field-overlays",
+        "filters",
+        "visibility",
+        "views",
+        "highlights"
+      ],
+      "result": {
+        "additionalProperties": false,
+        "properties": {
+          "arrays": {
+            "description": "The elements it wrote, each by its slot and key.",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "key": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "slot": {
+                  "enum": [
+                    "obs",
+                    "var",
+                    "obsm",
+                    "varm",
+                    "obsp",
+                    "uns"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "slot",
+                "key"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "cells": {
+            "description": "Cells",
+            "type": "integer"
+          },
+          "cite": {
+            "description": "What to cite for it.",
+            "type": "string"
+          },
+          "dimensions": {
+            "description": "Dimensions",
+            "type": "integer"
+          },
+          "epochs": {
+            "description": "Epochs",
+            "type": "integer"
+          },
+          "followed": {
+            "description": "The data mapping's roles an input was left to (knn, latent), apart by spaces.",
+            "type": "string"
+          },
+          "name": {
+            "description": "The name it was written under.",
+            "type": "string"
+          },
+          "non_finite": {
+            "description": "Cells not placed",
+            "type": "integer"
+          },
+          "notes": {
+            "description": "What to know before relying on it.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "result": {
+            "description": "The result's id: the hash of what it was computed from.",
+            "type": "string"
+          },
+          "shown": {
+            "description": "With show: whether it was shown. False when something else was done in the view meanwhile; the result is then there to be shown.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "result",
+          "name",
+          "arrays",
+          "cells",
+          "epochs",
+          "dimensions",
+          "non_finite",
+          "notes",
+          "cite"
+        ],
+        "type": "object"
+      },
+      "summary": "A UMAP of a neighbor graph in 2 or 3 dimensions (sc.tl.umap): obsm X_umap, or X_umap_3d in 3 dimensions. Computes neighbors first when there is no neighbor graph.",
+      "title": "Compute UMAP",
+      "tool": "compute_umap",
+      "touches": [
+        "computed",
+        "mapping",
+        "views",
+        "active-field",
+        "filters",
+        "colors",
+        "highlights",
+        "camera"
+      ],
+      "type": "compute.umap",
       "version": 1
     },
     {
@@ -8819,6 +10372,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -8896,6 +10450,7 @@
         "properties": {},
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -8945,6 +10500,7 @@
         "properties": {},
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -9310,6 +10866,7 @@
         "properties": {},
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -9495,6 +11052,7 @@
         "properties": {},
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": null,
       "summary": "The Reset camera button: the selected view's camera, its dimension's navigation mode, the background, the render mode and the smoke resolutions back to their defaults.",
@@ -9505,6 +11063,158 @@
         "settings"
       ],
       "type": "display.reset",
+      "version": 1
+    },
+    {
+      "captures": [],
+      "confirm": null,
+      "context": [
+        "cells"
+      ],
+      "effect": "state",
+      "example": {
+        "cells": [],
+        "dimensions": 2,
+        "key": "X_tsne",
+        "n_obs": 0,
+        "values": []
+      },
+      "group": "Compute",
+      "opensLinks": false,
+      "params": {
+        "additionalProperties": false,
+        "properties": {
+          "cells": {
+            "description": "The cells the rows are of, each once; null for every cell in order.",
+            "items": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": [
+              "array",
+              "null"
+            ],
+            "x-cells": true
+          },
+          "dimensions": {
+            "description": "The coordinates of a row.",
+            "enum": [
+              2,
+              3
+            ],
+            "type": "integer"
+          },
+          "key": {
+            "description": "Its obsm key.",
+            "examples": [
+              "X_tsne"
+            ],
+            "minLength": 1,
+            "type": "string"
+          },
+          "n_obs": {
+            "description": "The cells of the dataset the array belongs to.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "show": {
+            "default": false,
+            "description": "Show it once it is added.",
+            "type": "boolean"
+          },
+          "values": {
+            "description": "The rows one after another.",
+            "items": {
+              "type": "number"
+            },
+            "type": "array",
+            "x-values": true
+          }
+        },
+        "required": [
+          "key",
+          "n_obs",
+          "cells",
+          "dimensions",
+          "values"
+        ],
+        "type": "object"
+      },
+      "prepares": false,
+      "reads": [],
+      "result": {
+        "additionalProperties": false,
+        "properties": {
+          "arrays": {
+            "description": "The element it wrote, by its slot and key.",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "key": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "slot": {
+                  "enum": [
+                    "obs",
+                    "var",
+                    "obsm",
+                    "varm",
+                    "obsp",
+                    "uns"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "slot",
+                "key"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "cells": {
+            "description": "The cells it holds a row for.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "edges": {
+            "description": "A graph's stored entries.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "name": {
+            "description": "The key it was written under.",
+            "type": "string"
+          },
+          "result": {
+            "description": "The result's id: the hash of what was pushed.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "result",
+          "name",
+          "arrays",
+          "cells"
+        ],
+        "type": "object"
+      },
+      "summary": "A notebook's embedding as an embedding of the cells (obsm): one row of 2 or 3 coordinates a cell. A later push under its key replaces it; a key the file stores is refused.",
+      "title": "Add an embedding",
+      "tool": "embedding_push",
+      "touches": [
+        "computed",
+        "mapping",
+        "views",
+        "active-field",
+        "filters",
+        "colors",
+        "highlights",
+        "camera"
+      ],
+      "type": "embedding.push",
       "version": 1
     },
     {
@@ -9529,6 +11239,7 @@
         },
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": null,
       "summary": "Show and analyze the genes normalized to 10,000 counts per cell and/or log1p (Data mapping › Expression values; scanpy normalize_total(target_sum=1e4) then log1p). One setting for coloring, legends, filters, the cell card, reads and every analysis (pseudobulk differential expression always sums raw counts). The person's setting: an agent changes it only when the person asks. Offered when the mapped matrix holds counts; normalizing reads each cell's total from an obs column, else sums every gene once (heavy on a large matrix: asked first).",
@@ -9594,6 +11305,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -9854,6 +11566,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": null,
       "summary": "The community annotation's consensus for a categorical column as a column of its own: each cell gets the agreed label of its category, or the status of a category without one (disputed, pending); built again under the same name, it is replaced. The outcome of each category is named in the parameters, so it replays by name on any dataset with the same column and categories.",
@@ -10007,6 +11720,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [
         "highlights",
         "cells"
@@ -10077,6 +11791,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": null,
       "summary": "Remove a column of the cells or a gene from the lists; it can be restored from Deleted fields until purged.",
@@ -10150,6 +11865,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [
         "mapping",
         "expression",
@@ -10219,6 +11935,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -10393,6 +12110,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": null,
       "summary": "A new categorical column from another, whose categories are groups of its categories (a lineage from cell types: Ductal and Ngn3 low EP as \"Progenitor\", Alpha, Beta, Delta and Epsilon as \"Endocrine\"), shown at once; the column it is made from stays. A category no group lists is kept as it is, or joins rest when rest names a category. One step: one undo.",
@@ -10466,6 +12184,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": null,
       "summary": "Delete a deleted field for good (Deleted fields › Delete for good…): it leaves Deleted fields and can no longer be restored there (undo still brings it back).",
@@ -10556,6 +12275,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": null,
       "summary": "A notebook's column as a field of the cells: categorical (codes into its categories) or continuous; a later push of the same name replaces it.",
@@ -10631,6 +12351,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": null,
       "summary": "Give a column of the cells or a gene another name; its original name stays known, and renaming it back to that name restores it.",
@@ -10706,6 +12427,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": null,
       "summary": "Bring back a deleted field under its name, as it was when deleted.",
@@ -10776,6 +12498,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": null,
       "summary": "Give a renamed field back the name it has in the file.",
@@ -10958,6 +12681,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -11165,6 +12889,7 @@
         },
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -11228,6 +12953,7 @@
         "properties": {},
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -11831,6 +13557,7 @@
         },
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": null,
       "summary": "Set Figure export options: width (millimetres or a journal column; the figure fills it, text in points keeps its printed size), frame (frame \"cells\" fits it to the cells, so plots take their shape, not the pane's), background, fonts, title and axis labels, axes, legend, preview, what Export downloads; only those given change, nothing is exported (figure-export.get reads them; view.picture with source \"export\" shows the figure they make).",
@@ -11855,6 +13582,7 @@
         "properties": {},
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -11962,6 +13690,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [
         "cells",
         "mapping",
@@ -12058,6 +13787,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": null,
       "summary": "Show only `count` cells of one category, a random sample drawn with `seed` (the same seed and count show the same cells; a larger count adds cells); null shows all its cells again.",
@@ -12125,6 +13855,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": null,
       "summary": "Show or hide the cells of a categorical column that have no category (the legend's Missing row).",
@@ -12210,6 +13941,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": null,
       "summary": "Show or hide the cells of one or more categories of a categorical column.",
@@ -12290,6 +14022,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": null,
       "summary": "Show only the cells whose value of a continuous field or gene lies in [min, max]; the colors follow when they are rescaled to the range.",
@@ -12361,6 +14094,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": null,
       "summary": "Show every value of a continuous field or gene again.",
@@ -12444,6 +14178,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": null,
       "summary": "Turn a field's category, range or outlier filter off (its settings kept) or on again.",
@@ -12514,6 +14249,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [
         "cells",
         "field-overlays",
@@ -12595,6 +14331,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": null,
       "summary": "Remove a field's category, range or outlier filter: every cell it hid is shown again.",
@@ -12649,6 +14386,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": null,
       "summary": "A named list of genes, kept with the dataset for analyses and sessions; a later set of the same name replaces it.",
@@ -12703,6 +14441,7 @@
         },
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -12744,6 +14483,174 @@
       "touches": [],
       "type": "genes.search",
       "version": null
+    },
+    {
+      "captures": [],
+      "confirm": null,
+      "context": [
+        "cells"
+      ],
+      "effect": "state",
+      "example": {
+        "cells": [],
+        "data": [],
+        "indices": [],
+        "indptr": [
+          0
+        ],
+        "key": "connectivities",
+        "n_obs": 0
+      },
+      "group": "Compute",
+      "opensLinks": false,
+      "params": {
+        "additionalProperties": false,
+        "properties": {
+          "cells": {
+            "description": "The cells the rows are of, each once; null for every cell in order.",
+            "items": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": [
+              "array",
+              "null"
+            ],
+            "x-cells": true
+          },
+          "data": {
+            "description": "The weight of each entry.",
+            "items": {
+              "type": "number"
+            },
+            "type": "array",
+            "x-values": true
+          },
+          "indices": {
+            "description": "The neighbor of each entry, one of the cells named.",
+            "items": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "minItems": 0,
+            "type": "array",
+            "x-cells": true
+          },
+          "indptr": {
+            "description": "Where each row starts in indices and data, then where the last ends.",
+            "items": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "minItems": 1,
+            "type": "array",
+            "x-values": true
+          },
+          "key": {
+            "description": "Its obsp key.",
+            "examples": [
+              "connectivities"
+            ],
+            "minLength": 1,
+            "type": "string"
+          },
+          "n_obs": {
+            "description": "The cells of the dataset the array belongs to.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "show": {
+            "default": false,
+            "description": "Show it once it is added.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "key",
+          "n_obs",
+          "cells",
+          "indptr",
+          "indices",
+          "data"
+        ],
+        "type": "object"
+      },
+      "prepares": false,
+      "reads": [],
+      "result": {
+        "additionalProperties": false,
+        "properties": {
+          "arrays": {
+            "description": "The element it wrote, by its slot and key.",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "key": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "slot": {
+                  "enum": [
+                    "obs",
+                    "var",
+                    "obsm",
+                    "varm",
+                    "obsp",
+                    "uns"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "slot",
+                "key"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "cells": {
+            "description": "The cells it holds a row for.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "edges": {
+            "description": "A graph's stored entries.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "name": {
+            "description": "The key it was written under.",
+            "type": "string"
+          },
+          "result": {
+            "description": "The result's id: the hash of what was pushed.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "result",
+          "name",
+          "arrays",
+          "cells"
+        ],
+        "type": "object"
+      },
+      "summary": "A notebook's neighbor graph as a graph of the cells (obsp), in compressed rows: symmetric, weights finite and not negative, each pair once. A later push under its key replaces it; a key the file stores is refused.",
+      "title": "Add a neighbor graph",
+      "tool": "graph_push",
+      "touches": [
+        "computed",
+        "mapping",
+        "views",
+        "active-field",
+        "filters",
+        "colors",
+        "highlights",
+        "camera"
+      ],
+      "type": "graph.push",
+      "version": 1
     },
     {
       "captures": [],
@@ -12842,6 +14749,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [
         "cells",
         "mapping",
@@ -12936,6 +14844,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": null,
       "summary": "Add a group of cells to a highlight page: a confirmed selection, or cells an agent or notebook names.",
@@ -12960,6 +14869,7 @@
         "properties": {},
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": null,
       "summary": "Remove every group of every highlight page; the pages stay.",
@@ -13005,6 +14915,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": null,
       "summary": "Remove one group from a highlight page.",
@@ -13056,6 +14967,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": null,
       "summary": "Turn one group of a page on or off; a group that is off highlights nothing.",
@@ -13090,6 +15002,7 @@
         },
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": null,
       "summary": "Remove every group of one highlight page; the page stays.",
@@ -13163,6 +15076,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": null,
       "summary": "Make a page of the cells in both pages (intersection) or in either (union), and show it.",
@@ -13205,6 +15119,7 @@
         },
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": null,
       "summary": "Add an empty highlight page and show it.",
@@ -13261,6 +15176,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": null,
       "summary": "Delete one or several highlight pages and their groups, as one step; at least one page stays.",
@@ -13310,6 +15226,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": null,
       "summary": "Set the color a highlight page has in its tab, the analyses and the category builder.",
@@ -13360,6 +15277,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": null,
       "summary": "Give a highlight page another name, unique among the pages.",
@@ -13399,6 +15317,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": null,
       "summary": "Show another highlight page: its groups are the highlighted cells.",
@@ -13491,6 +15410,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [
         "cells",
         "mapping",
@@ -13533,6 +15453,7 @@
         "required": [],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -13596,6 +15517,7 @@
                 },
                 "kind": {
                   "enum": [
+                    "computed",
                     "user-field",
                     "highlight",
                     "column-renamed",
@@ -13727,6 +15649,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -13801,6 +15724,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -13976,6 +15900,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -14030,6 +15955,7 @@
         "properties": {},
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -14089,6 +16015,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -14159,6 +16086,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -14294,6 +16222,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -14380,6 +16309,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -14453,6 +16383,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -14525,6 +16456,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -14598,6 +16530,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -14756,6 +16689,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -14894,6 +16828,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -14970,6 +16905,7 @@
                 "domain": {
                   "enum": [
                     "cells",
+                    "computed",
                     "mapping",
                     "expression",
                     "field-overlays",
@@ -15087,6 +17023,7 @@
         },
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -15509,6 +17446,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -15597,6 +17535,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -15674,6 +17613,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -15756,6 +17696,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -15824,6 +17765,7 @@
         "required": [],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -15884,6 +17826,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -16066,6 +18009,7 @@
         "required": [],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -16118,6 +18062,7 @@
         "required": [],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -16335,6 +18280,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -16404,6 +18350,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -16463,6 +18410,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -16518,6 +18466,7 @@
         "required": [],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -16595,6 +18544,7 @@
         "required": [],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -16647,6 +18597,7 @@
         "required": [],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -16689,6 +18640,7 @@
         "properties": {},
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -16849,6 +18801,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -17026,6 +18979,7 @@
         "required": [],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -17152,7 +19106,7 @@
           },
           "results": {
             "default": "include",
-            "description": "Analysis results: include them, or leave them out to compute again on open from their recorded inputs (smaller; always so for steps).",
+            "description": "Analysis results, and the values of computed results (a clustering, an embedding): include them, or leave them out to compute again on open from their recorded inputs (smaller; always so for steps).",
             "enum": [
               "include",
               "recompute"
@@ -17162,6 +19116,7 @@
         "required": [],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -17230,6 +19185,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -17282,6 +19238,7 @@
         "properties": {},
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -17428,6 +19385,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -17515,6 +19473,7 @@
             "description": "The part of the state they changed.",
             "enum": [
               "cells",
+              "computed",
               "mapping",
               "expression",
               "field-overlays",
@@ -17573,6 +19532,7 @@
         "required": [],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -17687,6 +19647,14 @@
             "minItems": 1,
             "type": "array"
           },
+          "intermediates": {
+            "default": "recompute",
+            "description": "What was computed on the way to a result (a neighbor graph): leave its values out to compute again when first needed, or include them (larger; never for steps).",
+            "enum": [
+              "recompute",
+              "include"
+            ]
+          },
           "journal": {
             "default": false,
             "description": "Recently deleted (never with a state).",
@@ -17699,7 +19667,7 @@
           },
           "results": {
             "default": "include",
-            "description": "Analysis results: include them, or leave them out to compute again on open from their recorded inputs (smaller; always so for steps). Steps only always recompute, whatever is given.",
+            "description": "Analysis results, and the values of computed results (a clustering, an embedding): include them, or leave them out to compute again on open from their recorded inputs (smaller; always so for steps). Steps only always recompute, whatever is given.",
             "enum": [
               "include",
               "recompute"
@@ -17725,6 +19693,7 @@
         "required": [],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -17819,6 +19788,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -17899,6 +19869,7 @@
         "required": [],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -18018,6 +19989,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -18526,6 +20498,7 @@
             "items": {
               "enum": [
                 "cells",
+                "computed",
                 "mapping",
                 "expression",
                 "field-overlays",
@@ -18645,6 +20618,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -18729,6 +20703,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": null,
       "summary": "Add a step that puts back exactly what a step changed, when no later step on the path changed the same parts (else use Branch without a step).",
@@ -18736,6 +20711,7 @@
       "tool": "history_step_revert",
       "touches": [
         "cells",
+        "computed",
         "mapping",
         "expression",
         "field-overlays",
@@ -18778,6 +20754,7 @@
         "required": [],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -19561,6 +21538,7 @@
         "properties": {},
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -19634,6 +21612,7 @@
         "properties": {},
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -19690,6 +21669,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -19781,6 +21761,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -19849,6 +21830,7 @@
         "required": [],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -19914,6 +21896,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -19984,6 +21967,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -20051,6 +22035,7 @@
         "properties": {},
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -20117,6 +22102,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -20129,6 +22115,7 @@
                 "domain": {
                   "enum": [
                     "cells",
+                    "computed",
                     "mapping",
                     "expression",
                     "field-overlays",
@@ -20228,6 +22215,7 @@
         "properties": {},
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -20336,6 +22324,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": null,
       "summary": "Put a floating sidebar section back into the sidebar, where it was.",
@@ -20360,6 +22349,7 @@
         "properties": {},
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": null,
       "summary": "Put every floating sidebar section back into the sidebar, each where it was (the sidebar's Dock all button).",
@@ -20416,6 +22406,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": null,
       "summary": "Tear a sidebar section off into a floating window, at a given place and size or beside the sidebar.",
@@ -20480,6 +22471,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": null,
       "summary": "Give a floating sidebar section a place and size; it is kept inside the window.",
@@ -20524,6 +22516,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": null,
       "summary": "Open or close a section of the sidebar (docked or floating).",
@@ -20558,6 +22551,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": null,
       "summary": "Show the sidebar beside the plot, or hide it to give the plot the whole window.",
@@ -20593,6 +22587,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": null,
       "summary": "Set the sidebar's width (kept between its narrowest and widest).",
@@ -20630,6 +22625,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": null,
       "summary": "Show the app light or dark.",
@@ -20815,7 +22811,8 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "x-array": "obsp"
           },
           "latent": {
             "description": "The obsm latent space outlier filters use, or null.",
@@ -20823,7 +22820,8 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "x-array": "obsm"
           },
           "log1p": {
             "description": "Each expression matrix that holds log1p values, with its base (null: e).",
@@ -20900,6 +22898,7 @@
         },
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": null,
       "summary": "Choose which stored arrays are the embeddings, neighbor graph, genes (modality, expression matrix, gene names, log1p, highly variable), latent space and vector fields; groups not named stay as they are, except the genes groups, which follow a named modality (its defaults) or expression matrix (a gene-name or highly variable column its var axis has is kept, else its default), as the panel does. Applied as one change: refused, nothing changes.",
@@ -20949,6 +22948,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -21024,6 +23024,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": null,
       "summary": "Set one render, navigation, overlay or tool setting of the sidebar; settings.list names each, with its kind, range and choices.",
@@ -21055,6 +23056,7 @@
         },
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -21173,6 +23175,7 @@
         "properties": {},
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -21296,6 +23299,37 @@
             ],
             "type": "object"
           },
+          "request_spacing": {
+            "description": "The hosts whose requests a visit starts spaced apart (a host that stopped answering more than once, or states a limit), most recently kept first.",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "apart_ms": {
+                  "description": "Milliseconds between two requests to it.",
+                  "exclusiveMinimum": 0,
+                  "type": "number"
+                },
+                "host": {
+                  "description": "The host (stored_remove takes it).",
+                  "type": "string"
+                },
+                "kept": {
+                  "description": "When it was kept (ISO 8601), or null.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "host",
+                "apart_ms",
+                "kept"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
           "room": {
             "additionalProperties": false,
             "description": "What the browser says of the site's storage.",
@@ -21356,13 +23390,14 @@
           "saved_states",
           "my_datasets",
           "connection_speeds",
+          "request_spacing",
           "decoder_choices",
           "bytes",
           "room"
         ],
         "type": "object"
       },
-      "summary": "Everything kept in this browser for later visits, as the Stored dialog lists it: per dataset (its file's name and host) the converted copies, downloads, downloaded parts and gene indexes with their sizes; then the saved states, My datasets, the connection speeds and the decoder choices; and how much room the browser gives the site.",
+      "summary": "Everything kept in this browser for later visits, as the Stored dialog lists it: per dataset (its file's name and host) the converted copies, downloads, downloaded parts and gene indexes with their sizes; then the saved states, My datasets, the connection speeds, the request spacing kept for a host and the decoder choices; and how much room the browser gives the site.",
       "title": "List what this browser keeps",
       "tool": "stored_list",
       "touches": [],
@@ -21423,6 +23458,21 @@
             "description": "My datasets: the list and the handles of its files (my_datasets_forget forgets one).",
             "type": "boolean"
           },
+          "request_spacing": {
+            "description": "The request spacing kept for these hosts (stored_list): requests to each go unspaced again, now and on later visits.",
+            "examples": [
+              [
+                "zenodo.org"
+              ]
+            ],
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "minItems": 1,
+            "type": "array",
+            "uniqueItems": true
+          },
           "saved_states": {
             "default": false,
             "description": "Every saved state of this browser (history_saved_delete deletes one).",
@@ -21431,6 +23481,7 @@
         },
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -21460,6 +23511,11 @@
             "minimum": 0,
             "type": "integer"
           },
+          "request_spacing": {
+            "description": "Hosts whose request spacing was forgotten.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "said": {
             "description": "What the dialog says of it.",
             "type": "string"
@@ -21476,12 +23532,13 @@
           "saved_states",
           "my_datasets",
           "connection_speeds",
+          "request_spacing",
           "decoder_choices",
           "said"
         ],
         "type": "object"
       },
-      "summary": "Remove what the Stored dialog removes: kept items by id, all a dataset's kept items, every saved state, My datasets (the list and the files' handles), the connection speeds, the decoder choices, or everything (Remove all). An item an open tab uses stays until that tab closes. Nothing brings it back; the dataset opens again more slowly the first time.",
+      "summary": "Remove what the Stored dialog removes: kept items by id, all a dataset's kept items, every saved state, My datasets (the list and the files' handles), the connection speeds, the request spacing of a host, the decoder choices, or everything (Remove all). An item an open tab uses stays until that tab closes. Nothing brings it back; the dataset opens again more slowly the first time.",
       "title": "Remove what this browser keeps",
       "tool": "stored_remove",
       "touches": [],
@@ -21577,6 +23634,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -21736,6 +23794,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": null,
       "summary": "Let views that show the same embedding share one camera, or give each view its own.",
@@ -21761,6 +23820,7 @@
         "properties": {},
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": null,
       "summary": "Remove every kept view and show the live view alone (as View 1).",
@@ -21816,6 +23876,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": null,
       "summary": "The 1, 2 and 3 keys: a view showing another dimension shows this dimension's default; one already showing it moves to the next enabled embedding.",
@@ -21867,6 +23928,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": null,
       "summary": "Show the dataset's default embedding of one dimension in a view; the view follows that default from then on.",
@@ -21952,6 +24014,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": null,
       "summary": "Show one enabled embedding in a view; the view keeps it when the data mapping changes its defaults.",
@@ -21991,6 +24054,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": null,
       "summary": "Select the view the sidebar edits and the camera controls drive.",
@@ -22034,6 +24098,7 @@
         },
         "type": "object"
       },
+      "prepares": false,
       "reads": [
         "history"
       ],
@@ -22078,6 +24143,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": null,
       "summary": "Show every view side by side (grid) or the selected view alone (single).",
@@ -22139,6 +24205,7 @@
         },
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,
@@ -22244,6 +24311,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": null,
       "summary": "Remove a view: a kept view is deleted; the live view (View 1) is hidden and every kept view stays. The last open view cannot be removed; view_clear shows the live view again.",
@@ -22307,6 +24375,7 @@
         ],
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": null,
       "summary": "Give a view a name of its own, or take it away (null): its row and its pane show it beside its number, a figure's panel title after the panel's letter (\"B. Early\"). The view is still named \"View N\" in actions.",
@@ -22331,6 +24400,7 @@
         "properties": {},
         "type": "object"
       },
+      "prepares": false,
       "reads": [],
       "result": {
         "additionalProperties": false,

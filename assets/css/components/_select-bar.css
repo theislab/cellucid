@@ -2,6 +2,19 @@
    Selection bar – Select mode on the plot (#select-bar in index.html)
    ===================================================================== */
 
+/* Set by scripts while the page is used: the part of the plot the bar is
+   centered in (ui/modules/select-bar-placement.js), on the bar. Each is read
+   by the element it is set on, so none inherits: a write restyles that
+   element and nothing under it (the rule and its reason: base/_global.css). */
+@property --select-bar-presented-left {
+  syntax: "*";
+  inherits: false;
+}
+@property --select-bar-presented-width {
+  syntax: "*";
+  inherits: false;
+}
+
 /* A positioning track along the bottom of the part of the plot the sidebar
    does not cover: the viewer's presented area, the rectangle the view grid is
    laid out in (published by ui/modules/select-bar-placement.js). The track

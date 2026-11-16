@@ -114,6 +114,7 @@ test('every page-wide key listener serves rows of the table, or is a widget\'s o
     'app/ui/components/info-popovers.js': 'an open (i) popover\'s own Escape and Tab',
     'app/ui/components/full-text-reveal.js': 'an open full-text popover\'s own Escape',
     'app/ui/core/press-guard.js': 'no shortcut: a held Enter or Space does not press a primary button twice',
+    'app/ui/core/sidebar-anchor.js': 'no shortcut: a key press makes the focused control the sidebar\'s anchor',
     'app/ui/modules/cinematic-camera/transport-bar.js': 'no shortcut: Tab shows the camera path bar',
   });
   const pageWide = /(?:document|documentRef|documentOwner|ownerDocument|doc|window|root)\??\.addEventListener\(\s*'key(?:down|up)'|listen\(\s*(?:document|documentOwner|ownerDocument|doc|window)\s*,\s*'key(?:down|up)'|addPageInputListenerWithCleanup\(window,\s*'key/;

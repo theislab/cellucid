@@ -14,7 +14,9 @@
  * - `cells` (`CELL_LEVEL_READS`): values of single cells, or a picture of the
  *   plot (it draws each cell). Refused before it runs, with one sentence.
  * - `summaries` (`SUMMARY_READS`, an analysis's settings, every move or edit
- *   of the history, `OUTSIDE_RESULTS`, a change that declares no result):
+ *   of the history, `OUTSIDE_RESULTS`, a change that declares no result, a
+ *   computation, `COMPUTE_RESULTS`: its step answers the numbers its method
+ *   says of the whole result, counts and qualities, never a cell's value):
  *   names, counts, settings, statistics of groups. Sent, without its
  *   single-cell statistics (`SINGLE_CELL_STATISTICS`: a minimum, a maximum
  *   and a median are each one cell's own value; means, counts, sums and
@@ -35,8 +37,9 @@
  * **Groups an agent shaped** by naming cells (`../data-scope.js`
  * `createShapeTracker`) are refused as the groups of a value summary
  * (`SHAPED_INPUTS`): a field summarized by such a field, an analysis
- * computed on such a page or grouped by such a field. Groups of the
- * dataset's categories and groups the person made stay summarizable.
+ * computed on such a page or grouped by such a field, a computation on such
+ * a page or on categories of such a field. Groups of the dataset's
+ * categories and groups the person made stay summarizable.
  *
  * What it does not do: a summary of a very small group the person or the
  * data defines (a narrow range, a filter, a rare category) can still reveal
@@ -48,6 +51,7 @@
 
 import { quoteName } from '../../actions/targets/names.js';
 import { ANALYSIS_MODES } from '../../analysis/options/analysis-modes.js';
+import { METHODS } from '../../compute/methods/index.js';
 import { isSteplessEffect } from '../../actions/catalog.js';
 import { SUMMARIES_ONLY_LABEL, SUMMARIES_ONLY_PLACE } from '../data-scope.js';
 import { setOwnDataProperty } from '../../../utils/exact-record.js';
@@ -72,7 +76,19 @@ export const SUMMARY_READS = Object.freeze(new Set([
   'stored.list', 'annotation.suggestions',
   // Where each category's arrows lead: means and shares over its cells.
   'vector-field.summary',
+  // What was computed (methods, keys, cell counts, cluster sizes, qualities) and what a computation would cost.
+  'compute.list', 'compute.result', 'compute.price',
 ]));
+
+/**
+ * The computations (`compute.<method>`, one per method Compute offers): a
+ * change that declares a result, which is the numbers its method answers of
+ * the whole result (`methods/define-method.js` `summary`): cells, clusters,
+ * a recall, a modularity. And the pushes of an embedding or a graph, whose
+ * step answers what it was written as and how many cells and entries it
+ * holds, never a value.
+ */
+export const COMPUTE_RESULTS = Object.freeze(new Set([...METHODS.map(method => method.action), 'embedding.push', 'graph.push']));
 
 /**
  * The acts outside the state (effect `outside`) whose results are names,
@@ -99,7 +115,7 @@ function answersWithResult(definition) {
  */
 export function resultDataOf(definition) {
   if (Object.hasOwn(CELL_LEVEL_READS, definition.type)) return 'cells';
-  if (SUMMARY_READS.has(definition.type) || OUTSIDE_RESULTS.has(definition.type)) return 'summaries';
+  if (SUMMARY_READS.has(definition.type) || OUTSIDE_RESULTS.has(definition.type) || COMPUTE_RESULTS.has(definition.type)) return 'summaries';
   // A move or an edit of the history answers with ids, labels and notes;
   // a stop of work under way (`control`), with whether it stopped.
   if (definition.effect === 'history' || definition.effect === 'control') return 'summaries';
@@ -201,13 +217,25 @@ export function statisticsLeftOutNote(names) {
 
 // ----------------------------------------------------------- Shaped groups
 
+/** The field and the page a computation's `cells` names (`option-schema.js`, kind `cells`): `{field, categories}`, `page:<name>`. */
+const cellsField = params => (params.cells !== null && typeof params.cells === 'object' ? [params.cells.field] : []);
+const cellsPage = params => (typeof params.cells === 'string' && params.cells.startsWith('page:') ? [params.cells.slice('page:'.length)] : []);
+
 /**
  * The groups a value summary is of, by read: what to check against what an
- * agent shaped (`scope.shaped`). `params`: before it runs, from its
+ * agent shaped (`scope.shaped`). `fields`, `pages`: before it runs, from its
  * parameters; `inputs`: reads whose results name them (made by the tool
- * call, as the same agent), checked with the result.
+ * call, as the same agent), checked with the result. A computation
+ * summarizes the cells it is computed on, and the labeling it reads.
  */
 export const SHAPED_INPUTS = Object.freeze({
+  ...Object.fromEntries(METHODS.map(method => [method.action, Object.freeze({
+    fields: params => [
+      ...cellsField(params),
+      ...method.inputs.filter(input => input.kind === 'labeling' && input.option !== null).map(input => params[input.option]),
+    ],
+    pages: cellsPage,
+  })])),
   'field.summary': Object.freeze({ fields: params => [params.by?.key, params.within?.field?.key].filter(key => key !== undefined) }),
   'vector-field.summary': Object.freeze({ fields: params => [params.by?.key] }),
   'analysis.result': Object.freeze({
@@ -238,7 +266,8 @@ export function shapedRefusal(definition, params, scope, inputs = []) {
   const fields = (rule.fields?.(params) ?? []).filter(key => typeof key === 'string');
   const named = stringsOf(inputs);
   const shapedField = [...fields, ...named].find(key => scope.shaped.field(key));
-  const shapedPage = named.find(name => scope.shaped.page(name));
+  const pages = (rule.pages?.(params) ?? []).filter(name => typeof name === 'string');
+  const shapedPage = [...pages, ...named].find(name => scope.shaped.page(name));
   const what = shapedField !== undefined ? `the field ${quoteName(shapedField)}` : shapedPage !== undefined ? `the page ${quoteName(shapedPage)}` : null;
   if (what === null) return null;
   return refusalSentence(definition, `it would summarize values over ${what}, whose groups an agent made by naming cells`);

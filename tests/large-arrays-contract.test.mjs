@@ -1,9 +1,9 @@
 /**
  * Per-cell arrays larger than one ArrayBuffer (`utils/large-arrays.js`).
  *
- * Chromium refuses one ArrayBuffer above 2,145,386,496 bytes, so 3-D
- * positions stop at 178.8M cells there; a WebAssembly memory holds 2^32. An
- * array the engine refuses is made in a memory, and since a memory's buffer
+ * An engine grants one ArrayBuffer up to a size of its own; a WebAssembly
+ * memory holds 2^32 bytes, and a 64-bit one more. An array the engine
+ * refuses is made in a memory, and since a memory's buffer
  * can be neither transferred nor cloned piecemeal, it crosses threads in
  * pieces. Here every seam is driven at sizes that fit, with the refusal made
  * by a typed array type that refuses lengths past a small cap (the engine's
@@ -34,8 +34,10 @@ import {
   canTransfer,
   copyLargeArray,
   isMemoryBacked,
+  makeMemory,
   pieceElements,
   placeArrays,
+  wideMemoryAvailable,
 } from '../assets/js/utils/large-arrays.js';
 import { COORDINATE_PIECE_CELLS, EmbeddingPayloads } from '../assets/js/data/embedding-payload.js';
 import { allocateTypedArray } from '../assets/js/data/sparse-column-index.js';
@@ -43,7 +45,7 @@ import { buildSpatialTreeJob } from '../assets/js/rendering/high-perf/spatial-tr
 import { cellOrderDigest } from '../assets/js/data/cell-order-digest.js';
 import { readPositionBounds } from '../assets/js/rendering/position-layout.js';
 
-/** A Float32Array type whose engine refuses more than `cap` elements, as Chromium refuses past its ArrayBuffer cap. */
+/** A Float32Array type whose engine refuses more than `cap` elements, as an engine refuses past what it grants one ArrayBuffer. */
 function cappedType(Base, cap) {
   return class Capped extends Base {
     constructor(...args) {
@@ -68,10 +70,23 @@ test('an array the engine refuses is made in a WebAssembly memory, any other in 
   // Never grown, so it stays attached; it cannot move by transfer.
   assert.equal(canTransfer(large), false);
   assert.throws(() => structuredClone(large, { transfer: [large.buffer] }));
-  // Past what a memory holds, the engine's refusal stands.
   const Refusing = cappedType(Float64Array, 0);
-  assert.throws(() => allocateLargeArray(Refusing, MEMORY_MAX_BYTES / 8 + 1), /Array buffer allocation failed/);
-  assert.throws(() => allocateInMemory(Float64Array, MEMORY_MAX_BYTES / 8 + 1), /more than one WebAssembly memory holds/);
+  // Past a 32-bit memory: a 64-bit one where this engine makes them, else a refusal that says so.
+  if (wideMemoryAvailable()) {
+    const wide = allocateInMemory(Uint8Array, MEMORY_MAX_BYTES + 65536);
+    wide[wide.length - 1] = 7;
+    assert.equal(wide.length, MEMORY_MAX_BYTES + 65536);
+    assert.equal(wide[wide.length - 1], 7);
+    assert.equal(isMemoryBacked(wide), true);
+    assert.equal(allocateLargeArray(Refusing, MEMORY_MAX_BYTES / 8 + 1).byteLength, MEMORY_MAX_BYTES + 8);
+  } else {
+    assert.throws(() => allocateInMemory(Float64Array, MEMORY_MAX_BYTES / 8 + 1), /this browser makes no 64-bit one/);
+    // With no memory to hold it, the engine's refusal of the array stands.
+    assert.throws(() => allocateLargeArray(Refusing, MEMORY_MAX_BYTES / 8 + 1), /Array buffer allocation failed/);
+  }
+  const narrow = makeMemory(2);
+  assert.equal(narrow.buffer.byteLength, 2 * 65536);
+  assert.equal(makeMemory(1, { shared: true }).buffer instanceof SharedArrayBuffer, true);
 });
 
 test('allocateTypedArray takes the memory route and reports only a refusal of both', () => {
@@ -80,7 +95,8 @@ test('allocateTypedArray takes the memory route and reports only a refusal of bo
   assert.equal(isMemoryBacked(array), true);
   const Refusing = cappedType(Float32Array, 0);
   assert.throws(
-    () => allocateTypedArray(Refusing, MEMORY_MAX_BYTES, 'Test positions'),
+    // More than any memory of any engine holds.
+    () => allocateTypedArray(Refusing, 2 ** 48, 'Test positions'),
     error => error.code === 'TOO_LARGE' && /Test positions needs/.test(error.message)
   );
 });

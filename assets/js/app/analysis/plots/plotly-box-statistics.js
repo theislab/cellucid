@@ -22,7 +22,7 @@
  * @module plots/plotly-box-statistics
  */
 
-import { sortedAscending } from '../compute/math-utils.js';
+import { sortedAscending } from '../operations/math-utils.js';
 
 /** Plotly `Lib.findBin` tolerance. */
 const FIND_BIN_ROUNDING = 1e-9;

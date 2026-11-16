@@ -39,6 +39,12 @@ import { formatBytes, formatDuration, formatPercent, countNoun } from '../utils/
  */
 export const NOTICE_AFTER_MS = 1000;
 
+/**
+ * The element that reads how far up the card stack reaches: the phone
+ * menu's scroll box (`layouts/_responsive.css`).
+ */
+const STACK_SIZE_READER = '.sidebar-scroll';
+
 // Singleton instance
 let instance = null;
 
@@ -396,10 +402,19 @@ class NotificationCenter {
 
   /**
    * Publish how far up from the bottom of the viewport the card stack reaches
-   * as `--notification-stack-block-size` on the root. The phone menu pads its
-   * scroll end by it, so its last controls can always be scrolled clear of
-   * the cards (they let taps through, but a control under a card cannot be
-   * seen). Padding only the scroll end moves nothing already on screen.
+   * as `--notification-stack-block-size` on the phone menu's scroll box
+   * (`STACK_SIZE_READER`), which pads its scroll end by it, so its last
+   * controls can always be scrolled clear of the cards (they let taps
+   * through, but a control under a card cannot be seen). Padding only the
+   * scroll end moves nothing already on screen.
+   *
+   * It is published on the element that reads it, and the stylesheet
+   * registers it as a property that does not inherit
+   * (`layouts/_responsive.css`): the stack's size changes with every card
+   * that comes, grows or leaves, and a custom property set on the root is
+   * inherited by every element of the document, so each of those changes
+   * would compute the style of all of them again (measured:
+   * 40_decisions_compute.md).
    *
    * The observer reports the first size itself, after the next layout. A
    * measurement here would force that layout inside startup; and
@@ -409,14 +424,15 @@ class NotificationCenter {
   _publishStackBlockSize() {
     const View = document.defaultView;
     if (typeof View?.ResizeObserver !== 'function') return;
-    const root = document.documentElement;
     const container = this.container;
     const publish = () => {
+      const reader = document.querySelector(STACK_SIZE_READER);
+      if (reader === null) return;
       const box = container.getBoundingClientRect();
       const covered = box.height > 0
         ? Math.max(0, View.innerHeight - box.top)
         : 0;
-      root.style.setProperty(
+      reader.style.setProperty(
         '--notification-stack-block-size',
         `${Math.ceil(covered)}px`
       );
@@ -626,13 +642,20 @@ class NotificationCenter {
 
     // The action is the notification's one follow-up; taking it settles it.
     const actionBtn = el.querySelector('.notification-action');
+    // A choice is about what its card says ("Show" of "UMAP computed"): the card's words are its description, read
+    // after its name to someone who reached the button without reading the card.
+    const secondaryBtn = el.querySelector('.notification-secondary-action');
+    const said = el.querySelector('.notification-message') ?? el.querySelector('.notification-title');
+    if (actionBtn !== null && said !== null) {
+      said.id = `${id}-said`;
+      for (const choice of [actionBtn, secondaryBtn]) choice?.setAttribute('aria-describedby', said.id);
+    }
     if (actionBtn !== null) {
       actionBtn.addEventListener('click', () => {
         this.dismiss(id);
         action.run();
       });
     }
-    const secondaryBtn = el.querySelector('.notification-secondary-action');
     if (secondaryBtn !== null) {
       secondaryBtn.addEventListener('click', () => {
         this.dismiss(id);

@@ -68,12 +68,12 @@ test('streamed DE and marker statistics equal on-page references exactly', async
 
   const proof = await page.evaluate(async ({ genes: geneNames, expression }) => {
     const { computeDifferential } = await import(
-      '/assets/js/app/analysis/compute/operation-handlers.js'
+      '/assets/js/app/analysis/operations/operation-handlers.js'
     );
     const { mannWhitneyU } = await import(
-      '/assets/js/app/analysis/compute/math-utils.js'
+      '/assets/js/app/analysis/operations/math-utils.js'
     );
-    const { GenesPanelController, GROUP_ID_PREFIX } = await import(
+    const { GenesPanelController } = await import(
       '/assets/js/app/analysis/genes-panel/genes-panel-controller.js'
     );
     const { MARKER_OPTIONS } = await import('/assets/js/app/analysis/options/marker-options.js');
@@ -143,7 +143,7 @@ test('streamed DE and marker statistics equal on-page references exactly', async
     const controller = new GenesPanelController({ dataLayer });
     const markerMismatches = [];
     let markerChecks = 0;
-    const codes = (await dataLayer.ensureObsFieldLoaded('cell_type')).codes;
+    const { codes, categories } = await dataLayer.ensureObsFieldLoaded('cell_type');
     try {
       for (const choice of [{ compareAgainst: 'rest' }, { compareAgainst: 'group', referenceGroup: 'beta' }]) {
         const options = MARKER_OPTIONS.withDefaults(
@@ -155,7 +155,7 @@ test('streamed DE and marker statistics equal on-page references exactly', async
         );
         controller.clearCache();
         const { stats } = await controller.runAnalysis({ options });
-        const codeOf = group => Number(group.groupId.slice(GROUP_ID_PREFIX.length));
+        const codeOf = group => categories.indexOf(group.groupName);
         const reference = stats.groups.find(group => group.reference) ?? null;
         stats.groups.forEach((group, g) => {
           if (!group.tested) return;

@@ -230,6 +230,8 @@ const PREVIEW_MODES = [
 
 function previewHarness(modeCase) {
   const ui = Object.create(modeCase.prototype);
+  // A form whose controls are not drawn has no Run row.
+  ui._runRow = null;
   ui._resultContainer = new FakeElement('div');
   ui._analysisRequestTracker = createRequestIdTracker();
   ui._activeAnalysisRequestId = null;

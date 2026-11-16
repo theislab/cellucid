@@ -10,7 +10,7 @@
  *   `performance-config.js` `analysisWorkerCount`);
  * - the analysis memory budget: the `analysis` share (`data/memory-budget.js`)
  *   less the per-cell state the run keeps in every worker
- *   (`compute/worker-pool.js` `analysisRunBudgetBytes`), read at the start
+ *   (`app/worker-pool/worker-pool.js` `analysisRunBudgetBytes`), read at the start
  *   and again whenever the share shrinks (`onPressure`: a refused
  *   allocation halves the allowance; a larger working set or another page
  *   leaves less), so the run shrinks at once;
@@ -64,7 +64,7 @@
  * @module analysis/shared/run-tuner
  */
 
-import { analysisRunBudgetBytes } from '../compute/worker-pool.js';
+import { analysisRunBudgetBytes } from '../../worker-pool/worker-pool.js';
 import { loadedRoundTripMs } from '../../../formats/io/link.js';
 
 /** The reader's activity reporting rate floor (ms): one window at least. */

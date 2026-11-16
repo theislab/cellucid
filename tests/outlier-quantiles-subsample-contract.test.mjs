@@ -214,7 +214,7 @@ function subsampleState({ open, of, stored, codes }) {
   state.dataMapping = { latent: 'X_scVI' };
   state._mappingCandidates = { kind: 'anndata', obsm: [{ key: 'X_scVI', usable: true, storage: 'dense', shape: [open, 10] }] };
   const descriptor = Object.freeze({
-    key: 'leiden', kind: 'category', fieldIndex: 0, categories: ['a', 'b'], codesDtype: 'uint8', codesMissingValue: 255, palette: null, discovered: false,
+    key: 'leiden', kind: 'category', fieldIndex: 0, categories: ['a', 'b'], categoryCount: 2, codesDtype: 'uint8', codesMissingValue: 255, palette: null, discovered: false,
     outlierQuantilesPath: 'outliers/0/0',
   });
   state._obsFieldDescriptors = Object.freeze([descriptor]);

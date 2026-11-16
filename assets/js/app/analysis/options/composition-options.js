@@ -75,7 +75,7 @@ export const compositionOptions = defineOptions({
   options: [
     {
       key: 'cellTypes',
-      kind: 'select',
+      kind: 'select', names: 'obs',
       label: 'Cell types',
       tip: 'composition-cell-types',
       group: 'essentials',
@@ -86,7 +86,7 @@ export const compositionOptions = defineOptions({
     },
     {
       key: 'samples',
-      kind: 'select',
+      kind: 'select', names: 'obs',
       label: 'Samples',
       tip: 'composition-samples',
       group: 'essentials',
@@ -97,7 +97,7 @@ export const compositionOptions = defineOptions({
     },
     {
       key: 'condition',
-      kind: 'select',
+      kind: 'select', names: 'obs',
       label: 'Condition',
       tip: 'composition-condition',
       group: 'essentials',

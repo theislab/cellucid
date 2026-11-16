@@ -17,10 +17,12 @@ import { readStored } from './values.js';
 
 /**
  * Children of `uns['cellucid']` the tree read leaves out: `history_applied`,
- * `gene_sets` and `pulled` are the records the Python and R packages keep on
- * the data (each saved history applied, with the whole file when asked; the
- * gene sets and the columns a pull wrote), which can be large and which the
- * viewer does not use; `outlierQuantiles` holds one array per categorical field
+ * `gene_sets` and `pulled` are records the Python and R packages and a copy
+ * keep on the data (each saved history applied, with the whole file when
+ * asked; the gene sets and the columns a pull wrote), which can be large and
+ * which opening does not use. (`computed`, the results written into the
+ * file, each with its recipe, is read: a state that names one of them finds
+ * it in the file, `anndata-cellucid-metadata.js`.) `outlierQuantiles` holds one array per categorical field
  * (several MB each), so opening describes it (`describeStoredOutlierQuantiles`)
  * and a field's array is read only when its outlier filter is used
  * (`readStoredOutlierQuantiles`).
@@ -74,13 +76,13 @@ export async function readUnsCellucid(node, readOptions) {
 }
 
 /** The records the Python and R packages keep in `uns['cellucid']`, which opening leaves unread. */
-const PACKAGE_RECORD_KEYS = Object.freeze(['history_applied', 'gene_sets', 'pulled']);
+const PACKAGE_RECORD_KEYS = Object.freeze(['history_applied', 'gene_sets', 'pulled', 'computed']);
 
 /**
  * The packages' records of `uns['cellucid']` as plain JSON values (those it
- * holds of `history_applied`, `gene_sets`, `pulled`): what an apply plan
- * reads of a dataset (`write/copy-target.js`: the applies before it, the
- * gene sets kept), never opening.
+ * holds of `history_applied`, `gene_sets`, `pulled`, `computed`): what an
+ * apply plan reads of a dataset (`write/copy-target.js`: the applies before
+ * it, the gene sets kept, the computed results written), never opening.
  */
 export async function readUnsCellucidRecords(node, readOptions) {
   const records = {};

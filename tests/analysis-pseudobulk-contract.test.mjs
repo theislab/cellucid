@@ -17,7 +17,7 @@ import { pseudobulkLimma, pseudobulkUnits } from '../assets/js/app/analysis/stat
 import {
   createGroupSummaryContext,
   summarizeGenesByGroup
-} from '../assets/js/app/analysis/compute/group-expression-summary.js';
+} from '../assets/js/app/analysis/operations/group-expression-summary.js';
 
 const MISSING = 255;
 // cell: [side, sample, value]; side 0 is in neither group.

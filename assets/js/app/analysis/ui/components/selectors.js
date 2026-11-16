@@ -10,7 +10,7 @@
 import { createIntentPrefetcher } from '../../../utils/intent-prefetch.js';
 import { setControlAvailability } from '../../../ui/core/control-availability.js';
 import { NONE_VALUE } from '../../shared/dom-utils.js';
-import { createField } from '../../../ui/components/controls.js';
+import { createField, markMissingChoice, missingChoiceLabel } from '../../../ui/components/controls.js';
 import { createWindowedListbox } from '../../../ui/components/windowed-listbox.js';
 import { describeUnavailableGene, rankGeneMatches } from '../../../utils/gene-lookup.js';
 
@@ -67,20 +67,33 @@ export function createVariableSelector(options = {}) {
     }
     select.appendChild(option);
   });
+  // A value held that the list does not offer (a field the dataset no longer holds) is shown as held, marked
+  // missing: the select never shows another choice than the one kept.
+  const held = Boolean(selectedValue) && selectedValue !== NONE_VALUE && !variables.some(v => v.key === selectedValue);
+  if (held) {
+    const option = document.createElement('option');
+    option.value = selectedValue;
+    option.textContent = missingChoiceLabel(selectedValue);
+    option.selected = true;
+    select.appendChild(option);
+  }
 
   select.addEventListener('change', () => {
     if (onChange) onChange(select.value === NONE_VALUE ? '' : select.value);
   });
 
   // A selector without a visible label still needs a name.
+  let container;
   if (!label) {
     select.setAttribute('aria-label', ariaLabel);
-    const container = document.createElement('div');
+    container = document.createElement('div');
     container.className = 'control-block field-select';
     container.appendChild(select);
-    return container;
+  } else {
+    container = createField({ label, control: select, className: 'field-select' });
   }
-  return createField({ label, control: select, className: 'field-select' });
+  markMissingChoice(select, held);
+  return container;
 }
 
 // =============================================================================

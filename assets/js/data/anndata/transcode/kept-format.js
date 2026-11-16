@@ -28,8 +28,6 @@ import { addressOf, fileIdentityOf } from '../../sources/identity.js';
 export const MANIFEST = 'manifest.json';
 /** The file arrays derived by a pass are appended to; a journal's bytes. */
 export const DERIVED = 'd.bin';
-/** The file whose text is when a directory was last opened (ms since the epoch). */
-export const LAST_USED = 'used';
 /** The file a kept download is. */
 export const DOWNLOADED = 'source';
 /** The records of a kept journal (`kept-journal.js`): where each piece of its bytes (`d.bin`) is of its file. */
@@ -104,24 +102,21 @@ export async function fileFields(identity) {
 /** How much of an identity's digest a directory name starts with. */
 const KEY_NAME_DIGITS = 24;
 
-/** How much of an address's digest a directory name carries (`namedForAddress`). */
+/** How much of an address's digest a directory name carries. */
 const ADDRESS_NAME_DIGITS = 12;
 
 /**
  * A directory name for a source: its digest's start, its file's address's
  * (`addressOf`; `local` for a file on this computer), then a random part.
+ * The name says what a directory is of to a person reading the storage;
+ * the app finds a directory by its record in the catalog of kept data
+ * (`data/kept/catalog.js`), never by its name.
  */
 export async function directoryFor(identity) {
   const address = addressOf(identity);
   const at = address === null ? 'local' : (await identityDigest(address)).slice(0, ADDRESS_NAME_DIGITS);
   return `${(await identityDigest(identity)).slice(0, KEY_NAME_DIGITS)}-${at}-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
 }
-
-/** What the name of every directory filed under the identity whose digest is `digest` starts with (`directoryFor`). */
-export const directoryPrefix = digest => `${digest.slice(0, KEY_NAME_DIGITS)}-`;
-
-/** Whether a directory's name says it is of the file at the address whose digest is `address` (`directoryFor`). */
-export const namedForAddress = (name, address) => name.slice(KEY_NAME_DIGITS).startsWith(`-${address.slice(0, ADDRESS_NAME_DIGITS)}-`);
 
 /**
  * What a kept directory is, for the person who manages what is kept: the

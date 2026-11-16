@@ -149,7 +149,7 @@ function addFloat32(current, value) {
  * transfer. The values are those of the gene's dense column, bit for bit: a
  * duplicate coordinate is summed in stored order as the dense column sums it,
  * and an entry that is (or sums to) zero is left out, as it is from a dense
- * column read as entries (`compute/gene-statistics.js`).
+ * column read as entries (`operations/gene-statistics.js`).
  */
 
 /**

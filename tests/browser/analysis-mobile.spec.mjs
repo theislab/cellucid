@@ -11,12 +11,15 @@ import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
 import { expectFloatingSettled, openCollapsedPanels } from './helpers/panels.mjs';
+import { rowsOf } from '../../assets/js/app/analysis/options/analysis-rows.js';
+import { ACCORDION_SECTIONS } from '../../assets/js/app/compute/rows.js';
 
 const DATASET_URL =
   `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}`
   + '&dataset=current-ui&acceptance=analysis-mobile-ci';
 const WINDOW = '#floating-panels-root > .accordion-panel.analysis-window-frame';
-const MODES = ['genesPanel', 'differential', 'dotplot', 'signature', 'composition', 'simple', 'detailed', 'correlation'];
+const SECTIONS = ACCORDION_SECTIONS;
+const MODES = rowsOf(SECTIONS).map(row => row.id);
 
 test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
 
@@ -50,9 +53,9 @@ test("on a phone: every analysis row at a finger's size, and a window as a botto
   const errors = observeProductErrors(page);
   await openDataset(page);
 
-  await test.step("every analysis row is reachable at a finger's size, in three groups", async () => {
+  await test.step("every analysis row is reachable at a finger's size, in its groups", async () => {
     const headings = await page.locator('.analysis-mode-section .section-title').allTextContents();
-    expect(headings).toEqual(['Genes', 'Cells', 'Explore']);
+    expect(headings).toEqual(SECTIONS.map(section => section.title));
     for (const mode of MODES) {
       const header = page.locator(`#analysis-header-${mode}`);
       await header.scrollIntoViewIfNeeded();

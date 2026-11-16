@@ -3,6 +3,20 @@
    It follows the pointer, so it is drawn above the plot and the panels, takes no
    pointer events, and moves only by transform. */
 
+/* Set by scripts while the page is used: the colors of the card's scale and
+   where its marker stands (ui/modules/cell-info.js), each on the element
+   that draws it. Each is read by the element it is set on, so none inherits:
+   a write restyles that element and nothing under it (the rule and its
+   reason: base/_global.css). */
+@property --cell-info-stops {
+  syntax: "*";
+  inherits: false;
+}
+@property --cell-info-t {
+  syntax: "*";
+  inherits: false;
+}
+
 .cell-info-card {
   position: fixed;
   top: 0;

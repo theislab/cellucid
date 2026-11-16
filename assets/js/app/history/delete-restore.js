@@ -2,7 +2,9 @@
  * @fileoverview Deleting steps and restoring from Recently deleted, for `history.js`. A delete takes steps out and applies
  * again only the steps below them whose touched domains changed or whose
  * inputs (result inputs and name context) changed but for generated ids
- * (`canonical`), each on its new parent's values, with Cancel. A restore puts
+ * (`canonical`), each on its new parent's values, with Cancel. A step applied
+ * again in place adds no step: one that would need another action first
+ * (`dispatcher.js`, required actions) is kept, flagged. A restore puts
  * an entry back exactly (tried on the records and checked whole first) or
  * as new objects (removed steps applied again by name as branches, each line
  * on its restored parent, journaled itself); undoing a rename whose old name
@@ -14,8 +16,8 @@
 import { DOMAIN_IDS } from '../actions/domains.js';
 import { throwIfAborted } from '../../utils/abort.js';
 import { HISTORY_SENTENCES, idNumber, nameKey, suffixedName, validateTracker } from './model.js';
-import { branchOf, branchSteps, descendantsOf, stepOf, trackerRecord, valuesAt } from './tree.js';
-import { bookmarked, stepNamed, takeOut } from './branches.js';
+import { branchOf, branchSteps, setStepNotes, stepOf, trackerRecord, valuesAt } from './tree.js';
+import { bookmarked, setMainBranch, stepNamed, takeOut } from './branches.js';
 import { beginEdit, commitEdit, entryOf, exactRestorable, membershipStepIds, restoreExactly, restoreNameClash, rollbackEdit } from './journal.js';
 import { ActionRefused } from '../actions/dispatcher.js';
 import { quoteName } from '../actions/targets/names.js';
@@ -31,7 +33,7 @@ const RENAME_OPS = Object.freeze(['branch.rename', 'group.rename', 'tracker.rena
  */
 export function createDeleteRestore(h) {
   const {
-    byOf, catalog, dispatcher, journaled, liveTrackers, notify, notifyEdit, now, off, pausedDraftAt, replayAsBranch, replayableParams, requireExclusive, restoreTo, sameCanonical, settleBeforeMove, show, withoutOff,
+    byOf, canonicalValue, catalog, dispatcher, journaled, liveTrackers, notify, notifyEdit, now, off, parts, pausedDraftAt, replayAsBranch, replayableParams, requireExclusive, withParams, restoreTo, sameCanonical, settleBeforeMove, show, withoutOff,
   } = h;
 
   // -------------------------------------------------------------------------
@@ -46,24 +48,62 @@ export function createDeleteRestore(h) {
   /**
    * The domains a recorded step's action reads: its result inputs and the
    * state its parameters' names resolve in (`reads` and `context`, the
-   * catalog's, else what it recorded).
+   * catalog's, else what it recorded). An action that prepares declares
+   * every input any of its parameters could make it read and records the
+   * ones its plan read (`history.js`, the reading): its result inputs are
+   * the step's own, or a change of an input it never read would run its long
+   * work again for the same result.
    */
   function inputsOf(step) {
     const recorded = Object.keys(step.reads).filter(key => key !== 'history');
     if (step.type === null || !catalog.has(step.type)) return new Set(recorded);
     const definition = catalog.get(step.type);
-    return new Set([...(definition.reads ?? []), ...(definition.context ?? []), ...recorded].filter(input => input !== 'history'));
+    const declared = definition.prepares ? [] : definition.reads ?? [];
+    return new Set([...declared, ...(definition.context ?? []), ...recorded].filter(input => input !== 'history'));
   }
 
-  /** The domains a recorded step's action may write or read. */
-  function domainsOf(step) {
-    return new Set([...touchesOf(step), ...inputsOf(step)]);
+  /**
+   * Whether the part of `domain` a recorded step read (its owner's
+   * `partRead`, `parts.js`) is the same in two states (`{values, views}`:
+   * domain → hash, and the `views` hash the step runs with there), values
+   * compared in their canonical form. False when the owner names no part
+   * (the whole value is what it read), when the domain is the step's name
+   * context, not a result input, or when the two states make it read another
+   * part (another view in focus).
+   */
+  function readSamePart(step, domain, was, now) {
+    if (!Object.hasOwn(step.reads, domain)) return false;
+    const before = parts.which('read', domain, step, was.views);
+    const after = parts.which('read', domain, step, now.views);
+    if (before === undefined || after === undefined || before.key !== after.key) return false;
+    return parts.sameIn(domain, canonicalValue(domain, was.values[domain], was.values['field-overlays']),
+      canonicalValue(domain, now.values[domain], now.values['field-overlays']), before);
   }
 
-  /** The steps below a deleted step that a re-apply would run, by a static reading (the estimate and the dialog). */
+  /**
+   * The steps below a deleted step that a re-apply would run, by a static
+   * reading (the estimate and the dialog): those whose action may write a
+   * domain the deleted step changed, or reads one where the step changed
+   * it (the part the step below read, when its owner names one). Parents
+   * before children, oldest child first.
+   */
   function dependantsOf(tracker, step) {
     const dirty = new Set(step.touches);
-    return descendantsOf(tracker, step.id).filter(each => each.kind === 'action' && [...domainsOf(each)].some(id => dirty.has(id)));
+    // What the deleted step changed, as two states a step below is read in: with it, and without.
+    const without = valuesAt(tracker, step.parent);
+    const withIt = { ...without, ...step.after };
+    const out = [];
+    // Each step below with the `views` value it ran with (the view it acted in).
+    const stack = [...step.children].reverse().map(id => [id, withIt.views]);
+    while (stack.length > 0) {
+      const [id, views] = stack.pop();
+      const each = stepOf(tracker, id);
+      // Without the deleted step's change of the views, which view it acts in is not known here: the whole value.
+      const read = domain => readSamePart(each, domain, { values: withIt, views }, { values: without, views: dirty.has('views') ? undefined : views });
+      if (each.kind === 'action' && ([...touchesOf(each)].some(domain => dirty.has(domain)) || [...inputsOf(each)].some(domain => dirty.has(domain) && !read(domain)))) out.push(each);
+      for (let i = each.children.length - 1; i >= 0; i--) stack.push([each.children[i], each.after.views ?? views]);
+    }
+    return out;
   }
 
   async function deleteStepNow(tracker, stepId, { signal = null, meta = {}, op = 'step.delete', label = null } = {}) {
@@ -142,9 +182,13 @@ export function createDeleteRestore(h) {
             each.after = Object.fromEntries(kept.map(domain => [domain, each.after[domain]]));
             each.touches = kept;
           } else if (each.kind === 'action' && each.status === 'applied'
-            && ([...touchesOf(each)].some(domain => dirty.has(domain)) || [...inputsOf(each)].some(domain => changedInputs.has(domain)))) {
+            && ([...touchesOf(each)].some(domain => dirty.has(domain))
+              // An input changed where the step read it: the part its owner names, else the whole value.
+              || [...inputsOf(each)].some(domain => changedInputs.has(domain)
+                && !readSamePart(each, domain, { values: oldParent, views: oldParent.views }, { values: newParent, views: newParent.views })))) {
             edit.step(id);
-            const prepared = replayableParams(each, null);
+            // Its record names its parameters' arrays: the action takes them whole.
+            const prepared = replayableParams(await withParams(each), null);
             let failure = prepared.reason ?? null;
             if (failure === null) {
               await restoreTo(newParent, { signal });
@@ -336,7 +380,7 @@ export function createDeleteRestore(h) {
           const now = tracker.steps.get(was.id);
           if (now === undefined) continue;
           edit.step(was.id);
-          now.notes = notesBack(`steps:${was.id}`, now.notes, was.notes, afterOf('steps', was.id)?.notes);
+          setStepNotes(now, notesBack(`steps:${was.id}`, now.notes, was.notes, afterOf('steps', was.id)?.notes));
           if (was.bookmark === null || bookmarked(tracker, was.bookmark) === null) now.bookmark = was.bookmark;
         }
         for (const was of entry.before.turns) {
@@ -347,7 +391,11 @@ export function createDeleteRestore(h) {
         }
         for (const [name, value] of Object.entries(entry.before.tracker)) {
           if (name === 'headId' || name === 'activeBranch') continue;
-          if (name === 'mainBranch' && !tracker.branches.has(value)) continue;
+          if (name === 'mainBranch') {
+            // Main again as any branch is made main: one archived since is shown again (the main branch never is archived).
+            if (tracker.branches.has(value)) setMainBranch(tracker, edit, tracker.branches.get(value));
+            continue;
+          }
           if (name === 'name' && liveTrackers().some(other => other !== tracker && nameKey(other.name) === nameKey(value))) continue;
           edit.field(name);
           tracker[name] = name === 'notes' ? notesBack('tracker', tracker.notes, value, entry.after.tracker.notes) : structuredClone(value);
@@ -424,5 +472,5 @@ export function createDeleteRestore(h) {
     return { entry: entry.id, restored: 'as-new', journal: note.id, branch: first, report };
   }
 
-  return { touchesOf, inputsOf, domainsOf, dependantsOf, deleteStepNow, removeSteps, restoreEntry, validRestore };
+  return { touchesOf, inputsOf, dependantsOf, deleteStepNow, removeSteps, restoreEntry, validRestore };
 }

@@ -31,6 +31,13 @@ import { requireDistinctElementKeys, requireElementKey } from './names.js';
 
 const encoding = (type, version) => ({ 'encoding-type': type, 'encoding-version': version });
 
+/**
+ * One array of a column as an array spec: its values in hand (a typed
+ * array), or `{region, dtype}`, bytes a writer over a space already keeps
+ * (`transcode/zarr-writer.js`).
+ */
+const partSpec = part => (ArrayBuffer.isView(part) ? { values: part } : { region: part.region, dtype: part.dtype });
+
 /** anndata's encoding attributes of `type` at `version`. */
 export { encoding as encodingAttributes };
 
@@ -90,9 +97,9 @@ export class AnnDataElementWriter {
     this.group(path, encoding('dict', '0.1.0'));
   }
 
-  /** A boolean array (`|b1`) from 0/1 bytes. */
+  /** A boolean array (`|b1`) from 0/1 bytes: a `Uint8Array`, or a region of them (`{region}`). */
   async booleans(path, bytes, attrs = encoding('array', '0.2.0'), role = 'whole') {
-    await this.array(path, { values: bytes, dtype: '|b1', attrs, role });
+    await this.array(path, { ...partSpec(bytes), dtype: '|b1', attrs, role });
   }
 
   /** A text array (`string-array`). */
@@ -173,6 +180,9 @@ export class AnnDataElementWriter {
    * - `{kind: 'categorical', codes: Int8Array|Int16Array|Int32Array, categories, ordered}`;
    * - `{kind: 'strings', values}` → string array.
    *
+   * Each array of a column (`values`, `mask`, `codes`) is a typed array, or
+   * `{region, dtype}` where the writer keeps regions of a space.
+   *
    * @param {string} path
    * @param {Object} column
    * @param {string} [role] - `cell` for an obs column, `whole` for a var column
@@ -186,12 +196,12 @@ export class AnnDataElementWriter {
       case 'nullable-integer':
       case 'nullable-boolean':
         this.group(path, encoding(column.kind, '0.1.0'));
-        if (column.kind === 'nullable-integer') await this.array(`${path}/values`, { values: column.values, role });
+        if (column.kind === 'nullable-integer') await this.array(`${path}/values`, { ...partSpec(column.values), role });
         else await this.booleans(`${path}/values`, column.values, undefined, role);
         return this.booleans(`${path}/mask`, column.mask, undefined, role);
       case 'categorical':
         this.group(path, { ordered: column.ordered === true, ...encoding('categorical', '0.2.0') });
-        await this.array(`${path}/codes`, { values: column.codes, role });
+        await this.array(`${path}/codes`, { ...partSpec(column.codes), role });
         return this.stringArray(`${path}/categories`, column.categories, 'whole');
       case 'strings':
         return this.stringArray(path, column.values, role);

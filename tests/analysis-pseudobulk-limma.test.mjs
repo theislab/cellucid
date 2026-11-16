@@ -234,7 +234,7 @@ function datasetOf(input) {
 
 async function runDifferential(input, { geneList = null } = {}) {
   const { MultiVariableAnalysis } = await import('../assets/js/app/analysis/stats/multi-variable-analysis.js');
-  const { executeOperation } = await import('../assets/js/app/analysis/compute/operation-handlers.js');
+  const { executeOperation } = await import('../assets/js/app/analysis/operations/operation-handlers.js');
   const data = datasetOf(input);
   const analysis = Object.create(MultiVariableAnalysis.prototype);
   analysis.dataLayer = {

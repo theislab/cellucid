@@ -143,7 +143,7 @@ export const MARKER_OPTIONS = defineOptions({
   ],
   options: [
     {
-      key: 'groupBy', kind: 'select', label: 'Group by', tip: 'marker-genes-group-by', group: 'essentials',
+      key: 'groupBy', kind: 'select', names: 'obs', label: 'Group by', tip: 'marker-genes-group-by', group: 'essentials',
       default: defaultCellTypeField,
       defaultText: 'The coloring field when it is not named like a sample, else the best field named like a cell type, annotation, lineage or cluster, else the first not named like a sample',
       choices: context => (context?.categoricalFields ?? []).map(field => ({ value: field.key, label: field.key })),
@@ -157,7 +157,7 @@ export const MARKER_OPTIONS = defineOptions({
       ],
     },
     {
-      key: 'referenceGroup', kind: 'select', label: 'Reference group', tip: 'marker-genes-reference', group: 'essentials',
+      key: 'referenceGroup', kind: 'select', categoryOf: 'groupBy', label: 'Reference group', tip: 'marker-genes-reference', group: 'essentials',
       means: 'a category of Group by, by name (empty: the largest)',
       default: '',
       defaultText: 'The largest group',

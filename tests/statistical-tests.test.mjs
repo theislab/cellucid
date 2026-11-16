@@ -10,8 +10,8 @@ import {
   tTwoSidedPValue,
   welchTTest,
   welchTTestFromMoments
-} from '../assets/js/app/analysis/compute/math-utils.js';
-import { computeCorrelation } from '../assets/js/app/analysis/compute/operation-handlers.js';
+} from '../assets/js/app/analysis/operations/math-utils.js';
+import { computeCorrelation } from '../assets/js/app/analysis/operations/operation-handlers.js';
 import {
   benjaminiHochbergAdjusted,
   benjaminiHochbergTestable,
@@ -438,7 +438,7 @@ test('statistical APIs reject alternate schemas and preserve numeric zero', () =
 test('marker worker uses centered moments and preserves extreme p-values', async () => {
   const messages = [];
   globalThis.self = { postMessage: message => messages.push(message) };
-  await import('../assets/js/app/analysis/compute/data-worker.js?statistical-regression');
+  await import('../assets/js/app/worker-pool/pool-worker.js?statistical-regression');
 
   const runWorker = (type, payload, requestId) => {
     globalThis.self.onmessage({ data: { type, payload, requestId } });
@@ -769,7 +769,7 @@ test('Kruskal-Wallis, Welch, chi-squared, and Fisher match their scipy reference
 test('marker worker one-vs-rest Wilcoxon ranks against the whole pooled sample', async () => {
   const messages = [];
   globalThis.self = { postMessage: message => messages.push(message) };
-  await import('../assets/js/app/analysis/compute/data-worker.js?one-vs-rest-reference');
+  await import('../assets/js/app/worker-pool/pool-worker.js?one-vs-rest-reference');
 
   const runWorker = (type, payload, requestId) => {
     globalThis.self.onmessage({ data: { type, payload, requestId } });
@@ -860,7 +860,7 @@ test('marker worker one-vs-rest Wilcoxon ranks against the whole pooled sample',
 test('rank inference is invariant to a strictly increasing affine map of its values', async () => {
   const messages = [];
   globalThis.self = { postMessage: message => messages.push(message) };
-  await import('../assets/js/app/analysis/compute/data-worker.js?quantisation-invariance');
+  await import('../assets/js/app/worker-pool/pool-worker.js?quantisation-invariance');
 
   const runWorker = (type, payload, requestId) => {
     globalThis.self.onmessage({ data: { type, payload, requestId } });
@@ -1040,7 +1040,7 @@ test('Welch reports the condition that actually made its probability undefined',
 test('the marker worker publishes probabilities, scores and effects, never U itself', async () => {
   const messages = [];
   globalThis.self = { postMessage: message => messages.push(message) };
-  await import('../assets/js/app/analysis/compute/data-worker.js?statistic-free-contract');
+  await import('../assets/js/app/worker-pool/pool-worker.js?statistic-free-contract');
 
   const runWorker = (type, payload, requestId) => {
     globalThis.self.onmessage({ data: { type, payload, requestId } });
@@ -1142,7 +1142,7 @@ test('marker worker one-vs-rest Wilcoxon equals the shared two-sample kernel exa
   // tabulated (few distinct values) and the sorted (many) strategy alike.
   const messages = [];
   globalThis.self = { postMessage: message => messages.push(message) };
-  await import('../assets/js/app/analysis/compute/data-worker.js?shared-kernel-identity');
+  await import('../assets/js/app/worker-pool/pool-worker.js?shared-kernel-identity');
   const runWorker = (type, payload, requestId) => {
     globalThis.self.onmessage({ data: { type, payload, requestId } });
     const message = messages.at(-1);

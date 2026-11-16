@@ -49,7 +49,7 @@
 import { readBundle } from '../session/bundle/reader.js';
 import { writeBundle } from '../session/bundle/writer.js';
 import { LIBRARY_SIGNATURE_PREFIX, SESSION_SIGNATURE } from '../session/bundle/format.js';
-import { readHistoryFile, sessionHeaderOf, writeHistoryFile } from '../session/history-file.js';
+import { namedComputed, readHistoryFile, sessionHeaderOf, writeHistoryFile } from '../session/history-file.js';
 import { actionStamps, appStamp } from '../session/app-stamp.js';
 import { recordFields } from '../history/model.js';
 import { keepAsSavedStates, listSavedStates, openSavedState, removeSavedStates } from '../history/autosave.js';
@@ -181,6 +181,14 @@ async function savedStateAsSessionFile(id, { store, app, catalog }) {
     scope,
     history: { activeTracker: eager.history.activeTracker, trackers },
     valueOf: hash => values.get(hash),
+    // A saved state's computed results are kept with its dataset in this browser (`data/kept/computed-store.js`),
+    // which is not open here: each travels as its recipe, and is computed again where the file is opened.
+    computed: {
+      results: namedComputed({ activeTracker: eager.history.activeTracker, trackers }, hash => values.get(hash), scope).results
+        .map(({ id, scope: cells, elements }) => ({ id, scope: cells, shown: false, carry: false, elements })),
+      scopes: {},
+      read: null,
+    },
     chrome: source.chrome,
   });
   return { blob, paused };

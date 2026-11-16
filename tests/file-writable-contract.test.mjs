@@ -111,12 +111,11 @@ test('a page whose streams write whole buffers keeps a download exactly from pie
   assert.equal(kept.file.size, bytes.length, 'the file holds the pieces\' bytes, not their buffers\'');
   assert.deepEqual(new Uint8Array(await kept.file.arrayBuffer()), bytes);
   assert.deepEqual(kept.checks.sums, pageChecksumsOf(bytes));
-  // Its small files too (the manifest, the checksum table, the last-used time), written by the same streams.
+  // Its small files too (the manifest, the checksum table), written by the same streams.
   const folder = path.join(disk.root, TRANSCODED_DIRECTORY, kept.checks.directory);
   const manifest = JSON.parse(readFileSync(path.join(folder, 'manifest.json'), 'utf8'));
   assert.deepEqual(manifest.blobs, { source: bytes.length });
   assert.equal(readFileSync(path.join(folder, 'source.sums')).length, 4 * kept.checks.sums.length);
-  assert.ok(Number(readFileSync(path.join(folder, 'used'), 'utf8')) > 0);
   // A later visit finds it and reads it through its checksums.
   disk.environment.navigator.locks = createLocks();
   const found = await findKeptDownload(identity, 'views.h5ad', disk.environment);

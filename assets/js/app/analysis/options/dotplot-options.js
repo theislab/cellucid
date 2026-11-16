@@ -38,7 +38,7 @@ export const dotplotOptions = defineOptions({
   options: [
     {
       key: 'groupBy',
-      kind: 'select',
+      kind: 'select', names: 'obs',
       label: 'Group by',
       tip: 'dotplot-group-by',
       group: 'essentials',

@@ -113,7 +113,7 @@ function shown(page) {
     await history.idle();
     const tree = history.active;
     const resultAt = id => {
-      const value = history.valueAt(id, 'analysis');
+      const value = history.shapeAt(id, 'analysis');
       const result = value?.docked?.modes?.genesPanel?.result ?? null;
       if (result === null) return null;
       return result.leftOut === true ? { leftOut: true, kind: result.kind, provenance: result.provenance !== null } : { payload: result.payload !== null };

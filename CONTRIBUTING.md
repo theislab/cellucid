@@ -157,7 +157,7 @@ High-level map:
 - `cellucid/assets/js/workers/`: `worker-script.js`, where every worker starts from (`startWorker`)
 - `cellucid/assets/workers/`: generated worker bundles and `scripts.js` (never edited; see Testing & validation)
 - `cellucid/assets/page/`: the generated page bundle a deployed site loads (`scripts/build-page-bundle.mjs`; never edited)
-- `cellucid/assets/wasm/`: `codecs.wasm`, the zstd, lz4 and c-blosc decoders built from pinned sources by `scripts/build-wasm-codecs.mjs` (never edited), with their licenses
+- `cellucid/assets/wasm/`: `codecs.wasm`, the zstd, lz4 and c-blosc decoders built from pinned sources by `scripts/build-wasm-codecs.mjs` (never edited), with their licenses; `numerics.wasm` and `numerics64.wasm`, the app's own numeric kernels built from `scripts/wasm-numerics/` by `scripts/build-wasm-numerics.mjs` (never edited)
 - `cellucid/assets/css/`: design system (tokens/themes/components)
 
 ---
@@ -309,6 +309,11 @@ a change is called done (`npm run test:browser:smoke:other`), and CI does the
 same. A spec about the headers themselves does not depend on the run: it asks
 for its own browser to be served one way (`tests/browser/helpers/isolation.mjs`).
 
+After `tests/browser/compute-determinism.spec.mjs` has run in the three
+engines (each writes its record to `test-results-determinism/`),
+`node scripts/compare-determinism.mjs` holds them to one result: a kernel
+program gives the same bytes in every engine.
+
 `npm test` and the full browser suite are the gate; the two short sets only
 answer first. Both are lists in `scripts/test-suites.mjs`, held to the tree by
 `tests/test-suites-contract.test.mjs`: the core tests are, for each layer, the
@@ -394,15 +399,24 @@ way, and bundles that are not exactly what the sources build
 (`tests/worker-bundles-contract.test.mjs`). Run
 `CELLUCID_BROWSER_TEST_APP_HOST=deployed.localhost npm run test:browser -- <specs>`
 to run browser specs as a deployed site (a spec that holds a module a worker
-imports by its source path runs from `127.0.0.1` only).
+imports by its source path runs from `127.0.0.1` only). The scale and
+never-blocking specs of Compute always open the app as a deployed site
+(`DEPLOYED_APP_ORIGIN`): a bundled page's modules cannot be imported by
+their path, so they reach the page through the globals the app sets for dev
+tools (`window._cellucidActions`, `window._cellucidMemory()`,
+`window._cellucidCompute`, `window._cellucidState`).
 
 The same run writes the **code fingerprints of kept data**,
 `assets/js/data/anndata/transcode/kept-code-fingerprints.js`. The app keeps
-four kinds of data in the browser between visits (converted stores, gene
-indexes, files downloaded whole, the downloaded parts of files), and stamps
-each kept directory with a digest of the code that decides what it holds; a
-directory stamped by other code is removed, never read, and made again on
-the next opening. `scripts/kept-code-fingerprints.mjs` names the modules each
+these kinds of data in the browser between visits (converted stores, gene
+indexes, files downloaded whole, the downloaded parts of files, computed
+results), and stamps each kept thing with a digest of the code that decides
+what it holds; one stamped by other code is removed, never read, and made
+again when it is next needed. A computed result has two stamps: how it is
+laid out (`computed`), and the kernel of the method that made it
+(`compute:<method>`, one kind for each method with a kernel, derived from
+the methods the app registers: a change to a kernel, or to the WebAssembly
+binaries it calls, makes that method's results again and no other's). `scripts/kept-code-fingerprints.mjs` names the modules each
 kind's fingerprint covers and why. There is no number to raise and no digest
 to update in a test: change covered code, run the generator, commit the new
 module (`npm test` and `--check` refuse a stale one,

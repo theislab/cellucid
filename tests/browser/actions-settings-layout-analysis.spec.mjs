@@ -624,6 +624,61 @@ test("on the page's own history: an analysis's page choice survives a redraw and
     expect(errors).toEqual([]);
   });
 
+  await test.step('a result is the pages it ran on: Undo puts it back after one of its pages was removed, and after one has other cells', async () => {
+    const acted = async (type, params = {}) => {
+      const result = await dispatch(page, type, params);
+      expect(result.error, `${type} ${JSON.stringify(params)}`).toBeUndefined();
+      return result;
+    };
+    const rows = async analysis => JSON.stringify((await read(page, 'analysis.result', { analysis })).rows);
+    await acted('highlight.page.create', { name: 'Page 2' });
+    await acted('highlight.category', { field: { source: 'obs', key: 'cell_type' }, categories: ['B cell'], page: 'Page 2' });
+    // Analyses that follow their pages, given both and left closed: each keeps its own choice of pages.
+    for (const analysis of ['detailed', 'quick']) {
+      await acted('analysis.open', { analysis });
+      await acted('analysis.pages.set', { analysis, pages: ['Page 1', 'Page 2'] });
+    }
+    /** The pages some analysis of the panel keeps that are highlight pages no more. */
+    const keptGone = () => page.evaluate(() => {
+      const there = new Set(window._cellucidState.getHighlightPages().map(each => each.id));
+      return Object.entries(window._comparisonModule.exportSessionState().modes).flatMap(([mode, { settings }]) => (
+        [...settings.selectedPages, ...(settings.pageSelectorState?.selectedPages ?? [])].filter(id => !there.has(id)).map(id => `${mode}: ${id}`)
+      ));
+    });
+    const ran = {};
+    for (const [analysis, options] of [
+      ['correlation', { variableX: { type: 'gene_expression', key: 'CD3E' }, variableY: { type: 'continuous_obs', key: 'score' } }],
+      ['signature', { geneSets: [{ name: 'T', genes: ['CD3E', 'CD3D'] }] }],
+    ]) {
+      await acted('analysis.open', { analysis });
+      await acted('analysis.pages.set', { analysis, pages: ['Page 1', 'Page 2'] });
+      await acted(`analysis.${analysis}.set`, { options });
+      await acted('analysis.run', { analysis });
+      ran[analysis] = await rows(analysis);
+    }
+    // What can happen to a page a result compared: it is removed; it gets other cells.
+    for (const [since, type, params] of [
+      ['a page removed', 'highlight.page.delete', { pages: ['Page 2'] }],
+      ['a page with more cells', 'highlight.category', { field: { source: 'obs', key: 'cell_type' }, categories: ['Monocyte'], page: 'Page 2' }],
+    ]) {
+      await acted(type, params);
+      // No analysis, shown or not, keeps a page that is gone: what a state holds of each can be put back.
+      expect(await keptGone(), since).toEqual([]);
+      for (const [analysis, change] of [['correlation', { method: 'spearman' }], ['signature', { method: 'module' }]]) {
+        expect(await rows(analysis), `${analysis}, ${since}: the result it ran stays`).toBe(ran[analysis]);
+        // A change of the analysis, taken back: the state with the result and without its page is put back.
+        expect((await acted(`analysis.${analysis}.set`, { options: change })).step, `${analysis}: a change is a step`).not.toBeNull();
+        expect((await acted('history.undo')).outcome.moved, `${analysis}, ${since}: Undo moves`).toBe(true);
+        expect(await rows(analysis), `${analysis}, ${since}: the result put back`).toBe(ran[analysis]);
+      }
+      // The page's change taken back as well: the pages and the results as they were.
+      expect((await acted('history.undo')).outcome.moved, `${since}: Undo of it moves`).toBe(true);
+      for (const analysis of ['correlation', 'signature']) expect(await rows(analysis), `${analysis}: after ${since} is undone`).toBe(ran[analysis]);
+    }
+    await acted('analysis.close');
+    expect(errors).toEqual([]);
+  });
+
   await test.step("apply then undo returns every state domain to its fingerprint, for these actions, on the page's own history", async () => {
     const report = await applyUndoRedo(page, [
       ['setting.set', { setting: 'point-size', value: 30 }],

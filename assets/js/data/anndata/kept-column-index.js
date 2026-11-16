@@ -86,7 +86,8 @@
  */
 
 import { PieceChecksums, checksumOf, matchesChecksum } from '../../formats/io/page-checks.js';
-import { OPTIONAL_COPY_RANK, findKeptStores, forgetKeptCopy, makeRoomForRetry, openTranscodeSpace } from './transcode/space.js';
+import { findKeptStores, forgetKeptCopy, openTranscodeSpace } from './transcode/space.js';
+import { OPTIONAL_COPY_RANK, makeRoom } from '../kept/room.js';
 import { identityDigest, keptAbout } from './transcode/kept-format.js';
 import { allocateTypedArray, copyTypedArray } from '../sparse-column-index.js';
 
@@ -430,7 +431,7 @@ export async function keepRun(group, run, where) {
       return outcome.directory;
     }
     // Refused for the quota: other kept index runs nobody holds make room, and it is tried again.
-    if (!outcome.full || await makeRoomForRetry(environment, Math.max(1, outcome.written), { upTo: OPTIONAL_COPY_RANK }) === 0) return null;
+    if (!outcome.full || await makeRoom(environment, Math.max(1, outcome.written), { upTo: OPTIONAL_COPY_RANK }) === 0) return null;
   }
 }
 

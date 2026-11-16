@@ -184,7 +184,11 @@ export function createDatasetReads({ state, viewer, dataSourceManager }) {
       if (kind !== undefined && fieldKind !== kind) continue;
       if (wanted !== null && !field.key.toLowerCase().includes(wanted)) continue;
       const entry = { key: field.key, kind: fieldKind, user_defined: field._isUserDefined === true };
-      if (fieldKind === 'categorical' && Array.isArray(field.categories)) entry.categories = field.categories.length;
+      // How many categories: counted once the field is read, and before that the number its source says it has.
+      if (fieldKind === 'categorical') {
+        const count = Array.isArray(field.categories) ? field.categories.length : field.categoryCount;
+        if (Number.isSafeInteger(count)) entry.categories = count;
+      }
       fields.push(entry);
     }
     return { fields };

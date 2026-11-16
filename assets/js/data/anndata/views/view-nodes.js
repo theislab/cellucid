@@ -16,6 +16,7 @@
 import { compareNames, isGroup, loadBelow, loadSpecsOf, normalizeSelection, pathParts, selectionSize } from '../../../formats/store.js';
 import { allocateTypedArray, copyTypedArray } from '../../sparse-column-index.js';
 import { sharedOnce } from '../../../utils/abort.js';
+import { attributeValue } from '../elements.js';
 
 /** An array of `length` elements of the kind of `values` (a typed array, or an Array of strings). */
 function arrayLike(values, length, label) {
@@ -114,6 +115,79 @@ export function viewGroup({ path, attrs, children, real = null, sources = real =
   if (close !== null) group.close = close;
   if (extra !== null) Object.assign(group, extra);
   return Object.freeze(group);
+}
+
+/**
+ * A group with children added, and everything else its own: its attributes
+ * (but those `attrs` replaces), its loading, and every property beside the
+ * store model it carries (a root's `close`, `modalities`, `rowsMatrix`, …).
+ * Its own children keep their names and their order; the added ones follow
+ * in the order given, so nothing the group holds moves in any list. An
+ * added child is made on its first access, once. A name the group has is
+ * refused: an element is never presented in place of a stored one.
+ * `within` names children of the group's own that are presented with
+ * children added in turn (a root's `obs` with a column more): each keeps
+ * its name and its place.
+ *
+ * @param {Object} group
+ * @param {Map<string, () => Object>} added - Each added child's name and what makes it
+ * @param {{attrs?: Object|null, within?: Map<string, () => Object>}} [options] - `attrs`: attributes that
+ *   replace the group's own of those names; `within`: the group's own children presented otherwise
+ * @returns {Object}
+ */
+export function groupWith(group, added, { attrs = null, within = new Map() } = {}) {
+  for (const name of added.keys()) {
+    if (group.has(name)) throw new RangeError(`${joinPath(group.path, name)} is already there: nothing is presented in its place.`);
+  }
+  const made = new Map();
+  const ownAttributes = attrs === null ? [] : Object.keys(attrs);
+  const presented = name => added.has(name) || within.has(name);
+  const child = name => {
+    if (!made.has(name)) made.set(name, (added.get(name) ?? within.get(name))());
+    return made.get(name);
+  };
+  // Everything else is the group's own, reached through it (a store's group
+  // is an object of its reader, a view's carries what its layout added).
+  const members = {
+    attrs: attrs === null ? group.attrs : Object.freeze({ ...group.attrs, ...attrs }),
+    attributeType: name => (ownAttributes.includes(name) ? null : group.attributeType(name)),
+    // The group is loaded to the depth asked of it (its own children with it, in one load); then each
+    // child a path or the depth reaches, the added ones among them.
+    load: (paths = [''], options = {}) => loadBelow(view, loadSpecsOf(paths), options, (depth, own) => group.load([{ path: '', depth }], own)),
+    keys: () => [...group.keys(), ...added.keys()],
+    has(name) {
+      const parts = pathParts(name);
+      if (parts.length === 0) return false;
+      if (!presented(parts[0])) return group.has(name);
+      if (parts.length === 1) return true;
+      const first = child(parts[0]);
+      return isGroup(first) && first.has(parts.slice(1).join('/'));
+    },
+    get(name) {
+      const parts = pathParts(name);
+      if (parts.length === 0) return view;
+      if (!presented(parts[0])) return group.get(name);
+      const node = child(parts[0]);
+      if (parts.length === 1) return node;
+      return isGroup(node) ? node.get(parts.slice(1).join('/')) : null;
+    },
+  };
+  const view = Object.create(group, Object.fromEntries(Object.entries(members).map(([name, value]) => [name, { value, enumerable: true }])));
+  return Object.freeze(view);
+}
+
+/**
+ * A dataframe group with more columns: its own, then `added` in the order
+ * given (`column-order` extended; `groupWith`).
+ *
+ * @param {Object} frame
+ * @param {Map<string, () => Object>} added
+ * @returns {Object}
+ */
+export function extendedFrame(frame, added) {
+  const order = attributeValue(frame, 'column-order');
+  const columns = Array.isArray(order) ? order.map(String) : [];
+  return groupWith(frame, added, { attrs: { 'column-order': [...columns, ...added.keys()] } });
 }
 
 /**

@@ -38,21 +38,21 @@
  * }
  */
 
-import { createVisibilityGatedRender } from '../../ui/core/visibility-gate.js';
+import { createVisibilityGatedRender, isPanelShown } from '../../ui/core/visibility-gate.js';
 import { getNotificationCenter } from '../../notification-center.js';
 import {
   validatePageRequirements,
   getRequirementText,
   downloadCSV
 } from '../shared/analysis-utils.js';
-import { getComputeManager } from '../compute/compute-manager.js';
-import { OperationType } from '../compute/operations.js';
+import { getComputeManager } from '../operations/compute-manager.js';
+import { OperationType } from '../operations/operations.js';
 import {
   joinPerCellCSV,
   pageInOriginalOrder,
   perCellCSVHeader,
   splitPerCellRows
-} from '../compute/csv-export.js';
+} from '../operations/csv-export.js';
 import { analysisWorkerCount } from '../shared/performance-config.js';
 import { selectablePageIdSet } from '../shared/page-derivation-utils.js';
 import { closeModal } from './components/modal.js';
@@ -69,10 +69,12 @@ import { isPlainRecord, requireExactKeys } from '../../../utils/exact-record.js'
 import { failureDetails, joinFailure, sayFailure } from '../../../utils/errors.js';
 import { noDatasetOpenTo } from '../../ui/no-dataset.js';
 import { debounce } from '../../../utils/debounce.js';
+import { formatCountOf } from '../../../utils/format-units.js';
 import { promiseWithResolvers } from '../../../utils/promise-resolvers.js';
+import { listNames, plainSentence } from '../../actions/targets/names.js';
 
 /**
- * A per-cell CSV file written by the analysis workers (compute/csv-export.js),
+ * A per-cell CSV file written by the analysis workers (operations/csv-export.js),
  * so the main thread neither builds nor holds its text: the rows are split
  * into consecutive ranges, one per worker, each written as a Blob, and the
  * Blobs are joined after the header. The bytes are those of writing every row
@@ -373,12 +375,80 @@ export class BaseAnalysisUI {
   onGenesListed() {}
 
   /**
-   * A field was created, renamed, deleted or had its categories edited
-   * (`field:changed`). Nothing here keeps a list of fields (Quick insights
-   * and Detailed read them when they use them); a form offers them again
-   * (`FormBasedAnalysisUI.onFieldsChanged`).
+   * A field was created, renamed, deleted, replaced under its key or had its
+   * categories edited (`field:changed`). Each analysis follows it in its own
+   * way: a form offers the fields there are now
+   * (`FormBasedAnalysisUI.onFieldsChanged`), Quick and Detailed compute
+   * again on them. None rewrites a setting that names a field the dataset no
+   * longer holds: it is kept, said as such (`_goneText`), and the person's
+   * to change.
    */
   onFieldsChanged() {}
+
+  /**
+   * Whether the open dataset has the variable `key` of `type`
+   * (`categorical_obs`, `continuous_obs`, `gene_expression`): a setting may
+   * name one it no longer holds (a computed column removed, a state put
+   * back onto a dataset without it). One record found by its key, never the
+   * whole inventory.
+   * @param {string} type
+   * @param {string} key
+   * @returns {boolean}
+   * @protected
+   */
+  _hasField(type, key) {
+    return this.dataLayer.getVariableInfo(type, key) !== null;
+  }
+
+  /**
+   * The one sentence that says settings name what the dataset no longer
+   * holds: `"leiden" is no longer in this dataset.`
+   * @param {string[]} names
+   * @returns {string}
+   * @protected
+   */
+  _goneText(names) {
+    return `${plainSentence(listNames(names))} ${names.length === 1 ? 'is' : 'are'} no longer in this dataset.`;
+  }
+
+  /**
+   * The same in the few words a status line has room for at any width of
+   * the sidebar: `Group by: not in this dataset` after the control that
+   * names it, `2 fields not in this dataset` after a count. The name itself
+   * is in the control, which shows the value held, and in the sentence
+   * behind the line (`_goneText`, its tooltip).
+   * @param {{control: string}|{count: number}} what - The label of the one control that names it, or how many chosen fields do
+   * @returns {string}
+   * @protected
+   */
+  _goneWords(what) {
+    return 'control' in what ? `${what.control}: not in this dataset` : `${formatCountOf(what.count, 'field')} not in this dataset`;
+  }
+
+  /**
+   * The line that says a setting names what the dataset no longer holds, for
+   * an analysis without a Run row (Quick, Detailed): created on first use,
+   * empty until there is something to say, placed once beside the controls.
+   * `set` takes the line's few words and the sentence behind them (its
+   * tooltip), or nothing.
+   * @returns {{root: HTMLParagraphElement, set: (words?: string, sentence?: string) => void}}
+   * @protected
+   */
+  _getGoneLine() {
+    if (this._goneLine == null) {
+      const line = createStatusLine({ tone: 'warning' });
+      line.root.classList.add('analysis-setting-gone');
+      this._goneLine = {
+        root: line.root,
+        set: (words = '', sentence = '') => {
+          line.set(words);
+          if (sentence === '') line.root.removeAttribute('title');
+          else line.root.title = sentence;
+        },
+      };
+    }
+    return this._goneLine;
+  }
 
   /**
    * Get human-readable requirement text for this analysis type
@@ -619,6 +689,18 @@ export class BaseAnalysisUI {
     this._selectedPages = [...pageIds];
     this._currentConfig.pages = this._selectedPages;
     this._pagesChosen = given;
+  }
+
+  /**
+   * Let go of the selected pages `kept` refuses (a page removed, one with no
+   * cell left), without drawing: for an analysis that is not the shown one
+   * (`AnalysisUIManager._dropUnselectablePages`), whose own selection is what
+   * a history step and a session keep of it.
+   * @param {(pageId: string) => boolean} kept
+   */
+  dropPages(kept) {
+    const pages = this._selectedPages.filter(kept);
+    if (pages.length !== this._selectedPages.length) this._assignPages(pages, { given: this._pagesChosen });
   }
 
   /**
@@ -1294,6 +1376,16 @@ export class BaseAnalysisUI {
       const invalidationRequestId = this._invalidateAnalysisRequest();
       this._clearJobStatus();
       await this._hidePreview(invalidationRequestId);
+      return;
+    }
+    // Where it cannot draw (its row closed, its window folded, the sidebar
+    // hidden) no job starts: a plot's job waits for a place to draw in, and
+    // a change of the open cells waits for every job
+    // (`data/open-cells-work.js`). It runs when it is shown: a row of the
+    // panel is handed its pages then (`AnalysisUIManager.switchToMode`), a
+    // folded window or a closed section through the visibility gate.
+    if (!this.isShown()) {
+      if (this._highlightGate !== null && this._container != null && !isPanelShown(this._container)) this._highlightGate.request();
       return;
     }
 

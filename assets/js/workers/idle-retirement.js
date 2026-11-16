@@ -5,7 +5,7 @@
  * figure-export worker holds WebGL contexts the browser caps), so a pool
  * that kept its workers for the page's life held them for nothing between
  * actions. The decode workers (`formats/io/decode-pool.js`), the analysis
- * pool (`app/analysis/compute/worker-pool.js`), the plot raster workers
+ * pool (`app/worker-pool/worker-pool.js`), the plot raster workers
  * (`app/analysis/plots/point-layer.js`) and the figure-export worker follow
  * it.
  *

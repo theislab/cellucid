@@ -9,6 +9,16 @@
  * in place of the recorded ones (`mapParams`). A step that does not match
  * here is kept in the new tracker, flagged with the reason, never dropped.
  *
+ * A step that makes stored arrays (a column, an embedding, a graph: its
+ * outcome's `arrays`) may make them under other keys here than where it was
+ * recorded (a key the file here already stores is never replaced). From that
+ * step on, the replay's later steps name what this replay made, never the
+ * file's array of the recorded name: the mapping the replay applies gains
+ * `arrays: [{slot, from, to}]` as its steps land (`mappingWithArrays`). The
+ * pairs hold for the steps after the one that made them and are worked out
+ * again by every replay, so they are no part of the mapping a tracker keeps
+ * or a person gives.
+ *
  * Pure (importable in Node): a saved history's plan, the name mapping, the
  * step a parameter names in the replay, how a report is said, and where a
  * replayed tracker comes from. An action is applied again by its parameters;
@@ -23,7 +33,7 @@ import { assembleHistory } from '../session/history-file.js';
 import { HISTORY_ID_PATTERNS, nameKey, OUTSIDE_CHANGE_TYPE, REPLAY_OUTCOMES } from './model.js';
 import { formatCountOf } from '../../utils/format-units.js';
 import { awaitWithSignal } from '../../utils/abort.js';
-import { CATEGORY_LABEL } from '../actions/definitions/params.js';
+import { namesMapped } from '../actions/param-names.js';
 
 /**
  * The plan of a replay from a saved history (`history.snapshot()`'s shape, a
@@ -170,70 +180,89 @@ export function isReplayable(step) {
 // ---------------------------------------------------------------------------
 // Names mapped ("Use instead")
 
-/** Whether a schema allows values of JSON type `type` (`type` alone, or in a list: `['object', 'null']`). */
-function allows(schema, type) {
-  return Array.isArray(schema?.type) ? schema.type.includes(type) : schema?.type === type;
-}
-
-/** Whether a schema names a field or a gene (`params.js` FIELD and its forms: `{source, key}`, nullable ones too). */
-function isFieldSchema(schema) {
-  return allows(schema, 'object') && schema.properties?.source !== undefined && schema.properties?.key?.type === 'string';
-}
-
-/** Whether a schema is a category label (`params.js` CATEGORY_LABEL and its forms, which keep its examples). */
-function isCategorySchema(schema) {
-  return allows(schema, 'string') && schema.examples === CATEGORY_LABEL.examples;
-}
-
 function lookup(list, from) {
   return list.find(entry => entry.from === from)?.to ?? null;
 }
 
 /**
+ * The stored arrays a step's action said it made (its outcome's `arrays`),
+ * each as `{slot, key}` in the order the action lists them, which its
+ * parameters fix: the same action with the same parameters lists the same
+ * outputs in the same order on any dataset. Null when it names none, or
+ * names them in another form.
+ *
+ * @param {unknown} outcome - an action's outcome, or a step's recorded one
+ * @returns {Array<{slot: string, key: string}>|null}
+ */
+export function arraysOfOutcome(outcome) {
+  const arrays = /** @type {{arrays?: unknown}|null|undefined} */ (outcome)?.arrays;
+  if (!Array.isArray(arrays) || arrays.length === 0) return null;
+  const named = arrays.every(entry => entry !== null && typeof entry === 'object'
+    && typeof entry.slot === 'string' && entry.slot !== '' && typeof entry.key === 'string' && entry.key !== '');
+  return named ? arrays.map(entry => ({ slot: entry.slot, key: entry.key })) : null;
+}
+
+/**
+ * The mapping a replay applies from here on, once a step has landed:
+ * `mapping` with a pair `{slot, from, to}` for each array the step made
+ * under another key than its source step did (`recorded`, `made`: the two
+ * outcomes, compared output by output), and without the pair of a recorded
+ * key it made under that same key (the name means here what it meant
+ * there). The same object when nothing changes; null stays null then.
+ *
+ * @param {object|null} mapping
+ * @param {unknown} recorded - the source step's outcome
+ * @param {unknown} made - the outcome of the step applied here
+ * @returns {object|null}
+ */
+export function mappingWithArrays(mapping, recorded, made) {
+  const from = arraysOfOutcome(recorded);
+  const to = arraysOfOutcome(made);
+  // Outputs that do not line up (another count, another slot) say nothing of which became which.
+  if (from === null || to === null || from.length !== to.length || from.some((entry, index) => entry.slot !== to[index].slot)) return mapping;
+  let arrays = mapping?.arrays ?? [];
+  let changed = false;
+  from.forEach((entry, index) => {
+    const at = arrays.findIndex(pair => pair.slot === entry.slot && pair.from === entry.key);
+    const same = entry.key === to[index].key;
+    if (same ? at === -1 : at !== -1 && arrays[at].to === to[index].key) return;
+    arrays = arrays.filter((_, position) => position !== at);
+    if (!same) arrays.push({ slot: entry.slot, from: entry.key, to: to[index].key });
+    changed = true;
+  });
+  return changed ? { fields: [], categories: [], genes: [], ...mapping, arrays } : mapping;
+}
+
+/**
  * `params` with the mapping's names in place of the recorded ones: an obs
- * field's key (`fields`), a gene's (`genes`), and each category label of a
- * field (`categories`, by the field's recorded key), wherever the action's
- * parameter schema names them. Nothing else changes.
+ * field's key (`fields`), a gene's (`genes`), each category label of a
+ * field (`categories`, by the field's recorded key), and the key of a stored
+ * array an earlier step of the replay made under another key (`arrays`, by
+ * its slot), wherever the action's parameter schema names them. Nothing
+ * else changes.
+ *
+ * A parameter names a stored array as a field of the cells (`{source:
+ * 'obs', key}`: slot `obs`), as an embedding (`{key, columns}`: slot
+ * `obsm`), or as a string its schema annotates with its slot (`'x-array'`).
+ * A column of the cells follows the array pair of its key first (the
+ * recorded name names what the replay made), then the person's `fields`.
  *
  * @param {{params: object}} definition
  * @param {object} params
- * @param {{fields: Array<{from: string, to: string}>, categories: Array<{field: string, from: string, to: string}>,
- *   genes: Array<{from: string, to: string}>}} mapping
+ * @param {{fields?: Array<{from: string, to: string}>, categories?: Array<{field: string, from: string, to: string}>,
+ *   genes?: Array<{from: string, to: string}>, arrays?: Array<{slot: string, from: string, to: string}>}} mapping
  */
 export function mapParams(definition, params, mapping) {
   const fields = mapping?.fields ?? [];
   const genes = mapping?.genes ?? [];
   const categories = mapping?.categories ?? [];
-  if (fields.length + genes.length + categories.length === 0) return params;
-  const mapCategory = (field, label) => {
-    if (field === null) return label;
-    return categories.find(entry => entry.field === field && entry.from === label)?.to ?? label;
-  };
-  const walk = (schema, value, field) => {
-    if (value === null || value === undefined || schema === undefined || schema === null) return value;
-    if (isFieldSchema(schema) && typeof value === 'object' && typeof value.key === 'string') {
-      const to = lookup(value.source === 'var' ? genes : fields, value.key);
-      return to === null ? value : { ...value, key: to };
-    }
-    if (isCategorySchema(schema) && typeof value === 'string') return mapCategory(field, value);
-    if (allows(schema, 'array') && Array.isArray(value)) return value.map(item => walk(schema.items, item, field));
-    if (allows(schema, 'object') && typeof value === 'object' && !Array.isArray(value)) {
-      // The field a category beside it belongs to: the sibling that names a field, by its recorded key.
-      const sibling = Object.entries(schema.properties ?? {}).find(([key, child]) => isFieldSchema(child) && value[key]?.source === 'obs');
-      const context = sibling === undefined ? field : value[sibling[0]].key;
-      const out = {};
-      for (const [key, child] of Object.entries(value)) out[key] = walk(schema.properties?.[key], child, context);
-      return out;
-    }
-    if (Array.isArray(schema.oneOf)) {
-      for (const option of schema.oneOf) {
-        const mapped = walk(option, value, field);
-        if (mapped !== value) return mapped;
-      }
-    }
-    return value;
-  };
-  return walk(definition.params, params, null);
+  const arrays = mapping?.arrays ?? [];
+  if (fields.length + genes.length + categories.length + arrays.length === 0) return params;
+  return namesMapped(definition, params, {
+    mapGene: key => lookup(genes, key),
+    mapCategory: (field, label) => (field === null ? label : categories.find(entry => entry.field === field && entry.from === label)?.to ?? label),
+    mapArray: (slot, key) => arrays.find(entry => entry.slot === slot && entry.from === key)?.to ?? (slot === 'obs' ? lookup(fields, key) : null),
+  });
 }
 
 /**
@@ -251,6 +280,9 @@ export function missingKey(missing) {
  * replay is the one the step gave after the mapping, so a name the mapping
  * already put in is mapped again from the recorded one; a category is
  * named by its field's recorded key, as the mapping names it (`mapParams`).
+ *
+ * The array pairs of an earlier replay are left out: each replay works them
+ * out again as its steps land (`mappingWithArrays`).
  *
  * @param {{fields: object[], categories: object[], genes: object[]}|null} mapping - the replayed tracker's (`start.mapping`)
  * @param {Array<{missing: {kind: 'field'|'category'|'gene', name: string, field: string|null}, to: string}>} choices

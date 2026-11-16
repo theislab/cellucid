@@ -219,6 +219,7 @@ export function syntheticPage({ dataset, seed = 1, markerGroups = 12, correlatio
   const allCells = Uint32Array.from({ length: dataset.cells }, (_, i) => i);
   const state = {
     cells: { open: null, genes: null },
+    computed: { results: [], inputs: {} },
     mapping: dataset.mapping,
     expression: { normalize: false, log1p: false },
     'field-overlays': { renamedFields: [], renamedCategories: [], deletedFields: [], userFields: [] },

@@ -50,13 +50,16 @@ import { openDatasetStore } from '../assets/js/data/anndata/open.js';
 import { AnnDataReader } from '../assets/js/data/anndata/reader.js';
 import {
   TRANSCODED_DIRECTORY,
+  holdTranscodedStore,
   keepDownload,
+  letGoTranscodedStore,
   openKeptJournal,
   keptAtAddress,
   listKeptStores,
-  makeRoomForRetry,
   removeKeptStores,
 } from '../assets/js/data/anndata/transcode/space.js';
+import { keptCatalog } from '../assets/js/data/kept/catalog.js';
+import { makeRoom } from '../assets/js/data/kept/room.js';
 import { KEPT_CODE_FINGERPRINTS } from '../assets/js/data/anndata/transcode/kept-code-fingerprints.js';
 import { parseKeptJournal } from '../assets/js/data/anndata/transcode/kept-journal.js';
 import { writeVersion } from '../assets/js/data/sources/identity.js';
@@ -281,8 +284,8 @@ test('a file that changes on its host while open is refused with the reopen mess
   tag = '"v2"';
   await assert.rejects(() => reader.read(3 << 20, 1000), /changed on the host while it was open; open it again/);
   await parts.close();
-  // Forgotten as the change is found, on the disk's own threads: until it is.
-  await until(() => directories(disk).every(item => item.manifest === null), 'every kept copy of the file, every kind, forgotten');
+  // Forgotten as the change is found: no record of it is left, of any kind (what no tab holds is removed with it).
+  await until(async () => (await keptCatalog(disk.environment).list()).length === 0, 'every kept copy of the file, every kind, forgotten');
   // Nothing more of it is kept in this reading.
   assert.deepEqual(await reader.read(2 << 20, 10).catch(error => error.code), 'changed');
 });
@@ -334,7 +337,7 @@ test('the listing has one parts item per file with what it saves, removable on i
   assert.deepEqual(await removeKeptStores([lung.id], disk.environment), { removed: 1, held: 0 });
   assert.deepEqual((await listKeptStores(disk.environment)).filter(item => item.kind === 'parts').map(item => item.name), ['other.h5ad']);
   // Work under way (a conversion) makes room from the parts, the cheapest to make again.
-  assert.ok(await makeRoomForRetry(disk.environment, 1) > 0);
+  assert.ok(await makeRoom(disk.environment, 1) > 0);
   assert.deepEqual((await listKeptStores(disk.environment)).filter(item => item.kind === 'parts'), []);
 });
 
@@ -613,7 +616,7 @@ test('a file whose earlier visits kept a hundred thousand ranges opens again in 
       starts.add(start);
       await journal.appendRange('', start, piece(start));
     }
-    journal.close();
+    await journal.close();
     journal.release();
   }
   newVisit(disk);
@@ -641,6 +644,102 @@ test('a file whose earlier visits kept a hundred thousand ranges opens again in 
     assert.deepEqual(parts.missing(start - 10, start + 266), [[start - 10, start], [start + 256, start + 266]]);
   }
   await parts.close();
+});
+
+test('the journals an opening finds of its file are merged into one once its reads went quiet; what they held reads the same', async t => {
+  const disk = opfsOnDisk();
+  t.after(() => disk.cleanup());
+  const size = 1 << 20;
+  const file = { url: 'https://host.test/data/visits.h5ad', size, name: 'visits.h5ad', identity: Object.freeze({ kind: 'remote', key: 'url:visits', version: 'census:1' }) };
+  const piece = (start, length) => Uint8Array.from({ length }, (_, i) => (start + i * 7) % 251);
+  // Earlier visits, a journal each: three small ones, and one far larger than the three together.
+  const visits = [[0, 300], [4096, 200], [8192, 100], [65536, 40_000]];
+  const catalog = keptCatalog(disk.environment);
+  for (const [start, length] of visits) {
+    const journal = await openKeptJournal({ parts: file.identity, size }, { environment: disk.environment, tab: 'tab', manifest: { kind: 'parts', size } });
+    await journal.appendRange('', start, piece(start, length));
+    await journal.close();
+    await catalog.update(`${TRANSCODED_DIRECTORY}/${journal.directory}`, record => ({ ...record, cost: { ms: 500 } }));
+    journal.release();
+  }
+  newVisit(disk);
+  assert.equal(partsOf(disk).length, 4);
+  const large = partsOf(disk).find(item => journalRanges(path.join(disk.root, TRANSCODED_DIRECTORY, item.name)).some(range => range.length === 40_000)).name;
+
+  const replaced = [];
+  const parts = keptPartsOf(file, {
+    environment: disk.environment,
+    tab: 'tab',
+    // The page: it holds each journal it is told of, and lets a replaced one go.
+    onStore: async ({ directory, state }) => {
+      if (state === 'replaced') {
+        replaced.push(directory);
+        await letGoTranscodedStore(directory, disk.environment);
+      } else {
+        await holdTranscodedStore(directory, disk.environment);
+      }
+    },
+  });
+  // A link that answers at once: quiet is a few milliseconds.
+  parts.measuredBy({ timeoutMs: 5 });
+  await parts.open();
+  assert.deepEqual(new Uint8Array(await parts.read(4096, 200)), piece(4096, 200));
+  // This visit fetches a piece of its own: a journal of its own, which a later visit finds.
+  parts.keep(20_000, piece(20_000, 50));
+  const rangesOf = item => journalRanges(path.join(disk.root, TRANSCODED_DIRECTORY, item.name)).map(range => range.start);
+  // Merged, and this visit's own piece written to its journal (a journal is listed before its first range is in it).
+  await until(() => partsOf(disk).length === 3 && replaced.length === 3 && partsOf(disk).some(item => rangesOf(item).includes(20_000)), 'the three small journals merged into one, and this visit\'s piece kept');
+  assert.ok(partsOf(disk).some(item => item.name === large), 'a journal larger than the others together is left as it is');
+  const own = partsOf(disk).find(item => rangesOf(item).includes(20_000)).name;
+  const merged = partsOf(disk).find(item => item.name !== large && item.name !== own).name;
+  assert.deepEqual(journalRanges(path.join(disk.root, TRANSCODED_DIRECTORY, merged)).map(range => [range.start, range.length]).sort((a, b) => a[0] - b[0]), [[0, 300], [4096, 200], [8192, 100]]);
+  const record = await catalog.byPath(`${TRANSCODED_DIRECTORY}/${merged}`);
+  assert.deepEqual([record.saves, record.cost.ms], [600, 1500], 'its record says what it holds, and what fetching it again costs');
+  assert.deepEqual((await catalog.list()).map(kept => kept.id).sort(), [large, merged, own].sort(), 'the merged journals are forgotten');
+  // What they held reads the same, from the merged journal and the one left.
+  for (const [start, length] of visits) assert.deepEqual(new Uint8Array(await parts.read(start, length)), piece(start, length));
+  assert.deepEqual(parts.missing(0, 9000), [[300, 4096], [4296, 8192], [8292, 9000]]);
+  await parts.close();
+
+  // A later visit finds three journals, reads the same, and merges nothing more: each outweighs those smaller than it.
+  newVisit(disk);
+  const later = keptPartsOf(file, { environment: disk.environment, tab: 'tab' });
+  // Quiet at once: the merge is decided on the next turn, and done once the reader's writes are (`flush`).
+  later.measuredBy({ timeoutMs: 0 });
+  await later.open();
+  for (const [start, length] of visits) assert.deepEqual(new Uint8Array(await later.read(start, length)), piece(start, length));
+  assert.deepEqual(new Uint8Array(await later.read(20_000, 50)), piece(20_000, 50));
+  await new Promise(resolve => setTimeout(resolve, 0));
+  await later.flush();
+  assert.equal(partsOf(disk).length, 3);
+  await later.close();
+});
+
+test('journals another tab uses are not merged', async t => {
+  const disk = opfsOnDisk();
+  t.after(() => disk.cleanup());
+  const size = 1 << 20;
+  const file = { url: 'https://host.test/data/shared.h5ad', size, name: 'shared.h5ad', identity: Object.freeze({ kind: 'remote', key: 'url:shared', version: 'census:1' }) };
+  for (const start of [0, 4096]) {
+    const journal = await openKeptJournal({ parts: file.identity, size }, { environment: disk.environment, tab: 'tab', manifest: { kind: 'parts', size } });
+    await journal.appendRange('', start, new Uint8Array(100).fill(start % 255));
+    await journal.close();
+    journal.release();
+  }
+  newVisit(disk);
+  // Another tab shows the same file: it holds the journals it found.
+  const other = keptPartsOf(file, { environment: disk.environment, tab: 'other' });
+  await other.open();
+  const parts = keptPartsOf(file, { environment: disk.environment, tab: 'tab' });
+  // Quiet at once: the merge is decided on the next turn, and done once the reader's writes are (`flush`).
+  parts.measuredBy({ timeoutMs: 0 });
+  await parts.open();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  await parts.flush();
+  assert.equal(partsOf(disk).length, 2, 'left as they are while another tab reads them');
+  assert.deepEqual(new Uint8Array(await other.read(4096, 100)), new Uint8Array(100).fill(4096 % 255));
+  await parts.close();
+  await other.close();
 });
 
 test('parts stamped by other code are removed, never read: the bytes are fetched again, kept again, and exact', async t => {

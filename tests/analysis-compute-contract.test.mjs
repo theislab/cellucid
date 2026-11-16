@@ -5,18 +5,18 @@ import test from 'node:test';
 import {
   BackendStatus,
   ComputeManager
-} from '../assets/js/app/analysis/compute/compute-manager.js';
-import { executeOperation } from '../assets/js/app/analysis/compute/operation-handlers.js';
+} from '../assets/js/app/analysis/operations/compute-manager.js';
+import { executeOperation } from '../assets/js/app/analysis/operations/operation-handlers.js';
 import {
   CPU_CAPABLE_OPERATIONS,
   OperationType,
   WORKER_CAPABLE_OPERATIONS
-} from '../assets/js/app/analysis/compute/operations.js';
-import { WorkerPool } from '../assets/js/app/analysis/compute/worker-pool.js';
+} from '../assets/js/app/analysis/operations/operations.js';
+import { WorkerPool } from '../assets/js/app/worker-pool/worker-pool.js';
 import { toCSV } from '../assets/js/app/analysis/shared/analysis-utils.js';
 import { undoLater } from './helpers/teardown.mjs';
 
-const COMPUTE_ROOT = new URL('../assets/js/app/analysis/compute/', import.meta.url);
+const COMPUTE_ROOT = new URL('../assets/js/app/analysis/operations/', import.meta.url);
 
 function createInitializedManager({ worker = true } = {}) {
   const manager = new ComputeManager();

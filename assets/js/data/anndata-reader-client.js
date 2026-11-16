@@ -49,7 +49,7 @@ import { explainWorkerFailure, noteWorkerScript, workerFailureReason } from '../
 import { hostRequesterPort } from '../formats/io/host-fetch.js';
 import { byteRangeCachePort } from './byte-range-cache.js';
 import { connectMemoryWorker } from './memory-budget.js';
-import { hostLinkSeed, hostOf, rememberHostLink, rememberHostPace } from './host-link-memory.js';
+import { hostLinkSeed, hostOf, keepHostPace, rememberHostLink } from './host-link-memory.js';
 import { realmHosts } from '../formats/io/hosts.js';
 import { PieceReceiver } from '../utils/large-arrays.js';
 import { copyTypedArray } from './sparse-column-index.js';
@@ -57,6 +57,28 @@ import { columnFormOf, noteColumnForm } from './column-forms.js';
 import { fromWire } from '../utils/error-wire.js';
 import { onNextMacrotask } from '../utils/yield-macrotask.js';
 import { createListenerSet } from '../utils/listener-set.js';
+import { isHandoff } from './kept/computed-format.js';
+import { holdTab, noteHeldHere, tabLock } from './kept/locks.js';
+import { notMadeOf } from './kept/not-made.js';
+
+/**
+ * What is transferred with an element spec posted to the reader: the port
+ * of every array handed over one, and with `give` the buffer of every array
+ * in hand (one in shared memory is shared, never transferred).
+ */
+function specTransfer(spec, give) {
+  const transfer = new Set();
+  const walk = value => {
+    if (value === null || typeof value !== 'object') return;
+    if (ArrayBuffer.isView(value)) {
+      if (give && value.buffer instanceof ArrayBuffer) transfer.add(value.buffer);
+    } else if (isHandoff(value)) {
+      if (value.port !== undefined) transfer.add(value.port);
+    } else for (const item of Object.values(value)) walk(item);
+  };
+  walk(spec);
+  return [...transfer];
+}
 
 /** Error details as a record that crosses to the worker. */
 function plainDetails(details) {
@@ -265,9 +287,11 @@ export function onMatrixShare(listener) {
   return matrixShareListeners.add(listener);
 }
 
-// A pace a host was found to bear, learned here or by a reader worker (told
-// over the hosts channel), is kept for later visits (`host-link-memory.js`).
-realmHosts.watchPace((origin, paceMs) => rememberHostPace(origin, paceMs));
+// What is kept of a host's pace follows every change of it in this visit,
+// made here or by a reader worker (told over the hosts channel): written
+// when the host gave evidence that it limits requests, gone once it relaxed
+// to none (`host-link-memory.js` `keepHostPace`).
+realmHosts.watchPace((origin, state) => keepHostPace(origin, state));
 
 const READER_ERROR_CLASSES = {
   DataSourceError: record => new DataSourceError(record.message, record.code, record.sourceType ?? null, record.details ?? {}),
@@ -316,6 +340,24 @@ export class AnnDataReaderClient {
     this._onHidden = null;
     this._source = null;
     this._reopening = null;
+    /**
+     * The kept computed results this reader's worker holds, by path, each
+     * with what takes back the note of it (`kept/locks.js` `noteHeldHere`):
+     * the Stored dialog says this tab uses them.
+     * @type {Map<string, () => void>}
+     */
+    this._computedHeld = new Map();
+    /** The path of each kept result the worker was told of, by id (`_noteComputedHeld`). @type {Map<string, string>} */
+    this._computedPaths = new Map();
+    /**
+     * What is mounted (`mount`): the requests as last answered, sent again
+     * to a worker started anew (the reader ended while the dataset was not
+     * shown), so the dataset comes back with its computed elements.
+     * @type {Array<Object>}
+     */
+    this._mountRequests = [];
+    /** Who has a result made when a read of it finds its values not here (`setNotMadeHandler`). */
+    this._notMadeHandler = null;
     /**
      * Gene column reads asked for in the current task, sent together on the
      * next one (`_sendGeneReads`).
@@ -647,6 +689,7 @@ export class AnnDataReaderClient {
     if (worker === null) return;
     this._worker = null;
     this._reopening = null;
+    this._forgetComputedHeld();
     const waiting = [...this._pending.values()];
     this._pending.clear();
     void failure.then(error => {
@@ -663,6 +706,7 @@ export class AnnDataReaderClient {
     if (worker === null) return;
     this._worker = null;
     this._reopening = null;
+    this._forgetComputedHeld();
     this._failAll(reason);
     endWorker(worker, this._takeRangeCacheClose());
     this._releaseMemoryChannel();
@@ -693,12 +737,37 @@ export class AnnDataReaderClient {
    * the call (here at once, and in the worker by a cancel message).
    */
   _callWith({ transfer = [], signal = null, onPartial = null }, method, ...args) {
+    const sent = this._send({ transfer, signal, onPartial }, method, args);
+    // A read of a computed element whose values are not in this browser now
+    // (`kept/not-made.js`): whoever was named has the result made, and the
+    // call is sent once more. A call that handed something over (a buffer,
+    // a port an array is filled over) cannot be sent again, what it handed
+    // over having gone with it: its refusal reaches its caller, which asks
+    // again with a new handoff once the result is made.
+    if (this._notMadeHandler === null || transfer.length > 0 || method === 'mount') return sent;
+    return sent.catch(async error => {
+      const missing = notMadeOf(error);
+      const make = this._notMadeHandler;
+      if (missing === null || make === null) throw error;
+      await make(missing, { signal });
+      return this._send({ transfer, signal, onPartial }, method, args);
+    });
+  }
+
+  /** One request to the worker, which is started (and the dataset opened in it again) when it was ended. @private */
+  _send({ transfer, signal, onPartial }, method, args) {
     if (this._worker === null && method !== 'open' && this._source !== null && !this._closed) {
       // The reader was ended (the dataset no longer shown, the page back from
       // the back/forward cache): open the file again, asking its source for
-      // its version before anything kept of it is used (`resumed`).
+      // its version before anything kept of it is used (`resumed`), and
+      // present again what was mounted.
       if (this._reopening === null) {
-        const reopening = this._post([], null, 'open', [{ ...this._source, resumed: true }]);
+        const mounted = this._mountRequests;
+        const reopening = this._post([], null, 'open', [{ ...this._source, resumed: true }])
+          .then(opened => (mounted.length === 0 ? opened : this._post([], null, 'mount', [mounted]).then(snapshot => {
+            this._adoptMount(snapshot);
+            return opened;
+          })));
         this._reopening = reopening;
         // A failed reopen is not kept: its worker, with no file open in it,
         // is let go, and the next call opens the file again.
@@ -781,10 +850,10 @@ export class AnnDataReaderClient {
     this._linkHost = hostOf(source);
     // The page's tab: a store kept for one tab only is reopened by it alone.
     // What the host delivered on earlier visits sizes the opening until its
-    // own reads measure more, and the pace it bore spaces its requests
-    // here too (a provider's own requests: `host-link-memory.js`).
+    // own reads measure more, and the pace of this visit (one an earlier
+    // visit kept starts it) spaces its requests, here (a provider's own
+    // requests) and in the worker (`host-link-memory.js` `hostLinkSeed`).
     const hostLink = hostLinkSeed(this._linkHost);
-    if (hostLink?.paceMs > 0) realmHosts.seedPace(this._linkHost, hostLink.paceMs);
     const snapshot = await this._call('open', { ...request, cellSubset, tab: THIS_TAB, hostLink });
     this._adoptSnapshot(request, snapshot);
     return {
@@ -839,6 +908,11 @@ export class AnnDataReaderClient {
     // The page's download scheduler runs as many background reads at once
     // as this source answers (`fetch-scheduler.js`).
     if (snapshot.requestConcurrency !== undefined) setSourceRequestConcurrency(snapshot.requestConcurrency);
+    // Another dataset, or other bytes: the worker let the results of the one before go.
+    if (snapshot.sameVersion !== true) {
+      this._forgetComputedHeld();
+      this._mountRequests = [];
+    }
     this._clearMirrors();
     this._snapshot = Object.freeze({
       ...snapshot,
@@ -1409,16 +1483,20 @@ export class AnnDataReaderClient {
    * (`anndata/write/copy-target.js`): the stored obs columns, the values of
    * those `names` lists over every cell by original position, the root `uns`
    * keys, the colors of the columns `colors` lists (`uns['<column>_colors']`)
-   * and `uns['cellucid']`; its reads of the job `owner`.
+   * and `uns['cellucid']`; its reads of the job `owner`. `without`: the
+   * mounted computed elements to leave out of what is read (what the copy's
+   * plan does not write: `AnnDataReader.storedRoot`).
    *
    * @param {string[]} names
-   * @param {{signal?: AbortSignal|null, owner?: string|null, varModality?: string|null, colors?: string[]}} [options]
+   * @param {{signal?: AbortSignal|null, owner?: string|null, varModality?: string|null, colors?: string[],
+   *   without?: ReadonlyArray<{slot: string, key: string, modality?: string|null}>|null}} [options]
    * @returns {Promise<{nObs: number, obsColumns: string[], modalityColumns: string[], varColumns: string[],
-   *   columns: Record<string, Object>, unsKeys: string[], colors: Record<string, string[]|null>, cellucid: Object|null}>}
+   *   columns: Record<string, Object>, unsKeys: string[], colors: Record<string, string[]|null>, cellucid: Object|null,
+   *   elements: {obsm: string[], obsp: string[], var: Record<string, string[]>, varm: Record<string, string[]>}}>}
    */
-  readCopyTarget(names, { signal = null, owner = null, varModality = null, colors = [] } = {}) {
+  readCopyTarget(names, { signal = null, owner = null, varModality = null, colors = [], without = null } = {}) {
     this._requireOpen();
-    return this._callWith({ signal }, 'readCopyTarget', [...names], owner, varModality, [...colors]);
+    return this._callWith({ signal }, 'readCopyTarget', [...names], owner, varModality, [...colors], without);
   }
 
   /**
@@ -1427,6 +1505,9 @@ export class AnnDataReaderClient {
    * (`anndata/write/copy.js` `CopyChanges`: obs columns by original
    * position, var columns, `uns` and `uns['cellucid']` keys) and `dataset`
    * (the open dataset's id and name, written where the source names none).
+   * The mounted computed elements are written as the file's own are, on the
+   * file's rows, but those `without` names (what the copy's plan does not
+   * write: a result whose values are not in this browser).
    *
    * The archive's bytes arrive in order, a batch at a time (about 4 MB), and
    * each batch goes to `sink.write` as one `Blob` (a File System Access
@@ -1444,11 +1525,12 @@ export class AnnDataReaderClient {
    *
    * @param {Object} changes
    * @param {{sink: {write: (part: Blob) => (void|Promise<void>)}, signal?: AbortSignal|null,
-   *   owner?: string|null, dataset?: {id?: string|null, name?: string|null}|null}} options
+   *   owner?: string|null, dataset?: {id?: string|null, name?: string|null}|null,
+   *   without?: ReadonlyArray<{slot: string, key: string, modality?: string|null}>|null}} options
    * @returns {Promise<{bytes: number, entries: number, zip64: boolean, chunks: number,
    *   layout: 'anndata'|'mudata', nObs: number, priorityOrder: boolean, notes: string[]}>}
    */
-  async writeAnnDataCopy(changes, { sink, signal = null, owner = null, dataset = null }) {
+  async writeAnnDataCopy(changes, { sink, signal = null, owner = null, dataset = null, without = null }) {
     this._requireOpen();
     if (sink === null || typeof sink !== 'object' || typeof sink.write !== 'function') {
       throw new TypeError('A copy is written to a sink with write(part).');
@@ -1476,7 +1558,7 @@ export class AnnDataReaderClient {
             answer(failed);
           });
         },
-      }, 'writeAnnDataCopy', changes, owner, dataset);
+      }, 'writeAnnDataCopy', changes, owner, dataset, without);
     } catch (error) {
       // The worker fails the copy with the sink's words; the sink's own error is the one thrown.
       throw failed ?? error;
@@ -1795,6 +1877,301 @@ export class AnnDataReaderClient {
     return this._call('getDatasetMetadata');
   }
 
+  /**
+   * Start writing the computed result `id` (the SHA-256 of its recipe), or
+   * learn it is kept (`kept/computed-store.js` `claim`): the reader worker
+   * is the one writer of the open dataset's results. While another tab
+   * writes the same result this waits, and is answered that one's record.
+   *
+   * @param {string} id
+   * @returns {Promise<{record: Object}|{write: number}>}
+   */
+  async computedClaim(id) {
+    this._requireOpen();
+    const claim = await this._call('computedClaim', id);
+    if (claim.record !== undefined) this._noteComputedHeld(claim.record);
+    return claim;
+  }
+
+  /** The worker holds the kept result of `record` from now on (one kept in memory has no path, and is nobody else's). @private */
+  _noteComputedHeld(record) {
+    if (typeof record?.path !== 'string') return;
+    this._computedPaths.set(record.id, record.path);
+    if (!this._computedHeld.has(record.path)) this._computedHeld.set(record.path, noteHeldHere(record.path));
+  }
+
+  /** The worker holds no kept result any more (it ended, or another dataset is open in it). @private */
+  _forgetComputedHeld() {
+    for (const forget of this._computedHeld.values()) forget();
+    this._computedHeld.clear();
+    this._computedPaths.clear();
+  }
+
+  /**
+   * Store one element of the result being written (`computed-format.js`
+   * `ElementSpec`). An array handed over by a kernel run is read by the
+   * reader where it is (shared memory) or as it arrives (its port, which is
+   * transferred); an array in hand is copied to the reader, or with `give`
+   * handed to it (the caller's is then empty).
+   *
+   * @param {number} write - `computedClaim`'s
+   * @param {import('./kept/computed-format.js').ElementSpec} spec
+   * @param {{signal?: AbortSignal|null, give?: boolean}} [options]
+   * @returns {Promise<{slot: string, key: string, modality: string|null, role: string, digest: string, bytes: number, about: Object}>}
+   */
+  computedPut(write, spec, { signal = null, give = false } = {}) {
+    this._requireOpen();
+    return this._callWith({ signal, transfer: specTransfer(spec, give) }, 'computedPut', write, spec);
+  }
+
+  /**
+   * The result is whole: its record (`computed-store.js` `finish`).
+   *
+   * @param {number} write
+   * @param {{recipe: Object, method: string, summary?: Object, made?: Object}} said
+   * @returns {Promise<Object>}
+   */
+  async computedFinish(write, said) {
+    this._requireOpen();
+    const record = await this._call('computedFinish', write, said);
+    this._noteComputedHeld(record);
+    return record;
+  }
+
+  /** Stop writing a result: what was written of it is removed. A reader that is closed, or has no worker, writes none. */
+  computedAbort(write) {
+    if (this._closed || this._worker === null) return Promise.resolve();
+    return this._call('computedAbort', write);
+  }
+
+  /**
+   * One element of a kept result, whole (`computed-store.js` `read`): its
+   * arrays by name, each this thread's own, and what names them
+   * (`computed-format.js` `specOfRead` puts them together again).
+   *
+   * @param {string} id
+   * @param {{slot: string, key: string, modality?: string|null}} element
+   * @param {{signal?: AbortSignal|null}} [options]
+   * @returns {Promise<{parts: Record<string, ArrayBufferView>, literals: Object}>}
+   */
+  computedRead(id, element, { signal = null } = {}) {
+    this._requireOpen();
+    return this._callWith({ signal }, 'computedRead', id, element);
+  }
+
+  /**
+   * Whether the computed result `id` is kept for this dataset, asked with no
+   * claim: nothing is held, locked or written (a price asks it of a result
+   * the state does not show).
+   *
+   * @param {string} id
+   * @returns {Promise<{id: string, method: string}|null>}
+   */
+  computedRecord(id) {
+    this._requireOpen();
+    return this._call('computedRecord', id);
+  }
+
+  /**
+   * Say which computed results of the open dataset a holder refers to from
+   * now on (`computed-store.js` `refer`): this tab (`kind: 'tab'`, every
+   * result a step of its open history names, so undo and redo find their
+   * values while the dataset is open), or a saved state (`kind: 'history'`
+   * with its `id`). What the holder referred to before and nothing refers
+   * to any more is removed, unless a tab holds it. A tab's holder goes with
+   * its tab (it names the lock the page holds for its life). `scopes`: the
+   * scopes those results are computed on (their digests): the cells of a
+   * scope a holder names are kept while it does, so a result that is not
+   * made yet can still be made after a reload.
+   *
+   * @param {{kind: 'tab'}|{kind: 'history', id: string}} holder
+   * @param {Iterable<string>} ids - Result ids
+   * @param {Iterable<string>} [scopes] - Scope digests
+   * @returns {Promise<number>} How many results it let go
+   */
+  async computedRefer(holder, ids, scopes = []) {
+    this._requireOpen();
+    if (holder?.kind === 'tab') {
+      await holdTab(THIS_TAB);
+      return this._call('computedRefer', { id: `tab:${THIS_TAB}`, kind: 'tab', lock: tabLock(THIS_TAB) }, [...ids], [...scopes]);
+    }
+    return this._call('computedRefer', { id: holder.id, kind: 'history', lock: null }, [...ids], [...scopes]);
+  }
+
+  /**
+   * The work that named each of `digests` (`defineScope`, once each) has
+   * ended, with a result or without (`compute-reads.js` `releaseScopes`).
+   *
+   * @param {Iterable<string>} digests
+   * @returns {Promise<void>}
+   */
+  releaseScopes(digests) {
+    this._requireOpen();
+    return this._call('releaseScopes', [...digests]);
+  }
+
+  /**
+   * Name the cells a computation runs on (`anndata/reader/compute-reads.js`
+   * `defineScope`): the digest every read below and every result of the
+   * scope names it by, null for every cell.
+   *
+   * @param {Uint32Array|null} cells - Original positions, ascending; null: every cell
+   * @returns {Promise<{digest: string|null, n: number}>}
+   */
+  defineScope(cells) {
+    this._requireOpen();
+    return this._call('defineScope', cells);
+  }
+
+  /**
+   * The cells of a scope (`compute-reads.js` `scopeCells`): ascending
+   * original positions, this thread's own; null when neither this opening
+   * nor the dataset's computed store knows them.
+   *
+   * @param {string} digest
+   * @returns {Promise<Uint32Array|null>}
+   */
+  scopeCells(digest) {
+    this._requireOpen();
+    return this._call('scopeCells', digest);
+  }
+
+  /**
+   * Fill an array a computation holds with the rows of a dense `obsm`
+   * array at a scope's cells (`compute-reads.js` `fillObsmRows`). A
+   * handoff's port is transferred; a region of shared memory is filled in
+   * place.
+   *
+   * @param {string} key
+   * @param {{scope?: string|null, columns?: [number, number]|null, target: Object, owner?: string|null, signal?: AbortSignal|null}} options
+   * @returns {Promise<{rows: number, width: number, nonFinite: Uint32Array}>}
+   */
+  fillObsmRows(key, { signal = null, ...options }) {
+    this._requireOpen();
+    return this._callWith({ signal, transfer: specTransfer(options, false) }, 'fillObsmRows', key, options);
+  }
+
+  /**
+   * What an `obsp` graph among a scope's cells takes to hold, before it is
+   * filled (`compute-reads.js` `graphShape`).
+   *
+   * @param {string} key
+   * @param {{scope?: string|null, signal?: AbortSignal|null}} [options]
+   * @returns {Promise<{n: number, nnzBound: number, exact: boolean, float32: boolean, checkBytes: number}>}
+   */
+  graphShape(key, { signal = null, ...options } = {}) {
+    this._requireOpen();
+    return this._callWith({ signal }, 'graphShape', key, options);
+  }
+
+  /**
+   * Fill the arrays a computation holds with an `obsp` graph among a
+   * scope's cells, in rows (`compute-reads.js` `fillGraph`). Each handoff's
+   * port is transferred; a region of shared memory is filled in place.
+   *
+   * @param {string} key
+   * @param {{scope?: string|null, check?: 'symmetric'|'rows', targets: {indptr: Object, indices: Object, data: Object, diagonal?: Object},
+   *   owner?: string|null, signal?: AbortSignal|null}} options
+   * @returns {Promise<{nnz: number, diagonal: number, maxWeight: number}>}
+   */
+  fillGraph(key, { signal = null, ...options }) {
+    this._requireOpen();
+    return this._callWith({ signal, transfer: specTransfer(options, false) }, 'fillGraph', key, options);
+  }
+
+  /**
+   * An `uns` record with its arrays (`compute-reads.js` `readUns`); null
+   * when the dataset has none there.
+   *
+   * @param {string|string[]} path - The keys from `uns` down
+   * @param {{modality?: string|null, signal?: AbortSignal|null}} [options]
+   * @returns {Promise<unknown>}
+   */
+  readUns(path, { signal = null, ...options } = {}) {
+    this._requireOpen();
+    return this._callWith({ signal }, 'readUns', path, options);
+  }
+
+  /**
+   * Name who has a computed result made when a read finds its values not
+   * in this browser (`kept/not-made.js`): a call the reader refuses with
+   * that code awaits `handler({id, slot, key}, {signal})` and is sent once
+   * more, so no caller of the reader knows a result can be missing. The
+   * handler makes the result and mounts again (`mount`); it is asked once
+   * a refused call, so several calls refused for one result ask at once.
+   * Null: such a refusal reaches its caller.
+   *
+   * @param {((missing: {id: string, slot: string|null, key: string|null}, options: {signal: AbortSignal|null}) => Promise<void>)|null} handler
+   */
+  setNotMadeHandler(handler) {
+    if (handler !== null && typeof handler !== 'function') throw new TypeError('The handler of a result that is not made is a function, or null.');
+    this._notMadeHandler = handler;
+  }
+
+  /**
+   * Present exactly the computed elements `requests` name beside the
+   * dataset's own (`anndata/reader/mounted.js` `mount`): the whole set, of
+   * which the reader applies the difference. From then on every call of
+   * this reader reads a mounted element as a stored one.
+   *
+   * @param {Array<{id: string, scope?: {digest: string|null, cells?: Uint32Array|null}|null,
+   *   elements: Array<{slot: string, key: string, modality?: string|null, about: Object}>}>} requests
+   * @param {{signal?: AbortSignal|null}} [options]
+   * @returns {Promise<Object>} The `MountSnapshot`
+   */
+  async mount(requests, { signal = null } = {}) {
+    this._requireOpen();
+    const snapshot = await this._callWith({ signal }, 'mount', requests);
+    this._mountRequests = requests;
+    this._adoptMount(snapshot);
+    return snapshot;
+  }
+
+  /**
+   * The results this reader presents, by id, as last asked of it (`mount`):
+   * kept through a reading of other cells of the same bytes, none once it
+   * opened other bytes (`_adoptSnapshot`).
+   * @returns {string[]}
+   */
+  get mountedIds() {
+    return this._mountRequests.map(request => request.id);
+  }
+
+  /** The mount as it is (`AnnDataReader.mounted`): what an opening read again with other cells presents. */
+  mounted() {
+    this._requireOpen();
+    return this._call('mounted');
+  }
+
+  /**
+   * What a mount changed, here: the obs keys, what this reader mirrors of
+   * the elements that changed, and which kept results the worker holds.
+   * @private
+   */
+  _adoptMount(snapshot) {
+    if (this._snapshot !== null) {
+      this._snapshot = Object.freeze({ ...this._snapshot, obsKeys: Object.freeze([...snapshot.obsKeys]), notes: [...snapshot.notes] });
+    }
+    for (const { slot, key } of [...snapshot.added, ...snapshot.removed, ...snapshot.replaced]) {
+      if (slot === 'obs') {
+        this._obsFields.delete(key);
+        this._obsInfo.delete(key);
+      } else if (slot === 'var') {
+        this._varNames.clear();
+      }
+    }
+    // A mounted result is held by the worker, and one that left the mount is let go: the page says
+    // this tab uses the first and no longer the second.
+    for (const result of snapshot.results) if (result.made) this._noteComputedHeld(result);
+    const mounted = new Set(snapshot.results.filter(result => result.made).map(result => result.id));
+    for (const [id, path] of this._computedPaths) {
+      if (mounted.has(id)) continue;
+      this._computedHeld.get(path)?.();
+      this._computedHeld.delete(path);
+      this._computedPaths.delete(id);
+    }
+  }
+
   _clearMirrors() {
     this._obsFields.clear();
     this._obsInfo.clear();
@@ -1830,6 +2207,7 @@ export class AnnDataReaderClient {
     this._worker = null;
     this._source = null;
     this._reopening = null;
+    this._forgetComputedHeld();
     // Closed before it started a worker: the open a spare was started for
     // was abandoned, so the spare goes too.
     if (worker === null) releaseSpareAnnDataReaderWorker();

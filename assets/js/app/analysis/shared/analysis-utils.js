@@ -12,7 +12,7 @@
 
 import { setOwnDataProperty } from '../../../utils/exact-record.js';
 import { downloadBlob } from '../../utils/download.js';
-import { toCSVCell } from '../compute/csv-export.js';
+import { toCSVCell } from '../operations/csv-export.js';
 import { formatCountOf } from '../../../utils/format-units.js';
 
 // =============================================================================
@@ -150,7 +150,7 @@ export function toCSV(data, options = {}) {
  * Download a CSV file.
  *
  * @param {string|Blob} csv - CSV text, or the file the CSV writer built
- *   (compute/csv-export.js)
+ *   (operations/csv-export.js)
  * @param {string} filename - Filename without extension
  * @param {Object} [notifications] - Notification center for success message
  */

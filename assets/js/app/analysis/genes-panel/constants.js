@@ -98,8 +98,8 @@ export const ANALYSIS_PHASES = {
 
 /**
  * @typedef {Object} MarkerGroup
- * @property {string} groupId - `category-code:<code>`, or `pooled:small`
- * @property {string|number|boolean} groupName - Exact categorical label
+ * @property {string} groupId - `category:<JSON of its label>` (`markerGroupId`), or `pooled:small`
+ * @property {string|number|boolean} groupName - The category's label when the run read the column
  * @property {number} cellCount - Cells in scope
  * @property {string} color
  * @property {boolean} tested - Tested against its reference

@@ -1,11 +1,17 @@
 /**
- * A small in-memory IndexedDB for tests: what `file-cache.js` uses and no
- * more -- version upgrades, object stores with a key path (a member or an
- * array of members), key ranges, put / delete (by key or range) / get /
- * getAll / getAllKeys / openCursor, and transactions that complete once no
- * request is left and roll their writes back when aborted. Keys are ordered
- * as IndexedDB orders them for numbers, strings and arrays.
+ * A small in-memory IndexedDB for tests: what `file-cache.js` and
+ * `utils/indexed-db-database.js` use and no more -- version upgrades, object
+ * stores with a key path (a member or an array of members) or with keys of
+ * their own (`put(value, key)`), key ranges, put / delete (by key or range)
+ * / get / count / getAll / getAllKeys / openCursor, and transactions that
+ * complete once no request is left and roll their writes back when aborted.
+ * Keys are ordered as IndexedDB orders them for numbers, strings and arrays.
+ * `stats.requests` counts the requests made, by kind (`get`, `getAll`,
+ * `put`, ...): what a test of how much storage a walk asks for reads.
  */
+
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { deserialize, serialize } from 'node:v8';
 
 function typeRank(key) {
   if (typeof key === 'number') return 1;
@@ -66,10 +72,22 @@ function keyOf(record, keyPath) {
 /** A structured copy, as IndexedDB stores and answers values. */
 const copy = (value) => (value === undefined ? undefined : structuredClone(value));
 
-export function createFakeIndexedDB() {
+/**
+ * @param {{acrossMicrotasks?: boolean, file?: string|null}} [options] - `acrossMicrotasks`: a transaction
+ *   stays open for every microtask that follows a request's answer, as a browser's does (it ends with
+ *   the task), so work that awaits through functions of its own keeps its transaction; by default it
+ *   ends one microtask after its last request. `file`: where the databases are kept on disk, read when
+ *   the factory is made and written when a transaction completes (a later process finds them, as a
+ *   later visit finds a browser's)
+ */
+export function createFakeIndexedDB({ acrossMicrotasks = false, file = null } = {}) {
   /** @type {Map<string, {version: number, stores: Map<string, {keyPath: any, rows: Array<{key: any, value: any}>}>}>} */
-  const databases = new Map();
-  const stats = { transactions: 0, aborts: 0 };
+  const databases = file !== null && existsSync(file) ? deserialize(readFileSync(file)) : new Map();
+  const persist = () => {
+    if (file !== null) writeFileSync(file, serialize(databases));
+  };
+  const afterAnswer = acrossMicrotasks ? setImmediate : queueMicrotask;
+  const stats = { transactions: 0, aborts: 0, requests: {} };
 
   const selected = (store, query) => {
     const [start, end] = spanOf(store.rows, query);
@@ -78,7 +96,8 @@ export function createFakeIndexedDB() {
 
   function makeTransaction(db, names, mode) {
     stats.transactions += 1;
-    const snapshot = new Map(names.map((name) => [name, db.stores.get(name).rows.map((row) => ({ ...row }))]));
+    // What undoes each write of this transaction, newest last: an abort runs them backwards.
+    const undo = [];
     let pending = 0;
     let finished = false;
     const tx = {
@@ -90,14 +109,15 @@ export function createFakeIndexedDB() {
         if (finished) throw new Error('Transaction already finished');
         finished = true;
         stats.aborts += 1;
-        for (const [name, rows] of snapshot) db.stores.get(name).rows = rows;
+        while (undo.length > 0) undo.pop()();
         queueMicrotask(() => tx.onabort?.());
       },
       objectStore(name) {
         if (!names.includes(name)) throw new Error(`Store ${name} is not in this transaction`);
         const store = db.stores.get(name);
-        const request = (work) => {
+        const request = (work, kind = 'other') => {
           if (finished) throw new Error('Transaction is not active');
+          stats.requests[kind] = (stats.requests[kind] ?? 0) + 1;
           const req = { result: undefined, error: null, onsuccess: null, onerror: null };
           pending += 1;
           queueMicrotask(() => {
@@ -112,9 +132,10 @@ export function createFakeIndexedDB() {
               tx.onerror?.();
             }
             pending -= 1;
-            queueMicrotask(() => {
+            afterAnswer(() => {
               if (!finished && pending === 0) {
                 finished = true;
+                if (mode === 'readwrite') persist();
                 tx.oncomplete?.();
               }
             });
@@ -125,32 +146,41 @@ export function createFakeIndexedDB() {
           if (mode !== 'readwrite') throw new Error('Read-only transaction');
         };
         return {
-          put(value) {
+          put(value, explicitKey) {
             write();
             const stored = copy(value);
             return request(() => {
-              const key = keyOf(stored, store.keyPath);
+              const key = store.keyPath === undefined ? explicitKey : keyOf(stored, store.keyPath);
               const at = lowerIndex(store.rows, key, false);
               const same = at < store.rows.length && compareKeys(store.rows[at].key, key) === 0;
-              store.rows.splice(at, same ? 1 : 0, { key, value: stored });
+              const [before] = store.rows.splice(at, same ? 1 : 0, { key, value: stored });
+              undo.push(() => {
+                const now = lowerIndex(store.rows, key, false);
+                if (same) store.rows.splice(now, 1, before);
+                else store.rows.splice(now, 1);
+              });
               return key;
-            });
+            }, 'put');
           },
           delete(query) {
             write();
             return request(() => {
               const [start, end] = spanOf(store.rows, query);
-              store.rows.splice(start, end - start);
-            });
+              const removed = store.rows.splice(start, end - start);
+              if (removed.length > 0) undo.push(() => store.rows.splice(lowerIndex(store.rows, removed[0].key, false), 0, ...removed));
+            }, 'delete');
           },
           get(query) {
-            return request(() => copy(selected(store, query)[0]?.value));
+            return request(() => copy(selected(store, query)[0]?.value), 'get');
+          },
+          count(query) {
+            return request(() => selected(store, query).length, 'count');
           },
           getAll(query) {
-            return request(() => selected(store, query).map((row) => copy(row.value)));
+            return request(() => selected(store, query).map((row) => copy(row.value)), 'getAll');
           },
           getAllKeys(query) {
-            return request(() => selected(store, query).map((row) => copy(row.key)));
+            return request(() => selected(store, query).map((row) => copy(row.key)), 'getAllKeys');
           },
           openCursor(query) {
             const rows = selected(store, query);
@@ -173,12 +203,14 @@ export function createFakeIndexedDB() {
         };
       },
     };
-    queueMicrotask(() => queueMicrotask(() => {
+    const settleEmpty = () => {
       if (!finished && pending === 0) {
         finished = true;
         tx.oncomplete?.();
       }
-    }));
+    };
+    if (acrossMicrotasks) setImmediate(settleEmpty);
+    else queueMicrotask(() => queueMicrotask(settleEmpty));
     return tx;
   }
 
@@ -195,9 +227,10 @@ export function createFakeIndexedDB() {
         }
         const connection = {
           get objectStoreNames() {
-            return [...db.stores.keys()];
+            const names = [...db.stores.keys()];
+            return Object.assign(names, { contains: (name) => names.includes(name) });
           },
-          createObjectStore(storeName, { keyPath }) {
+          createObjectStore(storeName, { keyPath } = {}) {
             db.stores.set(storeName, { keyPath, rows: [] });
           },
           deleteObjectStore(storeName) {

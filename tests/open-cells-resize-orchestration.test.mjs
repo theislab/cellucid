@@ -7,7 +7,8 @@
  * under way ends on them first and work started meanwhile starts on the new
  * cells; an embedding the added cells make unusable is let go as an opening
  * of them would; a step that cannot grow what is shown leaves the cells as
- * they were; growing keeps a selection under way; a resize records no cost
+ * they were; growing keeps a selection under way; the view's surfaces are
+ * drawn once the resize has colored the view again; a resize records no cost
  * of showing a cell (only openings do, `opening-cost.test.mjs`).
  */
 import assert from 'node:assert/strict';
@@ -117,6 +118,8 @@ function harness(n0, { growth = null, live = 'X_umap', rows = null } = {}) {
   const state = fakeState(n0, { live });
   const said = [];
   const counts = { retireSelections: 0, adoptStage: 0 };
+  /** What colors the view and what draws its surfaces, in order. */
+  const drawn = [];
   const resizer = createOpenCellsResize({
     state,
     viewer: { hasSnapshots: () => false, resetVectorFieldOverlay() {} },
@@ -139,9 +142,10 @@ function harness(n0, { growth = null, live = 'X_umap', rows = null } = {}) {
       completeMappingCandidates: () => {},
       adoptMetadata() {},
       afterResize: async () => {},
+      refreshView: () => drawn.push('surfaces'),
     },
   });
-  return { source, state, said, counts, resizer };
+  return { source, state, said, counts, drawn, resizer };
 }
 
 const GROWTH = Object.freeze({
@@ -286,6 +290,22 @@ test('growing keeps a selection under way; cutting retires it', async () => {
   assert.equal(counts.retireSelections, 0);
   await resizer.resize({ annData: source, cellSubset: { mode: 'subsample', method: 'uniform', seed: 1, k: 50 } });
   assert.equal(counts.retireSelections, 1);
+});
+
+test('the view\'s legend and Color by menu are drawn once the resize has colored the view again, the field shown read again among it', async () => {
+  const { source, state, drawn, resizer } = harness(100);
+  await resizer.resize({ annData: source, cellSubset: { mode: 'subsample', method: 'uniform', seed: 1, k: 400 } });
+  assert.deepEqual(drawn, ['surfaces']);
+  // The field shown released by the resize (its added rows could not be
+  // kept): read again on the new cells and shown, then the surfaces drawn.
+  drawn.length = 0;
+  const resize = state.resizeOpenCells;
+  state.resizeOpenCells = change => ({ ...resize(change), resumeActive: { source: 'obs', index: 0 } });
+  state.activeFieldSource = null;
+  state.ensureFieldLoaded = async () => { await new Promise(resolve => setTimeout(resolve, 5)); };
+  state.setActiveField = index => drawn.push(`colored by ${index}`);
+  await resizer.resize({ annData: source, cellSubset: { mode: 'subsample', method: 'uniform', seed: 1, k: 800 } });
+  assert.deepEqual(drawn, ['colored by 0', 'surfaces']);
 });
 
 test('a resize is not an opening: it records no cost of showing a cell', async () => {

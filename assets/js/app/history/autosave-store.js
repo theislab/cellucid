@@ -37,10 +37,19 @@
  *   array) or `cell-set` (a strictly increasing Uint32Array in the session
  *   file's cell-set encoding, where that is smaller: a brush of a million cells
  *   is a few kilobytes, not megabytes).
+ * - `held` (`[pool, digest]`): an array an open page's history keeps here
+ *   instead of in its memory (`value-pool.js`, the pool's second tier). The
+ *   array itself is the one record of `arrays` a saved state would write, so
+ *   an array is stored once whoever needs it.
  *
  * A value, part or array no saved state refers to any more is removed by
  * `collect` (with a removal, and once a page has started its history), in
- * the same transaction as it reads what the saved states refer to.
+ * the same transaction as it reads what the saved states refer to. An array
+ * a pool holds stays, whatever becomes of the saved states: it is the only
+ * copy of that page's undo data. A pool is alive while its page holds its
+ * Web Lock ({@link poolLockName}); the holders of a pool whose page is gone
+ * are removed by `collect`, which is given the pools found dead
+ * ({@link deadPools}).
  *
  * **One writer per saved state.** A write names its `owner` (the page's
  * autosave); a saved state another page has taken over since is refused
@@ -56,8 +65,8 @@ import { indexedDbDatabase } from '../../utils/indexed-db-database.js';
 import { skeletonArrays, skeletonParts } from './value-parts.js';
 
 export const HISTORY_DATABASE = 'cellucid-history';
-const HISTORY_DATABASE_VERSION = 2;
-const STORES = Object.freeze(['entries', 'trackers', 'steps', 'turns', 'journal', 'chats', 'messages', 'values', 'parts', 'arrays']);
+const HISTORY_DATABASE_VERSION = 3;
+const STORES = Object.freeze(['entries', 'trackers', 'steps', 'turns', 'journal', 'chats', 'messages', 'values', 'parts', 'arrays', 'held']);
 /** The stores keyed by `[state, tracker, …]`: what one saved state's trackers hold. */
 const TRACKER_STORES = Object.freeze(['trackers', 'steps', 'turns', 'journal', 'chats', 'messages']);
 
@@ -94,6 +103,31 @@ export class SavedStateRecordsGone extends Error {
     this.name = 'SavedStateRecordsGone';
     this.id = id;
   }
+}
+
+/** The Web Lock a page holds while its pool `id` keeps arrays in the store. */
+export function poolLockName(id) {
+  return `cellucid-history-pool/${id}`;
+}
+
+/**
+ * The pools that hold arrays in `store` and whose page is gone: listed
+ * first, then asked of the Web Locks, so a pool that starts between the two
+ * (it takes its lock before its first holder is written) is never among
+ * them. Empty where the page has no Web Locks to ask (no pool holds
+ * anything from such a page).
+ *
+ * @param {ReturnType<typeof createHistoryStore>} store
+ * @param {LockManager|null|undefined} locks
+ * @returns {Promise<Set<string>>}
+ */
+export async function deadPools(store, locks) {
+  if (typeof locks?.query !== 'function') return new Set();
+  const pools = await store.pools();
+  if (pools.length === 0) return new Set();
+  const { held = [] } = await locks.query();
+  const alive = new Set(held.map(lock => lock.name));
+  return new Set(pools.filter(id => !alive.has(poolLockName(id))));
 }
 
 /** The page's store, opened once (null without IndexedDB). */
@@ -315,11 +349,67 @@ export function createHistoryStore(database) {
         return removed;
       });
     },
-    /** Remove every value, part and array no saved state refers to (what replaced work left behind). */
-    collect() {
+    /**
+     * Remove every value, part and array no saved state refers to and no
+     * pool holds (what replaced work left behind), and the holders of the
+     * pools `dead` ({@link deadPools}).
+     *
+     * @param {{dead?: Set<string>}} [options]
+     */
+    collect({ dead = new Set() } = {}) {
       return database.transaction([...STORES], 'readwrite', async tx => {
-        const collect = await planCollect(tx);
+        const collect = await planCollect(tx, new Set(), dead);
         collect();
+      });
+    },
+    /** The pools that hold arrays here, each once. */
+    pools() {
+      return database.transaction(['held'], 'readonly', async tx => [...new Set((await tx.getAllKeys('held')).map(key => key[0]))]);
+    },
+    /**
+     * Keep `record` as the array `digest` (unless it is stored already) and
+     * hold it for `pool`, in one transaction: once this resolves the array
+     * is in the store and stays while the pool holds it.
+     *
+     * @param {string} pool
+     * @param {string} digest
+     * @param {{encoding: string, data: ArrayBufferView}} record
+     */
+    holdArray(pool, digest, record) {
+      return database.transaction(['arrays', 'held'], 'readwrite', async tx => {
+        const stored = await tx.has('arrays', digest);
+        if (!stored) tx.put('arrays', digest, record);
+        tx.put('held', [pool, digest], true);
+      });
+    },
+    /**
+     * Hold for `pool` each of `digests` the store has; resolves to those it
+     * does not have (none of which is held).
+     *
+     * @param {string} pool
+     * @param {string[]} digests
+     * @returns {Promise<string[]>}
+     */
+    claimArrays(pool, digests) {
+      return database.transaction(['arrays', 'held'], 'readwrite', async tx => {
+        const missing = [];
+        for (const digest of digests) if (!await tx.has('arrays', digest)) missing.push(digest);
+        const gone = new Set(missing);
+        for (const digest of digests) if (!gone.has(digest)) tx.put('held', [pool, digest], true);
+        return missing;
+      });
+    },
+    /**
+     * `pool` holds `digests` no more (null: none at all). The arrays stay
+     * until a `collect` finds nothing else refers to them.
+     *
+     * @param {string} pool
+     * @param {string[]|null} digests
+     */
+    releaseArrays(pool, digests) {
+      return database.transaction(['held'], 'readwrite', async tx => {
+        if (digests === null) tx.delete('held', { prefix: [pool] });
+        else for (const digest of digests) tx.delete('held', [pool, digest]);
       });
     },
   });
@@ -347,14 +437,16 @@ function referencedBy({ steps, journal, trackers }) {
 /**
  * What `collect` reads inside its transaction: every value, part and array
  * no saved state refers to, the saved states `without` left out as if they
- * were gone already. Resolves to their removal, which the caller makes at
+ * were gone already, and the holders of the pools `dead`; an array any other
+ * pool holds is kept. Resolves to their removal, which the caller makes at
  * once.
  *
  * @param {import('../../utils/indexed-db-database.js').DatabaseTransaction} tx
  * @param {Set<string>} [without]
+ * @param {Set<string>} [dead]
  * @returns {Promise<() => void>}
  */
-async function planCollect(tx, without = new Set()) {
+async function planCollect(tx, without = new Set(), dead = new Set()) {
   const kept = async name => {
     const keys = await tx.getAllKeys(name);
     const records = await tx.getAll(name);
@@ -385,8 +477,11 @@ async function planCollect(tx, without = new Set()) {
     for (const name of record.parts ?? []) if (!parts.has(name)) { parts.add(name); queue.push(name); }
   }
   for (const key of partKeys) if (!parts.has(key)) gone.parts.push(key);
+  // An array a pool of an open page holds is that page's only copy of it.
+  for (const [pool, digest] of await tx.getAllKeys('held')) if (!dead.has(pool)) arrays.add(digest);
   for (const digest of await tx.getAllKeys('arrays')) if (!arrays.has(digest)) gone.arrays.push(digest);
   return () => {
     for (const name of ['values', 'parts', 'arrays']) for (const key of gone[name]) tx.delete(name, key);
+    for (const pool of dead) tx.delete('held', { prefix: [pool] });
   };
 }

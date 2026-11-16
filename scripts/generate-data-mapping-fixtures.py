@@ -18,6 +18,10 @@ embeddings it plots (`tests/browser/data-mapping.spec.mjs`):
   ``X_phate``), two 2D ones (``X_umap_2d``, the default, and ``X_tsne``), a
   10-column ``X_pca`` and ``velocity_umap_2d`` bound to ``X_umap_2d``
   (``tests/browser/multi-representation.spec.mjs``).
+- ``compute-first-class.h5ad``: the full fixture below with ``uns['scvi']``, the
+  record scanpy writes beside ``obsp['scvi_connectivities']``, so that the file
+  stores a twin of every structure a Compute method writes
+  (``tests/browser/compute-first-class.spec.mjs``).
 - ``data-mapping-full.h5ad`` (and ``data-mapping-full.zarr.zip``): every other
   mapping group. Three neighbor graphs -- ``connectivities``,
   ``scvi_connectivities`` and an asymmetric ``distances`` that must be
@@ -268,6 +272,23 @@ def full_fixture() -> anndata.AnnData:
     adata.obsp["scvi_connectivities"] = symmetric_graph(rng, labels, 4)
     distances = symmetric_graph(rng, labels, 5)
     adata.obsp["distances"] = sparse.triu(distances, k=1).tocsr()
+    return adata
+
+
+def first_class_fixture() -> anndata.AnnData:
+    """The full fixture with the record scanpy writes beside a graph of its own name.
+
+    ``uns['scvi']`` is what ``sc.pp.neighbors(adata, use_rep="X_scVI", key_added="scvi")``
+    leaves for ``obsp['scvi_connectivities']``: the stored twin of the record a computed
+    neighbor graph writes. With it the file stores a twin of every structure Compute
+    writes (``tests/browser/compute-first-class.spec.mjs``).
+    """
+    adata = full_fixture()
+    adata.uns["scvi"] = {
+        "connectivities_key": "scvi_connectivities",
+        "distances_key": "scvi_distances",
+        "params": {"n_neighbors": 4, "method": "umap", "random_state": 0, "metric": "euclidean", "use_rep": "X_scVI"},
+    }
     return adata
 
 
@@ -623,6 +644,7 @@ def write_fixtures(directory: Path) -> list[Path]:
     full = full_fixture()
     full.write_h5ad(target("data-mapping-full.h5ad"))
     write_zarr_zip(full, target("data-mapping-full.zarr.zip"), "data-mapping-full.zarr")
+    first_class_fixture().write_h5ad(target("compute-first-class.h5ad"))
     target("data-mapping-full.expected.json").write_text(
         json.dumps(full_expectations(full), indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )

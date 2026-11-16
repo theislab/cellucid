@@ -9,7 +9,7 @@
  * `deliverCellSubset` in `anndata-reader-worker.js`) reads genes and posts
  * them, transferred, to the workers it names; the page hears only how many
  * bytes went. A worker task then names its delivery instead of carrying the
- * values (`compute/data-worker.js` takes it from the worker's inbox).
+ * values (`app/analysis/operations/worker-tasks.js` takes it from the worker's inbox).
  *
  * Every port of a route has a generation. A worker the pool replaced (a
  * canceled task outlived its grace, `worker-pool.js`) gets a new port, one
@@ -22,7 +22,7 @@
  *   its worker;
  * - `ranges`: each gene's entries in one contiguous range of cells,
  *   `{pointers, cells, values}` with cells counted from the range's start,
- *   one range to each worker (UCell, `compute/ucell.js`);
+ *   one range to each worker (UCell, `operations/ucell.js`);
  * - `block`: a run of genes of a cell subset, `{pointers, positions,
  *   values}` with positions into the subset, each run to its worker
  *   (differential expression of two groups read by cell).

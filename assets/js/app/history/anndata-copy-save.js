@@ -23,6 +23,12 @@
  *    reads whole, the `uns` keys and the colors of the columns it renames,
  *    relabels or recolors, `uns['cellucid']`), with the open cells as the cells the
  *    state is known on; then copied (`BaseAnnDataAdapter.writeAnnDataCopy`).
+ *    The computed results the state mounts are written with it, each element
+ *    from the dataset's computed store onto the file's rows by the reader
+ *    (`AnnDataReader.storedRoot`: never held whole in the page), and recorded
+ *    in `uns['cellucid']['computed']`. One whose values are not in this
+ *    browser is left out and said so (its row tells how to get them): a copy
+ *    computes nothing.
  * 3. **How far it is.** One cancellable job (`app/jobs/cancellable-job.js`):
  *    its notification shows the copy's reads (kind `cells`, owned by the
  *    job) with Cancel; the outcome is told once, with what was left out in
@@ -162,12 +168,15 @@ function leftOutLines(plan, notes) {
  *   download: (blob: Blob, filename: string) => void,
  *   notifications: Object,
  *   version?: () => string|null,
+ *   computed?: {statusOf: (id: string) => {made: boolean}|null}|null,
  * }} options - `adapter`: the open dataset's `BaseAnnDataAdapter`; `sourceHandle`: the
- *   open dataset's own file when it was opened from this computer (never written over)
+ *   open dataset's own file when it was opened from this computer (never written over);
+ *   `computed`: the page's computed data (`app/compute/computed-data.js`), which says whether
+ *   the values of a mounted result are in this browser
  */
 export function provideAnnDataCopyAction({
   dispatcher, histories, serializer, state, adapter, datasetFacts, sourceHandle = async () => null, createSpool, download,
-  notifications, version = () => pageVersion(),
+  notifications, version = () => pageVersion(), computed = null,
 }) {
   let running = null;
   return dispatcher.provide('history.anndata.save', async (params, context) => {
@@ -210,36 +219,57 @@ export function provideAnnDataCopyAction({
       const shown = histories.current();
       if (shown !== history) throw new ActionRefused('Another dataset was opened while the copy was being planned; nothing was saved.', { code: 'refused' });
       const unhold = history.pool.hold();
+      let loaded = () => {};
       let made;
       let target;
       try {
         const snapshot = history.snapshot();
         const choice = chooseStep(snapshot.trackers, { activeTracker: snapshot.activeTracker });
         const hashes = valuesAt(choice.live, choice.step);
+        // The state the copy applies, whole in memory while it is planned (`value-pool.js` `load`).
+        loaded = await history.pool.load(Object.values(hashes));
         const valueOf = domain => history.pool.get(hashes[domain]);
         const mapping = valueOf('mapping');
         const varModality = mapping?.[MODALITY_KEY] ?? null;
-        const stored = await source.readCopyTarget([], { signal: job.signal, owner: job.id, varModality });
+        // The dataset as stored is read without the computed elements the state mounts: they are what the
+        // plan writes. One whose values are not in this browser is never read (a read of it would have it made).
+        const mounted = (valueOf('computed')?.results ?? []).flatMap(result => result.elements.map(element => ({
+          result: result.id, slot: element.slot, key: element.key, modality: element.modality ?? null,
+        })));
+        const refOf = ({ slot, key, modality }) => ({ slot, key, modality });
+        const here = id => computed?.statusOf(id)?.made === true;
+        const stored = await source.readCopyTarget([], { signal: job.signal, owner: job.id, varModality, without: mounted.map(refOf) });
+        const notMade = mounted.filter(element => !here(element.result)).map(refOf);
         const columns = new Map();
         const identity = state.cellIdentity;
+        const own = {
+          obs: new Set(stored.obsColumns), obsm: new Set(stored.elements.obsm), obsp: new Set(stored.elements.obsp), uns: new Set(stored.unsKeys),
+        };
+        const readColumn = async (column, without) => {
+          const at = `${without === notMade ? 'computed' : 'stored'}\u0000${column}`;
+          if (!columns.has(at)) {
+            const read = await source.readCopyTarget([column], { signal: job.signal, owner: job.id, varModality, without });
+            columns.set(at, read.columns[column] ?? null);
+          }
+          return columns.get(at);
+        };
         target = {
           nObs: stored.nObs,
           obsColumns: stored.obsColumns,
           modalityColumns: new Set(stored.modalityColumns),
           unsKeys: stored.unsKeys,
+          has: ({ slot, key, modality }) => (slot === 'var' || slot === 'varm'
+            ? (stored.elements[slot][modality ?? ''] ?? []).includes(key)
+            : own[slot].has(key)),
+          carried: here,
+          computedColumn: element => readColumn(element.key, notMade),
           colors: async column => {
-            const read = await source.readCopyTarget([], { signal: job.signal, owner: job.id, varModality, colors: [column] });
+            const read = await source.readCopyTarget([], { signal: job.signal, owner: job.id, varModality, colors: [column], without: mounted.map(refOf) });
             return read.colors[column] ?? null;
           },
           cellucid: stored.cellucid,
           known: identity?.kept ?? null,
-          column: async column => {
-            if (!columns.has(column)) {
-              const read = await source.readCopyTarget([column], { signal: job.signal, owner: job.id, varModality });
-              columns.set(column, read.columns[column] ?? null);
-            }
-            return columns.get(column);
-          },
+          column: column => readColumn(column, mounted.map(refOf)),
           copiedValues: async field => {
             const ref = { source: field.source, user: field.id };
             const found = findField(state, ref);
@@ -257,13 +287,18 @@ export function provideAnnDataCopyAction({
         }
         made = await planAnnDataCopy({ choice, valueOf, target, sessionSha256, version: version() ?? 'unknown' });
       } finally {
+        loaded();
         unhold();
       }
       const refusal = unwritableName(made.plan, requireElementKey);
       if (refusal !== null) throw new ActionRefused(refusal, { code: 'refused' });
 
       job.step('Writing the copy');
-      const result = await source.writeAnnDataCopy(made.changes, { sink: destination.sink, signal: job.signal, owner: job.id });
+      const result = await source.writeAnnDataCopy(made.changes, {
+        sink: destination.sink, signal: job.signal, owner: job.id,
+        // What the plan does not write of the computed elements the reader presents (their values are not here).
+        without: made.computed.left,
+      });
       await destination.finish();
       written = true;
       const leftOut = leftOutLines(made.plan, [...made.leftOut, ...result.notes]);

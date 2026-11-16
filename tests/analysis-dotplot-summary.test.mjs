@@ -4,7 +4,7 @@
  * `dotplot`): the mean per group, the fraction of cells above the
  * expression cutoff, `standard_scale='var'`, `mean_only_expressed`, a
  * cutoff above 0, and a layer with negative values — from the per-group
- * sums of one O(nnz) pass (`compute/group-expression-summary.js`), fed with
+ * sums of one O(nnz) pass (`operations/group-expression-summary.js`), fed with
  * sparse samples and with dense columns alike. Also the dot size rule
  * (area ∝ fraction^1.5 up to the largest fraction rounded up to 10%).
  */
@@ -18,7 +18,7 @@ import {
   groupSummaryValues,
   scaleByGene,
   summarizeGenesByGroup
-} from '../assets/js/app/analysis/compute/group-expression-summary.js';
+} from '../assets/js/app/analysis/operations/group-expression-summary.js';
 import { dotDiameter, dotMaxFraction } from '../assets/js/app/analysis/plots/types/dotplot.js';
 
 const reference = JSON.parse(readFileSync(new URL('./fixtures/analysis/scanpy-reference.json', import.meta.url), 'utf8'));

@@ -4,8 +4,14 @@
  * main, lock, delete a step, delete a branch in both modes, squash, groups,
  * notes, bookmarks, the journal's undo and emptying, trackers started, used
  * and removed, pausing and resuming, save and load), on fake domains whose
- * actions declare what they read. After every operation the history's
- * invariants hold:
+ * actions declare what they read. About one operation in ten runs while the
+ * long work of a prepared action does (`c.sum`, which requires `b.inc` first
+ * while b is 0), whose result lands after it: on whatever the operation left
+ * (another branch, another tracker, a paused recording, a cleared history).
+ * About one in four is preceded by a result made in a keyed domain
+ * (`keyed.make`: every result in one value, each made from others) or by a
+ * read of one (`keyed.read`). After every operation the history's invariants
+ * hold:
  * - the model's validators accept it whole (one root, parents and children
  *   agree, each branch one line from its fork step to its tip, `step.branch`
  *   consistent, unique names, the head on the active branch's path, …);
@@ -17,7 +23,11 @@
  *   was there before it;
  * - a snapshot loaded into a fresh page is the same history;
  * - after deleting a step, the values at the head equal the actions applied
- *   again from the root (the dependent re-apply is exact).
+ *   again from the root (the dependent re-apply is exact);
+ * - the steps the history says are stale among those of the keyed domain are
+ *   exactly those whose own result is still in the value shown while a
+ *   result they were made from, or read, is not, each named with the step
+ *   that took it away.
  *
  * The PRNG is a small seeded one; no new dependency.
  */
@@ -31,6 +41,9 @@ import { historyActions } from '../assets/js/app/actions/definitions/history.js'
 import { createHistory } from '../assets/js/app/history/history.js';
 import { validateHistory } from '../assets/js/app/history/model.js';
 import { pathTo, referencedHashes, valuesAt } from '../assets/js/app/history/tree.js';
+import { isCancellation } from '../assets/js/utils/abort.js';
+import { promiseWithResolvers } from '../assets/js/utils/promise-resolvers.js';
+import { KEYED_DOMAIN, keyedOwner, MAKE, provideKeyed, READ } from './helpers/prepared-actions.mjs';
 
 /** mulberry32: a seeded PRNG in [0, 1). */
 function prng(seed) {
@@ -60,6 +73,7 @@ function fakePage() {
       describe: (x, y) => [`${x} → ${y}`],
     });
   }
+  domains.provide(KEYED_DOMAIN, keyedOwner(state));
   for (const id of domains.missing()) domains.provide(id, { capture: () => null, restore: () => {} });
   return { state, domains };
 }
@@ -71,9 +85,15 @@ const definitions = [
   defineAction({ type: 'b.inc', title: 'Increment b', summary: 'b + 1.', group: 'T', params: none, touches: ['colors'], reads: [], effect: 'view', describe: () => 'b + 1', code: () => 'inc_b()' }),
   defineAction({ type: 'c.derive', title: 'Derive c', summary: 'c from a and b.', group: 'T', params: none, touches: ['analysis'], reads: ['filters', 'colors'], effect: 'state', describe: () => 'c = 10a + b', code: () => 'derive()' }),
   defineAction({ type: 'cam.set', title: 'Camera', summary: 'Camera.', group: 'T', params: number, touches: ['camera'], reads: [], effect: 'view', coalesce: () => 'cam', describe: p => `cam ${p.v}`, code: p => `cam(${p.v})` }),
+  // c from a and b as its plan read them, landed after long work (it requires b.inc first while b is 0).
+  MAKE, READ,
+  defineAction({ type: 'c.sum', title: 'Sum c', summary: 'c from a and b, after long work.', group: 'T', params: none, touches: ['analysis'], reads: ['filters', 'colors'], effect: 'state', prepares: true, describe: () => 'c = 10a + b, computed', code: () => 'sum()' }),
 ];
 
-/** What the fake actions do, applied to a state: the "full re-apply" a delete's dependent re-apply must equal. */
+/**
+ * What the fake actions do, applied to a state: the "full re-apply" a delete's dependent re-apply must equal.
+ * A prepared step holds what its plan read, which the state it landed on need not be: no plain re-apply says it (null).
+ */
 function apply(state, step) {
   switch (step.type) {
     case 'a.set': return { ...state, a: step.params.v };
@@ -95,6 +115,19 @@ async function makePage() {
   dispatcher.provide('b.inc', () => { page.state.b += 1; });
   dispatcher.provide('c.derive', () => { page.state.c = page.state.a * 10 + page.state.b; });
   dispatcher.provide('cam.set', ({ v }) => { page.state.cam = v; });
+  // A computation the test starts holds its long work open (`page.computing`); one the history applies
+  // again (a replay, a delete's dependant) runs through.
+  dispatcher.provide('c.sum', (params, { planned }) => { page.state.c = planned.a * 10 + planned.b; }, {
+    requires: () => (page.state.b === 0 ? [{ type: 'b.inc', params: {} }] : []),
+    plan: (params, { meta }) => ({ a: page.state.a, b: page.state.b, held: meta.internal ? null : (page.computing ?? null) }),
+    prepare: async planned => {
+      if (planned.held !== null) {
+        planned.held.working();
+        await planned.held.released;
+      }
+    },
+  });
+  provideKeyed(dispatcher, page.state);
   let n = 0;
   let t = 0;
   const history = createHistory({
@@ -107,6 +140,28 @@ async function makePage() {
 
 function pick(random, list) {
   return list[Math.floor(random() * list.length)];
+}
+
+/**
+ * Start a prepared action (the person's, or an agent's in one of the two
+ * turns) and wait until its long work runs, or it ended before that (an
+ * agent's turn the person left is refused at its plan). `land()` lets the
+ * work finish and waits for the landing; a refusal there is an answer too.
+ */
+async function startComputation(ctx, side, log) {
+  const meta = side() < 0.25 ? { origin: 'agent', agent: 'Claude', turn: `turn-${Math.floor(side() * 2)}` } : {};
+  const { promise: began, resolve: working } = promiseWithResolvers();
+  const { promise: released, resolve: release } = promiseWithResolvers();
+  ctx.page.computing = { working, released };
+  log.push(`c.sum starts${meta.turn ? ` (${meta.turn})` : ''}`);
+  const ended = ctx.dispatcher.dispatch('c.sum', {}, meta).then(() => null, error => error);
+  await Promise.race([began, ended]);
+  return async () => {
+    log.push('c.sum lands');
+    release();
+    const error = await ended;
+    if (error !== null && error.name !== 'ActionRefused' && !isCancellation(error)) throw error;
+  };
 }
 
 function comparable(snapshot) {
@@ -154,7 +209,61 @@ async function checkInvariants({ page, history }, label) {
     for (const [domain, key] of Object.entries(KEYS)) {
       assert.equal(history.pool.get(head[domain]), page.state[key], `${label}: ${domain} shows the head's value`);
     }
+    assert.deepEqual(history.pool.get(head[KEYED_DOMAIN]), page.state.made, `${label}: the keyed domain shows the head's value`);
   }
+  assert.deepEqual(staleKeyedSteps(history), expectedStaleKeyedSteps(history), `${label}: the stale steps of the keyed domain, each with its cause`);
+}
+
+const KEYED_TYPES = new Set(['keyed.make', 'keyed.read']);
+
+/** What the history says of the keyed domain's steps on the path shown: `[step, cause]` of each stale one. */
+function staleKeyedSteps(history) {
+  return history.stale().filter(entry => KEYED_TYPES.has(entry.step.type) && entry.step.touches.length > 0).map(entry => [entry.step.id, entry.cause?.id ?? null]);
+}
+
+/**
+ * The same, worked out from the values alone: a step is stale when what it
+ * made is still shown (its result by its id; for a read, the value it left)
+ * and a result it was made from, or read, is in the value shown no more; its
+ * cause is the step after it since which the domain has been without one of
+ * them. A step applied again that changed nothing is left out of both.
+ */
+function expectedStaleKeyedSteps(history) {
+  const tracker = history.active;
+  const path = pathTo(tracker, tracker.headId);
+  const head = valuesAt(tracker, tracker.headId);
+  const idsIn = hash => new Set(Object.values(history.pool.get(hash) ?? {}).map(result => result.id));
+  const shown = idsIn(head[KEYED_DOMAIN]);
+  const out = [];
+  path.forEach((step, index) => {
+    if (step.kind !== 'action' || step.status !== 'applied' || !KEYED_TYPES.has(step.type) || step.touches.length === 0) return;
+    let needs;
+    if (step.type === 'keyed.read') {
+      if (head.analysis !== step.after.analysis) return;
+      needs = [step.outcome.read];
+    } else {
+      if (!shown.has(step.outcome.result)) return;
+      needs = Object.values(history.pool.get(step.after[KEYED_DOMAIN])).find(result => result.id === step.outcome.result).from;
+    }
+    if (needs.every(id => shown.has(id))) return;
+    // Since when: the first change of the domain after the last one that still held all of them.
+    const later = path.slice(index + 1).filter(each => each.touches.includes(KEYED_DOMAIN));
+    const held = later.findLastIndex(each => needs.every(id => idsIn(each.after[KEYED_DOMAIN]).has(id)));
+    out.push([step.id, later[held + 1]?.id ?? null]);
+  });
+  return out;
+}
+
+/** A result made in the keyed domain from one or two of the others, or one of them read. */
+async function keyedOperation(ctx, side, log) {
+  const keys = ['a', 'b', 'c', 'd'];
+  const there = keys.filter(key => ctx.page.state.made[key] !== undefined);
+  const key = pick(side, keys);
+  const [type, params] = there.length > 0 && side() < 0.2
+    ? ['keyed.read', { key: pick(side, there) }]
+    : ['keyed.make', { key, from: there.filter(other => other !== key && side() < 0.4).slice(0, 2), v: Math.floor(side() * 3) }];
+  log.push(`${type} ${JSON.stringify(params)}`);
+  await act(ctx, type, params);
 }
 
 /** The values at the head computed by applying every action again from the root, or null when a step is not an action. */
@@ -298,12 +407,21 @@ export function runSeeds(from, to) {
   for (let seed = from; seed <= to; seed++) {
     test(`history invariants hold through a random sequence (seed ${seed})`, async () => {
       const random = prng(seed);
+      // Its own stream, so the operations of a seed are the same with and without the computations around them.
+      const side = prng(seed ^ 0x5bd1e995);
       const ctx = await makePage();
       const log = [];
       for (let i = 0; i < 40; i++) {
         let done;
         try {
+          if (side() < 0.25) await keyedOperation(ctx, side, log);
+          const land = side() < 0.1 ? await startComputation(ctx, side, log) : null;
           done = await randomOperation(ctx, random, log);
+          if (land !== null) {
+            await land();
+            // The result landed after the edit: undoing the edit no longer gives back the history before both.
+            if (done !== null) done.before = null;
+          }
         } catch (error) {
           error.message = `seed ${seed}, operation ${i} (${log.join(' | ')}): ${error.message}`;
           throw error;

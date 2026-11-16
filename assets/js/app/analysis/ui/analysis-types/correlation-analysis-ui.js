@@ -19,8 +19,7 @@ import { isFiniteNumber } from '../../shared/number-utils.js';
 import {
   createResultEnvelope,
   readResultEnvelope,
-  requireDatasetPages,
-  requireDatasetVariable
+  requireDatasetGenes
 } from '../../shared/analysis-result-session.js';
 import { failureDetails, sayFailure } from '../../../../utils/errors.js';
 
@@ -526,8 +525,10 @@ export class CorrelationAnalysisUI extends FormBasedAnalysisUI {
   }
 
   /**
-   * Restore a result written by `exportResult()`; refused when it names a
-   * variable, cell group or color category the open dataset lacks.
+   * Restore a result written by `exportResult()`, with the variables, the
+   * color labels and the pages it ran on: the fields and the pages it names
+   * are not asked of the dataset. Refused when it names a gene the open
+   * dataset lacks.
    * @param {null|Object} envelope
    * @returns {Promise<void>}
    */
@@ -548,41 +549,10 @@ export class CorrelationAnalysisUI extends FormBasedAnalysisUI {
     }
     requireCorrelationVariable(metadata.variableX, 'Correlation result X variable');
     requireCorrelationVariable(metadata.variableY, 'Correlation result Y variable');
-    requireDatasetVariable(
-      this.dataLayer,
-      metadata.variableX.type,
-      metadata.variableX.key,
-      'The correlation result'
-    );
-    requireDatasetVariable(
-      this.dataLayer,
-      metadata.variableY.type,
-      metadata.variableY.key,
-      'The correlation result'
-    );
-    requireDatasetPages(
-      this.dataLayer,
-      result.data.map(page => page?.pageId),
-      'The correlation result'
-    );
-    if (metadata.colorBy !== null) {
-      requireDatasetVariable(this.dataLayer, 'categorical_obs', metadata.colorBy, 'The correlation result');
-      await this.dataLayer.ensureObsFieldLoaded(metadata.colorBy);
-      const categories = new Set(
-        this.dataLayer.getVariableInfo('categorical_obs', metadata.colorBy)?.categories ?? []
-      );
-      for (const page of result.data) {
-        if (!Array.isArray(page.colorValues)) continue;
-        for (const label of page.colorValues) {
-          if (label !== null && !categories.has(label)) {
-            throw new Error(
-              `The correlation result colors by category "${String(label)}", ` +
-              `which field "${metadata.colorBy}" lacks`
-            );
-          }
-        }
-      }
-    }
+    const genes = [metadata.variableX, metadata.variableY]
+      .filter(variable => variable.type === 'gene_expression')
+      .map(variable => variable.key);
+    if (genes.length > 0) await requireDatasetGenes(this.dataLayer, genes, 'The correlation result');
     await this._restoreAnalysisResult(result, envelope.provenance);
   }
 

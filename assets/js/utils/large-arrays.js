@@ -2,21 +2,22 @@
  * Typed arrays larger than one `ArrayBuffer`, and how a typed array of any
  * size crosses between threads in pieces.
  *
- * Every engine caps one `ArrayBuffer`: Chromium at 2,145,386,496 bytes,
- * WebKit at 2^32, Firefox at 2^34 (measured: 27_decisions_memory_model.md).
- * A 3-D position array (12 bytes a cell) therefore stops at 178.8M cells on
- * Chromium. A
- * `WebAssembly.Memory` holds up to 2^32 bytes (65,536 pages of 64 KiB) on all
- * three, and an ordinary typed array views it whole: reads, writes, `set`,
- * `subarray` and `slice` behave as on any buffer (checked on each engine up
- * to 4 GiB). So
- * when the engine allocates one and a memory's buffer when it refuses, and
- * every consumer sees the same kind of typed array either way.
+ * An engine grants one `ArrayBuffer` up to a size of its own, which differs
+ * between engines and has changed between their releases (the sizes
+ * measured, with the builds they were measured on:
+ * 27_decisions_memory_model.md). Nothing here assumes one: an array is
+ * asked for, and the engine's answer is the limit. When it refuses, the
+ * array is made in a `WebAssembly.Memory` instead, which an ordinary typed
+ * array views whole: reads, writes, `set`, `subarray` and `slice` behave as
+ * on any buffer. A 32-bit memory holds up to 2^32 bytes (65,536 pages of
+ * 64 KiB) on every engine; a larger array is made in a 64-bit memory where
+ * the engine makes those (`wideMemoryAvailable`). Every consumer sees the
+ * same kind of typed array whichever buffer holds it.
  *
  * A memory is used only where an `ArrayBuffer` is refused: Chromium keeps
  * about 120 memories alive in one page (each reserves address space far
- * beyond its size; the 121st is refused), while arrays above the cap are each
- * gigabytes, so only a few can ever exist.
+ * beyond its size; the 121st is refused), while arrays an engine refuses are
+ * each gigabytes, so only a few can ever exist.
  *
  * A memory's buffer cannot be detached: it never moves by transfer (engines
  * throw), and cloning a typed array copies its whole buffer. Such an array
@@ -37,6 +38,50 @@ const MEMORY_PAGE_BYTES = 65536;
 
 /** The most a 32-bit WebAssembly memory holds: 65,536 pages (every engine refuses one page more). */
 export const MEMORY_MAX_BYTES = 2 ** 32;
+
+/**
+ * A WebAssembly memory of exactly `pages`, never grown. `wide`: a 64-bit
+ * memory, as the engines spell its descriptor (throws where the engine
+ * makes none).
+ *
+ * @param {number} pages
+ * @param {{shared?: boolean, wide?: boolean}} [kind]
+ * @returns {WebAssembly.Memory}
+ */
+export function makeMemory(pages, { shared = false, wide = false } = {}) {
+  if (!wide) return new WebAssembly.Memory({ initial: pages, maximum: pages, shared });
+  const descriptor = { initial: BigInt(pages), maximum: BigInt(pages), shared };
+  try {
+    return new WebAssembly.Memory(/** @type {any} */ ({ ...descriptor, address: 'i64' }));
+  } catch (refused) {
+    // The descriptor's key before the proposal renamed it.
+    try {
+      return new WebAssembly.Memory(/** @type {any} */ ({ ...descriptor, index: 'i64' }));
+    } catch {
+      throw refused;
+    }
+  }
+}
+
+let wideMemories = null;
+
+/**
+ * Whether this engine makes 64-bit WebAssembly memories: found by making
+ * one of a page, once.
+ *
+ * @returns {boolean}
+ */
+export function wideMemoryAvailable() {
+  if (wideMemories === null) {
+    try {
+      // A 64-bit memory grows by a BigInt; one made from a descriptor the engine did not understand is 32-bit.
+      wideMemories = typeof (/** @type {any} */ (makeMemory(1, { wide: true }))).grow(0n) === 'bigint';
+    } catch {
+      wideMemories = false;
+    }
+  }
+  return wideMemories;
+}
 
 /**
  * The most one piece of an array holds: 2^24 three-dimensional positions
@@ -82,7 +127,8 @@ const memoryBuffers = new WeakSet();
 
 /**
  * One typed array of `length` elements in a WebAssembly memory (no larger
- * than it needs, never grown, so its buffer stays attached).
+ * than it needs, never grown, so its buffer stays attached): a 32-bit memory
+ * while it holds the array, else a 64-bit one.
  *
  * @template T
  * @param {new (buffer: ArrayBuffer, byteOffset: number, length: number) => T} ArrayType
@@ -94,13 +140,13 @@ export function allocateInMemory(ArrayType, length) {
   if (!Number.isSafeInteger(length) || length < 0) {
     throw new RangeError(`A typed array holds a non-negative whole number of elements, not ${length}.`);
   }
-  if (bytes > MEMORY_MAX_BYTES) {
+  const wide = bytes > MEMORY_MAX_BYTES;
+  if (wide && !wideMemoryAvailable()) {
     throw new RangeError(
-      `${formatCountOf(bytes, 'byte')} is more than one WebAssembly memory holds (${formatCountOf(MEMORY_MAX_BYTES, 'byte')}), the largest array a browser page can allocate.`
+      `${formatCountOf(bytes, 'byte')} is more than one 32-bit WebAssembly memory holds (${formatCountOf(MEMORY_MAX_BYTES, 'byte')}), and this browser makes no 64-bit one.`
     );
   }
-  const pages = Math.ceil(bytes / MEMORY_PAGE_BYTES);
-  const memory = new WebAssembly.Memory({ initial: pages, maximum: pages });
+  const memory = makeMemory(Math.ceil(bytes / MEMORY_PAGE_BYTES), { wide });
   memoryBuffers.add(memory.buffer);
   return new ArrayType(memory.buffer, 0, length);
 }
@@ -108,7 +154,7 @@ export function allocateInMemory(ArrayType, length) {
 /**
  * A zeroed typed array of `length` elements: an `ArrayBuffer` when the engine
  * allocates one, else a WebAssembly memory (`allocateInMemory`). Throws the
- * engine's `RangeError` when neither can be had.
+ * engine's `RangeError` (of the `ArrayBuffer`) when neither can be had.
  *
  * @template T
  * @param {new (length: number) => T} ArrayType
@@ -119,8 +165,7 @@ export function allocateLargeArray(ArrayType, length) {
   try {
     return new ArrayType(length);
   } catch (refused) {
-    if (!(refused instanceof RangeError) || typeof WebAssembly?.Memory !== 'function' ||
-        !(length * ArrayType.BYTES_PER_ELEMENT <= MEMORY_MAX_BYTES)) throw refused;
+    if (!(refused instanceof RangeError) || typeof WebAssembly?.Memory !== 'function') throw refused;
     try {
       return allocateInMemory(ArrayType, length);
     } catch {

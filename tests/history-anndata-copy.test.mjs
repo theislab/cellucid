@@ -9,7 +9,11 @@
  * renames in place, `uns['cellucid']`), applied here as the copy places
  * them (`data/anndata/write/copy.js`: a change of a column's name in its
  * place, one of the same name replaced in place, a new one after the rest),
- * so each plan is made against what the one before it wrote. Then the
+ * so each plan is made against what the one before it wrote; the computed
+ * results of the golden's branch of computations among them (each element
+ * the file carries written, the one that travels as its recipe not, a
+ * computed column relabeled as a stored one is, the record of what was
+ * written), and what a computed element is written over. Then the
  * cases the golden does not hold: a subsample's unknown cells, a name a
  * file cannot hold, a dataset's own column never replaced, a gene set's var
  * column replaced in place, kept when it is the dataset's own, absent
@@ -24,7 +28,8 @@ import test from 'node:test';
 import { HISTORY_GOLDEN_EXPECTED_PATH, goldenSession } from '../scripts/generate-history-golden.mjs';
 import { valuesAt } from '../assets/js/app/history/tree.js';
 import {
-  COLORS_NOTE, GENE_SET_PREFIX, HISTORY_APPLIED_KEY, PRESENTATION_NOTE, chooseStep, geneSetColumns, highlightColumn, historyApplied, planAnnDataCopy, unwritableName,
+  COLORS_NOTE, COMPUTED_KEY, GENE_SET_PREFIX, HISTORY_APPLIED_KEY, PRESENTATION_NOTE, RECIPE_ONLY_NOTES, chooseStep, computedApplied, geneSetColumns,
+  highlightColumn, historyApplied, planAnnDataCopy, unwritableName,
 } from '../assets/js/app/history/exports/anndata-copy.js';
 import { requireElementKey } from '../assets/js/data/anndata/write/names.js';
 
@@ -44,9 +49,17 @@ function goldenTarget({ known = null } = {}) {
     // Root uns keys other than cellucid (a column's colors, `<column>_colors`), as stored.
     uns: new Map(),
     var: new Map(),
+    // The arrays it stores beside its columns, as slot/key (a computed element is written among them).
+    elements: new Set(Object.keys(dataset.obsm).map(key => `obsm/${key}`)),
     known,
     genes: { names: [...dataset.var_names], modality: null, columns: [] },
   };
+}
+
+/** A computed obs column of the golden over every cell, as a reader presents it on the dataset's rows. */
+function computedColumnOf(key) {
+  const { categories, codes } = expected.computed.elements[`obs/${key}`];
+  return { kind: 'categorical', categories: [...categories], codes: Int8Array.from(codes), ordered: false };
 }
 
 /** The `CopyTarget` the planner reads, over the dataset `state`. */
@@ -64,13 +77,28 @@ function copyTarget(state) {
     },
     cellucid: state.cellucid,
     known: state.known,
+    has: ({ slot, key }) => (slot === 'obs' ? state.order.includes(key) : slot === 'uns' ? state.uns.has(key) : state.elements.has(`${slot}/${key}`)),
+    // The values of a computed result are at hand when the golden file carries them.
+    carried: id => expected.computed.results.find(result => result.id === id).carried,
+    computedColumn: async ({ key }) => computedColumnOf(key),
     copiedValues: async () => { throw new Error('The golden holds no continuous copy.'); },
     genes: { ...state.genes, columns: [...state.var.keys()] },
   };
 }
 
-/** Apply a copy's changes to `state` as the copy places them (`copy.js` `copyFrame`). */
-function applyChanges(state, changes) {
+/**
+ * Apply a copy's changes to `state` as the copy places them (`copy.js`
+ * `copyFrame`), after the computed elements it writes (`written`: the
+ * reader presents them as the file's own: a column after the stored ones).
+ */
+function applyChanges(state, changes, written = []) {
+  for (const { slot, key } of written) {
+    if (slot === 'obs') {
+      if (!state.order.includes(key)) state.order.push(key);
+      state.columns.set(key, computedColumnOf(key));
+    } else if (slot === 'uns') state.uns.set(key, expected.computed.elements[`uns/${key}`].value);
+    else state.elements.add(`${slot}/${key}`);
+  }
   const renamedFrom = new Map(changes.obs.filter(change => change.from !== undefined).map(change => [change.from, change]));
   const byName = new Map(changes.obs.filter(change => change.from === undefined).map(change => [change.name, change]));
   const order = [];
@@ -124,7 +152,7 @@ test('the golden apply sequence: every plan row for row, one after another on th
     assert.equal(made.provenance !== null, entry.applied, `${entry.name}: applied`);
     assert.deepEqual(made.changes.var.map(change => ({ name: change.name, values: [...change.column.values].map(Boolean) })), entry.var_columns, `${entry.name}: the var columns`);
     if (made.provenance !== null) provenances.push(made.provenance);
-    applyChanges(state, made.changes);
+    applyChanges(state, made.changes, made.computed.written);
   }
   // The first apply records what the expected provenance holds, and the web's own stamp.
   const [first] = provenances;
@@ -132,9 +160,67 @@ test('the golden apply sequence: every plan row for row, one after another on th
   assert.equal(first.package, 'web');
   assert.equal(first.cellucid_version, '0.9.7');
   assert.equal(first.applied_at, '2026-11-05T10:00:00.000Z');
-  // history_applied holds both applies that wrote, oldest first, as the packages read it.
+  // history_applied holds every apply that wrote, oldest first, as the packages read it.
   assert.deepEqual(historyApplied(state.cellucid), provenances);
   assert.equal(state.cellucid[HISTORY_APPLIED_KEY], JSON.stringify(provenances));
+  // The computed results written are recorded, each with its recipe and the elements of it the dataset holds.
+  assert.deepEqual(computedApplied(state.cellucid), expected.computed.record);
+  // The first clustering was relabeled as the step says: its first cluster renamed in place.
+  assert.deepEqual(state.columns.get('leiden_2').categories.slice(0, 2), ['T-like', '1']);
+  assert.deepEqual([...state.columns.get('leiden_2').codes], expected.computed.elements['obs/leiden_2'].codes);
+});
+
+test('computed elements: written where the dataset lacks the key, never over a key of its own, replaced only when an earlier apply wrote it', async () => {
+  const { session, valueOf } = await golden();
+  const choice = chooseStep(session.trackers, { activeTracker: session.activeTracker, branch: 'Computed' });
+  const plan = (state, options = {}) => planAnnDataCopy({
+    choice, valueOf: domain => valueOf(choice, domain), target: copyTarget(state), sessionSha256: expected.sha256, version: '0.9.7', ...options,
+  });
+  const rowsOf = made => Object.fromEntries(made.plan.rows.filter(row => row.kind === 'computed').map(row => [row.name, row]));
+  // A fresh dataset: what the file carries is written, what travels as its recipe is said with how to get it.
+  const fresh = await plan(goldenTarget());
+  const carried = expected.computed.results.filter(result => result.carried).flatMap(result => result.keys);
+  const recipes = expected.computed.results.filter(result => !result.carried).flatMap(result => result.keys);
+  assert.deepEqual(fresh.computed.written.map(({ slot, key }) => `${slot}/${key}`), carried);
+  assert.deepEqual(fresh.computed.left.map(({ slot, key }) => `${slot}/${key}`), recipes);
+  assert.deepEqual(fresh.computed.written.map(ref => ref.modality), carried.map(() => null));
+  assert.equal(rowsOf(fresh)['obs/leiden_r0.5'].note, RECIPE_ONLY_NOTES.final);
+  assert.equal(rowsOf(fresh)['obsp/connectivities'].cells, expected.computed.scope.cells.length);
+  assert.equal(rowsOf(fresh)['uns/neighbors'].cells, null);
+  assert.deepEqual(JSON.parse(fresh.changes.cellucid[COMPUTED_KEY]), expected.computed.record);
+  // A column and an array the dataset holds of its own under those keys are never replaced, overwrite or not.
+  for (const overwrite of [false, true]) {
+    const own = goldenTarget();
+    own.order.push('leiden_2');
+    own.columns.set('leiden_2', computedColumnOf('leiden_2'));
+    own.elements.add('obsm/X_umap_2');
+    const made = await plan(own, { overwrite });
+    const rows = rowsOf(made);
+    assert.equal(rows['obs/leiden_2'].status, 'not-applied');
+    assert.equal(rows['obs/leiden_2'].note, "The object already has obs['leiden_2'] that Cellucid did not write; it is never replaced.");
+    assert.equal(rows['obsm/X_umap_2'].note, "The object already has obsm['X_umap_2'] that Cellucid did not write; it is never replaced.");
+    assert.equal(rows['uns/leiden_2'].status, 'write', 'the rest of its result is written');
+    // The record names what the dataset holds of each result, and nothing it does not.
+    const [, clustering] = JSON.parse(made.changes.cellucid[COMPUTED_KEY]);
+    assert.deepEqual(clustering.keys, ['uns/leiden_2']);
+  }
+  // An element an earlier apply wrote from another computation: kept without overwrite, replaced with it.
+  const earlier = goldenTarget();
+  earlier.elements.add('obsm/X_umap_2');
+  const other = { id: 'f'.repeat(64), method: 'umap', recipe: { method: 'umap' }, keys: ['obsm/X_umap_2', 'uns/umap_old'] };
+  earlier.cellucid = { [COMPUTED_KEY]: JSON.stringify([other]) };
+  const kept = rowsOf(await plan(earlier));
+  assert.equal(kept['obsm/X_umap_2'].status, 'not-applied');
+  assert.equal(kept['obsm/X_umap_2'].note, "An earlier apply wrote obsm['X_umap_2'] from another computation; overwrite replaces it.");
+  const replaced = await plan(earlier, { overwrite: true });
+  assert.equal(rowsOf(replaced)['obsm/X_umap_2'].status, 'replace');
+  const record = JSON.parse(replaced.changes.cellucid[COMPUTED_KEY]);
+  assert.deepEqual(record[0], { ...other, keys: ['uns/umap_old'] }, 'the earlier result keeps the elements it still holds');
+  assert.deepEqual(record.find(entry => entry.method === 'umap' && entry.id !== other.id).keys, ['obsm/X_umap_2', 'uns/umap_2']);
+  // A record that is not as an apply writes it is refused, never read loosely.
+  const damaged = goldenTarget();
+  damaged.cellucid = { [COMPUTED_KEY]: '{"not": "a list"}' };
+  await assert.rejects(plan(damaged), /uns\['cellucid'\]\['computed'\] must be a list of computed results/);
 });
 
 test('the head written: labels, user fields, highlights and gene sets as the expected values say', async () => {

@@ -11,13 +11,17 @@
  *
  * The sidebar publishes the part of the plot it covers; the viewer lays its
  * views out in the rest (the presented area), and the selection bar centers
- * itself in that same presented layout.
+ * itself in that same presented layout. What the sidebar shows stays in
+ * place while what is above it changes height (`sidebar-anchor.js`), from
+ * that first frame on: a dataset's opening fills the panels above the one a
+ * person reaches for.
  *
  * @module ui/core/sidebar-layout
  */
 
 import { initSidebarControls } from '../modules/sidebar-controls.js';
 import { initSelectBarPlacement } from '../modules/select-bar-placement.js';
+import { keepSidebarInPlace } from './sidebar-anchor.js';
 
 /**
  * @param {object} options
@@ -44,6 +48,7 @@ export function initSidebarLayout({ documentOwner, viewer, actions }) {
     onViewportOcclusionChange: viewer.setViewportLeftOcclusionRatio,
     actions,
   });
+  const place = keepSidebarInPlace(/** @type {HTMLElement} */ (byId('sidebar').querySelector('.sidebar-scroll')));
   const unsubscribeSelectBarPlacement = viewer.onPresentedLayoutChange(
     layout => selectBarPlacement.place(layout)
   );
@@ -55,6 +60,7 @@ export function initSidebarLayout({ documentOwner, viewer, actions }) {
     setSidebarWidth: width => sidebarControls.setWidth(width),
     destroy() {
       sidebarControls.destroy();
+      place.destroy();
       unsubscribeSelectBarPlacement();
       selectBarPlacement.destroy();
     },

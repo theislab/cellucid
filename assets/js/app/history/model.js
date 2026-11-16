@@ -191,21 +191,28 @@ export const HISTORY_LANE_COUNT = 8;
  * `history` (the trackers and branches chosen, with every value), the
  * current `state` only (one tracker: the root and one squashed step), or the
  * `steps` only (a replay plan: no values, no cells). `results`: analysis
- * results `include`d, or left out to `recompute` on open from their recorded
- * provenance.
+ * results, and the values of the computed results a person asked for (a
+ * clustering, an embedding), `include`d, or left out to `recompute` on open
+ * from their recorded provenance. `intermediates`: the values of what was
+ * computed on the way to those (a neighbor graph), likewise.
  */
 export const SHARE_CONTENTS = Object.freeze(['history', 'state', 'steps']);
 export const SHARE_RESULTS = Object.freeze(['include', 'recompute']);
+export const SHARE_INTERMEDIATES = Object.freeze(['recompute', 'include']);
+/** What an element of a computed result is to the person: asked for (`final`), or made on the way (`intermediate`). */
+export const COMPUTED_ELEMENT_ROLES = Object.freeze(['final', 'intermediate']);
 export const SHARE_TIMES = Object.freeze(['exact', 'dates', 'none']);
 export const SHARE_SOURCES = Object.freeze(['full', 'name']);
 
 /**
  * Rows of an apply plan (Python, R and the browser's AnnData copy plan alike).
+ * `computed`: one element of a computed result (a column, an embedding, a
+ * graph, an `uns` record), written as its structure says.
  * `column-colors`: a dataset column the session recolored, written with the
  * colors it is shown in (`uns['<column>_colors']`).
  */
 export const APPLY_ROW_KINDS = Object.freeze([
-  'user-field', 'highlight', 'column-renamed', 'categories-renamed', 'categories-merged', 'field-deleted',
+  'computed', 'user-field', 'highlight', 'column-renamed', 'categories-renamed', 'categories-merged', 'field-deleted',
   'gene-set', 'column-colors', 'presentation',
 ]);
 export const APPLY_ROW_STATUSES = Object.freeze(['write', 'replace', 'unchanged', 'not-applied']);
@@ -799,7 +806,8 @@ const RECORDS = {
       trackers: about(list(id('tracker')), 'The trackers included.'),
       branches: about(list(record('ScopeBranches')), 'The branches included, per tracker.'),
       content: about(oneOf(SHARE_CONTENTS), 'history: the trackers and branches with their values; state: the current state only (one tracker: the root and one squashed step); steps: steps only, no values (a replay plan).'),
-      results: about(oneOf(SHARE_RESULTS), 'include: analysis results kept; recompute: left out, computed again on open from their recorded inputs (always so for steps).'),
+      results: about(oneOf(SHARE_RESULTS), 'include: analysis results kept, and the values of the computed results a person asked for (a clustering, an embedding); recompute: left out, computed again on open from their recorded inputs (always so for steps).'),
+      intermediates: about(optional(oneOf(SHARE_INTERMEDIATES)), 'recompute: the values of what was computed on the way to a result (a neighbor graph) are left out and computed again when first needed (always so for steps); include: kept. A file leaves it out for recompute, as every file written before it existed does.'),
       notes: about(T.boolean, 'Notes and bookmarks included.'),
       chats: about(T.boolean, 'Conversations included.'),
       journal: about(T.boolean, 'Recently deleted included.'),
@@ -810,6 +818,32 @@ const RECORDS = {
   Requires: {
     description: 'The dataset fields a state uses.',
     fields: { obs: about(list(T.text), 'obs fields.'), var: about(list(T.text), 'Genes.') },
+  },
+  ComputedElement: {
+    description: 'One element of a computed result a session file names, with its values when the file carries them: on the rows of the result\'s scope (the cells it was computed on, in ascending original position).',
+    fields: {
+      slot: about(oneOf(['obs', 'var', 'obsm', 'varm', 'obsp', 'uns']), 'Where it is in an AnnData.'),
+      key: about(T.text, 'Its key there.'),
+      modality: about(nullable(T.text), 'The modality a var or varm element is of; null otherwise.'),
+      role: about(oneOf(COMPUTED_ELEMENT_ROLES), 'final: a person asked for it; intermediate: computed on the way.'),
+      literals: about(nullable(T.object), 'What it is beside its arrays: its form (column, array, sparse or value) and what that form names (a column\'s kind, categories and order; an array\'s shape; a sparse matrix\'s format and shape; an uns record\'s JSON, an array inside it named {$part, shape} and a sparse matrix {$sparse, format, shape}). Null when the file does not carry its values.'),
+      arrays: about(nullable(T.object), 'Its arrays by part (codes, values, mask, indptr, indices, data, or the path of one inside an uns record), each the digest of an array chunk of the file. Null when the file does not carry its values.'),
+    },
+  },
+  ComputedResult: {
+    description: 'One computed result the values of a session file name.',
+    fields: {
+      id: about(T.hash, 'The SHA-256 of its recipe.'),
+      scope: about(nullable(T.text), 'The digest of the cells it was computed on (a key of the file\'s scopes); null: every cell of the dataset.'),
+      elements: about(list(record('ComputedElement')), 'Its elements: every one of them with its values, or (the file holds its recipe only, and it is computed again when its values are first needed) the ones the file\'s values mount, each without.'),
+    },
+  },
+  ComputedCarried: {
+    description: 'The computed results a session file names (manifest.computed), beside its history: their values travel as array chunks, never inside a state value.',
+    fields: {
+      results: about(list(record('ComputedResult')), 'Every result a state value of the file mounts, by id.'),
+      scopes: about(T.object, 'The cells of every scope a recipe of the file names: the scope\'s digest to the digest of an array chunk (a Uint32Array of ascending original positions).'),
+    },
   },
   Session: {
     description: 'A session file as read: its header and every tracker it holds.',
@@ -823,6 +857,7 @@ const RECORDS = {
       requires: about(record('Requires'), 'The fields the shown state uses.'),
       cells: about(nullable(T.object), 'The subsample it was saved on (cell-subset-record.js).'),
       genes: about(nullable(T.object), 'The cells genes were read for.'),
+      computed: about(record('ComputedCarried'), 'The computed results its values name, with the values it carries of them.'),
       activeTracker: about(id('tracker'), 'The tracker shown.'),
       trackers: about(list(record('Tracker')), 'Its trackers.'),
     },
@@ -832,10 +867,10 @@ const RECORDS = {
     fields: {
       kind: about(oneOf(APPLY_ROW_KINDS), 'What it is.'),
       domain: about(oneOf(DOMAIN_IDS), 'The state domain it comes from.'),
-      name: about(T.text, 'The column, gene set or domain it writes or reports.'),
+      name: about(T.text, 'The column, gene set or domain it writes or reports; a computed element as slot/key (obsm/X_umap).'),
       column: about(nullable(T.text), 'The column a category row is in.'),
       from: about(list(T.text), 'The earlier names (renames, merges).'),
-      cells: about(nullable(integer(0)), 'The cells it marks or labels.'),
+      cells: about(nullable(integer(0)), 'The cells it marks or labels (a computed element: the cells it was computed on).'),
       status: about(oneOf(APPLY_ROW_STATUSES), 'write, replace (an earlier apply\'s column, with overwrite), unchanged (already applied) or not-applied.'),
       note: about(nullable(T.text), 'Why, when not applied or replaced.'),
     },
@@ -886,6 +921,15 @@ const RECORDS = {
       skipped: about(list(record('Skipped')), 'What it did not apply.'),
       expression: about(nullable(record('ExpressionValues')), 'The expression values of the step applied (what the person looked at the genes in), recorded, never applied: X keeps its values. Null when the session holds none (a session from before them: the values as stored).'),
       session: about(nullable(T.text), 'The session file itself, base64, when kept to rebuild the history.'),
+    },
+  },
+  AppliedComputed: {
+    description: 'One computed result an apply or a copy wrote into an object, recorded in uns[\'cellucid\'][\'computed\'] (JSON text: a list of these; misc / metadata in R).',
+    fields: {
+      id: about(T.hash, 'The SHA-256 of its recipe.'),
+      method: about(T.text, 'The method that made it.'),
+      recipe: about(T.object, 'Everything its values depend on: the method, its parameters, its inputs, the cells, the seed and the keys.'),
+      keys: about(list(T.text), 'The elements of it the object holds, each as slot/key (obs/leiden, obsm/X_umap).'),
     },
   },
   ApplyReport: {
@@ -1575,12 +1619,50 @@ export function validateSession(session, { unreadable = null } = {}) {
     fail('session.actions must stamp exactly each action and version its steps use');
   }
   checkScopeHolds(session.scope, trackers);
+  validateCarried(session.computed, session.scope);
   return session;
+}
+
+/**
+ * Check the computed results a file names (`ComputedCarried`) against what it
+ * shares (`Scope`): each result once, in the order of their ids, with each
+ * element once; its values are carried for every element or for none, and
+ * with them the file holds the cells of the scope their rows are (a result
+ * that travels as its recipe may name a scope whose cells were not known
+ * where the file was written: it can be made again only where they are); a
+ * file of steps only names none.
+ *
+ * @param {object} carried
+ * @param {object} scope
+ */
+export function validateCarried(carried, scope) {
+  checkRecord('ComputedCarried', carried, 'session.computed');
+  if (scope.content === 'steps' && (carried.results.length > 0 || Object.keys(carried.scopes).length > 0)) {
+    fail('session.computed of steps only names no computed result');
+  }
+  carried.results.forEach((result, index) => {
+    const where = `session.computed.results[${index}]`;
+    if (index > 0 && !(carried.results[index - 1].id < result.id)) fail('session.computed.results must be sorted by id, each result once');
+    if (result.elements.length === 0) fail(`${where} names no element`);
+    const withValues = result.elements[0].arrays !== null;
+    if (withValues && result.scope !== null && !Object.hasOwn(carried.scopes, result.scope)) fail(`${where} carries values on a scope the file does not hold the cells of`);
+    const seen = new Set();
+    for (const element of result.elements) {
+      const at = `${element.modality ?? ''}\u0000${element.slot}\u0000${element.key}`;
+      if (seen.has(at)) fail(`${where} holds ${element.slot}/${element.key} twice`);
+      seen.add(at);
+      if ((element.arrays !== null) !== withValues || (element.literals !== null) !== withValues) fail(`${where} carries the values of every element of it, or of none`);
+      for (const digest of Object.values(element.arrays ?? {})) if (typeof digest !== 'string') fail(`${where} names an array of ${element.slot}/${element.key} without its digest`);
+    }
+  });
+  for (const digest of Object.values(carried.scopes)) if (typeof digest !== 'string') fail('session.computed.scopes must name each scope\'s cells by the digest of an array');
 }
 
 /** What the share chose is what the file holds (`Scope`). */
 function checkScopeHolds(scope, trackers) {
-  if (scope.content === 'steps' && scope.results !== 'recompute') fail('session.scope of steps only holds no results (results is recompute)');
+  if (scope.content === 'steps' && (scope.results !== 'recompute' || (scope.intermediates ?? 'recompute') !== 'recompute')) {
+    fail('session.scope of steps only holds no results (results and intermediates are recompute)');
+  }
   for (const tracker of trackers) {
     const where = `session: tracker "${tracker.id}"`;
     if (!scope.chats && tracker.chats.length > 0) fail(`${where} holds conversations its scope leaves out (chats)`);

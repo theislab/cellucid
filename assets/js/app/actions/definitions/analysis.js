@@ -18,14 +18,17 @@
  */
 
 import { defineAction } from '../catalog.js';
+import { arraysNamed } from '../param-names.js';
 import { PLAIN_QUOTE } from '../targets/names.js';
 import { ANALYSIS_MODES } from '../../analysis/options/analysis-modes.js';
+import { rowsOf } from '../../analysis/options/analysis-rows.js';
+import { ACCORDION_SECTIONS } from '../../compute/rows.js';
 import {
   HEATMAP_VIEW_CHOICES, HEATMAP_VIEW_SWITCHES, MARKER_SHOW_CHOICES, viewKeysOf,
 } from '../../analysis/options/analysis-views.js';
-import { describeValue } from '../../analysis/options/option-schema.js';
+import { CELL_SCOPE_PATTERN, describeValue } from '../../analysis/options/option-schema.js';
 import { PLACES, placePath } from '../../ui/place-names.js';
-import { VISIBLE_CELLS_READS, categoriesWords } from './params.js';
+import { OBS_FIELD_KEY, VISIBLE_CELLS_READS, categoriesWords } from './params.js';
 import { formatCountOf } from '../../../utils/format-units.js';
 import { lowerFirst } from '../../../utils/text-case.js';
 
@@ -40,6 +43,19 @@ const ANALYSIS = Object.freeze({
   description: 'The analysis: markers (marker genes), differential (differential expression), dotplot, signature (gene signature), composition, quick, detailed, correlation.',
 });
 const RUNNABLE_ANALYSIS = Object.freeze({ ...ANALYSIS, enum: RUNNABLE, description: 'An analysis with a Run button.' });
+/**
+ * The rows of the panel's accordion (`analysis-rows.js`): the analyses, and
+ * what its caller adds beside them. `analysis.open` opens any of them, so
+ * the rows it names are these, never a list of its own.
+ */
+const ROWS = rowsOf(ACCORDION_SECTIONS);
+/** A row of the panel: an analysis, or a row of Compute (a family of methods, or the list of what was computed). */
+const PANEL_ROW = Object.freeze({
+  ...ANALYSIS,
+  enum: ROWS.map(row => row.name),
+  description: `${ANALYSIS.description} Or a row of Compute: ${ROWS.filter(row => row.kind !== 'analysis').map(row => (row.kind === 'computed' ? `${row.name} (what was computed)` : `${row.name} (${lowerFirst(row.title)})`)).join(', ')}.`,
+});
+const rowTitleOf = name => ROWS.find(row => row.name === name)?.title ?? name;
 const WHERE = Object.freeze({
   oneOf: [
     { type: 'string', const: 'panel', description: `The ${PANEL} panel.` },
@@ -70,13 +86,30 @@ const where = (params, quote = PLAIN_QUOTE) => (params.in === 'panel' || params.
 const whereCode = params => (params.in === 'panel' || params.in === undefined ? '' : `, in_=${params.in}`);
 const titleOf = name => ANALYSIS_MODES.find(mode => mode.name === name)?.title ?? name;
 
-/** The action parameter schema of one option (`option-schema.js` entry). */
-export function optionParamSchema(entry) {
-  const description = entry.means === undefined ? entry.label : `${entry.label}: ${entry.means}`;
+/**
+ * The action parameter schema of one option (`option-schema.js` entry). Its
+ * words are the option's label with what it `means` beyond it; with
+ * `labelled: false` only what it means, and none for an option that says
+ * nothing more (a computation's options are parameters of their own, each
+ * named by its key: the label would repeat the name in every tool).
+ *
+ * @param {object} entry
+ * @param {{labelled?: boolean}} [words]
+ */
+export function optionParamSchema(entry, { labelled = true } = {}) {
+  const schema = optionParamShape(entry, labelled ? (entry.means === undefined ? entry.label : `${entry.label}: ${entry.means}`) : entry.means);
+  if (schema.description === undefined) delete schema.description;
+  return schema;
+}
+
+/** One option's schema, with `description` as its words (undefined: none). */
+function optionParamShape(entry, description) {
   switch (entry.kind) {
     case 'select':
     case 'segmented':
       if (entry.pages === true) return { type: 'string', description: `${description}: a highlight page by its name, or "Rest of <page>"` };
+      // A choice made from the dataset's fields or arrays says which array its value is the key of (the entry's `names`).
+      if (entry.names !== undefined) return { type: 'string', 'x-array': entry.names, description };
       return Array.isArray(entry.choices)
         ? { type: 'string', enum: entry.choices.map(choice => choice.value), description }
         : { type: 'string', description };
@@ -86,15 +119,36 @@ export function optionParamSchema(entry) {
         items: Array.isArray(entry.choices) ? { type: 'string', enum: entry.choices.map(choice => choice.value) } : { type: 'string' },
       };
     case 'number': {
-      const schema = { type: entry.integer === true ? 'integer' : 'number', description };
+      const type = entry.integer === true ? 'integer' : 'number';
+      const schema = { type: entry.nullable === true ? [type, 'null'] : type, description };
+      if (entry.values !== undefined) schema.enum = entry.nullable === true ? [...entry.values, null] : [...entry.values];
       if (entry.min !== undefined) schema.minimum = entry.min;
+      if (entry.above !== undefined) schema.exclusiveMinimum = entry.above;
       if (entry.max !== undefined) schema.maximum = entry.max;
       return schema;
     }
     case 'boolean':
       return { type: 'boolean', description };
     case 'text':
-      return { type: 'string', description };
+      return entry.nullable === true ? { type: ['string', 'null'], minLength: 1, description } : { type: 'string', description };
+    case 'cells':
+      return {
+        description,
+        oneOf: [
+          { type: 'string', pattern: CELL_SCOPE_PATTERN },
+          {
+            type: 'object', additionalProperties: false, required: ['field', 'categories'],
+            properties: {
+              field: OBS_FIELD_KEY,
+              categories: { type: 'array', minItems: 1, uniqueItems: true, items: { type: 'string', minLength: 1 } },
+            },
+          },
+        ],
+      };
+    case 'latent':
+      return { type: ['string', 'null'], minLength: 1, 'x-array': 'obsm', description };
+    case 'graph':
+      return { type: ['string', 'null'], minLength: 1, 'x-array': 'obsp', description };
     case 'groups':
       return {
         description: `${description}: all, or the categories (or pages) by name`,
@@ -400,8 +454,118 @@ function setVersioning(name) {
   return { version, upgrade: Object.fromEntries(Array.from({ length: version - 1 }, (_, index) => [index + 1, params => params])) };
 }
 
+/** Each analysis's options as the parameter schema its `set` action takes them in, by the analysis's name. */
+const OPTIONS_SCHEMAS = new Map(ANALYSIS_MODES.filter(mode => mode.options !== null).map(mode => [mode.name, optionsParamSchema(mode.options)]));
+
+/**
+ * The action parameter schema of one setting an analysis without options
+ * follows (`analysis-modes.js` `follows`): its words, and what its value
+ * names (a column of the cells by `x-array`, or the variable form
+ * `param-names.js` finds).
+ *
+ * @param {object} entry
+ */
+export function followedParamSchema(entry) {
+  if (entry.kind === 'fields') {
+    return { type: 'array', uniqueItems: true, items: { type: 'string', minLength: 1, 'x-array': 'obs' }, description: entry.words };
+  }
+  if (entry.kind === 'variable') {
+    return {
+      description: entry.words,
+      oneOf: [
+        { type: 'null' },
+        {
+          type: 'object', additionalProperties: false, required: ['type', 'key'],
+          properties: { type: { type: 'string', enum: [...entry.types] }, key: { type: 'string', minLength: 1 } },
+        },
+      ],
+    };
+  }
+  throw new TypeError(`A followed setting "${entry.key}" has a kind no action parameter is derived for: ${entry.kind}`);
+}
+
+/** The followed settings of an analysis without options as its `set` action's parameters, by the analysis's name. */
+const FOLLOWED_PARAMS = new Map(ANALYSIS_MODES.filter(mode => mode.follows !== undefined)
+  .map(mode => [mode.name, Object.fromEntries(mode.follows.map(entry => [entry.key, followedParamSchema(entry)]))]));
+
+/**
+ * The stored arrays the settings of one analysis name, as a state holds
+ * them (`settings` of the `analysis` value's record of it): an analysis
+ * with options by the schema its `set` action writes them with, one that
+ * follows its settings by what it says of them (`follows`).
+ *
+ * @param {object} mode - An entry of `ANALYSIS_MODES`
+ * @param {any} settings
+ * @returns {Array<{slot: string, key: string}>}
+ */
+function arraysOfSettings(mode, settings) {
+  if (settings === null || typeof settings !== 'object') return [];
+  if (mode.options !== null) {
+    const options = settings.options;
+    return options === null || typeof options !== 'object' ? [] : arraysNamed({ params: OPTIONS_SCHEMAS.get(mode.name) }, options);
+  }
+  // A settings record that lacks what the analysis says of it names nothing.
+  const held = {};
+  for (const entry of mode.follows) {
+    try { held[entry.key] = entry.held(settings); } catch { return []; }
+  }
+  return arraysNamed({ params: { type: 'object', properties: FOLLOWED_PARAMS.get(mode.name) } }, held);
+}
+
+/**
+ * The record the `analysis` value holds of an analysis where an action names it (the panel's, or a window that shows it).
+ *
+ * @param {any} value
+ * @param {{id: string}} mode
+ * @param {'panel'|number} [where]
+ */
+function heldAt(value, mode, where = 'panel') {
+  if (value === null || typeof value !== 'object') return undefined;
+  if (where === 'panel') return value.docked?.modes?.[mode.id];
+  const held = value.windows?.[where - 1];
+  return held?.modeId === mode.id ? held : undefined;
+}
+
+/**
+ * The stored arrays an analysis is run on: the ones its options name in the
+ * settings the run finds (`analysis` value: the panel's, or a window's). A
+ * run names no array in its own parameters: what it computes on was chosen
+ * by the steps before it.
+ *
+ * @param {{analysis: string, in?: 'panel'|number}} params
+ * @param {(domain: string) => any} before - The `analysis` value as the run found it
+ * @returns {Array<{slot: string, key: string}>}
+ */
+function arraysRunOn(params, before) {
+  const mode = ANALYSIS_MODES.find(each => each.name === params.analysis);
+  return mode === undefined ? [] : arraysOfSettings(mode, heldAt(before('analysis'), mode, params.in)?.settings);
+}
+
+/**
+ * The stored arrays a step makes an analysis compute on beyond those its
+ * parameters name: an analysis that follows its settings (Quick, Detailed)
+ * computes on the settings it has when it is opened, given pages or copied
+ * into a window. One with options computes on Run alone (`arraysRunOn`), so
+ * opening it or choosing its pages names nothing.
+ *
+ * @param {string} name - The analysis, by its action name
+ * @param {'panel'|number|undefined} where
+ * @param {(domain: string) => any} before
+ */
+function arraysFollowed(name, where, before) {
+  const mode = ANALYSIS_MODES.find(each => each.name === name);
+  return mode?.follows === undefined ? [] : arraysOfSettings(mode, heldAt(before('analysis'), mode, where)?.settings);
+}
+
+/** `arraysFollowed` of the analysis a window shows (`analysis.window.copy`: the copy computes on its settings). */
+function arraysFollowedInWindow(window, before) {
+  const modeId = before('analysis')?.windows?.[window - 1]?.modeId;
+  const mode = ANALYSIS_MODES.find(each => each.id === modeId);
+  return mode === undefined ? [] : arraysFollowed(mode.name, window, before);
+}
+
 function perAnalysisActions(mode) {
-  const optionsSchema = optionsParamSchema(mode.options);
+  const optionsSchema = OPTIONS_SCHEMAS.get(mode.name);
   return [
     defineAction({
       type: `analysis.${mode.name}.set`,
@@ -466,23 +630,28 @@ function perAnalysisActions(mode) {
 export const analysisActions = Object.freeze([
   defineAction({
     type: 'analysis.open',
+    // 2: the rows of Compute (a family of methods, the list of what was computed) can be opened too.
+    version: 2,
+    upgrade: { 1: params => params },
     title: 'Open an analysis',
-    summary: `Show an analysis in the ${PANEL} panel, or open it in a new floating window with the panel's settings.`,
+    summary: `Show an analysis or a row of Compute in the ${PANEL} panel, or open an analysis in a new floating window with the panel's settings.`,
     group: 'Analysis',
     params: {
       type: 'object', additionalProperties: false, required: ['analysis'],
       properties: {
-        analysis: ANALYSIS,
+        analysis: PANEL_ROW,
         window: { type: 'boolean', default: false, description: 'Open it in a new floating window.' },
       },
     },
     touches: ['analysis', 'layout'],
     // Its opening settings, and Quick's and Detailed's first result.
     reads: [...RESULT_INPUTS, 'active-field'],
+    // Opened in the panel or copied into a window, an analysis that follows its settings computes on them.
+    names: (params, before) => arraysFollowed(params.analysis, 'panel', before),
     effect: 'state',
     describe: (params, outcome, quote = PLAIN_QUOTE) => (params.window
-      ? `Opened ${titleOf(params.analysis)} in window ${quote.bare(outcome?.window ?? 'new')}`
-      : `Opened ${titleOf(params.analysis)}`),
+      ? `Opened ${rowTitleOf(params.analysis)} in window ${quote.bare(outcome?.window ?? 'new')}`
+      : `Opened ${rowTitleOf(params.analysis)}`),
     code: params => `open_analysis(${JSON.stringify(params.analysis)}${params.window ? ', window=True' : ''})`,
   }),
   defineAction({
@@ -512,6 +681,7 @@ export const analysisActions = Object.freeze([
     },
     touches: ['analysis'],
     reads: RESULT_INPUTS,
+    names: (params, before) => arraysFollowed(params.analysis, params.in, before),
     effect: 'state',
     describe: (params, outcome, quote = PLAIN_QUOTE) => `Chose ${params.pages.length === 0 ? 'no pages' : params.pages.map(quote.bare).join(', ')} for ${titleOf(params.analysis)}${where(params, quote)}`,
     code: params => `analysis_pages(${JSON.stringify(params.analysis)}, ${JSON.stringify(params.pages)}${whereCode(params)})`,
@@ -523,17 +693,7 @@ export const analysisActions = Object.freeze([
     group: 'Analysis',
     params: {
       type: 'object', additionalProperties: false,
-      properties: {
-        in: WHERE,
-        categorical: {
-          type: 'array', uniqueItems: true, items: { type: 'string', minLength: 1 },
-          description: 'Categorical columns of the cells, by name (their composition).',
-        },
-        continuous: {
-          type: 'array', uniqueItems: true, items: { type: 'string', minLength: 1 },
-          description: 'Continuous columns of the cells, by name (their statistics).',
-        },
-      },
+      properties: { in: WHERE, ...FOLLOWED_PARAMS.get('quick') },
       examples: [{ categorical: ['cell_type'] }],
     },
     touches: ['analysis'],
@@ -558,19 +718,7 @@ export const analysisActions = Object.freeze([
       type: 'object', additionalProperties: false,
       properties: {
         in: WHERE,
-        variable: {
-          description: 'What to plot: a column of the cells (categorical_obs, continuous_obs) or a gene (gene_expression) by name, or null for nothing.',
-          oneOf: [
-            { type: 'null' },
-            {
-              type: 'object', additionalProperties: false, required: ['type', 'key'],
-              properties: {
-                type: { type: 'string', enum: ['categorical_obs', 'continuous_obs', 'gene_expression'] },
-                key: { type: 'string', minLength: 1 },
-              },
-            },
-          ],
-        },
+        ...FOLLOWED_PARAMS.get('detailed'),
         plot: { type: 'string', minLength: 1, description: 'The plot, by its id as the Plot select offers it for the variable\'s kind.' },
         plot_options: {
           type: 'array', minItems: 1,
@@ -628,6 +776,7 @@ export const analysisActions = Object.freeze([
     },
     touches: ['analysis'],
     reads: RESULT_INPUTS,
+    names: arraysRunOn,
     rerun: true,
     effect: 'state',
     describe: (params, outcome, quote = PLAIN_QUOTE) => `Ran ${titleOf(params.analysis)}${where(params, quote)}`,
@@ -660,6 +809,7 @@ export const analysisActions = Object.freeze([
     params: { type: 'object', additionalProperties: false, required: ['window'], properties: { window: WINDOW } },
     touches: ['analysis', 'layout'],
     reads: RESULT_INPUTS,
+    names: (params, before) => arraysFollowedInWindow(params.window, before),
     effect: 'state',
     describe: (params, outcome, quote = PLAIN_QUOTE) => `Copied window ${quote.bare(params.window)}${outcome?.window === undefined ? '' : ` to window ${quote.bare(outcome.window)}`}`,
     code: params => `copy_analysis_window(${params.window})`,

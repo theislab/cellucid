@@ -11,14 +11,15 @@ const WIDE = { width: 1440, height: 900 };
 
 function geometry(page) {
   return page.evaluate(() => {
-    const root = getComputedStyle(document.documentElement);
+    // The width the dock publishes, as the canvas reads it (`app/ui/core/published-lengths.js`).
+    const published = getComputedStyle(document.querySelector('#glcanvas'));
     const dock = document.querySelector('#agent-dock');
     const panel = dock.getBoundingClientRect();
     const canvas = document.querySelector('#glcanvas').getBoundingClientRect();
     const notifications = document.querySelector('.notification-center')?.getBoundingClientRect() ?? null;
     return {
       layout: dock.dataset.layout,
-      inset: parseFloat(root.getPropertyValue('--agent-panel-inline-size')),
+      inset: parseFloat(published.getPropertyValue('--agent-panel-inline-size')),
       panelLeft: panel.left,
       panelWidth: panel.width,
       panelTop: panel.top,

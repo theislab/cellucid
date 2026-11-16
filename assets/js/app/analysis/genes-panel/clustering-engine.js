@@ -5,7 +5,7 @@
  * and its groups (columns), by correlation, Euclidean or cosine distance with
  * average, complete or single linkage.
  *
- * The work runs in the analysis workers (compute/hierarchical-clustering.js):
+ * The work runs in the analysis workers (operations/hierarchical-clustering.js):
  * the condensed distance matrix is computed in disjoint blocks of rows, one
  * per worker, and the merges are found in one worker from those blocks, which
  * are moved between threads, never copied. This thread only validates the
@@ -30,12 +30,12 @@ import {
   transposeMatrix
 } from '../shared/matrix-utils.js';
 import { isFiniteNumber } from '../shared/number-utils.js';
-import { getComputeManager } from '../compute/compute-manager.js';
-import { OperationType } from '../compute/operations.js';
+import { getComputeManager } from '../operations/compute-manager.js';
+import { OperationType } from '../operations/operations.js';
 import {
   clusteringWorkingSetBytes,
   condensedRowRanges
-} from '../compute/hierarchical-clustering.js';
+} from '../operations/hierarchical-clustering.js';
 import { analysisWorkerCount } from '../shared/performance-config.js';
 import { throwIfAborted } from '../../../utils/abort.js';
 import { DEFAULTS, ANALYSIS_PHASES } from './constants.js';
@@ -261,7 +261,7 @@ export class ClusteringEngine {
    * Cluster the items (rows) of a row-major matrix in the analysis workers:
    * distance blocks on every worker, then the merges in one.
    *
-   * @param {import('../compute/compute-manager.js').ComputeManager} computeManager
+   * @param {import('../operations/compute-manager.js').ComputeManager} computeManager
    * @param {Float32Array} values - Items × features, finite
    * @param {number} nItems - At least 2
    * @param {number} nFeatures

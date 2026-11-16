@@ -350,7 +350,7 @@ test('a DE run reports the family it corrected over: untested genes are not in i
       return { fieldIndex: 0, values: columns[gene], owned: false };
     },
   };
-  const { computeDifferentialOfColumns, setTwoGroupContext } = await import('../assets/js/app/analysis/compute/operation-handlers.js');
+  const { computeDifferentialOfColumns, setTwoGroupContext } = await import('../assets/js/app/analysis/operations/operation-handlers.js');
   analysis._getComputeManager = async () => ({
     selectBackend: () => 'cpu',
     async broadcast(operation, payloadFor) {

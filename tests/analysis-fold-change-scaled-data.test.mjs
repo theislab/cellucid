@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { computeDifferential } from '../assets/js/app/analysis/compute/operation-handlers.js';
+import { computeDifferential } from '../assets/js/app/analysis/operations/operation-handlers.js';
 
 const ramp = (start, length = 20, step = 0.01) =>
   Float32Array.from({ length }, (_, index) => start + index * step);
@@ -56,7 +56,7 @@ test('marker worker fold change on scaled data matches DE and keeps its sign', a
   const messages = [];
   globalThis.self = { postMessage: message => messages.push(message) };
   try {
-    await import('../assets/js/app/analysis/compute/data-worker.js?scaled-fold-change');
+    await import('../assets/js/app/worker-pool/pool-worker.js?scaled-fold-change');
     const runWorker = (type, payload, requestId) => {
       globalThis.self.onmessage({ data: { type, payload, requestId } });
       const message = messages.at(-1);
@@ -106,7 +106,7 @@ test('marker worker fold change on scaled data matches DE and keeps its sign', a
 });
 
 test('markers against a reference group shift a stored fold change by the two groups\' minimum, as DE does', async () => {
-  const { createGroupingContext, geneSampleOf, groupMarkers } = await import('../assets/js/app/analysis/compute/gene-statistics.js');
+  const { createGroupingContext, geneSampleOf, groupMarkers } = await import('../assets/js/app/analysis/operations/gene-statistics.js');
   // Scaled data: group 2 (not compared) holds the lowest value.
   const a = ramp(-0.5);
   const b = ramp(0.2);
@@ -153,7 +153,7 @@ test('log1p fold change of means past expm1 overflow is the formula\'s finite va
 });
 
 test('log1p fold change below overflow keeps scanpy\'s formula exactly, and the log-space form meets it at the boundary', async () => {
-  const { foldChangeOfMeans } = await import('../assets/js/app/analysis/compute/gene-statistics.js');
+  const { foldChangeOfMeans } = await import('../assets/js/app/analysis/operations/gene-statistics.js');
   for (const [a, b] of [[2.5, 0.1], [0, 0], [300, 1], [709, 0.5], [0.3, 709.7]]) {
     assert.equal(
       foldChangeOfMeans(a, b, 0, LOG1P),
@@ -172,7 +172,7 @@ test('log1p fold change below overflow keeps scanpy\'s formula exactly, and the 
 });
 
 test('markers and pseudobulk take the same finite log1p fold change past overflow', async () => {
-  const { createGroupingContext, geneSampleOf, groupMarkers } = await import('../assets/js/app/analysis/compute/gene-statistics.js');
+  const { createGroupingContext, geneSampleOf, groupMarkers } = await import('../assets/js/app/analysis/operations/gene-statistics.js');
   const { pseudobulkLimma } = await import('../assets/js/app/analysis/stats/pseudobulk.js');
   const a = perMillion(30, 760, 1118, 0);
   const b = perMillion(30, 252, 450, 2);

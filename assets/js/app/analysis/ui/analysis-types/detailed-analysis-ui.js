@@ -177,6 +177,9 @@ export class DetailedAnalysisUI extends BaseAnalysisUI {
     this._controlsContainer.className = 'detailed-analysis-controls';
     this._container.appendChild(this._controlsContainer);
 
+    // A variable the dataset no longer holds is said here, under the controls.
+    this._container.appendChild(this._getGoneLine().root);
+
     // The running, canceled or failed state of the plot's job.
     this._container.appendChild(this._getJobStatusView().root);
 
@@ -205,6 +208,10 @@ export class DetailedAnalysisUI extends BaseAnalysisUI {
    */
   _renderControls() {
     this._controlsContainer.innerHTML = '';
+    // The variable plotted is one the dataset no longer holds: kept, and said until another is chosen.
+    const gone = this._goneVariable();
+    if (gone === null) this._getGoneLine().set();
+    else this._getGoneLine().set(this._goneWords({ control: 'Variable' }), `${this._goneText([gone])} Choose another variable.`);
 
     // No dataset open: said as every analysis says it (`validateDataRequirements`).
     const data = this.validateDataRequirements();
@@ -319,6 +326,39 @@ export class DetailedAnalysisUI extends BaseAnalysisUI {
     const { type, variable } = this._currentConfig.dataSource;
     if (shown.type === type && shown.variable === variable) return;
     this._variableSelector.setSelectedVariable(type, variable);
+  }
+
+  /**
+   * The variable plotted when the open dataset no longer holds it (a
+   * computed column removed since, a state put back onto a dataset without
+   * it), else null. A gene is judged once the gene names are read.
+   * @returns {string|null}
+   * @private
+   */
+  _goneVariable() {
+    const { type, variable } = this._currentConfig.dataSource;
+    if (!type || !variable) return null;
+    if (type === 'gene_expression' && this.dataLayer.state?.areGenesPending?.() === true) return null;
+    return this._hasField(type, variable) ? null : variable;
+  }
+
+  /** Nothing is plotted of a variable the dataset no longer holds: the controls say so. @override */
+  _canRunAnalysis() {
+    return super._canRunAnalysis() && this._goneVariable() === null;
+  }
+
+  /**
+   * The fields changed: the selector offers the fields there are now, and a
+   * field plotted is plotted again (another column may be under its key, or
+   * none), where it can draw (`_runAnalysisIfValid`).
+   * @override
+   */
+  onFieldsChanged() {
+    if (this._isDestroyed || !this._controlsContainer) return;
+    this._variableSelector?.refresh();
+    this._renderControls();
+    const { type, variable } = this._currentConfig.dataSource;
+    if (variable && type !== 'gene_expression') this._scheduleUpdate();
   }
 
   /**

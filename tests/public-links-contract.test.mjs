@@ -171,9 +171,7 @@ test('a linked compressed copy is downloaded once, decompressed as it arrives, a
   const { describeRemoteFile } = await import('../assets/js/data/sources/remote-file.js');
   const { wholeFileOf } = await import('../assets/js/data/whole-download.js');
   const disk = opfsOnDisk({ handles: 'page' });
-  const navigator = globalThis.navigator;
-  Object.defineProperty(globalThis, 'navigator', { value: { ...navigator, storage: disk.environment.navigator.storage, locks: disk.environment.navigator.locks }, configurable: true });
-  t.after(() => Object.defineProperty(globalThis, 'navigator', { value: navigator, configurable: true }));
+  t.after(disk.installAsGlobal());
   const plain = await readyBytes();
   const bytes = await gzipped(plain);
   const url = 'https://ftp.example.org/geo/GSE1_ready.h5ad.gz';
@@ -243,9 +241,7 @@ test('a GitHub file whose parts this browser keeps is not head-read again on a l
   const { HEAD_BYTES } = await import('../assets/js/formats/io/byte-source.js');
   const github = (await import('../assets/js/data/sources/providers/github.js')).default;
   const disk = opfsOnDisk({ handles: 'page' });
-  const navigator = globalThis.navigator;
-  Object.defineProperty(globalThis, 'navigator', { value: { ...navigator, storage: disk.environment.navigator.storage, locks: disk.environment.navigator.locks }, configurable: true });
-  t.after(() => Object.defineProperty(globalThis, 'navigator', { value: navigator, configurable: true }));
+  t.after(disk.installAsGlobal());
   const commit = '3'.repeat(40);
   const size = 300_000;
   const ranges = [];
@@ -281,9 +277,7 @@ test('a Zenodo file whose parts this browser keeps is not head-read again beside
   const { keepDownload } = await import('../assets/js/data/anndata/transcode/space.js');
   const zenodo = (await import('../assets/js/data/sources/providers/zenodo.js')).default;
   const disk = opfsOnDisk({ handles: 'page' });
-  const navigator = globalThis.navigator;
-  Object.defineProperty(globalThis, 'navigator', { value: { ...navigator, storage: disk.environment.navigator.storage, locks: disk.environment.navigator.locks }, configurable: true });
-  t.after(() => Object.defineProperty(globalThis, 'navigator', { value: navigator, configurable: true }));
+  t.after(disk.installAsGlobal());
   const size = 900_000;
   const requests = [];
   const realFetch = globalThis.fetch;
@@ -782,6 +776,7 @@ test('a write the storage reports whole and keeps in part is refused as the full
   t.after(disk.cleanup);
   const wrap = keepingAtMost(4096);
   const environment = {
+    ...disk.environment,
     navigator: {
       storage: { ...disk.environment.navigator.storage, getDirectory: async () => wrap(await disk.environment.navigator.storage.getDirectory()) },
       locks: disk.environment.navigator.locks,

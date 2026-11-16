@@ -558,7 +558,7 @@ test('a share chosen after every cell was open is held to the sample every cell\
 
 import { cellsReadFor, fillUnread, geneSampleUse, maskReadFor } from '../assets/js/app/analysis/shared/gene-sample-cells.js';
 import { describeOpenCellChoice } from '../assets/js/app/analysis/shared/open-cell-choice.js';
-import { geneMomentsOf } from '../assets/js/app/analysis/compute/operation-handlers.js';
+import { geneMomentsOf } from '../assets/js/app/analysis/operations/operation-handlers.js';
 import { MultiVariableAnalysis } from '../assets/js/app/analysis/stats/multi-variable-analysis.js';
 import { createCellIdentity } from '../assets/js/data/cell-identity.js';
 import { collectViewFilters } from '../assets/js/app/state/managers/filter-manager.js';

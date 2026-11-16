@@ -43,6 +43,11 @@
  *    their quantiles, the field shown is loaded again if it had to be
  *    released, analyses mark their results stale (their inputs changed),
  *    the notebook hears the cells now open, and the Dataset box the count.
+ *    Then the surfaces of the view in focus are drawn again
+ *    (`refreshView`: the legend, the Color by menus): the state colors the
+ *    view and tells no control, so its legend counts the cells open now and
+ *    names the field shown again before the resize ends, as `color.by`
+ *    draws them.
  *
  * A new set of cells (another method or seed, or cells not first in the
  * open order) is shown as a new reading by the caller (`resize` answers
@@ -133,6 +138,7 @@ function requireAddedRows(read, added, dimensionOf) {
  *     completeMappingCandidates: () => void,
  *     adoptMetadata: (metadata: Object) => void,
  *     afterResize: () => Promise<void>,
+ *     refreshView: () => void,
  *   },
  *   notify?: (text: string, options?: {level?: 'info'|'warning', action?: {label: string, run: () => void}, details?: string}) => void,
  *   onProgress?: (progress: {cells: number, target: number, chunked: boolean}|null) => void,
@@ -426,7 +432,7 @@ export function createOpenCellsResize({ state, viewer, runtime, notify = () => {
         for (const reason of lost) notify(`Not kept after the cells changed — ${reason}`);
       }));
     }
-    await Promise.all(followUps);
+    await Promise.all(followUps).finally(() => runtime.refreshView());
     for (const [layoutKey, reason] of unusable) {
       notify(`The embedding "${layoutKey}" ${reason} among the cells added: it cannot be shown on the cells open now.`);
     }

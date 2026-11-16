@@ -18,8 +18,20 @@
  * directory's files are (their names, the manifest's fields, the digests it
  * is filed under, the tables of page checksums, a journal's records) is
  * decided by `kept-format.js` and `kept-journal.js`; this module keeps the
- * directories: it writes and reads them with those, under locks, within
- * the browser's quota.
+ * directories: it writes and reads them with those, under locks
+ * (`../../kept/locks.js`), within the browser's quota (`../../kept/room.js`),
+ * and records each in the catalog of kept data (`../../kept/catalog.js`).
+ *
+ * **The catalog.** Every kept directory has one record there, written with
+ * the manifest that completes it, and an intent written before its first
+ * byte (`catalog.begin`). Every question about what is kept is answered
+ * from the records: what is kept of a file (`findKeptStores`), of another
+ * version of it (`forgetOtherVersions`, `keptAtAddress`), what the Stored
+ * dialog lists (`listKeptStores`), what makes room. No function here lists
+ * the directories, and none reads a manifest but that of a directory it is
+ * about to use (the manifest stays its directory's own check). A realm
+ * whose catalog does not last (no IndexedDB) keeps nothing in the storage:
+ * what it reads is kept in memory, for the tab.
  *
  * **Code fingerprints.** Every manifest is stamped with the code
  * fingerprint of its kind (`codeFingerprintOf`): a digest of the code that
@@ -45,25 +57,24 @@
  *   directory is never removed.
  * - A directory nobody holds is removed when it is incomplete (a closed or
  *   crashed tab's pass, a canceled one), kept for one tab only, or stamped
- *   by other code: when the app starts
- *   (`sweepAbandonedTranscodes`), before a new pass begins, and at once
- *   after a canceled pass (`removeTranscodedStore`, which waits for the
- *   stopped worker's lock to go).
- * - Room is made under the browser's real quota
- *   (`navigator.storage.estimate()`, read when a pass starts): when a
- *   payload of a pass does not fit in what the browser said was left, less
- *   what the pass wrote since, the kept directories nobody holds are
- *   removed, the cheapest to make again first (a gene index run before a
- *   converted store or a download: `rebuildRank`), least recently used
- *   first among those (each records when it was last opened, `used`), until
- *   what they freed makes it fit; only then is the pass refused as
- *   storage-full. A copy kept only to spare later work (a gene index run,
- *   `optional`) removes only copies as cheap to make again, never a
- *   converted store; work under way (a pass, a download, a gene index being
- *   built: `column-store-placement.js`) removes any. There is no other
- *   bound.
+ *   by other code: by the page when it idles (`room.js` `collectKept`,
+ *   from the intents closed tabs left), and at once after a canceled pass
+ *   (`removeTranscodedStore`, which waits for the stopped worker's lock to
+ *   go).
+ * - Room is made under the browser's real quota (`room.js`): when a
+ *   payload of a pass does not fit in what the browser's estimate said was
+ *   left, less what the pass wrote since, the copies that only spare later
+ *   work (gene index runs, downloaded parts) that nobody holds make room,
+ *   and the write is made; a write the browser refuses is the limit
+ *   (`quotaError`), for which whoever runs the pass makes room in full
+ *   order (`makeRoom`: the cheapest to make again first, least recently
+ *   used among those) and runs it once more. A copy kept only to spare
+ *   later work (a gene index run, `optional`) removes only copies as cheap
+ *   to make again, never a converted store; work under way (a pass, a
+ *   download, a gene index being built: `column-store-placement.js`)
+ *   removes any. There is no other bound.
  * - `listKeptStores` lists what is kept for later visits, an item per
- *   converted store, download and gene index, each with what its manifest's
+ *   converted store, download and gene index, each with what its record's
  *   `about` says it is (the file's name and host, never a link:
  *   `kept-format.js` `keptAbout`), its size, when it was last opened and whether an open tab
  *   uses it; `removeKeptStores` removes the items chosen, or everything, that
@@ -95,13 +106,18 @@ import { addressOf, fileIdentityOf, persistsAcrossVisits } from '../../sources/i
 import { ARRAY_PIECE_BYTES } from '../../../utils/large-arrays.js';
 import { allocateTypedArray } from '../../sparse-column-index.js';
 import { KeptBytesMissing, readWhole, requireHeld, writeAt, writeWhole } from '../../../formats/io/sync-access.js';
-import { createListenerSet } from '../../../utils/listener-set.js';
 import { openFileWritable } from '../../../utils/file-writable.js';
+import { keptCatalog } from '../../kept/catalog.js';
+import { heldLocks, holdLock, holdShared, isHeld, isHeldHere, storageRoot, writingLock } from '../../kept/locks.js';
+import {
+  OPTIONAL_COPY_RANK, forgetKept, makeRoom, makeRoomByEstimate, reconcileNames, registerKeptPlace, removeKept, removeKeptNow, storageLeft, sweepPending,
+  writtenByOtherCode,
+} from '../../kept/room.js';
 import { KEPT_CODE_FINGERPRINTS } from './kept-code-fingerprints.js';
 import {
-  DERIVED, DOWNLOADED, JOURNAL, LAST_USED, MANIFEST,
-  checkTableFile, checkTableFrom, checkTables, directoryFor, directoryPrefix, downloadIdentity, fileFields,
-  identityDigest, keptAbout, keptManifest, namedForAddress, pageChecked,
+  DERIVED, DOWNLOADED, JOURNAL, MANIFEST,
+  checkTableFile, checkTableFrom, checkTables, directoryFor, downloadIdentity, fileFields,
+  identityDigest, keptAbout, keptManifest, pageChecked,
 } from './kept-format.js';
 import {
   absentRecord, confirmedRecord, isJournal, journalSaid, objectRecord, parseKeptJournal, rangeRecord,
@@ -147,19 +163,35 @@ export function codeFingerprintOf(manifest) {
   return manifest?.kind === 'parts' ? KEPT_CODE_FINGERPRINTS.parts : KEPT_CODE_FINGERPRINTS.store;
 }
 
-function lockName(directory) {
-  return `${TRANSCODED_DIRECTORY}/${directory}`;
+/** The path of a kept directory from the storage's root: what its record, and the lock of whoever uses it, are named by. */
+const pathOf = directory => `${TRANSCODED_DIRECTORY}/${directory}`;
+
+/**
+ * The directory kept directories live in, or null where nothing is kept in
+ * the storage: no OPFS here, or a catalog that does not last (no IndexedDB:
+ * no later visit, and no other thread of this one, would know of what is
+ * written). `create`: made when it is not there.
+ */
+async function parentDirectory(environment, create) {
+  if (!(await keptCatalog(environment).lasts())) return null;
+  const root = await storageRoot(environment);
+  if (root === null) return null;
+  try {
+    return await root.getDirectoryHandle(TRANSCODED_DIRECTORY, { create });
+  } catch {
+    return null;
+  }
 }
 
 /**
  * Whether anything is kept in this browser of the file at `address` (an
  * identity without its version: `{kind: 'remote', key}`), of any version,
- * from the directory names alone (nothing is read or held). A hint, not a
+ * from the catalog alone (nothing is read or held). A hint, not a
  * promise: what is kept is checked when it is used. Opening a remote file
  * asks it before probing the file (`data/sources/remote-file.js`): when
  * something is kept, the probe asks only for the version, and the file's
  * first bytes come from what is kept when the version is the same. False
- * without OPFS; never throws.
+ * where nothing is kept; never throws.
  *
  * @param {Object|null} address
  * @param {Object} [environment]
@@ -169,12 +201,8 @@ export async function keptAtAddress(address, environment = globalThis) {
   try {
     const at = addressOf(address);
     if (at === null) return false;
-    const digest = await identityDigest(at);
-    const root = await opfsRoot(environment);
-    const parent = root === null ? null : await parentDirectory(root, false);
-    if (parent === null) return false;
-    for (const { name } of await directoriesOf(parent)) if (namedForAddress(name, digest)) return true;
-    return false;
+    const catalog = keptCatalog(environment);
+    return (await catalog.lasts()) && await catalog.hasAddress(await identityDigest(at));
   } catch {
     return false;
   }
@@ -187,36 +215,6 @@ export async function keptAtAddress(address, environment = globalThis) {
  * stores.
  */
 export const THIS_TAB = createOpaqueId();
-
-/** The storage this browser says it has left, in bytes, or null. */
-async function storageLeft(environment) {
-  try {
-    const estimate = await environment.navigator?.storage?.estimate?.();
-    if (!estimate || !(estimate.quota > 0)) return null;
-    return Math.max(0, estimate.quota - (estimate.usage ?? 0));
-  } catch {
-    return null;
-  }
-}
-
-/**
- * The error a pass stops with when the browser's storage is full: `madeRoom`
- * once the kept files nobody holds were removed for it (else a later step
- * may still remove them and try again: `session.js`).
- */
-export function storageFullError(needed, left, { madeRoom = true } = {}) {
-  const error = new Error(
-    `This browser's storage has room for ${formatBytes(left)} more` +
-    `${madeRoom ? ', after removing every file kept from an earlier opening that no tab has open,' : ''} ` +
-    `and this object needs more than that (${formatBytes(needed)} so far). ` +
-    'Close other tabs with a file read whole open, free space on the disk, or write the object as a ' +
-    'Cellucid-ready AnnData once (cellucid.prepare() in Python, cellucid_prepare() in R) and open that, ' +
-    'which is read in place.'
-  );
-  error.code = 'UNSUPPORTED';
-  error.details = { explained: true, reason: 'storage-full', written: needed };
-  return error;
-}
 
 /**
  * The error a pass stops with when a write is refused for the site's quota
@@ -238,48 +236,6 @@ function quotaError(error, written, { freed = null } = {}) {
   return full;
 }
 
-async function opfsRoot(environment) {
-  const storage = environment?.navigator?.storage;
-  if (typeof storage?.getDirectory !== 'function') return null;
-  try {
-    return await storage.getDirectory();
-  } catch {
-    return null;
-  }
-}
-
-async function parentDirectory(root, create) {
-  try {
-    return await root.getDirectoryHandle(TRANSCODED_DIRECTORY, { create });
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Hold a Web Lock until the returned `release()` is called: resolves once it
- * is granted, and rejects with the browser's reason when the request is
- * refused (a document that is not fully active, a context denied storage),
- * so the caller keeps its data in memory instead of waiting forever. Where
- * there are no Web Locks, nothing is held.
- *
- * @param {LockManager|undefined} locks
- * @param {string} name
- * @param {LockOptions} [options]
- * @returns {Promise<() => void>}
- */
-export function holdLock(locks, name, options = {}) {
-  if (typeof locks?.request !== 'function') return Promise.resolve(() => {});
-  return new Promise((granted, refused) => {
-    locks.request(name, options, () => new Promise(release => granted(release))).catch(refused);
-  });
-}
-
-/** Hold a shared lock on one directory until `release()` is called (`holdLock`). */
-function holdShared(locks, directory) {
-  return holdLock(locks, lockName(directory), { mode: 'shared' });
-}
-
 /** A directory's manifest, or null when it has none that reads (an incomplete pass). */
 async function manifestOf(folder) {
   try {
@@ -288,16 +244,6 @@ async function manifestOf(folder) {
     return manifest !== null && typeof manifest === 'object' ? manifest : null;
   } catch {
     return null;
-  }
-}
-
-/** When a directory was last opened (ms since the epoch); 0 when it does not say. */
-async function lastUsedOf(folder) {
-  try {
-    const value = Number(await (await (await folder.getFileHandle(LAST_USED)).getFile()).text());
-    return Number.isFinite(value) ? value : 0;
-  } catch {
-    return 0;
   }
 }
 
@@ -363,8 +309,9 @@ async function readChecks(folder, checks, name, size) {
 
 /**
  * A kept blob read only through its page checksums: a read of damaged bytes
- * fails (`KeptCopyDamage`), and the directory loses its manifest, so it is
- * removed once nobody holds it and the file is read again on its next open.
+ * fails (`KeptCopyDamage`), and the directory is forgotten (`forget`: its
+ * record goes), so it is removed once nobody holds it and the file is read
+ * again on its next open.
  */
 function checkedBlob(file, sums, label, forget) {
   const reader = blobReader(file);
@@ -378,89 +325,19 @@ function checkedBlob(file, sums, label, forget) {
 const keptLabel = manifest => (manifest?.kind === 'download' ? 'A file downloaded whole'
   : manifest?.kind === 'parts' ? 'The downloaded parts of a file' : 'The converted copy of a file');
 
-/**
- * Record that a directory was opened now (for least-recently-used removal),
- * once no read of its files runs (`rewritingFiles`): the Stored listing
- * reads this file from the page while a reader's opening writes it. Never
- * throws.
- */
-async function touch(folder, locks) {
-  try {
-    await rewritingFiles(locks, folder.name, () => writeSmallFile(folder, LAST_USED, new TextEncoder().encode(String(Date.now()))));
-  } catch {
-    // Another tab writing it at the same moment: its time stands.
-  }
-}
-
 /** Whether a manifest is one this code wrote (its code fingerprint) and keeps for later visits. */
 function keptForLater(manifest) {
   return manifest !== null && manifest.codeFingerprint === codeFingerprintOf(manifest) && manifest.persist === true;
 }
 
-/**
- * Run `remove` on a directory only if nobody holds it (ifAvailable grants
- * the lock only then); true when it ran.
- */
-async function whileUnheld(locks, name, remove) {
-  if (typeof locks?.request !== 'function') return false;
-  let ran = false;
-  await locks.request(lockName(name), { ifAvailable: true }, async lock => {
-    if (lock === null) return;
-    ran = true;
-    await remove();
-  });
-  return ran;
+/** Remove a kept directory, record and bytes, whoever calls it having settled that nobody uses it. Never throws. */
+function removeDirectory(environment, name) {
+  return removeKeptNow(environment, pathOf(name));
 }
 
-/**
- * The lock a kept directory's files are read, removed and rewritten under:
- * shared by whoever reads them (the Stored listing, room making, a sweep, a
- * reader finding what is kept), exclusive for the removal of the directory
- * or of its manifest and for the rewrite of a file in place (its last-used
- * time, `touch`). A directory's own lock (`lockName`) says who uses it, and
- * a removal waits for nobody to: it is let go of while used. This one makes
- * a removal or a rewrite wait for the reads in flight, and a read for them:
- * WebKit logs a read of a file removed or rewritten after the read began as
- * a failed load ("WebKitBlobResource error 1", whatever the caller does
- * with the error). The Stored listing reads directories a reader's opening
- * removes, and the last-used time a later visit's reader writes as it
- * opens the directory is rewritten while the page reads it (a worker
- * rewriting a file through a synchronous access handle while the page
- * reads it makes WebKit refuse and log some reads without a lock, none
- * under this one; Chromium and Firefox refuse none either way: measured,
- * 23_decisions_partial_reading.md; the browser test is
- * `kept-parts.spec.mjs`). Taken after the
- * directory's own lock, never before, and held only for the reads, the
- * removal or the rewrite.
- */
-const filesOf = directory => `${directory}#files`;
-
-/** Run `read` of a kept directory's files while no removal of them runs. */
-function readingFiles(locks, name, read) {
-  if (typeof locks?.request !== 'function') return read();
-  return locks.request(lockName(filesOf(name)), { mode: 'shared' }, read);
-}
-
-/** Run `remove` (of a kept directory or its manifest) once no read of its files runs. */
-function removingFiles(locks, name, remove) {
-  if (typeof locks?.request !== 'function') return remove();
-  return locks.request(lockName(filesOf(name)), { mode: 'exclusive' }, remove);
-}
-
-/** Run `rewrite` (of one of a kept directory's files, in place) once no read of its files runs. */
-function rewritingFiles(locks, name, rewrite) {
-  if (typeof locks?.request !== 'function') return rewrite();
-  return locks.request(lockName(filesOf(name)), { mode: 'exclusive' }, rewrite);
-}
-
-/** Remove a kept directory, once no read of its files runs. Never throws. */
-function removeDirectory(parent, name, locks) {
-  return removingFiles(locks, name, () => parent.removeEntry(name, { recursive: true })).catch(() => {});
-}
-
-/** Remove a kept directory's manifest (it is forgotten), once no read of its files runs. Never throws. */
-function removeManifest(folder, name, locks) {
-  return removingFiles(locks, name, () => folder.removeEntry(MANIFEST)).catch(() => {});
+/** Remove a kept directory, record and bytes, if no tab uses it; whether it is gone. Never throws. */
+function removeIfUnheld(environment, name) {
+  return removeKept(environment, pathOf(name));
 }
 
 /** Every directory: its name and handle. */
@@ -469,18 +346,6 @@ async function directoriesOf(parent) {
   if (typeof parent.entries !== 'function') return found;
   for await (const [name, handle] of parent.entries()) if (handle.kind === 'directory') found.push({ name, folder: handle });
   return found;
-}
-
-/**
- * Remove every directory nobody holds that is not kept for later visits:
- * incomplete, kept for one tab, or stamped by other code.
- */
-async function removeAbandoned(parent, locks) {
-  if (typeof locks?.request !== 'function') return;
-  for (const { name, folder } of await directoriesOf(parent)) {
-    if (keptForLater(await readingFiles(locks, name, () => manifestOf(folder)))) continue;
-    await whileUnheld(locks, name, () => removeDirectory(parent, name, locks));
-  }
 }
 
 /**
@@ -495,122 +360,14 @@ function rebuildRank(manifest) {
   return manifest.kind === 'column-index' || manifest.kind === 'parts' ? 0 : 1;
 }
 
-/** The rank of what an optional copy may remove to make room for itself: other copies as cheap to make again. */
-export const OPTIONAL_COPY_RANK = 0;
-
-/**
- * Remove the kept directories nobody holds until they freed `deficit` bytes
- * (the sizes their manifests list) or none is left to remove: the cheapest
- * to make again first (`rebuildRank`), least recently opened first among
- * those, and none ranked above `upTo` (an optional copy makes room only from
- * copies as cheap as itself; work under way, from all). Returns the bytes
- * freed.
- */
-async function makeRoom(parent, environment, deficit, upTo = Infinity, { dryRun = false } = {}) {
-  if (!(deficit > 0)) return 0;
-  const locks = environment.navigator?.locks;
-  const candidates = [];
-  for (const { name, folder } of await directoriesOf(parent)) {
-    const candidate = await readingFiles(locks, name, async () => {
-      const manifest = await manifestOf(folder);
-      if (!keptForLater(manifest) || rebuildRank(manifest) > upTo) return null;
-      return { name, bytes: await directoryBytes(folder, manifest), rank: rebuildRank(manifest), used: await lastUsedOf(folder) };
-    });
-    if (candidate !== null) candidates.push(candidate);
-  }
-  candidates.sort((a, b) => a.rank - b.rank || a.used - b.used || (a.name < b.name ? -1 : 1));
-  let freed = 0;
-  for (const { name, bytes } of candidates) {
-    if (freed >= deficit) break;
-    const removed = dryRun
-      ? typeof locks?.request === 'function' && !(await isHeld(locks, name))
-      : await whileUnheld(locks, name, () => removeDirectory(parent, name, locks));
-    if (removed) freed += bytes;
-  }
-  return freed;
-}
-
-/**
- * Room for work the browser refused for its quota, made once: the kept
- * directories nobody holds are removed, cheapest to make again first and
- * least recently opened first among those (`makeRoom`), until they freed
- * `deficit` bytes (what the refused work had written: the browser does not
- * say how much more it needs, and the work needs at least that again). The
- * bytes freed; 0 when there was nothing to remove, or no OPFS.
- *
- * @param {Object} [environment]
- * @param {number} [deficit]
- * @param {{upTo?: number}} [options] - `upTo`: the costliest rank it may
- *   remove (`OPTIONAL_COPY_RANK` for an optional copy; every rank for work
- *   under way)
- * @returns {Promise<number>}
- */
-export async function makeRoomForRetry(environment = globalThis, deficit = Infinity, { upTo = Infinity } = {}) {
-  try {
-    const root = await opfsRoot(environment);
-    const parent = root === null ? null : await parentDirectory(root, false);
-    return parent === null ? 0 : await makeRoom(parent, environment, Math.max(1, deficit), upTo);
-  } catch {
-    return 0;
-  }
-}
-
-/**
- * The bytes `makeRoomForRetry` would free for `deficit` now, without
- * removing anything: what a plan of work (a gene index's placement, asked
- * before it is built) may count as free.
- *
- * @param {Object} [environment]
- * @param {number} [deficit]
- * @returns {Promise<number>}
- */
-export async function roomToMake(environment = globalThis, deficit = Infinity) {
-  try {
-    const root = await opfsRoot(environment);
-    const parent = root === null ? null : await parentDirectory(root, false);
-    return parent === null ? 0 : await makeRoom(parent, environment, Math.max(1, deficit), Infinity, { dryRun: true });
-  } catch {
-    return 0;
-  }
-}
-
-/**
- * Remove every transcoded directory nobody holds that is not kept for later
- * visits. Run when the app starts; never throws, and does nothing without
- * OPFS.
- *
- * @param {Object} [environment]
- */
-export async function sweepAbandonedTranscodes(environment = globalThis) {
-  try {
-    const root = await opfsRoot(environment);
-    if (root === null) return;
-    const parent = await parentDirectory(root, false);
-    if (parent === null) return;
-    await removeAbandoned(parent, environment.navigator.locks);
-  } catch {
-    // A storage failure leaves the directories for the next start.
-  }
-}
-
-/** Whether anybody holds a directory's lock. */
-async function isHeld(locks, name) {
-  if (typeof locks?.request !== 'function') return false;
-  let held = false;
-  await locks.request(lockName(name), { ifAvailable: true }, async lock => {
-    held = lock === null;
-  });
-  return held;
-}
-
 /**
  * The file a kept directory is of, as the Session panel counts files: a
  * converted store and the download it was converted from are one file, and
- * every run of one file's gene index is that file.
+ * every run of one file's gene index is that file (`source`, as its keeper
+ * says it; else the file it is filed under).
  */
-function fileOf(name, manifest) {
-  if (manifest === null) return `directory:${name}`;
-  return manifest.kind === 'download' || manifest.kind === 'column-index' || manifest.kind === 'parts' ? manifest.source : manifest.key;
+function fileOf(manifest) {
+  return manifest.kind === 'download' || manifest.kind === 'column-index' || manifest.kind === 'parts' ? manifest.source ?? manifest.fileKey : manifest.key;
 }
 
 /** What a kept item is, by its manifest's kind. */
@@ -642,18 +399,86 @@ const itemIdOf = manifest => `${itemKind(manifest)}:${manifest.key}`;
 /** The bytes every file a manifest lists takes. */
 const manifestBytes = manifest => Object.values(manifest.blobs ?? {}).reduce((sum, size) => sum + (Number(size) || 0), 0);
 
-/** The kept directories, each with its manifest; none without OPFS. */
-async function keptDirectories(environment) {
-  const root = await opfsRoot(environment);
-  const parent = root === null ? null : await parentDirectory(root, false);
-  if (parent === null) return { parent: null, entries: [] };
-  const entries = [];
-  const locks = environment.navigator?.locks;
-  for (const { name, folder } of await directoriesOf(parent)) {
-    entries.push({ name, folder, manifest: await readingFiles(locks, name, () => manifestOf(folder)) });
-  }
-  return { parent, entries };
+/** The code fingerprint a record of `kind` is stamped with by this code (`codeFingerprintOf`, by what the catalog calls the kind). */
+function fingerprintOfKind(kind) {
+  if (kind === 'gene-index') return KEPT_CODE_FINGERPRINTS.index;
+  if (kind === 'download') return KEPT_CODE_FINGERPRINTS.download;
+  return kind === 'parts' ? KEPT_CODE_FINGERPRINTS.parts : KEPT_CODE_FINGERPRINTS.store;
 }
+
+/**
+ * The catalog's record of a kept directory, from its manifest: what it is
+ * filed under, whether it lasts, what it takes and spares, what making it
+ * took (`costMs`: what making it again costs, null when not known), what
+ * may make room from it (`rebuildRank`) and what the Stored dialog lists
+ * it as.
+ *
+ * @param {string} directory
+ * @param {Object} manifest
+ * @param {{bytes: number, saves?: number|null, costMs?: number|null, now?: number}} measured
+ * @returns {import('../../kept/catalog.js').KeptRecord}
+ */
+export function recordOf(directory, manifest, { bytes, saves = savesOf(manifest), costMs = null, now = Date.now() }) {
+  return {
+    kind: itemKind(manifest),
+    id: directory,
+    path: pathOf(directory),
+    key: manifest.key,
+    fileKey: manifest.fileKey,
+    address: manifest.address ?? null,
+    persist: manifest.persist === true,
+    ...(manifest.persist === true ? {} : { tab: manifest.tab }),
+    codeFingerprint: manifest.codeFingerprint,
+    bytes,
+    saves,
+    used: now,
+    createdAt: manifest.createdAt ?? now,
+    cost: { ms: costMs },
+    rank: rebuildRank(manifest),
+    item: itemIdOf(manifest),
+    file: fileOf(manifest),
+    about: manifest.about ?? null,
+  };
+}
+
+/**
+ * The record of a directory the catalog does not know (its writer's tab
+ * died before its record was written, or it was written before a catalog
+ * existed), when it is whole, this code's and kept for later visits; else
+ * null, and it is removed (`room.js`: the one rule for what the catalog
+ * does not know).
+ */
+async function adoptDirectory(environment, path) {
+  const name = path.slice(TRANSCODED_DIRECTORY.length + 1);
+  try {
+    const root = await storageRoot(environment);
+    const folder = await (await root.getDirectoryHandle(TRANSCODED_DIRECTORY)).getDirectoryHandle(name);
+    // Read under the directory's lock: whoever adopts holds it alone (`room.js`).
+    const manifest = await manifestOf(folder);
+    // Whole, this code's, kept for later visits, and saying what it is filed under.
+    if (!keptForLater(manifest) || typeof manifest.key !== 'string' || typeof manifest.fileKey !== 'string') return null;
+    const sizes = isJournal(manifest) ? await journalSizes(folder, manifest) : { bytes: manifestBytes(manifest), saves: savesOf(manifest) };
+    return recordOf(name, manifest, { ...sizes, now: manifest.createdAt });
+  } catch {
+    return null;
+  }
+}
+
+registerKeptPlace(TRANSCODED_DIRECTORY, {
+  async paths(environment) {
+    const root = await storageRoot(environment);
+    if (root === null) return [];
+    let parent;
+    try {
+      parent = await root.getDirectoryHandle(TRANSCODED_DIRECTORY);
+    } catch {
+      return [];
+    }
+    return (await directoriesOf(parent)).map(({ name }) => pathOf(name));
+  },
+  stale: record => record.codeFingerprint !== fingerprintOfKind(record.kind),
+  adopt: adoptDirectory,
+});
 
 /**
  * Where what is kept lives, as this browser says it: this site's private
@@ -675,7 +500,7 @@ async function keptDirectories(environment) {
 export async function keptStoragePlace(environment = globalThis) {
   const storage = environment?.navigator?.storage;
   const origin = typeof environment?.location?.origin === 'string' && environment.location.origin !== 'null' ? environment.location.origin : null;
-  const available = (await opfsRoot(environment)) !== null;
+  const available = (await keptCatalog(environment).lasts().catch(() => false)) && (await storageRoot(environment)) !== null;
   let estimate = null;
   try {
     const figures = typeof storage?.estimate === 'function' ? await storage.estimate() : null;
@@ -710,10 +535,10 @@ export async function keepKeptStoresWhenSpaceIsLow(environment = globalThis) {
 }
 
 /**
- * Listing and removal run one at a time in a page: whether a tab holds a
- * directory is asked by requesting its lock if it is free (`isHeld`,
- * `whileUnheld`), and such a request of one is, for as long as it lasts, a
- * holder to the other, which would then call the directory in use.
+ * Listing and removal run one at a time in a page: a removal asks for a
+ * directory's lock if it is free (`whileUnheld`), and such a request is,
+ * for as long as it lasts, a holder to a listing asking the browser who
+ * holds what, which would then call the directory in use.
  */
 let keptQueue = Promise.resolve();
 function oneAtATime(work) {
@@ -747,6 +572,8 @@ function oneAtATime(work) {
  * @property {Object|null} order - A gene index: the cells it indexes (`order`
  *   `file`: every cell; else the subsample's method, seed and settings)
  * @property {number} bytes - What it takes
+ * @property {number} count - The kept things it is made of (a file's
+ *   computed results; a gene index's runs of rows; one for a converted copy)
  * @property {number} used - When it was last opened (ms since the epoch; 0
  *   when not known)
  * @property {'none'|'this-tab'|'other-tab'} held - Whether an open tab uses
@@ -757,8 +584,13 @@ function oneAtATime(work) {
  * Everything kept for later visits, an item per converted store, download,
  * file's downloaded parts and gene index (a gene index's runs of rows, and
  * a file's journals of parts, are one item), most recently
- * used first. What is kept for one tab only, and incomplete passes, are not
- * listed: they go with their tab. Empty without OPFS; never throws.
+ * used first: the catalog's records (`catalog.list`) and one question of
+ * who holds what (`navigator.locks.query()`), whatever the number kept.
+ * What is kept for one tab only, incomplete passes, and what other code
+ * wrote are not listed: they go with their tab, or when the page idles.
+ * A kind this module does not write is listed by what its records say
+ * (their `item`, `file` and `about`). Empty where nothing is kept; never
+ * throws.
  *
  * @param {Object} [environment]
  * @returns {Promise<KeptItem[]>}
@@ -767,94 +599,129 @@ export function listKeptStores(environment = globalThis) {
   return oneAtATime(() => listKept(environment));
 }
 
+/** Whether a record is listed: kept for later visits, and written by this code (as its place says, `room.js`). */
+const listed = record => record.persist === true && !writtenByOtherCode(record);
+
 async function listKept(environment) {
   /** @type {Map<string, KeptItem>} */
   const items = new Map();
   try {
-    const { entries } = await keptDirectories(environment);
+    const catalog = keptCatalog(environment);
+    if (!(await catalog.lasts())) return [];
     const locks = environment.navigator?.locks;
-    for (const { name, folder, manifest } of entries) {
-      if (!keptForLater(manifest)) continue;
-      const id = itemIdOf(manifest);
-      const about = manifest.about ?? null;
-      let item = items.get(id);
+    const [records, held] = await Promise.all([catalog.list(), heldLocks(locks)]);
+    for (const record of records) {
+      if (!listed(record)) continue;
+      const about = record.about ?? null;
+      let item = items.get(record.item);
       if (item === undefined) {
         item = {
-          id,
-          kind: itemKind(manifest),
-          file: fileOf(name, manifest),
+          id: record.item,
+          kind: record.kind,
+          file: record.file,
           name: typeof about?.name === 'string' ? about.name : null,
           host: typeof about?.host === 'string' ? about.host : null,
           matrix: typeof about?.matrix === 'string' ? about.matrix : null,
           order: about?.order ?? null,
           bytes: 0,
+          count: 0,
           used: 0,
           held: 'none',
         };
-        items.set(id, item);
+        items.set(record.item, item);
       }
-      const { sizes, used } = await readingFiles(locks, name, async () => ({
-        sizes: isJournal(manifest) ? await journalSizes(folder, manifest) : { bytes: manifestBytes(manifest), saves: savesOf(manifest) },
-        used: await lastUsedOf(folder),
-      }));
-      item.bytes += sizes.bytes;
-      if (sizes.saves !== null) item.saves = (item.saves ?? 0) + sizes.saves;
-      item.used = Math.max(item.used, used);
-      if (await isHeld(locks, name)) item.held = heldByPage.has(name) || item.held === 'this-tab' ? 'this-tab' : 'other-tab';
+      item.bytes += record.bytes;
+      item.count++;
+      if (record.saves !== null && record.saves !== undefined) item.saves = (item.saves ?? 0) + record.saves;
+      item.used = Math.max(item.used, record.used);
+      if (held.has(record.path)) {
+        item.held = heldByPage.has(record.id) || isHeldHere(record.path) || item.held === 'this-tab' ? 'this-tab' : 'other-tab';
+      }
     }
   } catch {
-    // Storage that cannot be listed: what was listed so far.
+    // A catalog that cannot be read: what was listed so far.
   }
   return [...items.values()].sort((a, b) => b.used - a.used || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 }
 
 /**
  * Remove kept items no open tab uses: those named by `ids`
- * (`listKeptStores`), or every directory nobody holds (`ids` null: every
- * item, and what incomplete or tab-only passes left). An item an open tab
- * uses stays until that tab closes; of an item some of whose directories a
- * tab holds (a gene index's runs), the others go. Never throws.
+ * (`listKeptStores`), or everything nobody holds (`ids` null: every
+ * record, what closed tabs left, and any directory the catalog does not
+ * know). An item an open tab uses stays until that tab closes; of an item
+ * some of whose directories a tab holds (a gene index's runs), the others
+ * go. Never throws.
  * `removed`: the items removed whole; `held`: the items that stay, in use.
  *
  * @param {Iterable<string>|null} ids
  * @param {Object} [environment]
  * @returns {Promise<{removed: number, held: number}>}
  */
-export async function removeKeptStores(ids, environment = globalThis) {
-  const result = await oneAtATime(() => removeKept(ids === null ? null : new Set(ids), environment));
-  announceKeptStores();
-  return result;
+export function removeKeptStores(ids, environment = globalThis) {
+  return oneAtATime(() => removeKeptItems(ids === null ? null : new Set(ids), environment));
 }
 
-async function removeKept(wanted, environment) {
+async function removeKeptItems(wanted, environment) {
   const gone = new Set();
   const stayed = new Set();
   try {
-    const { parent, entries } = await keptDirectories(environment);
-    if (parent === null) return { removed: 0, held: 0 };
-    const locks = environment.navigator?.locks;
-    for (const { name, manifest } of entries) {
-      const item = keptForLater(manifest) ? itemIdOf(manifest) : null;
+    const catalog = keptCatalog(environment);
+    for (const record of await catalog.list()) {
+      const item = listed(record) ? record.item : null;
       if (wanted !== null && (item === null || !wanted.has(item))) continue;
-      const removed = typeof locks?.request === 'function'
-        ? await whileUnheld(locks, name, () => removingFiles(locks, name, () => parent.removeEntry(name, { recursive: true })))
-        : await parent.removeEntry(name, { recursive: true }).then(() => true);
-      if (item === null) continue;
-      (removed ? gone : stayed).add(item);
+      const removed = await removeKept(environment, record.path);
+      if (item !== null) (removed ? gone : stayed).add(item);
+    }
+    if (wanted === null) {
+      await sweepPending(environment);
+      await reconcileNames(environment, { adopt: false });
     }
   } catch {
-    // What could not be removed stays for the next start's sweep or removal.
+    // What could not be removed stays for the next removal, or the page's idle collection.
   }
   return { removed: [...gone].filter(item => !stayed.has(item)).length, held: stayed.size };
 }
 
 /**
+ * Whether each of the kept directories `directories` has one holder and no
+ * more: this tab's (its page, or the reader that found it). Journals only
+ * this tab uses may be merged (`formats/io/kept-parts.js`).
+ *
+ * @param {string[]} directories
+ * @param {Object} [environment]
+ * @returns {Promise<boolean>}
+ */
+export async function heldByOneOnly(directories, environment = globalThis) {
+  const held = await heldLocks(environment?.navigator?.locks).catch(() => new Map());
+  return directories.every(directory => held.get(pathOf(directory)) === 1);
+}
+
+/**
+ * Make the catalog and the storage agree now, as the page does when it
+ * idles (`room.js`): what closed tabs left is settled, a directory the
+ * catalog does not know is adopted or removed, a record whose bytes are
+ * gone goes. What the Stored dialog asks when it opens, so that what a
+ * person is shown is what is there. Never throws.
+ *
+ * @param {Object} [environment]
+ * @returns {Promise<void>}
+ */
+export function checkKeptStores(environment = globalThis) {
+  return oneAtATime(async () => {
+    await sweepPending(environment);
+    await reconcileNames(environment);
+  });
+}
+
+/**
  * Opening a version of a file makes what is kept of its other versions
- * stale: every kept directory of every kind (converted store, download,
- * downloaded parts, gene index runs) of the same address (`addressOf`) and
- * another version is forgotten -- its manifest removed, so no opening finds
+ * stale: everything kept of every kind (converted store, download,
+ * downloaded parts, gene index runs, and what any other keeper recorded
+ * of it) of the same address (`addressOf`) and another version is
+ * forgotten -- its record removed, so no opening finds
  * it again, and the directory removed once no tab holds it (a tab still
- * showing that version keeps reading what it opened). Called before
+ * showing that version keeps reading what it opened). One read of the
+ * catalog's records of that address, whatever else is kept. Called before
  * anything kept of the file is used (`data/anndata/open.js`), and only
  * under a version that is known (`persistsAcrossVisits`): an opening whose
  * version cannot be told removes nothing. Resolves to how many were
@@ -865,7 +732,7 @@ async function removeKept(wanted, environment) {
  * @returns {Promise<number>}
  */
 export function forgetOtherVersions(identity, environment = globalThis) {
-  return forgetKept(identity, environment, { current: false });
+  return forgetVersions(identity, environment, { current: false });
 }
 
 /**
@@ -879,10 +746,10 @@ export function forgetOtherVersions(identity, environment = globalThis) {
  * @returns {Promise<number>}
  */
 export function forgetKeptFile(identity, environment = globalThis) {
-  return forgetKept(identity, environment, { current: true });
+  return forgetVersions(identity, environment, { current: true });
 }
 
-async function forgetKept(identity, environment, { current }) {
+async function forgetVersions(identity, environment, { current }) {
   const file = fileIdentityOf(identity);
   if (file === null) return 0;
   // A version that cannot be told (`size:<n>`, a provider that could not be
@@ -894,44 +761,18 @@ async function forgetKept(identity, environment, { current }) {
     const { fileKey, address } = await fileFields(file);
     // A file on this computer has no other versions to tell apart.
     if (!current && address === null) return 0;
-    const { parent, entries } = await keptDirectories(environment);
-    if (parent === null) return 0;
-    const locks = environment.navigator?.locks;
-    for (const { name, folder, manifest } of entries) {
-      if (manifest === null) continue;
-      const sameFile = manifest.fileKey === fileKey;
-      const otherVersion = address !== null && manifest.address === address && !sameFile;
-      if (!(otherVersion || (current && sameFile))) continue;
-      await removeManifest(folder, name, locks);
+    const catalog = keptCatalog(environment);
+    if (!(await catalog.lasts())) return 0;
+    const records = address === null ? await catalog.ofFile({ address, fileKey }) : await catalog.atAddress(address);
+    for (const record of records) {
+      if (!current && record.fileKey === fileKey) continue;
+      await forgetKept(environment, record.path);
       forgotten++;
-      if (typeof locks?.request === 'function') await whileUnheld(locks, name, () => removeDirectory(parent, name, locks));
     }
   } catch {
-    // Storage that cannot be listed: nothing more is forgotten now.
+    // A catalog that cannot be read: nothing more is forgotten now.
   }
-  if (forgotten > 0) announceKeptStores();
   return forgotten;
-}
-
-/** Whoever shows what is kept hears when the page starts holding a newly kept directory (`onKeptStoresChange`). */
-const keptStoreListeners = createListenerSet('what is kept in this browser');
-
-/**
- * Hear when what is kept changed in this page: a directory kept since (a
- * gene index run kept in the background after its opening ended), or items
- * removed (`removeKeptStores`). The Session panel's Stored line and dialog.
- * Returns what stops it.
- *
- * @param {() => void} listener
- * @returns {() => void}
- */
-export function onKeptStoresChange(listener) {
-  return keptStoreListeners.add(listener);
-}
-
-/** Tell whoever shows what is kept that it changed (`onKeptStoresChange`). */
-function announceKeptStores() {
-  keptStoreListeners.notify();
 }
 
 /** The directories this page holds for the tab's life, each with what lets it go. */
@@ -951,10 +792,9 @@ const heldByPage = new Map();
 export async function holdTranscodedStore(directory, environment = globalThis) {
   if (typeof directory !== 'string') return;
   if (!heldByPage.has(directory)) {
-    const held = holdShared(environment?.navigator?.locks, directory);
+    const held = holdShared(environment?.navigator?.locks, pathOf(directory));
     heldByPage.set(directory, held);
     void held.catch(() => heldByPage.delete(directory));
-    announceKeptStores();
   }
   await heldByPage.get(directory)?.catch(() => {});
 }
@@ -978,14 +818,8 @@ export async function letGoTranscodedStore(directory, environment = globalThis) 
   if (held !== undefined) (await held.catch(() => () => {}))();
   // The lock goes once its callback settles: after this task.
   await new Promise(resolve => setTimeout(resolve, 0));
-  try {
-    const root = await opfsRoot(environment);
-    const parent = root === null ? null : await parentDirectory(root, false);
-    if (parent !== null) await whileUnheld(environment.navigator?.locks, directory, () => removeDirectory(parent, directory, environment.navigator?.locks));
-  } catch {
-    // Left for that folder's next opening.
-  }
-  announceKeptStores();
+  // Still held by another tab: left for that folder's next opening.
+  await removeIfUnheld(environment, directory);
 }
 
 /**
@@ -998,16 +832,12 @@ export async function letGoTranscodedStore(directory, environment = globalThis) 
 export async function removeTranscodedStore(directory, environment = globalThis) {
   if (typeof directory !== 'string' || heldByPage.has(directory)) return;
   try {
-    const root = await opfsRoot(environment);
-    if (root === null) return;
-    const parent = await parentDirectory(root, false);
-    if (parent === null) return;
     const locks = environment.navigator?.locks;
-    const remove = () => removeDirectory(parent, directory, locks);
+    const remove = () => removeDirectory(environment, directory);
     if (typeof locks?.request !== 'function') await remove();
-    else await locks.request(lockName(directory), { mode: 'exclusive' }, remove);
+    else await locks.request(pathOf(directory), { mode: 'exclusive' }, remove);
   } catch {
-    // Left for the next start's sweep.
+    // Its intent stays for the page's idle collection.
   }
 }
 
@@ -1018,7 +848,7 @@ export async function removeTranscodedStore(directory, environment = globalThis)
  * it lists there at its size. Its blob readers when it is, else null;
  * `'other-tab'` for another tab's store.
  */
-async function checkedBlobs(folder, manifest, digest, tab, locks, directory) {
+async function checkedBlobs(folder, manifest, digest, tab, environment, directory) {
   if (manifest === null || manifest.codeFingerprint !== codeFingerprintOf(manifest)) return null;
   if (manifest.key !== digest) return null;
   if (manifest.persist !== true && manifest.tab !== tab) return 'other-tab';
@@ -1039,7 +869,7 @@ async function checkedBlobs(folder, manifest, digest, tab, locks, directory) {
     }
     const sums = await readChecks(folder, manifest.checks, name, size);
     if (sums === null) return null;
-    blobs.set(name, checkedBlob(file, sums, keptLabel(manifest), () => removeManifest(folder, directory, locks)));
+    blobs.set(name, checkedBlob(file, sums, keptLabel(manifest), () => forgetKept(environment, pathOf(directory))));
   }
   return blobs;
 }
@@ -1074,39 +904,43 @@ export async function findKeptStore(identity, environment = globalThis, { tab = 
  */
 export async function findKeptStores(identity, environment = globalThis, { tab = THIS_TAB, first = false } = {}) {
   const found = [];
-  const root = await opfsRoot(environment);
-  if (root === null || identity === null || identity === undefined) return found;
-  const parent = await parentDirectory(root, false);
+  if (identity === null || identity === undefined) return found;
+  const parent = await parentDirectory(environment, false);
   if (parent === null) return found;
   const digest = await identityDigest(identity);
-  const prefix = directoryPrefix(digest);
+  const catalog = keptCatalog(environment);
   const locks = environment.navigator?.locks;
-  let candidates;
+  let records;
   try {
-    candidates = (await directoriesOf(parent)).filter(({ name }) => name.startsWith(prefix));
+    // Everything kept of this version of the file, in one read; what is filed under this identity among it.
+    records = (await catalog.ofFile(await fileFields(identity))).filter(record => record.key === digest && record.path === pathOf(record.id));
   } catch {
     return found;
   }
-  for (const { name, folder } of candidates) {
+  const opened = [];
+  for (const record of records) {
+    const name = record.id;
     let release;
     try {
-      release = await holdShared(locks, name);
+      release = await holdShared(locks, pathOf(name));
     } catch {
       // This context may hold no lock: nothing more kept can be read here.
-      return found;
+      break;
     }
     let blobs = null;
     let journal = null;
     let manifest = null;
     try {
-      ({ manifest, blobs, journal } = await readingFiles(locks, name, async () => {
-        const read = await manifestOf(folder);
-        if (!isJournal(read)) {
-          return { manifest: read, blobs: read === null ? null : await checkedBlobs(folder, read, digest, tab, locks, name), journal: null };
-        }
-        const checked = await checkedJournal(folder, read, digest, tab, locks, name);
-        return { manifest: read, blobs: checked?.blobs ?? checked, journal: checked?.journal ?? null };
-      }));
+      const folder = await parent.getDirectoryHandle(name);
+      // Read under the hold just taken: nothing of the directory is removed meanwhile (`locks.js`).
+      manifest = await manifestOf(folder);
+      if (!isJournal(manifest)) {
+        blobs = manifest === null ? null : await checkedBlobs(folder, manifest, digest, tab, environment, name);
+      } else {
+        const checked = await checkedJournal(folder, manifest, digest, tab, environment, name);
+        blobs = checked?.blobs ?? checked;
+        journal = checked?.journal ?? null;
+      }
     } catch {
       blobs = null;
     }
@@ -1117,7 +951,12 @@ export async function findKeptStores(identity, environment = globalThis, { tab =
       continue;
     }
     if (blobs !== null && blobs !== 'other-tab') {
-      await touch(folder, locks);
+      opened.push(pathOf(name));
+      // A journal's record says what its writer last told of it; one whose writer's tab died says less than its files hold.
+      if (journal !== null && (journal.bytes !== record.bytes || journal.saves !== record.saves)) {
+        const { bytes, saves } = journal;
+        await catalog.update(pathOf(name), kept => ({ ...kept, bytes, saves })).catch(() => {});
+      }
       found.push({
         directory: name,
         manifest,
@@ -1128,21 +967,23 @@ export async function findKeptStores(identity, environment = globalThis, { tab =
         discard: async () => {
           release();
           await new Promise(resolve => setTimeout(resolve, 0));
-          await whileUnheld(locks, name, () => removeDirectory(parent, name, locks));
+          await removeIfUnheld(environment, name);
         },
       });
-      if (first) return found;
+      if (first) break;
       continue;
     }
     release();
-    // Another tab's, or incomplete (a pass under way in another tab holds
-    // it): left alone. Not what it says: removed if nobody holds it (the
+    // Another tab's: left alone. Not what its record says (its files gone,
+    // damaged, or written by other code): removed if nobody holds it (the
     // lock just let go goes after this task).
-    if (manifest !== null && blobs === null) {
+    if (blobs === null) {
       await new Promise(resolve => setTimeout(resolve, 0));
-      await whileUnheld(locks, name, () => removeDirectory(parent, name, locks));
+      await removeIfUnheld(environment, name);
     }
   }
+  // Opened now: what was used least recently makes room first (`room.js`).
+  if (opened.length > 0) await catalog.touch(opened).catch(() => {});
   return found;
 }
 
@@ -1180,8 +1021,7 @@ async function writesFiles(environment, parent) {
  * @returns {Promise<{kept: 'opfs'|'memory', persistent: boolean}>}
  */
 export async function keptWhere(identity, environment = globalThis) {
-  const root = await opfsRoot(environment);
-  const parent = root === null ? null : await parentDirectory(root, true);
+  const parent = await parentDirectory(environment, true);
   if (parent === null || !(await writesFiles(environment, parent))) return { kept: 'memory', persistent: false };
   return { kept: 'opfs', persistent: persistsAcrossVisits(identity) };
 }
@@ -1220,8 +1060,7 @@ export async function findKeptDownload(identity, name, environment = globalThis)
   if (found === null) return null;
   holdTranscodedStore(found.directory, environment);
   found.release();
-  const root = await opfsRoot(environment);
-  const folder = await (await parentDirectory(root, false)).getDirectoryHandle(found.directory);
+  const folder = await (await parentDirectory(environment, false)).getDirectoryHandle(found.directory);
   const stored = await (await folder.getFileHandle(DOWNLOADED)).getFile();
   const sums = await readChecks(folder, found.manifest.checks, DOWNLOADED, stored.size);
   if (sums === null) return null;
@@ -1231,22 +1070,15 @@ export async function findKeptDownload(identity, name, environment = globalThis)
 
 /**
  * Forget a kept copy found damaged (`formats/io/page-checks.js`): its
- * manifest goes, so it is removed once nobody holds it and the file is read
- * again on its next open. From the page or a worker. Never throws.
+ * record goes, so no opening finds it again, and its directory once nobody
+ * holds it; the file is read again on its next open. From the page or a
+ * worker. Never throws.
  *
  * @param {string} directory
  * @param {Object} [environment]
  */
-export async function forgetKeptCopy(directory, environment = globalThis) {
-  try {
-    const root = await opfsRoot(environment);
-    const parent = root === null ? null : await parentDirectory(root, false);
-    if (parent === null) return;
-    const folder = await parent.getDirectoryHandle(directory);
-    await removingFiles(environment.navigator?.locks, directory, () => folder.removeEntry(MANIFEST));
-  } catch {
-    // Already gone.
-  }
+export function forgetKeptCopy(directory, environment = globalThis) {
+  return forgetKept(environment, pathOf(directory));
 }
 
 /** The directory of each download this page kept, by the digest of its identity. */
@@ -1264,10 +1096,12 @@ const MEMORY_DOWNLOAD_BATCH_BYTES = 16 * 1024 * 1024;
  * Safari before 26 on a page, a lock on it refused) its pieces join one Blob a batch at a time,
  * which the browser may keep on disk.
  *
- * When the browser refuses a write for its quota, the kept directories
- * nobody holds are removed (least recently opened first) and the download
- * stops with `details.freed`, the bytes they took: the caller may download
- * it again (`downloadRemoteFile` does, once).
+ * When the browser's estimate says the file does not fit, the copies that
+ * only spare later work make room for it and it is written; when the
+ * browser refuses a write for its quota, the kept directories nobody holds
+ * are removed (`room.js` `makeRoom`) and the download stops with
+ * `details.freed`, the bytes they took: the caller may download it again
+ * (`downloadRemoteFile` does, once).
  *
  * @param {Object|null} identity - The remote file's identity
  * @param {AsyncIterable<Uint8Array>} pieces - The response body
@@ -1280,14 +1114,13 @@ const MEMORY_DOWNLOAD_BATCH_BYTES = 16 * 1024 * 1024;
  */
 export async function keepDownload(identity, pieces, { name, url = null, size = null, environment = globalThis }) {
   const inMemory = async () => ({ file: await gatherInMemory(pieces, name), checks: null, kept: 'memory', persistent: false });
-  const root = await opfsRoot(environment);
-  const parent = root === null ? null : await parentDirectory(root, true);
+  const parent = await parentDirectory(environment, true);
   if (parent === null || !(await writesFiles(environment, parent))) return inMemory();
   const locks = environment.navigator?.locks;
-  await removeAbandoned(parent, locks);
+  const catalog = keptCatalog(environment);
   const filed = downloadIdentity(identity);
   const directory = await directoryFor(filed);
-  const held = holdShared(locks, directory);
+  const held = holdShared(locks, pathOf(directory));
   heldByPage.set(directory, held);
   try {
     await held;
@@ -1297,15 +1130,14 @@ export async function keepDownload(identity, pieces, { name, url = null, size = 
     return inMemory();
   }
   const persistent = persistsAcrossVisits(filed);
-  let folder = null;
+  const began = Date.now();
   let written = 0;
   try {
-    folder = await parent.getDirectoryHandle(directory, { create: true });
+    await catalog.begin({ path: pathOf(directory) });
+    const folder = await parent.getDirectoryHandle(directory, { create: true });
+    // An estimate that says the file does not fit costs only copies that spare later work; the write is the limit.
     const left = Number.isFinite(size) ? await storageLeft(environment) : null;
-    if (left !== null && left < size) {
-      const room = left + await makeRoom(parent, environment, size - left);
-      if (room < size) throw storageFullError(size, room);
-    }
+    if (left !== null && left < size) await makeRoomByEstimate(environment, size - left);
     const handle = await folder.getFileHandle(DOWNLOADED, { create: true });
     const pageSums = new PageChecksums();
     written = await writeStream(handle, summed(pieces, pageSums), count => { written = count; });
@@ -1313,15 +1145,17 @@ export async function keepDownload(identity, pieces, { name, url = null, size = 
     if (stored.size !== written) throw new Error(`${name}: ${formatCountOf(written, 'byte')} arrived, ${formatCountOf(stored.size, 'byte')} were kept.`);
     const sums = pageSums.finish();
     const checks = await writeChecks(folder, new Map([[DOWNLOADED, sums]]));
-    await touch(folder, locks);
     const said = { kind: 'download', whole: true, source: await identityDigest(identity), about: keptAbout({ name, url }) };
-    await writeSmallFile(folder, MANIFEST, new TextEncoder().encode(JSON.stringify(await keptManifest(said, filed, {
+    const manifest = await keptManifest(said, filed, {
       codeFingerprint: codeFingerprintOf(said),
       persistent,
       tab: THIS_TAB,
       blobs: { [DOWNLOADED]: written },
       checks,
-    }))));
+    });
+    await writeSmallFile(folder, MANIFEST, new TextEncoder().encode(JSON.stringify(manifest)));
+    // Its record, with what downloading it took: what downloading it again costs.
+    await catalog.complete(recordOf(directory, manifest, { bytes: manifestBytes(manifest), costMs: Date.now() - began }));
     keptDownloads.set(await identityDigest(identity), directory);
     return {
       file: new File([stored], name, { lastModified: stored.lastModified }),
@@ -1332,11 +1166,11 @@ export async function keepDownload(identity, pieces, { name, url = null, size = 
   } catch (error) {
     heldByPage.delete(directory);
     (await held)();
-    await removeDirectory(parent, directory, locks);
+    await removeDirectory(environment, directory);
     if (error?.name !== 'QuotaExceededError') throw error;
     // The browser's real bound: what nobody holds makes room, and the
     // caller may download it again.
-    throw quotaError(error, written, { freed: await makeRoom(parent, environment, Number.isFinite(size) ? size : Math.max(1, written)) });
+    throw quotaError(error, written, { freed: await makeRoom(environment, Number.isFinite(size) ? size : Math.max(1, written)) });
   }
 }
 
@@ -1357,14 +1191,8 @@ export async function releaseKeptDownload(identity, environment = globalThis) {
   if (held !== undefined) (await held.catch(() => () => {}))();
   // The lock goes once its callback settles: after this task.
   await new Promise(resolve => setTimeout(resolve, 0));
-  try {
-    const root = await opfsRoot(environment);
-    const parent = root === null ? null : await parentDirectory(root, false);
-    if (parent === null) return;
-    await whileUnheld(environment.navigator?.locks, directory, () => removeDirectory(parent, directory, environment.navigator?.locks));
-  } catch {
-    // Left for least-recently-used removal.
-  }
+  // Held by another tab: left for when room is made.
+  await removeIfUnheld(environment, directory);
 }
 
 /** The pieces as they pass, their page checksums taken on the way. */
@@ -1474,8 +1302,7 @@ async function gatherInMemory(pieces, name) {
  * @returns {Promise<TranscodeSpace>}
  */
 export async function openTranscodeSpace(identity, { environment = globalThis, memory = false, onDirectory = null, tab = THIS_TAB, optional = false } = {}) {
-  const root = memory ? null : await opfsRoot(environment);
-  const parent = root === null ? null : await parentDirectory(root, true);
+  const parent = memory ? null : await parentDirectory(environment, true);
   if (parent !== null) {
     try {
       return await opfsSpace(parent, identity, environment, onDirectory, tab, optional ? OPTIONAL_COPY_RANK : Infinity);
@@ -1543,20 +1370,23 @@ function memorySpace() {
 
 async function opfsSpace(parent, identity, environment, onDirectory, tab, upTo) {
   const locks = environment.navigator?.locks;
-  await removeAbandoned(parent, locks);
+  const catalog = keptCatalog(environment);
   const directory = await directoryFor(identity);
-  const release = await holdShared(locks, directory);
+  const release = await holdShared(locks, pathOf(directory));
+  const began = Date.now();
   onDirectory?.(directory);
   let folder;
   let derived;
   try {
+    // The intent before the first byte: a tab that dies from here on leaves a directory a sweep can settle.
+    await catalog.begin({ path: pathOf(directory) });
     folder = await parent.getDirectoryHandle(directory, { create: true });
     const derivedHandle = await folder.getFileHandle(DERIVED, { create: true });
     if (typeof derivedHandle.createSyncAccessHandle !== 'function') throw new TypeError('No synchronous access handles.');
     derived = await derivedHandle.createSyncAccessHandle();
   } catch (error) {
     release();
-    await removeDirectory(parent, directory, locks);
+    await removeDirectory(environment, directory);
     throw error;
   }
   // What the browser says is left when the pass starts, less what the pass
@@ -1570,16 +1400,18 @@ async function opfsSpace(parent, identity, environment, onDirectory, tab, upTo) 
   // Each blob's page checksums, taken as it is written (in order).
   const sums = new Map([[DERIVED, new PageChecksums()]]);
   const fits = bytes => left === null || written + bytes <= left;
-  /** Room for `bytes` more: kept stores nobody holds go, cheapest to make again and least recently used first. */
+  /**
+   * Room for `bytes` more when the estimate says they do not fit: the
+   * copies that only spare later work make it (`room.js`), and the write is
+   * made whatever the estimate still says; a write the browser refuses is
+   * the limit (`quotaError`), for which the pass is run once more after
+   * room is made in full order (`session.js`).
+   */
   const ensureRoom = async bytes => {
     if (fits(bytes)) return;
-    left += await makeRoom(parent, environment, written + bytes - left, upTo);
-    if (!fits(bytes)) throw storageFullError(written + bytes, left);
+    left += await makeRoomByEstimate(environment, written + bytes - left, { upTo });
   };
   const charge = bytes => {
-    // A write of unknown length cannot make room here (it is synchronous):
-    // the pass stops, and makes room once (`session.js`).
-    if (!fits(bytes)) throw storageFullError(written + bytes, left, { madeRoom: false });
     written += bytes;
   };
   const space = {
@@ -1682,7 +1514,7 @@ async function opfsSpace(parent, identity, environment, onDirectory, tab, upTo) 
         }
         const table = sums.get(name).finish();
         kept.set(name, table);
-        readers.set(name, checkedBlob(file, table, keptLabel(manifest), () => removeManifest(folder, directory, locks)));
+        readers.set(name, checkedBlob(file, table, keptLabel(manifest), () => forgetKept(environment, pathOf(directory))));
       }
       let checks;
       try {
@@ -1690,17 +1522,19 @@ async function opfsSpace(parent, identity, environment, onDirectory, tab, upTo) 
       } catch (error) {
         throw quotaError(error, written);
       }
-      await touch(folder, locks);
-      // Last: the manifest makes the directory complete.
-      const bytes = new TextEncoder().encode(JSON.stringify(await keptManifest(manifest, identity, {
+      // Last: the manifest makes the directory complete, and its record says so to every question about what is kept.
+      const whole = await keptManifest(manifest, identity, {
         codeFingerprint: codeFingerprintOf(manifest),
         persistent: space.persistent,
         tab,
         blobs: sizes,
         checks,
-      })));
+      });
+      const bytes = new TextEncoder().encode(JSON.stringify(whole));
       try {
         await writeSmallFile(folder, MANIFEST, bytes);
+        // With what the pass took from its first byte: what making it again costs.
+        await catalog.complete(recordOf(directory, whole, { bytes: manifestBytes(whole), costMs: Date.now() - began }));
       } catch (error) {
         throw quotaError(error, written + bytes.length);
       }
@@ -1715,7 +1549,7 @@ async function opfsSpace(parent, identity, environment, onDirectory, tab, upTo) 
         }
       }
       open.clear();
-      await removeDirectory(parent, directory, locks);
+      await removeDirectory(environment, directory);
       release();
     },
     release() {
@@ -1730,23 +1564,17 @@ async function opfsSpace(parent, identity, environment, onDirectory, tab, upTo) 
 // ---------------------------------------------------------------------------
 
 /**
- * The lock a journal's writer holds (exclusive) for as long as it writes:
- * another reader reads a journal only once it is free (its writer closed,
- * or its worker ended, which lets every lock it held go).
- */
-const writingOf = directory => `${directory}#writing`;
-
-/**
  * A kept journal's records and bytes, checked against its manifest (as
  * `checkedBlobs` checks a directory's), each range readable only through its
  * page checksums (a damaged page forgets the directory: its manifest goes),
  * or null when it is not what its manifest says; `'other-tab'` for another
  * tab's, `'writing'` while its writer writes it (its records still grow).
  */
-async function checkedJournal(folder, manifest, digest, tab, locks, name) {
+async function checkedJournal(folder, manifest, digest, tab, environment, name) {
   if (manifest.codeFingerprint !== codeFingerprintOf(manifest) || manifest.key !== digest) return null;
   if (manifest.persist !== true && manifest.tab !== tab) return 'other-tab';
-  if (await isHeld(locks, writingOf(name))) return 'writing';
+  // Its writer holds its writing lock (exclusive) for as long as it writes: its records still grow.
+  if (await isHeld(environment.navigator?.locks, writingLock(pathOf(name)))) return 'writing';
   let records;
   let data;
   try {
@@ -1759,36 +1587,38 @@ async function checkedJournal(folder, manifest, digest, tab, locks, name) {
   const journal = parseKeptJournal(records, data.size);
   const raw = blobReader(data);
   const label = keptLabel(manifest);
-  const onDamage = () => removeManifest(folder, name, locks);
+  const onDamage = () => forgetKept(environment, pathOf(name));
   const ranges = journal.ranges.map(range => ({
     key: range.key,
     start: range.start,
     length: range.length,
     read: checkedRead((offset, length) => raw.read(range.offset + offset, length), { size: range.length, sums: range.sums, label, onDamage }),
   }));
-  return { blobs: new Map([[DERIVED, raw]]), journal: { ranges, objects: journal.objects, absent: journal.absent, confirmed: journal.confirmed } };
+  return {
+    blobs: new Map([[DERIVED, raw]]),
+    journal: { ranges, objects: journal.objects, absent: journal.absent, confirmed: journal.confirmed, ...journalSizesOf(manifest, journal, records.length + data.size) },
+  };
 }
 
 /**
- * What a kept journal takes (its files' sizes) and what it spares the next
- * opening (`saves`: every byte its ranges hold, those confirmed only when
- * its source needs confirming), from its files. Zeros when they cannot be read.
+ * What a journal takes (`bytes`: its files' sizes) and what it spares the
+ * next opening (`saves`: every byte its ranges hold, those confirmed only
+ * when its source needs confirming).
  */
+function journalSizesOf(manifest, journal, bytes) {
+  const ranges = manifest.confirms === true ? journal.ranges.slice(0, journal.confirmed) : journal.ranges;
+  return { bytes, saves: ranges.reduce((sum, range) => sum + range.length, 0) };
+}
+
+/** A kept journal's sizes (`journalSizesOf`) read from its files: what a journal the catalog does not know is adopted with. Zeros when they cannot be read. */
 async function journalSizes(folder, manifest) {
   try {
     const records = await (await folder.getFileHandle(JOURNAL)).getFile();
     const data = await (await folder.getFileHandle(DERIVED)).getFile();
-    const journal = parseKeptJournal(new Uint8Array(await records.arrayBuffer()), data.size);
-    const ranges = manifest.confirms === true ? journal.ranges.slice(0, journal.confirmed) : journal.ranges;
-    return { bytes: records.size + data.size, saves: ranges.reduce((sum, range) => sum + range.length, 0) };
+    return journalSizesOf(manifest, parseKeptJournal(new Uint8Array(await records.arrayBuffer()), data.size), records.size + data.size);
   } catch {
     return { bytes: 0, saves: 0 };
   }
-}
-
-/** The bytes a kept directory takes: the files its manifest lists, or a journal's files. */
-async function directoryBytes(folder, manifest) {
-  return isJournal(manifest) ? (await journalSizes(folder, manifest)).bytes : manifestBytes(manifest);
 }
 
 /**
@@ -1806,8 +1636,9 @@ async function directoryBytes(folder, manifest) {
  *   confirmed the version still holds)
  * @property {(offset: number, length: number) => Uint8Array} read - Bytes of `d.bin` written here
  * @property {() => void} flush - Ask the disk to hold what is written (a page hidden or left)
- * @property {() => void} close - Stop writing for good: its files and its writing lock go (its
- *   records are whole), and another reader may read it from then on; it is never appended to again
+ * @property {() => Promise<void>} close - Stop writing for good: its files and its writing lock go (its
+ *   records are whole), and another reader may read it from then on; it is never appended to again.
+ *   Resolves once its record in the catalog says what it holds
  * @property {() => Promise<{read: (offset: number, length: number) => Promise<Uint8Array>}>} reader - Once
  *   closed, its bytes read from its file
  * @property {() => Promise<void>} discard - Remove it
@@ -1827,47 +1658,59 @@ async function directoryBytes(folder, manifest) {
  * that stops loses at most the piece being written. The writer holds the
  * directory (shared, as every user does) and its writing lock (exclusive)
  * until it closes; another reader reads it only once that lock is free.
+ * Its record in the catalog is written with its manifest and follows its
+ * writes (whoever finds a journal whose writer's tab died before its last
+ * update corrects it from its files: `findKeptStores`).
  * An optional copy: it makes room only from copies as cheap to make again
  * (`OPTIONAL_COPY_RANK`). Null where this context keeps nothing across
- * visits (no OPFS, no synchronous access handles, a lock refused, a
- * storage failure).
+ * visits (no OPFS, no catalog that lasts, no synchronous access handles, a
+ * lock refused, a storage failure).
  *
  * @param {Object} identity - What it is filed under
- * @param {{environment?: Object, tab?: string, manifest?: Object}} [options] - `manifest`: what it
- *   says of itself besides what every kept directory's says (`kind`, `source`, `about`, …)
+ * @param {{environment?: Object, tab?: string, manifest?: Object, merges?: string[]}} [options] - `manifest`: what it
+ *   says of itself besides what every kept directory's says (`kind`, `source`, `about`, …); `merges`: the
+ *   kept directories whose bytes it is given (journals merged into it): what fetching those took is what
+ *   fetching its own again costs
  * @returns {Promise<KeptJournal|null>}
  */
-export async function openKeptJournal(identity, { environment = globalThis, tab = THIS_TAB, manifest = {} } = {}) {
-  const root = await opfsRoot(environment);
-  const parent = root === null ? null : await parentDirectory(root, true);
+export async function openKeptJournal(identity, { environment = globalThis, tab = THIS_TAB, manifest = {}, merges = [] } = {}) {
+  const parent = await parentDirectory(environment, true);
   if (parent === null) return null;
   const locks = environment.navigator?.locks;
+  const catalog = keptCatalog(environment);
   let release = () => {};
   let releaseWriting = () => {};
   let directory = null;
   let data = null;
   let records = null;
   let dataHandle = null;
+  let whole = null;
+  /** What the bytes copied into it took to fetch, where their journals' records say. */
+  let mergedMs = null;
   const persistent = persistsAcrossVisits(identity);
   try {
-    // No sweep of abandoned directories here (a journal is begun at every
-    // burst of reads; the app's start and every conversion sweep them).
+    for (const merged of merges) {
+      const ms = (await catalog.byPath(pathOf(merged)))?.cost?.ms;
+      if (Number.isFinite(ms)) mergedMs = (mergedMs ?? 0) + ms;
+    }
     directory = await directoryFor(identity);
-    release = await holdShared(locks, directory);
-    releaseWriting = await holdLock(locks, lockName(writingOf(directory)), { mode: 'exclusive' });
+    release = await holdShared(locks, pathOf(directory));
+    releaseWriting = await holdLock(locks, writingLock(pathOf(directory)), { mode: 'exclusive' });
+    await catalog.begin({ path: pathOf(directory) });
     const folder = await parent.getDirectoryHandle(directory, { create: true });
     dataHandle = await folder.getFileHandle(DERIVED, { create: true });
     const recordHandle = await folder.getFileHandle(JOURNAL, { create: true });
     if (typeof dataHandle.createSyncAccessHandle !== 'function') throw new TypeError('No synchronous access handles.');
     data = await dataHandle.createSyncAccessHandle();
     records = await recordHandle.createSyncAccessHandle();
-    await touch(folder, locks);
     // First: the manifest keeps the directory; what it holds is what its records say.
-    await writeSmallFile(folder, MANIFEST, new TextEncoder().encode(JSON.stringify(await keptManifest(journalSaid(manifest), identity, {
+    whole = await keptManifest(journalSaid(manifest), identity, {
       codeFingerprint: codeFingerprintOf(manifest),
       persistent,
       tab,
-    }))));
+    });
+    await writeSmallFile(folder, MANIFEST, new TextEncoder().encode(JSON.stringify(whole)));
+    await catalog.complete(recordOf(directory, whole, { bytes: 0, saves: 0 }));
   } catch {
     for (const handle of [data, records]) {
       try {
@@ -1878,7 +1721,7 @@ export async function openKeptJournal(identity, { environment = globalThis, tab 
     }
     releaseWriting();
     release();
-    if (directory !== null) await removeDirectory(parent, directory, locks);
+    if (directory !== null) await removeDirectory(environment, directory);
     return null;
   }
   // What the browser says is left now, less what is written since (the estimate lags behind writes).
@@ -1887,11 +1730,17 @@ export async function openKeptJournal(identity, { environment = globalThis, tab 
   let dataEnd = 0;
   let recordEnd = 0;
   let open = true;
+  /** The bytes its ranges hold, and those a confirmation follows. */
+  let rangeBytes = 0;
+  let confirmedBytes = 0;
+  /** When its first and its last piece arrived: what its bytes took to come, so what fetching them again costs. */
+  let firstAt = null;
+  let lastAt = null;
   const fits = bytes => left === null || written + bytes <= left;
+  /** Room when the estimate says `bytes` more do not fit: from copies as cheap to make again; the write is the limit (`quotaError`). */
   const ensureRoom = async bytes => {
     if (fits(bytes)) return;
-    left += await makeRoom(parent, environment, written + bytes - left, OPTIONAL_COPY_RANK);
-    if (!fits(bytes)) throw storageFullError(written + bytes, left);
+    left += await makeRoomByEstimate(environment, written + bytes - left, { upTo: OPTIONAL_COPY_RANK });
   };
   const append = async record => {
     if (!open) throw new Error('The kept journal is closed.');
@@ -1916,6 +1765,40 @@ export async function openKeptJournal(identity, { environment = globalThis, tab 
       }
     }
   };
+  /** Its record says what it holds now. Never throws. */
+  const recordSizes = () => {
+    const bytes = dataEnd + recordEnd;
+    const saves = whole.confirms === true ? confirmedBytes : rangeBytes;
+    // What its bytes took to arrive: the span of its own writes, or of the journals merged into it.
+    const ms = merges.length > 0 ? mergedMs : firstAt === null ? null : lastAt - firstAt;
+    return catalog.update(pathOf(directory), kept => ({ ...kept, bytes, saves, cost: { ms } })).then(() => {}, () => {});
+  };
+  /**
+   * Its record follows its writes: one update under way and, when more was
+   * written meanwhile, one more after it, however many pieces arrive. So
+   * what is listed of a journal still written is what it holds, and a tab
+   * that dies leaves a record no more than one update behind its files.
+   */
+  let recording = null;
+  let recordAgain = false;
+  const recordSoon = () => {
+    if (recording !== null) {
+      recordAgain = true;
+      return;
+    }
+    recording = recordSizes().then(() => {
+      recording = null;
+      if (recordAgain) {
+        recordAgain = false;
+        recordSoon();
+      }
+    });
+  };
+  /** Its record says what it holds once every update asked for was made. */
+  const recorded = async () => {
+    while (recording !== null) await recording;
+    await recordSizes();
+  };
   return {
     directory,
     async appendRange(key, start, bytes) {
@@ -1933,10 +1816,18 @@ export async function openKeptJournal(identity, { environment = globalThis, tab 
       written += bytes.length;
       // After its bytes: a record names only bytes written.
       await append(record);
+      rangeBytes += bytes.length;
+      lastAt = Date.now();
+      firstAt ??= lastAt;
+      recordSoon();
       return offset;
     },
     appendObject: (key, info) => append(objectRecord(key, info)),
-    appendConfirmed: () => append(confirmedRecord()),
+    async appendConfirmed() {
+      await append(confirmedRecord());
+      confirmedBytes = rangeBytes;
+      recordSoon();
+    },
     appendAbsent: key => append(absentRecord(key)),
     read(offset, length) {
       return readWhole(data, allocateTypedArray(Uint8Array, length, 'Kept bytes'), offset);
@@ -1949,6 +1840,7 @@ export async function openKeptJournal(identity, { environment = globalThis, tab 
     close() {
       closeHandles();
       releaseWriting();
+      return recorded();
     },
     async reader() {
       // Closed: its bytes no longer change, so a File of them stays readable.
@@ -1958,7 +1850,7 @@ export async function openKeptJournal(identity, { environment = globalThis, tab 
       closeHandles();
       releaseWriting();
       release();
-      await removeDirectory(parent, directory, locks);
+      await removeDirectory(environment, directory);
     },
     release() {
       release();

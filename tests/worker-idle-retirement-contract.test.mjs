@@ -23,7 +23,7 @@ import {
   analysisPoolSize,
   analysisRunBudgetBytes,
   getWorkerPool,
-} from '../assets/js/app/analysis/compute/worker-pool.js';
+} from '../assets/js/app/worker-pool/worker-pool.js';
 import { WORKER_IDLE_MS, registerIdleWorkers, retireIdleWorkers } from '../assets/js/workers/idle-retirement.js';
 import { memoryReport, resetMemoryModel, residencyBudgetBytes, setOpenCells } from '../assets/js/data/memory-budget.js';
 import {

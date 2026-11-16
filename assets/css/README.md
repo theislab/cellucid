@@ -86,6 +86,7 @@ a control sits), never a second look for a control.
 | Info button | `button.info-btn[aria-controls]` + `div.info-tooltip[role=dialog][data-info-tip][hidden]`, empty in markup; its text comes from the tip registry `ui/components/info-tips.js` | `createInfoTip`; `info-popovers.js` (one document-level controller) |
 | Checkbox + info | `div.checkbox-info-row` > `label.checkbox-inline` + `button.info-btn` | static |
 | Select, text, whole number, textarea | `.obs-select`; a whole number is `input[type=number]` with an integer `step` | `createSelect`, or the element with `.obs-select` |
+| Select holding a value its choices no longer offer (a field the dataset no longer holds) | `select.obs-select[aria-invalid=true]` (the error frame) described by an `.sr-only` note beside it; the option of the value held reads `<value> (missing)` | `markMissingChoice`, `missingChoiceLabel` |
 | Menu (a list of actions from a button or a point) | `button[aria-haspopup=menu][aria-expanded]` (+ `aria-controls` while open) > `div.open-menu-list[role=menu]` of `button.open-menu-item[role=menuitem]` (`menuitemcheckbox` with `aria-checked`; `.is-danger`; a disabled item stays listed, `aria-disabled`, with why as its title), `div.open-menu-separator`; shown above the page; keys: ↑/↓, Home/End, Escape back to the opener, Tab on from the opener | `openMenu` (`ui/components/menu.js`) for a menu of the moment (`.popup-menu`: a history row or branch, Filter, a highlight page's Combine); `initOpenDataMenu` (`ui/modules/open-data-menu.js`) for one in the markup (Open…, the History ⋯); both `menuKeyDown` |
 | Menu chosen from like a select (My datasets) | `button.obs-select[aria-haspopup=menu]` (drawn as a select: its value, the chevron) > the menu above; the item of the value shown `aria-current` and `aria-disabled` | `initOpenDataMenu` |
 | Decimal number (typed; any locale) | `input.obs-select[type=text][inputmode=decimal][autocomplete=off][spellcheck=false]`, read by `parseDecimalText` (a point or a comma), written with a point; never `input[type=number]`, which refuses a decimal comma in Firefox on a page marked English and shows the system's locale in Chromium (`tests/decimal-number-input-contract.test.mjs`) | `createDecimalInput`, `readDecimalInput`, `writeDecimalInput` |
@@ -296,6 +297,19 @@ Dynamic values should flow through CSS variables and data attributes so CSS stay
 - Use `assets/js/utils/style-manager.js`:
   - `StyleManager.setVariable(el, '--some-var', value)`
   - `StyleManager.setState(el, 'state', 'open')` (writes `data-state="open"`)
+- A custom property a script sets does not inherit. A custom property
+  inherits unless a stylesheet registers it otherwise, and one that inherits
+  has every element under the one it is written on compute its style again
+  at each write: on the root or on `<body>`, the whole document. So each is
+  registered beside the rule that reads it (`@property --some-var { syntax:
+  "*"; inherits: false; }`) and set on the element whose rule reads it. A
+  length several parts of the page read is set on each of them
+  (`assets/js/app/ui/core/published-lengths.js`), never handed down by
+  `--some-var: inherit`: WebKit computes a reader's `var()` from the initial
+  value there. A property that elements inside a small part of the page
+  read by inheritance is listed, with where it is set and what reads it, in
+  `tests/runtime-custom-properties-contract.test.mjs`, which compares the
+  names the scripts set with the names registered.
 - Theme changes are driven by `assets/js/utils/theme-manager.js`:
   - persists `cellucid_theme` (`light` or `dark`)
   - sets `document.documentElement.dataset.theme`

@@ -106,14 +106,15 @@ test('marker groups from a uint32 field carry the exact codes and cell counts', 
   );
   const beyond = groups.find(group => group.groupName === 'c69999');
   assert.equal(beyond.code, 69_999);
-  assert.equal(beyond.groupId, 'category-code:69999');
+  // A group is identified by its category, whatever the width of its code.
+  assert.equal(beyond.groupId, 'category:"c69999"');
 });
 
 test('the marker worker counts each cell in its group past 32,767 groups', async () => {
   const messages = [];
   globalThis.self = { postMessage: message => messages.push(message) };
   try {
-    await import('../assets/js/app/analysis/compute/data-worker.js?wide-category-codes');
+    await import('../assets/js/app/worker-pool/pool-worker.js?wide-category-codes');
     const run = (type, payload) => {
       globalThis.self.onmessage({ data: { type, payload, requestId: type } });
       const message = messages.at(-1);

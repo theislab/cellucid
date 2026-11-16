@@ -213,6 +213,8 @@ test('a string column is read only when it is loaded: its categories are found t
       kind: 'category',
       fieldIndex: 0,
       categories: null,
+      // How many there are is known once it is loaded.
+      categoryCount: null,
       codesDtype: null,
       codesMissingValue: null,
       palette: null,
@@ -445,7 +447,7 @@ function categoricalFieldList(field) {
     outlier_min_points: 10,
     stored_outlier_latent_key: null,
     latent_key: null,
-    fields: [{ key: 'label', kind: 'category', fieldIndex: 0, palette: null, discovered: false, outlierQuantilesPath: null, ...field }],
+    fields: [{ key: 'label', kind: 'category', fieldIndex: 0, categoryCount: field.categories?.length ?? null, palette: null, discovered: false, outlierQuantilesPath: null, ...field }],
   };
 }
 
@@ -467,6 +469,21 @@ test('a categorical field may leave its categories to its first load, all three 
   assert.throws(
     () => checkObsFields(categoricalFieldList({ categories: null, codesDtype: 'uint8', codesMissingValue: 255 })),
     /categories must be an array/i
+  );
+  // How many categories it has may be said before they are read (a stored dictionary's size), and is then a
+  // whole number; with its categories listed, it is their count.
+  assert.equal(field.categoryCount, null);
+  assert.equal(checkObsFields(categoricalFieldList({ categories: null, categoryCount: 12, codesDtype: null, codesMissingValue: null })).fields[0].categoryCount, 12);
+  assert.equal(checkObsFields(categoricalFieldList({ categories: ['A', 'B'], codesDtype: 'uint8', codesMissingValue: 255 })).fields[0].categoryCount, 2);
+  for (const categoryCount of [-1, 1.5, '3', undefined]) {
+    assert.throws(
+      () => checkObsFields(categoricalFieldList({ categories: null, categoryCount, codesDtype: null, codesMissingValue: null })),
+      /categoryCount must be the number of the categories listed/,
+    );
+  }
+  assert.throws(
+    () => checkObsFields(categoricalFieldList({ categories: ['A', 'B'], categoryCount: 3, codesDtype: 'uint8', codesMissingValue: 255 })),
+    /categoryCount must be the number of the categories listed/,
   );
 });
 

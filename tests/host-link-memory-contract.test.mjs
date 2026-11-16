@@ -11,14 +11,20 @@ import {
   HOST_LINK_RECORDS,
   HOST_LINK_STORAGE_KEY,
   forgetHostLinks,
+  forgetHostPace,
+  forgetHostPaces,
   hostLinkSeed,
   hostOf,
+  keepHostPace,
   onThisMachine,
   pricingLink,
   rememberHostLink,
   rememberedHostLink,
+  rememberedHostPace,
+  rememberedHostPaces,
   rememberedHosts,
 } from '../assets/js/data/host-link-memory.js';
+import { createHostBook } from '../assets/js/formats/io/hosts.js';
 
 function memoryStorage() {
   const items = new Map();
@@ -27,6 +33,8 @@ function memoryStorage() {
     setItem: (key, value) => items.set(key, String(value)),
     removeItem: key => items.delete(key),
     raw: () => items.get(HOST_LINK_STORAGE_KEY) ?? null,
+    item: key => items.get(key) ?? null,
+    keys: () => items.keys(),
   };
 }
 
@@ -198,8 +206,8 @@ test('at most HOST_LINK_RECORDS hosts are kept, the least recently measured drop
   assert.equal(storage.raw(), null);
 });
 
-test('this browser\'s downlink is the fastest of the page\'s own downloads (Resource Timing), never stored, and seeds an opening with the host\'s kept speed and pace', async () => {
-  const { pageDownlinkBytesPerMs, hostLinkSeed, rememberHostPace } = await import('../assets/js/data/host-link-memory.js');
+test('this browser\'s downlink is the fastest of the page\'s own downloads (Resource Timing), never stored, and seeds an opening with the host\'s kept speed and the pace of the visit', async () => {
+  const { pageDownlinkBytesPerMs } = await import('../assets/js/data/host-link-memory.js');
   const timeline = {
     getEntriesByType: type => (type === 'navigation'
       ? [{ transferSize: 30_000, duration: 300 }]
@@ -209,58 +217,61 @@ test('this browser\'s downlink is the fastest of the page\'s own downloads (Reso
   assert.equal(pageDownlinkBytesPerMs(timeline), 4000);
   assert.equal(pageDownlinkBytesPerMs({ getEntriesByType: () => [] }), null, 'every asset from the cache: nothing measured');
   assert.equal(pageDownlinkBytesPerMs(null), null);
-  const memory = new Map();
-  const storage = { getItem: key => memory.get(key) ?? null, setItem: (key, value) => memory.set(key, String(value)), removeItem: key => memory.delete(key) };
-  assert.deepEqual(hostLinkSeed('https://h.test', { storage, timeline }), { origin: 'https://h.test', downlinkBytesPerMs: 4000, paceMs: 0, thisMachine: false });
-  assert.equal(hostLinkSeed(null, { storage, timeline }), null, 'a file on this computer has no seed');
-  rememberHostPace('https://h.test', 900, storage);
-  rememberHostPace('https://h.test', 400, storage);
-  assert.equal(hostLinkSeed('https://h.test', { storage, timeline }).paceMs, 900, 'a slower pace is never replaced by a faster one');
-  rememberHostPace('https://h.test/a/path', 900, storage);
-  assert.ok(!memory.get('cellucid:host-pace:v1').includes('/a/path'), 'an origin only, never a path');
-  assert.ok(![...memory.keys()].some(key => key.includes('downlink')), 'the downlink is never stored');
+  const storage = memoryStorage();
+  const hosts = createHostBook();
+  assert.deepEqual(hostLinkSeed('https://h.test', { storage, timeline, hosts }), { origin: 'https://h.test', downlinkBytesPerMs: 4000, pace: null, thisMachine: false });
+  assert.equal(hostLinkSeed(null, { storage, timeline, hosts }), null, 'a file on this computer has no seed');
+  assert.ok(![...storage.keys()].some(key => key.includes('downlink')), 'the downlink is never stored');
 });
 
-test('a host\'s kept pace loosens a step a visit after a day without refusals, snaps back at the first refusal, and stays for a host that blocks again', async () => {
-  // Each visit is a page of its own: a fresh instance of the module.
-  let visits = 0;
-  const visit = () => import(`../assets/js/data/host-link-memory.js?visit=${++visits}`);
-  const memory = new Map();
-  const storage = { getItem: key => memory.get(key) ?? null, setItem: (key, value) => memory.set(key, String(value)), removeItem: key => memory.delete(key) };
+test('a kept pace is where a visit starts and nothing more: written only on evidence that the host limits requests, following the visit down to nothing, an origin and a number, each with its own Forget', () => {
+  const storage = memoryStorage();
   const origin = 'https://h.test';
-  const hour = 60 * 60 * 1000;
-  const t0 = 1_800_000_000_000;
-  const { rememberHostPace, PACE_RECOVERY_AFTER_MS, PACE_RECOVERY_STEP } = await visit();
-  assert.equal(PACE_RECOVERY_AFTER_MS, 24 * hour);
-  rememberHostPace(origin, 1000, storage, t0);
-  const seedAt = async (now, of = origin) => (await visit()).hostLinkSeed(of, { storage, timeline: null, now }).paceMs;
-  assert.equal(await seedAt(t0 + 23 * hour), 1000, 'within a day of the block: the pace it taught');
-  // A day without refusals: each later visit a step looser, once a visit.
-  const page = await visit();
-  assert.equal(page.hostLinkSeed(origin, { storage, timeline: null, now: t0 + 25 * hour }).paceMs, 1000 / PACE_RECOVERY_STEP);
-  assert.equal(page.hostLinkSeed(origin, { storage, timeline: null, now: t0 + 25 * hour }).paceMs, 1000 / PACE_RECOVERY_STEP, 'a second opening of the same visit: no further step');
-  assert.equal(await seedAt(t0 + 26 * hour), 1000 / PACE_RECOVERY_STEP ** 2);
-  // The same pace told again by another realm is not another block.
-  const told = await visit();
-  told.rememberHostPace(origin, 1000 / PACE_RECOVERY_STEP ** 2 / 2, storage, t0 + 26 * hour);
-  // A refusal at the loosened pace: back to the pace the first block taught, and kept there.
-  assert.equal(told.rememberedHostPace(origin, storage), 1000, 'snapped back to the learnt pace');
-  assert.equal(JSON.parse(memory.get('cellucid:host-pace:v1'))[origin].blocks, 2);
-  assert.equal(await seedAt(t0 + 30 * 24 * hour), 1000, 'a host that blocks again stays paced');
-  // A pace heard twice (learned here, told by the worker) counts one block.
-  const other = 'https://o.test';
-  const once = await visit();
-  once.rememberHostPace(other, 500, storage, t0);
-  once.rememberHostPace(other, 500, storage, t0);
-  assert.equal(JSON.parse(memory.get('cellucid:host-pace:v1'))[other].blocks, 1);
-  // Loosened far enough, it is no pace at all.
-  let pace = 500;
-  for (let day = 2; pace > 0 && day < 60; day++) pace = await seedAt(t0 + day * 24 * hour, other);
-  assert.equal(pace, 0);
-  assert.equal((await visit()).rememberedHostPace(other, storage), 0);
-  // The Stored dialog forgets every pace.
-  (await visit()).forgetHostLinks(storage);
-  assert.equal((await visit()).rememberedHostPace(origin, storage), 0);
+  const kept = () => JSON.parse(storage.item('cellucid:host-pace:v1') ?? 'null');
+  // A pace of one visit only (one block, no evidence of a limit) writes nothing.
+  keepHostPace(origin, { paceMs: 900, kept: false }, storage, 1);
+  assert.equal(kept(), null);
+  // One the host gave evidence for is written as the visit has it now, and follows it as it relaxes.
+  keepHostPace(`${origin}/a/path?token=SECRET`, { paceMs: 900, kept: true }, storage, 2);
+  assert.equal(kept(), null, 'an origin only, never a path or a query');
+  keepHostPace(origin, { paceMs: 900, kept: true, holds: true, relaxed: false, earlier: false, version: 7 }, storage, 3);
+  assert.deepEqual(kept(), { [origin]: { paceMs: 900, at: 3 } }, 'a pace and when it was written: no field that could hold it longer than the host does');
+  keepHostPace(origin, { paceMs: 450, kept: true }, storage, 4);
+  assert.equal(rememberedHostPace(origin, storage), 450, 'faster as the visit relaxed it: what is kept is what the visit is at');
+  assert.deepEqual(rememberedHostPaces(storage), [{ origin, paceMs: 450, at: 4 }]);
+  // An opening seeds its visit's book with it, once: what the visit learns after stands.
+  const hosts = createHostBook();
+  const seeded = hostLinkSeed(origin, { storage, timeline: null, hosts }).pace;
+  assert.deepEqual({ paceMs: seeded.paceMs, kept: seeded.kept, holds: seeded.holds, earlier: seeded.earlier }, { paceMs: 450, kept: true, holds: false, earlier: true });
+  assert.equal(hosts.pace(origin), 450);
+  // The visit tells its seed back to whoever keeps the pace: what is kept, and when it was written, stay as they are.
+  keepHostPace(origin, seeded, storage, 99);
+  assert.deepEqual(rememberedHostPaces(storage), [{ origin, paceMs: 450, at: 4 }]);
+  keepHostPace(origin, { paceMs: 5000, kept: true }, storage, 5);
+  assert.equal(hostLinkSeed(origin, { storage, timeline: null, hosts }).pace.paceMs, 450, 'a second opening of the visit starts from the visit\'s pace, not the record again');
+  // Relaxed to none: the record goes, and the key with the last of them.
+  keepHostPace('https://other.test', { paceMs: 300, kept: true }, storage, 6);
+  keepHostPace(origin, { paceMs: 0, kept: true }, storage, 7);
+  assert.deepEqual(rememberedHostPaces(storage), [{ origin: 'https://other.test', paceMs: 300, at: 6 }]);
+  // Its own Forget: the record, and the pace of this visit in the book (told to every realm of the site).
+  const visit = createHostBook();
+  hostLinkSeed('https://other.test', { storage, timeline: null, hosts: visit });
+  assert.equal(visit.pace('https://other.test'), 300);
+  forgetHostPace('https://other.test', { storage, hosts: visit });
+  assert.equal(visit.pace('https://other.test'), 0);
+  assert.equal(storage.item('cellucid:host-pace:v1'), null);
+  // Forgetting the connection speeds leaves the paces, which have rows of their own; Remove all forgets both.
+  keepHostPace(origin, { paceMs: 700, kept: true }, storage, 8);
+  rememberHostLink(origin, { latencyMs: 50, bytesPerMs: 2000, deliveredBytes: 1e7, busyMs: 5000 }, storage);
+  forgetHostLinks(storage);
+  assert.deepEqual(rememberedHosts(storage), []);
+  assert.equal(rememberedHostPace(origin, storage), 700);
+  assert.equal(forgetHostPaces({ storage, hosts: createHostBook() }), 1);
+  assert.equal(rememberedHostPace(origin, storage), 0);
+  // A host on this machine keeps none, whatever was written for it.
+  keepHostPace('http://127.0.0.1:8765', { paceMs: 800, kept: true }, storage, 9);
+  assert.equal(rememberedHostPace('http://127.0.0.1:8765', storage), 0);
+  assert.deepEqual(rememberedHostPaces(storage), []);
 });
 
 test('one test says which addresses are this machine', async () => {

@@ -9,7 +9,8 @@
  * gene indexes (`data/anndata/transcode/space.js`), each by its id, an item
  * an open tab uses staying until that tab closes; then the saved states of
  * histories, My datasets, the connection speeds remembered per host and the
- * decoder choices, each one row. One saved state is deleted by
+ * decoder choices, each one row, and the request spacing kept for a host, a
+ * row a host (forgotten host by host, as the row's Forget does). One saved state is deleted by
  * `history.saved.delete`, one dataset of My datasets is forgotten by
  * `my-datasets.forget`.
  *
@@ -45,14 +46,14 @@ export const storedActions = Object.freeze([
   defineAction({
     type: 'stored.list',
     title: 'List what this browser keeps',
-    summary: 'Everything kept in this browser for later visits, as the Stored dialog lists it: per dataset (its file\'s name and host) the converted copies, downloads, downloaded parts and gene indexes with their sizes; then the saved states, My datasets, the connection speeds and the decoder choices; and how much room the browser gives the site.',
+    summary: 'Everything kept in this browser for later visits, as the Stored dialog lists it: per dataset (its file\'s name and host) the converted copies, downloads, downloaded parts and gene indexes with their sizes; then the saved states, My datasets, the connection speeds, the request spacing kept for a host and the decoder choices; and how much room the browser gives the site.',
     group: GROUP,
     params: { type: 'object', additionalProperties: false, properties: {} },
     reads: [],
     effect: 'read',
     result: {
       type: 'object', additionalProperties: false,
-      required: ['datasets', 'saved_states', 'my_datasets', 'connection_speeds', 'decoder_choices', 'bytes', 'room'],
+      required: ['datasets', 'saved_states', 'my_datasets', 'connection_speeds', 'request_spacing', 'decoder_choices', 'bytes', 'room'],
       properties: {
         datasets: {
           type: 'array', description: 'Most recently used first.',
@@ -77,6 +78,17 @@ export const storedActions = Object.freeze([
           properties: { count: COUNT, files: COUNT },
         },
         connection_speeds: { ...COUNT, description: 'Hosts whose connection speed is remembered.' },
+        request_spacing: {
+          type: 'array', description: 'The hosts whose requests a visit starts spaced apart (a host that stopped answering more than once, or states a limit), most recently kept first.',
+          items: {
+            type: 'object', additionalProperties: false, required: ['host', 'apart_ms', 'kept'],
+            properties: {
+              host: { type: 'string', description: 'The host (stored_remove takes it).' },
+              apart_ms: { type: 'number', exclusiveMinimum: 0, description: 'Milliseconds between two requests to it.' },
+              kept: { type: ['string', 'null'], description: 'When it was kept (ISO 8601), or null.' },
+            },
+          },
+        },
         decoder_choices: { ...COUNT, description: 'Decoder choices measured in this browser.' },
         bytes: { ...COUNT, description: 'What the kept items and saved states take.' },
         room: {
@@ -96,7 +108,7 @@ export const storedActions = Object.freeze([
   defineAction({
     type: 'stored.remove',
     title: 'Remove what this browser keeps',
-    summary: 'Remove what the Stored dialog removes: kept items by id, all a dataset\'s kept items, every saved state, My datasets (the list and the files\' handles), the connection speeds, the decoder choices, or everything (Remove all). An item an open tab uses stays until that tab closes. Nothing brings it back; the dataset opens again more slowly the first time.',
+    summary: 'Remove what the Stored dialog removes: kept items by id, all a dataset\'s kept items, every saved state, My datasets (the list and the files\' handles), the connection speeds, the request spacing of a host, the decoder choices, or everything (Remove all). An item an open tab uses stays until that tab closes. Nothing brings it back; the dataset opens again more slowly the first time.',
     group: GROUP,
     params: {
       type: 'object', additionalProperties: false,
@@ -106,6 +118,7 @@ export const storedActions = Object.freeze([
         saved_states: { type: 'boolean', default: false, description: 'Every saved state of this browser (history_saved_delete deletes one).' },
         my_datasets: { type: 'boolean', default: false, description: 'My datasets: the list and the handles of its files (my_datasets_forget forgets one).' },
         connection_speeds: { type: 'boolean', default: false, description: 'The connection speeds remembered per host.' },
+        request_spacing: { type: 'array', items: { type: 'string', minLength: 1 }, minItems: 1, uniqueItems: true, examples: [['zenodo.org']], description: 'The request spacing kept for these hosts (stored_list): requests to each go unspaced again, now and on later visits.' },
         decoder_choices: { type: 'boolean', default: false, description: 'The decoder choices measured in this browser.' },
         everything: { type: 'boolean', default: false, description: 'Everything no open tab uses, as Remove all.' },
       },
@@ -116,13 +129,14 @@ export const storedActions = Object.freeze([
     acts: { one: 'removal of stored data', other: 'removals of stored data' },
     result: {
       type: 'object', additionalProperties: false,
-      required: ['removed', 'held', 'saved_states', 'my_datasets', 'connection_speeds', 'decoder_choices', 'said'],
+      required: ['removed', 'held', 'saved_states', 'my_datasets', 'connection_speeds', 'request_spacing', 'decoder_choices', 'said'],
       properties: {
         removed: { ...COUNT, description: 'Kept items removed.' },
         held: { ...COUNT, description: 'Kept items that stay, in use by an open tab.' },
         saved_states: { ...COUNT, description: 'Saved states deleted.' },
         my_datasets: { ...COUNT, description: 'Datasets forgotten from My datasets.' },
         connection_speeds: { ...COUNT, description: 'Hosts whose connection speed was forgotten.' },
+        request_spacing: { ...COUNT, description: 'Hosts whose request spacing was forgotten.' },
         decoder_choices: { ...COUNT, description: 'Decoder choices forgotten.' },
         said: { type: 'string', description: 'What the dialog says of it.' },
       },

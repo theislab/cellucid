@@ -294,6 +294,35 @@ export function initDataMappingControls({ state, root, onSummary = () => {} }) {
     staged = null;
   }
 
+  /**
+   * The arrays the dataset offers changed (a computed one joined, left, or
+   * was replaced under its key; one was found unusable): the checklist
+   * lists what is offered now. A row that is still offered keeps what was
+   * staged on it (on or off, its place among the other arrays, its open
+   * editor), a row added by hand stays while its array is offered, and a
+   * staged default whose row is gone is the mapping's again.
+   */
+  function restageChoices(mapping) {
+    if (staged === null) return;
+    const edited = staged;
+    previousRows = edited.rows;
+    const fresh = stageFromMapping(mapping);
+    const offered = new Set((state.getMappingCandidates()?.obsm ?? []).map(item => item.key));
+    const rows = fresh.rows.map(row => {
+      const was = edited.rows.find(other => other.uid === row.uid);
+      return was === undefined ? row : { ...row, enabled: row.usable ? was.enabled : row.enabled, wide: was.wide };
+    });
+    for (const row of edited.rows) {
+      if (row.added && offered.has(row.ref.key) && !rows.some(other => other.uid === row.uid || sameRef(other.ref, row.ref))) rows.push(row);
+    }
+    const defaults = {};
+    for (const slot of DIMENSION_SLOTS) {
+      const ref = edited.defaults[slot];
+      defaults[slot] = ref === null || rows.some(row => row.enabled && sameRef(row.ref, ref)) ? ref : fresh.defaults[slot];
+    }
+    staged = { rows, defaults };
+  }
+
   function dimensionOf(row) {
     if (!row.usable) return null;
     if (row.ref.columns !== null) return row.ref.columns.length;
@@ -1158,9 +1187,15 @@ export function initDataMappingControls({ state, root, onSummary = () => {} }) {
     droppedGenes = [...dropped];
   });
   const unsubscribeMapping = state.on('mapping:changed', onMappingChanged);
-  // A choice found unusable when it was read (a latent space with a NaN)
-  // is offered no more.
-  const unsubscribeChoices = state.on('mapping:choices-changed', () => render());
+  // The arrays offered changed: a computed one joined or left, or a choice
+  // found unusable when it was read (a latent space with a NaN) is offered
+  // no more.
+  const unsubscribeChoices = state.on('mapping:choices-changed', () => {
+    if (destroyed) return;
+    const mapping = state.getDataMapping();
+    if (mapping !== null && !busy) restageChoices(mapping);
+    render();
+  });
   // The gene list of a dataset just shown, read after its first view: the
   // gene-name hint reads it.
   const unsubscribeGenesListed = state.on('genes:listed', () => render());

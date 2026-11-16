@@ -199,6 +199,16 @@ test('a value summary over groups an agent shaped by naming cells is refused und
   assert.match(shapedRefusal(result, { analysis: 'differential' }, scope, [{ pages: ['Probe ∪ Mine', 'Mine'] }]), /the page <cellucid-data>"Probe ∪ Mine"<\/cellucid-data>/);
   assert.equal(shapedRefusal(result, { analysis: 'differential' }, scope, [{ pages: ['Mine'], options: { group_by: { source: 'obs', key: 'cell_type' } } }]), null);
   assert.match(shapedRefusal(result, { analysis: 'markers' }, scope, [{ options: { group_by: { source: 'obs', key: 'pushed' } } }]), /the field <cellucid-data>"pushed"<\/cellucid-data>/);
+  // A computation answers numbers of the cells it is computed on: refused on a page or on categories an agent
+  // shaped, before it runs; on the dataset's own categories, the person's pages and every cell it runs.
+  for (const type of ['compute.neighbors', 'compute.umap', 'compute.leiden']) {
+    const compute = catalog.get(type);
+    assert.equal(classOf(compute), 'summaries', `${type} answers numbers of its whole result`);
+    assert.match(shapedRefusal(compute, { cells: 'page:Probe ∪ Mine' }, scope), /the page <cellucid-data>"Probe ∪ Mine"<\/cellucid-data>, whose groups an agent made by naming cells/);
+    assert.match(shapedRefusal(compute, { cells: { field: 'renamed', categories: ['q'] } }, scope), /the field <cellucid-data>"renamed"<\/cellucid-data>/);
+    for (const cells of [undefined, 'all', 'visible', 'page:Mine', { field: 'cell_type', categories: ['T cells'] }]) assert.equal(shapedRefusal(compute, { cells }, scope), null, JSON.stringify(cells));
+    assert.equal(shapedRefusal(compute, { cells: 'page:Probe ∪ Mine' }, { ...scope, summariesOnly: false }), null);
+  }
 });
 
 test('a change that answers with data is classified like a read: unclassified, it is refused under the switch', () => {

@@ -4,7 +4,7 @@
  * - **Side panel** (`data-layout="side"`): while the chat is open on a
  *   window wide enough to keep a plot beside it ({@link sideLayoutFits}),
  *   the chat is a full-height column on the right, and the plot gives that
- *   width up: `--agent-panel-inline-size` on the root narrows the canvas
+ *   width up: `--agent-panel-inline-size` narrows the canvas
  *   (`base/_global.css`), so the viewer lays its views out in what is left
  *   and the chat covers no cell; what is anchored to the window's right
  *   edge (notifications, the camera path's transport, the history tour)
@@ -21,6 +21,10 @@
  * The agents' presence (notices, questions, other agents' activity) goes
  * with the dock: under the chat in the side panel, above it in the bar.
  *
+ * The two lengths are published to the elements that read them
+ * (`ui/core/published-lengths.js`), never set on the root: a write restyles
+ * those elements and nothing else.
+ *
  * While a camera path plays, the open chat in the bar folds to its button,
  * so the film is not played under it, and comes back when the path stops or
  * pauses ({@link chatFoldsForFilm}; the chat applies it, `chat/index.js`). The
@@ -31,6 +35,7 @@
  */
 
 import { webStorage } from '../../utils/web-storage.js';
+import { publishLength, withdrawLength } from '../ui/core/published-lengths.js';
 
 /**
  * The side panel's width by default, and the narrowest it gets (CSS
@@ -153,8 +158,7 @@ export function initAgentDock({ dock, grip, sidebar = null, viewer, storage = we
     side = open && sideLayoutFits({ windowWidth: win.innerWidth, panelWidth: width, sidebarWidth: covered });
     dock.dataset.layout = side ? 'side' : 'bar';
     grip.hidden = !side;
-    root.style.setProperty('--agent-panel-width', `${width}px`);
-    root.style.setProperty('--agent-panel-inline-size', side ? `${width}px` : '0px');
+    publishLength(doc, '--agent-panel-inline-size', side ? `${width}px` : '0px');
     grip.setAttribute('aria-valuenow', String(width));
     grip.setAttribute('aria-valuemax', String(clampPanelWidth(Infinity, win.innerWidth, covered)));
     publishBlock();
@@ -163,12 +167,12 @@ export function initAgentDock({ dock, grip, sidebar = null, viewer, storage = we
   const publishBlock = () => {
     if (destroyed) return;
     if (side) {
-      root.style.setProperty('--agent-dock-block-size', '0px');
+      publishLength(doc, '--agent-dock-block-size', '0px');
       return;
     }
     const box = dock.getBoundingClientRect();
     const reserved = box.height > 0 ? Math.max(0, root.clientHeight - box.bottom) + box.height : 0;
-    root.style.setProperty('--agent-dock-block-size', `${Math.ceil(reserved)}px`);
+    publishLength(doc, '--agent-dock-block-size', `${Math.ceil(reserved)}px`);
   };
 
   const setWidth = width => {
@@ -240,7 +244,7 @@ export function initAgentDock({ dock, grip, sidebar = null, viewer, storage = we
       observer.disconnect();
       opened.disconnect();
       sidebarObserver?.disconnect();
-      for (const name of ['--agent-dock-block-size', '--agent-panel-width', '--agent-panel-inline-size']) root.style.removeProperty(name);
+      for (const name of ['--agent-dock-block-size', '--agent-panel-inline-size']) withdrawLength(doc, name);
     },
   };
 }

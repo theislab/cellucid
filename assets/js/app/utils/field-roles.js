@@ -27,6 +27,10 @@
  * The analyses read the same ranks for their defaults (the cell types of a
  * composition or a dot plot, its samples: `analysis/options/composition-options.js`).
  *
+ * A computation that is not told which latent space to read takes the best
+ * ranked `obsm` array ({@link latentRepresentation}): an integrated latent
+ * before PCA, PCA before LSI, never an array named as an embedding.
+ *
  * @module app/utils/field-roles
  */
 
@@ -288,4 +292,54 @@ export function librarySizeFields(fields) {
     .filter(entry => entry.rank !== -1)
     .sort((a, b) => a.rank - b.rank || a.order - b.order)
     .map(entry => entry.key);
+}
+
+/**
+ * Names of an `obsm` array that is a latent space cells are compared in,
+ * best first. A latent a batch integration made stands for the cells better
+ * than the components it was made from: scvi-tools' models (`X_scVI`,
+ * `X_scANVI`, `X_totalVI`, `X_multiVI`, `X_peakVI`), Harmony
+ * (`X_pca_harmony`, `X_harmony`), Scanorama (`X_scanorama`) and mutual
+ * nearest neighbours (`X_mnn`). Then the principal components (`X_pca`,
+ * Seurat's `pca`), then latent semantic indexing (`X_lsi`, accessibility
+ * data).
+ */
+const LATENT_TIERS = Object.freeze([
+  /(^|_)(sc_?vi|sc_?anvi|total_?vi|multi_?vi|peak_?vi|harmony|scanorama|mnn)($|_)/,
+  /^(x_)?pca$/,
+  /(^|_)pca($|_)/,
+  /^(x_)?lsi$/,
+  /(^|_)lsi($|_)/,
+]);
+
+/**
+ * Names of an `obsm` array that is a picture of the cells, never a latent
+ * space to compare them in: an embedding in two or three dimensions made
+ * for the eye (UMAP, t-SNE, a force-directed layout, PHATE, TriMap, PaCMAP,
+ * MDE), and where the cells lay in the tissue.
+ */
+const EMBEDDING_NAME = /(^|_)(umap|t_?sne|draw_graph|phate|tri_?map|pac_?map|mde|spatial)($|_)/;
+
+/**
+ * The latent space a computation reads when it is told none: the best-ranked
+ * `obsm` array by its name ({@link LATENT_TIERS}), or '' when no name ranks.
+ * An array named as an embedding, and one of three columns or fewer, is
+ * never one. Among equals, the dataset's own array comes before a
+ * modality's (`<modality>:<key>`), then the smaller key in code-point order.
+ *
+ * @param {Array<{key: string, width?: number|null}>} entries the `obsm` arrays a latent space can be read from
+ * @returns {string}
+ */
+export function latentRepresentation(entries) {
+  const ranked = [];
+  for (const { key, width = null } of entries) {
+    if (width !== null && width <= 3) continue;
+    const namespaced = key.includes(':');
+    const name = normalizedFieldName(namespaced ? key.slice(key.indexOf(':') + 1) : key);
+    if (EMBEDDING_NAME.test(name)) continue;
+    const tier = LATENT_TIERS.findIndex(pattern => pattern.test(name));
+    if (tier !== -1) ranked.push({ key, tier, namespaced });
+  }
+  ranked.sort((a, b) => a.tier - b.tier || Number(a.namespaced) - Number(b.namespaced) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  return ranked[0]?.key ?? '';
 }

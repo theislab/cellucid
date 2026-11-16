@@ -21,7 +21,7 @@ import { readFile, readdir } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { mannWhitneyU as coreMannWhitneyU } from '../assets/js/app/analysis/compute/math-utils.js';
+import { mannWhitneyU as coreMannWhitneyU } from '../assets/js/app/analysis/operations/math-utils.js';
 import {
   benjaminiHochbergAdjusted,
   mannWhitneyU,

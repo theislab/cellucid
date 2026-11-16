@@ -300,7 +300,7 @@ function createHarness(title, n, runImpl) {
   ui.used = [];
   ui._notifications = { loading: () => 'p', complete() {}, fail() {}, dismiss() {}, error() {} };
   const button = { disabled: false, textContent: 'Run', dataset: {}, removeAttribute() {}, setAttribute() {} };
-  ui._runRow = { button, reason: { hidden: true, textContent: '' } };
+  ui._runRow = { button, reason: { root: { removeAttribute() {}, title: '' }, set() {} } };
   // What the line says while shown (an empty line is hidden).
   ui._cellsUsedLine = { root: { hidden: true, dataset: {} }, set: text => { if (text !== '') ui.used.push(text); } };
   ui._runAnalysisImpl = runImpl;

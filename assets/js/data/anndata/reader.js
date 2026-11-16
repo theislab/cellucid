@@ -94,6 +94,7 @@ import { AnnDataReaderKeptIndexMethods } from './reader/kept-indexes.js';
 import { AnnDataReaderRowPointerMethods } from './reader/row-pointers.js';
 import { AnnDataReaderMatrixMethods } from './reader/matrices.js';
 import { AnnDataReaderGeneSegmentMethods } from './reader/gene-segments.js';
+import { AnnDataReaderMountedMethods } from './reader/mounted.js';
 
 /**
  * Readers made in this thread, naming each one's working-set part of an open
@@ -347,6 +348,46 @@ export class AnnDataReader {
      * @type {Map<string, {kept: number, of: number}>}
      */
     this._graphShares = new Map();
+    /**
+     * The two bases the roots are built from (`reader/mounted.js`): the
+     * store as stored and the open cells' root, each without the mounted
+     * elements (`_fullRoot` and `_root` hold them), and the obs keys of the
+     * file alone. One object when every cell is open in file order.
+     */
+    this._baseRoot = null;
+    this._baseFullRoot = null;
+    this._baseObsKeys = [];
+    /**
+     * The computed store of the open dataset (`data/kept/computed-store.js`),
+     * which mounted results are opened from; set by whoever holds both (the
+     * reader worker). Null: every mounted result stands in.
+     * @type {Object|null}
+     */
+    this.computed = null;
+    /**
+     * The mounted elements in the order they are listed (`reader/mounted.js`),
+     * by slot, key and modality: `{id, slot, key, modality, about, scope,
+     * nodes}`, `nodes` each base's node once made.
+     * @type {Map<string, Object>}
+     */
+    this._mounted = new Map();
+    /** Each mounted result: `{made, reason, record, root}` (`root` its opened store, null when it stands in). @type {Map<string, Object>} */
+    this._mountedResults = new Map();
+    /** The scopes of the mounted elements by digest (`''`: every cell): their cells and the placements made of them, held while an element is of them (`reader/mounted.js`). @type {Map<string, {cells: Uint32Array|null, placements: Map<string, Object>}>} */
+    this._scopes = new Map();
+    /** The original position of each file row of a priority-ordered file (null: a file in its own order), read with the first mount. */
+    this._storedOriginals = undefined;
+    /** Counts the mounts applied: a snapshot says which it is of. */
+    this._mountGeneration = 0;
+    /** One mount is applied at a time (`mount`). */
+    this._mounting = Promise.resolve();
+    /** Results this dataset's readings opened, and those found damaged: why one is not here now. */
+    this._resultsSeen = new Set();
+    this._resultsDamaged = new Set();
+    /** Who holds the mount now: a result's damage is told to that reader, whichever opening it is. */
+    this._mountOwner = { reader: /** @type {AnnDataReader|null} */ (this) };
+    /** This reader's working-set part of what the scopes of mounted elements hold: their cells and placements. */
+    this._computedMapsPart = `computed maps ${readersMade}`;
     this._generation = 0;
     this._openRequestId = 0;
     this._closed = false;
@@ -593,6 +634,12 @@ export class AnnDataReader {
       this._assertOpenRequest(requestId);
       const shared = carry === null ? 0 : candidate._sharedRows(carry);
       if (carry !== null) candidate._takeCarried(carry, shared);
+      // The roots as opened are the bases mounted elements join (`reader/mounted.js`);
+      // the earlier opening's mount is taken over, placed on these cells.
+      candidate._baseRoot = candidate._root;
+      candidate._baseFullRoot = candidate._fullRoot ?? candidate._root;
+      candidate._baseObsKeys = candidate._obsKeys;
+      if (carry !== null) candidate._carryMounted(carry);
       this._adopt(candidate);
       // An opening grown or cut in place -- its first cells are all of the
       // earlier one's, or its cells are all among the earlier one's first --
@@ -634,9 +681,22 @@ export class AnnDataReader {
     this._decodedChunks?.release();
     this._decodedChunks = null;
     this._releaseCurrentState();
-    for (const key of ['_root', '_store', '_format', '_name', '_nObs', '_nVars', '_obsKeys', '_notes', '_cache', '_matrices', '_decodedChunkBytes', '_title', '_cellucid', '_link', '_pointerReads', '_modalities', '_defaultModality', '_cellSubset', '_expression', '_fullRoot', '_indptrs', '_indptrPrefixes', '_knownRowPointers', '_carried', '_graphShares', '_prefixReads', '_keptIndexes', '_keptRuns', '_decodedChunks', '_hostLink', '_held', '_grownShareRows', '_subsampleCache', '_geneSamplesSeen', '_cellRowsPart', '_categoryCodings', '_restricted', '_passRates']) {
+    for (const key of ['_root', '_store', '_format', '_name', '_nObs', '_nVars', '_obsKeys', '_notes', '_cache', '_matrices', '_decodedChunkBytes', '_title', '_cellucid', '_link', '_pointerReads', '_modalities', '_defaultModality', '_cellSubset', '_expression', '_fullRoot', '_indptrs', '_indptrPrefixes', '_knownRowPointers', '_carried', '_graphShares', '_prefixReads', '_keptIndexes', '_keptRuns', '_decodedChunks', '_hostLink', '_held', '_grownShareRows', '_subsampleCache', '_geneSamplesSeen', '_cellRowsPart', '_categoryCodings', '_restricted', '_passRates',
+      '_baseRoot', '_baseFullRoot', '_baseObsKeys', '_mounted', '_mountedResults', '_scopes', '_storedOriginals', '_mountGeneration', '_resultsSeen', '_resultsDamaged', '_mountOwner', '_computedMapsPart']) {
       this[key] = candidate[key];
     }
+    // The computed store is the caller's to set; a mount taken over brings the one it was opened from.
+    if (candidate.computed !== null) this.computed = candidate.computed;
+    this._mountOwner.reader = this;
+    // A mount taken over is presented on this opening's cells.
+    if (this._mounted.size > 0) {
+      this._buildRoots();
+      this._noteMapsHeld();
+    }
+    candidate._mounted = new Map();
+    candidate._mountedResults = new Map();
+    candidate._baseRoot = null;
+    candidate._baseFullRoot = null;
     this._closed = false;
     candidate._root = null;
     candidate._fullRoot = null;
@@ -1057,18 +1117,22 @@ export class AnnDataReader {
 
   /**
    * The store as stored, for a copy of the whole dataset (`write/copy.js`):
-   * every cell, whichever are open. Refused while the store does not hold
-   * every row of its matrix yet (a matrix read after its map, `held`).
+   * every cell, whichever are open, with the mounted elements on the file's
+   * rows (`reader/mounted.js`). Refused while the store does not hold every
+   * row of its matrix yet (a matrix read after its map, `held`), and, with
+   * `ComputedNotMade`, while a mounted element it presents is not here.
    *
+   * @param {{without?: ReadonlyArray<{slot: string, key: string, modality?: string|null}>|null}} [options] -
+   *   `without`: mounted elements to leave out (what a copy's plan does not write)
    * @returns {Object}
    */
-  storedRoot() {
+  storedRoot({ without = null } = {}) {
     const root = this._fullRoot ?? this._root;
     if (root === null) throw new Error('No dataset is open to copy.');
     if (this._held != null && this._held.rows < (frameRows(root.get('obs')) ?? 0)) {
       throw new Error('The expression matrix of this dataset is still being read: a copy can be saved once every cell\'s values are in.');
     }
-    return root;
+    return this._storedWithMounted(without);
   }
 
   /**
@@ -1339,6 +1403,7 @@ export class AnnDataReader {
     }
     this._root = null;
     this._fullRoot = null;
+    this._releaseMounted();
     this._cellSubset = null;
     this._identifierColumns.clear();
     setWorkingSet(this._cellRowsPart, 0);
@@ -1388,3 +1453,4 @@ applyMixin(AnnDataReader.prototype, AnnDataReaderKeptIndexMethods.prototype);
 applyMixin(AnnDataReader.prototype, AnnDataReaderRowPointerMethods.prototype);
 applyMixin(AnnDataReader.prototype, AnnDataReaderMatrixMethods.prototype);
 applyMixin(AnnDataReader.prototype, AnnDataReaderGeneSegmentMethods.prototype);
+applyMixin(AnnDataReader.prototype, AnnDataReaderMountedMethods.prototype);

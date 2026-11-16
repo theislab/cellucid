@@ -2,6 +2,32 @@
    Performance Benchmark Controls
    ===================================================================== */
 
+/* Set by scripts while the page is used: where a group picker's panel opens
+   and how tall a multi-select's list may be (analysis/ui/components/group-
+   picker.js, multi-select-dropdown.js), each on that element. Each is read
+   by the element it is set on, so none inherits: a write restyles that
+   element and nothing under it (the rule and its reason: base/_global.css). */
+@property --group-picker-bottom {
+  syntax: "*";
+  inherits: false;
+}
+@property --group-picker-left {
+  syntax: "*";
+  inherits: false;
+}
+@property --group-picker-top {
+  syntax: "*";
+  inherits: false;
+}
+@property --group-picker-width {
+  syntax: "*";
+  inherits: false;
+}
+@property --multi-select-list-max-height {
+  syntax: "*";
+  inherits: false;
+}
+
 .benchmark-presets {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
@@ -1414,18 +1440,23 @@ button.analysis-chip {
   line-height: 1.6;
 }
 
-/* Run: one muted line above it says why it is disabled; nothing below it. */
+/* Run: one muted line above it says why it is disabled; nothing below it.
+   The line is a status line, in the page while it says nothing: it takes
+   room only when it says something. */
 .analysis-run-row {
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  gap: var(--space-1);
 }
 
 .analysis-run-reason {
   margin: 0;
   font-size: var(--type-hint);
   color: var(--color-text-tertiary);
+}
+
+.analysis-run-row > .analysis-run-reason:not(:empty) {
+  margin-bottom: var(--space-1);
 }
 
 /* ========================================================================= */
@@ -1786,4 +1817,159 @@ button.analysis-chip {
 
 .analysis-options-form .control-block {
   margin-top: 0;
+}
+
+/* ---------------------------------------------------------------------------
+   Compute: a family's row and the Computed list (app/compute/ui/).
+   --------------------------------------------------------------------------- */
+
+.compute-family,
+.compute-computed {
+  display: flex;
+  flex-direction: column;
+  gap: var(--control-block-gap);
+}
+
+/* The field and the categories of "Categories of…", under the Cells select. */
+.compute-cells-categories {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin-top: var(--space-1);
+}
+
+/* One line, never wrapped: what a run would need and cost, or the run under
+   way; its (i) beside it holds the steps and any sentence. The line is made
+   of words of a known length (`family-row.js` `priceLine`), so it fits the
+   narrowest sidebar. A run of the Computed row's queue is such a line with
+   its Cancel. */
+.compute-status-row,
+.compute-queue-run {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-width: 0;
+}
+
+.compute-status-row > .compute-status,
+.compute-queue-line {
+  flex: 1 1 auto;
+  min-width: 0;
+  /* The line's room is held while it is empty (the row opened, its price not come yet), so the row does not
+     change height when the line arrives. */
+  min-height: calc(var(--leading-normal) * 1em);
+  margin: 0;
+  white-space: nowrap;
+}
+
+.compute-status-row > .info-btn,
+.compute-cancel {
+  flex: 0 0 auto;
+}
+
+/* The steps behind the status line's (i): the tip's own table of label and value. */
+.compute-status-steps:empty {
+  display: none;
+}
+
+/* Run, with Cancel beside it while a run of the family is under way; a result's actions.
+   One line each: a result's are quiet buttons, which never wrap, with Remove at the far end. */
+.compute-actions,
+.compute-result-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+/* A result's actions speak at the size of the row they belong to (a quiet button takes the size
+   of the text around it): its three fit the narrowest sidebar on one line. */
+.compute-result-actions {
+  font-size: var(--type-hint);
+}
+
+.compute-result-remove {
+  margin-left: auto;
+}
+
+.compute-queue,
+.compute-results {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.compute-queue-line {
+  font-size: var(--type-hint);
+  color: var(--color-text-secondary);
+}
+
+/* A result: its name on a line of its own (a key is as long as its author made it: it breaks
+   where it must, and is never cut off), its method under it with its state beside it. */
+.compute-result-header {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) max-content;
+  column-gap: var(--space-2);
+  width: 100%;
+  padding: var(--space-1) 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.compute-result-name {
+  grid-column: 1 / -1;
+  font-size: var(--type-hint);
+  overflow-wrap: anywhere;
+}
+
+.compute-result-state,
+.compute-result-about {
+  font-size: var(--type-hint);
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+}
+
+.compute-result-about {
+  color: var(--color-text-tertiary);
+}
+
+/* State is said in words; the mark beside a state that needs attention only repeats it. */
+.compute-result:not([data-state="ready"]) .compute-result-state {
+  color: var(--color-warning-text);
+}
+
+.compute-result-panel,
+.compute-result-details {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.compute-result-panel {
+  padding-bottom: var(--space-2);
+}
+
+.compute-detail-title {
+  margin: var(--space-1) 0 0;
+  font-size: var(--type-hint);
+  color: var(--color-text-tertiary);
+}
+
+.compute-detail-lines {
+  margin: 0;
+  padding-left: var(--space-3);
+  font-size: var(--type-hint);
+  line-height: var(--leading-normal);
+}
+
+/* A scanpy line is code (a `code` element), as long as its arguments: it breaks where it must and is never cut off. */
+.compute-scanpy {
+  font-size: var(--type-hint);
+  overflow-wrap: anywhere;
 }

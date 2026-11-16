@@ -1,15 +1,23 @@
 // The code fingerprints of what the browser keeps between visits.
 //
-// The app keeps four kinds of data in the origin-private file system
-// (`assets/js/data/anndata/transcode/space.js`): converted stores, gene
-// indexes, files downloaded whole, and the downloaded parts of files. Each
-// kept directory's manifest is stamped with the code fingerprint of its
-// kind: a digest of the code that decides what a directory of that kind
-// holds. A directory stamped by other code is removed by the browser, never
-// read, and what it held is made again on the next opening. Nothing is
-// raised by hand and no digest is written in a test: change that code and
-// the fingerprint changes with it.
+// The app keeps these kinds of data in the origin-private file system:
+// converted stores, gene indexes, files downloaded whole and the downloaded
+// parts of files (`assets/js/data/anndata/transcode/space.js`), and
+// computed results (`assets/js/data/kept/computed-store.js`). Each kept
+// thing is stamped with the code fingerprint of its kind: a digest of the
+// code that decides what a thing of that kind holds. One stamped by other
+// code is removed by the browser, never read, and what it held is made
+// again when it is next needed. Nothing is raised by hand and no digest is
+// written in a test: change that code and the fingerprint changes with it.
 //
+// - **A computed result has two stamps.** `computed` covers how a result is
+//   laid out and named (`computed-format.js`, the store writer); and the
+//   kind `compute:<method>` covers the code that decided its values: the
+//   method's kernel module and everything it imports, with the WebAssembly
+//   binaries when one of its programs calls them (a kind's `assets`, by
+//   their bytes). There is one such kind for every method that has a kernel
+//   (`computeMethods`, from the methods the app registers), so a method
+//   added there has its fingerprint with no edit here.
 // - **Which modules** (`KEPT_KINDS`): a kind's closure is every module
 //   reached from its entries through relative imports (static, re-export,
 //   side-effect and dynamic `import('…')`), so a module newly imported by a
@@ -18,7 +26,9 @@
 //   (`utils/apply-mixin.js`) calls across them through `this`, not through
 //   an import: a covered module of one also reaches every module of it that
 //   defines a method it calls (`compositionEdges`). A left-out module is one
-//   that never decides what is kept (`LEFT_OUT`, each with why).
+//   that never decides what is kept (`LEFT_OUT`, each with why; and every
+//   module of a folder of `LEFT_OUT_FOLDERS`: the engine that runs programs
+//   and the pool that schedules them).
 // - **What of them** (`codeOf`): each module as esbuild prints it with
 //   comments and layout removed and nothing else changed (no renaming, no
 //   folding: a semantics-preserving print). A comment, a blank line or a
@@ -51,7 +61,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { transformSync } from 'esbuild';
 
 /** The generated module the fingerprints are written to; `space.js` stamps and checks manifests with it. */
@@ -64,6 +74,15 @@ const FORMAT = 'assets/js/data/anndata/transcode/kept-format.js';
 const JOURNAL = 'assets/js/data/anndata/transcode/kept-journal.js';
 const PAGE_CHECKS = 'assets/js/formats/io/page-checks.js';
 
+/** The module that registers the methods the app computes with (`METHODS`). */
+export const METHODS_MODULE = 'assets/js/app/compute/methods/index.js';
+/** The module that holds a method's kernel: the entry of its fingerprint. */
+export const kernelModule = id => `assets/js/app/compute/kernels/${id}.js`;
+/** The WebAssembly binaries a program that calls them runs (one a memory width). */
+export const KERNEL_BINARIES = Object.freeze(['assets/wasm/numerics.wasm', 'assets/wasm/numerics64.wasm']);
+/** The kind of what one method computes. */
+export const computeKind = id => `compute:${id}`;
+
 /**
  * Modules a closure reaches that never decide what a kept directory holds,
  * each with why; what only they import is left out with them. A module
@@ -75,6 +94,10 @@ const LEFT_OUT = new Map([
   // Keeps the directories: when one is written, found, held, listed and removed. What it holds is
   // `kept-format.js`, an entry of every kind. It imports the fingerprints, which are no code of theirs.
   ['assets/js/data/anndata/transcode/space.js', 'keeps the directories (locks, room, listing, removal) and stamps them'],
+  // Makes room among what is kept and settles what closed tabs left: which directories are there, held and
+  // removed, never what one holds. With it goes what only it imports (the catalog of kept data, its locks,
+  // the database it records in).
+  ['assets/js/data/kept/room.js', 'makes room among kept directories and settles what closed tabs left'],
   ['assets/workers/scripts.js', 'generated names of the worker bundles'],
   // Move bytes: what arrives is the same bytes. With them goes what only they import (the hosts,
   // their fetches and mirrors, the page's memory of bytes fetched).
@@ -94,6 +117,19 @@ const LEFT_OUT = new Map([
   ['assets/js/formats/zip/crc32.js', 'CRC-32, held to its vectors (tests/zip-format-contract.test.mjs)'],
   // A file recognized otherwise is another reader's, transcoder's or identity's: never other bytes under the same one.
   ['assets/js/data/input-formats.js', 'recognizes formats and words their refusals'],
+  // What a program is to the engine that runs it (its phases, buffers and element types): how work is cut
+  // and handed over, never a value it computes. A program's own module is its kernel's code and is covered.
+  ['assets/js/numerics/program.js', 'describes programs to the engine and names the element types of handed arrays'],
+]);
+
+/**
+ * Folders whose every module is left out of every closure, each with why:
+ * code that decides when and where work runs, never what it makes. What
+ * only they import is left out with them.
+ */
+export const LEFT_OUT_FOLDERS = new Map([
+  ['assets/js/numerics/engine/', 'runs programs on worker threads and hands their arrays over'],
+  ['assets/js/app/worker-pool/', 'schedules runs on the pool of workers'],
 ]);
 
 /**
@@ -179,7 +215,64 @@ export const KEPT_KINDS = Object.freeze({
       ['assets/js/data/sparse-column-index.js', 'allocates a record\'s array, counted by the memory model; no gene index is part of a journal'],
     ]),
   }),
+  /**
+   * A computed result, as it is kept: what it is filed under, what an
+   * element of it may be, how its arrays are laid out and named by their
+   * digests (`computed-format.js`), and the writer of its store; with what
+   * a kept thing is and the page checksums its bytes are checked against.
+   * What decided its values is its method's own kind (`keptKinds`).
+   */
+  computed: Object.freeze({
+    what: 'computed results, as they are laid out',
+    entries: Object.freeze([
+      'assets/js/data/kept/computed-format.js',
+      'assets/js/data/anndata/transcode/zarr-writer.js',
+      FORMAT,
+      PAGE_CHECKS,
+    ]),
+    leftOut: new Map(),
+  }),
 });
+
+/**
+ * The methods that have a kernel, from the module that registers them
+ * (`METHODS_MODULE`: `METHODS`, each `{id, kernel}`, a kernel `{programs}`
+ * and a program `{wasm}`); none in a tree without that module.
+ *
+ * @param {string} rootDir
+ * @returns {Promise<Array<{id: string, wasm: boolean}>>} Each with whether a program of its kernel calls the binaries
+ */
+export async function computeMethods(rootDir) {
+  const file = path.join(path.resolve(rootDir), ...METHODS_MODULE.split('/'));
+  if (!existsSync(file)) return [];
+  const { METHODS } = await import(pathToFileURL(file).href);
+  const methods = Array.isArray(METHODS) ? METHODS : Object.values(METHODS ?? {});
+  return methods
+    .filter(method => method.kernel !== null && method.kernel !== undefined)
+    .map(method => ({ id: String(method.id), wasm: (method.kernel.programs ?? []).some(program => program?.wasm === true) }))
+    .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+}
+
+/**
+ * Every kind of kept data: `KEPT_KINDS`, and one for each method with a
+ * kernel (`computeKind`), whose closure is followed from its kernel module
+ * and whose fingerprint takes the binaries' bytes when it calls them.
+ *
+ * @param {Array<{id: string, wasm: boolean}>} [methods] - `computeMethods`'s
+ * @returns {Record<string, {what: string, entries: readonly string[], leftOut: Map<string, string>, assets?: readonly string[]}>}
+ */
+export function keptKinds(methods = []) {
+  const kinds = { ...KEPT_KINDS };
+  for (const { id, wasm } of methods) {
+    kinds[computeKind(id)] = Object.freeze({
+      what: `what the method ${id} computes`,
+      entries: Object.freeze([kernelModule(id)]),
+      assets: wasm ? KERNEL_BINARIES : Object.freeze([]),
+      leftOut: new Map(),
+    });
+  }
+  return Object.freeze(kinds);
+}
 
 /** A module's code: comments and layout removed, everything that runs kept. */
 export function codeOf(source, file = 'module.js') {
@@ -193,9 +286,12 @@ export function codeOf(source, file = 'module.js') {
  * @param {string} root - The repository's folder
  * @param {Iterable<string>} entries
  * @param {Set<string>|Map<string, string>} leftOut
+ * @param {Iterable<string>} [leftOutFolders] - Folders (each ending in `/`) whose every module is left out
  * @returns {{covered: string[], reached: Set<string>}}
  */
-export function sourceClosure(root, entries, leftOut) {
+export function sourceClosure(root, entries, leftOut, leftOutFolders = []) {
+  const folders = [...leftOutFolders];
+  const out = file => leftOut.has(file) || folders.some(folder => file.startsWith(folder));
   const seen = new Set();
   const stack = [...entries];
   while (stack.length > 0) {
@@ -203,7 +299,7 @@ export function sourceClosure(root, entries, leftOut) {
     if (seen.has(file)) continue;
     seen.add(file);
     // What a left-out module imports is left out with it.
-    if (leftOut.has(file)) continue;
+    if (out(file)) continue;
     // Its code as printed without comments (`codeOf`), so an import named in
     // a comment is not followed: esbuild prints every specifier in double quotes.
     const code = codeOf(readFileSync(path.join(root, file), 'utf8'), file);
@@ -213,7 +309,7 @@ export function sourceClosure(root, entries, leftOut) {
     }
     stack.push(...compositionEdges(root, file, code));
   }
-  return { covered: [...seen].filter(file => !leftOut.has(file)).sort(), reached: seen };
+  return { covered: [...seen].filter(file => !out(file)).sort(), reached: seen };
 }
 
 /** Per repository folder: each composed module's methods, by name (`compositionsOf`). */
@@ -289,79 +385,88 @@ export function compositionEdges(root, file, code) {
 }
 
 /**
- * The digest of `files`' code (`codeOf`), each named by its path.
+ * The digest of `files`' code (`codeOf`), each named by its path, and of
+ * `assets`' bytes (files that are not modules: a binary).
  *
  * @param {string} root
  * @param {string[]} files
+ * @param {readonly string[]} [assets]
  * @returns {string}
  */
-export function codeDigest(root, files) {
+export function codeDigest(root, files, assets = []) {
   const hash = createHash('sha256');
   for (const file of files) {
     hash.update(`${file}\n`);
     hash.update(codeOf(readFileSync(path.join(root, file), 'utf8'), file));
     hash.update('\n');
   }
+  for (const asset of assets) {
+    hash.update(`${asset}\n`);
+    hash.update(readFileSync(path.join(root, asset)));
+    hash.update('\n');
+  }
   return hash.digest('hex');
-}
-
-/** What is left out of one kind's closure: `LEFT_OUT` and the kind's own. */
-function leftOutOf(kind) {
-  return new Map([...LEFT_OUT, ...KEPT_KINDS[kind].leftOut]);
 }
 
 /**
  * One kind's closure: the modules its fingerprint covers, every module
- * reached, and what was left out of it.
+ * reached, and what was left out of it (`LEFT_OUT` and the kind's own; the
+ * modules of `LEFT_OUT_FOLDERS` are left out of every kind's).
  *
  * @param {string} rootDir
- * @param {keyof typeof KEPT_KINDS} kind
+ * @param {string} kind
+ * @param {ReturnType<typeof keptKinds>} [kinds] - Every kind (`keptKinds`)
  * @returns {{covered: string[], reached: Set<string>, leftOut: Map<string, string>}}
  */
-export function keptCodeClosure(rootDir, kind) {
-  const leftOut = leftOutOf(kind);
-  return { ...sourceClosure(rootDir, KEPT_KINDS[kind].entries, leftOut), leftOut };
+export function keptCodeClosure(rootDir, kind, kinds = KEPT_KINDS) {
+  const leftOut = new Map([...LEFT_OUT, ...kinds[kind].leftOut]);
+  return { ...sourceClosure(rootDir, kinds[kind].entries, leftOut, LEFT_OUT_FOLDERS.keys()), leftOut };
 }
 
 /**
  * The code fingerprint of one kind, for the tree at `rootDir`: the start
- * of the digest of the code of every module its closure covers.
+ * of the digest of the code of every module its closure covers, and of its
+ * assets' bytes.
  *
  * @param {string} rootDir
- * @param {keyof typeof KEPT_KINDS} kind
+ * @param {string} kind
+ * @param {ReturnType<typeof keptKinds>} [kinds]
  * @returns {string}
  */
-export function keptCodeFingerprint(rootDir, kind) {
-  return codeDigest(rootDir, keptCodeClosure(rootDir, kind).covered).slice(0, FINGERPRINT_DIGITS);
+export function keptCodeFingerprint(rootDir, kind, kinds = KEPT_KINDS) {
+  return codeDigest(rootDir, keptCodeClosure(rootDir, kind, kinds).covered, kinds[kind].assets ?? []).slice(0, FINGERPRINT_DIGITS);
 }
 
 /**
  * The code fingerprint of every kind, for the tree at `rootDir`.
  *
  * @param {string} rootDir
- * @returns {Record<keyof typeof KEPT_KINDS, string>}
+ * @param {ReturnType<typeof keptKinds>} [kinds]
+ * @returns {Record<string, string>}
  */
-export function keptCodeFingerprints(rootDir) {
-  return Object.fromEntries(Object.keys(KEPT_KINDS).map(kind => [kind, keptCodeFingerprint(rootDir, kind)]));
+export function keptCodeFingerprints(rootDir, kinds = KEPT_KINDS) {
+  return Object.fromEntries(Object.keys(kinds).map(kind => [kind, keptCodeFingerprint(rootDir, kind, kinds)]));
 }
 
 /** The generated module for the given fingerprints. */
-export function renderKeptCodeFingerprints(fingerprints) {
+export function renderKeptCodeFingerprints(fingerprints, kinds = KEPT_KINDS) {
   const lines = [
     '/**',
     ' * Generated by scripts/generate-web-asset-inventory.mjs (the closures are in',
     ' * scripts/kept-code-fingerprints.mjs); do not edit. The code fingerprint of',
     ' * each kind of data kept in this browser between visits: a digest of the code',
-    ' * that decides what a kept directory of that kind holds, comments and layout',
-    ' * aside. `space.js` stamps every manifest with its kind\'s and removes, never',
-    ' * reads, a directory stamped with anything else.',
+    ' * that decides what a kept thing of that kind holds, comments and layout',
+    ' * aside. Whoever keeps a kind (`space.js`, `data/kept/computed-store.js`)',
+    ' * stamps what it writes with its kind\'s and removes, never reads, what is',
+    ' * stamped with anything else.',
     ' *',
     ' * @module data/anndata/transcode/kept-code-fingerprints',
     ' */',
     'export const KEPT_CODE_FINGERPRINTS = Object.freeze({',
   ];
-  for (const [kind, { what }] of Object.entries(KEPT_KINDS)) {
-    lines.push(`  /** ${what[0].toUpperCase()}${what.slice(1)}. */`, `  ${kind}: '${fingerprints[kind]}',`);
+  for (const [kind, { what }] of Object.entries(kinds)) {
+    const name = /^[A-Za-z_$][\w$]*$/.test(kind) ? kind : `'${kind}'`;
+    lines.push(`  /** ${what[0].toUpperCase()}${what.slice(1)}. */`, `  ${name}: '${fingerprints[kind]}',`);
   }
   lines.push('});');
   return Buffer.from(`${lines.join('\n')}\n`, 'utf8');
@@ -371,12 +476,14 @@ export function renderKeptCodeFingerprints(fingerprints) {
  * The generated module as the tree's code gives it, and whether the one on
  * disk is not that (`stale`: missing or other bytes).
  *
- * @param {{ rootDir: string }} options
- * @returns {Promise<{ path: string, absolutePath: string, bytes: Buffer, stale: boolean }>}
+ * @param {{ rootDir: string, methods?: Array<{id: string, wasm: boolean}>|null }} options - `methods`: the
+ *   methods with a kernel (`computeMethods(rootDir)` when not given)
+ * @returns {Promise<{ path: string, absolutePath: string, bytes: Buffer, stale: boolean, kinds: ReturnType<typeof keptKinds> }>}
  */
-export async function builtKeptCodeFingerprints({ rootDir }) {
+export async function builtKeptCodeFingerprints({ rootDir, methods = null }) {
   const exactRoot = path.resolve(rootDir);
-  const bytes = renderKeptCodeFingerprints(keptCodeFingerprints(exactRoot));
+  const kinds = keptKinds(methods ?? await computeMethods(exactRoot));
+  const bytes = renderKeptCodeFingerprints(keptCodeFingerprints(exactRoot, kinds), kinds);
   const absolutePath = path.join(exactRoot, ...KEPT_CODE_FINGERPRINTS_PATH.split('/'));
   let current = null;
   try {
@@ -384,19 +491,22 @@ export async function builtKeptCodeFingerprints({ rootDir }) {
   } catch (error) {
     if (error.code !== 'ENOENT') throw error;
   }
-  return { path: KEPT_CODE_FINGERPRINTS_PATH, absolutePath, bytes, stale: current === null || !current.equals(bytes) };
+  return { path: KEPT_CODE_FINGERPRINTS_PATH, absolutePath, bytes, stale: current === null || !current.equals(bytes), kinds };
 }
 
 // Run directly: what each kind's fingerprint is and covers, for the tree this script is in.
 if (process.argv[1] !== undefined && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
   const rootDir = fileURLToPath(new URL('..', import.meta.url));
   const asked = process.argv.slice(2);
-  const unknown = asked.filter(kind => !Object.hasOwn(KEPT_KINDS, kind));
-  if (unknown.length > 0) throw new TypeError(`Usage: node scripts/kept-code-fingerprints.mjs [${Object.keys(KEPT_KINDS).join('|')}]…`);
-  for (const kind of asked.length > 0 ? asked : Object.keys(KEPT_KINDS)) {
-    const { covered, reached, leftOut } = keptCodeClosure(rootDir, kind);
-    console.log(`${kind} (${KEPT_KINDS[kind].what}): ${keptCodeFingerprint(rootDir, kind)}, ${covered.length} modules`);
+  const kinds = keptKinds(await computeMethods(rootDir));
+  const unknown = asked.filter(kind => !Object.hasOwn(kinds, kind));
+  if (unknown.length > 0) throw new TypeError(`Usage: node scripts/kept-code-fingerprints.mjs [${Object.keys(kinds).join('|')}]…`);
+  for (const kind of asked.length > 0 ? asked : Object.keys(kinds)) {
+    const { covered, reached, leftOut } = keptCodeClosure(rootDir, kind, kinds);
+    console.log(`${kind} (${kinds[kind].what}): ${keptCodeFingerprint(rootDir, kind, kinds)}, ${covered.length} modules`);
     for (const file of covered) console.log(`  ${file}`);
+    for (const asset of kinds[kind].assets ?? []) console.log(`  ${asset} (its bytes)`);
     for (const [file, why] of leftOut) if (reached.has(file)) console.log(`  left out: ${file} (${why})`);
+    for (const [folder, why] of LEFT_OUT_FOLDERS) for (const file of reached) if (file.startsWith(folder)) console.log(`  left out: ${file} (${why})`);
   }
 }

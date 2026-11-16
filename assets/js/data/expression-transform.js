@@ -26,7 +26,10 @@
  * A zero stays zero (ln 1 = 0, 0 · f = 0), so a sparse gene stays sparse;
  * a cell whose total is 0 holds only zeros; a cell with no total (not read)
  * has no value (NaN) where it has a count. Values are rounded to float32,
- * as a gene's values are held (scanpy keeps a float32 matrix float32).
+ * as a gene's values are held (scanpy keeps a float32 matrix float32). The
+ * logarithm is the app's own (`numerics/det-math.js`), which every engine
+ * computes to the same bits, so a transformed value is one value on every
+ * machine and a kernel that reads it reads the same input everywhere.
  *
  * Pseudobulk differential expression is the one exception: it sums each
  * sample's raw counts and normalizes the samples (TMM + log-CPM,
@@ -35,6 +38,7 @@
  * @module data/expression-transform
  */
 
+import { log1p as detLog1p } from '../numerics/det-math.js';
 import { formatCountOf } from '../utils/format-units.js';
 import { allocateTypedArray } from './sparse-column-index.js';
 
@@ -183,7 +187,7 @@ export function cellFactors(totals) {
 export function transformValue(value, factor, log1p) {
   if (value === 0 || !Number.isFinite(value)) return value;
   const scaled = factor === null ? value : value * factor;
-  return Math.fround(log1p ? Math.log1p(scaled) : scaled);
+  return Math.fround(log1p ? detLog1p(scaled) : scaled);
 }
 
 function requireFactors(factors, length, what) {

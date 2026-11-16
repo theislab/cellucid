@@ -3,7 +3,7 @@
  * `data/expression-transform.js`), the cells' totals it divides by
  * (`data/library-sizes.js`), the gene loader that shows it
  * (`state/managers/expression-values.js`), a run's values in the analysis
- * threads (`analysis/compute/task-values.js`) and the tests on them, held to
+ * threads (`analysis/operations/task-values.js`) and the tests on them, held to
  * scanpy 1.11.5: `normalize_total(target_sum=1e4)`, `log1p` and both, then
  * `rank_genes_groups` (Wilcoxon and t-test) on the 8 × 5 matrix below
  * (`fixtures/analysis/scanpy-expression-transform.json`).
@@ -20,10 +20,10 @@ import {
 import { cellLibrarySizes, keptLibrarySizes, rowLibrarySizes, totalsOfObsField } from '../assets/js/data/library-sizes.js';
 import { noteColumnForm, columnFormOf } from '../assets/js/data/column-forms.js';
 import { DataStateExpressionMethods, baseVarLoader, shownTransformOf } from '../assets/js/app/state/managers/expression-values.js';
-import { clearCellScale, runScale, setCellScale, taskTransform, transformedTask } from '../assets/js/app/analysis/compute/task-values.js';
-import { executeOperation } from '../assets/js/app/analysis/compute/operation-handlers.js';
-import { OperationType } from '../assets/js/app/analysis/compute/operations.js';
-import { createGroupSummaryContext, summarizeGenesByGroup } from '../assets/js/app/analysis/compute/group-expression-summary.js';
+import { clearCellScale, runScale, setCellScale, taskTransform, transformedTask } from '../assets/js/app/analysis/operations/task-values.js';
+import { executeOperation } from '../assets/js/app/analysis/operations/operation-handlers.js';
+import { OperationType } from '../assets/js/app/analysis/operations/operations.js';
+import { createGroupSummaryContext, summarizeGenesByGroup } from '../assets/js/app/analysis/operations/group-expression-summary.js';
 import { taskGenes } from '../assets/js/app/analysis/shared/gene-stream-runner.js';
 import { momentsMatrixOf } from '../assets/js/app/analysis/shared/gene-moments-cache.js';
 

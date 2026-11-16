@@ -39,14 +39,14 @@ import {
   setWorkingSet,
 } from '../assets/js/data/memory-budget.js';
 import { MultiVariableAnalysis } from '../assets/js/app/analysis/stats/multi-variable-analysis.js';
-import { getWorkerPool } from '../assets/js/app/analysis/compute/worker-pool.js';
-import { createUcellContext, ucellAddGenes, ucellContextBytesPerCell, ucellFinish, ucellSetValues } from '../assets/js/app/analysis/compute/ucell.js';
+import { getWorkerPool } from '../assets/js/app/worker-pool/worker-pool.js';
+import { createUcellContext, ucellAddGenes, ucellContextBytesPerCell, ucellFinish, ucellSetValues } from '../assets/js/app/analysis/operations/ucell.js';
 import {
   clearTwoGroupContext,
   computeDifferentialOfColumns,
   computeDifferentialOfSubset,
   setTwoGroupContext,
-} from '../assets/js/app/analysis/compute/operation-handlers.js';
+} from '../assets/js/app/analysis/operations/operation-handlers.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -509,7 +509,7 @@ test('signature scores read their genes a batch at a time and score the same, bi
   }
 });
 
-/** UCell signature scores through `_ucellScores`, the workers run in process (`data-worker.js`'s cases). */
+/** UCell signature scores through `_ucellScores`, the workers run in process (`worker-tasks.js`'s cases). */
 async function runUcell(columns, pointCount, sets, onAdd = () => {}) {
   const pool = getWorkerPool();
   const contexts = new Map();

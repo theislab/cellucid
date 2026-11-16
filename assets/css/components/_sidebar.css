@@ -51,6 +51,15 @@
   contain: layout;
 }
 
+/* What is in view is kept in place by the page in every engine
+   (app/ui/core/sidebar-anchor.js), not by the browser's own anchoring. Said
+   of every element in the sidebar as well as of the sidebar: WebKit chooses
+   its anchor among the elements still, unless each says none. */
+.sidebar-scroll,
+.sidebar-scroll * {
+  overflow-anchor: none;
+}
+
 #sidebar.hidden {
   transform: translateX(calc(-1 * (var(--sidebar-width) + var(--space-5))));
   opacity: 0;

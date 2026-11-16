@@ -42,7 +42,7 @@ test('a request waiting for its host\'s pace with a stopped signal leaves the qu
     },
   });
   const url = 'https://example.org/data.h5ad';
-  hosts.seedPace(url, 1000);
+  hosts.seedPace(url, { paceMs: 1000 });
   const first = hosts.admit(url);
   assert.equal(typeof first, 'function', 'the first request goes at once');
   // Stopped already: answered now, never queued behind the pace.

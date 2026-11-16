@@ -7,7 +7,8 @@
  * dependent re-apply (both) follow from the catalog alone.
  *
  * Here: the declarations themselves (required, distinct, known, never a
- * touched domain, empty for an action that records no step), refused by
+ * touched domain but for an action that prepares its result, empty for an
+ * action that records no step), refused by
  * `defineAction` when they are wrong, written in the catalog document; and
  * the inputs every parameter naming something implies (a field by its name
  * reads the fields' overlays, a gene the data mapping's gene names, a view
@@ -41,15 +42,28 @@ test('every action declares its inputs: distinct, known, empty for one that reco
   }
 });
 
-test('an action never declares a domain it touches: the step keeps its before-value already', () => {
+test('an action never declares a domain it touches, unless it prepares its result: the step keeps its before-value already', () => {
   // A touched domain's value before the step is part of the step, so the
   // re-apply after a delete sees it changed through `touches`; declared as
   // read too, it would differ from the step's own after-value and every
   // such step would read as stale the moment it is recorded.
+  //
+  // An action that prepares its result reads its inputs when it is planned
+  // and changes the state when its work ends, a person's other steps in
+  // between: an input it also changes is compared with the step's own
+  // before-value, so it is a reason only when it changed while the work ran
+  // (`app/history/provenance.js`; `tests/history-v2-stale.test.mjs`).
+  const prepared = [];
   for (const definition of definitions) {
     const both = definition.reads.filter(input => definition.touches.includes(input));
+    if (definition.prepares) {
+      if (both.length > 0) prepared.push(definition.type);
+      continue;
+    }
     assert.deepEqual(both, [], `${definition.type} touches and reads ${both.join(', ')}`);
   }
+  // The computations read the results, the mapping and the views they also change.
+  assert.ok(prepared.length > 0 && prepared.every(type => type.startsWith('compute.')), `only the computations read a domain they touch (${prepared.join(', ')})`);
 });
 
 test('the inputs ACTION_READ_INPUTS names are the domains and the history, and the shared sets use them', () => {

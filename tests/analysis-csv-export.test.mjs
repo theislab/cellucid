@@ -7,9 +7,9 @@ import {
   perCellCSVRows,
   splitPerCellRows,
   toCSVCell
-} from '../assets/js/app/analysis/compute/csv-export.js';
-import { executeOperation } from '../assets/js/app/analysis/compute/operation-handlers.js';
-import { OperationType } from '../assets/js/app/analysis/compute/operations.js';
+} from '../assets/js/app/analysis/operations/csv-export.js';
+import { executeOperation } from '../assets/js/app/analysis/operations/operation-handlers.js';
+import { OperationType } from '../assets/js/app/analysis/operations/operations.js';
 
 // The text the export is defined as: one string per row, joined with "\n".
 function joinedPageData(pageData, variableName) {
@@ -96,7 +96,7 @@ test('the CSV export operation writes the lines of its rows, and refuses unknown
 });
 
 test('cell_index names a cell by its original position, rows ascending, whatever cells are open and in what order', async () => {
-  const { pageInOriginalOrder } = await import('../assets/js/app/analysis/compute/csv-export.js');
+  const { pageInOriginalOrder } = await import('../assets/js/app/analysis/operations/csv-export.js');
   const { createCellIdentity } = await import('../assets/js/data/cell-identity.js');
   const { orderedCellIdentity } = await import('./helpers/ordered-cell-identity.mjs');
   const cellsOf = (page, identity) => {
@@ -125,7 +125,7 @@ test('cell_index names a cell by its original position, rows ascending, whatever
 });
 
 test('DE and marker tables name genes by identifier, the shown name beside it when they differ', async () => {
-  const { geneNameColumns, markerStatisticsCSV } = await import('../assets/js/app/analysis/compute/csv-export.js');
+  const { geneNameColumns, markerStatisticsCSV } = await import('../assets/js/app/analysis/operations/csv-export.js');
   // A file whose var index is the shown name: one column, as scanpy writes it.
   const same = geneNameColumns(['CD3E', 'MS4A1'], ['CD3E', 'MS4A1']);
   assert.equal(same.header, 'names');

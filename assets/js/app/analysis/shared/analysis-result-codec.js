@@ -416,3 +416,59 @@ export function decodeAnalysisResult(encoded, label = 'Analysis result') {
 
   return decodeNode(encoded, label);
 }
+
+/**
+ * An encoded result with every reference written out: each `{$: 'ref'}`
+ * node replaced by the node it refers to, so a part of the result reads the
+ * same whatever else the result holds and wherever in it a shared value was
+ * first met (a reference is a number that counts every value before it). A
+ * record of a `records` list is written `{$: 'record', of, index}`, `of` the
+ * list as encoded. For comparing parts of two results
+ * (`app/state/domains/analysis.js`); what it gives is never decoded.
+ *
+ * It reads the nodes' tags alone and no typed array, so it serves a value's
+ * shape too (`app/history/value-pool.js`: each array named by its digest).
+ * Values are numbered as `decodeAnalysisResult` numbers them.
+ *
+ * @param {unknown} encoded
+ * @returns {unknown}
+ */
+export function writeOutResultRefs(encoded) {
+  /** Each numbered value, written out (the entry of one still being written is undefined: a reference into itself stays). */
+  const written = [];
+
+  function node(value) {
+    if (value === null || typeof value !== 'object') return value;
+    switch (value.$) {
+      case 'ref':
+        return written[value.id] ?? value;
+      case 'typed':
+        written.push(value);
+        return value;
+      case 'object': {
+        const at = written.push(undefined) - 1;
+        const out = { ...value, values: value.values.map(node) };
+        written[at] = out;
+        return out;
+      }
+      case 'numbers': case 'counts': case 'labels': case 'records': case 'array': {
+        const at = written.push(undefined) - 1;
+        const out = list(value);
+        written[at] = out;
+        return out;
+      }
+      default:
+        return value;
+    }
+  }
+
+  /** A list node's contents written out; the list itself is numbered by its caller, a column of records is not. */
+  function list(value) {
+    if (value.$ === 'array') return { ...value, items: value.items.map(node) };
+    if (value.$ !== 'records') return value;
+    for (let index = 0; index < value.length; index++) written.push({ $: 'record', of: value, index });
+    return { ...value, columns: value.columns.map(list) };
+  }
+
+  return node(encoded);
+}

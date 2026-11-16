@@ -7,7 +7,9 @@
  *   their positions bit for bit, and the colors and visibility are, byte for
  *   byte, what opening at that share directly shows after the same actions.
  *   A category highlight takes the cells added in its category, as opening
- *   them would; a lasso keeps its cells.
+ *   them would; a lasso keeps its cells. The legend and the Color by menu
+ *   are drawn by the resize, before Apply's action ends, and name the field
+ *   shown.
  * - A text column (its categories found by its first load) shown through a
  *   chain of resizes stays shown, read under the categories it was found
  *   with, and lands where opening directly lands.
@@ -150,13 +152,51 @@ async function countScenes(page) {
   });
 }
 
+/**
+ * What the view's legend and its Color by menu say (`window.__surfaces`), and
+ * what they said as the next `cells.open` action ended, before another frame
+ * could draw them (`window.__surfacesAtOpen`, read in the dispatcher's
+ * `done`).
+ */
+async function watchSurfaces(page) {
+  await page.evaluate(async () => {
+    const { getActions } = await import('/assets/js/app/actions/index.js');
+    window.__surfaces = () => {
+      const menu = document.getElementById('categorical-field');
+      return {
+        legend: (document.getElementById('legend').textContent ?? '').replace(/\s+/g, ' ').trim(),
+        menu: menu.selectedOptions[0]?.textContent ?? null,
+      };
+    };
+    window.__surfacesAtOpen = null;
+    if (window.__surfacesWatched === true) return;
+    window.__surfacesWatched = true;
+    getActions().subscribe(event => {
+      if (event.kind === 'done' && event.type === 'cells.open') window.__surfacesAtOpen = window.__surfaces();
+    });
+  });
+}
+
+/**
+ * Apply `cells` of the same method and seed. The legend and the Color by
+ * menu are drawn by the resize: as Apply's action ends they say what they
+ * say once the page is at rest, and the menu names the field shown.
+ */
 async function apply(page, cells) {
+  await watchSurfaces(page);
   await page.locator('#subsample-percent').fill(String((100 * cells) / CELLS));
   await page.locator('#subsample-method').selectOption('uniform');
   await page.locator('#subsample-seed').fill('3');
   await page.locator('#subsample-apply').click();
   await expect.poll(() => page.evaluate(() => window._cellucidState.pointCount), { timeout: 60_000 }).toBe(cells);
+  await expect.poll(() => page.evaluate(() => window.__surfacesAtOpen)).not.toBeNull();
   await settle(page);
+  const { drawn, atRest, shown } = await page.evaluate(() => {
+    const state = window._cellucidState;
+    return { drawn: window.__surfacesAtOpen, atRest: window.__surfaces(), shown: state.obsData.fields[state.activeFieldIndex]?.key ?? null };
+  });
+  expect(drawn, `the legend and the Color by menu as Apply of ${cells} cells ends`).toEqual(atRest);
+  expect(atRest.menu, 'the Color by menu names the field shown').toBe(shown);
 }
 
 async function directly(browser, cells, field = 'cluster') {

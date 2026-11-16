@@ -1,12 +1,14 @@
 /**
- * The two shared documents that are a module's own text:
+ * The shared documents that are a module's own text:
  *
  * - `tests/fixtures/input-formats.json`: the input-format registry
  *   (`assets/js/data/input-formats.js` `inputFormatsJson`);
  * - `tests/fixtures/viewer-protocol.json`: the viewer protocol
- *   (`assets/js/data/viewer-protocol.js` `viewerProtocolJson`).
+ *   (`assets/js/data/viewer-protocol.js` `viewerProtocolJson`);
+ * - `tests/fixtures/computed-structures.json`: what each kind of computed
+ *   element is (`assets/js/app/compute/structures.js` `structuresJson`).
  *
- *   node scripts/generate-protocol-documents.mjs           # write both
+ *   node scripts/generate-protocol-documents.mjs           # write them
  *   node scripts/generate-protocol-documents.mjs --check   # exit 1 when one is stale
  *
  * It writes this repository's files; `node scripts/sync-shared-files.mjs`
@@ -17,6 +19,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { structuresJson } from '../assets/js/app/compute/structures.js';
 import { inputFormatsJson } from '../assets/js/data/input-formats.js';
 import { viewerProtocolJson } from '../assets/js/data/viewer-protocol.js';
 
@@ -26,6 +29,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const PROTOCOL_DOCUMENTS = Object.freeze([
   Object.freeze({ file: 'tests/fixtures/input-formats.json', render: inputFormatsJson }),
   Object.freeze({ file: 'tests/fixtures/viewer-protocol.json', render: viewerProtocolJson }),
+  Object.freeze({ file: 'tests/fixtures/computed-structures.json', render: structuresJson }),
 ]);
 
 async function main() {

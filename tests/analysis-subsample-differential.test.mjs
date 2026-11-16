@@ -66,15 +66,15 @@ import { fileURLToPath } from 'node:url';
 import { getNotificationCenter } from '../assets/js/app/notification-center.js';
 import { AnnDataFileSource } from '../assets/js/data/anndata-file-source.js';
 import { setNextCellSubsetRequest } from '../assets/js/data/cell-subset-policy.js';
-import { compositionCounts } from '../assets/js/app/analysis/compute/composition-counts.js';
-import { createGroupSummaryContext, summarizeGenesByGroup } from '../assets/js/app/analysis/compute/group-expression-summary.js';
+import { compositionCounts } from '../assets/js/app/analysis/operations/composition-counts.js';
+import { createGroupSummaryContext, summarizeGenesByGroup } from '../assets/js/app/analysis/operations/group-expression-summary.js';
 import {
   createGroupingContext,
   geneSampleOf,
   groupMarkers,
   twoSampleDifferential,
-} from '../assets/js/app/analysis/compute/gene-statistics.js';
-import { computeCorrelation } from '../assets/js/app/analysis/compute/operation-handlers.js';
+} from '../assets/js/app/analysis/operations/gene-statistics.js';
+import { computeCorrelation } from '../assets/js/app/analysis/operations/operation-handlers.js';
 import { SignaturePageScorer } from '../assets/js/app/analysis/stats/signature-score.js';
 import { mappingLatentOutlierPath } from '../assets/js/data/data-mapping-candidates.js';
 import { outlierQuantilesEstimate } from '../assets/js/data/outlier-quantile-source.js';

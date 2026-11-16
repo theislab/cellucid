@@ -218,11 +218,20 @@ function isFrameReaderMethodName(methodName) {
  * seconds per frame, tens of seconds of drawing after a click. A lasso,
  * proximity or KNN preview likewise republishes the highlight on every
  * pointer move, mostly with the cells it already shows.
+ *
+ * A neighbor graph replaced or released (a data-mapping change, a computed
+ * graph taking the stored one's place, the open cells changing) turns the
+ * edges off, clears the edge layer and drops the KNN tool's graph, whether
+ * or not any of them shows anything: with no edge drawn and no KNN gesture
+ * under way, nothing on screen changes.
  */
 const SELF_INVALIDATING_VIEWER_METHODS = new Set([
+  'clearEdgesV2',
+  'clearKnnEdges',
   'measureFullDetailFrameCost',
   'onPresentedViewStateChanged',
   'setLiveViewLabel',
+  'setShowConnectivity',
   'updateHighlight',
   'updateSnapshotAttributes'
 ]);
@@ -8570,6 +8579,16 @@ export function createViewer({
     },
 
     /**
+     * The page's own drawing, for whoever times the page's frames
+     * (`app/worker-pool/frame-watch.js`): the scene frames drawn so far (a
+     * count that changes with each one) and whether the GPU still runs the
+     * commands of the last. Reading it changes nothing.
+     */
+    getDrawnFrameWork() {
+      return { drawn: renderFrameId, onGpu: drawnFrameOnGpu() };
+    },
+
+    /**
      * Why the frame loop would draw the next frame, for diagnostics: whether
      * the scene has settled (the loop draws nothing more until something
      * changes), whether a mutation or input invalidated it, the time-driven
@@ -8647,6 +8666,17 @@ export function createViewer({
         radius !== targetRadius ||
         presentedCameraSettlement.isPending()
       );
+    },
+
+    /**
+     * Whether a selection gesture is under way: a lasso being drawn, a
+     * proximity or KNN drag, an annotation drag, each between its press and
+     * its release. It is no step until it is let go, and a change of what
+     * its view shows would end it unfinished, so what would change the view
+     * for the person waits for it (`app/compute/landing.js`).
+     */
+    isSelectionGestureActive() {
+      return highlightTools !== null && Boolean(highlightTools.isInteractionActive());
     },
 
     /**
@@ -8903,7 +8933,8 @@ export function createViewer({
     },
 
     clearKnnEdges() {
-      highlightTools.clearKnnEdges();
+      // The tool's graph is drawn nowhere; a gesture it ends was (see SELF_INVALIDATING_VIEWER_METHODS).
+      if (highlightTools.clearKnnEdges()) invalidateFrame();
     },
 
     isKnnEdgesLoaded() {
@@ -9374,7 +9405,11 @@ export function createViewer({
     hasSmokeNoiseTextures() { return smokeRenderer.hasNoiseTextures(); },
 
     setShowConnectivity(show) {
-      showConnectivity = assertExactBoolean(show, 'Connectivity visibility');
+      const next = assertExactBoolean(show, 'Connectivity visibility');
+      if (next === showConnectivity) return;
+      showConnectivity = next;
+      // Edges are drawn from a published graph only (see SELF_INVALIDATING_VIEWER_METHODS).
+      if (useInstancedEdges && edgeLayer.hasGraph()) invalidateFrame();
     },
     getShowConnectivity() { return showConnectivity; },
 
@@ -9533,8 +9568,11 @@ export function createViewer({
     },
 
     clearEdgesV2() {
+      const drawn = showConnectivity && useInstancedEdges && edgeLayer.hasGraph();
       edgeLayer.clear();
       useInstancedEdges = false;
+      // Edges that were on screen are gone from it (see SELF_INVALIDATING_VIEWER_METHODS).
+      if (drawn) invalidateFrame();
     },
 
     /** Show the published graph in one more pane (a kept view). */

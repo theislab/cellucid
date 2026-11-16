@@ -66,7 +66,7 @@
  * **What it reads of the history** (`history.js`): `allTrackers()` (live
  * trackers, those in Recently deleted included: the model's `Tracker`
  * fields, `steps`, `branches`, `groups` and `turns` as maps by id, `chats` a
- * map), `active`, `pool.get`, `reconcile`,
+ * map), `active`, `pool.shape` and `pool.arrayNow`, `reconcile`,
  * `snapshot()` (a named save) and `subscribe`, whose events say what changed:
  * `step {tracker, steps}`, `moved {tracker}`, `edited {tracker, op, journal,
  * steps, removed, journalRemoved}`, `tracker {tracker}`, `loaded`, `replayed {tracker}`,
@@ -77,11 +77,11 @@
  */
 
 import { createOpaqueId } from '../../utils/opaque-id.js';
-import { partJoiner, skeletonArrays, skeletonParts, splitValue, verifyArray } from './value-parts.js';
+import { parseArrayDigest, partJoiner, skeletonArrays, skeletonParts, splitValue, verifyArray } from './value-parts.js';
 import { everyStep, stepHashes, storedJournalEntry, storedStep } from './step-records.js';
-import { hashValue } from './value-pool.js';
+import { ARRAY_KEY, hashShape, hashValue } from './value-pool.js';
 import { recordFields } from './model.js';
-import { SAVED_STATE_SCHEMA, SavedStateGone, SavedStateRecordsGone, SavedStateTaken, defaultHistoryStore } from './autosave-store.js';
+import { SAVED_STATE_SCHEMA, SavedStateGone, SavedStateRecordsGone, SavedStateTaken, deadPools, defaultHistoryStore, poolLockName } from './autosave-store.js';
 import { historySettings } from './history-settings.js';
 import { NO_PAGE_CHROME, assertPageChrome, decodeArray, encodeArray, valuesAtStep } from '../session/history-file.js';
 import { formatCountOf } from '../../utils/format-units.js';
@@ -120,6 +120,22 @@ export function onSavedStatesChange(listener) {
 
 function tell() {
   listeners.notify();
+}
+
+/** Who hears of saved states this page removed, with their ids. */
+const removals = createListenerSet('the saved states removed');
+
+/**
+ * Hear when this page removes saved states, with the ids it asked to remove
+ * (one that could not be removed is still listed): what is kept for a saved
+ * state outside its own records goes with it (the computed results it
+ * refers to, `app/compute/refs.js`). Returns what stops it.
+ *
+ * @param {(ids: string[]) => void} listener
+ * @returns {() => void}
+ */
+export function onSavedStatesRemoved(listener) {
+  return removals.add(listener);
 }
 
 /** Tell this page and the others. */
@@ -184,6 +200,66 @@ function storedArray(array) {
 
 function storedBytes(record) {
   return record.data.byteLength;
+}
+
+/** The bytes of the array a digest names, as a typed array holds them. */
+function digestBytes(digest) {
+  const { type, length } = parseArrayDigest(digest);
+  return type.BYTES_PER_ELEMENT * length;
+}
+
+/**
+ * Where a history's pool keeps the arrays it moves out of page memory
+ * (`value-pool.js` `PoolStorage`): the saved states' own store of arrays, in
+ * the form the autosave writes them, so an array is stored once whether a
+ * saved state names it, a pool holds it, or both. The pool is alive while
+ * this page holds its Web Lock, taken before its first array is held; a
+ * removal of saved states, here or in another tab, never takes an array it
+ * holds (`autosave-store.js` `planCollect`).
+ *
+ * Null where the page has no store or no Web Locks (a page that is not a
+ * secure context): no other page could tell this pool from one whose page
+ * is gone, so nothing is moved out and every array stays in memory.
+ *
+ * @param {ReturnType<typeof import('./autosave-store.js').createHistoryStore>|null} [store]
+ * @param {{locks?: LockManager|null}} [options]
+ * @returns {import('./value-pool.js').PoolStorage|null}
+ */
+export function poolStorage(store = defaultHistoryStore(), { locks = globalThis.navigator?.locks ?? null } = {}) {
+  if (store === null || typeof locks?.request !== 'function' || typeof locks?.query !== 'function') return null;
+  const id = createOpaqueId();
+  let release = () => {};
+  const locked = new Promise((resolve, reject) => {
+    locks.request(poolLockName(id), {}, () => new Promise(end => {
+      release = end;
+      resolve();
+    })).catch(reject);
+  });
+  return Object.freeze({
+    async hold(digest, array) {
+      await locked;
+      await store.holdArray(id, digest, storedArray(array));
+    },
+    async claim(digests) {
+      await locked;
+      return store.claimArrays(id, digests);
+    },
+    async read(digest) {
+      const record = (await store.readMany('arrays', [digest])).get(digest);
+      if (record === undefined) return null;
+      return record.encoding === 'raw' ? record.data : decodeArray({ digest, encoding: record.encoding }, record.data, null);
+    },
+    forget(digests) {
+      void store.releaseArrays(id, digests).catch(() => {});
+    },
+    async close() {
+      try {
+        await store.releaseArrays(id, null);
+      } finally {
+        void locked.then(() => release(), () => {});
+      }
+    },
+  });
 }
 
 /**
@@ -297,7 +373,12 @@ function keptPhrase(entry) {
  * changed, as the autosave notes it) or, with `changes` null, every record
  * of every tracker. Values, parts and arrays in `skip` are stored already;
  * `writtenMessages` (conversation key → each message's JSON as written)
- * keeps a conversation's write to its new messages.
+ * keeps a conversation's write to its new messages. `valueOf` may answer a
+ * value or its shape, and a step's parameters may be a shape
+ * (`value-pool.js`): an array named by digest is asked of `arrayNow`, which
+ * answers the array to write, or null when the history's pool keeps it in
+ * this same store already (the write then relies on it, checked in its
+ * transaction).
  *
  * Every record is taken from the live trackers in one synchronous pass
  * before anything is encoded, so a batch is the history at one moment
@@ -306,14 +387,16 @@ function keptPhrase(entry) {
  * @param {Array<object>} trees - live trackers (`history.allTrackers()`'s shape)
  * @param {(hash: string) => unknown} valueOf
  * @param {{changes: Map<string, object>|null, skip?: {values: Set<string>, parts: Set<string>, arrays: Set<string>}|null,
- *   writtenMessages?: Map<string, string[]>|null}} options
+ *   writtenMessages?: Map<string, string[]>|null, arrayNow?: (digest: string) => ArrayBufferView|null|undefined}} options
  */
-async function batchOf(trees, valueOf, { changes, skip = null, writtenMessages = null, values: withValues = true }) {
+async function batchOf(trees, valueOf, { changes, skip = null, writtenMessages = null, values: withValues = true, arrayNow = () => undefined }) {
   const live = new Map(trees.map(tree => [tree.id, tree]));
   const all = changes === null;
   const batch = {
     trackers: [], removedTrackers: [], steps: [], removedSteps: [], turns: [], removedTurns: [], journal: [],
     removedJournal: [], chats: [], values: [], parts: [], arrays: [], relies: { values: [], parts: [], arrays: [] },
+    /** The arrays relied on because the history's pool keeps them in the store, each with its bytes (the state's size counts them). */
+    pooled: [],
   };
   const skipped = skip ?? { values: new Set(), parts: new Set(), arrays: new Set() };
   const arrays = new Map();
@@ -411,9 +494,16 @@ async function batchOf(trees, valueOf, { changes, skip = null, writtenMessages =
     }
     batch.parts.push({ name, record: { skeleton, arrays: skeletonArrays(skeleton), parts: skeletonParts(skeleton) } });
   }
-  for (const [digest, array] of arrays) {
+  for (const [digest, held] of arrays) {
     if (skipped.arrays.has(digest)) {
       batch.relies.arrays.push(digest);
+      continue;
+    }
+    const array = held ?? arrayNow(digest);
+    if (array === undefined) throw new RangeError(`The history does not hold the array ${digest.slice(0, 40)}… its steps refer to`);
+    if (array === null) {
+      batch.relies.arrays.push(digest);
+      batch.pooled.push({ digest, bytes: digestBytes(digest) });
       continue;
     }
     batch.arrays.push({ digest, record: storedArray(array) });
@@ -501,6 +591,7 @@ function sizeLedger() {
         refs.set(`p:${name}`, [...record.parts.map(part => `p:${part}`), ...record.arrays.map(digest => `a:${digest}`)]);
       }
       for (const { digest, record } of batch.arrays) sizes.set(`a:${digest}`, storedBytes(record));
+      for (const { digest, bytes } of batch.pooled) if (!sizes.has(`a:${digest}`)) sizes.set(`a:${digest}`, bytes);
       for (const { tracker, step } of batch.steps) setRoot(`${tracker}\0s\0${step.id}`, storedStepRoots(step));
       for (const { tracker, entry } of batch.journal) {
         setRoot(`${tracker}\0j\0${entry.id}`, entry.purged ? [] : [...entry.before.steps, ...entry.after.steps].flatMap(storedStepRoots));
@@ -518,8 +609,9 @@ function sizeLedger() {
 
 /** A batch as the store takes it (what the autosave remembers of a conversation stays here). */
 function storeBatch(batch) {
+  const { pooled: _pooled, ...records } = batch;
   return {
-    ...batch,
+    ...records,
     chats: batch.chats.map(({ tracker, conversation, head, messages, count }) => ({ tracker, conversation, head, messages, count })),
   };
 }
@@ -528,6 +620,7 @@ function batchBytes(batch) {
   let bytes = 0;
   for (const { record } of [...batch.values, ...batch.parts]) bytes += JSON.stringify(record.skeleton).length;
   for (const { record } of batch.arrays) bytes += storedBytes(record);
+  for (const pooled of batch.pooled) bytes += pooled.bytes;
   return bytes;
 }
 
@@ -837,8 +930,9 @@ export function createAutosave({
     dirtyAll = false;
     dirtyEntry = false;
     const listing = listingOf(trees);
-    const batch = await batchOf(trees, hash => history.pool.get(hash), {
-      changes: all ? null : changes, skip: known, writtenMessages,
+    // Shapes, never the arrays' bytes: an array the pool moved out is in this store already.
+    const batch = await batchOf(trees, hash => history.pool.shape(hash), {
+      changes: all ? null : changes, skip: known, writtenMessages, arrayNow: digest => history.pool.arrayNow(digest),
     });
     return { listing, batch };
   }
@@ -1120,6 +1214,13 @@ export async function listSavedStates(store = defaultHistoryStore()) {
  * the active head shows, then every other value. Every array is checked
  * against its digest and every value against its hash.
  *
+ * `stored` (of `readEager` and `readRest`): the history's pool keeps arrays
+ * in this same store (`poolStorage`), so only the values the head shows are
+ * read with their arrays. Every other value (`shapes`) and every step's
+ * parameters come as shapes (`value-pool.js`), each value still checked
+ * against its hash; the pool holds their arrays where they are and checks
+ * each against its digest when a move first reads it.
+ *
  * @param {string} id
  * @param {ReturnType<typeof import('./autosave-store.js').createHistoryStore>|null} [store]
  * @returns {Promise<import('../session/session-serializer.js').SavedHistorySource & {entry: object}>}
@@ -1147,13 +1248,29 @@ export async function openSavedState(id, store = defaultHistoryStore()) {
     },
   });
 
-  /** Read the parts and arrays `skeletons` reach, through the parts. */
-  async function loadReach(skeletons) {
+  /** The same joins with every array named by its digest (a shape), never read. */
+  const shapeJoiner = partJoiner({
+    skeletonOf: name => {
+      if (!partSkeletons.has(name)) throw damaged('a part of a value');
+      return partSkeletons.get(name);
+    },
+    arrayOf: digest => {
+      parseArrayDigest(digest);
+      return Object.freeze({ [ARRAY_KEY]: digest });
+    },
+  });
+
+  /** The parts whose arrays were read (a part first met for a shape is walked again when a value needs its arrays). */
+  const partsWithArrays = new Set();
+
+  /** Read the parts and arrays `skeletons` reach, through the parts (`withArrays` false: the parts alone). */
+  async function loadReach(skeletons, withArrays = true) {
     let queue = [...skeletons];
     while (queue.length > 0) {
-      const names = [...new Set(queue.flatMap(skeletonParts))].filter(name => !partSkeletons.has(name));
-      const digests = [...new Set(queue.flatMap(skeletonArrays))].filter(digest => !arrays.has(digest));
-      const [parts, records] = await Promise.all([store.readMany('parts', names), store.readMany('arrays', digests)]);
+      const named = [...new Set(queue.flatMap(skeletonParts))];
+      const fresh = named.filter(name => !partSkeletons.has(name));
+      const digests = withArrays ? [...new Set(queue.flatMap(skeletonArrays))].filter(digest => !arrays.has(digest)) : [];
+      const [parts, records] = await Promise.all([store.readMany('parts', fresh), store.readMany('arrays', digests)]);
       for (const digest of digests) {
         const record = records.get(digest);
         if (record === undefined) throw damaged('an array its values hold');
@@ -1161,12 +1278,16 @@ export async function openSavedState(id, store = defaultHistoryStore()) {
         await verifyArray(array, digest);
         arrays.set(digest, array);
       }
-      queue = [];
-      for (const name of names) {
+      for (const name of fresh) {
         const part = parts.get(name);
         if (part === undefined) throw damaged('a part of a value');
         partSkeletons.set(name, part.skeleton);
-        queue.push(part.skeleton);
+      }
+      queue = [];
+      for (const name of named) {
+        if (!fresh.includes(name) && (!withArrays || partsWithArrays.has(name))) continue;
+        if (withArrays) partsWithArrays.add(name);
+        queue.push(partSkeletons.get(name));
       }
     }
   }
@@ -1182,6 +1303,21 @@ export async function openSavedState(id, store = defaultHistoryStore()) {
       if (await hashValue(value) !== hash) throw new Error('A value of this saved state does not match its hash; it cannot be opened.');
       values.set(hash, value);
       out.set(hash, value);
+    }
+    return out;
+  }
+
+  /** The values of `hashes` not read yet, as shapes: their parts read, their arrays left where they are. */
+  async function loadShapes(hashes) {
+    const wanted = [...hashes].filter(hash => !values.has(hash));
+    const records = await store.readMany('values', wanted);
+    for (const hash of wanted) if (!records.has(hash)) throw damaged('a value its steps refer to');
+    await loadReach([...records.values()].map(record => record.skeleton), false);
+    const out = new Map();
+    for (const [hash, record] of records) {
+      const shape = shapeJoiner.join(record.skeleton);
+      if (await hashShape(shape) !== hash) throw new Error('A value of this saved state does not match its hash; it cannot be opened.');
+      out.set(hash, shape);
     }
     return out;
   }
@@ -1211,7 +1347,7 @@ export async function openSavedState(id, store = defaultHistoryStore()) {
       chats,
     });
   }
-  const joinSteps = list => list.map(step => ({ ...step, params: joiner.join(step.params), outcome: joiner.join(step.outcome) }));
+  const joinStepsWith = joins => list => list.map(step => ({ ...step, params: joins.join(step.params), outcome: joins.join(step.outcome) }));
 
   return {
     entry,
@@ -1219,8 +1355,9 @@ export async function openSavedState(id, store = defaultHistoryStore()) {
     content: entry.content,
     chrome: entry.chrome,
     stamps: { app: entry.app, actions: entry.actions },
-    async readEager() {
-      await loadReach(stepSkeletons);
+    async readEager({ stored = false } = {}) {
+      await loadReach(stepSkeletons, !stored);
+      const joinSteps = joinStepsWith(stored ? shapeJoiner : joiner);
       const active = trackers.find(tracker => tracker.id === entry.activeTracker);
       if (active === undefined) throw new Error('This saved state names an active tracker it does not hold; it cannot be opened.');
       const history = {
@@ -1240,13 +1377,18 @@ export async function openSavedState(id, store = defaultHistoryStore()) {
         : await loadValues(new Set([...Object.values(shown), ...Object.values(active.paused?.draft ?? {})]));
       return { history, values: eager };
     },
-    async readRest() {
+    async readRest({ stored = false } = {}) {
       const hashes = new Set();
       for (const tracker of trackers) {
         for (const step of everyStep(tracker)) stepHashes(step, hashes);
         for (const hash of Object.values(tracker.paused?.draft ?? {})) hashes.add(hash);
       }
-      return { values: entry.content === 'steps' ? new Map() : await loadValues(hashes), chats: [], journals: [], params: [] };
+      const none = entry.content === 'steps';
+      return {
+        values: none || stored ? new Map() : await loadValues(hashes),
+        shapes: none || !stored ? new Map() : await loadShapes(hashes),
+        chats: [], journals: [], params: [],
+      };
     },
     async cancel() {},
   };
@@ -1282,8 +1424,9 @@ export async function renameSavedState(id, name, store = defaultHistoryStore()) 
 export async function removeSavedStates(ids, store = defaultHistoryStore()) {
   if (store === null) return 0;
   let removed = 0;
+  let wanted = [];
   try {
-    const wanted = ids === null ? (await store.list()).map(entry => entry.id) : [...ids];
+    wanted = ids === null ? (await store.list()).map(entry => entry.id) : [...ids];
     removed = await store.remove(wanted);
   } catch {
     // What could not be removed stays listed.
@@ -1291,6 +1434,7 @@ export async function removeSavedStates(ids, store = defaultHistoryStore()) {
   if (removed > 0) {
     resumeAfterRemoval();
     announce({ removed: true });
+    removals.notify(wanted);
   }
   return removed;
 }
@@ -1331,15 +1475,17 @@ export async function keepSavedStatesWhenSpaceIsLow(navigatorLike = globalThis.n
 
 /**
  * Remove values, parts and arrays that no saved state refers to any more
- * (once a page has started its history: what a replaced value or a removed
- * state left). Never throws.
+ * and no open page's history keeps (once a page has started its history,
+ * and when one ends: what a replaced value, a removed state or a closed page
+ * left). Never throws.
  *
  * @param {ReturnType<typeof import('./autosave-store.js').createHistoryStore>|null} [store]
+ * @param {{locks?: LockManager|null}} [options]
  */
-export async function collectSavedStates(store = defaultHistoryStore()) {
+export async function collectSavedStates(store = defaultHistoryStore(), { locks = globalThis.navigator?.locks ?? null } = {}) {
   if (store === null) return;
   try {
-    await store.collect();
+    await store.collect({ dead: await deadPools(store, locks) });
   } catch {
     // Collected next time.
   }

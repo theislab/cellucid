@@ -326,13 +326,25 @@ export class PlotlyRenderSlot {
         }
         candidate.style.width = `${measurement.width}px`;
         candidate.style.height = `${measurement.height}px`;
+        // The host can lose its box while this waits (its row is closed, its window folded): a plot is resized
+        // and laid out for a box it has. One left as it was is laid out when its host is shown again, which is
+        // a resize of its own (the measurement committed is still the earlier one).
+        const boxGone = () => {
+          const now = requirePositiveMeasurement(this._host);
+          if (now.width !== 0 && now.height !== 0) return false;
+          candidate.style.width = '100%';
+          candidate.style.height = '100%';
+          return true;
+        };
         const Plotly = await loadPlotly();
         if (typeof Plotly?.Plots?.resize !== 'function') {
           throw new TypeError(
             'Responsive plot rendering requires Plotly.Plots.resize'
           );
         }
+        if (boxGone()) return;
         await Plotly.Plots.resize(candidate);
+        if (boxGone()) return;
         await refitToSize(candidate);
         candidate.style.width = '100%';
         candidate.style.height = '100%';

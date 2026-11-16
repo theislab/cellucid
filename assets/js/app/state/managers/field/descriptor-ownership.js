@@ -40,3 +40,28 @@ export function adoptScientificFieldDescriptors(fields) {
   });
   return Object.freeze(descriptors);
 }
+
+/**
+ * The runtime record of one obs field of a field list: the descriptor's own
+ * properties, not loaded, with the records a field keeps for its whole life.
+ *
+ * A categorical field's centroids are computed in the browser, once per
+ * layout, from its codes and the layout's positions, and cached on the
+ * record. The cache and the record of which layouts are done have exactly
+ * the field's lifetime: every view context clones the field shallowly, so
+ * this one Map and this one Set are shared by all of them.
+ *
+ * @param {object} field - One field of an obs field list (`data-loaders.js` `checkObsFields`)
+ * @returns {object}
+ */
+export function runtimeObsField(field) {
+  return {
+    ...field,
+    categories: Array.isArray(field?.categories) ? [...field.categories] : field?.categories,
+    loaded: Boolean(field?.values || field?.codes),
+    _loadingPromise: null,
+    _loadingSignal: null,
+    ...(field?.kind === 'category' ? { centroidsByLayout: new Map() } : {}),
+    _normalizedLayouts: new Set(),
+  };
+}

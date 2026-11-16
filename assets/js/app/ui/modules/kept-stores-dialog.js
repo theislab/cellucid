@@ -4,12 +4,17 @@
  * (`data/anndata/transcode/space.js` `listKeptStores`), grouped by dataset —
  * its file's name and host, never a link — with a row per kind kept of it
  * (a converted R object or MatrixMarket folder, a file downloaded whole, the
- * gene index of a matrix stored cell by cell for one cell order, and any
- * other kind the list carries), each with its size, when it was last used,
- * whether an open tab uses it and, where known, what it spares the next
- * opening. The person ticks rows and removes them, removes one dataset's
- * whole, or everything no tab uses (`removeKeptStores`). A row an open tab
- * uses cannot be ticked, and says so. Under the datasets, the saved states
+ * gene index of a matrix stored cell by cell for one cell order, the data
+ * computed from it, and any other kind the list carries), each with its
+ * size, when it was last used, whether an open tab uses it and, where
+ * known, what it spares the next opening. The person ticks rows and removes
+ * them, removes one dataset's whole, or everything no tab uses
+ * (`removeKeptStores`). A row an open tab uses cannot be ticked, and says
+ * so. A dataset's computed data is one row; *Results* under it opens the
+ * table of them (`data/kept/computed-results.js` `listComputedResults`:
+ * each result's method and keys, its size, when it was last used and how
+ * many saved states use it), each ticked and removed like a row. Under the
+ * datasets, the saved states
  * (`app/history/autosave.js`: the histories this browser autosaved and the
  * named saves, in IndexedDB: one row per saved state, its dataset, steps,
  * size and when it was last written, chosen and removed like the others),
@@ -20,10 +25,13 @@
  * there and only there), and Remove, which forgets the list and the handles;
  * then the connection
  * speeds remembered per host (`data/host-link-memory.js`: an origin and its
- * measured round trip and rate, no dataset) are one row with its own Remove,
- * and the decoders measured fastest in this browser
- * (`formats/io/decoder-memory.js`: codec families and size classes, no
- * dataset) another; Remove all forgets them too.
+ * measured round trip and rate, no dataset) are one row with its own Remove;
+ * each host whose requests a later visit starts spaced apart (a kept pace,
+ * same module: an origin and a time, kept only for a host that gave
+ * evidence that it limits requests) is a row of its own with Forget, which
+ * also ends the spacing in this visit; and the decoders measured fastest in
+ * this browser (`formats/io/decoder-memory.js`: codec families and size
+ * classes, no dataset) are one more; Remove all forgets them too.
  *
  * Its foot, *Where it's kept*, says where all of it lives, as this browser
  * says it (`keptStoragePlace`): this site's private storage in the browser
@@ -43,9 +51,12 @@
  */
 
 import {
-  keepKeptStoresWhenSpaceIsLow, keptStoragePlace, listKeptStores, onKeptStoresChange, removeKeptStores,
+  checkKeptStores, keepKeptStoresWhenSpaceIsLow, keptStoragePlace, listKeptStores, removeKeptStores,
 } from '../../../data/anndata/transcode/space.js';
-import { forgetHostLinks, rememberedHosts } from '../../../data/host-link-memory.js';
+import { onKeptChange } from '../../../data/kept/catalog.js';
+import { RESULT_ID, listComputedResults, removeComputedResults } from '../../../data/kept/computed-results.js';
+import { describeHostPace, forgetHostLinks, forgetHostPace, rememberedHostPaces, rememberedHosts } from '../../../data/host-link-memory.js';
+import { realmHosts } from '../../../formats/io/hosts.js';
 import { countDecoderDecisions, forgetDecoderDecisions } from '../../../formats/io/decoder-memory.js';
 import { listSavedStates, onSavedStatesChange, removeSavedStates } from '../../history/autosave.js';
 import { listLocalFiles, localHandlesAvailable, onLocalFilesChange } from '../../library/local-file-handles.js';
@@ -54,13 +65,13 @@ import { PLACES } from '../place-names.js';
 import { formatAgo, savedStateWords } from './state/model.js';
 import { describeSubsampleMethod } from '../../../data/subsample.js';
 import { formatBytes, formatCountOf, formatDuration } from '../../../utils/format-units.js';
-import { createButton, createSelectItem, renderFactList } from '../components/controls.js';
+import { createButton, createDisclosure, createSelectItem, renderFactList } from '../components/controls.js';
 import { wireAppDialog } from '../components/app-dialog.js';
 import { ActionRefused } from '../../actions/dispatcher.js';
 import { listNames, quoteName } from '../../actions/targets/names.js';
 
 /** The order a dataset's rows are listed in, by kind; a kind not named here comes last. */
-const KIND_ORDER = ['parts', 'gene-index', 'converted', 'download'];
+const KIND_ORDER = ['parts', 'gene-index', 'converted', 'download', 'computed'];
 
 /**
  * What a kept item is, in a few words.
@@ -80,8 +91,31 @@ export function describeKeptKind(item) {
       const of = [item.matrix, cells].filter(Boolean).join(', ');
       return of === '' ? 'Gene index' : `Gene index (${of})`;
     }
+    case 'computed': return item.count > 0 ? `Computed data (${formatCountOf(item.count, 'result')})` : 'Computed data';
     default: return `Kept ${item.kind}`;
   }
+}
+
+/**
+ * One computed result as a row of its dataset's table of results: its
+ * method and the keys it made, its size, and the facts under it (when last
+ * used, whether a tab uses it, how many saved states use it).
+ *
+ * @param {import('../../../data/kept/computed-results.js').KeptResult} result
+ * @param {number} [now]
+ * @returns {{name: string, size: string, meta: string, removable: boolean}}
+ */
+export function describeKeptResult(result, now = Date.now()) {
+  return {
+    name: `${result.method}: ${result.keys.join(', ')}`,
+    size: formatBytes(result.bytes),
+    meta: [
+      result.used > 0 ? `used ${formatAgo(result.used, now).long}` : '',
+      result.held ? 'in use by an open tab' : '',
+      result.histories > 0 ? `used by ${formatCountOf(result.histories, 'saved state')}` : result.held || result.tabs > 0 ? '' : 'not referred to',
+    ].filter(Boolean).join(' · '),
+    removable: !result.held,
+  };
 }
 
 /**
@@ -221,8 +255,8 @@ export function whereFacts(place, { asked = null, handles = false } = {}) {
       label: 'Holds',
       value: `files, saved states, ${PLACES.myDatasets.name}, connection speeds`,
       title: handles
-        ? `Files in its private file system, the saved states of histories, ${PLACES.myDatasets.name} with the browser's handles of files to reopen and the decoder choices in its IndexedDB, connection speeds in its localStorage: all of them this site's storage in this browser.`
-        : `Files in its private file system, the saved states of histories, ${PLACES.myDatasets.name} and the decoder choices in its IndexedDB, connection speeds in its localStorage: all of them this site's storage in this browser.`,
+        ? `Files in its private file system, the saved states of histories, ${PLACES.myDatasets.name} with the browser's handles of files to reopen and the decoder choices in its IndexedDB, connection speeds and request spacing in its localStorage: all of them this site's storage in this browser.`
+        : `Files in its private file system, the saved states of histories, ${PLACES.myDatasets.name} and the decoder choices in its IndexedDB, connection speeds and request spacing in its localStorage: all of them this site's storage in this browser.`,
     },
     { label: 'Removed by', value: 'this dialog, or the browser\'s Clear site data' },
   ];
@@ -276,6 +310,26 @@ export function describeRememberedHosts(hosts) {
 }
 
 /**
+ * A host whose requests a later visit starts spaced apart, as its row: what
+ * it is, the host and the spacing with when it was kept, and what a person
+ * may want to know before Forget as the tooltip.
+ *
+ * @param {{origin: string, paceMs: number, at: number}} pace - one of `rememberedHostPaces`
+ * @param {number} [now]
+ * @returns {{name: string, facts: string, title: string, host: string}}
+ */
+export function describeRememberedPace(pace, now = Date.now()) {
+  const words = describeHostPace(pace.origin, pace.paceMs);
+  return {
+    name: 'Request spacing',
+    facts: [words.host, words.apart, pace.at > 0 ? `kept ${formatAgo(pace.at, now).long}` : ''].filter(Boolean).join(' · '),
+    title: `${words.host} stopped answering this site more than once, or states a limit, so a visit starts with its requests spaced apart. `
+      + 'Every visit halves the spacing as the host keeps answering, and keeps what it ends at; Forget sends requests unspaced again, now and on later visits.',
+    host: words.host,
+  };
+}
+
+/**
  * The decoders measured fastest in this browser, as the dialog's row; null
  * when none is kept.
  *
@@ -286,24 +340,61 @@ export function describeDecoderDecisions(count) {
   if (!(count > 0)) return null;
   return {
     name: `Decoder choices measured (${formatCountOf(count, 'chunk size')})`,
-    facts: 'This browser\'s fastest decoders, so later visits skip measuring',
-    title: 'Which decoder (WebAssembly or JavaScript, the browser\'s own or fflate) decodes each compression and chunk size fastest here. No dataset is kept.',
+    facts: 'This browser\'s fastest decoders: where a visit starts, measured again while idle',
+    title: 'Which decoder (WebAssembly or JavaScript, the browser\'s own or fflate) decoded each compression and chunk size fastest here. A visit decodes with them from its first chunk and measures each again once, while idle. No dataset is kept.',
   };
+}
+
+/**
+ * The hosts whose requests a visit starts spaced apart, as `stored.list`
+ * says them: each by the host its row names, most recently kept first.
+ *
+ * @param {ReadonlyArray<{origin: string, paceMs: number, at: number}>} paces - `rememberedHostPaces`
+ * @returns {Array<{host: string, apart_ms: number, kept: string|null}>}
+ */
+export function listRequestSpacing(paces) {
+  return paces.map(pace => ({
+    host: describeHostPace(pace.origin, pace.paceMs).host,
+    apart_ms: pace.paceMs,
+    kept: pace.at > 0 ? new Date(pace.at).toISOString() : null,
+  }));
+}
+
+/**
+ * The origins whose kept spacing `stored.remove` forgets for the hosts it
+ * names (`request_spacing`): a host is named as its row says it, and a name
+ * no row has is refused with the ones there are.
+ *
+ * @param {readonly string[]} hosts
+ * @param {ReadonlyArray<{origin: string, paceMs: number, at: number}>} paces - `rememberedHostPaces`
+ * @returns {string[]}
+ */
+export function spacedOriginsOf(hosts, paces) {
+  const hostOf = pace => describeHostPace(pace.origin, pace.paceMs).host;
+  const unknown = hosts.filter(host => !paces.some(pace => hostOf(pace) === host));
+  if (unknown.length > 0) {
+    throw new ActionRefused(
+      `No request spacing is kept for ${listNames(unknown)}; ${paces.length === 0 ? 'none is kept' : `it is kept for ${listNames([...new Set(paces.map(hostOf))])}`} (stored_list).`,
+      { code: 'no-target', type: 'stored.remove' },
+    );
+  }
+  return paces.filter(pace => hosts.includes(hostOf(pace))).map(pace => pace.origin);
 }
 
 /**
  * What a removal did, as the dialog's status line.
  *
- * @param {{removed: number, held: number, hosts?: number, decoders?: number, datasets?: number}} result -
+ * @param {{removed: number, held: number, hosts?: number, paces?: number, decoders?: number, datasets?: number}} result -
  *   `removeKeptStores` (with the saved states removed counted as items), the hosts whose connection speed
- *   was forgotten, the decoder choices forgotten, and the datasets My datasets forgot
+ *   was forgotten, those whose request spacing was, the decoder choices forgotten, and the datasets My datasets forgot
  * @returns {string}
  */
-export function describeRemoval({ removed, held, hosts = 0, decoders = 0, datasets = 0 }) {
+export function describeRemoval({ removed, held, hosts = 0, paces = 0, decoders = 0, datasets = 0 }) {
   const parts = [];
   if (removed > 0) parts.push(`Removed ${formatCountOf(removed, 'item')}.`);
   if (datasets > 0) parts.push(`Forgot ${formatCountOf(datasets, 'dataset')} of ${PLACES.myDatasets.name}.`);
   if (hosts > 0) parts.push(`Forgot the connection speeds of ${formatCountOf(hosts, 'host')}.`);
+  if (paces > 0) parts.push(`Forgot the request spacing of ${formatCountOf(paces, 'host')}.`);
   if (decoders > 0) parts.push('Forgot the decoder choices.');
   if (held > 0) parts.push(`${formatCountOf(held, 'item')} in use by an open tab ${held === 1 ? 'stays' : 'stay'} until that tab closes.`);
   return parts.length === 0 ? 'Nothing was removed.' : parts.join(' ');
@@ -316,6 +407,8 @@ export function describeRemoval({ removed, held, hosts = 0, decoders = 0, datase
  *   changes?: (listener: () => void) => (() => void), now?: () => number,
  *   place?: () => Promise<Object>, persist?: () => Promise<boolean>,
  *   hosts?: () => Array<{origin: string, latencyMs: number, bytesPerMs: number}>, forgetHosts?: () => void,
+ *   paces?: () => Array<{origin: string, paceMs: number, at: number}>, forgetPace?: (origin: string) => void,
+ *   paceChanges?: (listener: () => void) => (() => void),
  *   savedStates?: () => Promise<Array>, removeSaved?: (ids: string[]|null) => Promise<number>,
  *   savedChanges?: (listener: () => void) => (() => void),
  *   library?: () => Promise<Array>, forgetLibrary?: () => Promise<{datasets: number, handles: number}>,
@@ -323,13 +416,18 @@ export function describeRemoval({ removed, held, hosts = 0, decoders = 0, datase
  *   localFiles?: () => Promise<Array>, localChanges?: (listener: () => void) => (() => void),
  *   onShowLibrary?: ((opener: HTMLElement) => void)|null,
  *   decoders?: () => Promise<number>, forgetDecoders?: () => Promise<boolean>,
+ *   results?: () => Promise<Array>, removeResults?: (ids: string[]) => Promise<{removed: number, held: number}>,
  *   onRemoved?: () => void,
  *   actions?: {provide: (type: string, handler: Function) => () => void}|null}} [options] - `hosts`/`forgetHosts`: the connection speeds
- *   remembered per host; `decoders`/`forgetDecoders`: the decoder choices kept;
+ *   remembered per host; `paces`/`forgetPace`/`paceChanges`: the hosts whose requests a visit starts spaced apart, each
+ *   forgotten on its own, and when a pace changed (the open dialog follows a visit relaxing one);
+ *   `decoders`/`forgetDecoders`: the decoder choices kept;
  *   `savedStates`/`removeSaved`/`savedChanges`: the saved states of histories;
  *   `library`/`forgetLibrary`/`libraryChanges`: My datasets (forgotten whole, with the handles of its files);
  *   `localFiles`/`localChanges`: the files of this computer whose handle is kept (counted in its row);
  *   `onShowLibrary`: open My datasets' own dialog (its row's Show…);
+ *   `results`/`removeResults`: the computed results kept, each a row of its dataset's table of results;
+ *   `check`: settle what the list may not show yet (`space.js` `checkKeptStores`), asked when the dialog opens;
  *   `onRemoved`: after anything was removed (the Stored row follows);
  *   `actions`: the page's dispatcher, on which the dialog provides `stored.list` and `stored.remove`
  *   (what it lists, and its buttons' removal, for an agent, a notebook and a replay)
@@ -337,13 +435,15 @@ export function describeRemoval({ removed, held, hosts = 0, decoders = 0, datase
  *   destroy: () => void}}
  */
 export function initKeptStoresDialog(dom, {
-  list = listKeptStores, remove = removeKeptStores, changes = onKeptStoresChange, now = Date.now,
+  list = listKeptStores, remove = removeKeptStores, changes = onKeptChange, check = checkKeptStores, now = Date.now,
   place = keptStoragePlace, persist = keepKeptStoresWhenSpaceIsLow,
   hosts = rememberedHosts, forgetHosts = forgetHostLinks,
+  paces = rememberedHostPaces, forgetPace = origin => forgetHostPace(origin), paceChanges = listener => realmHosts.watchPace(listener),
   savedStates = listSavedStates, removeSaved = removeSavedStates, savedChanges = onSavedStatesChange,
   library = listMyDatasets, forgetLibrary = () => forgetMyDatasets(null), libraryChanges = onMyDatasetsChange,
   localFiles = listLocalFiles, localChanges = onLocalFilesChange, onShowLibrary = null,
   decoders = countDecoderDecisions, forgetDecoders = forgetDecoderDecisions,
+  results = listComputedResults, removeResults = removeComputedResults,
   onRemoved = () => {}, actions = null,
 } = {}) {
   for (const key of ['dialog', 'list', 'empty', 'status', 'removeSelected', 'removeAll', 'where', 'persist']) {
@@ -358,6 +458,8 @@ export function initKeptStoresDialog(dom, {
   let items = [];
   /** The hosts whose connection speed is remembered (`rememberedHosts`). */
   let remembered = [];
+  /** The hosts whose requests a visit starts spaced apart (`rememberedHostPaces`). */
+  let paceList = [];
   /** The saved states of histories (`listSavedStates`). */
   let savedList = [];
   /** The files of this computer kept to reopen (`listLocalFiles`). */
@@ -368,6 +470,9 @@ export function initKeptStoresDialog(dom, {
   let openedBy = null;
   /** The decoder choices kept (`countDecoderDecisions`). */
   let decoderCount = 0;
+  /** The computed results kept (`listComputedResults`), and the kept items whose table of them is open. */
+  let resultList = [];
+  const openResults = new Set();
   let busy = false;
   let generation = 0;
   // Where it is kept, as last asked, and the browser's answer to keeping it when space is low.
@@ -376,14 +481,15 @@ export function initKeptStoresDialog(dom, {
 
   const removableIds = within => within.filter(item => item.held === 'none').map(item => item.id);
   const savedIds = () => savedList.map(saved => SAVED_ID + saved.id);
+  const removableResultIds = () => resultList.filter(result => !result.held).map(result => result.id);
 
   function syncButtons() {
     dom.removeSelected.disabled = busy || chosen.size === 0;
-    dom.removeAll.disabled = busy || (removableIds(items).length === 0 && remembered.length === 0 && savedList.length === 0 && libraryList.length === 0 && localList.length === 0 && decoderCount === 0);
+    dom.removeAll.disabled = busy || (removableIds(items).length === 0 && remembered.length === 0 && paceList.length === 0 && savedList.length === 0 && libraryList.length === 0 && localList.length === 0 && decoderCount === 0);
     for (const button of dom.list.querySelectorAll('[data-dataset-remove]')) {
       button.disabled = busy || button.dataset.removable !== 'true';
     }
-    for (const button of dom.list.querySelectorAll('[data-hosts-remove], [data-decoders-remove], [data-saved-remove], [data-library-remove], [data-library-show]')) button.disabled = busy;
+    for (const button of dom.list.querySelectorAll('[data-hosts-remove], [data-pace-forget], [data-decoders-remove], [data-saved-remove], [data-library-remove], [data-library-show]')) button.disabled = busy;
   }
 
   /** A section's Remove: quiet, as every action in a row of the list (`createButton`). */
@@ -437,8 +543,36 @@ export function initKeptStoresDialog(dom, {
       checkbox.setAttribute('aria-label', `${words.name} of ${group.name}, ${words.size}, ${words.meta}`);
       if (!words.removable) root.title = 'In use by an open tab: it can be removed once that tab closes.';
       section.appendChild(root);
+      const made = resultList.filter(result => result.item === item.id);
+      if (made.length > 0) section.appendChild(resultsTable(item, made, group.name));
     }
     return section;
+  }
+
+  /** The results a dataset's computed data is made of: closed until asked for, a row each, ticked like the rows above. */
+  function resultsTable(item, made, datasetName) {
+    const { root, content } = createDisclosure({
+      // How many is said by the row above.
+      title: 'Results',
+      expanded: openResults.has(item.id),
+      onToggle: expanded => (expanded ? openResults.add(item.id) : openResults.delete(item.id)),
+      className: 'kept-results',
+    });
+    for (const result of made) {
+      const words = describeKeptResult(result, now());
+      const row = createSelectItem({
+        name: words.name,
+        size: words.size,
+        meta: words.meta,
+        unavailable: words.removable ? null : 'in use by an open tab: it can be removed once that tab lets it go',
+      });
+      row.root.dataset.itemId = result.id;
+      row.checkbox.checked = words.removable && chosen.has(result.id);
+      row.checkbox.setAttribute('aria-label', `Computed result ${words.name} of ${datasetName}, ${words.size}, ${words.meta}`);
+      if (!words.removable) row.root.title = 'In use by an open tab: it can be removed once that tab lets it go.';
+      content.appendChild(row.root);
+    }
+    return root;
   }
 
   /** The saved states of histories: a row per saved state, chosen like kept items, and Remove for all of them. */
@@ -503,6 +637,23 @@ export function initKeptStoresDialog(dom, {
     return section;
   }
 
+  /** One host whose requests a visit starts spaced apart: its row, with Forget. */
+  function paceSection(pace, index) {
+    const words = describeRememberedPace(pace, now());
+    const section = doc.createElement('div');
+    section.className = 'kept-dataset kept-pace';
+    section.setAttribute('role', 'group');
+    const titleId = `kept-pace-${index}`;
+    section.setAttribute('aria-labelledby', titleId);
+    const forgetButton = createButton({ label: 'Forget', variant: 'quiet' });
+    forgetButton.dataset.paceForget = pace.origin;
+    forgetButton.setAttribute('aria-label', `Forget the spacing of requests to ${words.host}`);
+    const { head, facts } = sectionHead(titleId, words.name, words.facts, forgetButton);
+    facts.title = words.title;
+    section.appendChild(head);
+    return section;
+  }
+
   /** The decoder choices kept: one row, with Remove. */
   function decodersSection(words) {
     const section = doc.createElement('div');
@@ -525,6 +676,7 @@ export function initKeptStoresDialog(dom, {
     if (libraryWords !== null) sections.push(librarySection(libraryWords));
     const hostWords = describeRememberedHosts(remembered);
     if (hostWords !== null) sections.push(hostsSection(hostWords));
+    sections.push(...paceList.map(paceSection));
     const decoderWords = describeDecoderDecisions(decoderCount);
     if (decoderWords !== null) sections.push(decodersSection(decoderWords));
     dom.list.replaceChildren(...sections);
@@ -542,8 +694,8 @@ export function initKeptStoresDialog(dom, {
 
   /** Everything the dialog lists, read once (its rows, and `stored.list`). */
   async function readStored() {
-    const [kept, nextPlace, saved, local, listed, decoderTotal] = await Promise.all([list(), place(), savedStates(), localFiles(), library(), decoders()]);
-    return { kept, place: nextPlace, saved, local, listed, decoders: decoderTotal, hosts: hosts() };
+    const [kept, nextPlace, saved, local, listed, decoderTotal, made] = await Promise.all([list(), place(), savedStates(), localFiles(), library(), decoders(), results()]);
+    return { kept, place: nextPlace, saved, local, listed, decoders: decoderTotal, results: made, hosts: hosts(), paces: paces() };
   }
 
   async function refresh() {
@@ -556,34 +708,45 @@ export function initKeptStoresDialog(dom, {
     localList = read.local;
     libraryList = read.listed;
     remembered = read.hosts;
+    paceList = read.paces;
+    resultList = read.results;
     where = read.place;
     renderWhere();
-    const live = new Set([...removableIds(items), ...savedIds()]);
+    const live = new Set([...removableIds(items), ...savedIds(), ...removableResultIds()]);
     for (const id of [...chosen]) if (!live.has(id)) chosen.delete(id);
     render();
   }
 
   /**
-   * Remove the rows `ids` -- kept items and saved states (null: every kept
-   * item no tab uses, every saved state, and My datasets with the handles of
-   * its files) -- and, with `forgetSpeeds`, the connection speeds
-   * remembered, with `forgetDecoderChoices` the decoder choices kept, with
-   * `forgetList` My datasets. Every button's removal and `stored.remove`'s:
+   * Remove the rows `ids` -- kept items, computed results and saved states
+   * (null: every kept item no tab uses, every saved state, and My datasets
+   * with the handles of its files) -- and, with `forgetSpeeds`, the connection speeds
+   * remembered, with `forgetPaces` the request spacing of the hosts it names
+   * (their origins; true: of every host), with `forgetDecoderChoices` the
+   * decoder choices kept, with `forgetList` My datasets. Every button's
+   * removal and `stored.remove`'s:
    * resolves to what went and the sentence the dialog says of it (undefined
    * while another removal runs).
    */
-  async function removeChosen(ids, { forgetSpeeds = false, forgetDecoderChoices = false, forgetList = false } = {}) {
+  async function removeChosen(ids, { forgetSpeeds = false, forgetPaces = false, forgetDecoderChoices = false, forgetList = false } = {}) {
     if (busy) return undefined;
     busy = true;
     syncButtons();
     try {
       const speeds = forgetSpeeds ? hosts().length : 0;
       if (forgetSpeeds) forgetHosts();
+      const kept = paces().map(pace => pace.origin);
+      const spaced = forgetPaces === true ? kept : forgetPaces === false ? [] : kept.filter(origin => forgetPaces.includes(origin));
+      for (const origin of spaced) forgetPace(origin);
       const decoderTotal = forgetDecoderChoices ? await decoders() : 0;
       const decodersForgotten = decoderTotal > 0 && await forgetDecoders() ? decoderTotal : 0;
-      const keptIds = ids === null ? null : ids.filter(id => !id.startsWith(SAVED_ID));
+      const keptIds = ids === null ? null : ids.filter(id => !id.startsWith(SAVED_ID) && !id.startsWith(RESULT_ID));
       const savedKeys = ids === null ? null : ids.filter(id => id.startsWith(SAVED_ID)).map(id => id.slice(SAVED_ID.length));
-      const result = keptIds === null || keptIds.length > 0 ? await remove(keptIds) : { removed: 0, held: 0 };
+      // A result ticked beside its dataset's whole computed data goes with that; any other is removed on its own.
+      const resultIds = ids === null ? [] : ids.filter(id => id.startsWith(RESULT_ID) && !keptIds.includes(resultList.find(made => made.id === id)?.item));
+      const stored = keptIds === null || keptIds.length > 0 ? await remove(keptIds) : { removed: 0, held: 0 };
+      const made = resultIds.length > 0 ? await removeResults(resultIds) : { removed: 0, held: 0 };
+      const result = { removed: stored.removed + made.removed, held: stored.held + made.held };
       const savedRemoved = savedKeys === null || savedKeys.length > 0 ? await removeSaved(savedKeys) : 0;
       // My datasets goes whole (its saved states are rows above): the list and the handles of its files.
       const listForgotten = ids === null || forgetList ? await forgetLibrary() : { datasets: 0, handles: 0 };
@@ -591,6 +754,7 @@ export function initKeptStoresDialog(dom, {
         ...result,
         removed: result.removed + savedRemoved,
         hosts: speeds,
+        paces: spaced.length,
         decoders: decodersForgotten,
         datasets: listForgotten.datasets,
       });
@@ -600,7 +764,7 @@ export function initKeptStoresDialog(dom, {
       else for (const id of ids) chosen.delete(id);
       return {
         removed: result.removed, held: result.held, savedStates: savedRemoved, datasets: listForgotten.datasets,
-        hosts: speeds, decoders: decodersForgotten, said,
+        hosts: speeds, paces: spaced.length, decoders: decodersForgotten, said,
       };
     } finally {
       busy = false;
@@ -623,6 +787,11 @@ export function initKeptStoresDialog(dom, {
   dom.list.addEventListener('click', event => {
     if (event.target?.closest?.('[data-hosts-remove]')?.disabled === false) {
       void removeChosen([], { forgetSpeeds: true });
+      return;
+    }
+    const forget = event.target?.closest?.('[data-pace-forget]');
+    if (forget?.disabled === false) {
+      void removeChosen([], { forgetPaces: [forget.dataset.paceForget] });
       return;
     }
     if (event.target?.closest?.('[data-decoders-remove]')?.disabled === false) {
@@ -660,7 +829,7 @@ export function initKeptStoresDialog(dom, {
       if (dom.persist.hidden) dom.where.closest?.('.kept-stores-where')?.querySelector?.('.section-title')?.focus?.();
     });
   }, { signal });
-  dom.removeAll.addEventListener('click', () => { void removeChosen(null, { forgetSpeeds: true, forgetDecoderChoices: true }); }, { signal });
+  dom.removeAll.addEventListener('click', () => { void removeChosen(null, { forgetSpeeds: true, forgetPaces: true, forgetDecoderChoices: true }); }, { signal });
   // ------------------------------------------------ as actions (`stored.list`, `stored.remove`)
 
   /** `stored.list`: what the dialog lists, as data. */
@@ -686,6 +855,7 @@ export function initKeptStoresDialog(dom, {
       saved_states: { count: read.saved.length, bytes: savedBytes },
       my_datasets: { count: read.listed.length, files: read.local.length },
       connection_speeds: read.hosts.length,
+      request_spacing: listRequestSpacing(read.paces),
       decoder_choices: read.decoders,
       bytes: keptBytes + savedBytes,
       room: {
@@ -699,12 +869,13 @@ export function initKeptStoresDialog(dom, {
   /** `stored.remove`: the rows its parameters name, removed as the dialog's buttons remove them. */
   async function storedRemove(params) {
     const type = 'stored.remove';
-    const { items: itemIds, dataset, everything } = params;
+    const { items: itemIds, dataset, everything, request_spacing: spacedHosts } = params;
     const flags = ['saved_states', 'my_datasets', 'connection_speeds', 'decoder_choices'].filter(key => params[key] === true);
-    if (itemIds === undefined && dataset === undefined && flags.length === 0 && everything !== true) {
-      throw new ActionRefused('Name what to remove: items, a dataset, saved_states, my_datasets, connection_speeds, decoder_choices or everything (stored_list lists what there is).', { code: 'bad-value', type });
+    if (itemIds === undefined && dataset === undefined && spacedHosts === undefined && flags.length === 0 && everything !== true) {
+      throw new ActionRefused('Name what to remove: items, a dataset, saved_states, my_datasets, connection_speeds, request_spacing, decoder_choices or everything (stored_list lists what there is).', { code: 'bad-value', type });
     }
     const read = await readStored();
+    const spacedOrigins = spacedHosts === undefined ? [] : spacedOriginsOf(spacedHosts, read.paces);
     let ids = [];
     if (everything === true) {
       ids = null;
@@ -730,6 +901,7 @@ export function initKeptStoresDialog(dom, {
     }
     const done = await removeChosen(ids, {
       forgetSpeeds: everything === true || params.connection_speeds === true,
+      forgetPaces: everything === true ? true : spacedOrigins,
       forgetDecoderChoices: everything === true || params.decoder_choices === true,
       forgetList: params.my_datasets === true,
     });
@@ -738,7 +910,7 @@ export function initKeptStoresDialog(dom, {
     }
     return {
       removed: done.removed, held: done.held, saved_states: done.savedStates, my_datasets: done.datasets,
-      connection_speeds: done.hosts, decoder_choices: done.decoders, said: done.said,
+      connection_speeds: done.hosts, request_spacing: done.paces, decoder_choices: done.decoders, said: done.said,
     };
   }
 
@@ -754,6 +926,7 @@ export function initKeptStoresDialog(dom, {
   const stopSavedChanges = savedChanges(whileOpen);
   const stopLocalChanges = localChanges(whileOpen);
   const stopLibraryChanges = libraryChanges(whileOpen);
+  const stopPaceChanges = paceChanges(whileOpen);
 
   return {
     async open(opener = null) {
@@ -763,6 +936,10 @@ export function initKeptStoresDialog(dom, {
       openedBy = opener ?? doc.activeElement;
       await refresh();
       owner.open(opener);
+      // What closed tabs left, and anything in the storage the catalog does
+      // not know, is settled now that a person looks: a change is heard
+      // (`changes`) and listed.
+      void check();
     },
     refresh,
     close: () => owner.close(),
@@ -772,6 +949,7 @@ export function initKeptStoresDialog(dom, {
       stopSavedChanges();
       stopLocalChanges();
       stopLibraryChanges();
+      stopPaceChanges();
       lifecycle.abort();
       owner.destroy();
     },

@@ -26,7 +26,8 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { constants, deflateRawSync, deflateSync, gzipSync, zstdCompressSync } from 'node:zlib';
 
-import { LICENSES, LICENSES_DIR, MODULE_PATH, SOURCES, ZIG, ZIG_VERSION } from '../scripts/build-wasm-codecs.mjs';
+import { LICENSES, LICENSES_DIR, MODULE_PATH, SOURCES } from '../scripts/build-wasm-codecs.mjs';
+import { ZIG, ZIG_VERSION } from '../scripts/lib/wasm-toolchain.mjs';
 import { WORKER_ASSETS } from '../scripts/build-worker-bundles.mjs';
 import { contentTypeForAssetPath } from '../scripts/generate-web-asset-inventory.mjs';
 import { codecsWasm } from '../assets/workers/scripts.js';
@@ -104,7 +105,7 @@ test('the module imports nothing and is found at the version of its bytes', asyn
     'codecs_zstd_stream_ended', 'codecs_zstd_stream_input', 'codecs_zstd_stream_input_size', 'codecs_zstd_stream_output',
     'codecs_zstd_stream_output_size', 'codecs_zstd_stream_step', 'memory',
   ]);
-  assert.deepEqual(WORKER_ASSETS.map(({ path: file }) => file), [MODULE_PATH]);
+  assert.deepEqual(WORKER_ASSETS.filter(({ name }) => name === 'codecsWasm').map(({ path: file }) => file), [MODULE_PATH]);
   const url = codecsWasm();
   assert.equal(fileURLToPath(url), path.join(ROOT, ...MODULE_PATH.split('/')));
   assert.equal(url.search, `?v=${sha256(bytes).slice(0, 12)}`);

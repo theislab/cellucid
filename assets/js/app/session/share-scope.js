@@ -20,10 +20,25 @@
  * - `source`: `full`, or `name` (where the dataset opens from is left out);
  * - `results`: `include`, or `recompute` (each analysis result is left out,
  *   its settings and what it was computed on kept, and computed again when
- *   the file is opened; always so for steps only).
+ *   the file is opened; always so for steps only). The values of the
+ *   computed results a person asked for (a clustering, an embedding: a
+ *   result with a `final` element) follow it: carried, or left to their
+ *   recipes;
+ * - `intermediates`: `recompute`, or `include`: the values of what was
+ *   computed on the way to a result (a neighbor graph: a result of
+ *   intermediate elements alone), likewise.
+ *
+ * **Computed results** (`carriedComputed`). A `computed` value is plain
+ * JSON and is shared as it is; the values of the results it names travel
+ * beside the history (`history-file.js`, `manifest.computed`). Every result
+ * a value of the file mounts is listed; whether its values go is the two
+ * choices above, and whether this browser holds them (one it does not hold
+ * travels as its recipe, and is never computed for a save). The cells of
+ * every scope a recipe names go with the file, so a recipe can be made
+ * again where the file is opened.
  *
  * The defaults are what the dialogs open with: {@link SAVE_DEFAULTS} (all of
- * the history, as a backup), {@link SHARE_DEFAULTS} (the tracker shown, its
+ * the history, as a backup, with every value), {@link SHARE_DEFAULTS} (the tracker shown, its
  * main and shown branches, notes; no conversation or Recently deleted) and
  * {@link STATE_DEFAULTS} (Current state only leaves out notes,
  * conversations, who acted and times: what remains is the state's own
@@ -34,21 +49,23 @@
  */
 
 import {
-  FIRST_BRANCH_ID, ROOT_STEP_ID, SHARE_CONTENTS, SHARE_RESULTS, SHARE_SOURCES, SHARE_TIMES, createBy, createStep,
+  FIRST_BRANCH_ID, ROOT_STEP_ID, SHARE_CONTENTS, SHARE_INTERMEDIATES, SHARE_RESULTS, SHARE_SOURCES, SHARE_TIMES, createBy, createStep,
   createTracker, historyModelDocument, squashedLabel,
 } from '../history/model.js';
 import { DOMAIN_IDS } from '../actions/domains.js';
 import { setOwnDataProperty } from '../../utils/exact-record.js';
 import { shareScopeOf } from '../actions/definitions/history.js';
 import { hashValue } from '../history/value-pool.js';
-import { NO_PAGE_CHROME, writeHistoryFile } from './history-file.js';
+import { NO_COMPUTED, NO_PAGE_CHROME, namedComputed, writeHistoryFile } from './history-file.js';
 import { actionStamps, appStamp } from './app-stamp.js';
 import { leftOutResultOf } from '../analysis/shared/analysis-result-session.js';
 import { transcriptForSave } from '../agent/chat/conversation.js';
+import { PLACES, placePath } from '../ui/place-names.js';
 
 /** Save: the whole history as a backup of one's own work. */
 export const SAVE_DEFAULTS = Object.freeze({
   content: 'history', trackers: null, branches: null, notes: true, chats: false, journal: true, times: 'exact', source: 'full', results: 'include',
+  intermediates: 'include',
 });
 
 /**
@@ -320,6 +337,7 @@ function stateTracker(source, shown, { trackerId, at }) {
 function requireChoice(choice) {
   if (!SHARE_CONTENTS.includes(choice.content)) throw refuse(`A share holds one of ${SHARE_CONTENTS.join(', ')}, not ${choice.content}.`);
   if (!SHARE_RESULTS.includes(choice.results)) throw refuse(`Analysis results are one of ${SHARE_RESULTS.join(', ')}, not ${choice.results}.`);
+  if (!SHARE_INTERMEDIATES.includes(choice.intermediates)) throw refuse(`Intermediates are one of ${SHARE_INTERMEDIATES.join(', ')}, not ${choice.intermediates}.`);
   if (!SHARE_TIMES.includes(choice.times)) throw refuse(`Times are one of ${SHARE_TIMES.join(', ')}, not ${choice.times}.`);
   if (!SHARE_SOURCES.includes(choice.source)) throw refuse(`The dataset is named ${SHARE_SOURCES.join(' or ')}, not ${choice.source}.`);
   for (const key of ['notes', 'chats', 'journal']) if (typeof choice[key] !== 'boolean') throw refuse(`A share says whether it holds ${key}.`);
@@ -341,13 +359,16 @@ function requireChoice(choice) {
  *   after the history settled what is shown); `choice`: a {@link SHARE_DEFAULTS}
  *   shape; `valueOf`: the pool's values
  * @returns {Promise<{history: {activeTracker: string, trackers: object[]}, scope: object,
- *   valueOf: (hash: string) => unknown, createdAt: (iso: string) => string, keepSource: boolean}>}
+ *   valueOf: (hash: string) => unknown, createdAt: (iso: string) => string, keepSource: boolean,
+ *   computed: ReturnType<typeof namedComputed>}>}
  *   `valueOf` answers the values the file names (results left out included);
- *   `createdAt` maps the file's own time as the times choice asks
+ *   `createdAt` maps the file's own time as the times choice asks; `computed`: the
+ *   computed results those values name, and which of them go with their values
  */
 export async function shareHistory({ snapshot, shown, choice, valueOf, catalog, newTrackerId, now }) {
   requireChoice(choice);
   const results = choice.content === 'steps' ? 'recompute' : choice.results;
+  const intermediates = choice.content === 'steps' ? 'recompute' : choice.intermediates;
   const active = snapshot.trackers.find(tracker => tracker.id === snapshot.activeTracker);
   if (active === undefined) throw refuse('There is no tracker shown to share.');
 
@@ -459,6 +480,7 @@ export async function shareHistory({ snapshot, shown, choice, valueOf, catalog, 
     branches: branchesScope,
     content: choice.content,
     results,
+    intermediates,
     notes: choice.content === 'state' ? false : choice.notes,
     chats: choice.content === 'state' ? false : choice.chats,
     journal: choice.content === 'state' ? false : choice.journal,
@@ -468,13 +490,55 @@ export async function shareHistory({ snapshot, shown, choice, valueOf, catalog, 
   const activeTracker = choice.content === 'state' ? trackers[0].id : snapshot.activeTracker;
   const createdAt = iso => (choice.times === 'exact' ? iso : choice.times === 'none' ? TIMELESS_CREATED_AT
     : new Date(Math.floor(Date.parse(iso) / DAY_MS) * DAY_MS).toISOString());
+  const sharedValue = hash => (extra.has(hash) ? extra.get(hash) : valueOf(hash));
   return {
     history: { activeTracker, trackers },
     scope,
-    valueOf: hash => (extra.has(hash) ? extra.get(hash) : valueOf(hash)),
+    valueOf: sharedValue,
     createdAt,
     keepSource: choice.source === 'full',
+    computed: namedComputed({ activeTracker, trackers }, sharedValue, scope),
   };
+}
+
+/**
+ * What a file carries of the computed results a shared history names, as
+ * `history-file.js` `writeHistoryFile` takes it: each result to carry with
+ * every element this browser holds of it (one it does not hold travels as
+ * its recipe, with the elements the values mount), and the cells of every
+ * scope.
+ *
+ * @param {ReturnType<typeof namedComputed>} named
+ * @param {{
+ *   record: (id: string) => Promise<{elements: Array<{slot: string, key: string, modality: string|null, role: string}>}|null>,
+ *   read: (id: string, element: object) => Promise<{parts: Record<string, ArrayBufferView>, literals: object}>,
+ *   scopeCells: (digest: string) => Promise<Uint32Array|null>,
+ * }|null} source - the computed data of the dataset shown (`SessionSerializer`, from the adapter of the open
+ *   dataset): `record(id)` the kept record of a result, or null when its values are not in this browser;
+ *   `read` one element whole; `scopeCells` the cells of a scope, or null when they are not known here
+ * @returns {Promise<Parameters<typeof writeHistoryFile>[0]['computed']>}
+ */
+export async function carriedComputed(named, source) {
+  if (named.results.length === 0 && named.scopes.length === 0) return { ...NO_COMPUTED, read: null };
+  if (source === null) throw new Error('This history names computed results, and their dataset is not open to read them from.');
+  const scopes = {};
+  for (const digest of named.scopes) {
+    const cells = await source.scopeCells(digest);
+    if (cells === null) {
+      throw new Error('The cells a computed result was computed on are no longer known in this browser, so the file could not say them. '
+        + `Remove that result in ${placePath(PLACES.analysis, PLACES.computed)}, or undo to before it, then save again.`);
+    }
+    scopes[digest] = cells;
+  }
+  const results = [];
+  for (const { id, scope, carry, shown, elements } of named.results) {
+    const record = carry ? await source.record(id) : null;
+    results.push({
+      id, scope, shown, carry: record !== null,
+      elements: record === null ? elements : record.elements.map(({ slot, key, modality, role }) => ({ slot, key, modality: modality ?? null, role })),
+    });
+  }
+  return { results, scopes, read: source.read };
 }
 
 /** A step without one of its domains (its value is the same before and after). */
@@ -494,12 +558,17 @@ function dropDomain(step, domain) {
  * @param {{
  *   snapshot: object, shown: Record<string, string>, valueOf: (hash: string) => unknown,
  *   choice: object, header: object, catalog: {has: Function, get: Function}, version: string,
- *   newTrackerId: () => string, now: number, chrome?: {pressed: Record<string, string>}, signal?: AbortSignal|null,
+ *   newTrackerId: () => string, now: number, chrome?: {pressed: Record<string, string>},
+ *   computed?: Parameters<typeof carriedComputed>[1], signal?: AbortSignal|null,
  * }} options - `header`: the dataset part (`SessionSerializer.captureSessionHeader`);
- *   `chrome`: the page chrome the file carries outside its history (`history-file.js` `assertPageChrome`)
+ *   `chrome`: the page chrome the file carries outside its history (`history-file.js` `assertPageChrome`);
+ *   `computed`: where the values of computed results and the cells of their scopes are read
+ *   (`carriedComputed`'s `source`; needed only when the history names a computed result)
  * @returns {Promise<{blob: Blob, shared: Awaited<ReturnType<typeof shareHistory>>}>}
  */
-export async function writeSharedHistory({ snapshot, shown, valueOf, choice, header, catalog, version, newTrackerId, now, chrome = NO_PAGE_CHROME, signal = null }) {
+export async function writeSharedHistory({
+  snapshot, shown, valueOf, choice, header, catalog, version, newTrackerId, now, chrome = NO_PAGE_CHROME, computed = null, signal = null,
+}) {
   const shared = await shareHistory({ snapshot, shown, choice, valueOf, catalog, newTrackerId, now });
   const steps = shared.history.trackers.flatMap(tracker => [
     ...tracker.steps, ...tracker.journal.flatMap(entry => (entry.purged ? [] : [...entry.before.steps, ...entry.after.steps])),
@@ -511,6 +580,7 @@ export async function writeSharedHistory({ snapshot, shown, valueOf, choice, hea
     scope: shared.scope,
     history: shared.history,
     valueOf: shared.valueOf,
+    computed: await carriedComputed(shared.computed, computed),
     chrome,
     signal,
   });

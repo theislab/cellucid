@@ -40,7 +40,7 @@ const WORKER_SCRIPT_HELPER = '../js/workers/worker-script.js';
 export const WORKER_ENTRIES = Object.freeze([
   { name: 'annDataReaderWorker', source: 'assets/js/data/anndata-reader-worker.js' },
   { name: 'benchmarkGenerationWorker', source: 'assets/js/app/ui/modules/benchmark/generation-worker.js' },
-  { name: 'dataWorker', source: 'assets/js/app/analysis/compute/data-worker.js' },
+  { name: 'poolWorker', source: 'assets/js/app/worker-pool/pool-worker.js' },
   { name: 'decodeWorker', source: 'assets/js/formats/io/decode-worker.js' },
   { name: 'figureExportWorker', source: 'assets/js/app/ui/modules/figure-export/utils/figure-export-worker.js' },
   { name: 'gunzipWorker', source: 'assets/js/formats/rds/gunzip-worker.js' },
@@ -53,13 +53,16 @@ export const WORKER_ENTRIES = Object.freeze([
 
 /**
  * Files a worker loads by URL that are not scripts (the WebAssembly
- * decoders, `formats/io/wasm-codecs.js`): `scripts.js` exports, as `name`,
+ * decoders, `formats/io/wasm-codecs.js`; the numeric kernels and their build
+ * for a 64-bit memory, `app/worker-pool/kernel-run.js`): `scripts.js` exports, as `name`,
  * the URL of each at the version of its bytes (`?v=`, the import map's
  * versions), the same on this machine and on a deployed site, so the service
  * worker keeps it.
  */
 export const WORKER_ASSETS = Object.freeze([
   { name: 'codecsWasm', path: 'assets/wasm/codecs.wasm' },
+  { name: 'numericsWasm', path: 'assets/wasm/numerics.wasm' },
+  { name: 'numericsWasm64', path: 'assets/wasm/numerics64.wasm' },
 ].map(entry => Object.freeze(entry)));
 
 /**

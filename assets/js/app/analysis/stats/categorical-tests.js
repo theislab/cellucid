@@ -20,7 +20,7 @@
  * @module analysis/stats/categorical-tests
  */
 
-import { chiSquaredPValue, gammaLn } from '../compute/math-utils.js';
+import { chiSquaredPValue, gammaLn } from '../operations/math-utils.js';
 
 /** R `fisher.test`'s relative tolerance for "as probable as the observed table". */
 const FISHER_RELATIVE_TOLERANCE = 1e-7;

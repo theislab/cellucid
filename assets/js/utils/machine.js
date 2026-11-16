@@ -44,6 +44,8 @@
  * | `keptReadBytesPerMs` | bytes a millisecond a kept gene index is read at, or null: not measured | `data/sparse-column-index.js` `keptReadMs` |
  * | `indexPassMs` | `{index, view, placeWhole, placeOwn}`, milliseconds an entry (each a number or left out), or null: none measured | `data/anndata/prefix-column-index.js` `PassRates` |
  * | `shownCellMs` | milliseconds showing a cell adds to an opening, or null: not measured | `data/opening-cost.js` `shownMsPerCell` |
+ * | `gangWorkers` | the most workers a kernel program runs on, as the page's frames taught, or null: not lowered | `app/worker-pool/frame-watch.js` `taughtGangWorkers`, read by `app/worker-pool/kernel-run.js` |
+ * | `kernelNs` | `{'<program>.<phase>@<workers>': ns}`: the nanoseconds one count of a kernel program's phase takes on that many workers, or null: none measured | `app/worker-pool/kernel-run.js` `measuredKernelNs`, from each run's phase times |
  * | `cores` | the cores a pool is sized by | `navigator.hardwareConcurrency`, read by `formats/io/decode-pool.js`, `formats/zarr/open.js`, `data/anndata/write/pool-encoder.js`, `formats/io/decoder-memory.js`, `app/analysis/shared/performance-config.js` |
  *
  * A new rate that feeds a plan gets a name here and is read with
@@ -84,6 +86,11 @@ const MEASURES = Object.freeze({
     is: `null, or milliseconds an entry above 0 under any of ${INDEX_PASS_KINDS.join(', ')}`,
   }),
   shownCellMs: Object.freeze({ holds: value => value === null || notNegative(value), is: '0 or more milliseconds a cell, or null' }),
+  gangWorkers: Object.freeze({ holds: value => value === null || (Number.isInteger(value) && value >= 1), is: 'a whole number of workers, 1 or more, or null' }),
+  kernelNs: Object.freeze({
+    holds: value => value === null || (typeof value === 'object' && Object.values(value).every(positive)),
+    is: 'null, or nanoseconds above 0 by program, phase and workers',
+  }),
   cores: Object.freeze({ holds: value => Number.isInteger(value) && value >= 1, is: 'a whole number of cores, 1 or more' }),
 });
 

@@ -24,7 +24,7 @@ import { twoGroupSubset } from '../assets/js/app/analysis/stats/multi-variable-a
 import {
   createTwoGroupContext,
   splitTwoGroups
-} from '../assets/js/app/analysis/compute/gene-statistics.js';
+} from '../assets/js/app/analysis/operations/gene-statistics.js';
 
 /** A tuner that reads `depth` tasks ahead, `perTask` genes a task, and records what it is told. */
 function fixedTuner(depth, perTask = 1, inFlight = 4) {

@@ -20,6 +20,9 @@ function deferred() {
 
 const turn = () => new Promise(resolve => setImmediate(resolve));
 
+/** A dataset that holds every field an option names: Run's reasons here are the reads', never a field that is gone. */
+const HOLDS_EVERY_FIELD = Object.freeze({ getVariableInfo: (type, key) => ({ key }) });
+
 function running(ui, options) {
   const ran = [];
   ui._requireOptions = () => options;
@@ -31,6 +34,7 @@ function running(ui, options) {
 function markers(described) {
   const ui = Object.create(GenesPanelUI.prototype);
   Object.assign(ui, {
+    dataLayer: HOLDS_EVERY_FIELD,
     _isDestroyed: false,
     _options: null,
     _groupState: { key: null, described: null, pending: null },
@@ -86,6 +90,7 @@ test('differential expression run right after its options waits for the categori
   const described = deferred();
   const ui = Object.create(DEAnalysisUI.prototype);
   Object.assign(ui, {
+    dataLayer: HOLDS_EVERY_FIELD,
     _fieldGroups: new Map(),
     _fieldGroupFailures: new Map(),
     _pendingFields: new Set(),

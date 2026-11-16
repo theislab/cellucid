@@ -1,0 +1,76 @@
+/**
+ * "Save AnnData with this state…" taken as a person takes it (the History
+ * ⋯ menu, by the keyboard), and the bytes of the copy it wrote: where the
+ * browser gives the page a save dialog (Chromium) the dialog is stubbed
+ * with a file of this origin's private storage, elsewhere the copy is a
+ * download.
+ */
+import { readFile } from 'node:fs/promises';
+
+import { expect } from './test.mjs';
+
+/**
+ * @param {import('@playwright/test').Page} page - a page whose dataset is open and at rest
+ * @param {string} browserName
+ * @returns {Promise<Buffer>} the `.zarr.zip`
+ */
+export async function saveAnnDataCopy(page, browserName) {
+  await page.locator('#state-section').evaluate(section => { section.open = true; });
+  const dialog = browserName === 'chromium';
+  if (dialog) {
+    await page.evaluate(() => {
+      window.__copyNames = [];
+      window.showSaveFilePicker = async ({ suggestedName }) => {
+        window.__copyNames.push(suggestedName);
+        return (await navigator.storage.getDirectory()).getFileHandle(suggestedName, { create: true });
+      };
+    });
+  }
+  const downloaded = dialog ? null : page.waitForEvent('download');
+  const button = page.locator('#history-menu-btn');
+  await expect(button).toBeEnabled();
+  await button.focus();
+  await page.keyboard.press('Enter');
+  const item = page.getByRole('menuitem', { name: 'Save AnnData with this state…' });
+  await expect(item).toBeVisible();
+  await item.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('.notification', { hasText: /Saved .*\.zarr\.zip/ })).toHaveCount(1);
+  if (!dialog) return readFile(await (await downloaded).path());
+  const base64 = await page.evaluate(async () => {
+    const name = window.__copyNames.at(-1);
+    const directory = await navigator.storage.getDirectory();
+    const bytes = new Uint8Array(await (await (await directory.getFileHandle(name)).getFile()).arrayBuffer());
+    await directory.removeEntry(name);
+    let text = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    return btoa(text);
+  });
+  return Buffer.from(base64, 'base64');
+}
+
+/**
+ * What a copy holds under each element named, read with the app's own
+ * opener in `page`: `null` when it is not there, else its anndata encoding
+ * and its shape (a column: its length).
+ *
+ * @param {import('@playwright/test').Page} page
+ * @param {Buffer} bytes
+ * @param {Array<{slot: string, key: string}>} elements
+ * @returns {Promise<Array<{encoding: string, shape: number[]}|null>>}
+ */
+export function copyElements(page, bytes, elements) {
+  return page.evaluate(async ({ base64, elements }) => {
+    const { openDatasetStore } = await import('/assets/js/data/anndata/open.js');
+    const copy = Uint8Array.from(atob(base64), character => character.charCodeAt(0));
+    const { root } = await openDatasetStore({ source: { file: new File([copy], 'copy.zarr.zip') } }, { decodedChunkCacheBytes: 64 * 1024 * 1024 });
+    await root.load();
+    return elements.map(({ slot, key }) => {
+      const node = root.get(`${slot}/${key}`);
+      if (node === null || node === undefined) return null;
+      const encoding = node.attrs?.['encoding-type'] ?? null;
+      const shape = Array.from(node.attrs?.shape ?? node.shape ?? node.get?.('codes')?.shape ?? []);
+      return { encoding, shape };
+    });
+  }, { base64: bytes.toString('base64'), elements });
+}

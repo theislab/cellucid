@@ -1,19 +1,46 @@
 # `app/state/domains/`: the owners of the state domains
 
-**Owns:** one owner `{capture, restore, describe}` for each state domain of
+**Owns:** one owner `{capture, restore, describe}` (optionally `canonical`, `absent`,
+`settle`, `partRead`, `partMade` with `part`, and `holds`) for each state domain of
 `app/actions/domains.js` (one module per domain), installed once by `main.js`
 (`installStateDomains`); the state fingerprint (`fingerprint.js`); the shared
 rules every owner follows: cells by original position (`cell-positions.js`),
 fields by name (`fields.js`), views by position (`view-list.js`), value
 equality (`same-value.js`); and the line that says which saved settings a restore
 could not use (`unread-settings.js`, `reportUnreadSettings`). Each per-view owner
-(`filters`, `visibility`, `active-field`, `colors`, `camera`, `views`) gives `readPart`
-(`view-list.js` `viewReadPart`): the entry of the view a step acted in, which
-staleness compares.
+(`filters`, `visibility`, `active-field`, `colors`, `camera`, `views`) gives `partRead` and
+`part` (`view-list.js` `viewPartRead`, `viewPart`): the entry of the view a step acted in,
+which staleness and a delete compare. `computed` gives all three (the result a step made, by
+its id with the digests of the elements it presents; the results it was computed from and the
+keys it was mounted under), `mapping` gives `partRead` and `part` (the mapping's keys a
+step says it followed, in its outcome's `followed`), and `analysis` gives `partMade` and
+`part` (`analysis.js` `analysisPartMade`, `analysisPart`: the result of the analysis a run
+ran, where it ran it, by the keys of its payload that hold what it computed).
+
+**The part of a value a step is about** (optional; `app/actions/domains.js`, the owner
+contract; `app/history/parts.js`). An owner whose value holds more than one thing a step can
+make or read on its own says which, and gives that part of any value:
+
+```js
+partRead(of)  -> which | undefined   // which part the step read; undefined: the whole value
+partMade(of)  -> which | undefined   // which part the step made; undefined: none that stands on its own
+part(value, which) -> part           // that part of `value`: plain data, compared by content; undefined when it has none
+// of = { type, params, outcome, views, before, after }
+//   type, params, outcome: the step's action, parameters and outcome as recorded
+//   views: the `views` value the step ran with (undefined when not known)
+//   before, after: this domain's value before and after the step (undefined when it did not change the domain)
+// which: small plain JSON (its text is the key a comparison is kept by): {view: 1}, {result: '<id>'}
+```
+
+A step stays looked at for staleness while the part it made is the same in the value shown;
+it is stale when the part it read is not, by the step that changed that part; a delete
+applies it again for an input only when the part it read changed. An owner that gives none is
+compared whole. `part` is given exactly when `partRead` or `partMade` is.
 
 **Entry points:** `installStateDomains({state, viewer, sidebar, refreshUi,
 cinematicCamera, figureExport, analysis, analysisArrived, getDockable,
-openCells, sidebarLayout})` (`index.js`, returns the uninstaller); `stateFingerprint(domains)`, `captureEveryDomain(domains)`,
+openCells, sidebarLayout, computed})` (`index.js`, returns the uninstaller; `computed`: the
+page's computed data, `app/compute/computed-data.js`); `stateFingerprint(domains)`, `captureEveryDomain(domains)`,
 `fingerprintOf(values)`, `differingDomains(a, b)` (`fingerprint.js`). The
 history (`app/history/history.js`), the session file and the agents' reads use
 the owners through the registry (`getStateDomains()` in `app/actions/index.js`).
@@ -21,6 +48,7 @@ the owners through the registry (`getStateDomains()` in `app/actions/index.js`).
 | Domain | Module | Value (plain data, typed arrays immutable) |
 | --- | --- | --- |
 | `cells` | `cells.js` | `{open: null or the subsample's specification, genes: null or the cells genes were asked to be read for}` |
+| `computed` | `computed.js` | `{results: [{id, method, asked, recipe, elements: [{slot, key, modality, role, structure, digest, about}], summary}], inputs: {id: {method, recipe}}}` (`app/compute/computed-value.js`): the results of computations the dataset is shown with, in the order their keys joined, and the recipes of the results those were computed from that are mounted no more; no array of values, nothing a machine decides |
 | `mapping` | `mapping.js` | the canonical DataMapping, or null with no dataset |
 | `expression` | `expression.js` | `{normalize, log1p}`: the expression values asked (Data mapping › Expression values); both false by default and in a session without it |
 | `field-overlays` | `field-overlays.js` | `{renamedFields, renamedCategories, deletedFields, userFields}`; user fields' codes and values as columns by original position |
@@ -99,6 +127,32 @@ Each module's header gives its value in full.
   is idempotent: `restore(v)` then `capture()` gives `v` again. Per-view state
   of a view that is not focused is changed while that view is focused, and the
   focus is put back (`view-list.js` `inEachView`).
+- An owner whose restore must keep something its old value named until the
+  other domains are back gives `settle()`: `restore(value)` then only adds
+  what `value` names, and `settle()` drops what the value put back does not
+  name. The history settles the owners it restored once every domain of the
+  pass is back (`app/actions/domains.js` `settle`, in domain order), so a
+  domain restored later never names something already let go; between the
+  two, `capture()` answers the value put back. `computed` has one: the arrays
+  it presents are named by the data mapping, the views, the colorings and the
+  filters as the file's own, so its restore mounts what the value names beside
+  what was mounted (one mount) and its settle mounts the value's alone (a
+  second), once those are back. Neither computes: a result this browser does
+  not hold is presented all the same and made when its values are first read
+  (`app/compute/computed-data.js`).
+- What names a computed array follows `computed` (`app/actions/domains.js`
+  `DERIVED_DOMAINS`: `mapping`, `views`, `active-field`, `filters`, `colors`,
+  `highlights`): an array that leaves, or that another result replaces under
+  its key, takes with it what was held of it, and the history captures those
+  domains with `computed` after an action, a restore and a settle, so the
+  change is part of the step that caused it.
+- An owner whose value holds stored arrays a step can name gives
+  `holds(value, {slot, key})` (`computed` does): a step whose parameters name
+  an array the value shown holds reads the domain, whatever its action
+  declares, and with `partRead` answering that array (`of.arrays`) it is out
+  of date once another array is under the key, or none. Which parameters
+  name an array is read from the action's parameter schema
+  (`app/actions/param-names.js` `arraysNamed`); no action is listed for it.
 - A user field whose categories a `field-overlays` restore changes (a view's
   copy, or the registry's template, which a view may show as itself: a
   category deleted into "Unassigned") drops what belonged to the categories it

@@ -134,6 +134,8 @@ export class DataStateMappingMethods {
     // Each publication is another dataset (or none): a change asked of the
     // one before never lands on it (`applyDataMapping`).
     this._mappingPublication = (this._mappingPublication ?? 0) + 1;
+    // What a computation made is mounted after the dataset is shown (`adoptComputedArrays`).
+    this._computedArrays = null;
     // A dataset opens with its values as stored (its gene loader is the
     // matrix's own, `setVarFieldLoader`); one read again with other cells
     // gets its transform back with every other domain (`session/view-carry.js`).
@@ -206,6 +208,32 @@ export class DataStateMappingMethods {
       });
     }
     this.emit('mapping:choices-changed');
+  }
+
+  /**
+   * Which of the arrays the catalog lists a computation made (mounted beside
+   * the file's own): told after every mount (`app/compute/computed-data.js`).
+   * The catalog lists both alike; what identifies the dataset itself (the
+   * session fingerprint's cell order) is taken over what the file stores.
+   *
+   * @this {import('../core/data-state.js').DataState}
+   * @param {{obsm: Iterable<string>, obsp: Iterable<string>}} arrays
+   */
+  adoptComputedArrays({ obsm, obsp }) {
+    this._computedArrays = Object.freeze({ obsm: new Set(obsm), obsp: new Set(obsp) });
+  }
+
+  /**
+   * Whether a computation made the array `key` of `slot` (`obsm` or
+   * `obsp`), not the file.
+   *
+   * @this {import('../core/data-state.js').DataState}
+   * @param {'obsm'|'obsp'} slot
+   * @param {string} key
+   * @returns {boolean}
+   */
+  isComputedArray(slot, key) {
+    return this._computedArrays?.[slot]?.has(key) === true;
   }
 
   /**

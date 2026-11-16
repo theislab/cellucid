@@ -3,6 +3,9 @@
  * `a` (filters, set), `b` (colors, incremented), `c` (analysis, derived from
  * a and b: it reads them), a camera that coalesces, and a theme (layout).
  * `slow` holds the derive open, so a test can act while an operation runs.
+ * `owners(state)` gives the owners of further domains a test brings; for one
+ * of the toy domains it gives what its owner says beyond capture and restore
+ * (the parts of its value), over the toy value.
  */
 import { createActionCatalog, defineAction } from '../assets/js/app/actions/catalog.js';
 import { createActionDispatcher } from '../assets/js/app/actions/dispatcher.js';
@@ -14,12 +17,14 @@ import { valuesAt } from '../assets/js/app/history/tree.js';
 
 const KEYS = { filters: 'a', colors: 'b', analysis: 'c', camera: 'cam', layout: 'theme' };
 
-export function fakePage() {
+export function fakePage(owners = () => ({})) {
   const state = { a: 0, b: 0, c: 0, cam: 0, theme: 'light' };
   const domains = createDomainRegistry();
+  const brought = owners(state);
   for (const [id, key] of Object.entries(KEYS)) {
-    domains.provide(id, { capture: () => state[key], restore: value => { state[key] = value; }, describe: (x, y) => [`${x} → ${y}`] });
+    domains.provide(id, { capture: () => state[key], restore: value => { state[key] = value; }, describe: (x, y) => [`${x} → ${y}`], ...brought[id] });
   }
+  for (const [id, owner] of Object.entries(brought)) if (!Object.hasOwn(KEYS, id)) domains.provide(id, owner);
   for (const id of domains.missing()) domains.provide(id, { capture: () => null, restore: () => {} });
   return { state, domains };
 }
@@ -66,8 +71,8 @@ export function deferred() {
 let trackers = 0;
 
 /** A history on the fake page, started; `act` answers an action's outcome, `step` the step it made. */
-export async function makePage({ offDomains = () => [], slow = null, extra = [], provide = () => {}, openSaved = null } = {}) {
-  const page = fakePage();
+export async function makePage({ offDomains = () => [], slow = null, extra = [], provide = () => {}, openSaved = null, owners = () => ({}), pool = undefined, reapplyMs = undefined } = {}) {
+  const page = fakePage(owners);
   const dispatcher = createActionDispatcher({ catalog: createActionCatalog([...definitions, ...extra, ...historyActions]) });
   dispatcher.provide('a.set', ({ v }) => { page.state.a = v; });
   dispatcher.provide('b.inc', () => { page.state.b += 1; });
@@ -80,7 +85,8 @@ export async function makePage({ offDomains = () => [], slow = null, extra = [],
   let t = 0;
   const history = createHistory({
     dispatcher, domains: page.domains, dataset: { id: 'd1', name: 'Demo', cellOrder: null },
-    newTrackerId: () => trackerId(++trackers), now: () => ++t * 1000, offDomains, openSaved,
+    newTrackerId: () => trackerId(++trackers), now: () => ++t * 1000, offDomains, openSaved, pool,
+    ...(reapplyMs === undefined ? {} : { reapplyMs }),
   });
   await history.startTracker();
   const act = async (type, params = {}, meta = {}) => (await dispatcher.dispatch(type, params, meta)).outcome;

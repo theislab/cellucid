@@ -13,9 +13,28 @@
  * **Manifest** (JSON, keys in this order): `createdAt`, `app`, `actions`,
  * `scope`, `datasetFingerprint`, `source`, `requires`, `chrome` (the page
  * chrome it carries outside its history: `assertPageChrome`), `cells`?,
- * `genes`?, `activeTracker`, `trackers`, `chunks`. A manifest tracker is the model's
- * `Tracker` whose `steps` is the list of its steps chunks, `journal` its
- * journal chunk (or null) and `chats` its conversation chunks.
+ * `genes`?, `computed`?, `activeTracker`, `trackers`, `chunks`. `computed`
+ * is there when the file names a computed result, and `scope.intermediates`
+ * when they are included; a file without them reads as naming none and
+ * computing them again (every file written before they existed). A manifest
+ * tracker is the model's `Tracker` whose `steps` is the list of its steps
+ * chunks, `journal` its journal chunk (or null) and `chats` its conversation
+ * chunks.
+ *
+ * **Computed results** (`computed`, the model's `ComputedCarried`). A `computed`
+ * state value is plain JSON and travels as any value; the values of the
+ * results it names travel beside the history, never inside a value: each
+ * result the file's values mount is listed by its id with the scope it was
+ * computed on and its elements (`{slot, key, modality, role, literals,
+ * arrays}`). When the file carries its values, those are every element of
+ * it as `data/kept/computed-store.js` `read` answers one: `literals`, and
+ * each array named by the digest of an ordinary `array` chunk, on the
+ * scope's rows. A result whose elements have `arrays: null` travels as its
+ * recipe (which its state value holds) and is computed again when its
+ * values are first needed. `scopes`
+ * names the cells of every scope a recipe of the file was computed on, a
+ * `Uint32Array` of ascending original positions (a `cell-set` chunk), by the
+ * scope's digest (`data/cell-identity.js` `cellSetDigest`).
  *
  * **Chunks**, each stored with gzip where gzip saves at least a sixteenth of
  * its bytes (per chunk: skeletons shrink 5-8×, float arrays and
@@ -58,6 +77,7 @@
 
 import { everyStep, stepHashes, storedJournalEntry, storedStep } from '../history/step-records.js';
 import { isStableId } from '../utils/stable-id.js';
+import { PUSHED_METHOD } from '../compute/methods/index.js';
 import { readBundle } from './bundle/reader.js';
 import { writeBundle } from './bundle/writer.js';
 import { MAX_FRAME_BYTES } from './bundle/format.js';
@@ -70,8 +90,11 @@ import { decodeCellSubsetRecord, decodeGeneSampleRecord } from './cell-subset-re
 import {
   joinValue, parseArrayDigest, partJoiner, skeletonArrays, skeletonParts, splitValue, verifyArray,
 } from '../history/value-parts.js';
-import { hashValue } from '../history/value-pool.js';
-import { HISTORY_ID_PATTERNS, HistoryModelError, emptyPatch, knownDomainsOnly, recordFields, validateSession } from '../history/model.js';
+import { NUMBER_KEY, hashValue, specialNumberName, typedArrayDigest } from '../history/value-pool.js';
+import {
+  HISTORY_ID_PATTERNS, HistoryModelError, emptyPatch, knownDomainsOnly, recordFields, validateCarried, validateRecord, validateSession,
+} from '../history/model.js';
+import { cellSetDigest } from '../../data/cell-identity.js';
 import { HOST_LITTLE_ENDIAN } from '../../formats/io/byte-order.js';
 import { isPlainRecord, requireExactKeys, requirePlainRecord } from '../../utils/exact-record.js';
 import { formatCountOf } from '../../utils/format-units.js';
@@ -107,6 +130,17 @@ const CHUNK_KEYS_BY_KIND = Object.freeze({
   journal: Object.freeze([...CHUNK_BASE_KEYS, 'tracker']),
   chat: Object.freeze([...CHUNK_BASE_KEYS, 'tracker', 'conversation']),
 });
+/** No computed result: what a session of a dataset nothing was computed on names. */
+export const NO_COMPUTED = Object.freeze({ results: Object.freeze([]), scopes: Object.freeze({}) });
+
+/**
+ * The computed results a manifest names: its `computed`, or none when the
+ * file leaves the key out (a file of a history nothing was computed in, and
+ * every file written before computed results existed).
+ *
+ * @param {{computed?: {results: object[], scopes: Record<string, string>}}} manifest
+ */
+export const computedOf = manifest => manifest.computed ?? NO_COMPUTED;
 /** The kinds in the order a file holds them within a priority. */
 const KIND_ORDER = Object.freeze(['steps', 'parts', 'array', 'values', 'journal', 'chat']);
 const ARRAY_ENCODINGS = Object.freeze(['raw', 'cell-set']);
@@ -204,7 +238,8 @@ function sessionRecord(manifest, trackers) {
   return {
     createdAt: manifest.createdAt, app: manifest.app, actions: manifest.actions, scope: manifest.scope,
     datasetFingerprint: manifest.datasetFingerprint, source: manifest.source, requires: manifest.requires,
-    cells: manifest.cells ?? null, genes: manifest.genes ?? null, activeTracker: manifest.activeTracker, trackers,
+    cells: manifest.cells ?? null, genes: manifest.genes ?? null, computed: computedOf(manifest),
+    activeTracker: manifest.activeTracker, trackers,
   };
 }
 
@@ -244,6 +279,67 @@ export function valuesAtStep(steps, stepId) {
   const values = {};
   for (const step of path.reverse()) Object.assign(values, step.after);
   return values;
+}
+
+const COMPUTED = 'computed';
+
+/**
+ * The computed results the values of a history to write name
+ * (`app/compute/computed-value.js`: every result a `computed` value of a
+ * step mounts), by id: the scope each was computed on, whether the file is
+ * to carry its values (`carry`: a result with a `final` element as `results`
+ * says, one of intermediates alone as `intermediates` says; an array a
+ * notebook pushed always, since nothing computes it again), and whether the
+ * step the file shows mounts it (`shown`), with the elements those values
+ * mount of it. `scopes`: the digest of every
+ * scope a recipe of those values names (the recipes of what a mounted result
+ * was computed from, `inputs`, included).
+ *
+ * @param {{activeTracker: string, trackers: object[]}} history
+ * @param {(hash: string) => unknown} valueOf
+ * @param {{content: string, results: string, intermediates: string}} scope
+ * @returns {{results: Array<{id: string, scope: string|null, carry: boolean, shown: boolean,
+ *   elements: Array<{slot: string, key: string, modality: string|null, role: string}>}>, scopes: string[]}}
+ */
+export function namedComputed(history, valueOf, scope) {
+  if (scope.content === 'steps') return { results: [], scopes: [] };
+  const hashes = new Set();
+  for (const tracker of history.trackers) {
+    for (const step of everyStep(tracker)) {
+      for (const side of [step.before, step.after, step.reads]) if (typeof side?.[COMPUTED] === 'string') hashes.add(side[COMPUTED]);
+    }
+  }
+  const active = history.trackers.find(tracker => tracker.id === history.activeTracker);
+  const shownValue = valueOf(valuesAtStep(active.steps, active.headId)[COMPUTED]);
+  const shown = new Set((shownValue?.results ?? []).map(result => result.id));
+  const results = new Map();
+  const scopes = new Set();
+  for (const hash of hashes) {
+    const value = valueOf(hash);
+    for (const result of value?.results ?? []) {
+      const cells = result.recipe?.scope?.cells ?? null;
+      if (cells !== null) scopes.add(cells);
+      const entry = results.get(result.id) ?? { id: result.id, scope: cells, given: result.method === PUSHED_METHOD.id, elements: new Map() };
+      // A result a later one took a key from is mounted with what it still presents: every element some value shows.
+      for (const { slot, key, modality = null, role } of result.elements) {
+        const at = `${modality ?? ''}\u0000${slot}\u0000${key}`;
+        if (!entry.elements.has(at)) entry.elements.set(at, { slot, key, modality, role });
+      }
+      results.set(result.id, entry);
+    }
+    for (const input of Object.values(value?.inputs ?? {})) {
+      const cells = input.recipe?.scope?.cells ?? null;
+      if (cells !== null) scopes.add(cells);
+    }
+  }
+  return {
+    results: [...results.values()].sort((a, b) => (a.id < b.id ? -1 : 1)).map(({ id, scope: cells, given, elements }) => {
+      const listed = [...elements.values()];
+      const final = listed.some(element => element.role === 'final');
+      return { id, scope: cells, carry: given || (final ? scope.results : scope.intermediates) === 'include', shown: shown.has(id), elements: listed };
+    }),
+    scopes: [...scopes].sort(),
+  };
 }
 
 function assertTrackerRecord(record, index) {
@@ -292,13 +388,18 @@ function assertChunkRecord(entry, index) {
  * order of their kinds. The records themselves are checked once their
  * steps are read (`validateSession`).
  *
+ * A file may leave out `computed` (it names no computed result:
+ * `computedOf`) and its scope's `intermediates` (they are computed again),
+ * as every file written before they existed does.
+ *
  * @param {unknown} manifest
  * @returns {object} the same manifest
  */
 export function assertHistoryManifest(manifest) {
   requirePlainRecord(manifest, 'Session manifest');
-  requireExactKeys(manifest, [...headerKeys(manifest), 'activeTracker', 'trackers', 'chunks'], 'Session manifest');
+  requireExactKeys(manifest, [...headerKeys(manifest), ...(Object.hasOwn(manifest, 'computed') ? ['computed'] : []), 'activeTracker', 'trackers', 'chunks'], 'Session manifest');
   assertSessionHeader(manifest);
+  modelCheck(() => validateRecord('ComputedCarried', computedOf(manifest), 'session.computed'));
   if (!Array.isArray(manifest.trackers) || manifest.trackers.length === 0) throw invalid('it holds no tracker.');
   if (!Array.isArray(manifest.chunks)) throw invalid('its manifest has no chunk list.');
   manifest.trackers.forEach(assertTrackerRecord);
@@ -363,7 +464,64 @@ export function assertHistoryManifest(manifest) {
   for (const entry of manifest.chunks) {
     if (['steps', 'journal', 'chat'].includes(entry.kind) && !named.has(entry.id)) throw invalid(`its chunk "${entry.id}" belongs to no tracker.`);
   }
+  // What it carries of computed results: arrays the file holds, the cells of a scope among its first chunks.
+  const arrayChunk = new Map(manifest.chunks.filter(entry => entry.kind === 'array').map(entry => [entry.digest, entry]));
+  for (const [scope, digest] of Object.entries(computedOf(manifest).scopes)) {
+    const chunk = arrayChunk.get(digest);
+    if (!/^[0-9a-f]{16}$/.test(scope) || chunk === undefined || chunk.priority !== 'eager' || parseArrayDigest(digest).type !== Uint32Array) {
+      throw invalid('the cells of a scope its computed results name are not a Uint32Array among its first chunks.');
+    }
+  }
+  for (const result of computedOf(manifest).results) {
+    for (const element of result.elements) {
+      for (const digest of Object.values(element.arrays ?? {})) {
+        if (!arrayChunk.has(digest)) throw invalid(`its computed result ${result.id.slice(0, 12)}… names an array the file does not hold.`);
+      }
+    }
+  }
   return manifest;
+}
+
+/**
+ * The cells of the dataset a session was saved on, of which its scopes name
+ * some by original position: every cell of the file, whichever were open.
+ */
+function datasetCells(header) {
+  return Object.hasOwn(header, 'cells') ? decodeCellSubsetRecord(header.cells, 'Session manifest cells').spec.nObs : header.datasetFingerprint.cellCount;
+}
+
+/**
+ * The literals of a carried element (what names its arrays: categories, a
+ * shape, the JSON of an `uns` record) as the manifest holds them: a number
+ * JSON cannot hold is `{$number: name}`, as in a value's skeleton.
+ */
+function storedLiterals(value, path = 'literals') {
+  if (typeof value === 'number') {
+    const name = specialNumberName(value);
+    return name === null ? value : { [NUMBER_KEY]: name };
+  }
+  if (value === null || typeof value === 'string' || typeof value === 'boolean') return value;
+  if (Array.isArray(value)) return value.map((item, index) => storedLiterals(item, `${path}[${index}]`));
+  if (!isPlainRecord(value) || Object.hasOwn(value, NUMBER_KEY)) throw new TypeError(`A computed element holds what a session file cannot name at ${path}.`);
+  return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, storedLiterals(item, `${path}.${key}`)]));
+}
+
+const SPECIAL_NUMBERS = Object.freeze({ NaN: Number.NaN, Infinity: Infinity, '-Infinity': -Infinity, '-0': -0 });
+
+/** The literals a manifest holds, as the computed store takes them (`storedLiterals` undone). */
+function readLiterals(value) {
+  if (Array.isArray(value)) return value.map(readLiterals);
+  if (!isPlainRecord(value)) return value;
+  if (Object.hasOwn(value, NUMBER_KEY)) {
+    if (Object.keys(value).length !== 1 || !Object.hasOwn(SPECIAL_NUMBERS, value[NUMBER_KEY])) throw invalid('a computed element names a number that is none.');
+    return SPECIAL_NUMBERS[value[NUMBER_KEY]];
+  }
+  const out = {};
+  for (const [key, item] of Object.entries(value)) {
+    // Keys are the data's own (a category record named `__proto__` too): own properties, never the prototype.
+    Object.defineProperty(out, key, { value: readLiterals(item), enumerable: true, writable: true, configurable: true });
+  }
+  return out;
 }
 
 function isStrictlyIncreasing(array) {
@@ -497,24 +655,40 @@ function reachOf(skeletons, parts) {
  *   scope: object,
  *   history: {activeTracker: string, trackers: Array<object>},
  *   valueOf: (hash: string) => unknown,
+ *   computed?: {
+ *     results: Array<{id: string, scope: string|null, shown: boolean, carry: boolean,
+ *       elements: Array<{slot: string, key: string, modality: string|null, role: string}>}>,
+ *     scopes: Record<string, Uint32Array>,
+ *     read: ((id: string, element: {slot: string, key: string, modality: string|null}) => Promise<{parts: Record<string, ArrayBufferView>, literals: object}>)|null,
+ *   },
  *   chrome?: {pressed: Record<string, string>},
  *   signal?: AbortSignal|null,
  * }} options - `app` and `actions`: `app-stamp.js`; `scope`: the model's `Scope`;
- *   `valueOf`: the pool's value of a hash; `chrome`: the page chrome it carries
- *   outside its history (`assertPageChrome`; none by default)
+ *   `valueOf`: the pool's value of a hash; `computed`: the computed results the values name
+ *   (`share-scope.js` `shareHistory` says which), each with its elements, whether the file
+ *   carries their values (`carry`; else its recipe only), whether the active head mounts it
+ *   (`shown`: its arrays are read first), the cells of every scope, and `read`, which answers one element whole
+ *   (`AnnDataReaderClient.computedRead`; asked once an element, one at a time); `chrome`: the
+ *   page chrome it carries outside its history (`assertPageChrome`; none by default)
  * @returns {Promise<Blob>}
  */
-export async function writeHistoryFile({ header, app, actions, scope, history, valueOf, chrome = NO_PAGE_CHROME, signal = null }) {
+export async function writeHistoryFile({
+  header, app, actions, scope, history, valueOf, computed = { ...NO_COMPUTED, read: null }, chrome = NO_PAGE_CHROME, signal = null,
+}) {
   const keys = headerKeys(header).filter(key => !NOT_DATASET.includes(key));
   requireExactKeys(header, keys, 'Session header');
+  // A file says `intermediates` only when they are included: one that leaves them to be computed again is
+  // written as a file was before the choice existed.
+  const { intermediates = 'recompute', ...scopeWithout } = scope;
   const manifestHead = {
-    createdAt: header.createdAt, app, actions, scope, datasetFingerprint: header.datasetFingerprint,
+    createdAt: header.createdAt, app, actions, scope: intermediates === 'recompute' ? scopeWithout : scope, datasetFingerprint: header.datasetFingerprint,
     source: header.source, requires: header.requires, chrome: structuredClone(chrome),
     ...(Object.hasOwn(header, 'cells') ? { cells: header.cells } : {}),
     ...(Object.hasOwn(header, 'genes') ? { genes: header.genes } : {}),
   };
   assertSessionHeader(manifestHead);
-  validateSession(sessionRecord({ ...manifestHead, activeTracker: history.activeTracker }, history.trackers));
+  // The trackers are checked whole now; what the file carries of computed results once its arrays are read.
+  validateSession(sessionRecord({ ...manifestHead, computed: NO_COMPUTED, activeTracker: history.activeTracker }, history.trackers));
   const withValues = scope.content !== 'steps';
 
   const arrays = new Map();
@@ -563,12 +737,48 @@ export async function writeHistoryFile({ header, app, actions, scope, history, v
       stored.push(await storeChunk({ id: `parts/${priority}/${piece++}`, kind: 'parts', priority }, payload, signal));
     }
   };
+  // One array is stored once, in the first stage that names it.
+  const storedArrays = new Set();
+  const storeArray = async (digest, array, priority) => {
+    if (storedArrays.has(digest)) return;
+    storedArrays.add(digest);
+    const { encoding, bytes } = encodeArray(array);
+    stored.push(await storeChunk({ id: `array/${digest}`, kind: 'array', digest, encoding, priority }, bytes, signal));
+  };
+  // The computed results: the cells of every scope first, then each carried element, read once and let go.
+  const named = ({ slot, key, modality = null, role }) => ({ slot, key, modality, role, literals: null, arrays: null });
+  const carried = { results: computed.results.map(({ id, scope: of, carry, elements }) => ({ id, scope: of, elements: carry ? [] : elements.map(named) })), scopes: {} };
+  const computedChunks = async priority => {
+    if (priority === 'eager') {
+      for (const [name, cells] of Object.entries(computed.scopes).sort(([a], [b]) => (a < b ? -1 : 1))) {
+        if (!(cells instanceof Uint32Array)) throw new TypeError(`The cells of the scope ${name} must be a Uint32Array of original positions.`);
+        carried.scopes[name] = await typedArrayDigest(cells);
+        await storeArray(carried.scopes[name], cells, 'eager');
+      }
+    }
+    for (let index = 0; index < computed.results.length; index++) {
+      const result = computed.results[index];
+      if (!result.carry || (priority === 'eager') !== (result.shown === true)) continue;
+      for (const element of result.elements) {
+        throwIfAborted(signal);
+        const { parts, literals } = await computed.read(result.id, element);
+        const digests = {};
+        for (const [part, array] of Object.entries(parts)) {
+          digests[part] = await typedArrayDigest(array);
+          await storeArray(digests[part], array, priority);
+        }
+        carried.results[index].elements.push({ ...named(element), literals: storedLiterals(literals), arrays: digests });
+      }
+    }
+  };
   const arrayChunks = async priority => {
     for (const [digest, array] of arrays) {
       if ((priority === 'eager') !== eager.arrays.has(digest)) continue;
-      const { encoding, bytes } = encodeArray(array);
-      stored.push(await storeChunk({ id: `array/${digest}`, kind: 'array', digest, encoding, priority }, bytes, signal));
+      // A value or a step's parameters given as a shape (`value-pool.js`): its arrays are the pool's, which a writer takes whole.
+      if (array === null) throw new TypeError(`A session file is written from the history whole (history.readWhole()): the array ${digest.slice(0, 40)}… was named, not given`);
+      await storeArray(digest, array, priority);
     }
+    await computedChunks(priority);
   };
   const valueChunks = async (priority, entries) => {
     let piece = 0;
@@ -607,7 +817,12 @@ export async function writeHistoryFile({ header, app, actions, scope, history, v
     record.chats = tracker.chats.map((_, j) => `chat/${index}/${j}`);
     records.push(record);
   }
-  const manifest = { ...manifestHead, activeTracker: history.activeTracker, trackers: records, chunks: stored.map(chunk => chunk.meta) };
+  validateCarried(carried, scope);
+  // A file that names no computed result holds no `computed`, as a file did before computed results existed.
+  const names = carried.results.length > 0 || Object.keys(carried.scopes).length > 0;
+  const manifest = {
+    ...manifestHead, ...(names ? { computed: carried } : {}), activeTracker: history.activeTracker, trackers: records, chunks: stored.map(chunk => chunk.meta),
+  };
   // What is written is what the reader accepts.
   assertHistoryManifest(manifest);
   return writeBundle({ manifest, chunks: stored.map(chunk => chunk.bytes) });
@@ -618,18 +833,23 @@ export async function writeHistoryFile({ header, app, actions, scope, history, v
  * chunks are read in two stages, eager then lazy, as a stream (the file is
  * never held whole).
  *
- * - `readEager()` resolves `{history, values}` once the eager chunks are
- *   read: `history` is the model's `History` (`dataset` the active
+ * - `readEager()` resolves `{history, values, computed}` once the eager
+ *   chunks are read: `history` is the model's `History` (`dataset` the active
  *   tracker's), each tracker with its steps, no journal and no conversation
  *   yet; a step whose parameters or outcome name an array or a part the lazy
  *   chunks hold has them as the stored skeleton. `values` holds every value
- *   the active head shows.
- * - `readRest()` resolves `{values, chats, journals, params}`: every other
- *   value, the conversations `{tracker, conversation, transcript}`, each
- *   tracker's journal `{tracker, journal}`, and the joined parameters and
- *   outcomes of the steps that had skeletons `{tracker, step, params,
- *   outcome}` (journal patches' steps come joined). The whole session has
- *   then been checked by the model (`validateSession`).
+ *   the active head shows. `computed` is `{scopes, results}`: the cells of
+ *   every scope by its digest (a `Map`), and each computed result whose
+ *   values are read by now (those the head mounts), `{id, scope, elements:
+ *   [{slot, key, modality, role, literals, parts}]}` as the computed store
+ *   takes an element back (`data/kept/computed-format.js` `specOfRead`).
+ * - `readRest()` resolves `{values, chats, journals, params, computed}`:
+ *   every other value, the conversations `{tracker, conversation,
+ *   transcript}`, each tracker's journal `{tracker, journal}`, the joined
+ *   parameters and outcomes of the steps that had skeletons `{tracker, step,
+ *   params, outcome}` (journal patches' steps come joined), and every other
+ *   computed result the file carries the values of (`computed.results`). The
+ *   whole session has then been checked by the model (`validateSession`).
  *
  * @param {Blob|ReadableStream<Uint8Array>} source
  * @param {{signal: AbortSignal|null, onProgress: ((loadedBytes: number) => void)|null}} options
@@ -663,6 +883,48 @@ export async function openHistoryFile(source, { signal, onProgress }) {
     referencedArrays.add(digest);
     return array;
   }
+  // The arrays the computed results name are theirs, whatever else names them.
+  for (const digest of Object.values(computedOf(manifest).scopes)) referencedArrays.add(digest);
+  for (const result of computedOf(manifest).results) {
+    for (const element of result.elements) for (const digest of Object.values(element.arrays ?? {})) referencedArrays.add(digest);
+  }
+  /** The carried results handed over already, by id. */
+  const handed = new Set();
+
+  /** Each carried result whose arrays are all read and that was not handed over yet. */
+  function carriedResults() {
+    const out = [];
+    for (const result of computedOf(manifest).results) {
+      if (result.elements[0].arrays === null || handed.has(result.id)) continue;
+      if (!result.elements.every(element => Object.values(element.arrays).every(digest => arrays.has(digest)))) continue;
+      handed.add(result.id);
+      out.push({
+        id: result.id,
+        scope: result.scope,
+        elements: result.elements.map(element => ({
+          slot: element.slot, key: element.key, modality: element.modality, role: element.role,
+          literals: readLiterals(element.literals),
+          parts: Object.fromEntries(Object.entries(element.arrays).map(([part, digest]) => [part, arrays.get(digest)])),
+        })),
+      });
+    }
+    return out;
+  }
+
+  /** The cells of every scope, each checked against the digest that names it. */
+  function carriedScopes() {
+    const nCells = datasetCells(manifest);
+    const scopes = new Map();
+    for (const [name, digest] of Object.entries(computedOf(manifest).scopes)) {
+      const cells = arrays.get(digest);
+      let ascending = cells instanceof Uint32Array && cells.length > 0 && cells[cells.length - 1] < nCells;
+      for (let i = 1; ascending && i < cells.length; i++) ascending = cells[i] > cells[i - 1];
+      if (!ascending || cellSetDigest(nCells, cells) !== name) throw invalid(`the cells of the scope ${name} are not the cells its digest names.`);
+      scopes.set(name, cells);
+    }
+    return scopes;
+  }
+
   const joiner = partJoiner({
     skeletonOf: name => {
       if (!partSkeletons.has(name)) throw invalid(`a value names a part the file does not hold (${name.slice(0, 12)}…).`);
@@ -811,6 +1073,7 @@ export async function openHistoryFile(source, { signal, onProgress }) {
     return {
       history: { dataset: active.dataset, activeTracker: manifest.activeTracker, trackers },
       values: eagerValues,
+      computed: { scopes: carriedScopes(), results: carriedResults() },
     };
   }
 
@@ -864,7 +1127,7 @@ export async function openHistoryFile(source, { signal, onProgress }) {
     for (const name of partSkeletons.keys()) if (!used.has(name)) throw invalid('it holds a part nothing refers to.');
     for (const digest of arrays.keys()) if (!referencedArrays.has(digest)) throw invalid('it holds an array nothing refers to.');
     stage = 'done';
-    return { values: more, chats: rest.chats, journals, params };
+    return { values: more, chats: rest.chats, journals, params, computed: { results: carriedResults() } };
   }
 
   return { manifest, readEager, readRest, cancel: reason => bundle.cancel(reason) };

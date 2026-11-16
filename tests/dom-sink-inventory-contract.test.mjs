@@ -44,8 +44,6 @@ const ALLOWED = Object.freeze({
     'link.href = run.href;'],
   'app/agent/presence/index.js': [CONSTANT,
     'header.innerHTML = \'<span class="disclosure-title">Details</span><span class="disclosure-chevron" aria-hidden="true"></span>\';'],
-  'app/analysis/comparison-module.js': [why('the analysis modes\' titles and tips: constants of ANALYSIS_SECTIONS'),
-    'list.innerHTML = section.modes.map(modeRow).join(\'\');'],
   'app/analysis/plots/plotly-loader.js': [why('the app\'s own Plotly file'),
     'script.src = versionedAssetUrl(\'external/plotly.min.js\');'],
   'app/analysis/ui/analysis-types/base/form-based-analysis.js': [CONSTANT,

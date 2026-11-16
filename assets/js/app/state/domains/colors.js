@@ -28,7 +28,7 @@
  */
 
 import { compareRefs, fieldRef, categoryPlaces, loadFields, requireCategoriesOf, requireField, refId, whenGenesListed } from './fields.js';
-import { differingViews, inEachView, requireViewsFit, viewIdsOf, viewOwner, viewReadPart } from './view-list.js';
+import { differingViews, inEachView, requireViewsFit, viewIdsOf, viewOwner, viewPart, viewPartRead } from './view-list.js';
 import { describePerViewFields } from './filters.js';
 import { pendingCategoryState, holdPendingCategoryState } from '../managers/field/pending-categories.js';
 import { defaultCategoryColors } from '../../utils/category-state.js';
@@ -218,7 +218,8 @@ function describeEntry(label, before, after) {
 export function createColorsDomain({ state, viewer, refreshUi }) {
   return {
     // A step read the view it acted in: staleness compares that view's part alone.
-    readPart: viewReadPart,
+    partRead: viewPartRead,
+    part: viewPart,
     capture() {
       return { views: viewIdsOf(viewer).map(id => captureViewColors(viewOwner(state, id))) };
     },

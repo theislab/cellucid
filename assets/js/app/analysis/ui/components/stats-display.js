@@ -9,8 +9,8 @@
 import { runStatisticalTests, formatStatisticalResult } from '../../stats/statistical-tests.js';
 import { categoryCounts } from '../../shared/category-counts.js';
 import { computeStats } from '../../shared/number-utils.js';
-import { getComputeManager } from '../../compute/compute-manager.js';
-import { OperationType } from '../../compute/operations.js';
+import { getComputeManager } from '../../operations/compute-manager.js';
+import { OperationType } from '../../operations/operations.js';
 import { sharedCellsReason } from '../../shared/page-overlap.js';
 import { formatCount, formatCountOf, formatPercent, formatSignificant } from '../../../../utils/format-units.js';
 

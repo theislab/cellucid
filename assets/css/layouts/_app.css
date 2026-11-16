@@ -2,6 +2,23 @@
    Centroid labels overlay
    ===================================================================== */
 
+/* Set by scripts while the page is used: a view title's place over its pane
+   (rendering/viewer.js), on the title's chip. Each is read by the element it
+   is set on, so none inherits: a write restyles that element and nothing
+   under it (the rule and its reason: base/_global.css). */
+@property --view-title-pane-width {
+  syntax: "*";
+  inherits: false;
+}
+@property --view-title-x {
+  syntax: "*";
+  inherits: false;
+}
+@property --view-title-y {
+  syntax: "*";
+  inherits: false;
+}
+
 #label-layer {
   position: fixed;
   top: 0;

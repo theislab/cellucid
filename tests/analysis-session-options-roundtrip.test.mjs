@@ -8,18 +8,30 @@
  * hidden by `when`), the "More options"
  * and group disclosures, the mode's view state and the selected pages. A
  * record with an unknown or missing option is refused whole.
+ *
+ * What an analysis's settings name of the data is the person's choice, never
+ * rewritten because the data changed under it: for every analysis, settings
+ * that name a field are exported the same and put back the same whatever the
+ * column under that key holds since, or whether the dataset still has it;
+ * a field that is gone is said and never read, and only a run is refused.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { CompositionUI } from '../assets/js/app/analysis/ui/analysis-types/composition-ui.js';
 import { CorrelationAnalysisUI } from '../assets/js/app/analysis/ui/analysis-types/correlation-analysis-ui.js';
 import { DEAnalysisUI } from '../assets/js/app/analysis/ui/analysis-types/de-analysis-ui.js';
+import { DetailedAnalysisUI } from '../assets/js/app/analysis/ui/analysis-types/detailed-analysis-ui.js';
+import { DotplotUI } from '../assets/js/app/analysis/ui/analysis-types/dotplot-ui.js';
 import { GeneSignatureUI } from '../assets/js/app/analysis/ui/analysis-types/gene-signature-ui.js';
 import { GenesPanelUI } from '../assets/js/app/analysis/ui/analysis-types/genes-panel-ui.js';
+import { QuickInsights } from '../assets/js/app/analysis/ui/analysis-types/quick-insights-ui.js';
 import { DerivedResultsRegistry } from '../assets/js/app/registries/derived-results.js';
 import { hashValue } from '../assets/js/app/history/value-pool.js';
 import { joinValue, parseArrayDigest, splitValue } from '../assets/js/app/history/value-parts.js';
 import { getDataSourceManager } from '../assets/js/data/data-source-manager.js';
+import { ANALYSIS_MODES } from '../assets/js/app/analysis/options/analysis-modes.js';
+import { COLUMN_SINCE } from './helpers/analysis-column-since.mjs';
 
 // No form is mounted: settings live on the UI itself.
 globalThis.HTMLElement ??= class HTMLElement {};
@@ -35,9 +47,22 @@ const CATEGORIES = ['T cell', 'B cell', 'NK cell', 'Monocyte'];
 const CODES = Uint8Array.from({ length: 40 }, (_, cell) => cell % CATEGORIES.length);
 const PAGES = new Map([['page-a', 5], ['page-b', 3], ['page-c', 7]]);
 
-function createDataLayer() {
+/**
+ * A dataset as the analyses read it. `column`: what the field `cell_type`
+ * holds (`helpers/analysis-column-since.mjs`), null for a dataset without
+ * the field; a test moves `layer.column` to make it another column under
+ * the same key. A field the dataset lacks is never read: reading one throws.
+ */
+function createDataLayer({ column = { categories: CATEGORIES } } = {}) {
   const derivedResults = new DerivedResultsRegistry();
+  /** The field `cell_type` as it is read: its categories (those it is read with, when not read yet) and a code a cell. */
+  const cellTypes = layer => {
+    if (layer.column === null) throw new Error('The field "cell_type" was read, and the dataset does not hold it');
+    const categories = layer.column.categories ?? CATEGORIES;
+    return { kind: 'category', codes: CODES.map(code => code % categories.length), categories };
+  };
   return {
+    column,
     state: {
       pointCount: CODES.length,
       getDataMapping: () => ({ expression: 'X', geneNames: 'index' }),
@@ -66,24 +91,35 @@ function createDataLayer() {
       if (type === 'gene_expression') return GENES.map(key => ({ key }));
       if (type === 'categorical_obs') {
         return [
-          { key: 'cell_type', categories: CATEGORIES, categoryCount: CATEGORIES.length },
+          ...(this.column === null ? [] : [{ key: 'cell_type', categories: this.column.categories, categoryCount: this.column.categories?.length ?? null }]),
           { key: 'sample', categories: ['s1', 's2'], categoryCount: 2 },
         ];
       }
       if (type === 'continuous_obs') return [{ key: 'age' }, { key: 'n_counts' }];
       return [];
     },
-    getVariableInfo: () => null,
+    getVariableInfo(type, key) {
+      return this.getAvailableVariables(type).find(variable => variable.key === key) ?? null;
+    },
     async ensureObsFieldLoaded(key) {
-      if (key === 'cell_type') return { kind: 'category', codes: CODES, categories: CATEGORIES };
+      if (key === 'cell_type') return cellTypes(this);
       if (key === 'sample') return { kind: 'category', codes: CODES.map(code => code % 2), categories: ['s1', 's2'] };
       return null;
+    },
+    // Several fields of some pages' cells at once (Quick): each field as it is read, each page's cells.
+    async fetchBulkObsFields({ pageIds, obsFields }) {
+      return {
+        fields: Object.fromEntries(obsFields.map(key => [key, key === 'cell_type' ? cellTypes(this)
+          : key === 'sample' ? { kind: 'category', codes: CODES.map(code => code % 2), categories: ['s1', 's2'] }
+            : { kind: 'continuous', values: Float32Array.from(CODES) }])),
+        pageData: Object.fromEntries(this.getPageCells(pageIds).map(page => [page.pageId, { cellIndices: page.cellIndices }])),
+      };
     },
   };
 }
 
-function createUI(UI) {
-  const ui = new UI({ comparisonModule: {}, dataLayer: createDataLayer(), multiVariableAnalysis: {} });
+function createUI(UI, dataLayer = createDataLayer()) {
+  const ui = new UI({ comparisonModule: {}, dataLayer, multiVariableAnalysis: {}, container: null });
   ui._notifications = { error(message) { throw new Error(`unexpected notification: ${message}`); } };
   // The form is not mounted in node; the record is what is under test.
   ui._renderControls = () => {};
@@ -248,3 +284,156 @@ for (const { label, UI, options: changed, view, extra = {} } of CASES) {
     await ui.destroy();
   });
 }
+
+/**
+ * Quick and Detailed draw as their settings change; nothing is mounted here,
+ * so the page selector is the record it would hold and no update is
+ * scheduled: the settings are what is under test.
+ */
+function createFollowingUI(UI, dataLayer) {
+  const ui = createUI(UI, dataLayer);
+  ui._scheduleUpdate = () => {};
+  ui._triggerUpdate = () => {};
+  let selector = { mode: 'dynamic', selectedPages: [], customColors: [] };
+  ui._pageSelector = { exportState: () => structuredClone(selector), importState(next) { selector = structuredClone(next); }, refresh() {}, destroy() {} };
+  return ui;
+}
+
+/**
+ * Every analysis with a setting that names a field, the setting made on
+ * `cell_type`: `make` a UI, `choose` the field as a person or an action
+ * does, `refused`: why a run or a drawing is refused now, or null.
+ */
+const SETTINGS_ON_A_FIELD = [
+  ...[
+    ['Marker genes', GenesPanelUI, { groupBy: 'cell_type' }],
+    ['Differential expression', DEAnalysisUI, { compare: 'categories', field: 'cell_type', within: 'category', withinField: 'cell_type', replicates: 'cell_type' }],
+    ['Dot plot', DotplotUI, { groupBy: 'cell_type' }],
+    ['Gene signature', GeneSignatureUI, { groupBy: 'cell_type' }],
+    ['Composition', CompositionUI, { cellTypes: 'cell_type', samples: 'sample' }],
+    ['Correlation', CorrelationAnalysisUI, { colorBy: 'cell_type' }],
+  ].map(([name, UI, options]) => ({
+    name,
+    make: dataLayer => createUI(UI, dataLayer),
+    choose: ui => ui.setOptions(options),
+    refused: ui => ui._goneReason(ui.getOptions()),
+    run: ui => ui.runNow(),
+  })),
+  {
+    name: 'Quick',
+    make: dataLayer => createFollowingUI(QuickInsights, dataLayer),
+    choose: ui => ui.setFields({ categorical: ['cell_type', 'sample'] }),
+    refused: ui => (ui._goneObsKeys().length === 0 ? null : ui._goneText(ui._goneObsKeys())),
+    // Its insights are of the fields the dataset holds: the one that is gone is left out, never read.
+    run: async ui => {
+      const insights = await ui._computeInsights(['page-a'], null);
+      assert.deepEqual(insights.categoricalSummaries.map(summary => summary.field), ['sample']);
+      throw new RangeError('Quick showed the fields the dataset holds');
+    },
+  },
+  {
+    name: 'Detailed',
+    make: dataLayer => createFollowingUI(DetailedAnalysisUI, dataLayer),
+    choose: ui => ui.setPlot({ variable: { type: 'categorical_obs', key: 'cell_type' } }),
+    refused: ui => (ui._goneVariable() === null ? null : ui._goneText([ui._goneVariable()])),
+    run: async ui => {
+      assert.ok(!ui._canRunAnalysis(), 'nothing is plotted of a variable the dataset no longer holds');
+      throw new RangeError('Detailed plots nothing');
+    },
+  },
+];
+
+for (const { name, make, choose, refused, run } of SETTINGS_ON_A_FIELD) {
+  test(`${name}: settings that name a field are kept and put back whatever the column under its key holds since`, async () => {
+    const dataLayer = createDataLayer();
+    const source = make(dataLayer);
+    choose(source);
+    await settle();
+    const saved = await throughSession(source.exportSettings());
+    assert.equal(refused(source), null);
+    const uis = [source];
+    for (const [since, column] of COLUMN_SINCE) {
+      // The column moves under the key and the page says so: the settings are the same value.
+      dataLayer.column = column;
+      source.onFieldsChanged();
+      await settle();
+      assert.deepEqual(source.exportSettings(), saved, `kept with the column ${since}`);
+      // Put back on a page whose column is that one (an undo, a saved session): the settings as they were.
+      const target = make(createDataLayer({ column }));
+      uis.push(target);
+      target.importSettings(structuredClone(saved));
+      await settle();
+      assert.deepEqual(target.exportSettings(), saved, `put back with the column ${since}`);
+      for (const ui of [source, target]) {
+        const reason = refused(ui);
+        if (column !== null) {
+          assert.equal(reason, null, `with the column ${since}, nothing is said to be gone`);
+          continue;
+        }
+        // Gone: said by the field's name, and refused only when it is run.
+        assert.ok(typeof reason === 'string' && reason.includes('cell_type'), `the field that is gone is named: ${reason}`);
+        await assert.rejects(run(ui), RangeError);
+        assert.deepEqual(ui.exportSettings(), saved, 'a refused run changes no setting');
+      }
+    }
+    // The field is there again: the same settings run on it, nothing was lost meanwhile.
+    dataLayer.column = { categories: CATEGORIES };
+    source.onFieldsChanged();
+    await settle();
+    assert.equal(refused(source), null);
+    assert.deepEqual(source.exportSettings(), saved);
+    for (const ui of uis) await ui.destroy();
+  });
+}
+
+test('an analysis that follows its settings says where its settings record holds what they name', async () => {
+  // Quick and Detailed, set as a person or an action sets them: what each `follows` entry reads of the settings
+  // a state keeps is the value its parameter was given.
+  const chosen = {
+    quick: [QuickInsights, ui => ui.setFields({ categorical: ['cell_type', 'sample'], continuous: ['age'] }), { categorical: ['cell_type', 'sample'], continuous: ['age'] }],
+    detailed: [DetailedAnalysisUI, ui => ui.setPlot({ variable: { type: 'categorical_obs', key: 'cell_type' } }), { variable: { type: 'categorical_obs', key: 'cell_type' } }],
+  };
+  const following = ANALYSIS_MODES.filter(mode => mode.options === null);
+  assert.deepEqual(following.map(mode => mode.name).sort(), Object.keys(chosen).sort(), 'every analysis without options is held here');
+  for (const mode of following) {
+    const [UI, choose, given] = chosen[mode.name];
+    const ui = createFollowingUI(UI, createDataLayer());
+    assert.deepEqual(Object.fromEntries(mode.follows.map(entry => [entry.key, entry.held(ui.exportSettings())])),
+      Object.fromEntries(mode.follows.map(entry => [entry.key, entry.kind === 'fields' ? [] : null])), `${mode.title}, before a choice`);
+    choose(ui);
+    const kept = await throughSession(ui.exportSettings());
+    assert.deepEqual(Object.fromEntries(mode.follows.map(entry => [entry.key, entry.held(kept)])), given, mode.title);
+    await ui.destroy();
+  }
+});
+
+test('a category chosen of a field is kept when the field has other categories, said, and set back only when its field is changed', async () => {
+  const dataLayer = createDataLayer();
+  const ui = createUI(GenesPanelUI, dataLayer);
+  ui.setOptions({ groupBy: 'cell_type', compareAgainst: 'group' });
+  await settle();
+  ui.setOptions({ referenceGroup: 'Monocyte' });
+  await settle();
+  const saved = ui.exportSettings();
+
+  // Other clusters under the key: the reference the person chose is not one of them.
+  dataLayer.column = { categories: ['0', '1'] };
+  ui.onFieldsChanged();
+  await settle();
+  assert.deepEqual(ui.exportSettings(), saved, 'the reference group is kept');
+  // Run reads the groups there are now and refuses: the reference is not one of them.
+  await assert.rejects(ui.runNow(), RangeError);
+  assert.deepEqual(ui.exportSettings(), saved, 'a refused run changes no setting');
+
+  // The person (or an action) groups by another field: the reference is that field's to choose again.
+  ui.setOptions({ groupBy: 'sample' });
+  await settle();
+  assert.equal(ui.getOptions().referenceGroup, '');
+  // An option set while another names what is gone is not refused for it.
+  dataLayer.column = null;
+  ui.setOptions({ groupBy: 'sample', topN: 3 });
+  assert.equal(ui.getOptions().topN, 3);
+  // A field the dataset does not hold is no choice for a person or an action.
+  assert.throws(() => ui.setOptions({ groupBy: 'cell_type' }), /cell_type/);
+  await ui.destroy();
+});

@@ -6,22 +6,25 @@ domains it touches, a timeline label and a pseudocode line), the parameter schem
 (`schema.js`), the state domain list and registry (`domains.js`), and the dispatcher
 (`dispatcher.js`: checks, orders, passes every change of an agent to the person's permissions
 (the confirmer, with the estimate its implementation provides of its work), records through the history, rolls a
-failed action back), and an outcome as the JSON an agent's tool result
-and a host's answer carry (`outcome.js`).
+failed action back), an outcome as the JSON an agent's tool result
+and a host's answer carry (`outcome.js`), and what an action's parameters name, read from its
+schema (`param-names.js`: a field, a gene, an embedding, a category, a stored array by its
+`x-array`; `namesMapped` for a replay's names, `arraysNamed` for the stored arrays a step names,
+with a definition's own `names(params, before)` for what it runs on beyond its parameters).
 
 **Entry points:** `defineAction`, `createActionCatalog`, `catalogDocument` (the language-neutral
 catalog Python, R, the agent tools and the docs are generated from), `upgradeParams` (parameters
 recorded with an earlier `version` of an action, brought to its version now by its `upgrade`
 functions, one version at a time); `createActionDispatcher`
-(`dispatch`, `provide`, `recordObserved`, `subscribe` (every dispatch, reads included, as it starts and ends),
-`stop` (the work of one agent turn, from its dispatch on: its estimate, a question to the person, the gate, running), `addSettler` and `settle` (a gesture recorded once it settles, a camera
+(`dispatch`, `provide` (`provide(type, handler, {requires, plan, prepare})`: the implementation, and the stages below), `recordObserved`, `subscribe` (every dispatch, reads included, as it starts and ends),
+`stop` (the work of one agent turn, from its dispatch on: its estimate, a question to the person, the gate, what it requires, its plan and long work, running), `preparing` and `whenPrepared` (the long work under way, and its end), `closePlanned` (the work planned and not yet landing ends: the history it was planned in was replaced), `addSettler` and `settle` (a gesture recorded once it settles, a camera
 drag, is ended at once when the history moves, so a move never starts before it is a step), `retire` (the application's
 teardown: every dispatch under way ends as a cancellation before the state's owners go, and later ones are refused), `running` (the changes a move
 waits for), `setConfirmer` (asked of every change of an agent:
 `{definition, params, meta, estimate, confirm, detail, stage, asking}`; `asking()` when the person
 is asked, which subscribers hear as `asking` and `answered`), `provideEstimate` (the time, bytes and
 one phrase an action of a type would take, from what the page measured: `analysis.run`,
-`cells.read-genes`, `cells.open`)); `createDomainRegistry` (`provide`, `owner`);
+`cells.read-genes`, `cells.open`)); `createDomainRegistry` (`provide`, `owner`, `settle`);
 `dispatchFromControl`, `createLatestDispatch`, `reportActionFailure` (`control-dispatch.js`: a control's dispatch, its refusal said in a
 notification).
 
@@ -30,6 +33,18 @@ history's turn record keeps: `model` (an agent's), `conversation`, `message` and
 (what the turn was asked); `signal`. The history alone passes `rewrite`, `replayOf` and `internal`;
 each field and who may set it is developer doc 29, "Who dispatches, and with which origin"
 (`cellucid-python/docs/user_guide/web_app/p_developer_docs/29_action_layer_domains_and_history.md`).
+
+**Required actions and long work.** An implementation may say what must be applied first
+(`requires(params, ctx)` → `[{type, params}]`): each is a dispatch of its own with its own step,
+under the outer action's go-ahead, and the run is one chain (`meta.chain`, set by the dispatcher
+alone); one that fails ends the outer action (`requirement-failed`) and the steps before it stay.
+A definition with `prepares: true` has its result prepared by long work that changes no state: its
+implementation's `plan` reads what the work needs in order with the other actions (the recorder
+takes a reading of its inputs then), its `prepare` works outside every order (`idle` and every
+move of the history pass it), and its handler lands the result with `ctx.planned` and
+`ctx.prepared`; the step holds the inputs as planned, so one changed meanwhile makes it stale.
+The order and its reasons: developer docs 29 ("Required actions, and results prepared by long
+work") and 33.
 
 **Names → current objects** (`targets/`, every action and read resolves through these, never a copy
 of its own): `fields.js` (a field or gene by `{source, key}`, a category by its label, a deleted
@@ -48,7 +63,9 @@ cells, a view, an embedding, a highlight page, the cells an opening reads); `his
 `filters.js`, `mapping.js` (fields, labels, colors, filters, the data mapping, the open cells);
 `highlights.js`; `views.js` (kept views, layout, selected view, linked cameras, embeddings, cell
 visibility); `camera.js` (cameras, navigation mode, resets, camera path); `settings.js`; `layout.js`;
-`analysis.js`; `reads.js` (what an agent reads); `datasets.js` (`datasets.list`, and `dataset.open`:
+`analysis.js`; `compute.js` (the computations: one action a method Compute offers, derived from
+`app/compute/methods/`, with removing a result, the reads of what was computed and what a
+computation would cost, and the stop of one under way); `reads.js` (what an agent reads); `datasets.js` (`datasets.list`, and `dataset.open`:
 effect `dataset`, it replaces the open dataset and records no step, with the cells to open `cells.open` takes; a whole-file download is
 asked about by its implementation, `confirmAt: 'handler'`, once the link says how big it is;
 `my-datasets.forget` and `dataset.share-link`); `stored.js` (what this browser keeps, listed and
@@ -176,5 +193,6 @@ bring a stale step's own result up to date; only those stale steps get Run again
 doc 29, "Declared inputs: reads and context".
 
 **Tests:** `tests/action-history-core.test.mjs`, `tests/history-actions-contract.test.mjs`, `tests/action-catalog-contract.test.mjs` (every
-action of every area), `tests/action-reads-contract.test.mjs` (declared inputs), the area tests (`action-fields-contract`, `action-highlights`,
+action of every area), `tests/action-reads-contract.test.mjs` (declared inputs), `tests/action-prepare-contract.test.mjs` (required actions and
+prepared results, with toy actions), the area tests (`action-fields-contract`, `action-highlights`,
 `action-camera-path`, `actions-settings-layout-analysis`).

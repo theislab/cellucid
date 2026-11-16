@@ -6,12 +6,36 @@
  * (`assets/js/data/anndata/transcode/space.js`) to run as it does in a
  * browser.
  */
-import { closeSync, mkdirSync, mkdtempSync, openAsBlob, openSync, readdirSync, readSync, rmSync, statSync, writeSync, ftruncateSync, fsyncSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openAsBlob, openSync, readdirSync, readSync, rmSync, rmdirSync, statSync, writeSync, ftruncateSync, fsyncSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { createFakeIndexedDB, FakeKeyRange } from './fake-indexeddb.mjs';
+
+/** The file a storage's IndexedDB is kept in, in its folder: not an entry of the file system it stands for. */
+const INDEXED_DB_FILE = '.indexeddb';
+
 function notFound(name) {
   return new DOMException(`'${name}' was not found.`, 'NotFoundError');
+}
+
+/** The bytes of every file under `folder` (the storage's IndexedDB aside): what a browser counts as used. */
+function bytesUnder(folder) {
+  let total = 0;
+  for (const entry of readdirSync(folder, { withFileTypes: true })) {
+    if (entry.name === INDEXED_DB_FILE) continue;
+    const target = path.join(folder, entry.name);
+    total += entry.isDirectory() ? bytesUnder(target) : statSync(target).size;
+  }
+  return total;
+}
+
+/** Refuse a write of `bytes` more that the storage's quota does not hold, as a browser refuses it. */
+function chargeQuota(context, bytes) {
+  if (context.quota.bytes === null) return;
+  if (bytesUnder(context.root) + bytes > context.quota.bytes) {
+    throw new DOMException('The quota has been exceeded.', 'QuotaExceededError');
+  }
 }
 
 /**
@@ -20,7 +44,8 @@ function notFound(name) {
  * view, it writes the whole buffer under it, as WebKit's does
  * (`assets/js/utils/file-writable.js`).
  */
-function writableStream(file, wholeBuffer) {
+function writableStream(file, context) {
+  const { wholeBuffer } = context;
   const fd = openSync(file, 'r+');
   ftruncateSync(fd, 0);
   let at = 0;
@@ -32,6 +57,7 @@ function writableStream(file, wholeBuffer) {
       else if (typeof data === 'string') view = new TextEncoder().encode(data);
       else if (ArrayBuffer.isView(data)) view = wholeBuffer ? new Uint8Array(data.buffer) : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
       else view = new Uint8Array(data);
+      chargeQuota(context, view.length);
       at += writeSync(fd, view, 0, view.length, at);
     },
     async close() {
@@ -45,7 +71,8 @@ function writableStream(file, wholeBuffer) {
   };
 }
 
-function fileHandle(file, name, { handles, wholeBuffer }) {
+function fileHandle(file, name, context) {
+  const { handles } = context;
   const handle = {
     kind: 'file',
     name,
@@ -54,6 +81,8 @@ function fileHandle(file, name, { handles, wholeBuffer }) {
       let closed = false;
       return {
         write(view, { at = 0 } = {}) {
+          // What a write adds past the file's end counts against the quota.
+          chargeQuota(context, Math.max(0, at + view.length - statSync(file).size));
           return writeSync(fd, view, 0, view.length, at);
         },
         read(buffer, { at = 0 } = {}) {
@@ -79,7 +108,7 @@ function fileHandle(file, name, { handles, wholeBuffer }) {
       return new File([blob], name, { lastModified: statSync(file).mtimeMs });
     },
     async createWritable() {
-      return writableStream(file, wholeBuffer);
+      return writableStream(file, context);
     },
   };
   // A worker has synchronous access handles; a page writable streams; a
@@ -115,10 +144,19 @@ function directoryHandle(folder, name, context) {
       return fileHandle(target, child, context);
     },
     async removeEntry(child, { recursive = false } = {}) {
-      rmSync(path.join(folder, child), { recursive, force: false });
+      const target = path.join(folder, child);
+      if (!existsSync(target)) throw notFound(child);
+      if (recursive || !statSync(target).isDirectory()) {
+        rmSync(target, { recursive, force: false });
+        return;
+      }
+      // A directory removed without `recursive` goes only when it is empty.
+      if (readdirSync(target).length > 0) throw new DOMException(`'${child}' is not empty.`, 'InvalidModificationError');
+      rmdirSync(target);
     },
     async *entries() {
       for (const entry of readdirSync(folder, { withFileTypes: true })) {
+        if (entry.name === INDEXED_DB_FILE) continue;
         const target = path.join(folder, entry.name);
         yield [entry.name, entry.isDirectory() ? directoryHandle(target, entry.name, context) : fileHandle(target, entry.name, context)];
       }
@@ -152,6 +190,10 @@ export function createLocks() {
   };
   return {
     held,
+    /** Every lock held, one entry a holder, as `navigator.locks.query()` answers. */
+    async query() {
+      return { held: [...held].flatMap(([name, { mode, count }]) => Array.from({ length: count }, () => ({ name, mode, clientId: 'node' }))), pending: waiting.map(({ name, mode }) => ({ name, mode, clientId: 'node' })) };
+    },
     request(name, options, callback) {
       if (typeof options === 'function') {
         callback = options;
@@ -169,8 +211,14 @@ export function createLocks() {
   };
 }
 
+/** The IndexedDB of each storage folder made here, for as long as the process lives: a later visit of it, in this process, finds what an earlier one recorded. */
+const databases = new Map();
+
 /**
- * An environment whose `navigator` has OPFS (on disk) and Web Locks.
+ * An environment whose `navigator` has OPFS (on disk) and Web Locks, with
+ * the IndexedDB of the same storage (`helpers/fake-indexeddb.mjs`; kept on
+ * disk beside the files when the folder was given, so a later process finds
+ * it too).
  *
  * @param {{handles?: 'worker'|'page'|'none', root?: string|null, wholeBufferWrites?: boolean}} [options] - How
  *   its files are written: synchronous access handles (a dedicated worker, the default),
@@ -178,7 +226,10 @@ export function createLocks() {
  *   `root`: the folder the storage is in (else a new temporary one);
  *   `wholeBufferWrites`: its writable streams write the whole buffer under a
  *   view handed to them, as WebKit's do
- * @returns {{environment: Object, root: string, cleanup: () => void}}
+ * @returns {{environment: Object, root: string, as: Function, setQuota: (bytes: number|null) => void,
+ *   installAsGlobal: () => (() => void), cleanup: () => void}}
+ *   `setQuota(bytes)`: from then on the storage holds `bytes` at most: its estimate says so
+ *   (its usage what is on disk), and a write past it is refused (`QuotaExceededError`); null: no bound
  */
 // The temporary folders made here, removed when the process exits: a test that
 // never calls cleanup() leaves nothing behind in the temporary folder.
@@ -192,11 +243,17 @@ export function opfsOnDisk({ handles = 'worker', root: given = null, wholeBuffer
   const root = given ?? mkdtempSync(path.join(tmpdir(), 'cellucid-opfs-'));
   if (given === null) madeRoots.add(root);
   mkdirSync(root, { recursive: true });
+  if (!databases.has(root)) databases.set(root, createFakeIndexedDB({ acrossMicrotasks: true, file: given === null ? null : path.join(root, INDEXED_DB_FILE) }));
+  const indexedDB = databases.get(root);
+  const quota = { bytes: null };
+  const contextOf = how => ({ handles: how, wholeBuffer: wholeBufferWrites, root, quota });
   const environment = {
+    indexedDB,
+    IDBKeyRange: FakeKeyRange,
     navigator: {
       storage: {
-        getDirectory: async () => directoryHandle(root, '', { handles, wholeBuffer: wholeBufferWrites }),
-        estimate: async () => ({ quota: 1e12, usage: 0 }),
+        getDirectory: async () => directoryHandle(root, '', contextOf(handles)),
+        estimate: async () => (quota.bytes === null ? { quota: 1e12, usage: 0 } : { quota: quota.bytes, usage: bytesUnder(root) }),
       },
       locks: createLocks(),
     },
@@ -204,8 +261,10 @@ export function opfsOnDisk({ handles = 'worker', root: given = null, wholeBuffer
   // The same storage and locks as another context sees them: the page and
   // its reader worker write the same files, one way each.
   const as = other => ({
+    indexedDB,
+    IDBKeyRange: FakeKeyRange,
     navigator: {
-      storage: { ...environment.navigator.storage, getDirectory: async () => directoryHandle(root, '', { handles: other, wholeBuffer: wholeBufferWrites }) },
+      storage: { ...environment.navigator.storage, getDirectory: async () => directoryHandle(root, '', contextOf(other)) },
       get locks() {
         return environment.navigator.locks;
       },
@@ -214,6 +273,27 @@ export function opfsOnDisk({ handles = 'worker', root: given = null, wholeBuffer
   const cleanup = () => {
     rmSync(root, { recursive: true, force: true });
     madeRoots.delete(root);
+    databases.delete(root);
   };
-  return { environment, root, as, cleanup };
+  const setQuota = bytes => {
+    quota.bytes = bytes;
+  };
+  /**
+   * Make this storage the realm's own (`globalThis.navigator`'s storage and
+   * locks, `globalThis.indexedDB`), as code that names no environment
+   * finds a browser's; returns what puts the realm back as it was.
+   */
+  const installAsGlobal = () => {
+    const names = ['navigator', 'indexedDB', 'IDBKeyRange'];
+    const before = names.map(name => Object.getOwnPropertyDescriptor(globalThis, name));
+    const own = globalThis.navigator;
+    Object.defineProperty(globalThis, 'navigator', { value: { ...own, storage: environment.navigator.storage, get locks() { return environment.navigator.locks; } }, configurable: true, writable: true });
+    Object.defineProperty(globalThis, 'indexedDB', { value: indexedDB, configurable: true, writable: true });
+    Object.defineProperty(globalThis, 'IDBKeyRange', { value: FakeKeyRange, configurable: true, writable: true });
+    return () => names.forEach((name, i) => {
+      if (before[i] === undefined) delete globalThis[name];
+      else Object.defineProperty(globalThis, name, before[i]);
+    });
+  };
+  return { environment, root, as, setQuota, installAsGlobal, cleanup };
 }

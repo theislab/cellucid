@@ -17,13 +17,13 @@ import {
   finiteNumbers,
   finiteNumbersReport
 } from '../assets/js/app/analysis/shared/number-utils.js';
-import { executeOperation } from '../assets/js/app/analysis/compute/operation-handlers.js';
-import { OperationType } from '../assets/js/app/analysis/compute/operations.js';
+import { executeOperation } from '../assets/js/app/analysis/operations/operation-handlers.js';
+import { OperationType } from '../assets/js/app/analysis/operations/operations.js';
 import { runStatisticalTests } from '../assets/js/app/analysis/stats/statistical-tests.js';
 import { plotlyBoxSummary } from '../assets/js/app/analysis/plots/plotly-box-statistics.js';
 import { histogramSamples } from '../assets/js/app/analysis/plots/plotly-histogram-bins.js';
 import { densityCurveOrPlan } from '../assets/js/app/analysis/plots/density-curve.js';
-import { selectSorted } from '../assets/js/app/analysis/compute/math-utils.js';
+import { selectSorted } from '../assets/js/app/analysis/operations/math-utils.js';
 import { MultiVariableAnalysis } from '../assets/js/app/analysis/stats/multi-variable-analysis.js';
 
 function lcg(seed) {

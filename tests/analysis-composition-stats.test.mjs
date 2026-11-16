@@ -3,7 +3,7 @@
  * key `composition`, made by `scripts/generate-analysis-fixtures.py`):
  *
  * - the cell counts per type and unit, from the per-cell codes, in one pass
- *   (`compute/composition-counts.js`), with a sample split across two
+ *   (`operations/composition-counts.js`), with a sample split across two
  *   conditions counted as two units;
  * - per type, Welch's t / one-way ANOVA on logit proportions and on CLR,
  *   Wilcoxon / Kruskal-Wallis on proportions, BH and Bonferroni;
@@ -20,7 +20,7 @@ import test from 'node:test';
 import {
   compositionCounts,
   presentCompositionUnits
-} from '../assets/js/app/analysis/compute/composition-counts.js';
+} from '../assets/js/app/analysis/operations/composition-counts.js';
 import {
   MIN_PAIRS_WITH_CELLS, TOO_FEW_PAIRS, testComposition, transformedProportions, wilcoxonSignedRank
 } from '../assets/js/app/analysis/stats/composition-tests.js';

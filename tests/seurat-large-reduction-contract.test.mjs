@@ -4,8 +4,8 @@
  * The converter keeps a reduction as float64, as R stores it
  * (`transcode/seurat.js`, `transcode/priority.js`): 50 principal components
  * are 400 bytes a cell, so a Seurat object of more than 5,363,466 cells
- * holds a reduction past Chromium's one-`ArrayBuffer` cap (2,145,386,496
- * bytes). Every array the converter makes of it (placed by cell name, put in
+ * holds a reduction past 2,145,386,496 bytes, the most a Chromium build
+ * has granted one `ArrayBuffer` (27_decisions_memory_model.md). Every array the converter makes of it (placed by cell name, put in
  * priority order) is made by `allocateTypedArray`, which takes a WebAssembly
  * memory (up to 2^32 bytes) where the engine refuses. Here the engine's cap
  * is stood in for by a `Float64Array` that refuses more than a reduction's
@@ -23,7 +23,7 @@ import { bytesByteSource } from '../assets/js/formats/io/byte-source.js';
 import { openZipArchive } from '../assets/js/formats/zip/index.js';
 import { MEMORY_MAX_BYTES, allocateLargeArray, isMemoryBacked } from '../assets/js/utils/large-arrays.js';
 
-/** Chromium's one-ArrayBuffer cap (`utils/large-arrays.js`). */
+/** The engine modelled here grants one ArrayBuffer of at most this many bytes (a Chromium build's grant). */
 const CHROMIUM_ARRAY_BUFFER_BYTES = 2_145_386_496;
 const CACHE_BYTES = 64 * 1024 * 1024;
 

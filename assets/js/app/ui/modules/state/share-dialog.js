@@ -9,9 +9,12 @@
  *   Steps only (a replay plan for any dataset: no cells, no values).
  * - **Include:** notes and bookmarks (on), conversations (off; how many there
  *   are), Recently deleted (off).
- * - **Results** (analysis results kept, or computed again on open), **Times**
- *   (exact, dates, none) and **Dataset** (its name and where it opens, or
- *   its name only).
+ * - **Results** (analysis results and the values of computed results kept,
+ *   or computed again on open), **Intermediates** (the values of what was
+ *   computed on the way to a result, a neighbor graph: computed again when
+ *   first needed, or kept; shown when the branches chosen hold one),
+ *   **Times** (exact, dates, none) and **Dataset** (its name and where it
+ *   opens, or its name only).
  *
  * The summary line counts what the file will hold, and What's inside lists
  * each kind of content with its count: the privacy statement made concrete.
@@ -24,12 +27,14 @@ import { authorOf } from './model.js';
 import { wireAppDialog } from '../../components/app-dialog.js';
 import { setControlAvailability } from '../../core/control-availability.js';
 import { createSegmented } from '../../components/controls.js';
+import { PUSHED_METHOD } from '../../../compute/methods/index.js';
 import { formatCountOf } from '../../../../utils/format-units.js';
 
-/** The dialog's four choices: the name the core reads, its label, its options (value, words). */
+/** The dialog's choices: the name the core reads, its label, its options (value, words). */
 const CHOICES = Object.freeze({
   content: { label: 'Share', options: [['history', 'History'], ['state', 'Current state'], ['steps', 'Steps only']] },
   results: { label: 'Results', options: [['include', 'Include'], ['recompute', 'Compute on open']] },
+  intermediates: { label: 'Intermediates', options: [['recompute', 'Compute on open'], ['include', 'Include']] },
   times: { label: 'Times', options: [['exact', 'Exact'], ['dates', 'Dates'], ['none', 'None']] },
   source: { label: 'Dataset', options: [['full', 'Name and where'], ['name', 'Name only']] },
 });
@@ -61,6 +66,7 @@ export function createShareDialog({ dialog, act, history, viewOf, isResult, noti
   const chats = part('history-share-chats');
   const chatsRow = part('history-share-chats-row');
   const chatsLabel = part('history-share-chats-label');
+  const intermediatesRow = part('history-share-intermediates-row');
   const journal = part('history-share-journal');
   const note = part('history-share-content-note');
   const summary = part('history-share-summary');
@@ -145,10 +151,26 @@ export function createShareDialog({ dialog, act, history, viewOf, isResult, noti
     if (focused !== undefined) [...branchesBox.querySelectorAll('input')].find(input => input.dataset.key === focused)?.focus({ preventScroll: true });
   }
 
+  /**
+   * The computed results a `computed` value mounts, each once by its id:
+   * into `pushed` (an array a notebook pushed, which travels with its
+   * values whatever is chosen), `finals` (one a person asked for: an
+   * element of it is final) or `intermediates` (what was computed on the
+   * way).
+   */
+  function countComputed(hash, { finals, intermediates, pushed }) {
+    const value = typeof hash === 'string' ? history()?.pool?.get(hash) : undefined;
+    for (const result of value?.results ?? []) {
+      if (result.method === PUSHED_METHOD.id) pushed.add(result.id);
+      else (result.elements.some(element => element.role === 'final') ? finals : intermediates).add(result.id);
+    }
+  }
+
   /** What the file would hold, counted from the records chosen. */
   function counts() {
     const content = choice('content');
     const out = { steps: 0, branches: 0, results: 0, notes: 0, bookmarks: 0, chats: 0, agents: new Set(), people: new Set(), trackers: 0 };
+    const sets = { finals: new Set(), intermediates: new Set(), pushed: new Set() };
     for (const { view } of trackers) {
       const chosen = content === 'state' ? (view.id === trackers[0].view.id ? new Set([view.activeBranch]) : new Set()) : ticked.get(view.id) ?? new Set();
       if (chosen.size === 0) continue;
@@ -162,6 +184,7 @@ export function createShareDialog({ dialog, act, history, viewOf, isResult, noti
           seen.add(step.id);
           if (step.parent !== null) out.steps += 1;
           if (isResult(step)) out.results += 1;
+          if (content !== 'state') countComputed(step.after?.computed, sets);
           out.notes += step.notes?.length ?? 0;
           if (step.bookmark) out.bookmarks += 1;
           if (step.by?.origin === 'agent') out.agents.add(authorOf(step.by, null).badge);
@@ -169,8 +192,12 @@ export function createShareDialog({ dialog, act, history, viewOf, isResult, noti
         }
       }
     }
-    if (content === 'state') return { ...out, steps: 1, branches: 1, trackers: 1, notes: 0, bookmarks: 0, agents: new Set(), people: new Set() };
-    return out;
+    // A state holds what is shown now, and nothing of how it came to be.
+    if (content === 'state') countComputed(history()?.shownHashes?.().computed, sets);
+    const of = set => (content === 'steps' ? 0 : set.size);
+    const computed = { computed: of(sets.finals), intermediates: of(sets.intermediates), pushed: of(sets.pushed) };
+    if (content === 'state') return { ...out, ...computed, steps: 1, branches: 1, trackers: 1, notes: 0, bookmarks: 0, agents: new Set(), people: new Set() };
+    return { ...out, ...computed };
   }
 
   function* pathSteps(view, tipId) {
@@ -186,17 +213,23 @@ export function createShareDialog({ dialog, act, history, viewOf, isResult, noti
     for (const input of [notes, chats, journal]) {
       setControlAvailability(input, state ? 'Current state shares what is shown now, without its steps; choose History to include them' : null);
     }
-    for (const button of choices.results.root.querySelectorAll('.segmented-btn')) button.disabled = steps;
-    if (steps) choose('results', 'recompute');
+    for (const name of ['results', 'intermediates']) {
+      for (const button of choices[name].root.querySelectorAll('.segmented-btn')) button.disabled = steps;
+      if (steps) choose(name, 'recompute');
+    }
     if (!timesChosen) choose('times', state ? 'none' : 'exact');
     const n = counts();
+    // Asked only where there is one to carry: a neighbor graph, or another array computed on the way to a result.
+    intermediatesRow.hidden = n.intermediates === 0;
     chatsRow.hidden = n.chats === 0 && !state;
     chatsLabel.textContent = n.chats === 0 ? 'Conversations' : `Conversations (${n.chats})`;
     const nothing = !state && n.branches === 0;
     save.disabled = nothing;
     summary.textContent = nothing ? 'Choose a branch to share.'
       : [formatCountOf(n.steps, 'step'), formatCountOf(n.branches, 'branch', 'branches'),
-        n.results > 0 && choice('results') === 'include' ? formatCountOf(n.results, 'result') : null,
+        n.results + n.computed > 0 && choice('results') === 'include' ? formatCountOf(n.results + n.computed, 'result') : null,
+        n.intermediates > 0 && choice('intermediates') === 'include' ? formatCountOf(n.intermediates, 'intermediate') : null,
+        n.pushed > 0 ? formatCountOf(n.pushed, 'pushed array') : null,
         n.trackers > 1 ? formatCountOf(n.trackers, 'tracker') : null].filter(Boolean).join(' · ');
     summary.dataset.tone = nothing ? 'warning' : 'muted';
     if (!inside.hidden) writeInside(n);
@@ -210,6 +243,9 @@ export function createShareDialog({ dialog, act, history, viewOf, isResult, noti
       ['Branches', String(n.branches)],
       ['Cell sets and values', content === 'steps' ? 'Not included' : 'The cells of every filter, label and highlight'],
       ['Analysis results', content === 'steps' || choice('results') === 'recompute' ? 'Computed again on open' : String(n.results)],
+      ['Computed results', n.computed === 0 ? 'None' : choice('results') === 'recompute' ? `${n.computed}, computed again when first needed` : `${n.computed}, with their values`],
+      ['Neighbor graphs and other intermediates', n.intermediates === 0 ? 'None' : choice('intermediates') === 'recompute' ? `${n.intermediates}, computed again when first needed` : `${n.intermediates}, with their values`],
+      ['Pushed embeddings and graphs', n.pushed === 0 ? 'None' : `${n.pushed}, with their values`],
       ['Notes and bookmarks', content === 'state' ? 'Not included' : yes(notes.checked, `${formatCountOf(n.notes, 'note')}, ${formatCountOf(n.bookmarks, 'bookmark')}`)],
       ['Conversations', content === 'state' ? 'Not included' : yes(chats.checked, String(n.chats))],
       ['Agents and models', content === 'state' || n.agents.size === 0 ? 'None' : [...n.agents].join(', ')],
@@ -247,6 +283,7 @@ export function createShareDialog({ dialog, act, history, viewOf, isResult, noti
     const params = {
       content,
       results: choice('results'),
+      intermediates: choice('intermediates'),
       times: choice('times'),
       source: choice('source'),
     };
@@ -284,6 +321,7 @@ export function createShareDialog({ dialog, act, history, viewOf, isResult, noti
       timesChosen = false;
       choose('content', 'history');
       choose('results', 'include');
+      choose('intermediates', 'recompute');
       choose('times', 'exact');
       choose('source', 'full');
       notes.checked = true;

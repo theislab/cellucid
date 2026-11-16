@@ -72,6 +72,10 @@
  *     again).
  *   - `indexPassMs`: what a gene index pass's work cost an entry: null,
  *     none measured (each share's pass chosen as a reader's first).
+ *   - `gangWorkers`: the most workers a kernel program runs on as the page's
+ *     frames taught: null, not lowered (every worker of the pool).
+ *   - `kernelNs`: what a kernel program's phases cost, as runs measured:
+ *     null, none measured (a price uses each program's own stated rates).
  *   - `openingMsPerCell`: what showing a cell costs (the machine's
  *     `shownCellMs`): null (nothing measured: an opening is priced by its
  *     reads alone), or milliseconds a cell; the page's own records are not
@@ -104,7 +108,8 @@
  *   hardwareConcurrency?: number, deviceMemory?: number,
  *   link?: HeldLink|'measured', decodeBytesPerMs?: number|'measured', orderMadeMs?: number|'measured',
  *   keptReadBytesPerMs?: number|null|'measured',
- *   indexPassMs?: {index?: number, view?: number, placeWhole?: number, placeOwn?: number}|null|'measured'}} Device
+ *   indexPassMs?: {index?: number, view?: number, placeWhole?: number, placeOwn?: number}|null|'measured',
+ *   gangWorkers?: number|null|'measured', kernelNs?: Object<string, number>|null|'measured'}} Device
  */
 
 export const DEVICE_DEFAULTS = Object.freeze({
@@ -117,6 +122,8 @@ export const DEVICE_DEFAULTS = Object.freeze({
   orderMadeMs: 0,
   keptReadBytesPerMs: null,
   indexPassMs: null,
+  gangWorkers: null,
+  kernelNs: null,
 });
 
 /**
@@ -129,6 +136,8 @@ const MACHINE_MEASURE_OF = Object.freeze({
   orderMadeMs: 'orderMadeMs',
   keptReadBytesPerMs: 'keptReadBytesPerMs',
   indexPassMs: 'indexPassMs',
+  gangWorkers: 'gangWorkers',
+  kernelNs: 'kernelNs',
   openingMsPerCell: 'shownCellMs',
   hardwareConcurrency: 'cores',
 });

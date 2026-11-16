@@ -25,6 +25,7 @@ function categorical(key, fieldIndex, path) {
     kind: 'category',
     fieldIndex,
     categories: ['a', 'b'],
+    categoryCount: 2,
     codesDtype: 'uint8',
     codesMissingValue: 255,
     palette: null,

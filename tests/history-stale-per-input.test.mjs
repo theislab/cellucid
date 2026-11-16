@@ -6,7 +6,8 @@
  * of any input: keeping a view changes the per-view domains' values
  * (`filters`, `visibility`, `views` gain an entry) though no cell the test
  * used changed). A per-view input is compared at the view the step acted
- * in (its owner's `readPart`), and each reason names its own input's step.
+ * in (its owner's `partRead` and `part`), and each reason names its own
+ * input's step.
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -17,7 +18,7 @@ import { createDomainRegistry } from '../assets/js/app/actions/domains.js';
 import { historyActions } from '../assets/js/app/actions/definitions/history.js';
 import { createHistory } from '../assets/js/app/history/history.js';
 import { staleReasons } from '../assets/js/app/history/provenance.js';
-import { viewReadPart } from '../assets/js/app/state/domains/view-list.js';
+import { viewPart, viewPartRead } from '../assets/js/app/state/domains/view-list.js';
 import { createFiltersDomain } from '../assets/js/app/state/domains/filters.js';
 import { createVisibilityDomain } from '../assets/js/app/state/domains/visibility.js';
 import { createActiveFieldDomain } from '../assets/js/app/state/domains/active-field.js';
@@ -41,7 +42,8 @@ async function page() {
   const perView = id => ({
     capture: () => structuredClone(state[id]),
     restore: value => { state[id] = structuredClone(value); },
-    readPart: viewReadPart,
+    partRead: viewPartRead,
+    part: viewPart,
   });
   const domains = createDomainRegistry();
   domains.provide('views', perView('views'));
@@ -141,7 +143,24 @@ test('every reason names its own cause; a deleted cause is said as such', () => 
   ]);
 });
 
-test('the real per-view owners compare the view a step acted in (readPart)', () => {
+test('a delete applies a result again only when the deleted step changed the view it ran in', async () => {
+  const { history, step, dispatcher } = await page();
+  await step('view.keep');
+  const other = await step('filter.hide', { view: 1, v: 3 });
+  const own = await step('filter.hide', { view: 0, v: 2 });
+  const ran = await step('test.run');
+  let runs = 0;
+  dispatcher.subscribe(event => { if (event.kind === 'start' && event.type === 'test.run') runs += 1; });
+  // The other view's filter: the step below that hid in this view writes the filters and is applied again; the test is not.
+  assert.deepEqual(history.deletePlan(other.id).reapply, [own.id]);
+  assert.deepEqual(history.deletePlan(own.id).reapply, [ran.id]);
+  const first = (await dispatcher.dispatch('history.step.delete', { step: other.id })).outcome;
+  assert.deepEqual([first.reapplied, runs], [[own.id], 0]);
+  const second = (await dispatcher.dispatch('history.step.delete', { step: own.id })).outcome;
+  assert.deepEqual([second.reapplied, runs], [[ran.id], 1]);
+});
+
+test('the real per-view owners compare the view a step acted in', () => {
   const stub = new Proxy({}, { get: () => () => null });
   const owners = {
     filters: createFiltersDomain({ state: stub, refreshUi: () => {} }),
@@ -152,9 +171,12 @@ test('the real per-view owners compare the view a step acted in (readPart)', () 
     camera: createCameraDomain({ state: stub, viewer: stub, refreshUi: () => {} }),
   };
   for (const [id, owner] of Object.entries(owners)) {
-    assert.equal(owner.readPart, viewReadPart, `${id} gives the view's part`);
+    const which = owner.partRead({ views: { focus: 1 } });
+    assert.deepEqual(owner.part({ views: ['a', 'b'] }, which), 'b', `${id} gives the view's part`);
+    assert.equal(owner.partMade, undefined, `${id} is left as a whole value by the step that changed it`);
   }
-  assert.deepEqual(viewReadPart({ views: ['a', 'b'] }, { focus: 1 }), 'b');
-  assert.equal(viewReadPart({ views: ['a'] }, { focus: 1 }), undefined);
-  assert.equal(viewReadPart(null, { focus: 0 }), undefined);
+  const which = viewPartRead({ views: { focus: 1 } });
+  assert.equal(viewPart({ views: ['a'] }, which), undefined);
+  assert.equal(viewPart(null, viewPartRead({ views: { focus: 0 } })), undefined);
+  assert.equal(viewPartRead({ views: undefined }), undefined, 'the views it ran with not known: the whole value');
 });

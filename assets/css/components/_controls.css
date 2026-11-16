@@ -7,6 +7,16 @@
    the same elements and classes.
    ===================================================================== */
 
+/* Set by scripts while the page is used: a page's color, on its swatch
+   (ui/category-builder.js, ui/modules/highlight/highlight-pages-ui.js,
+   analysis/ui/shared/page-selector.js). Each is read by the element it is
+   set on, so none inherits: a write restyles that element and nothing under
+   it (the rule and its reason: base/_global.css). */
+@property --swatch-color {
+  syntax: "*";
+  inherits: false;
+}
+
 /* ------------------------------------------------------------------------
    Blocks and groups
    --------------------------------------------------------------------- */
@@ -259,6 +269,14 @@
 
 .obs-select::placeholder {
   color: var(--color-text-tertiary);
+}
+
+/* A select that holds a value its choices no longer offer (a field the
+   dataset no longer holds): the frame says so beside the option's own words,
+   under the pointer too. */
+select.obs-select[aria-invalid="true"],
+select.obs-select[aria-invalid="true"]:hover:not(:disabled) {
+  --field-frame: var(--color-border-error);
 }
 
 .obs-select:focus-visible {

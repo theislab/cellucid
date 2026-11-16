@@ -9,7 +9,7 @@
 
 import { getFieldRegistry } from '../../utils/field-registry.js';
 import { getPageColor } from '../../utils/page-colors.js';
-import { adoptScientificFieldDescriptors } from './field/descriptor-ownership.js';
+import { adoptScientificFieldDescriptors, runtimeObsField } from './field/descriptor-ownership.js';
 import {
   colorArrayWrites,
   createNeutralColors,
@@ -343,26 +343,9 @@ export const viewContextViewerSyncMethods = {
 
     const obsFields = obs?.fields || [];
     this._obsFieldDescriptors = adoptScientificFieldDescriptors(obsFields);
-    const normalizedFields = obsFields.map((field) => {
-      return {
-        ...field,
-        categories: Array.isArray(field?.categories)
-          ? [...field.categories]
-          : field?.categories,
-        loaded: Boolean(field?.values || field?.codes),
-        _loadingPromise: null,
-        _loadingSignal: null,
-        // A categorical field's centroids are computed in the browser, once
-        // per layout, from its codes and the layout's positions, and cached
-        // here. The cache and the record of which layouts are done have
-        // exactly the field's lifetime: every view context clones this field
-        // shallowly, so this one Map and this one Set are shared by all of
-        // them. A per-clone `null` let a view kept before the field's first
-        // coloring normalize the shared arrays a second time.
-        ...(field?.kind === 'category' ? { centroidsByLayout: new Map() } : {}),
-        _normalizedLayouts: new Set()
-      };
-    });
+    // A kept view's first coloring by a categorical field finds the centroid
+    // records every view shares (`runtimeObsField`), never a copy of its own.
+    const normalizedFields = obsFields.map(runtimeObsField);
     this.obsData = { ...obs, fields: normalizedFields };
     this._fieldDataCache.clear();
     this._varFieldDataCache.clear();

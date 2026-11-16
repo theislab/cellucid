@@ -34,8 +34,24 @@ function quiet(t) {
 
 test('a file without uns[\'cellucid\'] states nothing', () => {
   assert.deepEqual(requireCellucidFileMetadata(null, 'h5ad'), {
-    id: null, name: null, description: null, citation: null, source: null, defaults: {}, outlierQuantiles: null, totalCounts: null,
+    id: null, name: null, description: null, citation: null, source: null, defaults: {}, outlierQuantiles: null, totalCounts: null, computed: [],
   });
+});
+
+test('computed says which results the file holds and under which keys; a record this viewer cannot read is not used, never refused', () => {
+  const record = [
+    { id: 'a'.repeat(64), method: 'leiden', recipe: { method: 'leiden' }, keys: ['obs/leiden', 'uns/leiden'] },
+    { id: 'b'.repeat(64), method: 'umap', recipe: {}, keys: ['obsm/X_umap'] },
+  ];
+  const held = [{ id: 'a'.repeat(64), keys: ['obs/leiden', 'uns/leiden'] }, { id: 'b'.repeat(64), keys: ['obsm/X_umap'] }];
+  assert.deepEqual(requireCellucidFileMetadata({ computed: JSON.stringify(record) }, 'h5ad').computed, held);
+  // A writer may store one text as a list of one.
+  assert.deepEqual(requireCellucidFileMetadata({ computed: [JSON.stringify(record)] }, 'h5ad').computed, held);
+  // An entry without an id or its keys is passed over; text that is not that list is no record.
+  assert.deepEqual(requireCellucidFileMetadata({ computed: JSON.stringify([record[1], { method: 'x' }, { id: 'c', keys: [1] }]) }, 'h5ad').computed, [held[1]]);
+  for (const unread of ['not json', JSON.stringify({ id: 'a' }), 7, ['a', 'b']]) {
+    assert.deepEqual(requireCellucidFileMetadata({ computed: unread }, 'h5ad').computed, []);
+  }
 });
 
 test('totalCounts names the field of each matrix\'s cell totals and what they cover', () => {

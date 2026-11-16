@@ -25,7 +25,8 @@ import { OUTSIDE_CHANGE_TYPE as STEP_TEXT_OUTSIDE } from '../assets/js/app/histo
 const TRACKER_ID = 't-00000000-0000-4000-8000-000000000001';
 const OTHER_ID = 't-00000000-0000-4000-8000-000000000002';
 const hash = letter => letter.repeat(64);
-const ROOT_VALUES = Object.fromEntries(DOMAIN_IDS.map((domain, index) => [domain, hash('0123456789abcdef'[index])]));
+// One hash a domain, whatever their number: its position as two hex digits, repeated.
+const ROOT_VALUES = Object.fromEntries(DOMAIN_IDS.map((domain, index) => [domain, index.toString(16).padStart(2, '0').repeat(32)]));
 const DATASET = { id: 'pbmc', name: 'PBMC 3k', cellOrder: null };
 const START = createBy({ origin: 'startup' });
 const PERSON = createBy({ origin: 'user' });
@@ -472,12 +473,37 @@ test('a history and a session file keep their trackers\' rules', () => {
     actions: [{ type: 'color.by', version: 1, params: hash('e') }, { type: 'filter.category.visibility', version: 1, params: hash('f') }],
     scope: {
       trackers: [TRACKER_ID], branches: [{ tracker: TRACKER_ID, branches: ['b0', 'b1', 'b2'] }], content: 'history', results: 'include',
-      notes: true, chats: false, journal: true, times: 'exact', source: 'full',
+      intermediates: 'recompute', notes: true, chats: false, journal: true, times: 'exact', source: 'full',
     },
     datasetFingerprint: { datasetId: 'pbmc' }, source: null, requires: { obs: ['cell_type'], var: [] }, cells: null, genes: null,
+    computed: { results: [], scopes: {} },
     activeTracker: TRACKER_ID, trackers: [sample()],
   };
   assert.equal(validateSession(session), session);
+  // The computed results it names: by id, each element once, its values for every element or none, on a scope it holds.
+  const element = (key, withValues) => ({
+    slot: 'obs', key, modality: null, role: 'final',
+    literals: withValues ? { form: 'column', kind: 'categorical', categories: ['0'], ordered: false } : null,
+    arrays: withValues ? { codes: `Int8Array:3:${hash('1')}` } : null,
+  });
+  const result = (id, scope, elements) => ({ id: hash(id), scope, elements });
+  const carrying = computed => ({ ...session, computed });
+  const scopes = { '0123456789abcdef': `Uint32Array:3:${hash('2')}` };
+  assert.ok(validateSession(carrying({ results: [result('a', '0123456789abcdef', [element('leiden', true)]), result('b', null, [element('louvain', false)])], scopes })));
+  assert.ok(validateSession(carrying({ results: [result('a', 'fedcba9876543210', [element('leiden', false)])], scopes: {} })), 'a recipe may name a scope the file does not hold');
+  assert.throws(() => validateSession(carrying({ results: [result('b', null, [element('x', false)]), result('a', null, [element('y', false)])], scopes: {} })), {
+    message: 'session.computed.results must be sorted by id, each result once',
+  });
+  assert.throws(() => validateSession(carrying({ results: [result('a', 'fedcba9876543210', [element('leiden', true)])], scopes })), {
+    message: 'session.computed.results[0] carries values on a scope the file does not hold the cells of',
+  });
+  assert.throws(() => validateSession(carrying({ results: [result('a', null, [element('leiden', true), element('louvain', false)])], scopes: {} })), {
+    message: 'session.computed.results[0] carries the values of every element of it, or of none',
+  });
+  assert.throws(() => validateSession(carrying({ results: [result('a', null, [element('leiden', false), element('leiden', false)])], scopes: {} })), {
+    message: 'session.computed.results[0] holds obs/leiden twice',
+  });
+  assert.throws(() => validateSession(carrying({ results: [result('a', null, [])], scopes: {} })), { message: 'session.computed.results[0] names no element' });
   assert.throws(() => validateSession({ ...session, scope: { ...session.scope, trackers: [] } }), {
     message: 'session.scope must name exactly the trackers it holds, in order',
   });
@@ -520,8 +546,15 @@ test('a history and a session file keep their trackers\' rules', () => {
     message: `session: tracker "${TRACKER_ID}" holds conversations its scope leaves out (chats)`,
   });
   assert.throws(() => validateSession({ ...session, scope: { ...session.scope, content: 'steps' } }), {
-    message: 'session.scope of steps only holds no results (results is recompute)',
+    message: 'session.scope of steps only holds no results (results and intermediates are recompute)',
   });
+  assert.throws(() => validateSession({ ...session, scope: { ...session.scope, content: 'steps', results: 'recompute', intermediates: 'include' } }), {
+    message: 'session.scope of steps only holds no results (results and intermediates are recompute)',
+  });
+  assert.throws(() => validateSession({
+    ...carrying({ results: [result('a', null, [element('leiden', false)])], scopes: {} }),
+    scope: { ...session.scope, content: 'steps', results: 'recompute' },
+  }), { message: 'session.computed of steps only names no computed result' });
   assert.throws(() => validateSession({ ...session, scope: { ...session.scope, content: 'state' } }), {
     message: 'session.scope of a state holds one tracker of one branch',
   });
@@ -541,7 +574,7 @@ test('a history and a session file keep their trackers\' rules', () => {
     ...session, actions: [], trackers: [state],
     scope: {
       trackers: [TRACKER_ID], branches: [{ tracker: TRACKER_ID, branches: ['b0'] }], content: 'state', results: 'include',
-      notes: false, chats: false, journal: false, times: 'none', source: 'name',
+      intermediates: 'recompute', notes: false, chats: false, journal: false, times: 'none', source: 'name',
     },
   };
   assert.equal(validateSession(stateSession), stateSession);

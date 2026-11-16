@@ -1,12 +1,13 @@
 /**
  * Every typed array the readers make goes through `allocateTypedArray`.
  *
- * Every engine caps one `ArrayBuffer` (Chromium at 2,145,386,496 bytes,
- * WebKit at 2^32, Firefox at 2^34; `utils/large-arrays.js`). An array sized
- * by the dataset -- a cell, row, entry, edge, gene or category count, or a
- * read of any of them -- made with `new Float32Array(n)` stops the dataset
- * at that cap: 50 float64 principal components stop a Seurat object at 5.4
- * million cells on Chromium. `allocateTypedArray`
+ * An engine grants one `ArrayBuffer` up to a size of its own
+ * (`utils/large-arrays.js`; the sizes measured:
+ * 27_decisions_memory_model.md). An array sized by the dataset -- a cell,
+ * row, entry, edge, gene or category count, or a read of any of them --
+ * made with `new Float32Array(n)` stops the dataset at that size: under a
+ * grant of 2,145,386,496 bytes, 50 float64 principal components stop a
+ * Seurat object at 5.4 million cells. `allocateTypedArray`
  * (`data/sparse-column-index.js`) makes the array in a WebAssembly memory
  * when the engine refuses an `ArrayBuffer`, and names a refusal of both
  * with its bytes and what it was for (`TOO_LARGE`, and to the memory
@@ -69,6 +70,18 @@ const ALLOWED = [
     file: 'data/anndata/transcode/zarr-writer.js',
     allocations: ['new Uint8Array(size)'],
     reason: 'One chunk the converter writes (`CHUNK_BYTES`, 4 MiB).',
+  },
+  {
+    file: 'data/kept/computed-format.js',
+    allocations: ['new Uint8Array(CHECK_PAGE_BYTES - tail)'],
+    reason: 'The zeros that fill an array\'s last page in a result\'s file: less than one page (16 KiB).',
+  },
+  {
+    file: 'data/kept/computed-store.js',
+    allocations: ['new Uint8Array(start - this.end)', 'new Uint8Array(piece.length)', 'new Uint8Array(size)'],
+    reason: 'The zeros up to the next page (under 16 KiB); the one buffer every piece of an array passes through on its ' +
+      'way to the file (`HANDOFF_PIECE_BYTES`, 16 MiB); and the bytes of a result kept with its record, which is one ' +
+      'under `INLINE_RESULT_BYTES` (1 MiB).',
   },
   {
     file: 'data/base-anndata-adapter.js',

@@ -28,6 +28,7 @@ import {
   resetMemoryModel,
   residencyBudgetBytes,
   retryRefusedAllocation,
+  holdMeasuredSamples,
   setOpenCells,
   setOtherInstances,
   setWorkingSet,
@@ -95,7 +96,7 @@ test('the device estimate takes what the browser reports, and the heap limit pas
 
 test('budgets are shares only: no floor and no ceiling of their own', () => {
   assert.equal(residencyBudgetBytes('positions', { navigator: { deviceMemory: 2 } }), 128 * MiB);
-  assert.equal(residencyBudgetBytes('columnIndex', { performance: { memory: { jsHeapSizeLimit: 16 * GiB } } }), 12 * GiB);
+  assert.equal(residencyBudgetBytes('columnIndex', { performance: { memory: { jsHeapSizeLimit: 16 * GiB } } }), 11 * GiB);
   assert.throws(() => residencyBudgetBytes('unknown'), /Unknown residency budget/);
 });
 
@@ -106,7 +107,7 @@ test('the working set and the caches divide one allowance: the open cells and a 
   const drawn = 10_000_000 * CELL_WORKING_SET_BYTES;
   assert.equal(memoryReport().workingSetBytes, drawn);
   assert.equal(cacheRoomBytes(), allowance - drawn);
-  assert.equal(residencyBudgetBytes('columnIndex'), Math.floor((allowance - drawn) * 3 / 8));
+  assert.equal(residencyBudgetBytes('columnIndex'), Math.floor((allowance - drawn) * 11 / 32));
   // A graph a view shows is drawn: counted there, and a cache keeping the
   // same object does not count it again.
   const graph = { records: new Uint8Array(1000), neighbors: new Uint32Array(250) };
@@ -148,16 +149,17 @@ test('whenever the working set grows, every share over its new budget is trimmed
   assert.equal(memoryReport().holders, 0, 'unregistered holders are not counted');
 });
 
-test('a release level empties every cache of it: caches keep the gene index and undo steps, all keeps undo steps only', () => {
+test('a release level empties every cache of it: caches keep the gene index and the person\'s work (undo steps, the history\'s arrays), all keeps the person\'s work only', () => {
   const holders = Object.keys(RESIDENCY_SHARES).map(share => cache(share, [1024]));
   releaseResidentMemory('caches', 'hidden');
   const kept = share => holders.find((_, index) => Object.keys(RESIDENCY_SHARES)[index] === share).kept.length;
   for (const share of Object.keys(RESIDENCY_SHARES)) {
-    assert.equal(kept(share), share === 'columnIndex' || share === 'undoHistory' ? 1 : 0, share);
+    assert.equal(kept(share), share === 'columnIndex' || share === 'undoHistory' || share === 'history' ? 1 : 0, share);
   }
   releaseResidentMemory('all', 'frozen');
   assert.equal(kept('columnIndex'), 0);
   assert.equal(kept('undoHistory'), 1, 'the person\'s undo steps are never let go on their own');
+  assert.equal(kept('history'), 1, 'the history\'s arrays leave memory only once storage holds them, never on a release');
   assert.throws(() => releaseResidentMemory('everything'), /Unknown release level/);
 });
 
@@ -335,6 +337,32 @@ test('the browser\'s own measurement of an isolated page is advice: only a byte 
   await openMoreCellsUntilAsked(asked, 1);
   await until(() => memoryReport().workingSet.unaccounted !== undefined, 'the measured memory to be counted');
   assert.deepEqual(memoryReport().workingSet, { cells: drawn(cells), unaccounted: 5 * MiB });
+
+  // While a computation's shared memory lives (a hold), the browser is not
+  // asked: it would count that memory once a thread. Released, it is asked again.
+  const release = holdMeasuredSamples();
+  const duringHold = isolated(() => Promise.resolve({ bytes: drawn(cells) + 900 * MiB }));
+  for (let more = 0; more < 5; more++) setOpenCells(++cells);
+  await new Promise(resolve => setTimeout(resolve, 5));
+  assert.equal(duringHold.count, 0);
+  assert.equal(memoryReport().workingSet.unaccounted, 5 * MiB, 'what was counted stands');
+  release();
+  release();
+  await openMoreCellsUntilAsked(duringHold, 1);
+  await until(() => memoryReport().workingSet.unaccounted !== 5 * MiB, 'the measured memory to be counted again');
+
+  // A hold taken while the browser measures: what it counted then is dropped.
+  let answer;
+  const slow = isolated(() => new Promise(resolve => {
+    answer = resolve;
+  }));
+  await openMoreCellsUntilAsked(slow, 1);
+  const counted = memoryReport().workingSet.unaccounted;
+  const releaseLate = holdMeasuredSamples();
+  answer({ bytes: drawn(cells) + 700 * MiB });
+  await new Promise(resolve => setTimeout(resolve, 5));
+  assert.equal(memoryReport().workingSet.unaccounted, counted);
+  releaseLate();
 });
 
 test('the decode pool reads its own share', () => {

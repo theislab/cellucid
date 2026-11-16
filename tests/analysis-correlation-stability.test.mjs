@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { computeCorrelation } from '../assets/js/app/analysis/compute/operation-handlers.js';
-import { pairwiseDistanceRows } from '../assets/js/app/analysis/compute/hierarchical-clustering.js';
+import { computeCorrelation } from '../assets/js/app/analysis/operations/operation-handlers.js';
+import { pairwiseDistanceRows } from '../assets/js/app/analysis/operations/hierarchical-clustering.js';
 
 const ramp = Float32Array.from({ length: 100 }, (_, index) => index);
 
@@ -77,7 +77,7 @@ test('correlation distance treats a constant row as uncorrelated, never NaN', ()
 });
 
 test('Spearman ranks values wider than float32 exactly whether or not a pair is missing', async () => {
-  const { computeCorrelation: correlate } = await import('../assets/js/app/analysis/compute/operation-handlers.js');
+  const { computeCorrelation: correlate } = await import('../assets/js/app/analysis/operations/operation-handlers.js');
   // Integers past 2^24 (a float64 count field) and a scrambled second field.
   const n = 2000;
   const x = Float64Array.from({ length: n }, (_, i) => 16777216 + i);

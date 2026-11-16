@@ -20,9 +20,19 @@
  * which an agent receives as an image rather than as text), and the Cellucid
  * annotation `x-cells: true` on an array of original cell positions (a
  * `Uint32Array` is accepted for it, so a binary protocol frame and a JSON
- * tool call land on the same check), and `x-values: true` on an array of
+ * tool call land on the same check), `x-values: true` on an array of
  * per-cell numbers (a column a notebook pushes: any numeric typed array is
- * accepted for it, as its binary frame carries it).
+ * accepted for it, as its binary frame carries it), and `x-array: '<slot>'`
+ * on a string that names a stored or computed array of the dataset by its
+ * key (`ARRAY_SLOTS`: a column of `obs`, an embedding or a latent space of
+ * `obsm`, a graph of `obsp`), or, as `x-array: 'slot/key'`, by its slot
+ * and its key in one string (`obs/leiden`: how a computed result is named).
+ * It changes no accepted value: a replay on another dataset reads it to
+ * name the array made there under another key (`app/history/replay.js`
+ * `mapParams`). And `x-doc`: what a parameter is, in words for a person
+ * reading a generated Python docstring or R help page, where an agent's tool
+ * is told the same once in its instructions and the parameter's own
+ * `description` stays empty (the options every computation has).
  *
  * @module app/actions/schema
  */
@@ -41,7 +51,14 @@ export const PATTERN_WORDS = new Map([
   ['^#[0-9a-fA-F]{6}$', 'a color as #rrggbb'],
   ['^#[0-9a-f]{6}$', 'a color as #rrggbb'],
   ['^View [1-9][0-9]*$', 'a view name such as "View 2"'],
+  ['^(all|visible|page:.+)$', 'all, visible or page:<page name>'],
 ]);
+
+/** The slots of an AnnData a string parameter may name an array of (`x-array`). */
+export const ARRAY_SLOTS = Object.freeze(['obs', 'var', 'obsm', 'varm', 'obsp', 'varp', 'layers', 'uns']);
+
+/** The value of `x-array` for a string that names an array by its slot and key together (`obs/leiden`). */
+export const ARRAY_BY_SLOT = 'slot/key';
 
 /** The words a refusal of `schema.pattern` says, or null when it has none. */
 export function patternWords(schema) {
@@ -55,7 +72,7 @@ const KEYWORDS = new Set([
   'type', 'properties', 'required', 'additionalProperties', 'items', 'minItems', 'maxItems',
   'uniqueItems', 'enum', 'const', 'minimum', 'maximum', 'exclusiveMinimum', 'minLength',
   'maxLength', 'pattern', 'oneOf', 'description', 'title', 'default', 'examples', 'x-cells',
-  'x-values', 'contentEncoding', 'contentMediaType',
+  'x-values', 'x-array', 'x-doc', 'contentEncoding', 'contentMediaType',
 ]);
 const TYPES = new Set(['object', 'array', 'string', 'integer', 'number', 'boolean', 'null']);
 
@@ -111,6 +128,14 @@ export function assertActionSchema(schema, path = 'params') {
     if (!types?.includes('array') || !['integer', 'number'].includes(schema.items?.type) || schema['x-cells'] === true) {
       fail(path, 'x-values must annotate an array of numbers that is not x-cells');
     }
+  }
+  if (schema['x-array'] !== undefined) {
+    if (!types?.includes('string') || (!ARRAY_SLOTS.includes(schema['x-array']) && schema['x-array'] !== ARRAY_BY_SLOT)) {
+      fail(path, `x-array annotates a string with the slot its array is in, one of ${ARRAY_SLOTS.join(', ')}, or with ${ARRAY_BY_SLOT}`);
+    }
+  }
+  if (schema['x-doc'] !== undefined && (typeof schema['x-doc'] !== 'string' || schema['x-doc'].trim() === '' || schema.description !== undefined)) {
+    fail(path, 'x-doc is the words of a parameter that has no description of its own');
   }
   if (schema.contentEncoding !== undefined || schema.contentMediaType !== undefined) {
     if (!types?.includes('string') || schema.contentEncoding !== 'base64'

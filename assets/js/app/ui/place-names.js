@@ -53,6 +53,8 @@ export const PLACES = Object.freeze({
   // range of a continuous field (`legend-renderer.js`), the community
   // annotation panel's columns (`community-annotation/controls-panel.js`),
   // Data mapping's expression transform (`data-mapping/expression-values.js`).
+  // The Analysis panel's row of what was computed (`analysis/options/analysis-rows.js`).
+  computed: place('Computed', {}),
   visibleRange: place('Visible range', {}),
   expressionValues: place('Expression values', {}),
   annotatedColumns: place('Annotated columns', {}),

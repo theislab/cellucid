@@ -59,7 +59,7 @@ import { createButton, createStatusLine } from '../../../../ui/components/contro
 import { renderOptionsForm } from '../../../options/render-options-form.js';
 import { transformWords } from '../../../../../data/expression-transform.js';
 import { PLACES, placePath } from '../../../../ui/place-names.js';
-import { sameOptionValue, subsetOptions } from '../../../options/option-schema.js';
+import { reconcileChoices, sameOptionValue, subsetOptions } from '../../../options/option-schema.js';
 import {
   createAnalysisModal,
   openModal,
@@ -311,23 +311,60 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
     return {};
   }
 
+  /**
+   * What the options are judged against: what the data offers
+   * (`_getOptionsContext`) and whether the open dataset holds a stored array
+   * an option names (`holdsArray`, `option-schema.js` `namesArrayGone`).
+   * @returns {Object}
+   * @protected
+   */
+  _contextNow() {
+    return { ...this._getOptionsContext(), holdsArray: (slot, key) => this._datasetHolds(slot, key) };
+  }
+
+  /**
+   * Whether the open dataset holds the stored array of `slot` under `key`.
+   * An analysis's options name columns of the cells (`obs`): one is held
+   * while it is a field of either kind.
+   * @param {string} slot
+   * @param {string} key
+   * @returns {boolean}
+   * @protected
+   */
+  _datasetHolds(slot, key) {
+    return slot !== 'obs' || this._hasField('categorical_obs', key) || this._hasField('continuous_obs', key);
+  }
+
   /** The options record, created from the defaults on first use. */
   _requireOptions() {
     if (this._options === null) {
-      this._options = this._getOptionsSchema().defaults(this._getOptionsContext());
+      this._options = this._getOptionsSchema().defaults(this._contextNow());
     }
     return this._options;
   }
 
   /**
-   * Replace the options (a restored session, a preset): validated by the
-   * schema, shown in the form.
+   * Replace the options (a preset, some options set by an action): validated
+   * by the schema, shown in the form.
    * @param {Object} options
+   * @param {readonly string[]|null} [given] - The options the caller set,
+   *   the only ones held to what the data offers (the rest stay as they
+   *   are: a field option the dataset lost refuses no other option); a
+   *   category of a field set here (`categoryOf`) and not set with it
+   *   returns to its default. Null: every option is the caller's.
    * @protected
    */
-  _setOptions(options) {
+  _setOptions(options, given = null) {
     const schema = this._getOptionsSchema();
-    this._options = schema.normalize(options, this._getOptionsContext());
+    const context = this._contextNow();
+    const before = this._options;
+    let next = options;
+    for (const entry of schema.entries) {
+      if (given === null || entry.categoryOf === undefined || given.includes(entry.key) || !given.includes(entry.categoryOf)) continue;
+      if (before !== null && sameOptionValue(before[entry.categoryOf], next[entry.categoryOf])) continue;
+      next = { ...next, [entry.key]: schema.defaultOf(entry.key, context) };
+    }
+    this._options = schema.normalize(next, context, given);
     this._optionsForm?.setValue(this._options);
     this._handleOptionsChanged(null);
   }
@@ -335,30 +372,60 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
   /** The data changed: dependent choices are reconciled and the form redrawn. @protected */
   _refreshOptionsContext() {
     if (this._optionsForm !== null) {
-      this._options = this._optionsForm.setContext(this._getOptionsContext());
+      this._options = this._optionsForm.setContext(this._contextNow());
     } else if (this._options !== null) {
-      this._options = this._reconcileOptions(this._getOptionsContext());
+      this._options = reconcileChoices(this._getOptionsSchema(), this._options, this._contextNow());
     }
     this._updateRunRow();
   }
 
   /**
-   * The record with each value the data no longer offers (a field gone after
-   * a dataset change) back at its default; every other choice is kept.
-   * @private
+   * Why these options cannot run for what the dataset holds now, in one
+   * sentence, or null: an option that applies names a field or a variable
+   * the dataset no longer holds (a computed column removed since, or a
+   * state put back onto a dataset without it). Such an option is kept as
+   * the state holds it and said here, on the Run row; the person chooses
+   * another. A field that is there and no longer fits the analysis (too few
+   * categories, a category that left) is the analysis's own reason
+   * (`_getRunBlocker`).
+   * @param {Object} options
+   * @returns {string|null}
+   * @protected
    */
-  _reconcileOptions(context) {
-    const schema = this._getOptionsSchema();
-    if (schema.validate(this._options, context).valid) return this._options;
-    return schema.normalize(
-      Object.fromEntries(schema.keys.map(key => [
-        key,
-        schema.refuse(key, this._options[key], this._options, context) === null
-          ? this._options[key]
-          : schema.defaultOf(key, context)
-      ])),
-      context
-    );
+  _goneReason(options) {
+    const gone = this._goneOption(options);
+    return gone === null ? null : `${gone.label}: ${this._goneText([gone.name])}`;
+  }
+
+  /**
+   * The first option that applies and names a field or a variable the
+   * dataset no longer holds (`_goneReason` says it): its label and the name
+   * it holds, or null.
+   * @param {Object} options
+   * @returns {{label: string, name: string}|null}
+   * @protected
+   */
+  _goneOption(options) {
+    for (const entry of this._getOptionsSchema().entries) {
+      const value = options[entry.key];
+      let gone = null;
+      if (entry.kind === 'variable') {
+        // A gene is judged once the gene names are read.
+        const judged = value !== null && value !== undefined &&
+          !(value.type === 'gene_expression' && this.dataLayer.state?.areGenesPending?.() === true);
+        if (judged && !this._hasField(value.type, value.key)) gone = value.key;
+      } else if (entry.names !== undefined && typeof value === 'string' && value !== '' && !this._datasetHolds(entry.names, value)) {
+        gone = value;
+      }
+      // An option that does not apply (its `when`) refuses nothing.
+      if (gone !== null && (entry.when === undefined || entry.when(options) === true)) return { label: entry.label, name: gone };
+    }
+    return null;
+  }
+
+  /** Why Run is refused for these options now: what the dataset lost first, then the analysis's own reason. @private */
+  _runBlockerNow(options) {
+    return this._goneReason(options) ?? this._getRunBlocker(options);
   }
 
   /**
@@ -457,7 +524,7 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
   /** Why these options cannot run, once what is being read for them has been read. @private */
   async _runBlockerOnceRead(signal) {
     for (;;) {
-      const blocker = this._getRunBlocker(this._requireOptions());
+      const blocker = this._runBlockerNow(this._requireOptions());
       const reading = blocker === null ? null : this._runInputsRead();
       if (reading === null) return blocker;
       await awaitWithSignal(reading, signal);
@@ -792,18 +859,42 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
     this._valuesLine.set(this._valuesNoteNow() ?? '', 'muted');
   }
 
-  /** Disable Run with its reason when the options cannot run. @protected */
+  /**
+   * A request ended: the Run row says again whether these options can run.
+   * It says nothing of them while a request is under way, and a request can
+   * be under way for long with no run (a result put back into a closed row
+   * waits there to be drawn), so what changed meanwhile (a field the
+   * dataset lost) is said when it ends.
+   * @override
+   */
+  _finishAnalysisRequest(requestId) {
+    const loading = this._isLoading;
+    super._finishAnalysisRequest(requestId);
+    if (loading && !this._isLoading) this._updateRunRow();
+  }
+
+  /**
+   * Disable Run with its reason when the options cannot run. The reason is
+   * one line above Run, read out once when it changes. An option that names
+   * a field the dataset no longer holds is said in the few words that fit
+   * the narrowest sidebar; the sentence with the name is the line's and
+   * Run's tooltip.
+   * @protected
+   */
   _updateRunRow() {
     this._updateValuesLine();
     if (this._runRow === null || this._options === null) return;
     const { button, reason } = this._runRow;
-    const blocker = this._isLoading ? null : this._getRunBlocker(this._options);
+    const blocker = this._isLoading ? null : this._runBlockerNow(this._options);
+    const gone = this._isLoading ? null : this._goneOption(this._options);
     // What a run would cost, said before it starts when it is large; it
     // never disables Run.
-    const said = blocker ?? (this._isLoading ? null : this._getRunNotice(this._options));
+    const said = gone !== null ? this._goneWords({ control: gone.label }) : blocker ?? (this._isLoading ? null : this._getRunNotice(this._options));
     if (button.dataset.running !== 'true') button.disabled = blocker !== null;
-    reason.hidden = said === null;
-    reason.textContent = said ?? '';
+    // What the dataset lost is said in the tone Quick and Detailed say it in; any other reason is the row's muted line.
+    reason.set(said ?? '', gone !== null ? 'warning' : 'muted');
+    if (gone === null) reason.root.removeAttribute('title');
+    else reason.root.title = blocker;
     if (blocker === null) button.removeAttribute('title');
     else button.title = blocker;
   }
@@ -840,7 +931,10 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
 
   /**
    * Validate a settings record (exactly `{options, selectedPages, view}` plus
-   * the subclass's extra keys) without applying it.
+   * the subclass's extra keys) without applying it. The options are held to
+   * their shape, never to what the dataset offers now: a state is put back
+   * as it was, and a field or a category it names that the dataset lacks is
+   * said on the Run row (`_goneReason`), where the person chooses another.
    * @protected
    */
   _requireSettings(settings) {
@@ -866,7 +960,7 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
       }
     }
     requireView(settings.view);
-    const options = this._getOptionsSchema().normalize(settings.options, this._getOptionsContext());
+    const options = this._getOptionsSchema().normalize(settings.options);
     return { ...settings, options };
   }
 
@@ -1099,7 +1193,7 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
         throw new TypeError(`${this._getTitle()} preset has no "${key}"`);
       }
     }
-    const options = this._getOptionsSchema().withDefaults(preset.options ?? {}, this._getOptionsContext());
+    const options = this._getOptionsSchema().withDefaults(preset.options ?? {}, this._contextNow());
     if (preset.selectedPages !== undefined) {
       requirePageIds(preset.selectedPages);
       this.onPageSelectionChange([...preset.selectedPages]);
@@ -1865,7 +1959,7 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
     const form = renderOptionsForm({
       schema: display,
       value: Object.fromEntries(display.keys.map(key => [key, this._options[key]])),
-      context: this._getOptionsContext(),
+      context: this._contextNow(),
       onChange: (record, key) => {
         const before = this._requireOptions();
         this._options = { ...this._options, ...record };
@@ -2297,12 +2391,12 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
     wrapper.className = 'analysis-form';
     this._renderFormLead(wrapper);
 
-    const context = this._getOptionsContext();
+    const context = this._contextNow();
     const schema = this._getOptionsSchema();
     if (this._options === null) {
       this._options = schema.defaults(context);
     } else {
-      this._options = this._reconcileOptions(context);
+      this._options = reconcileChoices(schema, this._options, context);
     }
     this._optionsForm = renderOptionsForm({
       schema,
@@ -2340,9 +2434,9 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
 
     const runRow = document.createElement('div');
     runRow.className = 'analysis-run-row';
-    const reason = document.createElement('p');
-    reason.className = 'analysis-run-reason';
-    reason.hidden = true;
+    // A status line: it stays in the page while it says nothing, so what it says first is read out.
+    const reason = createStatusLine({ tone: 'muted' });
+    reason.root.classList.add('analysis-run-reason');
     const button = createButton({
       label: 'Run',
       variant: 'primary',
@@ -2350,7 +2444,7 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
       onClick: () => this._runFromPerson()
     });
     button.setAttribute('aria-label', `Run ${this._getRunNoun()}`);
-    runRow.append(reason, button);
+    runRow.append(reason.root, button);
     wrapper.appendChild(runRow);
     this._runRow = { button, reason };
 
@@ -2390,7 +2484,8 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
 
   /**
    * Set some options, as the form would: the record with `partial` over it
-   * is checked by the schema (a TypeError naming every refusal), shown in
+   * is checked by the schema (a TypeError naming every refusal; the options
+   * given against what the data offers, the others as they are), shown in
    * the form; a display option redraws the result, any other leaves it
    * stale. Nothing runs.
    * @param {Object} partial
@@ -2398,7 +2493,7 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
   setOptions(partial) {
     const schema = this._getOptionsSchema();
     for (const key of Object.keys(partial)) schema.entry(key);
-    this._setOptions({ ...structuredClone(this._requireOptions()), ...structuredClone(partial) });
+    this._setOptions({ ...structuredClone(this._requireOptions()), ...structuredClone(partial) }, Object.keys(partial));
   }
 
   /**
@@ -2519,7 +2614,7 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
     const options = structuredClone(this._requireOptions());
     // Run is disabled while a blocker holds; a run started another way (a
     // preset, "Run again") stops here, saying why on the Run row.
-    if (this._getRunBlocker(options) !== null) {
+    if (this._runBlockerNow(options) !== null) {
       this._updateRunRow();
       return;
     }

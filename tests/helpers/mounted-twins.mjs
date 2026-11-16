@@ -1,0 +1,232 @@
+/**
+ * Twin datasets for the contract of mounted elements
+ * (`tests/mounted-elements-contract.test.mjs`): the same dataset twice,
+ * once with a set of elements stored in the file, once without them and
+ * with the same elements computed (kept in the computed store on their
+ * scope's rows) and mounted. Whatever the reader answers about an element
+ * of the first, it must answer about the second.
+ *
+ * The elements are said once, by original position (`ELEMENT_VALUES`), and
+ * each twin is made from that: the stored one places them on the file's
+ * rows, with what a cell outside the scope holds (the missing category,
+ * NaN, a masked value, no edge); the computed one puts the scope's cells in
+ * ascending original position, as a kernel hands them over.
+ */
+
+import { priorityPositions } from '../../assets/js/data/anndata/priority-layout.js';
+import { SUBSAMPLE_SPEC_VERSION } from '../../assets/js/data/subsample.js';
+import { annData, array, categorical, dataFrame, dense, group, mapping, nullable, sparse, stringFrame, strings, zarrEntries } from './anndata-store.mjs';
+
+/** The genes of every twin, and of a MuData twin's second modality. */
+export const GENES = Object.freeze(['G0', 'G1', 'G2', 'G3', 'G4', 'G5']);
+export const PROTEINS = Object.freeze(['P0', 'P1', 'P2']);
+
+/** The seed a priority-ordered twin is ordered by. */
+export const PRIORITY_SEED = 11;
+
+/** Categories of the computed clustering. */
+export const CLUSTERS = Object.freeze(['c0', 'c1', 'c2', 'c3', 'c4']);
+
+/**
+ * The elements, each a function of a cell's original position (or of a
+ * gene): what the stored twin holds at the file row of that cell and the
+ * computed twin at its scope row.
+ */
+export const ELEMENT_VALUES = Object.freeze({
+  leiden: p => (p % 7 === 3 ? -1 : (p * 3) % CLUSTERS.length),
+  pseudotime: p => (p % 11 === 5 ? NaN : Math.fround(p / 1000)),
+  n_neighbors: p => (p * 13) % 97,
+  is_root: p => (p % 5 === 0 ? 1 : 0),
+  umap: (p, column) => Math.fround(Math.sin(p * (column + 1)) * 10),
+  pca: (p, column) => Math.fround(Math.cos(p + column * 0.7)),
+  variable: gene => (gene % 2 === 0 ? 1 : 0),
+  loading: (gene, column) => Math.fround(gene - column * 0.5),
+});
+
+/** The neighbors of the cell at scope row `row` among `n` scope rows: a ring, symmetric, with one long edge a row. */
+function ringLines(n) {
+  const lines = Array.from({ length: n }, () => new Map());
+  const join = (a, b, weight) => {
+    if (a === b) return;
+    lines[a].set(b, weight);
+    lines[b].set(a, weight);
+  };
+  for (let row = 0; row < n; row++) {
+    join(row, (row + 1) % n, Math.fround(0.5 + (row % 4) * 0.125));
+    join(row, (row * 7 + 3) % n, Math.fround(0.25));
+  }
+  return lines.map(line => [...line].sort((a, b) => a[0] - b[0]));
+}
+
+/** A symmetric graph as CSR arrays over `n` rows, from lines named by `rowOf(i)` (the row of line `i`'s cell; -1: none). */
+function csrOf(n, lines, rowOf) {
+  const placed = Array.from({ length: n }, () => []);
+  lines.forEach((line, i) => {
+    const row = rowOf(i);
+    for (const [j, weight] of line) placed[row].push([rowOf(j), weight]);
+  });
+  const indptr = new Int32Array(n + 1);
+  const indices = [];
+  const data = [];
+  placed.forEach((line, row) => {
+    for (const [column, weight] of line.sort((a, b) => a[0] - b[0])) {
+      indices.push(column);
+      data.push(weight);
+    }
+    indptr[row + 1] = indices.length;
+  });
+  return { indptr, indices: Int32Array.from(indices), data: Float32Array.from(data) };
+}
+
+/**
+ * The description of a pair of twins.
+ *
+ * @param {{n?: number, order?: 'original'|'priority', scope?: Uint32Array|null, modalities?: boolean}} [options] -
+ *   `n`: cells; `order`: the file's row order; `scope`: the cells the elements were computed on (ascending
+ *   original positions; null: every cell); `modalities`: a MuData store of two modalities
+ * @returns {{n: number, originals: Uint32Array, scope: Uint32Array|null, stored: Object, base: Object,
+ *   elements: Array<Object>, refs: Array<{slot: string, key: string, modality: string|null}>}}
+ *   `stored`, `base`: the two trees (`anndata-store.mjs`); `elements`: the element specs the computed
+ *   store takes (`computed-format.js` `ElementSpec`); `originals`: the original position of each file row
+ */
+export function describeTwins({ n = 240, order = 'original', scope = null, modalities = false } = {}) {
+  const originals = order === 'priority' ? priorityPositions(PRIORITY_SEED, n) : Uint32Array.from({ length: n }, (_, i) => i);
+  const fileRowOf = new Int32Array(n);
+  originals.forEach((position, row) => { fileRowOf[position] = row; });
+  const cells = scope === null ? Uint32Array.from({ length: n }, (_, i) => i) : scope;
+  const whole = scope === null;
+  const inScope = new Int32Array(n).fill(-1);
+  cells.forEach((position, row) => { inScope[position] = row; });
+  // Each file row's value of a per-cell element, or `outside` where its cell is not in scope.
+  const byRow = (Type, value, outside, width = 1) => {
+    const out = new Type(n * width);
+    for (let row = 0; row < n; row++) {
+      for (let column = 0; column < width; column++) out[row * width + column] = inScope[originals[row]] < 0 ? outside : value(originals[row], column);
+    }
+    return out;
+  };
+  const byScope = (Type, value, width = 1) => {
+    const out = new Type(cells.length * width);
+    cells.forEach((position, row) => {
+      for (let column = 0; column < width; column++) out[row * width + column] = value(position, column);
+    });
+    return out;
+  };
+  const outsideMask = Uint8Array.from({ length: n }, (_, row) => (inScope[originals[row]] < 0 ? 1 : 0));
+  const lines = ringLines(cells.length);
+  const storedGraph = csrOf(n, lines, i => fileRowOf[cells[i]]);
+  const scopeGraph = csrOf(cells.length, lines, i => i);
+  const genes = GENES;
+  const names = Array.from({ length: n }, (_, row) => `cell-${originals[row]}`);
+
+  // What every twin holds of its own: one stored column of each kind, an embedding, a graph.
+  const ownObs = () => ({
+    batch: categorical(Int8Array.from({ length: n }, (_, row) => originals[row] % 3), ['a', 'b', 'c']),
+    depth: array(Float32Array.from({ length: n }, (_, row) => originals[row] / 10), { dtype: '<f4' }),
+    ...(order === 'priority' ? { cellucid_original_position: array(originals, { dtype: '<u4' }) } : {}),
+  });
+  const ownObsm = () => ({
+    X_draw: dense(Float32Array.from({ length: n * 2 }, (_, i) => Math.cos(originals[i >> 1] + (i & 1))), [n, 2]),
+  });
+  const expression = (count, seedOf) => dense(Float32Array.from({ length: n * count }, (_, i) => (seedOf(i) % 5 === 0 ? (i % 9) : 0)), [n, count]);
+  const priority = order !== 'priority' ? {} : {
+    cellucid: mapping({
+      priority: mapping({
+        seed: array([BigInt(PRIORITY_SEED)], { dtype: '<i8', shape: [], attrs: { 'encoding-type': 'numeric-scalar', 'encoding-version': '0.2.0' } }),
+        specVersion: array([BigInt(SUBSAMPLE_SPEC_VERSION)], { dtype: '<i8', shape: [], attrs: { 'encoding-type': 'numeric-scalar', 'encoding-version': '0.2.0' } }),
+        nObs: array([BigInt(n)], { dtype: '<i8', shape: [], attrs: { 'encoding-type': 'numeric-scalar', 'encoding-version': '0.2.0' } }),
+      }),
+    }),
+  };
+
+  // The elements as the file stores them, on its rows.
+  const storedColumns = {
+    leiden: categorical(byRow(Int8Array, ELEMENT_VALUES.leiden, -1), [...CLUSTERS]),
+    pseudotime: array(byRow(Float32Array, ELEMENT_VALUES.pseudotime, NaN), { dtype: '<f4' }),
+    n_neighbors: whole
+      ? array(byRow(Int32Array, ELEMENT_VALUES.n_neighbors, 0), { dtype: '<i4' })
+      : nullable('nullable-integer', byRow(Int32Array, ELEMENT_VALUES.n_neighbors, 0), outsideMask, { valuesDtype: '<i4' }),
+    is_root: whole
+      ? array(Array.from(byRow(Uint8Array, ELEMENT_VALUES.is_root, 0), Boolean), { dtype: '|b1' })
+      : nullable('nullable-boolean', Array.from(byRow(Uint8Array, ELEMENT_VALUES.is_root, 0), Boolean), outsideMask),
+  };
+  const storedObsm = {
+    X_umap: dense(byRow(Float32Array, ELEMENT_VALUES.umap, NaN, 2), [n, 2]),
+    X_zpca: dense(byRow(Float32Array, ELEMENT_VALUES.pca, NaN, 4), [n, 4]),
+  };
+  const storedObsp = {
+    neighbors_graph: sparse({ ...storedGraph, shape: [n, n] }),
+  };
+  const storedVar = { z_variable: array(Array.from(genes, (_, gene) => Boolean(ELEMENT_VALUES.variable(gene))), { dtype: '|b1' }) };
+  const storedVarm = { zPCs: dense(Float32Array.from({ length: genes.length * 2 }, (_, i) => ELEMENT_VALUES.loading(i >> 1, i & 1)), [genes.length, 2]) };
+  const unsValue = { params: { n_neighbors: 15, method: 'ring' }, connectivities_key: 'neighbors_graph' };
+  const storedUns = {
+    zneighbors: mapping({
+      connectivities_key: array(['neighbors_graph'], { dtype: '|O', shape: [], attrs: { 'encoding-type': 'string', 'encoding-version': '0.2.0' } }),
+      params: mapping({
+        method: array(['ring'], { dtype: '|O', shape: [], attrs: { 'encoding-type': 'string', 'encoding-version': '0.2.0' } }),
+        n_neighbors: array([15n], { dtype: '<i8', shape: [], attrs: { 'encoding-type': 'numeric-scalar', 'encoding-version': '0.2.0' } }),
+      }),
+    }),
+  };
+
+  // The same elements as a computation hands them over, on the scope's rows.
+  const modality = modalities ? 'rna' : null;
+  const elements = [
+    { slot: 'obs', key: 'leiden', role: 'final', column: { kind: 'categorical', codes: byScope(Int32Array, ELEMENT_VALUES.leiden), categories: [...CLUSTERS], ordered: false } },
+    { slot: 'obs', key: 'pseudotime', role: 'final', column: { kind: 'numbers', values: byScope(Float32Array, ELEMENT_VALUES.pseudotime) } },
+    { slot: 'obs', key: 'n_neighbors', role: 'intermediate', column: { kind: 'numbers', values: byScope(Int32Array, ELEMENT_VALUES.n_neighbors) } },
+    { slot: 'obs', key: 'is_root', role: 'final', column: { kind: 'booleans', values: byScope(Uint8Array, ELEMENT_VALUES.is_root) } },
+    { slot: 'obsm', key: 'X_umap', role: 'final', array: { values: byScope(Float32Array, ELEMENT_VALUES.umap, 2), shape: [cells.length, 2] } },
+    { slot: 'obsm', key: 'X_zpca', role: 'intermediate', array: { values: byScope(Float32Array, ELEMENT_VALUES.pca, 4), shape: [cells.length, 4] } },
+    { slot: 'obsp', key: 'neighbors_graph', role: 'intermediate', sparse: { format: 'csr', shape: [cells.length, cells.length], ...scopeGraph } },
+    { slot: 'var', key: 'z_variable', modality, role: 'final', column: { kind: 'booleans', values: Uint8Array.from(genes, (_, gene) => ELEMENT_VALUES.variable(gene)) } },
+    { slot: 'varm', key: 'zPCs', modality, role: 'intermediate', array: { values: Float32Array.from({ length: genes.length * 2 }, (_, i) => ELEMENT_VALUES.loading(i >> 1, i & 1)), shape: [genes.length, 2] } },
+    { slot: 'uns', key: 'zneighbors', role: 'intermediate', value: unsValue },
+  ];
+  const refs = elements.map(element => ({ slot: element.slot, key: element.key, modality: element.modality ?? null }));
+
+  const tree = withElements => {
+    const obs = { ...ownObs(), ...(withElements ? storedColumns : {}) };
+    const obsFrame = dataFrame({ _index: strings(names), ...obs }, { columnOrder: Object.keys(obs) });
+    const obsm = mapping({ ...ownObsm(), ...(withElements ? storedObsm : {}) });
+    const obsp = mapping(withElements ? storedObsp : {});
+    const uns = mapping({ ...priority, ...(withElements ? storedUns : {}) });
+    const varFrame = stringFrame([...genes], withElements ? storedVar : {});
+    const varm = mapping(withElements ? storedVarm : {});
+    if (!modalities) return annData({ X: expression(genes.length, i => i), obs: obsFrame, var: varFrame, obsm, obsp, uns, varm });
+    // A MuData store: the RNA measured on every cell, the proteins on every other one.
+    const measured = Uint32Array.from({ length: n }, (_, row) => (row % 2 === 0 ? row / 2 + 1 : 0));
+    const nProtein = Math.ceil(n / 2);
+    return group({
+      obs: obsFrame,
+      obsm,
+      obsp,
+      uns,
+      obsmap: group({ rna: array(Uint32Array.from({ length: n }, (_, row) => row + 1), { dtype: '<u4' }), prot: array(measured, { dtype: '<u4' }) }, {}),
+      mod: group({
+        rna: annData({ X: expression(genes.length, i => i), obs: stringFrame(names), var: varFrame, varm }),
+        prot: annData({
+          X: dense(Float32Array.from({ length: nProtein * PROTEINS.length }, (_, i) => i % 4), [nProtein, PROTEINS.length]),
+          obs: stringFrame(names.filter((_, row) => row % 2 === 0)),
+          var: stringFrame([...PROTEINS]),
+        }),
+      }, { 'mod-order': ['rna', 'prot'] }),
+    }, { 'encoding-type': 'MuData', 'encoding-version': '0.1.0', axis: 0 });
+  };
+  return { n, originals, scope, stored: tree(true), base: tree(false), elements, refs };
+}
+
+/**
+ * A described tree as a folder of files a person picked (a Zarr store's
+ * keys, each a `File`): what the reader worker opens.
+ *
+ * @param {Object} tree
+ * @param {string} rootName
+ * @returns {{files: Map<string, File>, rootName: string}}
+ */
+export function pickedFolder(tree, rootName) {
+  const files = new Map();
+  for (const [key, bytes] of zarrEntries(tree)) files.set(key, new File([bytes], key.slice(key.lastIndexOf('/') + 1), { lastModified: 1_700_000_000_000 }));
+  return { files, rootName };
+}

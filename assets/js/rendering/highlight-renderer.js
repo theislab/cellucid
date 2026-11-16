@@ -3732,9 +3732,16 @@ export class HighlightTools {
     return true;
   }
 
+  /**
+   * Drop the k-NN tool's graph, ending a gesture that reads it.
+   *
+   * @returns {boolean} Whether a gesture was under way or awaited its
+   *   confirmation (its overlay or its candidates were on screen)
+   */
   clearKnnEdges() {
     const hadActiveOverlay =
       this.isKnnDragging || this.knnSeedCell !== null;
+    const hadGesture = hadActiveOverlay || this.knnCandidateSet !== null;
 
     this.isKnnDragging = false;
     this.canvas.classList.remove('knn-dragging');
@@ -3749,6 +3756,7 @@ export class HighlightTools {
     this.knnGraph = null;
     this.knnEdgesLoaded = false;
     this.updateSelectionCursor();
+    return hadGesture;
   }
 
   isKnnEdgesLoaded() {

@@ -41,15 +41,16 @@ function requireRepresentationOptions(options) {
     options === null ||
     typeof options !== 'object' ||
     Array.isArray(options) ||
-    Object.keys(options).some(key => key !== 'followsDefault' && key !== 'signal') ||
+    Object.keys(options).some(key => key !== 'followsDefault' && key !== 'signal' && key !== 'again') ||
     typeof options.followsDefault !== 'boolean' ||
+    !(options.again === undefined || typeof options.again === 'boolean') ||
     !(options.signal === undefined || options.signal === null || isAbortSignal(options.signal))
   ) {
     throw new TypeError(
-      'Representation options must contain exactly one boolean "followsDefault" (and an optional AbortSignal "signal").'
+      'Representation options must contain exactly one boolean "followsDefault" (and an optional AbortSignal "signal" and boolean "again").'
     );
   }
-  return Object.freeze({ followsDefault: options.followsDefault, signal: options.signal ?? null });
+  return Object.freeze({ followsDefault: options.followsDefault, signal: options.signal ?? null, again: options.again === true });
 }
 
 function requireMethod(owner, methodName, label) {
@@ -631,7 +632,9 @@ export class DataStateViewMethods {
    * and centroids are staged first, then the renderer, the dimension manager
    * and the viewer publish the new layout, and any failure restores all of
    * them. A request for the layout the view already shows only records
-   * whether it follows the default.
+   * whether it follows the default, unless `again` asks for its coordinates
+   * to be read and published once more (another array is under the
+   * layout's key: a computed embedding replaced).
    *
    * Every view, active or not, announces a change with
    * `view:representation-changed` `{viewId, layoutKey, dimension,
@@ -646,12 +649,12 @@ export class DataStateViewMethods {
    * @this {import('../core/data-state.js').DataState}
    * @param {string} viewId - Exact target view
    * @param {string} layoutKey - An enabled layout
-   * @param {{followsDefault: boolean, signal?: AbortSignal|null}} options
+   * @param {{followsDefault: boolean, signal?: AbortSignal|null, again?: boolean}} options
    * @returns {Promise<void>}
    */
   async setViewRepresentation(viewId, layoutKey, options) {
     const targetViewId = requireViewId(viewId);
-    const { followsDefault, signal } = requireRepresentationOptions(options);
+    const { followsDefault, signal, again } = requireRepresentationOptions(options);
 
     // Serialize layout transactions so their staged coordinates and
     // centroid buffers cannot overlap across an await boundary.
@@ -701,7 +704,7 @@ export class DataStateViewMethods {
       const previousFollowsDefault = context.followsDefault === true;
       const activeViewId = requireViewId(this.activeViewId);
       const isActiveView = targetViewId === activeViewId;
-      if (nextLayoutKey === previousLayoutKey) {
+      if (nextLayoutKey === previousLayoutKey && !again) {
         context.followsDefault = followsDefault;
         return;
       }

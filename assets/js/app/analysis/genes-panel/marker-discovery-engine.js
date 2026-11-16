@@ -3,7 +3,7 @@
  *
  * Tests every gene for every tested group of a categorical field against its
  * reference (the rest, or one group), streaming each gene once to the
- * analysis workers (`compute/gene-statistics.js` `groupMarkers`), and keeps
+ * analysis workers (`operations/gene-statistics.js` `groupMarkers`), and keeps
  * the full statistics: every gene's p-value, adjusted p-value, score, fold
  * change, mean and non-zero fractions for every group. Filters, ranking and
  * the number of markers shown are applied afterwards to those arrays
@@ -25,14 +25,14 @@
  */
 
 import { GeneRoute } from '../data/gene-route.js';
-import { getWorkerPool } from '../compute/worker-pool.js';
+import { getWorkerPool } from '../../worker-pool/worker-pool.js';
 import { createSlicedYield } from '../shared/concurrency-utils.js';
 import { ANALYSIS_PHASES } from './constants.js';
 import { benjaminiHochbergAdjusted, bonferroniAdjusted } from '../stats/statistical-tests.js';
 import { createRunTunerFor, runGeneStream, taskGenes } from '../shared/gene-stream-runner.js';
-import { runScale, taskTransform } from '../compute/task-values.js';
+import { runScale, taskTransform } from '../operations/task-values.js';
 import { isCategoricalCodes, missingCategoryCode } from '../../../data/categorical-storage-contract.js';
-import { P_CONVENTIONS, TEST_METHODS } from '../compute/gene-statistics.js';
+import { P_CONVENTIONS, TEST_METHODS } from '../operations/gene-statistics.js';
 import { formatCount, formatCountOf } from '../../../utils/format-units.js';
 import { abortReason, onAbort, throwIfAborted } from '../../../utils/abort.js';
 
@@ -112,7 +112,7 @@ async function acquireMarkerContextLease(signal) {
 const CORRECTIONS = Object.freeze(['bh', 'bonferroni']);
 /**
  * The id of a marker run's cell factors in the workers (its values
- * normalized, `compute/task-values.js`): one marker run holds the workers at
+ * normalized, `operations/task-values.js`): one marker run holds the workers at
  * a time (the context lease).
  */
 const MARKER_SCALE_ID = 'markers-normalize';
@@ -178,7 +178,7 @@ export class MarkerDiscoveryEngine {
    * @param {string|null} [options.readOwner]
    * @param {string} [options.matrix='mapped'] - The expression matrix the
    *   genes are read from (`DataLayer.readGeneColumn`)
-   * @param {import('../compute/task-values.js').RunValues|null} [options.values] -
+   * @param {import('../operations/task-values.js').RunValues|null} [options.values] -
    *   The run's values (`DataLayer.runValues`, the expression transform):
    *   genes read here come in them, and delivered genes are put in them by
    *   the workers (normalized by the cells' factors, which each worker
@@ -281,7 +281,7 @@ export class MarkerDiscoveryEngine {
         // A worker replaced after a canceled task gets the context again.
         // Each worker holds the codes while it builds each cell's group
         // index from them (two bytes a cell, four past 32,767 groups) and its
-        // tables (`data-worker.js` `setMarkerContext`, `createGroupingContext`):
+        // tables (`operations/worker-tasks.js` `setMarkerContext`, `createGroupingContext`):
         // counted as held, not the codes alone.
         { signal: signal ?? null, retainAs: 'markers', heldBytes: markerContextBytes(workerCodes, groupCount) }
       );

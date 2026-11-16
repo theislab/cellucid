@@ -182,6 +182,16 @@ export function carryOverlayRevisions(from, to) {
   if (shown !== undefined) overlayRevisions.set(to, shown);
 }
 
+/**
+ * An inventory some fields joined shows no revision any more: it is read in
+ * full when the registries are next applied to it, so a field that joins
+ * takes the renames and deletions that name it.
+ * @param {Object[]} fields
+ */
+export function forgetOverlayRevisions(fields) {
+  overlayRevisions.delete(fields);
+}
+
 /** Where a field of `originalKey` is in one inventory, or -1. */
 function findFieldByOriginalKey(fields, source, originalKey) {
   // Inventories of one dataset list its fields in one order, so the shared

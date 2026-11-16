@@ -77,7 +77,10 @@ function element(ownerDocument, tag = 'div') {
   return node;
 }
 
-function makeCard({ storage = null, mapping = null, log = new TransferLog({ console: null }), view = fakeView() } = {}) {
+/** No host is paced, and nothing is forgotten. */
+const NO_PACE = { now: () => null, watch: () => () => {}, forget() {} };
+
+function makeCard({ storage = null, mapping = null, log = new TransferLog({ console: null }), view = fakeView(), pace = NO_PACE } = {}) {
   const documentOwner = fakeDocument(view);
   const make = () => element(documentOwner);
   const dom = {
@@ -93,6 +96,9 @@ function makeCard({ storage = null, mapping = null, log = new TransferLog({ cons
     description: make(),
     descriptionToggle: make(),
     read: make(),
+    pace: make(),
+    paceText: make(),
+    paceForget: make(),
     details: make(),
     detailsList: make(),
   };
@@ -104,6 +110,7 @@ function makeCard({ storage = null, mapping = null, log = new TransferLog({ cons
     describeStorage: () => storage,
     describeMapping: () => mapping,
     log,
+    pace,
     notifications: {
       info: message => {
         notices.push(message);
@@ -279,6 +286,51 @@ test('a file read at an address with a query string (Google Drive) still has its
   card.show(identity('placenta_adata'), 'link');
   assert.equal(dom.read.hidden, false);
   assert.match(dom.read.textContent, /(^|… )1\.8 MB read in 22 requests$/);
+});
+
+test('while the requests to the dataset\'s host are spaced apart the box says so on a line of its own, with Forget; the line keeps its room for that dataset once the spacing ends', () => {
+  const url = 'https://zenodo.org/records/1/files/atlas.h5ad';
+  const storage = { format: 'h5ad', layout: 'file', zarrVersion: null, name: 'atlas.h5ad', remote: true, url, bytes: 868e6, conversion: null, notes: [] };
+  let paceMs = 0;
+  let changed = () => {};
+  const forgotten = [];
+  const pace = {
+    now: asked => (paceMs > 0 && asked === url
+      ? { origin: 'https://zenodo.org', host: 'zenodo.org', paceMs, short: `Requests spaced ${paceMs} ms apart`, line: '', why: 'why it is spaced' }
+      : null),
+    watch: listener => { changed = listener; return () => {}; },
+    forget: origin => { forgotten.push(origin); paceMs = 0; changed(); },
+  };
+  const { card, dom } = makeCard({ storage, pace });
+  card.show(identity('Atlas'), 'remote');
+  assert.equal(dom.pace.hidden, true, 'no pace, no line');
+  // A pace learnt while the dataset is shown.
+  paceMs = 700;
+  changed();
+  assert.equal(dom.pace.hidden, false);
+  assert.equal(dom.paceText.textContent, 'Requests spaced 700 ms apart');
+  assert.equal(dom.pace.title, 'why it is spaced');
+  assert.equal(dom.pace.dataset.idle, 'false');
+  // It follows the pace as it relaxes.
+  paceMs = 350;
+  changed();
+  assert.equal(dom.paceText.textContent, 'Requests spaced 350 ms apart');
+  // Forget: the host's pace is forgotten; the line stays in place, saying nothing.
+  dom.paceForget.click();
+  assert.deepEqual(forgotten, ['https://zenodo.org']);
+  assert.equal(dom.pace.hidden, false);
+  assert.equal(dom.pace.dataset.idle, 'true');
+  // Pressed again with no pace, it forgets nothing.
+  dom.paceForget.click();
+  assert.deepEqual(forgotten, ['https://zenodo.org']);
+  // Another dataset starts without the line.
+  card.show(identity('Other'), 'remote');
+  assert.equal(dom.pace.hidden, true);
+  // A dataset on this computer never has one.
+  paceMs = 700;
+  const local = makeCard({ storage: { ...storage, remote: false, url: null }, pace });
+  local.card.show(identity('Local'), 'file');
+  assert.equal(local.dom.pace.hidden, true);
 });
 
 test('a long description folds to two lines with More', () => {

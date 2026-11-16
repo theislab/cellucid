@@ -8,7 +8,7 @@
  * a kept index, a converted store or a whole download waits with nothing on
  * screen, and it never goes on to keep its data in memory instead.
  *
- * - `holdLock` (`data/anndata/transcode/space.js`) is the one way a lock is
+ * - `holdLock` (`data/kept/locks.js`) is the one way a lock is
  *   held past its request: granted, it resolves with `release`; refused, it
  *   rejects with the browser's reason.
  * - Each holder falls back on a refusal: the gene index and the converted
@@ -28,12 +28,13 @@ import { openIndexFiles } from '../assets/js/data/column-store-placement.js';
 import {
   TRANSCODED_DIRECTORY,
   findKeptStores,
-  holdLock,
   holdTranscodedStore,
   keepDownload,
   openTranscodeSpace,
 } from '../assets/js/data/anndata/transcode/space.js';
-import { identityDigest } from '../assets/js/data/anndata/transcode/kept-format.js';
+import { holdLock } from '../assets/js/data/kept/locks.js';
+import { keptCatalog } from '../assets/js/data/kept/catalog.js';
+import { fileFields, identityDigest } from '../assets/js/data/anndata/transcode/kept-format.js';
 import { createLocks, opfsOnDisk } from './helpers/opfs-on-disk.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -112,6 +113,11 @@ test('a refused lock finds no kept store, and the page lets its hold go', async 
   const identity = { kind: 'file', name: 'kept.rds', size: 4, lastModified: 1 };
   const directory = `${(await identityDigest(identity)).slice(0, 24)}-kept`;
   mkdirSync(path.join(disk.root, TRANSCODED_DIRECTORY, directory), { recursive: true });
+  // Kept by an earlier visit, as its record says.
+  await keptCatalog(disk.environment).complete({
+    kind: 'converted', id: directory, path: `${TRANSCODED_DIRECTORY}/${directory}`, key: await identityDigest(identity), ...await fileFields(identity),
+    persist: true, codeFingerprint: 'this code', bytes: 0, saves: null, used: 1, createdAt: 1, cost: { ms: null }, rank: 1, item: 'converted:kept', file: 'kept', about: null,
+  });
   assert.deepEqual(await findKeptStores(identity, disk.environment), []);
   assert.deepEqual(locks.asked.map(item => item.mode), ['shared'], 'the candidate was asked for');
 

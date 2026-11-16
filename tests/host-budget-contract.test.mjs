@@ -29,7 +29,7 @@ import {
   withRetries,
 } from '../assets/js/formats/io/byte-source.js';
 import { LinkMeter, ResponseClock } from '../assets/js/formats/io/link.js';
-import { budgetOf, createHostBook } from '../assets/js/formats/io/hosts.js';
+import { PACE_RELAX_ANSWERS, budgetOf, createHostBook } from '../assets/js/formats/io/hosts.js';
 import { planMergeGap } from '../assets/js/formats/io/byte-reader.js';
 import { linkReadMs } from '../assets/js/data/anndata/subsample-plan.js';
 import { settle, virtualTime } from './helpers/virtual-time.mjs';
@@ -525,18 +525,16 @@ function zenodoBlocking(time, bytes, { blockAt = 20, lockoutMs = 300_000, roundT
 }
 
 test('a host on this machine that goes silent (a local server restarting) learns no pace and keeps none', async () => {
-  // Lost answers from the local catalog server must not teach it a block pace kept for a
-  // day (Suo would read at 5-60 KB/s for 95 s on every visit).
-  const { rememberHostPace, rememberedHostPace, hostLinkSeed } = await import('../assets/js/data/host-link-memory.js');
+  // Lost answers from the local catalog server must not teach it a pace.
+  const { keepHostPace, rememberedHostPace, hostLinkSeed } = await import('../assets/js/data/host-link-memory.js');
   const time = virtualTime();
   const bytes = pattern(100_000);
-  const memory = new Map();
-  const storage = { getItem: key => memory.get(key) ?? null, setItem: (key, value) => memory.set(key, String(value)), removeItem: key => memory.delete(key) };
+  const storage = memoryStorage();
   for (const url of ['http://127.0.0.1:54683/anndata/suo.zarr/obsm/0.0', 'http://localhost:8765/a.h5ad', 'http://[::1]:8765/a.h5ad']) {
     const silent = zenodoBlocking(time, bytes);
     const book = createHostBook({ now: time.now, after: time.after, epoch: () => EPOCH + time.now() });
     const learnt = [];
-    book.watchPace((origin, paceMs) => { learnt.push(paceMs); rememberHostPace(origin, paceMs, storage); });
+    book.watchPace((origin, state) => { learnt.push(state.paceMs); keepHostPace(origin, state, storage); });
     const link = new LinkMeter(REMOTE_POLICY, { clock: time.now, after: time.after });
     const source = httpByteSource({ url, size: bytes.length }, { fetch: silent.fetch, hosts: book });
     for (let i = 0; i < 60; i++) await source.read(i * 100, 100, { link });
@@ -544,70 +542,308 @@ test('a host on this machine that goes silent (a local server restarting) learns
     assert.deepEqual(learnt, [], `${url}: no pace is learnt`);
     assert.equal(book.pace(url), 0, `${url}: requests are not spaced`);
     const origin = new URL(url).origin;
-    // Even a pace written before this rule is not kept or used.
-    rememberHostPace(origin, 6_000, storage);
+    // Even a pace written for it is not kept or used.
+    keepHostPace(origin, { paceMs: 6_000, kept: true }, storage);
     assert.equal(rememberedHostPace(origin, storage), 0);
-    assert.equal(hostLinkSeed(origin, { storage, timeline: null }).paceMs, 0);
+    assert.equal(hostLinkSeed(origin, { storage, timeline: null, hosts: book }).pace, null);
+    assert.equal(book.pace(url), 0);
   }
 });
 
-test('a host that blocks this network (Zenodo\'s "unusual traffic", within the budget it states) is waited out, paced at half what met the block, kept per host, and a later visit never meets it', async () => {
-  const { rememberHostPace, rememberedHostPace, hostLinkSeed, forgetHostLinks } = await import('../assets/js/data/host-link-memory.js');
+/** A `localStorage` in memory. */
+function memoryStorage() {
+  const items = new Map();
+  return { items, getItem: key => items.get(key) ?? null, setItem: (key, value) => items.set(key, String(value)), removeItem: key => items.delete(key) };
+}
+
+/**
+ * One visit to a host: a book of hosts of its own, whose pace starts from
+ * what `storage` keeps (`hostLinkSeed`, as an opening seeds it) and whose
+ * every change the page's keeper follows (`keepHostPace`).
+ */
+async function visit(time, storage, origin) {
+  const { keepHostPace, hostLinkSeed } = await import('../assets/js/data/host-link-memory.js');
+  const book = createHostBook({ now: time.now, after: time.after, epoch: () => EPOCH + time.now() });
+  const changes = [];
+  book.watchPace((host, state) => {
+    changes.push(state);
+    keepHostPace(host, state, storage);
+  });
+  const seed = hostLinkSeed(origin, { storage, timeline: null, hosts: book });
+  return { book, changes, seed, link: new LinkMeter(REMOTE_POLICY, { clock: time.now, after: time.after }) };
+}
+
+test('a host that states a budget and blocks this network (Zenodo\'s "unusual traffic", within its 133 a minute) is waited out and paced at half what met the block; the pace relaxes as it answers, and the block that comes back holds it for the visit and keeps it for the next, which starts from it', async () => {
+  const { rememberedHostPace } = await import('../assets/js/data/host-link-memory.js');
   const time = virtualTime();
   const bytes = pattern(100_000);
   const url = 'https://zenodo.org/api/records/1/files/a.h5ad/content';
   const zenodo = zenodoBlocking(time, bytes);
-  const memory = new Map();
-  const storage = { getItem: key => memory.get(key) ?? null, setItem: (key, value) => memory.set(key, String(value)), removeItem: key => memory.delete(key) };
+  const storage = memoryStorage();
   // First visit: reads one after another, as fast as the host answers.
-  const first = createHostBook({ now: time.now, after: time.after, epoch: () => EPOCH + time.now() });
+  const first = await visit(time, storage, 'https://zenodo.org');
+  assert.equal(first.seed.pace, null, 'nothing is known of the host yet');
   let sentBefore = null;
-  first.watchPace((origin, paceMs) => {
-    sentBefore ??= zenodo.times.length;
-    rememberHostPace(origin, paceMs, storage);
-  });
-  const firstLink = new LinkMeter(REMOTE_POLICY, { clock: time.now, after: time.after });
-  const source = httpByteSource({ url, size: bytes.length }, { fetch: zenodo.fetch, hosts: first });
+  first.book.watchPace(() => { sentBefore ??= zenodo.times.length; });
+  const source = httpByteSource({ url, size: bytes.length }, { fetch: zenodo.fetch, hosts: first.book });
   // The block meets the burst; the read in progress waits it out, told so,
   // and every read gives its bytes: none fails, nothing read is lost.
   const told = [];
-  for (let i = 0; i < 60; i++) {
-    assert.deepEqual(await source.read(i * 100, 100, { link: firstLink, onWait: wait => { if (wait !== null) told.push(wait.text); } }), bytes.subarray(i * 100, i * 100 + 100));
-  }
+  const read = async i => assert.deepEqual(await source.read(i * 100, 100, { link: first.link, onWait: wait => { if (wait !== null) told.push(wait.text); } }), bytes.subarray(i * 100, i * 100 + 100));
+  let i = 0;
+  while (zenodo.blocks === 0 || first.book.pace(url) === 0) await read(i++);
   assert.equal(zenodo.blocks, 1, 'the burst met the block once');
-  assert.ok(told.some(text => /zenodo\.org stopped answering this site.*Asking again in .*what was read is kept/.test(text)), told.join(" | "));
+  assert.ok(told.some(text => /zenodo\.org stopped answering this site.*Asking again in .*what was read is kept/.test(text)), told.join(' | '));
   // While blocked, it is asked about once per back-off (RFC 6298: doubling to 60 s), never by every waiting read.
   const duringBlock = zenodo.times.filter(at => at > zenodo.blockedAt && at < zenodo.blockedUntil).length;
   assert.ok(duringBlock <= 12, `${duringBlock} requests while blocked for 300 s`);
   // The requests of the minute before it (the 20 answered, the one that met
   // it and its retry): a minute now holds at most half of them.
-  const paceMs = first.pace(url);
-  assert.equal(paceMs, 2 * 60_000 / sentBefore, `paced at ${Math.round(paceMs)} ms a request after ${sentBefore} requests`);
-  assert.ok(60_000 / paceMs <= 20 / 2 + 1, 'a minute holds half what the host bears');
-  assert.ok(first.requestCostMs(url) >= paceMs, 'readers price a request at its pace');
-  assert.equal(rememberedHostPace('https://zenodo.org', storage), paceMs, 'kept per origin for later visits');
-  assert.equal(hostLinkSeed('https://zenodo.org', { storage, timeline: null }).paceMs, paceMs);
-  // A later visit, once the block has lifted: started at the kept pace.
-  await time.sleep(300_000);
-  const blocksBefore = zenodo.blocks;
-  const later = createHostBook({ now: time.now, after: time.after, epoch: () => EPOCH + time.now() });
-  later.seedPace('https://zenodo.org', rememberedHostPace('https://zenodo.org', storage));
-  const laterLink = new LinkMeter(REMOTE_POLICY, { clock: time.now, after: time.after });
-  const again = httpByteSource({ url, size: bytes.length }, { fetch: zenodo.fetch, hosts: later });
+  const learnt = first.changes[0];
+  assert.equal(learnt.paceMs, 2 * 60_000 / sentBefore, `paced at ${Math.round(learnt.paceMs)} ms a request after ${sentBefore} requests`);
+  assert.ok(60_000 / learnt.paceMs <= 20 / 2 + 1, 'a minute holds half what the host bears');
+  // A host that states a budget and then blocks limits requests: its pace is kept at once, and relaxes.
+  assert.deepEqual({ kept: learnt.kept, holds: learnt.holds }, { kept: true, holds: false });
+  assert.equal(rememberedHostPace('https://zenodo.org', storage), first.book.pace(url), 'what is kept is the pace of the visit as it is now');
+  assert.ok(first.book.requestCostMs(url) >= first.book.pace(url), 'readers price a request at its pace');
+  // It keeps answering: the pace halves a window of answers at a time, the record following it,
+  // until the rate that met the block meets it again.
+  while (zenodo.blocks === 1) await read(i++);
+  const relaxed = first.changes.filter(state => state.relaxed && !state.holds);
+  assert.ok(relaxed.length >= 1, 'the pace relaxed before the block came back');
+  assert.equal(relaxed[0].paceMs, learnt.paceMs / 2, 'by half');
+  while (!first.book.paceState(url).holds) await read(i++);
+  // The block came back after the pace relaxed: the evidence that the host limits requests.
+  const held = first.book.paceState(url);
+  assert.deepEqual({ kept: held.kept, holds: held.holds }, { kept: true, holds: true });
+  assert.ok(held.paceMs >= 2 * relaxed.at(-1).paceMs, 'slower than the pace that met it');
+  assert.equal(rememberedHostPace('https://zenodo.org', storage), held.paceMs);
+  // For the rest of the visit it holds: answers relax it no more, and no further block is met.
+  const blocks = zenodo.blocks;
   const from = zenodo.times.length;
-  for (let i = 0; i < 40; i++) assert.deepEqual(await again.read(i * 100, 100, { link: laterLink }), bytes.subarray(i * 100, i * 100 + 100));
-  assert.equal(zenodo.blocks, blocksBefore, 'no burst that meets the block');
+  for (let n = 0; n < 40; n++) await read(i++);
+  assert.equal(zenodo.blocks, blocks, 'no burst that meets the block again');
+  assert.equal(first.book.pace(url), held.paceMs);
   const times = zenodo.times.slice(from);
-  for (let i = 1; i < times.length; i++) assert.ok(times[i] - times[i - 1] >= paceMs - 1e-6, `request ${i} sent ${times[i] - times[i - 1]} ms after the one before`);
-  // Forgetting the hosts (the Stored dialog) forgets their pace too.
-  forgetHostLinks(storage);
-  assert.equal(rememberedHostPace('https://zenodo.org', storage), 0);
+  for (let n = 1; n < times.length; n++) assert.ok(times[n] - times[n - 1] >= held.paceMs - 1e-6, `request ${n} sent ${times[n] - times[n - 1]} ms after the one before`);
+  // A later visit, once the block has lifted: it starts at the kept pace, and measures the host again.
+  await time.sleep(300_000);
+  const later = await visit(time, storage, 'https://zenodo.org');
+  assert.deepEqual({ paceMs: later.seed.pace.paceMs, kept: later.seed.pace.kept, holds: later.seed.pace.holds }, { paceMs: held.paceMs, kept: true, holds: false });
+  const again = httpByteSource({ url, size: bytes.length }, { fetch: zenodo.fetch, hosts: later.book });
+  const start = zenodo.times.length;
+  for (let n = 0; n <= PACE_RELAX_ANSWERS; n++) assert.deepEqual(await again.read(n * 100, 100, { link: later.link }), bytes.subarray(n * 100, n * 100 + 100));
+  const spaced = zenodo.times.slice(start, start + PACE_RELAX_ANSWERS);
+  for (let n = 1; n < spaced.length; n++) assert.ok(spaced[n] - spaced[n - 1] >= held.paceMs - 1e-6, `request ${n} of the later visit sent ${spaced[n] - spaced[n - 1]} ms after the one before`);
+  assert.equal(later.book.pace(url), held.paceMs / 2, 'a kept pace is a starting point: a window of answers halves it');
+  assert.equal(rememberedHostPace('https://zenodo.org', storage), held.paceMs / 2, 'and what is kept follows');
+});
+
+/**
+ * GitHub Pages, emulated: a host that states no budget and, in a brief
+ * failure, answers `503` without CORS headers (a page reads no answer: the
+ * fetch fails, as late as an answer comes). `episodes`: each begins once
+ * `after` requests were sent in all and lasts `forMs`.
+ */
+function githubPagesFailing(time, bytes, episodes, { roundTripMs = 20 } = {}) {
+  const host = { times: [], refused: 0, failingUntil: -Infinity, left: [...episodes] };
+  host.fetch = async (url, init) => {
+    const at = time.now();
+    host.times.push(at);
+    if (host.left.length > 0 && host.times.length > host.left[0].after && at >= host.failingUntil) host.failingUntil = at + host.left.shift().forMs;
+    await time.sleep(roundTripMs);
+    if (at < host.failingUntil) {
+      host.refused++;
+      throw new TypeError('Failed to fetch');
+    }
+    return ranged(bytes, init);
+  };
+  return host;
+}
+
+/** The same time on the virtual clock: sums of paces that are no round number of milliseconds differ in their last bits. */
+const sameMs = (actual, expected, message) => assert.ok(Math.abs(actual - expected) < 1e-6, `${message ?? 'the same time'}: ${actual} ms, not ${expected} ms`);
+
+/** The reads of one opening of a store on `host` (as many requests as Suo's makes), one after another: how long they took. */
+async function opening(time, book, link, fetch, url, bytes, requests = 164) {
+  const source = httpByteSource({ url, size: bytes.length }, { fetch, hosts: book });
+  const waits = [];
+  const from = time.now();
+  for (let i = 0; i < requests; i++) {
+    assert.deepEqual(await source.read(i * 100, 100, { link, onWait: wait => { if (wait !== null) waits.push(wait.text); } }), bytes.subarray(i * 100, i * 100 + 100), `read ${i}`);
+  }
+  return { ms: time.now() - from, waits };
+}
+
+test('a moment\'s failure in the middle of an opening (GitHub Pages\' 503 without CORS headers) paces the rest of that visit only, relaxing with every window of answers: nothing is kept, and the next opening takes what an empty profile\'s takes', async () => {
+  const { rememberedHostPaces } = await import('../assets/js/data/host-link-memory.js');
+  const bytes = pattern(100_000);
+  const origin = 'https://theislab.github.io';
+  const url = `${origin}/cellucid-datasets/anndata/suo.zarr/obsm/X_umap_3d/0.0`;
+  // An empty profile, a host that answers: what an opening takes.
+  const calm = virtualTime();
+  const empty = await visit(calm, memoryStorage(), origin);
+  const unpaced = await opening(calm, empty.book, empty.link, githubPagesFailing(calm, bytes, []).fetch, url, bytes);
+  // The episode: 8 s of failures after the opening's 120th request.
+  const time = virtualTime();
+  const storage = memoryStorage();
+  const pages = githubPagesFailing(time, bytes, [{ after: 120, forMs: 8_000 }]);
+  const first = await visit(time, storage, origin);
+  const met = await opening(time, first.book, first.link, pages.fetch, url, bytes);
+  assert.ok(pages.refused >= 2, 'the opening met the failure');
+  const learnt = first.changes[0];
+  assert.ok(learnt.paceMs > 0, 'two lost rounds from a host that had answered teach a pace');
+  assert.deepEqual({ kept: learnt.kept, holds: learnt.holds }, { kept: false, holds: false }, 'for this visit only, and relaxing');
+  // Each window of answers halves it: the 44 requests left go out ever closer together.
+  const paces = first.changes.map(state => state.paceMs);
+  for (let n = 1; n < paces.length; n++) assert.equal(paces[n], paces[n - 1] / 2 < 1 ? 0 : paces[n - 1] / 2, `step ${n}`);
+  assert.equal(paces.length - 1, Math.min(Math.floor((164 - 120 - 1) / PACE_RELAX_ANSWERS), Math.ceil(Math.log2(learnt.paceMs))), 'one step a window of answered requests, down to none');
+  // Sent at the learnt pace throughout they would take a pace each; relaxing, under half of that.
+  const rest = pages.times.slice(-(164 - 120 - 1));
+  assert.ok(rest.at(-1) - rest[0] < (rest.length - 1) * learnt.paceMs / 2, `the ${rest.length} requests after the failure took ${Math.round(rest.at(-1) - rest[0])} ms at a first pace of ${Math.round(learnt.paceMs)} ms`);
+  assert.ok(!met.waits.some(text => /limits how many requests/.test(text)), 'a pace is no wait the host named');
+  // Nothing of it is kept.
+  assert.deepEqual(rememberedHostPaces(storage), []);
+  assert.equal(storage.items.size, 0);
+  // The next visit: no pace, and its opening takes exactly what the empty profile's took.
+  const next = await visit(time, storage, origin);
+  assert.equal(next.seed.pace, null);
+  const after = await opening(time, next.book, next.link, pages.fetch, url, bytes);
+  sameMs(after.ms, unpaced.ms, 'the next opening');
+  assert.equal(next.book.pace(url), 0);
+});
+
+test('a block that comes back after the pace relaxed is kept and holds for the visit; the next visit starts from it, relaxes it to nothing while the host answers, and the one after is not slowed', async () => {
+  const { rememberedHostPace, rememberedHostPaces } = await import('../assets/js/data/host-link-memory.js');
+  const bytes = pattern(100_000);
+  const origin = 'https://theislab.github.io';
+  const url = `${origin}/cellucid-datasets/anndata/suo.zarr/obsm/X_umap_3d/0.0`;
+  const calm = virtualTime();
+  const empty = await visit(calm, memoryStorage(), origin);
+  const unpaced = await opening(calm, empty.book, empty.link, githubPagesFailing(calm, bytes, []).fetch, url, bytes);
+  const time = virtualTime();
+  const storage = memoryStorage();
+  // Two episodes in one visit: the second once the first one's pace has relaxed.
+  const pages = githubPagesFailing(time, bytes, [{ after: 60, forMs: 8_000 }, { after: 140, forMs: 8_000 }]);
+  const first = await visit(time, storage, origin);
+  await opening(time, first.book, first.link, pages.fetch, url, bytes, 260);
+  const again = first.changes.find(state => state.holds);
+  assert.ok(again !== undefined, 'the second block was met');
+  const before = first.changes[first.changes.indexOf(again) - 1];
+  assert.ok(before.relaxed && !before.kept, 'after the first pace had relaxed, unkept');
+  assert.deepEqual({ kept: again.kept, holds: again.holds }, { kept: true, holds: true });
+  assert.equal(first.changes.at(-1), again, 'held: the answers after it relax it no more');
+  assert.equal(rememberedHostPace(origin, storage), again.paceMs);
+  // The next visit starts from it and measures again: the host answers, so it relaxes to none and its record goes.
+  const second = await visit(time, storage, origin);
+  assert.equal(second.seed.pace.paceMs, again.paceMs);
+  const slowed = await opening(time, second.book, second.link, pages.fetch, url, bytes);
+  assert.ok(slowed.ms > unpaced.ms, 'its first requests are spaced');
+  assert.equal(second.book.pace(url), 0, 'relaxed to none within the opening\'s requests');
+  assert.deepEqual(rememberedHostPaces(storage), [], 'what is kept is what the visit ended at');
+  assert.equal(storage.items.size, 0);
+  // The visit after: as an empty profile's.
+  const third = await visit(time, storage, origin);
+  assert.equal(third.seed.pace, null);
+  sameMs((await opening(time, third.book, third.link, pages.fetch, url, bytes)).ms, unpaced.ms, 'the visit after');
+});
+
+test('no record of a pace binds a later opening: from the slowest kept pace, written with anything beside it, the first opening relaxes it to none and the second takes what an empty profile\'s takes', async () => {
+  const { rememberedHostPaces } = await import('../assets/js/data/host-link-memory.js');
+  const bytes = pattern(100_000);
+  const origin = 'https://theislab.github.io';
+  const url = `${origin}/cellucid-datasets/anndata/suo.zarr/obsm/X_umap_3d/0.0`;
+  const time = virtualTime();
+  const pages = githubPagesFailing(time, bytes, []);
+  const empty = await visit(time, memoryStorage(), origin);
+  const unpaced = await opening(time, empty.book, empty.link, pages.fetch, url, bytes);
+  // A second between requests, and every field a record could be given to hold it there.
+  const storage = memoryStorage();
+  storage.setItem('cellucid:host-pace:v1', JSON.stringify({
+    [origin]: { paceMs: 1000, learntMs: 1e9, blocks: 1e6, blockedAt: Date.now(), holds: true, relaxed: false, version: 1e9, at: Date.now() },
+  }));
+  const first = await visit(time, storage, origin);
+  assert.deepEqual({ paceMs: first.seed.pace.paceMs, kept: first.seed.pace.kept, holds: first.seed.pace.holds, earlier: first.seed.pace.earlier },
+    { paceMs: 1000, kept: true, holds: false, earlier: true }, 'a record says where a visit starts, and nothing more');
+  const slowed = await opening(time, first.book, first.link, pages.fetch, url, bytes);
+  // A window of requests at each pace, each half the one before: twice the first window, about.
+  assert.ok(slowed.ms - unpaced.ms < 2 * PACE_RELAX_ANSWERS * 1000, `the first opening took ${Math.round(slowed.ms - unpaced.ms)} ms longer`);
+  assert.equal(first.book.pace(url), 0);
+  assert.deepEqual(rememberedHostPaces(storage), []);
+  const second = await visit(time, storage, origin);
+  assert.equal(second.seed.pace, null);
+  sameMs((await opening(time, second.book, second.link, pages.fetch, url, bytes)).ms, unpaced.ms, 'the second opening');
+});
+
+test('a pace is one for the site: every realm takes a change another made, the newest standing; only answers a host bearing the pace gives relax it; Forget ends it everywhere', async () => {
+  const time = virtualTime();
+  // Two realms (the page and a reader worker) on one channel.
+  const ends = [{ onmessage: null }, { onmessage: null }];
+  ends[0].postMessage = message => queueMicrotask(() => ends[1].onmessage?.({ data: structuredClone(message) }));
+  ends[1].postMessage = message => queueMicrotask(() => ends[0].onmessage?.({ data: structuredClone(message) }));
+  const [page, worker] = ends.map(channel => createHostBook({ now: time.now, after: time.after, epoch: () => EPOCH + time.now(), channel }));
+  const url = 'https://data.test/store.zarr/x/0';
+  const heard = [];
+  page.watchPace((origin, state) => heard.push({ origin, ...state }));
+  // The worker is seeded with the visit's pace, as an opening seeds it.
+  worker.seedPace(url, { paceMs: 800, kept: true, earlier: true });
+  worker.seedPace(url, { paceMs: 5, kept: false }, 'a realm that knows the host\'s pace takes no other seed');
+  assert.equal(worker.pace(url), 800);
+  const answer = async (book, status = 206, options = {}) => {
+    const answered = await book.admit(url, { burst: true });
+    answered(new Response(null, { status: status === 206 ? 200 : status }), options);
+    await settle();
+  };
+  // Answers that are the host's own failure, or its refusal for a limit, are not answers of a host bearing the pace.
+  const WINDOW = PACE_RELAX_ANSWERS;
+  for (let n = 0; n < WINDOW - 1; n++) await answer(worker);
+  await answer(worker, 503);
+  for (let n = 0; n < WINDOW - 1; n++) await answer(worker);
+  await answer(worker, 429, { limiting: true });
+  assert.equal(worker.pace(url), 800, 'neither window was whole');
+  for (let n = 0; n < WINDOW; n++) await answer(worker);
+  assert.equal(worker.pace(url), 400, 'a window in a row');
+  assert.equal(page.pace(url), 400, 'told to the page');
+  assert.deepEqual({ origin: heard.at(-1).origin, paceMs: heard.at(-1).paceMs, kept: heard.at(-1).kept, relaxed: heard.at(-1).relaxed },
+    { origin: 'https://data.test', paceMs: 400, kept: true, relaxed: true });
+  // The page's own requests are spaced by it, and nobody is told of a wait the host did not name.
+  const waits = [];
+  const sentAt = [];
+  for (let n = 0; n < 3; n++) {
+    const answered = await page.admit(url, { onWait: wait => waits.push(wait) });
+    sentAt.push(time.now());
+    answered(new Response(null, { status: 200 }));
+  }
+  assert.deepEqual([sentAt[1] - sentAt[0], sentAt[2] - sentAt[1]], [400, 400]);
+  assert.deepEqual(waits, []);
+  await settle();
+  // An opening's requests are spread over the realms: a step one realm relaxed the pace by leaves the
+  // other's count of answers standing, so a step takes a window of answers in one realm, not in each.
+  for (let n = 0; n < WINDOW - 1; n++) await answer(worker);
+  assert.equal(worker.pace(url), 400);
+  for (let n = 0; n < WINDOW - 3; n++) await answer(page);
+  assert.equal(page.pace(url), 200, 'the page\'s window of answers since the pace was 400 ms');
+  assert.equal(worker.pace(url), 200);
+  await answer(worker);
+  assert.equal(worker.pace(url), 100, 'the worker\'s');
+  assert.equal(page.pace(url), 100);
+  // Forget, on the page: gone in both realms, and a block after it is a first one again.
+  page.forgetPace(url);
+  await settle();
+  assert.equal(page.pace(url), 0);
+  assert.equal(worker.pace(url), 0);
+  assert.deepEqual({ forgotten: heard.at(-1).forgotten, paceMs: heard.at(-1).paceMs }, { forgotten: true, paceMs: 0 });
+  assert.deepEqual({ kept: worker.paceState(url).kept, relaxed: worker.paceState(url).relaxed, earlier: worker.paceState(url).earlier }, { kept: false, relaxed: false, earlier: false });
+  // Forget from a realm that knows fewer changes than the others (a tab opened later) still ends it everywhere.
+  worker.seedPace('https://late.test/a', { paceMs: 900, kept: true, earlier: true, version: 7 });
+  page.forgetPace('https://late.test/a');
+  await settle();
+  assert.equal(worker.pace('https://late.test/a'), 0);
 });
 
 // A link that drops for a few seconds while Suo opens from GitHub Pages
 // (requests failing at once: net::ERR_INTERNET_DISCONNECTED) must not teach theislab.github.io a block
-// pace (Suo would grow at 70 KB/s over a fast link: "limits how many requests it answers: the next
-// go in 2.4 s"), kept for a day.
+// pace (Suo would grow at 70 KB/s over a fast link, its requests 2.4 s apart).
 function droppingLink(time, bytes, { dropAt = 20, dropMs = 5_000, roundTripMs = 100, failAfterMs = 0 } = {}) {
   let downUntil = -Infinity;
   const link = { times: [], drops: 0, isDown: () => time.now() < downUntil };
@@ -639,7 +875,7 @@ test('requests lost on this side of the link (an instant failure, or this comput
     const online = offlineWhileDown ? () => !link.isDown() : () => true;
     const book = createHostBook({ now: time.now, after: time.after, epoch: () => EPOCH + time.now(), online });
     const learnt = [];
-    book.watchPace((origin, paceMs) => learnt.push(paceMs));
+    book.watchPace((origin, state) => learnt.push(state.paceMs));
     const meter = new LinkMeter(REMOTE_POLICY, { clock: time.now, after: time.after });
     const source = httpByteSource({ url, size: bytes.length }, { fetch: link.fetch, hosts: book });
     for (let i = 0; i < 60; i++) {

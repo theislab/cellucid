@@ -89,7 +89,8 @@ import { MatrixMarketError } from '../../../formats/text/matrix-market-entries.j
 import { writeModel } from './anndata-model.js';
 import { RObjectRefusal, noEmbeddingRefusal } from './refusals.js';
 import { transcodeOnce } from './session.js';
-import { THIS_TAB, findKeptStores, makeRoomForRetry, openTranscodeSpace } from './space.js';
+import { THIS_TAB, findKeptStores, openTranscodeSpace } from './space.js';
+import { makeRoom } from '../../kept/room.js';
 import { keptAbout } from './kept-format.js';
 import { entriesFromJson, entriesToJson, keptStore } from './kept-store.js';
 import { cellPriority, matrixInOrder } from './priority.js';
@@ -841,7 +842,7 @@ async function readShare(rows, options) {
   } catch (error) {
     if (error?.details?.reason !== 'storage-full' || options.memory) throw error;
     const deficit = Number.isFinite(error.details.written) ? error.details.written : Infinity;
-    if (await makeRoomForRetry(options.environment, deficit) === 0) throw error;
+    if (await makeRoom(options.environment, Math.max(1, deficit)) === 0) throw error;
     return readShareOnce(rows, options);
   }
 }

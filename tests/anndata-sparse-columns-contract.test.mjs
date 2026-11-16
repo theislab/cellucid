@@ -12,7 +12,7 @@ import './helpers/anndata-reader-in-process.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { geneSampleOf } from '../assets/js/app/analysis/compute/gene-statistics.js';
+import { geneSampleOf } from '../assets/js/app/analysis/operations/gene-statistics.js';
 import { readCellSubset, openMatrixColumns, openMatrixRows } from '../assets/js/data/anndata/matrix-access.js';
 import { ZARR_FORMAT } from '../assets/js/data/anndata/elements.js';
 import { createColumnStoreFactory, sparseColumnOf, sparseColumnOfDense } from '../assets/js/data/sparse-column-index.js';

@@ -15,16 +15,16 @@
  */
 
 import { FormBasedAnalysisUI } from './base/form-based-analysis.js';
-import { GenesPanelController, GROUP_ID_PREFIX, POOLED_GROUP_ID } from '../../genes-panel/genes-panel-controller.js';
+import { GenesPanelController } from '../../genes-panel/genes-panel-controller.js';
 import { markerMatrix } from '../../genes-panel/expression-matrix-builder.js';
 import { MARKER_DISPLAY_KEYS, markerDisplayOf, rankGroupGenes, selectMarkers } from '../../genes-panel/marker-selection.js';
 import { HoverContext } from '../components/hover-context.js';
 import { PlotRegistry } from '../../shared/plot-registry-utils.js';
 import { downloadCSV } from '../../shared/analysis-utils.js';
 import { downloadBlob } from '../../../utils/download.js';
-import { geneNameColumns, toCSVCell } from '../../compute/csv-export.js';
-import { getComputeManager } from '../../compute/compute-manager.js';
-import { OperationType } from '../../compute/operations.js';
+import { geneNameColumns, toCSVCell } from '../../operations/csv-export.js';
+import { getComputeManager } from '../../operations/compute-manager.js';
+import { OperationType } from '../../operations/operations.js';
 import { DEFAULTS } from '../../genes-panel/constants.js';
 import { MARKER_OPTIONS } from '../../options/marker-options.js';
 import { HEATMAP_VIEW_CHOICES, HEATMAP_VIEW_KEYS, HEATMAP_VIEW_SWITCHES, MARKER_SHOW_CHOICES } from '../../options/analysis-views.js';
@@ -35,7 +35,7 @@ import {
   createResultEnvelope,
   readResultEnvelope,
   requireDatasetGenes,
-  requireDatasetVariable
+  requireResultGroups
 } from '../../shared/analysis-result-session.js';
 import { formatBytes, formatDuration, formatCount, formatCountOf, formatPValue } from '../../../../utils/format-units.js';
 import { MARKER_RESULT_BYTES_PER_GROUP_GENE } from '../../genes-panel/marker-discovery-engine.js';
@@ -46,8 +46,6 @@ import { describeValues, isValuesRecord, transformWords } from '../../../../data
 import { copyText } from '../../../utils/clipboard.js';
 import { loadAppCode } from '../../../app-code.js';
 
-/** A marker group in a session: its category, by value. */
-const GROUP_KEY_PREFIX = 'category:';
 /** The description of a marker gene set, in a GMT file and to a notebook. */
 const MARKER_GENE_SET_DESCRIPTION = 'Cellucid marker genes';
 
@@ -222,7 +220,8 @@ export class GenesPanelUI extends FormBasedAnalysisUI {
   /** Describe the groups of the chosen field in the chosen cells (async), then redraw. */
   _loadGroups(record) {
     const key = this._groupKey(record);
-    if (this._groupState.pending === key || record.groupBy === '') return;
+    // A field the dataset no longer holds has no groups to read (Run says it is gone, `_goneReason`).
+    if (this._groupState.pending === key || record.groupBy === '' || !this._datasetHolds('obs', record.groupBy)) return;
     // A read that failed for these groups is not retried on every redraw (it
     // posted its error each time): the next option, cells or highlight
     // change reads again (`_handleOptionsChanged`).
@@ -1094,11 +1093,6 @@ export class GenesPanelUI extends FormBasedAnalysisUI {
   }
 
   /**
-   * The shown result for a session: the run's full statistics (typed
-   * columns), its groups named by category value, and its metadata. The
-   * shown markers, heatmap and clustering are rebuilt from them.
-   */
-  /**
    * The top `top` markers of each group, as an agent reads the result
    * (`describeResult`).
    * @override
@@ -1150,26 +1144,27 @@ export class GenesPanelUI extends FormBasedAnalysisUI {
     };
   }
 
+  /**
+   * The shown result for a session: the run's full statistics (typed
+   * columns) with its groups as the run named them, and its metadata. The
+   * shown markers, heatmap and clustering are rebuilt from them. Nothing is
+   * read from the column: the result is the groups it ran on.
+   */
   _exportResult() {
     const result = this._lastResult;
     if (!result?.stats) return null;
     const { stats, metadata } = result;
-    const categories = requireDatasetVariable(this.dataLayer, 'categorical_obs', metadata.groupBy, 'The marker genes result').categories;
-    const keyOf = groupId => {
-      if (groupId === POOLED_GROUP_ID) return groupId;
-      const code = Number(groupId.slice(GROUP_ID_PREFIX.length));
-      if (!groupId.startsWith(GROUP_ID_PREFIX) || !Number.isSafeInteger(code) || code >= categories.length) {
-        throw new RangeError(`Marker group "${groupId}" names no category of "${metadata.groupBy}"`);
-      }
-      return GROUP_KEY_PREFIX + JSON.stringify(categories[code]);
-    };
     const { tuning: _tuning, ...kept } = stats;
-    return createResultEnvelope('markers', {
-      stats: { ...kept, groups: stats.groups.map(group => ({ ...group, groupId: keyOf(group.groupId) })) },
-      metadata
-    });
+    return createResultEnvelope('markers', { stats: kept, metadata });
   }
 
+  /**
+   * Restore a result written by `exportResult()`, with the groups it ran
+   * on: the column it grouped by is not asked for (`requireResultGroups`).
+   * Refused when it names a gene the open dataset lacks.
+   * @param {null|Object} envelope
+   * @returns {Promise<void>}
+   */
   async importResult(envelope) {
     if (envelope === null) {
       await this._discardFormResult();
@@ -1185,18 +1180,7 @@ export class GenesPanelUI extends FormBasedAnalysisUI {
     ) {
       throw new TypeError('A marker genes result must hold its statistics and metadata');
     }
-    requireDatasetVariable(this.dataLayer, 'categorical_obs', metadata.groupBy, 'The marker genes result');
-    await this.dataLayer.ensureObsFieldLoaded(metadata.groupBy);
-    const categories = this.dataLayer.getVariableInfo('categorical_obs', metadata.groupBy)?.categories ?? [];
-    const codeOf = new Map(categories.map((category, code) => [JSON.stringify(category), code]));
-    for (const group of stats.groups) {
-      if (group.groupId === POOLED_GROUP_ID) continue;
-      const code = codeOf.get(group.groupId.slice(GROUP_KEY_PREFIX.length));
-      if (!group.groupId.startsWith(GROUP_KEY_PREFIX) || code === undefined) {
-        throw new Error(`The marker genes result names category ${group.groupId.slice(GROUP_KEY_PREFIX.length)}, which field "${metadata.groupBy}" lacks`);
-      }
-      group.groupId = GROUP_ID_PREFIX + code;
-    }
+    requireResultGroups(stats.groups, group => group?.groupId, 'The marker genes result');
     await requireDatasetGenes(this.dataLayer, stats.genes, 'The marker genes result', metadata.matrix);
     const result = await this._buildResult(stats, metadata, this._requireOptions());
     await this._restoreAnalysisResult(result, envelope.provenance);

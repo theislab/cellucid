@@ -18,6 +18,7 @@ import { settingsActions } from './settings.js';
 import { layoutActions } from './layout.js';
 import { readActions } from './reads.js';
 import { analysisActions } from './analysis.js';
+import { computeActions } from './compute.js';
 import { datasetActions } from './datasets.js';
 import { storedActions } from './stored.js';
 import { exportActions } from './exports.js';
@@ -36,6 +37,7 @@ export const ACTION_DEFINITIONS = Object.freeze([
   ...layoutActions,
   ...readActions,
   ...analysisActions,
+  ...computeActions,
   ...datasetActions,
   ...storedActions,
   ...exportActions,

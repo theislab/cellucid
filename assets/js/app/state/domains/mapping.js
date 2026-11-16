@@ -18,6 +18,14 @@
  * value is named by original position (`cell-positions.js`), so it applies to the
  * cells that are open.
  *
+ * A step that followed the mapping for some of what it read (a computation
+ * whose input was left to the mapped latent space, neighbor graph or
+ * expression matrix) is compared by those roles alone (`partRead`, `part`):
+ * it says them in its outcome's `followed`, the mapping's keys it read, one
+ * word each, separated by spaces (`MAPPING_ROLES`: "knn latent"). Another
+ * role changing since (an embedding turned on) leaves it up to date. A step
+ * that says none is compared by the whole mapping.
+ *
  * @module app/state/domains/mapping
  */
 
@@ -27,10 +35,46 @@ import { requireExpressionTransform } from '../../../data/expression-transform.j
 import { NO_DATASET_LABEL } from '../../ui/no-dataset.js';
 
 /**
+ * The keys of a data mapping a step can follow, in the order a step's
+ * `followed` is read in: one word each, so a step says them as one scalar
+ * of its outcome.
+ */
+export const MAPPING_ROLES = Object.freeze(['embeddings', 'knn', 'modality', 'geneNames', 'expression', 'log1p', 'highlyVariable', 'latent', 'vectorFields']);
+
+/**
+ * Which roles of the mapping a step followed: `{roles: [...]}` from its
+ * outcome's `followed`, in `MAPPING_ROLES` order whatever order it said
+ * them in; undefined (the whole mapping) for a step that names none.
+ * @param {{outcome: {followed?: unknown}|null}} of
+ */
+export function mappingPartRead(of) {
+  const followed = of.outcome?.followed;
+  if (typeof followed !== 'string') return undefined;
+  const said = new Set(followed.split(' ').filter(word => word !== ''));
+  const unknown = [...said].filter(word => !MAPPING_ROLES.includes(word));
+  if (unknown.length > 0) throw new RangeError(`A step followed the data mapping's ${unknown.join(', ')}, which a data mapping does not have.`);
+  const roles = MAPPING_ROLES.filter(role => said.has(role));
+  return roles.length === 0 ? undefined : { roles };
+}
+
+/**
+ * Those roles of a mapping: what it names for each (null for a role it does
+ * not hold); undefined for no mapping.
+ * @param {object|null|undefined} value
+ * @param {{roles: string[]}} which
+ */
+export function mappingPart(value, which) {
+  if (value === null || value === undefined) return undefined;
+  return Object.fromEntries(which.roles.map(role => [role, value[role] ?? null]));
+}
+
+/**
  * @param {{state: object, refreshUi: () => void}} options
  */
 export function createMappingDomain({ state, refreshUi }) {
   return {
+    partRead: mappingPartRead,
+    part: mappingPart,
     capture() {
       const mapping = state.getDataMapping();
       return mapping === null ? null : structuredClone(mapping);

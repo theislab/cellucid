@@ -18,6 +18,21 @@
  * record of its own (`turns.js`); an agent whose branch the person left
  * mid-turn is refused (`moved`).
  *
+ * **An action that prepares** (`prepares`, `dispatcher.js`) is recorded in
+ * two parts. At its plan the recorder takes a **reading** (`reading`): the
+ * hash of each input it declares as shown then, narrowed to those its plan
+ * read, and the time. Its long work then holds nothing of the history, so
+ * the person acts, undoes, redoes and branches meanwhile. When it lands the
+ * step is added at the head as it is then, with the reading as its inputs
+ * and the time since the plan as its duration; an input changed meanwhile
+ * makes it stale from the start, naming the step that changed it. A reading
+ * keeps its values in the pool until it is released (`release`).
+ *
+ * **A chain** of required actions (`meta.chain`) records a step per action.
+ * Consecutive steps of one chain, on one branch, by the person, are put in
+ * one group named by the action that required them; a step of a chain says
+ * what it was for in its label.
+ *
  * **Paused** (`Tracker.paused`): changes apply and make no step;
  * the draft of what differs from the head is kept on the tracker (the
  * autosave keeps it); resuming adds one squashed step for it. A move while
@@ -49,13 +64,13 @@
  * @module app/history/history
  */
 
-import { DOMAIN_IDS, REREADING_DOMAINS, domainName, withDerivedDomains } from '../actions/domains.js';
+import { DOMAIN_IDS, PER_VIEW_DOMAINS, REREADING_DOMAINS, domainName, withDerivedDomains } from '../actions/domains.js';
 import { ActionRefused } from '../actions/dispatcher.js';
 import { ParamsNotUpgradable, outsideActOf, upgradeParams } from '../actions/catalog.js';
 import { abortReason, isCancellation, onAbort, throwIfAborted } from '../../utils/abort.js';
 import { formatCountOf } from '../../utils/format-units.js';
 import {
-  createBy, createStep, HISTORY_ID_PATTERNS, HISTORY_SENTENCES, idNumber, idOf, nameKey, OUTSIDE_CHANGE_TYPE,
+  createBy, createGroup, createStep, HISTORY_ID_PATTERNS, HISTORY_SENTENCES, idNumber, idOf, nameKey, nameProblem, OUTSIDE_CHANGE_TYPE,
   HistoryModelError, knownDomainsOnly, sameBy, squashedLabel, suffixedName, validateHistory, validateTracker,
 } from './model.js';
 import {
@@ -66,11 +81,14 @@ import { activeBranchAt, branchForNewStep, branchNamed, checkedName, placeStep, 
 import { beginEdit, commitEdit, membershipStepIds, rollbackEdit } from './journal.js';
 import { bindingRefusal, byOfMeta, noteTurnOutside, noteTurnStep, turnUndoPlan } from './turns.js';
 import { readsOf, staleOnPath } from './provenance.js';
+import { createParts } from './parts.js';
+import { everyStep } from './step-records.js';
 import { searchSteps } from './search.js';
-import { createValuePool, hashValue } from './value-pool.js';
+import { HistoryValueUnreadable, createValuePool, hashShape, shapeArrays } from './value-pool.js';
 import { createDeleteRestore } from './delete-restore.js';
 import { createHistoryActions } from './actions.js';
-import { isReplayable, mapParams, namesCells, stepParamsIn } from './replay.js';
+import { arraysNamed } from '../actions/param-names.js';
+import { arraysOfOutcome, isReplayable, mapParams, mappingWithArrays, namesCells, stepParamsIn } from './replay.js';
 import { quoteName } from '../actions/targets/names.js';
 import { viewLabelsInValue, viewNameInValue } from '../actions/targets/views.js';
 import { sameValue } from '../state/domains/same-value.js';
@@ -79,13 +97,20 @@ import { onNextMacrotask } from '../../utils/yield-macrotask.js';
 import { createListenerSet } from '../../utils/listener-set.js';
 import { promiseWithResolvers } from '../../utils/promise-resolvers.js';
 
-/** Keep only what a timeline needs of an outcome (counts, names), never arrays of cells. */
+/**
+ * Keep only what a timeline needs of an outcome (counts, names), never arrays
+ * of cells: its scalars, and `arrays`, the stored arrays the step made, each
+ * by its slot and key (`replay.js` `arraysOfOutcome`: a replay compares them
+ * with the keys it made here).
+ */
 function summarizeOutcome(outcome) {
   if (outcome === null || outcome === undefined || typeof outcome !== 'object') return null;
   const out = {};
   for (const [key, value] of Object.entries(outcome)) {
     if (value === null || ['string', 'number', 'boolean'].includes(typeof value)) out[key] = value;
   }
+  const arrays = arraysOfOutcome(outcome);
+  if (arrays !== null) out.arrays = arrays;
   return Object.keys(out).length ? out : null;
 }
 
@@ -122,7 +147,10 @@ export function renamedIds(value, names) {
  *   recordNewTrackers?: () => boolean,
  *   person?: () => (string|null),
  *   openSaved?: ((id: string) => Promise<object>)|null,
- * }} options - `offDomains`: the domains History settings switched off (camera, layout); `recordNewTrackers`:
+ *   reapplyMs?: (type: string) => (number|null),
+ * }} options - `reapplyMs`: what applying a recorded step of an action again in its place costs where that is not
+ *   what the step took when it was recorded (an action that prepares finds its result, its long work not done
+ *   again), or null; `offDomains`: the domains History settings switched off (camera, layout); `recordNewTrackers`:
  *   Settings › Record history for new datasets; `person`: the name the person chose to record, or null;
  *   `openSaved`: the source of a saved state of this browser (`autosave.js` `openSavedState`), for `history.replay`;
  *   `nextTask`: run a function in the page's next task (what tells one gesture's events, fired in one
@@ -131,7 +159,7 @@ export function renamedIds(value, names) {
 export function createHistory({
   dispatcher, domains, dataset, newTrackerId, now = () => Date.now(), pool = createValuePool(),
   offDomains = () => [], recordNewTrackers = () => true, person = () => null, openSaved = null,
-  nextTask = onNextMacrotask,
+  nextTask = onNextMacrotask, reapplyMs = () => null,
 }) {
   if (typeof newTrackerId !== 'function') throw new TypeError('The history needs newTrackerId()');
   const catalog = dispatcher.catalog;
@@ -198,6 +226,22 @@ export function createHistory({
    * the pool, so a gesture of 200 changes keeps one value.
    */
   let gesture = { step: null, owned: new Set() };
+  /**
+   * The readings open now (`recorder.reading`): the inputs an action that
+   * prepares read at its plan, each until it is released. Their values are
+   * held one by one, as what is shown is (`readByWork`): the work between a
+   * plan and its landing takes minutes, and holding the pool whole
+   * (`pool.hold`) would keep every value released meanwhile.
+   */
+  const openReadings = new Set();
+  /**
+   * The last step recorded for a chain of required actions (`meta.chain`):
+   * `{id, tracker, step, group}`, `group` the group the chain made (null
+   * before its second step); null once any other step was recorded.
+   */
+  let chainTail = null;
+  /** Which part of a value a step made or read, and whether two values hold it the same (`parts.js`). */
+  const parts = createParts({ domains, pool, catalog });
   const listeners = createListenerSet('the history');
   let destroyed = false;
   /** Stops keeping what turns do outside the state (set once the history listens). */
@@ -247,9 +291,24 @@ export function createHistory({
    * `canonicalFieldOverlays`), or null when it holds none.
    */
   function userFieldNames(overlays) {
-    const value = overlays === undefined || overlays === null ? null : pool.get(overlays);
+    const value = overlays === undefined || overlays === null ? null : pool.shape(overlays);
     const ids = Array.isArray(value?.userFields) ? value.userFields.map(item => item.id) : [];
     return ids.length === 0 ? null : new Map(ids.map((id, index) => [id, `user_${index + 1}`]));
+  }
+
+  /**
+   * A value in its canonical form (`canonicalOf` is its hash): what a delete
+   * compares a part of (`delete-restore.js`). Made from the value's shape
+   * (`value-pool.js`): a comparison reads no array, so none is read back
+   * from storage for it.
+   */
+  function canonicalValue(domain, hash, overlays = undefined) {
+    let value = pool.shape(hash);
+    if (!domains.has(domain)) return value;
+    const owner = domains.owner(domain);
+    const names = domain === 'field-overlays' ? null : userFieldNames(overlays);
+    if (typeof owner.canonical === 'function') value = owner.canonical(value);
+    return names === null ? value : renamedIds(value, names);
   }
 
   /**
@@ -269,10 +328,7 @@ export function createHistory({
     const key = `${domain}\u0000${hash}\u0000${names === null ? '' : overlays}`;
     let out = canonicalHashes.get(key);
     if (out === undefined) {
-      let value = pool.get(hash);
-      if (typeof owner.canonical === 'function') value = owner.canonical(value);
-      if (names !== null) value = renamedIds(value, names);
-      out = await hashValue(value);
+      out = await hashShape(canonicalValue(domain, hash, overlays));
       canonicalHashes.set(key, out);
     }
     return out;
@@ -293,12 +349,49 @@ export function createHistory({
     return [...Object.values(step.before), ...Object.values(step.after), ...Object.entries(step.reads).filter(([key]) => key !== 'history').map(([, hash]) => hash)];
   }
 
-  /** Drop the values a capture made that nothing holds any more (shown, the head, the paused draft in use). */
+  /**
+   * The values work under way read and has not recorded yet: the inputs of
+   * each open reading and of each action being recorded. Its step will name
+   * them (`Step.reads`), so each stays in the pool until that work is
+   * recorded or ends, whatever replaces it in what is shown meanwhile.
+   */
+  function readByWork() {
+    const out = new Set();
+    const add = reads => {
+      for (const [input, hash] of Object.entries(reads ?? {})) if (input !== 'history') out.add(hash);
+    };
+    for (const reading of openReadings) add(reading.reads);
+    for (const token of openTokens) add(token.reads);
+    return out;
+  }
+
+  // What shown state uses, which the pool never moves out of memory (`value-pool.js`): what is shown, the
+  // head's values, the paused draft in use, what work under way read, and captures no record took yet.
+  pool.shownBy(() => [
+    ...Object.values(shown), ...Object.values(headValues), ...Object.values(active?.paused?.draft ?? {}), ...readByWork(), ...transient,
+  ]);
+
+  /**
+   * The parameters of actions being recorded, as the pool keeps them (their
+   * shapes): the arrays they name stay in the pool until the step that
+   * names them is recorded (`prune`).
+   */
+  const paramsByWork = new Set();
+
+  /** `params` as a step records them: their typed arrays kept by the pool, named by digest (`value-pool.js` `keepParams`). */
+  async function keptParams(params) {
+    const [kept] = await pool.keepParams([params]);
+    return kept;
+  }
+
+  /** Drop the values a capture made that nothing holds any more (shown, the head, the paused draft in use, what work under way read). */
   function sweep() {
+    // What was shown until now may be an earlier step's alone from here on: the pool may move its arrays out.
+    pool.shownChanged();
     if (transient.size === 0) return;
     // The paused draft is what is shown against the head: kept current before it is read.
     if (active !== null && active.paused !== null) notePaused(active);
-    const held = new Set([...Object.values(shown), ...Object.values(headValues), ...Object.values(active?.paused?.draft ?? {})]);
+    const held = new Set([...Object.values(shown), ...Object.values(headValues), ...Object.values(active?.paused?.draft ?? {}), ...readByWork()]);
     for (const hash of [...transient]) {
       if (held.has(hash)) continue;
       transient.delete(hash);
@@ -328,12 +421,55 @@ export function createHistory({
    * replaced, still ends it whole. Not given (a move), one failure ends it.
    */
   async function putBack(target, signal, { heavy = exclusiveHeavy, failed = null } = {}) {
+    const restored = [];
+    let failure = null;
+    // The values put back, and what is shown until each is (an owner that refuses is given it again), are in
+    // memory for the pass: one the pool keeps in storage is read back first.
+    let loaded = () => {};
+    try {
+      loaded = await pool.load([...Object.values(target), ...Object.values(shown)]);
+      await putBackEach(target, signal, { heavy, failed, restored });
+    } catch (error) {
+      // A value storage no longer gives back refuses the move in words a person reads; what was shown stays.
+      failure = { error: error instanceof HistoryValueUnreadable ? Object.assign(new ActionRefused(error.message, { code: 'unavailable' }), { cause: error }) : error };
+    } finally {
+      loaded();
+    }
+    // Every domain is back (or this pass ended on one): an owner that kept what the value it left
+    // named until now drops it (`domains.js`, `settle`). After a failure too: the caller's own
+    // restore of what was shown passes over a domain that already shows it.
+    if (!destroyed && restored.length > 0) {
+      try {
+        await domains.settle(restored);
+      } catch (error) {
+        if (failure === null) failure = { error };
+        else if (failure.error !== null && typeof failure.error === 'object') failure.error.settleError ??= error;
+      }
+      // What a settled owner dropped may have been named by a domain this pass did not put back (one switched
+      // off, one whose restore failed): what follows a settled domain is captured again, as after its restore.
+      const settled = restored.filter(id => typeof domains.owner(id).settle === 'function');
+      if (!destroyed && settled.length > 0) {
+        try {
+          shown = { ...shown, ...await capture(withDerivedDomains(settled)) };
+        } catch (error) {
+          if (failure === null) failure = { error };
+        }
+      }
+    }
+    if (failure !== null) throw failure.error;
+    // Stopped while its last domain was put back: the caller puts back what was shown.
+    throwIfAborted(signal);
+  }
+
+  /** `putBack`'s pass over the domains; `restored` gathers each domain whose owner was asked to restore. */
+  async function putBackEach(target, signal, { heavy, failed, restored }) {
     const valueOf = id => (Object.hasOwn(target, id) ? pool.get(target[id]) : undefined);
     for (const id of orderedDomains(Object.keys(target))) {
       if (shown[id] === target[id]) continue;
       if (destroyed) throw new Error('The dataset was replaced; its history no longer applies');
       throwIfAborted(signal);
       const was = shown[id];
+      restored.push(id);
       try {
         await domains.owner(id).restore(pool.get(target[id]), { signal, heavy, target: valueOf });
       } catch (error) {
@@ -357,8 +493,6 @@ export function createHistory({
       // Captured again: the domain, the domains that follow it, or every domain after one that reads the dataset again.
       shown = { ...shown, ...await capture(REREADING_DOMAINS.includes(id) ? DOMAIN_IDS : withDerivedDomains([id])) };
     }
-    // Stopped while its last domain was put back: the caller puts back what was shown.
-    throwIfAborted(signal);
   }
 
   /**
@@ -581,6 +715,7 @@ export function createHistory({
     if (step.by.turn !== null && parentStep.group !== null && parentStep.by.turn === step.by.turn && parentStep.branch === step.branch) {
       step.group = parentStep.group;
     }
+    chainTail = chainStep(tracker, step, parentStep, meta?.chain ?? null);
     insertStep(tracker, step);
     tracker.nextStep = idNumber(id) + 1;
     // The step holds its values now; a gesture's first after-values are its own (a merge may replace them).
@@ -597,6 +732,47 @@ export function createHistory({
     }
     notify('step', { tracker: tracker.id, step: id, steps: [id, step.parent], branch: step.branch, sentence: where.sentence });
     return step;
+  }
+
+  /**
+   * Put a chain's step in its chain's group, and answer the chain's tail from
+   * here on (null for a step of no chain). A step of a chain that comes right
+   * after the chain's previous step, on the same branch, by the person, joins
+   * that step's group; the chain's second step makes the group, named by the
+   * action that required them (`chain.of`). A group is consecutive steps of
+   * one branch and holds whole turns (`model.js`), so a step the person's own
+   * act came before, a step on another branch (the person moved meanwhile),
+   * and a step of an agent's turn or of a replay stand alone: each says what
+   * it was for in its label (`recordAction`).
+   *
+   * @param {object} tracker
+   * @param {object} step - not yet in the tracker
+   * @param {object} parentStep - the head it is added after
+   * @param {{id: string, of: string}|null} chain
+   */
+  function chainStep(tracker, step, parentStep, chain) {
+    if (chain === null) return null;
+    const tail = { id: chain.id, tracker, step: step.id, group: null };
+    const follows = chainTail !== null && chainTail.id === chain.id && chainTail.tracker === tracker && chainTail.step === parentStep.id
+      && parentStep.branch === step.branch && step.by.origin === 'user' && step.group === null && parentStep.group === chainTail.group;
+    if (!follows) return tail;
+    if (chainTail.group === null) {
+      const title = catalog.has(chain.of) ? catalog.get(chain.of).title : chain.of;
+      const name = suffixedName(title, 'again', [...tracker.groups.values()].map(group => group.name));
+      if (nameProblem('group', name) !== null) return tail;
+      const groupId = idOf('group', tracker.nextGroup);
+      tracker.groups.set(groupId, createGroup({ id: groupId, name, createdAt: step.at, by: { ...step.by } }));
+      tracker.nextGroup++;
+      parentStep.group = groupId;
+    }
+    step.group = parentStep.group;
+    return { ...tail, group: step.group };
+  }
+
+  /** `label` saying what a required action's step was for ("Built the graph, for Clusters"); any other step's as it is. */
+  function labelInChain(label, definition, meta) {
+    const of = meta.chain?.of ?? null;
+    return of === null || of === definition.type || !catalog.has(of) ? label : `${label}, for ${catalog.get(of).title}`;
   }
 
   function squashedText(squashed, touches) {
@@ -648,7 +824,7 @@ export function createHistory({
    * and it changed some of them, not all (with several views, "Colored
    * by gene Sox9" in the history and the methods text must say which
    * panel it changed). The views are found from what changed: each touched
-   * per-view domain (an owner with `readPart`) compared view by view, and
+   * per-view domain (`PER_VIEW_DOMAINS`) compared view by view, and
    * named as the Compare views list names them (`viewNameInValue`, with a
    * view's label). A label that names a view already, a step that keeps or
    * removes views (the count changes) and a domain of another shape are left
@@ -661,15 +837,16 @@ export function createHistory({
    */
   function labelWithViews(label, touches, before, after) {
     if (/\bView \d+\b|\blive view\b/.test(label)) return label;
+    // Shapes: which views differ is told from the values' structure, an array by its digest.
     const viewsHash = after.views ?? before.views;
-    const views = viewsHash !== undefined && pool.has(viewsHash) ? pool.get(viewsHash) : null;
+    const views = viewsHash !== undefined && pool.has(viewsHash) ? pool.shape(viewsHash) : null;
     const count = Array.isArray(views?.views) ? views.views.length : 0;
     if (count < 2) return label;
     const changed = new Set();
     for (const id of touches) {
-      if (id === 'views' || !domains.has(id) || typeof domains.owner(id).readPart !== 'function') continue;
-      const a = before[id] !== undefined && pool.has(before[id]) ? pool.get(before[id]) : null;
-      const b = after[id] !== undefined && pool.has(after[id]) ? pool.get(after[id]) : null;
+      if (!PER_VIEW_DOMAINS.includes(id)) continue;
+      const a = before[id] !== undefined && pool.has(before[id]) ? pool.shape(before[id]) : null;
+      const b = after[id] !== undefined && pool.has(after[id]) ? pool.shape(after[id]) : null;
       if (!Array.isArray(a?.views) || !Array.isArray(b?.views) || a.views.length !== b.views.length || b.views.length !== count) return label;
       for (let i = 0; i < count; i++) if (!sameValue(a.views[i], b.views[i])) changed.add(i);
     }
@@ -682,7 +859,7 @@ export function createHistory({
     return `${label} in ${listed}`;
   }
 
-  async function recordAction(tracker, { definition, params, meta, after, outcome, reads, startedAt, observed = false, unrecorded = /** @type {(why: 'paused'|'unchanged'|'off'|'retracted') => void} */ (() => {}) }) {
+  async function recordAction(tracker, { definition, params, kept, meta, after, outcome, reads, startedAt, observed = false, unrecorded = /** @type {(why: 'paused'|'unchanged'|'off'|'retracted') => void} */ (() => {}) }) {
     const offIds = new Set(off());
     shown = { ...shown, ...after };
     const by = byOfMeta(meta, person());
@@ -701,7 +878,7 @@ export function createHistory({
       if (observed && key !== null && coalesceStep === head.id && head.coalesceKey === key && head.kind === 'action'
         && sameBy(head.by, byOfMeta(meta, person())) && holdsShown(head, definition.touches)) {
         const at = now();
-        head.params = params;
+        head.params = kept;
         head.code = codeOf(definition, params);
         head.label = labelWithViews(definition.describe(params, outcome), head.touches, head.before, head.after);
         head.outcome = summarizeOutcome(outcome) ?? head.outcome;
@@ -724,8 +901,8 @@ export function createHistory({
     const values = { ...after, ...offNow };
     const at = now();
     const fields = {
-      kind: 'action', type: definition.type, params, v: definition.version, code: codeOf(definition, params),
-      label: labelWithViews(definition.describe(params, outcome), touches, headValues, values),
+      kind: 'action', type: definition.type, params: kept, v: definition.version, code: codeOf(definition, params),
+      label: labelInChain(labelWithViews(definition.describe(params, outcome), touches, headValues, values), definition, meta),
       by, at, until: at, ms: Math.max(0, at - startedAt), touches,
       before: Object.fromEntries(touches.map(id => [id, headValues[id]])),
       after: Object.fromEntries(touches.map(id => [id, values[id]])),
@@ -782,16 +959,27 @@ export function createHistory({
     if (owned !== null) {
       // The values of the gesture this merge replaced, which nothing else holds, go.
       const still = new Set([...Object.values(head.before), ...Object.values(head.after), ...Object.values(shown), ...Object.values(headValues)]);
-      for (const hash of replaced) {
-        if (!owned.has(hash) || still.has(hash)) continue;
-        owned.delete(hash);
-        pool.release(hash);
-      }
+      dropOwned(owned, replaced, still);
     }
     const turn = head.by.turn === null ? null : tracker.turns.get(head.by.turn);
     if (turn) turn.endedAt = head.until;
     notify('step', { tracker: tracker.id, step: head.id, steps: [head.id], branch: head.branch });
     return head;
+  }
+
+  /**
+   * Let go of the values of `hashes` a gesture alone made (`owned`) that
+   * nothing in `still` holds. One that work under way read (`readByWork`) is
+   * left to the sweep instead: the step that work records names it, and the
+   * sweep after it drops it when no step took it.
+   */
+  function dropOwned(owned, hashes, still) {
+    const read = readByWork();
+    for (const hash of hashes) {
+      if (!owned.has(hash) || still.has(hash)) continue;
+      owned.delete(hash);
+      if (read.has(hash)) transient.add(hash); else pool.release(hash);
+    }
   }
 
   /**
@@ -807,12 +995,7 @@ export function createHistory({
     takeOut(tracker, beginEdit(tracker, { op: 'step.retract', by: head.by, at: head.until, label: head.label }), [head.id]);
     if (tracker === active) coalesceStep = null;
     if (owned !== null) {
-      const still = new Set([...Object.values(shown), ...Object.values(headValues)]);
-      for (const hash of [...replaced, ...owned]) {
-        if (!owned.has(hash) || still.has(hash)) continue;
-        owned.delete(hash);
-        pool.release(hash);
-      }
+      dropOwned(owned, [...replaced, ...owned], new Set([...Object.values(shown), ...Object.values(headValues)]));
       gesture = { step: null, owned: new Set() };
     }
     notify('edited', { tracker: tracker.id, op: 'step.retract', journal: null, label: head.label, steps: [parent], removed: [head.id] });
@@ -820,7 +1003,7 @@ export function createHistory({
   }
 
   /** Write a re-applied action into the step it re-applies (a deleted step's dependants). */
-  function rewrite(tracker, stepId, { definition, params, before, after, outcome, reads, startedAt }) {
+  function rewrite(tracker, stepId, { definition, params, kept, before, after, outcome, reads, startedAt }) {
     const step = stepOf(tracker, stepId);
     const touches = orderedDomains(Object.keys(after).filter(id => after[id] !== before[id]));
     step.touches = touches;
@@ -828,7 +1011,7 @@ export function createHistory({
     step.after = Object.fromEntries(touches.map(id => [id, after[id]]));
     step.reads = reads;
     step.label = definition.describe(params, outcome);
-    step.params = params;
+    step.params = kept;
     step.v = definition.version;
     step.code = codeOf(definition, params);
     step.outcome = summarizeOutcome(outcome);
@@ -859,13 +1042,34 @@ export function createHistory({
    */
   const openTokens = new Set();
 
+  /**
+   * `reads` with each domain whose value shown holds a stored array the
+   * action's parameters name (its owner's `holds`; `actions/param-names.js`
+   * `arraysNamed`): a coloring by a computed column, a mapping set to a
+   * computed graph and an analysis grouped by computed clusters read that
+   * part of the computed data, whatever inputs their actions declare.
+   */
+  function withNamedArrays(reads, definition, params) {
+    let named = null;
+    for (const id of DOMAIN_IDS) {
+      if (id in reads || shown[id] === undefined || !domains.has(id)) continue;
+      const owner = domains.owner(id);
+      if (typeof owner.holds !== 'function') continue;
+      named ??= arraysNamed(definition, params, domain => (shown[domain] === undefined ? undefined : pool.shape(shown[domain])));
+      if (named.length === 0) return reads;
+      const value = pool.shape(shown[id]);
+      if (named.some(array => owner.holds(value, array))) reads[id] = shown[id];
+    }
+    return reads;
+  }
+
   const recorder = Object.freeze({
     /**
      * Before the dataset's first tracker starts (while its starting view is
      * put back), an action is applied and not recorded: what it did is part
      * of the state the tracker starts from.
      */
-    async before({ definition, params, meta }) {
+    async before({ definition, params, meta, reading = null }) {
       if (active === null) return null;
       // A change observed before this action (a gesture ended as it starts) is recorded first, so the
       // capture below never reads it as a change made outside the history.
@@ -881,11 +1085,62 @@ export function createHistory({
       const captured = await capture(withDerivedDomains(definition.touches));
       if (meta.rewrite === null) healOutsideChange(tracker, captured);
       else shown = { ...shown, ...captured };
-      const reads = readsOf(definition.reads, shown, (definition.reads ?? []).includes('history') ? branchTipRead(tracker, params) : null);
+      // An action that prepared records the inputs its plan read and the time since (`reading`); one
+      // planned before this tracker started, those inputs as they are now.
+      const declared = reading === null ? definition.reads ?? [] : reading.inputs;
+      const reads = reading?.reads ?? withNamedArrays(readsOf(declared, shown, declared.includes('history') ? branchTipRead(tracker, params) : null), definition, params);
       // The values it captured stay readable until it is recorded or put back.
-      const token = { tracker, definition, params, meta, before: captured, reads, startedAt: now(), unhold: pool.hold(), meanwhile: new Set() };
+      const token = { tracker, definition, params, meta, before: captured, reads, startedAt: reading?.startedAt ?? now(), unhold: pool.hold(), meanwhile: new Set() };
       openTokens.add(token);
       return token;
+    },
+    /**
+     * Read the inputs an action that prepares is planned on (the
+     * dispatcher's plan stage, in order with the actions on those domains):
+     * the hash of each input it declares as shown now, and the time. An
+     * agent's turn bound to a branch the person left is refused here, before
+     * the work, as it is again when the result lands (`before`). The reading
+     * stays open, its values kept in the pool, until `release`.
+     *
+     * `narrow(inputs)`: its plan read only these of the declared inputs. The
+     * step records them alone, so a later change of an input it did not read
+     * makes nothing stale.
+     */
+    async reading({ definition, params, meta }) {
+      // A change observed before it (a gesture ended as it starts) is recorded first: its hash is what is read.
+      if (active !== null && meta.rewrite === null && !exclusiveBusy) await observedTail;
+      let reads = null;
+      if (active !== null && !destroyed) {
+        if (meta.rewrite === null) {
+          const refusal = bindingRefusal(active, meta, personMovedSince);
+          if (refusal !== null) throw refusal;
+        }
+        reads = withNamedArrays(readsOf(definition.reads, shown, definition.reads.includes('history') ? branchTipRead(active, params) : null), definition, params);
+      }
+      // What its parameters name is read whatever its plan narrows its declared inputs to.
+      const named = reads === null ? [] : Object.keys(reads).filter(input => !definition.reads.includes(input));
+      const reading = {
+        inputs: [...definition.reads],
+        reads,
+        startedAt: now(),
+        narrow(inputs) {
+          if (!Array.isArray(inputs) || inputs.some(input => !definition.reads.includes(input))) {
+            throw new TypeError(`"${definition.type}" narrows what it read to inputs it declares (${definition.reads.join(', ')})`);
+          }
+          reading.inputs = reading.inputs.filter(input => inputs.includes(input));
+          if (reading.reads !== null) reading.reads = Object.fromEntries(Object.entries(reading.reads).filter(([input]) => inputs.includes(input) || named.includes(input)));
+        },
+      };
+      openReadings.add(reading);
+      return reading;
+    },
+    /**
+     * Close a reading: its action was recorded with it, or ended before it
+     * landed. The values it alone held go.
+     */
+    release(reading) {
+      if (!openReadings.delete(reading)) return;
+      sweep();
     },
     /**
      * Record the step the action made (resolves to it), or none (null): then
@@ -893,8 +1148,13 @@ export function createHistory({
      * `'retracted'`, `'elsewhere'`; the dispatcher's `unrecorded`).
      */
     async after(token, outcome) {
+      let kept;
       try {
         if (destroyed) return null;
+        // The step names its parameters' arrays; the pool holds them.
+        kept = await keptParams(token.params);
+        paramsByWork.add(kept);
+        token.kept = kept;
         const after = await capture(withDerivedDomains(token.definition.touches));
         if (token.meta.rewrite !== null) {
           return rewrite(token.tracker, token.meta.rewrite, { ...token, after, outcome });
@@ -906,6 +1166,7 @@ export function createHistory({
         }
         return await recordAction(token.tracker, { ...token, after, outcome, unrecorded: reason => { token.unrecorded = reason; } });
       } finally {
+        paramsByWork.delete(kept);
         openTokens.delete(token);
         sweep();
         token.unhold();
@@ -981,16 +1242,20 @@ export function createHistory({
     change.early = early;
     observedChanges.add(change);
     const run = observedTail.then(async () => {
+      let kept;
       try {
         // A change observed while an exclusive operation runs (a camera drag during a delete's re-apply) is
         // recorded once it ends, against what is shown then.
         while (exclusiveBusy) await exclusiveDone;
         if (restoringDepth > 0 || active !== tracker || destroyed) return null;
         const startedAt = now();
+        kept = await keptParams(params);
+        paramsByWork.add(kept);
         const after = change.superseded ? await change.early : await capture(touches);
-        const reads = readsOf(definition.reads, shown, null);
-        return await recordAction(tracker, { definition, params, meta, after, outcome, reads, startedAt, observed: true });
+        const reads = withNamedArrays(readsOf(definition.reads, shown, null), definition, params);
+        return await recordAction(tracker, { definition, params, kept, meta, after, outcome, reads, startedAt, observed: true });
       } finally {
+        paramsByWork.delete(kept);
         observedChanges.delete(change);
         sweep();
         unhold();
@@ -1063,12 +1328,19 @@ export function createHistory({
         referencedHashes(tracker, keep);
       }
     }
-    // A value only what is shown holds is held as a capture's is: it goes once nothing shows it.
-    for (const hash of [...Object.values(shown), ...Object.values(headValues), ...Object.values(active?.paused?.draft ?? {})]) {
+    // A value only what is shown or work under way read holds is held as a capture's is: it goes once neither does.
+    for (const hash of [...Object.values(shown), ...Object.values(headValues), ...Object.values(active?.paused?.draft ?? {}), ...readByWork()]) {
       if (!keep.has(hash)) transient.add(hash);
       keep.add(hash);
     }
-    pool.prune(keep);
+    // The arrays step parameters name: every step's, those Recently deleted holds, and those of work being recorded.
+    const keepArrays = new Set();
+    const named = params => {
+      if (params !== null && typeof params === 'object') for (const digest of shapeArrays(params)) keepArrays.add(digest);
+    };
+    for (const tracker of trackers.values()) for (const step of everyStep(tracker)) named(step.params);
+    for (const params of paramsByWork) named(params);
+    pool.prune(keep, keepArrays);
     for (const key of [...canonicalHashes.keys()]) if (!pool.has(key.slice(key.indexOf('\u0000') + 1))) canonicalHashes.delete(key);
   }
 
@@ -1162,6 +1434,17 @@ export function createHistory({
   // -------------------------------------------------------------------------
   // Replays (a saved history, a branch without a step, a branch's steps here, verify)
 
+  /**
+   * `step` with its parameters as an action takes them: the arrays its record
+   * names put back from the pool (`value-pool.js` `fillParams`; read from
+   * storage when they are out). A step read from a file holds them already.
+   */
+  async function withParams(step) {
+    if (step.params === null || step.params === undefined) return step;
+    const params = await pool.fillParams(step.params);
+    return params === step.params ? step : { ...step, params };
+  }
+
   /** A source step's parameters at this catalog's version, or why they cannot be replayed here. */
   function replayableParams(step, mapping) {
     if (!catalog.has(step.type)) return { reason: `"${step.type}" is not an action of this version of Cellucid; it was recorded with another version and cannot be replayed here.` };
@@ -1181,10 +1464,10 @@ export function createHistory({
   }
 
   /** Keep a step that did not apply here, flagged with the reason (it changed nothing). */
-  function keepUnmatched(tracker, step, reason, replayOf) {
+  async function keepUnmatched(tracker, step, reason, replayOf) {
     const kept = appendRecord(tracker, {
       kind: step.kind === 'squashed' ? 'squashed' : 'action', type: step.kind === 'squashed' ? null : step.type,
-      params: step.kind === 'squashed' ? null : (step.params ?? {}), v: step.kind === 'squashed' ? null : (step.v ?? 1),
+      params: step.kind === 'squashed' ? null : await keptParams(step.params ?? {}), v: step.kind === 'squashed' ? null : (step.v ?? 1),
       code: step.code ?? null, label: step.label, by: createBy({ origin: 'replay' }), at: now(), touches: [], before: {}, after: {},
       squashed: step.kind === 'squashed' ? { cause: step.squashed.cause, count: step.squashed.count, by: step.squashed.by.length ? step.squashed.by : [createBy({ origin: 'replay' })], carried: { notes: [], bookmarks: [] } } : null,
       // A squashed step names no action, so nothing it replays (the report names its source).
@@ -1222,7 +1505,7 @@ export function createHistory({
     const action = step.kind === 'action';
     return { step: appendRecord(tracker, {
       kind: step.kind, type: outside ? OUTSIDE_CHANGE_TYPE : action ? step.type : null,
-      params: outside ? { domains: touches } : action ? structuredClone(step.params ?? {}) : null,
+      params: outside ? { domains: touches } : action ? structuredClone(await keptParams(step.params ?? {})) : null,
       ...(action ? { v: step.v ?? 1, code: step.code ?? null } : {}),
       by: outside ? { ...OUTSIDE_BY } : createBy({ origin: 'replay' }), at: now(), touches,
       before: Object.fromEntries(touches.map(id => [id, headValues[id]])), after,
@@ -1238,12 +1521,18 @@ export function createHistory({
    * dataset it was recorded on (`replayValues`), and is flagged on another.
    * A parameter naming a step names the step this replay made of it
    * (`made`, source → new, filled here), or the same step when the replay
-   * is on the source's own path (`keptSteps`). Returns the report
-   * (`ReplayEntry[]`).
+   * is on the source's own path (`keptSteps`); one naming a stored array an
+   * earlier step here made under another key names that key (`replay.js`
+   * `mappingWithArrays`). A step that requires an action its source did not
+   * (the file there stored what this one lacks) has it applied first, a step
+   * of its own that replays none (`dispatcher.js`, required actions).
+   * Returns the report (`ReplayEntry[]`).
    */
   async function replaySteps(tracker, steps, { source, mapping = null, signal = null, onStep = null, made = new Map(), keptSteps = /** @type {(id: string) => boolean} */ (() => false), values = null, failures = null }) {
     requireExclusive('A replay');
     const report = [];
+    // The names in use: the mapping given, and from each step that lands the arrays it made under other keys.
+    let names = mapping;
     // The steps' own dataset (a branch applied here, a verify: `source.own`), or the same file by its
     // identity: the same cells at the same original positions, which a step naming cells needs.
     const sameDataset = source !== null && (source.own === true || (source.dataset?.id != null && source.dataset.id === dataset.id));
@@ -1260,11 +1549,11 @@ export function createHistory({
         if (sameDataset && (step.kind === 'squashed' || step.kind === 'outside')) {
           const put = await replayValues(tracker, step, values);
           if (put.reason === undefined) say(step, put.step === null ? 'unchanged' : 'applied', put.step?.id ?? null);
-          else if (step.kind === 'squashed') say(step, 'unmatched', keepUnmatched(tracker, step, put.reason, replayOf).id, put.reason);
+          else if (step.kind === 'squashed') say(step, 'unmatched', (await keepUnmatched(tracker, step, put.reason, replayOf)).id, put.reason);
           else say(step, 'skipped', null, put.reason);
         } else if (step.kind === 'squashed') {
           const reason = `Changes made as one step (${step.label}): values only, not replayable on another dataset.`;
-          say(step, 'unmatched', keepUnmatched(tracker, step, reason, replayOf).id, reason);
+          say(step, 'unmatched', (await keepUnmatched(tracker, step, reason, replayOf)).id, reason);
         } else {
           say(step, 'skipped', null, 'A change made outside the recorded steps names no action to apply again on another dataset.');
         }
@@ -1272,18 +1561,28 @@ export function createHistory({
       }
       if (step.status === 'unapplicable') {
         const reason = `It did not apply where it was recorded either: ${step.reason ?? 'no reason was kept'}`;
-        say(step, 'unmatched', keepUnmatched(tracker, step, reason, replayOf).id, reason);
+        say(step, 'unmatched', (await keepUnmatched(tracker, step, reason, replayOf)).id, reason);
         continue;
       }
-      const prepared = replayableParams(step, mapping);
+      // A step of this history names its parameters' arrays (the pool holds them): an action takes them whole.
+      // One whose arrays storage no longer gives back is kept, flagged, as any step that does not apply.
+      let whole;
+      try {
+        whole = await withParams(step);
+      } catch (error) {
+        if (!(error instanceof HistoryValueUnreadable)) throw error;
+        say(step, 'unmatched', (await keepUnmatched(tracker, step, error.message, replayOf)).id, error.message);
+        continue;
+      }
+      const prepared = replayableParams(whole, names);
       if (prepared.valuesOnly === true && sameDataset) {
         const put = await replayValues(tracker, step, values);
         if (put.reason === undefined) say(step, put.step === null ? 'unchanged' : 'applied', put.step?.id ?? null);
-        else say(step, 'unmatched', keepUnmatched(tracker, step, `${prepared.reason} ${put.reason}`, replayOf).id, `${prepared.reason} ${put.reason}`);
+        else say(step, 'unmatched', (await keepUnmatched(tracker, step, `${prepared.reason} ${put.reason}`, replayOf)).id, `${prepared.reason} ${put.reason}`);
         continue;
       }
       if (prepared.reason !== undefined) {
-        say(step, 'unmatched', keepUnmatched(tracker, step, prepared.reason, replayOf).id, prepared.reason);
+        say(step, 'unmatched', (await keepUnmatched(tracker, step, prepared.reason, replayOf)).id, prepared.reason);
         continue;
       }
       const definition = catalog.get(step.type);
@@ -1291,13 +1590,13 @@ export function createHistory({
       // dataset the step was recorded on: another lists its cells in its own order, whatever their count.
       if (!sameDataset && namesCells(definition)) {
         const reason = `It names cells of ${source?.dataset?.name == null ? 'the dataset it was recorded on' : `"${source.dataset.name}"`} by their positions, which are not this dataset's cells, so it is not applied here.`;
-        say(step, 'unmatched', keepUnmatched(tracker, step, reason, replayOf).id, reason);
+        say(step, 'unmatched', (await keepUnmatched(tracker, step, reason, replayOf)).id, reason);
         continue;
       }
       const named = stepParamsIn(definition, prepared.params, made, id => keptSteps(id) && tracker.steps.has(id) && isOnPath(tracker, id, tracker.headId));
       if (named.missing !== undefined) {
         const reason = `The step it names (step ${idNumber(named.missing)}) was not applied again here.`;
-        say(step, 'unmatched', keepUnmatched(tracker, step, reason, replayOf).id, reason);
+        say(step, 'unmatched', (await keepUnmatched(tracker, step, reason, replayOf)).id, reason);
         continue;
       }
       const offIds = off();
@@ -1306,10 +1605,11 @@ export function createHistory({
         continue;
       }
       try {
-        const { step: result } = await dispatcher.dispatch(step.type, named.params, {
+        const { step: result, outcome } = await dispatcher.dispatch(step.type, named.params, {
           // Heavy work a step finds is the replay's (`exclusive`'s `heavy`): its agent asked, its load's line naming it.
           origin: 'replay', internal: true, signal, replayOf, heavy: exclusiveHeavy,
         });
+        names = mappingWithArrays(names, step.outcome, outcome);
         say(step, result === null ? 'unchanged' : 'applied', result?.id ?? null);
       } catch (error) {
         if (destroyed || signal?.aborted) { say(step, 'stopped'); continue; }
@@ -1317,7 +1617,7 @@ export function createHistory({
         const missing = error instanceof ActionRefused && error.missing !== null ? { ...error.missing } : null;
         // A refusal is the step's answer here; anything else (a field that could not be read) is what got in its way.
         if (!(error instanceof ActionRefused)) failures?.push({ step, error });
-        say(step, 'unmatched', keepUnmatched(tracker, step, reason, replayOf).id, reason, missing);
+        say(step, 'unmatched', (await keepUnmatched(tracker, step, reason, replayOf)).id, reason, missing);
       }
     }
     return report;
@@ -1410,6 +1710,17 @@ export function createHistory({
    */
   async function readSaved(saved, { values = new Map(), rest = null, signal = null }) {
     for (const [hash, value] of values) pool.adopt(hash, value);
+    /** Every step of `records` (those their journals hold too) names its parameters' arrays; the pool holds them. */
+    const keepStepParams = async list => {
+      // The journal's steps are the source's own records: copied before theirs are replaced.
+      const copied = patch => ({ ...patch, steps: patch.steps.map(step => ({ ...step })) });
+      for (const record of list) {
+        record.journal = record.journal.map(entry => (entry.purged ? entry : { ...entry, before: copied(entry.before), after: copied(entry.after) }));
+      }
+      const steps = list.flatMap(record => everyStep(record)).filter(step => step.params !== null && step.params !== undefined);
+      const kept = await pool.keepParams(steps.map(step => step.params));
+      steps.forEach((step, index) => { step.params = kept[index]; });
+    };
     const unknownDomains = new Set();
     const knownOnly = record => {
       const { tracker, unknown } = knownDomainsOnly(record);
@@ -1452,6 +1763,9 @@ export function createHistory({
         const more = await rest();
         throwIfAborted(signal);
         for (const [hash, value] of more.values ?? []) pool.adopt(hash, value);
+        // Values a saved state of this browser gives as shapes: their arrays stay in its store, held for the pool.
+        if ((more.shapes?.size ?? 0) > 0) await pool.adoptStored(more.shapes);
+        throwIfAborted(signal);
         for (const { tracker, conversation, transcript } of more.chats ?? []) {
           const record = records.find(each => each.id === tracker);
           if (record === undefined) throw new RangeError(`A saved conversation names a tracker the history does not hold ("${tracker}")`);
@@ -1470,6 +1784,8 @@ export function createHistory({
           held.outcome = outcome;
         }
       }
+      await keepStepParams(records);
+      throwIfAborted(signal);
       // Each tracker is read on its own: one whose records this version cannot read is one part not restored.
       const readable = records.filter(record => {
         try {
@@ -1767,9 +2083,9 @@ export function createHistory({
     get exclusiveHeavy() { return exclusiveHeavy; },
     get api() { return api; },
     get restoreEntry() { return deleteRestore.restoreEntry; },
-    catalog, dataset, dispatcher, domains, now, openSaved, person, pool, trackers,
+    catalog, dataset, dispatcher, domains, now, openSaved, parts, person, pool, trackers,
     appendRecord, beginTracker, byOf, carryTurn, exclusive, journaled, jumpNow, liveTrackers, notify, removeTracker,
-    notifyEdit, off, pausedDraftAt, prune, putBack, replayAsBranch, replaySteps, replayableParams,
+    canonicalValue, notifyEdit, off, pausedDraftAt, prune, putBack, replayAsBranch, replaySteps, replayableParams, withParams,
     requireExclusive, requireStarted, restoreTo, sameCanonical, settleBeforeMove, show, startTracker,
     trackerNamed, trackerOf, use, useTrackerNow, withoutOff,
   };
@@ -1810,10 +2126,15 @@ export function createHistory({
         const leftOut = Object.keys(values).filter(id => !DOMAIN_IDS.includes(id)).sort();
         const known = Object.fromEntries(Object.entries(values).filter(([id]) => DOMAIN_IDS.includes(id)));
         shown = { ...shown, ...await capture(Object.keys(known)) };
-        const applied = keepShown === null ? known : keepShown(known, id => pool.get(shown[id]));
-        const target = {};
-        for (const id of orderedDomains(Object.keys(applied))) target[id] = await pool.put(applied[id]);
-        await restoreTo(target);
+        const loaded = await pool.load(Object.values(shown));
+        try {
+          const applied = keepShown === null ? known : keepShown(known, id => pool.get(shown[id]));
+          const target = {};
+          for (const id of orderedDomains(Object.keys(applied))) target[id] = await pool.put(applied[id]);
+          await restoreTo(target);
+        } finally {
+          loaded();
+        }
         return { leftOut };
       }, { heavy });
     },
@@ -1911,11 +2232,15 @@ export function createHistory({
     deleteStep(stepId, { signal = null, meta = {} } = {}) {
       return exclusive(() => deleteStepNow(requireActive(), stepId, { signal, meta }), { signal });
     },
-    /** The steps a delete of `stepId` would apply again, and their recorded time (the dialog's estimate). */
+    /**
+     * The steps a delete of `stepId` would apply again, and what that takes (the dialog's estimate): each
+     * step's recorded time, but for a step whose action says what applying it again costs (`reapplyMs`).
+     */
     deletePlan(stepId) {
       const tracker = requireActive();
       const dependants = dependantsOf(tracker, stepNamed(tracker, stepId));
-      return { reapply: dependants.map(step => step.id), ms: dependants.reduce((sum, step) => sum + (step.ms ?? 0), 0) };
+      const again = step => (step.kind === 'action' ? reapplyMs(step.type) : null) ?? step.ms ?? 0;
+      return { reapply: dependants.map(step => step.id), ms: dependants.reduce((sum, step) => sum + again(step), 0) };
     },
     /** What deleting a branch would do (the dialog's dry run, from the delete's own rule). */
     branchDeletePlan(ref, { withSubBranches = false, tracker: trackerRef = null } = {}) {
@@ -1945,20 +2270,41 @@ export function createHistory({
       const va = valuesAt(ta, sa);
       const vb = valuesAt(tb, sb);
       const out = [];
-      const viewsAtB = vb.views === undefined ? null : pool.get(vb.views);
+      const viewsAtB = vb.views === undefined ? null : pool.shape(vb.views);
       const context = { liveHidden: viewsAtB?.liveHidden === true, viewLabels: viewLabelsInValue(viewsAtB) };
       for (const id of DOMAIN_IDS) {
         if (va[id] === vb[id]) continue;
         const owner = domains.owner(id);
-        const lines = typeof owner.describe === 'function' ? await owner.describe(pool.get(va[id]), pool.get(vb[id]), context) : ['changed'];
-        out.push({ domain: id, lines });
+        if (typeof owner.describe !== 'function') {
+          out.push({ domain: id, lines: ['changed'] });
+          continue;
+        }
+        // An owner describes values whole (the cells a group gained): both are in memory while it does.
+        const loaded = await pool.load([va[id], vb[id]]);
+        try {
+          out.push({ domain: id, lines: await owner.describe(pool.get(va[id]), pool.get(vb[id]), context) });
+        } finally {
+          loaded();
+        }
       }
       return { common: ta === tb ? commonAncestor(ta, sa, sb) : null, domains: out };
     },
-    /** One domain's value at a step of the tracker in use (or of `tracker`). */
+    /**
+     * One domain's value at a step of the tracker in use (or of `tracker`),
+     * whole: read back from storage when the pool keeps its arrays there.
+     */
     valueAt(stepId, domainId, trackerRef = null) {
       const tracker = trackerRef === null ? requireActive() : trackerNamed(trackerRef);
-      return pool.get(valuesAt(tracker, stepId)[domainId]);
+      return pool.read(valuesAt(tracker, stepId)[domainId]);
+    },
+    /**
+     * The shape of one domain's value at a step (`value-pool.js` `shapeOf`:
+     * each typed array named by its digest): what a reader of its structure
+     * takes, at once, wherever the arrays are.
+     */
+    shapeAt(stepId, domainId, trackerRef = null) {
+      const tracker = trackerRef === null ? requireActive() : trackerNamed(trackerRef);
+      return pool.shape(valuesAt(tracker, stepId)[domainId]);
     },
     /**
      * Where the history's memory goes (for example "Highlights
@@ -2012,11 +2358,15 @@ export function createHistory({
       });
       return { total: pool.byteLength(), parts: [...parts.values()].sort((a, b) => b.bytes - a.bytes) };
     },
-    /** One domain's value as it is shown now (a domain switched off, or while paused, may differ from the head's). */
-    shownValue(domainId) {
+    /**
+     * The shape of one domain's value as it is shown now (a domain switched
+     * off, or while paused, may differ from the head's): its structure, each
+     * typed array named by its digest (`value-pool.js` `shapeOf`).
+     */
+    shownShape(domainId) {
       requireActive();
       if (shown[domainId] === undefined) throw new RangeError(`There is no state domain "${domainId}"`);
-      return pool.get(shown[domainId]);
+      return pool.shape(shown[domainId]);
     },
     /** The last step of the branch named `ref` (name or id) of the tracker in use. */
     tipNamed: ref => branchNamed(requireActive(), ref).tip,
@@ -2061,6 +2411,50 @@ export function createHistory({
         trackers: [...trackers.values()].map(trackerRecord),
       };
     },
+    /**
+     * The history whole, for what writes it down (a session file, a named
+     * saved state, a copy of the dataset): `snapshot` with every step's
+     * parameters as an action takes them, and `valueOf(hash)`, every value
+     * in memory, until `release()` is called. An array the pool keeps in
+     * storage is read back once for it.
+     *
+     * @returns {Promise<{snapshot: ReturnType<typeof api.snapshot>, valueOf: (hash: string) => unknown, release: () => void}>}
+     */
+    async readWhole() {
+      const snapshot = api.snapshot();
+      const unhold = pool.hold();
+      let loaded = () => {};
+      try {
+        loaded = await pool.load(pool.hashes());
+        const whole = async step => (step.params === null ? step : { ...step, params: await pool.fillParams(step.params) });
+        const wholeSteps = async steps => {
+          const out = [];
+          for (const step of steps) out.push(await whole(step));
+          return out;
+        };
+        for (const tracker of snapshot.trackers) {
+          tracker.steps = await wholeSteps(tracker.steps);
+          const journal = [];
+          for (const entry of tracker.journal) {
+            journal.push(entry.purged ? entry : {
+              ...entry,
+              before: { ...entry.before, steps: await wholeSteps(entry.before.steps) },
+              after: { ...entry.after, steps: await wholeSteps(entry.after.steps) },
+            });
+          }
+          tracker.journal = journal;
+        }
+      } catch (error) {
+        loaded();
+        unhold();
+        throw error;
+      }
+      return { snapshot, valueOf: hash => pool.get(hash), release: () => { loaded(); unhold(); } };
+    },
+    /** A step's parameters as an action takes them (its record names their arrays; `value-pool.js` `fillParams`). */
+    paramsOf(step) {
+      return pool.fillParams(step.params ?? {});
+    },
     /** One tracker as the model's record. */
     trackerRecord: id => trackerRecord(trackerNamed(id, { removed: true })),
     setChat(trackerId, conversationId, transcript) {
@@ -2086,6 +2480,9 @@ export function createHistory({
         try {
           const read = await readSaved(saved, options);
           unrestored = read.unrestored;
+          // The history is replaced whole from here: long work planned in the one before (a computation under
+          // way, one waiting to land) ends with it, or its result would land as a step of this one.
+          dispatcher.closePlanned('The history this was started in was replaced.');
           trackers.clear();
           for (const tracker of read.live) trackers.set(tracker.id, tracker);
           usedOrder = [];

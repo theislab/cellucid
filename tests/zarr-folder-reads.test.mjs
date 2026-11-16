@@ -309,6 +309,78 @@ test('the limiter serves waiting tasks in order, background work last and never 
   await Promise.all(done);
 });
 
+test('with a bound on the bytes in flight the limiter runs together only the reads that fit it, in order, and a longer read alone', async () => {
+  const limit = createLimiter(16, { bytesInFlight: 8 });
+  const started = [];
+  const gates = new Map();
+  const read = (name, bytes) => limit(() => new Promise(resolve => {
+    started.push(name);
+    gates.set(name, resolve);
+  }), null, null, bytes);
+  const turn = () => new Promise(resolve => setTimeout(resolve, 0));
+  // Two reads of 4 fill the bound; the third waits though fourteen slots are free.
+  const done = [read('a', 4), read('b', 4), read('c', 4), read('long', 20), read('s1', 1), read('s2', 1)];
+  await turn();
+  assert.deepEqual(started, ['a', 'b']);
+  gates.get('a')();
+  await turn();
+  assert.deepEqual(started, ['a', 'b', 'c']);
+  // A read longer than the bound waits for the others to end and then runs alone; what is behind it keeps its place.
+  gates.get('b')();
+  await turn();
+  assert.deepEqual(started, ['a', 'b', 'c']);
+  gates.get('c')();
+  await turn();
+  assert.deepEqual(started, ['a', 'b', 'c', 'long']);
+  gates.get('long')();
+  await turn();
+  assert.deepEqual(started, ['a', 'b', 'c', 'long', 's1', 's2']);
+  for (const name of ['s1', 's2']) gates.get(name)();
+  await Promise.all(done);
+  // Reads that say no size, and a limiter given no bound, run as many at once as there are slots.
+  const many = createLimiter(3);
+  let together = 0;
+  let most = 0;
+  await Promise.all(Array.from({ length: 9 }, () => many(async () => {
+    most = Math.max(most, ++together);
+    await turn();
+    together--;
+  }, null, null, 1e9)));
+  assert.equal(most, 3);
+});
+
+test('a kept copy\'s chunks are read as many at once as hold the bound between them, small ranges many at once', async () => {
+  const { mappedStore } = await import('../assets/js/formats/zarr/stores/mapped.js');
+  const MB = 2 ** 20;
+  let inFlight = 0;
+  let readsInFlight = 0;
+  const seen = { bytes: 0, reads: 0 };
+  const blob = {
+    async read(offset, length) {
+      inFlight += length;
+      readsInFlight++;
+      seen.bytes = Math.max(seen.bytes, inFlight);
+      seen.reads = Math.max(seen.reads, readsInFlight);
+      await new Promise(resolve => setTimeout(resolve, 1));
+      inFlight -= length;
+      readsInFlight--;
+      return new Uint8Array(length);
+    },
+  };
+  // Twelve chunks of 4 MB, and sixty-four ranges of 1 KB far apart in another blob.
+  const entries = new Map();
+  for (let chunk = 0; chunk < 12; chunk++) entries.set(`x/${chunk}`, { blob: 'big', offset: chunk * 4 * MB, length: 4 * MB });
+  for (let range = 0; range < 64; range++) entries.set(`y/${range}`, { blob: 'small', offset: range * 64 * MB, length: 1024 });
+  const store = mappedStore(entries, { big: blob, small: blob });
+  const chunks = await store.getMany(Array.from({ length: 12 }, (_, chunk) => `x/${chunk}`));
+  assert.ok(chunks.every(bytes => bytes.length === 4 * MB));
+  assert.equal(seen.bytes, 8 * MB, 'two chunks of 4 MB at a time');
+  seen.bytes = 0;
+  seen.reads = 0;
+  await store.getMany(Array.from({ length: 64 }, (_, range) => `y/${range}`));
+  assert.equal(seen.reads, 16, 'sixteen small reads at a time');
+});
+
 test('the limiter queues tens of thousands of tasks in linear time', async () => {
   // Choosing the next task looks at each waiting activity, not each task: a
   // pass over every waiting task per start would make tens of thousands of

@@ -1,0 +1,113 @@
+/**
+ * The exponential and the logarithm to far more digits than a double holds,
+ * in integer arithmetic alone (BigInt fixed point), so a test can say how far
+ * a double-precision function is from the true value with no other numeric
+ * library as its witness.
+ *
+ * A value is an integer `v` standing for `v / 2^BITS`. Doubles between
+ * 2^-1000 and 2^1000 in magnitude (and 0) convert exactly.
+ */
+
+/** Fraction bits of a fixed-point value. */
+export const BITS = 1200n;
+const ONE = 1n << BITS;
+
+const WORD = new DataView(new ArrayBuffer(8));
+
+/** The double `x` as an exact fixed-point value. */
+export function fixedOf(x) {
+  if (x === 0) return 0n;
+  if (!Number.isFinite(x)) throw new RangeError(`${x} has no fixed-point value.`);
+  WORD.setFloat64(0, Math.abs(x));
+  const bits = WORD.getBigUint64(0);
+  const biased = Number(bits >> 52n);
+  const fraction = bits & ((1n << 52n) - 1n);
+  // value = mantissa · 2^exponent, the mantissa an integer.
+  const mantissa = biased === 0 ? fraction : fraction | (1n << 52n);
+  const exponent = BigInt((biased === 0 ? 1 : biased) - 1075);
+  const shift = exponent + BITS;
+  if (shift < 0n) throw new RangeError(`${x} is too small for ${BITS} fraction bits.`);
+  const value = mantissa << shift;
+  return x < 0 ? -value : value;
+}
+
+const multiply = (a, b) => (a * b) >> BITS;
+const divide = (a, b) => (a << BITS) / b;
+
+/** exp of a fixed-point value: the Taylor series of x / 2^s, squared s times. */
+export function exactExp(x) {
+  let halvings = 0n;
+  let r = x;
+  while ((r < 0n ? -r : r) > (ONE >> 8n)) {
+    r >>= 1n;
+    halvings++;
+  }
+  // The halving above drops bits of r: undo it exactly by working with more.
+  const guard = halvings + 64n;
+  r = (x << guard) >> halvings;
+  const one = ONE << guard;
+  let term = one;
+  let sum = one;
+  for (let i = 1n; term !== 0n; i++) {
+    term = ((term * r) >> (BITS + guard)) / i;
+    sum += term;
+  }
+  for (let i = 0n; i < halvings; i++) sum = (sum * sum) >> (BITS + guard);
+  return sum >> guard;
+}
+
+/** 2 · atanh(z) for a fixed-point z of magnitude at most 1/3. */
+function twoAtanh(z) {
+  const square = multiply(z, z);
+  let power = z;
+  let sum = 0n;
+  for (let i = 1n; power !== 0n; i += 2n) {
+    sum += power / i;
+    power = multiply(power, square);
+  }
+  return 2n * sum;
+}
+
+const LN2 = twoAtanh(divide(ONE, 3n * ONE));
+
+/** The natural logarithm of a fixed-point value above 0. */
+export function exactLog(x) {
+  if (x <= 0n) throw new RangeError('The logarithm of a value that is not above 0.');
+  // x = m · 2^e with 1 ≤ m < 2.
+  const e = BigInt(x.toString(2).length) - 1n - BITS;
+  const m = e >= 0n ? x >> e : x << -e;
+  return e * LN2 + twoAtanh(divide(m - ONE, m + ONE));
+}
+
+/** The true value of each function at the double `x`, as fixed point. */
+export const EXACT = Object.freeze({
+  exp: x => exactExp(fixedOf(x)),
+  log: x => exactLog(fixedOf(x)),
+  log1p: x => exactLog(ONE + fixedOf(x)),
+  expm1: x => exactExp(fixedOf(x)) - ONE,
+});
+
+/** The true `x^b` for doubles `x > 0` and `b`, as fixed point. */
+export function exactPow(x, b) {
+  return exactExp(multiply(fixedOf(b), exactLog(fixedOf(x))));
+}
+
+/**
+ * How far the double `value` is from the true fixed-point `truth`, in units
+ * in the last place of `value`.
+ */
+export function ulpsFrom(value, truth) {
+  const difference = fixedOf(value) - truth;
+  WORD.setFloat64(0, Math.abs(value));
+  const biased = Number(WORD.getBigUint64(0) >> 52n);
+  const ulpShift = BigInt((biased === 0 ? 1 : biased) - 1075) + BITS;
+  // As a double, to 2^-30 of an ulp.
+  const scaled = ((difference < 0n ? -difference : difference) << 30n) >> ulpShift;
+  return Number(scaled) / 2 ** 30;
+}
+
+/** The relative distance of the double `value` from the true fixed-point `truth` (above 0). */
+export function relativeErrorFrom(value, truth) {
+  const difference = fixedOf(value) - truth;
+  return Number((((difference < 0n ? -difference : difference) << 80n) / truth)) / 2 ** 80;
+}

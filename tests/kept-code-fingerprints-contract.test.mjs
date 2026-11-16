@@ -1,11 +1,12 @@
 /**
  * The code fingerprints of what the browser keeps between visits
- * (`scripts/kept-code-fingerprints.mjs`): each kind of kept directory
+ * (`scripts/kept-code-fingerprints.mjs`): each kind of kept data
  * (converted stores, gene indexes, files downloaded whole, the downloaded
- * parts of files) is stamped with a digest of the code that decides what it
- * holds, and a directory stamped by other code is removed, never read (that
- * behavior: `transcode-cache-contract`, `kept-column-index-contract`,
- * `kept-parts-contract`).
+ * parts of files, computed results) is stamped with a digest of the code
+ * that decides what it holds, and what other code stamped is removed, never
+ * read (that behavior: `transcode-cache-contract`,
+ * `kept-column-index-contract`, `kept-parts-contract`,
+ * `computed-store-contract`).
  *
  * - The generated module (`kept-code-fingerprints.js`) is exactly what the
  *   code gives: after changing covered code, the generator is run again. No
@@ -17,24 +18,35 @@
  * - What each closure covers: the transcoders and what they import; the
  *   index, the reads and the decoders; for the file's own bytes (a download,
  *   a file's parts) only what a kept directory is and how its bytes are
- *   checked, so that no other change downloads a file again.
+ *   checked, so that no other change downloads a file again; for a computed
+ *   result its layout and its names.
+ * - A method that has a kernel has a kind of its own, followed from its
+ *   kernel module, with the WebAssembly binaries' bytes when a program of
+ *   it calls them: registering a method is all it takes.
  */
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import {
   KEPT_CODE_FINGERPRINTS_PATH,
   KEPT_KINDS,
+  KERNEL_BINARIES,
+  LEFT_OUT_FOLDERS,
+  METHODS_MODULE,
   builtKeptCodeFingerprints,
   codeDigest,
   codeOf,
+  computeKind,
+  computeMethods,
+  kernelModule,
   keptCodeClosure,
   keptCodeFingerprint,
   keptCodeFingerprints,
+  keptKinds,
   renderKeptCodeFingerprints,
   sourceClosure,
 } from '../scripts/kept-code-fingerprints.mjs';
@@ -62,11 +74,86 @@ test('the committed code fingerprints are exactly what the code that writes kept
   assert.equal(built.stale, false,
     `${KEPT_CODE_FINGERPRINTS_PATH} is not what the code gives (code that decides what the browser keeps changed): ` +
     'regenerate with `node scripts/generate-web-asset-inventory.mjs`.');
-  // The module the app runs says what the generator computes, one fingerprint a kind.
-  assert.deepEqual({ ...KEPT_CODE_FINGERPRINTS }, keptCodeFingerprints(ROOT));
-  assert.deepEqual(Object.keys(KEPT_CODE_FINGERPRINTS), KINDS);
-  for (const kind of KINDS) assert.match(KEPT_CODE_FINGERPRINTS[kind], /^[0-9a-f]{16}$/, kind);
-  assert.equal(renderKeptCodeFingerprints(KEPT_CODE_FINGERPRINTS).toString('utf8'), readFileSync(path.join(ROOT, KEPT_CODE_FINGERPRINTS_PATH), 'utf8'));
+  // The module the app runs says what the generator computes, one fingerprint a kind:
+  // the kinds named in the script, and one for each method the app registers with a kernel.
+  const kinds = keptKinds(await computeMethods(ROOT));
+  assert.deepEqual(Object.keys(built.kinds), Object.keys(kinds));
+  assert.deepEqual(Object.keys(kinds).filter(kind => !kind.startsWith('compute:')), KINDS);
+  assert.deepEqual({ ...KEPT_CODE_FINGERPRINTS }, keptCodeFingerprints(ROOT, kinds));
+  assert.deepEqual(Object.keys(KEPT_CODE_FINGERPRINTS), Object.keys(kinds));
+  for (const kind of Object.keys(kinds)) assert.match(KEPT_CODE_FINGERPRINTS[kind], /^[0-9a-f]{16}$/, kind);
+  assert.equal(renderKeptCodeFingerprints(KEPT_CODE_FINGERPRINTS, kinds).toString('utf8'), readFileSync(path.join(ROOT, KEPT_CODE_FINGERPRINTS_PATH), 'utf8'));
+});
+
+test('a method with a kernel has a kind of its own: its kernel\'s code and what that imports, with the binaries when a program calls them', async t => {
+  const methods = methodList => `export const METHODS = ${methodList};\n`;
+  const { root, write } = temporaryTree(t, {
+    [METHODS_MODULE]: methods(`[
+      { id: 'pca', kernel: { programs: [{ id: 'pca-power', wasm: false }] } },
+      { id: 'umap', kernel: { programs: [{ id: 'neighbor-search', wasm: true }, { id: 'layout', wasm: false }] } },
+      { id: 'pushed', kernel: null },
+    ]`),
+    [kernelModule('pca')]: 'import { dot } from \'./shared/linear.js\';\n/** Power iteration. */\nexport const run = rows => dot(rows, rows);\n',
+    [kernelModule('umap')]: [
+      'import { dot } from \'./shared/linear.js\';',
+      'import { say } from \'../../../utils/format-units.js\';',
+      'import { search } from \'../../../numerics/programs/search.js\';',
+      'import { openChain } from \'../../worker-pool/kernel-run.js\';',
+      'export const run = rows => openChain(search, say(dot(rows, rows)));',
+      '',
+    ].join('\n'),
+    'assets/js/numerics/programs/search.js': 'import { defineProgram } from \'../program.js\';\nimport { sendArray } from \'../engine/handoff.js\';\nexport const search = defineProgram({ id: \'search\', unit: rows => sendArray(rows) });\n',
+    'assets/js/numerics/program.js': 'export const defineProgram = definition => definition;\n',
+    'assets/js/numerics/engine/handoff.js': 'import { piece } from \'./piece.js\';\nexport const sendArray = rows => piece(rows);\n',
+    'assets/js/numerics/engine/piece.js': 'export const piece = rows => rows;\n',
+    'assets/js/app/worker-pool/kernel-run.js': 'export const openChain = (program, rows) => [program, rows];\n',
+    'assets/js/app/compute/kernels/shared/linear.js': 'export const dot = (a, b) => a.reduce((sum, value, i) => sum + value * b[i], 0);\n',
+    'assets/js/utils/format-units.js': 'export const say = value => `${value}`;\n',
+  });
+  for (const [i, binary] of KERNEL_BINARIES.entries()) write(binary, Buffer.from([0, 97, 115, 109, i]));
+  const listed = await computeMethods(root);
+  assert.deepEqual(listed, [{ id: 'pca', wasm: false }, { id: 'umap', wasm: true }], 'the methods with a kernel, each with whether a program of it calls the binaries');
+  const kinds = keptKinds(listed);
+  assert.deepEqual(Object.keys(kinds).filter(kind => kind.startsWith('compute:')), [computeKind('pca'), computeKind('umap')]);
+  assert.deepEqual(keptCodeClosure(root, computeKind('umap'), kinds).covered, [
+    'assets/js/app/compute/kernels/shared/linear.js', kernelModule('umap'), 'assets/js/numerics/programs/search.js',
+  ], 'the kernel, what it imports and the programs it runs; never the engine that runs them, the pool that schedules them, or what words messages');
+  // The methods' kinds alone: the tree holds no other kind's code.
+  const ofMethods = Object.fromEntries(Object.entries(kinds).filter(([kind]) => kind.startsWith('compute:')));
+  const fingerprints = () => {
+    const all = keptCodeFingerprints(root, ofMethods);
+    return [all[computeKind('pca')], all[computeKind('umap')]];
+  };
+  const [pca, umap] = fingerprints();
+  assert.notEqual(pca, umap);
+
+  // A comment in a kernel changes nothing; a statement in a module both import changes both.
+  write(kernelModule('pca'), 'import { dot } from \'./shared/linear.js\';\n// Power iteration, said otherwise.\nexport const run = rows => dot(rows, rows);\n');
+  assert.deepEqual(fingerprints(), [pca, umap]);
+  // How and where a program runs is no part of what it makes.
+  write('assets/js/numerics/engine/piece.js', 'export const piece = rows => rows.slice();\n');
+  write('assets/js/app/worker-pool/kernel-run.js', 'export const openChain = (program, rows) => [rows, program];\n');
+  write('assets/js/numerics/program.js', 'export const defineProgram = definition => Object.freeze(definition);\n');
+  assert.deepEqual(fingerprints(), [pca, umap]);
+  // The binaries are a method's only when one of its programs calls them.
+  write(KERNEL_BINARIES[1], Buffer.from([0, 97, 115, 109, 9]));
+  const [pcaAfterBinary, umapAfterBinary] = fingerprints();
+  assert.equal(pcaAfterBinary, pca, 'a method whose programs call no binary keeps its results when a binary changes');
+  assert.notEqual(umapAfterBinary, umap, 'a method that calls the binaries makes its results again');
+  write('assets/js/app/compute/kernels/shared/linear.js', 'export const dot = (a, b) => a.reduce((sum, value, i) => sum + value * b[i], 0.0) + 0;\n');
+  const [pcaAfterCode, umapAfterCode] = fingerprints();
+  assert.notEqual(pcaAfterCode, pca);
+  assert.notEqual(umapAfterCode, umapAfterBinary);
+
+  // The generated module names every kind, a method's by its quoted name.
+  const given = { ...Object.fromEntries(KINDS.map((kind, i) => [kind, String(i).repeat(16)])), ...keptCodeFingerprints(root, ofMethods) };
+  const module = path.join(root, 'rendered.mjs');
+  writeFileSync(module, renderKeptCodeFingerprints(given, kinds));
+  const { KEPT_CODE_FINGERPRINTS: read } = await import(pathToFileURL(module).href);
+  assert.deepEqual({ ...read }, given, 'the generated module says each kind\'s fingerprint under its name');
+  assert.deepEqual(Object.keys(read), [...KINDS, computeKind('pca'), computeKind('umap')]);
+  // A tree without the methods' module has the named kinds only.
+  assert.deepEqual(await computeMethods(temporaryTree(t).root), []);
 });
 
 test('a fingerprint follows code, never comments or layout: other comments, blank lines and line wrapping give the same one, a changed statement another', t => {
@@ -234,6 +321,8 @@ test('each closure covers the code that decides what its kind holds, and nothing
     assert.ok(!reached.has(KEPT_CODE_FINGERPRINTS_PATH), `${kind}: no covered module imports the fingerprints`);
     assert.deepEqual(covered, [...covered].sort());
   }
+  // A folder left out whole is one the tree has (a stale rule is removed).
+  for (const folder of LEFT_OUT_FOLDERS.keys()) assert.ok(readdirSync(path.join(ROOT, folder)).length > 0, `${folder} is left out but holds no module`);
   // Every left-out module is one a closure that leaves it out reaches (a stale entry is removed).
   const leftOut = new Set(KINDS.flatMap(kind => [...closures[kind].leftOut.keys()]));
   for (const file of leftOut) {
@@ -253,6 +342,20 @@ test('each closure covers the code that decides what its kind holds, and nothing
     'the parts\' fingerprint covers a download\'s modules and the journal\'s records, no other');
   assert.ok(closures.download.covered.every(file => closures.parts.covered.includes(file)));
   for (const kind of ['store', 'index', 'download']) assert.ok(!closures[kind].covered.includes(journal), `${kind}: a change to the journal's records is the parts' alone`);
+
+  // A computed result: what it is filed under, laid out as and named by, and the writer of its store;
+  // nothing of the store that keeps the results, nor of any method's kernel.
+  assert.deepEqual(closures.computed.covered, [
+    format,
+    'assets/js/data/anndata/transcode/zarr-writer.js',
+    'assets/js/data/anndata/write/element-writer.js',
+    'assets/js/data/anndata/write/names.js',
+    'assets/js/data/kept/computed-format.js',
+    'assets/js/data/sources/identity.js',
+    'assets/js/data/sources/link-credentials.js',
+    checks,
+    'assets/js/formats/zarr/format-v2.js',
+  ], 'a computed result\'s layout fingerprint covers these modules and no other');
 
   // A converted store: the transcoders, what they import, and the writers they share.
   for (const file of [
@@ -294,7 +397,7 @@ test('what a kept directory is touches no storage and holds no lock: the modules
   }
 });
 
-test('the fingerprints are stamped and checked by the module that keeps the directories, and by no other', () => {
+test('the fingerprints are stamped and checked by the modules that keep each kind, and by no other', () => {
   const importers = [];
   const walk = folder => {
     for (const entry of readdirSync(path.join(ROOT, folder), { withFileTypes: true })) {
@@ -304,5 +407,5 @@ test('the fingerprints are stamped and checked by the module that keeps the dire
     }
   };
   walk('assets/js');
-  assert.deepEqual(importers, ['assets/js/data/anndata/transcode/space.js']);
+  assert.deepEqual(importers, ['assets/js/data/anndata/transcode/space.js', 'assets/js/data/kept/computed-results.js']);
 });

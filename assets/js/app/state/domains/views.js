@@ -41,7 +41,7 @@
 
 import { publishSnapshotView, retireSnapshotView } from '../../view-snapshot-publication.js';
 import { layoutEmbeddingRef } from '../../../data/dataset-mapping.js';
-import { LIVE_VIEW_ID, viewIdsOf, viewReadPart } from './view-list.js';
+import { LIVE_VIEW_ID, viewIdsOf, viewPart, viewPartRead } from './view-list.js';
 import { viewLabelsInValue, viewNameInValue } from '../../actions/targets/views.js';
 import { formatCountOf } from '../../../utils/format-units.js';
 import { sameValue } from './same-value.js';
@@ -208,7 +208,8 @@ export function createViewsDomain({ state, viewer, refreshUi }) {
 
   return {
     // A step read the view it acted in: staleness compares that view's part alone.
-    readPart: viewReadPart,
+    partRead: viewPartRead,
+    part: viewPart,
     capture,
     restore,
     describe: describeViews,

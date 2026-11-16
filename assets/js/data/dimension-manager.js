@@ -900,6 +900,81 @@ class DimensionManager {
   }
 
   /**
+   * Bind the registered layouts to the dataset's arrays again, after the
+   * arrays it presents changed (a computed embedding joined, left, or was
+   * replaced under its key): a layout names its array by its provenance
+   * (`{key, columns}`), and its `path` by the array's position in the data
+   * mapping's catalog, which another array joining or leaving may move.
+   *
+   * - `provider` is installed (`setLayoutProvider`), over the new catalog;
+   * - every layout registered from the mapping takes the path `pathOf` gives
+   *   its provenance now; what was read of it stays (its values are the
+   *   same array's);
+   * - a layout of an array in `replaced` keeps its registration and lets go
+   *   of what was read of it (another array is under its key);
+   * - a layout of an array in `dropped`, or one `pathOf` no longer finds, is
+   *   unregistered with what was read of it. One that is still enabled, a
+   *   dimension's default or shown by a view is refused before anything
+   *   changes: whoever drops an array moves the mapping and the views off
+   *   it first.
+   *
+   * @param {{provider: ((ref: {key: string, columns: number[]}) => Object)|null,
+   *   pathOf: (provenance: {key: string, columns: readonly number[]}) => string|null,
+   *   dropped?: Iterable<string>, replaced?: Iterable<string>}} binding - `dropped`, `replaced`: source array keys
+   * @returns {{moved: string[], reread: string[], unregistered: string[]}} The layout keys whose path
+   *   changed, whose positions are read again when next shown, and that are no longer registered
+   */
+  rebind({ provider, pathOf, dropped = [], replaced = [] }) {
+    if (provider !== null && typeof provider !== 'function') throw new TypeError('A layout provider must be a function or null.');
+    if (typeof pathOf !== 'function') throw new TypeError('Rebinding layouts needs the path of each source array now.');
+    const gone = new Set(dropped);
+    const changed = new Set(replaced);
+    const moved = [];
+    const reread = [];
+    const unregistered = [];
+    const paths = new Map();
+    for (const layout of this._layouts.values()) {
+      if (layout.origin !== 'mapping' || layout.provenance === null || layout.provenance.columns === null) continue;
+      const path = gone.has(layout.provenance.key) ? null : pathOf(layout.provenance);
+      if (path !== null && typeof path !== 'string') throw new TypeError(`The path of obsm['${layout.provenance.key}'] must be a string or null.`);
+      if (path === null) {
+        const shownBy = [...this.viewLayouts].find(([, key]) => key === layout.layoutKey)?.[0] ?? null;
+        const inUse = this._enabledLayouts.includes(layout.layoutKey) ? 'is still enabled'
+          : [...this._defaultLayouts.values()].includes(layout.layoutKey) ? 'is still a default'
+            : shownBy !== null ? `is still shown by view "${shownBy}"` : null;
+        if (inUse !== null) {
+          throw new RangeError(`Layout "${layout.layoutKey}" plots obsm['${layout.provenance.key}'], which is no longer part of the dataset, and ${inUse}.`);
+        }
+        unregistered.push(layout.layoutKey);
+        continue;
+      }
+      if (path !== layout.path) paths.set(layout.layoutKey, path);
+      if (changed.has(layout.provenance.key)) reread.push(layout.layoutKey);
+    }
+    // A read under way of a layout whose array left or was replaced is of the array before: it stops.
+    for (const layoutKey of [...unregistered, ...reread]) {
+      cancel(this.loadingControllers.get(layoutKey) ?? null, 'superseded', 'The array this layout plots was replaced.');
+      this.loadingControllers.delete(layoutKey);
+      this.loadingPromises.delete(layoutKey);
+      this.normalizedLoadingPromises.delete(layoutKey);
+      this.normTransformCache.delete(layoutKey);
+      this._unplacedTold.delete(layoutKey);
+    }
+    for (const layoutKey of unregistered) {
+      this._evictLayout(layoutKey);
+      this._layoutPins.delete(layoutKey);
+      this._layouts.delete(layoutKey);
+    }
+    for (const [layoutKey, path] of paths) {
+      this._layouts.set(layoutKey, Object.freeze({ ...this._layouts.get(layoutKey), path }));
+      moved.push(layoutKey);
+    }
+    for (const layoutKey of reread) this._evictLayout(layoutKey);
+    this._layoutProvider = provider;
+    return { moved, reread, unregistered };
+  }
+
+  /**
    * Whether layouts can be registered on demand for this dataset.
    * @returns {boolean}
    */

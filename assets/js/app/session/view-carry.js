@@ -64,20 +64,33 @@ export function createViewCarry({ domains }) {
      * carried (`target`) and `heavy` (an action's `ctx.heavy`: heavy work a
      * restore finds, the cells' totals of normalized values, is asked for).
      *
+     * Once every domain is back, the owners that keep something until then
+     * are settled (`actions/domains.js` `settle`), as after a move of the
+     * history: the computed data presents the carried results alone again,
+     * and lets go of this restore's `heavy`, which is asked about nothing a
+     * later read has made.
+     *
      * @param {Record<string, unknown>} carry
      * @param {{heavy?: ((estimate: Object) => Promise<void>)|null}} [options]
      * @returns {Promise<string[]>} the parts that could not be kept, and why
      */
     async restore(carry, { heavy = null } = {}) {
       const failures = [];
+      const restored = [];
       const target = id => (Object.hasOwn(carry, id) ? carry[id] : undefined);
       for (const id of DOMAIN_IDS) {
         if (!Object.hasOwn(carry, id)) continue;
         try {
           await domains.owner(id).restore(carry[id], { signal: null, heavy, target });
+          restored.push(id);
         } catch (error) {
           failures.push(`${domainName(id).toLowerCase()}: ${error instanceof Error ? error.message : String(error)}`);
         }
+      }
+      try {
+        await domains.settle(restored);
+      } catch (error) {
+        failures.push(error instanceof Error ? error.message : String(error));
       }
       return failures;
     },

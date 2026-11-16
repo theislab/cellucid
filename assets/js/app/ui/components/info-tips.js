@@ -22,6 +22,7 @@
 
 import { PLACES, placePath } from '../place-names.js';
 import { shortcutGroup, shortcutKeysText } from '../onboarding/shortcut-table.js';
+import { methodTips } from '../../compute/methods/index.js';
 
 export const DOCS_BASE_URL = 'https://docs.cellucid.com/en/latest/user_guide/web_app/';
 
@@ -378,7 +379,7 @@ const TIPS = {
     title: 'Share this history',
     body: [
       'History: the branches you tick, with every value, opening as it is on this dataset. Current state: what is shown now as one step, without notes, conversations, agents or times. Steps only: no cells and no values, a plan that replays on any dataset.',
-      'Results: analysis results in the file, or computed again when it is opened (smaller). Times: exact, the dates only, or none. Dataset: its name and where it opens (file name, link or server), or its name only.',
+      'Results: analysis results and what Compute made (clusters, embeddings) in the file with their values, or computed again when it is opened (smaller). Intermediates: neighbor graphs and other arrays computed on the way to a result, computed again when first needed, or included (larger). An embedding or a graph a notebook pushed is always in the file with its values. Times: exact, the dates only, or none. Dataset: its name and where it opens (file name, link or server), or its name only.',
       'The line above Save file counts what the file holds; What’s inside lists every kind of content it carries, the privacy of the file in one table.',
     ],
     links: [
@@ -1656,9 +1657,14 @@ function freezeTip(key, tip) {
   });
 }
 
-/** Every tip, keyed by the name markup and components refer to it by. */
+/**
+ * Every tip, keyed by the name markup and components refer to it by. The
+ * tips of Compute's rows, methods and options are the method registry's own
+ * words (`compute/methods/index.js` `methodTips`): a method added there has
+ * its tips here.
+ */
 export const INFO_TIPS = Object.freeze(Object.fromEntries(
-  Object.entries(TIPS).map(([key, tip]) => [key, freezeTip(key, tip)]),
+  Object.entries({ ...TIPS, ...methodTips() }).map(([key, tip]) => [key, freezeTip(key, tip)]),
 ));
 
 /** The absolute URL of one docs link. */

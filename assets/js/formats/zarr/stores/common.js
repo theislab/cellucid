@@ -78,16 +78,24 @@ class Fifo {
  * follows the protocol in use, whose background concurrency bounds the
  * background tasks, and which is told how many tasks wait.
  *
+ * With `bytesInFlight`, each task says the bytes it reads, and the running
+ * tasks hold at most that many between them: the next task in line waits
+ * while it would pass it, unless nothing runs (a read longer than the bound
+ * runs alone). Nothing is refused or cut for its size: only how many reads
+ * run together follows it.
+ *
  * @param {number|{concurrency: number, backgroundConcurrency: number, waiting: (count: number) => void}} limit
- * @returns {<T>(task: () => Promise<T>, signal?: AbortSignal|null, activity?: {background?: boolean}|null) => Promise<T>}
+ * @param {{bytesInFlight?: number}} [options]
+ * @returns {<T>(task: () => Promise<T>, signal?: AbortSignal|null, activity?: {background?: boolean}|null, bytes?: number) => Promise<T>}
  */
-export function createLimiter(limit) {
+export function createLimiter(limit, { bytesInFlight = Infinity } = {}) {
   const link = typeof limit === 'number' ? null : limit;
   // A host that said it is busy runs fewer at once (`LinkMeter.admitted`).
   const slots = link === null ? () => limit : () => link.admitted ?? link.concurrency;
   const backgroundSlots = link === null ? () => Math.max(1, limit - 1) : () => link.backgroundConcurrency;
   let running = 0;
   let runningBackground = 0;
+  let runningBytes = 0;
   let waitingCount = 0;
   let order = 0;
   /** Tasks of no background activity (they never become background). */
@@ -120,6 +128,7 @@ export function createLimiter(limit) {
     while (running < slots() && waitingCount > 0) {
       const queue = chooseQueue();
       if (queue === null) break;
+      if (running > 0 && runningBytes + queue.peek().bytes > bytesInFlight) break;
       const job = queue.shift();
       waitingCount--;
       if (job.signal?.aborted) {
@@ -128,17 +137,19 @@ export function createLimiter(limit) {
       }
       const background = job.activity?.background === true;
       running++;
+      runningBytes += job.bytes;
       if (background) runningBackground++;
       job.task().then(job.resolve, job.reject).finally(() => {
         running--;
+        runningBytes -= job.bytes;
         if (background) runningBackground--;
         next();
       });
     }
     link?.waiting(waitingCount);
   };
-  return (task, signal = null, activity = null) => new Promise((resolve, reject) => {
-    const job = { task, resolve, reject, signal, activity, order: order++ };
+  return (task, signal = null, activity = null, bytes = 0) => new Promise((resolve, reject) => {
+    const job = { task, resolve, reject, signal, activity, bytes, order: order++ };
     if (activity?.background === true) {
       let queue = byActivity.get(activity);
       if (queue === undefined) byActivity.set(activity, queue = new Fifo());

@@ -2,8 +2,8 @@
  * Builds a spatial tree and its draw order off the main thread. The renderer
  * sends a copy of a geometry's positions in slices (`kind: 'positions'`,
  * each transferred), assembled here into one array that may exceed an
- * `ArrayBuffer` (`ArrayAssembly`, `utils/large-arrays.js`: 3-D positions
- * above 178.8M cells on Chromium), then the build request (`kind: 'build'`); the tree and
+ * `ArrayBuffer` (`ArrayAssembly`, `utils/large-arrays.js`: where the engine
+ * refuses one buffer of their size), then the build request (`kind: 'build'`); the tree and
  * its draw order (banded by LOD when asked) come back as typed arrays, every
  * buffer transferred, not copied (`encodeSpatialTreeJobResult`). The
  * renderer installs a tree only if the positions it was built over are still

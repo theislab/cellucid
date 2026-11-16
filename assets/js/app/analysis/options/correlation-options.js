@@ -37,7 +37,7 @@ export const CORRELATION_OPTIONS = defineOptions({
       ],
     },
     {
-      key: 'colorBy', kind: 'select', label: 'Color by', tip: 'analysis-correlation', group: 'display',
+      key: 'colorBy', kind: 'select', names: 'obs', label: 'Color by', tip: 'analysis-correlation', group: 'display',
       default: '',
       defaultText: 'Page',
       choices: context => [

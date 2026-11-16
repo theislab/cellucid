@@ -3,7 +3,9 @@
  * person's steps came between (A, P1, B, P2) applies each dependant once and
  * leaves every step's before-values its parent's; an agent's own move
  * carries its turn along, so its next change is not refused as `moved`; an
- * agent's unnamed "Branch here" is named after it and its change.
+ * agent's unnamed "Branch here" is named after it and its change. A turn
+ * that went on to another branch is one run again once a branch delete joins
+ * the two lines, and stays in one group.
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -283,3 +285,30 @@ test('a branch switch is said as one, not as an undo: the agent\'s steps stay on
   assert.match(back, /The person's step "cam 4" is now in effect/);
   assert.ok(!/Your/.test(back), back);
 });
+
+for (const grouped of ['the steps above the join', 'the steps below it']) {
+  test(`a branch deleted into the branch a turn went on to: the turn's run is one group again (${grouped} were grouped)`, async () => {
+    const { history, act, step } = await makePage();
+    await step('b.inc');
+    const above = await step('a.set', { v: 3 }, AGENT);
+    // The branch is locked, so the turn goes on on a branch of its own.
+    await act('history.branch.lock', { branch: 'b0', locked: true });
+    const below = await step('cam.set', { v: 3 }, AGENT);
+    assert.notEqual(below.branch, above.branch);
+    const member = grouped === 'the steps above the join' ? above : below;
+    const { group } = await act('history.group.create', { from: member.id, to: member.id, name: 'Run' });
+    await act('history.branch.lock', { branch: 'b0', locked: false });
+    await act('history.branch.set-main', { branch: below.branch });
+    const before = JSON.stringify(history.snapshot().trackers[0].steps);
+    const deleted = await act('history.branch.delete', { branch: 'b0' });
+    assert.equal(deleted.absorbed_by.id, below.branch);
+    const steps = history.active.steps;
+    assert.deepEqual([steps.get(above.id).branch, steps.get(above.id).group, steps.get(below.id).group], [below.branch, group.id, group.id]);
+    assert.equal(historyProblem(history), null);
+    // Undone from Recently deleted: two branches, and the group as it was.
+    const restored = await act('history.journal.undo', { entry: deleted.journal });
+    assert.equal(restored.restored, 'exact');
+    assert.equal(JSON.stringify(history.snapshot().trackers[0].steps), before);
+    assert.equal(historyProblem(history), null);
+  });
+}

@@ -119,7 +119,7 @@ export const mappingActions = Object.freeze([
             },
           },
         },
-        knn: { ...NULLABLE_KEY, description: 'The obsp neighbor graph, or null for none.' },
+        knn: { ...NULLABLE_KEY, 'x-array': 'obsp', description: 'The obsp neighbor graph, or null for none.' },
         modality: { type: 'string', minLength: 1, description: 'The modality genes are read from (a dataset of several).' },
         gene_names: { type: 'string', minLength: 1, description: '"index", or "column:<var column>".' },
         expression: { type: ['string', 'null'], minLength: 1, description: '"X", "raw", "layer:<name>", or null for no genes.' },
@@ -131,7 +131,7 @@ export const mappingActions = Object.freeze([
           },
         },
         highly_variable: { ...NULLABLE_KEY, description: 'The boolean var column marking highly variable genes, or null.' },
-        latent: { ...NULLABLE_KEY, description: 'The obsm latent space outlier filters use, or null.' },
+        latent: { ...NULLABLE_KEY, 'x-array': 'obsm', description: 'The obsm latent space outlier filters use, or null.' },
         vector_fields: {
           type: 'array', description: 'Vector fields bound to enabled embeddings, sorted by embedding then key.',
           items: {

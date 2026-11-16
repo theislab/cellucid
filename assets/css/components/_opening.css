@@ -70,6 +70,22 @@
   overflow-wrap: anywhere;
 }
 
+/* The pace the opening's host is read at, while its requests are spaced
+   (data/host-link-memory.js `hostPaceNow`): one line, its Forget beside it. */
+.opening-pace {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  margin: 0;
+  font-size: var(--type-hint);
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+}
+
+.opening-pace[hidden] {
+  display: none;
+}
+
 .opening-cancel {
   align-self: flex-end;
 }
@@ -80,6 +96,7 @@
 .opening-overlay[data-state="running"] .opening-actions,
 .opening-overlay[data-state="failed"] .opening-bar,
 .opening-overlay[data-state="failed"] .opening-detail,
+.opening-overlay[data-state="failed"] .opening-pace,
 .opening-overlay[data-state="failed"] .opening-note,
 .opening-overlay[data-state="failed"] .opening-cancel {
   display: none;
@@ -89,6 +106,7 @@
    for and where to open one, with the button that shows that place. */
 .opening-overlay[data-state="empty"] .opening-bar,
 .opening-overlay[data-state="empty"] .opening-detail,
+.opening-overlay[data-state="empty"] .opening-pace,
 .opening-overlay[data-state="empty"] .opening-note,
 .opening-overlay[data-state="empty"] .opening-failure,
 .opening-overlay[data-state="empty"] .opening-cancel {
@@ -98,6 +116,7 @@
 /* An opening waiting for the person to pick one of a file's objects: the
    question, one button per object, and Cancel. */
 .opening-overlay[data-state="choosing"] .opening-failure,
+.opening-overlay[data-state="choosing"] .opening-pace,
 .opening-overlay[data-state="choosing"] .opening-bar {
   display: none;
 }

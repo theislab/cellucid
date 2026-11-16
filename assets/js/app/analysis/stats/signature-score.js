@@ -22,7 +22,7 @@
  * @module stats/signature-score
  */
 
-import { medianInPlace } from '../compute/math-utils.js';
+import { medianInPlace } from '../operations/math-utils.js';
 
 /**
  * @typedef {{length: number, indices: ArrayLike<number>, values: ArrayLike<number>}} SparseGeneColumn

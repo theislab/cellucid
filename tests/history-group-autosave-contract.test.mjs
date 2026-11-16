@@ -7,7 +7,9 @@
  * group and leave the steps before it without one, and Continue after a
  * reload would refuse the whole history ("a group cuts the run of turn …
  * between steps s5 and s6": an agent's two branch steps grouped as
- * "Hormone-only comparison" on Pancreas).
+ * "Hormone-only comparison" on Pancreas). A group the history makes itself,
+ * over the steps of a chain of required actions as they are recorded, is
+ * kept the same way.
  *
  * Driven through the real history controller (`history-fake-page.mjs`) and the
  * real autosave over the in-memory database; the history read back must be
@@ -20,11 +22,12 @@ import { createHistoryStore } from '../assets/js/app/history/autosave-store.js';
 import { createAutosave, openSavedState } from '../assets/js/app/history/autosave.js';
 import { validateHistory } from '../assets/js/app/history/model.js';
 import { makePage } from './history-fake-page.mjs';
+import { preparedPage } from './helpers/prepared-actions.mjs';
 import { HEADER } from './helpers/history-records.mjs';
 import { manualSchedule, memoryDatabase, sharedLocks } from './helpers/memory-history-database.mjs';
 
-async function kept() {
-  const { history, act, step } = await makePage();
+async function kept(make = makePage) {
+  const { history, act, step } = await make();
   const store = createHistoryStore(memoryDatabase());
   const writes = manualSchedule();
   let t = 1_700_000_000_000;
@@ -73,4 +76,17 @@ test('extending, removing and restoring a group keep every member step', async (
   await act('history.journal.undo', { entry: removal.id });
   await continued();
   assert.equal(history.active.steps.get(s1.id).group, made.group.id);
+});
+
+test('a group made as a chain of required actions is recorded is kept with its steps', async () => {
+  const { history, act, step, continued } = await kept(() => preparedPage({ hold: false }));
+  await step('a.set', { v: 1 });
+  // The sum requires two actions first: three consecutive steps by the person, one group.
+  const sum = await step('sum.run', { base: true, mark: 'yes' });
+  await continued();
+  assert.equal(history.active.groups.get(sum.group).name, 'Sum');
+  await step('a.set', { v: 2 });
+  await continued();
+  await act('history.group.remove', { group: sum.group });
+  await continued();
 });

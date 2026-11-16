@@ -39,8 +39,13 @@
  *   contention is no longer one decoder's): it is measured again later.
  * - **Kept** (`decoder-memory.js`): a decision is kept in this browser,
  *   under a version naming the WebAssembly module's digest, the decoder
- *   lists, the browser and its cores, so a later visit starts decided and
- *   only a first visit (or a new version) measures.
+ *   lists, the browser and its cores, so a later visit decodes its first
+ *   chunk of a key with what the last one measured fastest. A decision
+ *   taken from an earlier visit is a starting point, not a rule: the probe
+ *   measures its key again once in this thread, while the pool is idle as
+ *   for any key, and what it measures replaces the decision and the record
+ *   (`recalled`). So nothing kept decides how fast a visit decodes without
+ *   that visit measuring it.
  * - **Checked**: the first measuring message of a key sent with a decoder
  *   other than the reference decodes one chunk with both, and the decoder
  *   is dropped for the key if their bytes differ; a decoder that throws on
@@ -164,6 +169,12 @@ export function familyOfKey(key) {
 /** This thread's decided decoders, by key. */
 const decided = new Map();
 
+/**
+ * The keys whose decision is an earlier visit's and has not been measured
+ * in this thread yet: decoded with it meanwhile, measured again once.
+ */
+const recalled = new Set();
+
 /** Decoders set by family for every chunk, the probe not run for them (benchmarks: `configureDecodePool({decoders})`). */
 let fixed = {};
 
@@ -216,7 +227,8 @@ export function decidedDecoders() {
 /**
  * Take decisions made earlier (kept in this browser, `decoder-memory.js`):
  * each key whose decoder is still one of its family's, and not decided
- * here already.
+ * here already. Chunks of such a key are decoded with it from the first,
+ * and the probe measures the key again once (`recalled`).
  *
  * @param {Object<string, string>} decisions - By key
  * @returns {number} The decisions taken
@@ -226,6 +238,7 @@ export function adoptDecidedDecoders(decisions) {
   for (const [key, decoder] of Object.entries(decisions ?? {})) {
     if (decided.has(key) || !DECODERS[familyOfKey(key)]?.includes(decoder)) continue;
     decided.set(key, decoder);
+    recalled.add(key);
     taken++;
   }
   return taken;
@@ -234,6 +247,7 @@ export function adoptDecidedDecoders(decisions) {
 /** Forget every decision (a new decode pool measures afresh, or takes those kept). */
 export function forgetDecidedDecoders() {
   decided.clear();
+  recalled.clear();
 }
 
 /**
@@ -307,10 +321,10 @@ export class DecoderProbe {
     return { key, decoder, check: false, phase: null };
   }
 
-  /** Whether `key` still has decoders to measure. */
+  /** Whether `key` still has decoders to measure: not decided, or decided by an earlier visit and not measured here yet. */
   undecided(key) {
     const family = familyOfKey(key);
-    return DECODERS[family] !== undefined && fixed[family] === undefined && !decided.has(key);
+    return DECODERS[family] !== undefined && fixed[family] === undefined && (!decided.has(key) || recalled.has(key));
   }
 
   /**
@@ -336,7 +350,7 @@ export class DecoderProbe {
    */
   explore(keys) {
     let phase = this.phase;
-    if (phase !== null && (phase.void || decided.has(phase.key))) phase = this.phase = null;
+    if (phase !== null && (phase.void || !this.undecided(phase.key))) phase = this.phase = null;
     if (phase === null) {
       for (const key of keys) {
         if (!this.undecided(key)) continue;
@@ -371,7 +385,7 @@ export class DecoderProbe {
   answered(phase, bytes, busy) {
     if (phase.void) return;
     const state = this.keys.get(phase.key);
-    if (state === undefined || decided.has(phase.key)) return;
+    if (state === undefined || !this.undecided(phase.key)) return;
     phase.answered += 1;
     phase.bytes += bytes;
     phase.busy += busy;
@@ -415,8 +429,10 @@ export class DecoderProbe {
     }
   }
 
+  /** `decoder` is `key`'s, measured here: no longer an earlier visit's word. */
   decide(key, decoder) {
     decided.set(key, decoder);
+    recalled.delete(key);
     this.onDecided(key, decoder);
   }
 

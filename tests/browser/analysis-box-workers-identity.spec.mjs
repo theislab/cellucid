@@ -29,7 +29,7 @@ test('worker-computed box statistics draw exactly the one-thread box', async ({ 
     continuous[11] = NaN;
     const variableInfo = { key: 'G', name: 'G', kind: 'continuous' };
     const definition = (await import('/assets/js/app/analysis/plots/types/boxplot.js')).default;
-    const { getComputeManager } = await import('/assets/js/app/analysis/compute/compute-manager.js');
+    const { getComputeManager } = await import('/assets/js/app/analysis/operations/compute-manager.js');
     const manager = getComputeManager();
     const execute = manager.execute.bind(manager);
     let dispatched = 0;

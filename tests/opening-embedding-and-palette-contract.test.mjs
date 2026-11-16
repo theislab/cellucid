@@ -130,6 +130,7 @@ function fieldList(field) {
       kind: 'category',
       fieldIndex: 0,
       categories: ['0', '1'],
+      categoryCount: field.categories === null ? null : 2,
       codesDtype: 'uint8',
       codesMissingValue: 255,
       palette: null,

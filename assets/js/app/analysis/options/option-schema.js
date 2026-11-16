@@ -13,20 +13,49 @@
  *   kind      'select' | 'segmented' | 'number' | 'boolean' | 'text' |
  *             'flags' | 'groups' | 'gene-sets' | 'variable' (null or
  *             `{type, key}` of one of `types`, checked by
- *             `context.variableExists(type, key)`)
+ *             `context.variableExists(type, key)`) | 'cells' (the cells
+ *             something is computed on: `"all"`, `"visible"`,
+ *             `"page:<page name>"`, or `{field, categories}`, the cells of
+ *             some categories of a categorical field, by name) | 'latent'
+ *             (a latent space: an `obsm` key, or null for the one the data
+ *             offers) | 'graph' (a neighbor graph: an `obsp` key, or null
+ *             likewise). With a context, `context.cellsRefusal(value)`,
+ *             `context.latentRefusal(key)` and `context.graphRefusal(key)`
+ *             say why the open dataset has none such, or null
  *   label     sentence case, no colon
  *   tip       the (i) tip registry key (`ui/components/info-tips.js`)
  *   group     'essentials' (always shown) or the id of a declared group
  *   default   the value, or `(context) => value` when it depends on the data
  *   choices   select / segmented / flags: `[{value, label}]`, or
  *             `(context, record) => [{value, label}]`
- *   min, max  number bounds (inclusive); `integer: true` for whole numbers
+ *   min, max  number bounds (inclusive); `integer: true` for whole numbers;
+ *             `above` a bound the value must be more than; `values` the
+ *             only numbers allowed (2 or 3 dimensions)
+ *   nullable  number, text: `true` when the value may be null (a blank
+ *             field: "every column", "the usual name")
  *   when      `(record, context) => boolean`: shown and applied only then
  *   check     `(value, record, context) => string|null`: a further rule,
  *             returning the reason a value is refused
  *   defaultText  how the docs table states a default that depends on data
  *   pages     select: `true` when its choices are the highlight pages (a
  *             page's id in the record; the actions name it by its name)
+ *   names     select: the slot of the stored array the option's value is
+ *             the key of (`'obs'`: a column of the cells; `'obsm'`,
+ *             `'obsp'`), on an option whose choices are made from the
+ *             dataset's fields or arrays. Its action parameter carries it
+ *             (`x-array`), so a replay on another dataset follows a column
+ *             made there under another key, and a step that sets or runs
+ *             the analysis on a computed column reads it and is out of date
+ *             once another column is under the key
+ *             (`actions/param-names.js`). An option that lists the
+ *             dataset's fields and leaves it out fails
+ *             `tests/analysis-options-schema-contract.test.mjs`. The kinds
+ *             `variable`, `cells`, `latent` and `graph` say it themselves
+ *   categoryOf  select: the key of the option that names the field this
+ *             option's choices are the categories of (the reference group
+ *             of "Group by"). Set back to its default when a person or an
+ *             action changes that field; kept when the data changes under
+ *             it (`reconcileChoices`)
  *   means     what an agent's action parameter says beyond the label
  *             (`actions/definitions/analysis.js` `optionParamSchema`): the
  *             values a choice made from the data takes, or what a choice
@@ -46,9 +75,21 @@ import { isObjectRecord } from '../../../utils/exact-record.js';
 /** A cell scope's values (Cells, Within) as an agent's action names them (`means`). */
 export const CELL_SCOPE_MEANS = 'all, visible (the cells the view shows) or page:<page name> (a highlight page\'s cells)';
 
+/**
+ * The cell scopes named by one word or a page (`cells`), as a pattern of
+ * the action parameter (`actions/schema.js` `PATTERN_WORDS` says it in
+ * words).
+ */
+export const CELL_SCOPE_PATTERN = '^(all|visible|page:.+)$';
+const CELL_SCOPE = new RegExp(CELL_SCOPE_PATTERN, 'u');
+
 export const OPTION_KINDS = Object.freeze([
-  'select', 'segmented', 'number', 'boolean', 'text', 'flags', 'groups', 'gene-sets', 'variable'
+  'select', 'segmented', 'number', 'boolean', 'text', 'flags', 'groups', 'gene-sets', 'variable',
+  'cells', 'latent', 'graph',
 ]);
+
+/** The slots an option's value may be the key of a stored array of (an entry's `names`). */
+export const OPTION_ARRAY_SLOTS = Object.freeze(['obs', 'obsm', 'obsp']);
 
 const ESSENTIALS = 'essentials';
 
@@ -119,17 +160,30 @@ function validateEntry(entry, groupIds, keys) {
   if (entry.pages !== undefined && (entry.pages !== true || entry.kind !== 'select')) {
     throw new TypeError(`Option "${key}" pages is true on a select, or left out`);
   }
+  if (entry.names !== undefined && (!OPTION_ARRAY_SLOTS.includes(entry.names) || entry.kind !== 'select')) {
+    throw new TypeError(`Option "${key}" names the slot of the array its value is the key of (${OPTION_ARRAY_SLOTS.join(', ')}) on a select, or is left out`);
+  }
+  if (entry.categoryOf !== undefined && (typeof entry.categoryOf !== 'string' || entry.kind !== 'select')) {
+    throw new TypeError(`Option "${key}" categoryOf is the key of the option that names its field, on a select, or is left out`);
+  }
   for (const name of ['when', 'check']) {
     if (entry[name] !== undefined && typeof entry[name] !== 'function') {
       throw new TypeError(`Option "${key}" ${name} must be a function`);
     }
   }
   if (entry.kind === 'number') {
-    for (const bound of ['min', 'max']) {
+    for (const bound of ['min', 'max', 'above']) {
       if (entry[bound] !== undefined && !Number.isFinite(entry[bound])) {
         throw new TypeError(`Option "${key}" ${bound} must be finite`);
       }
     }
+    if (entry.values !== undefined && (!Array.isArray(entry.values) || entry.values.length === 0 ||
+      entry.values.some(value => !Number.isFinite(value)) || new Set(entry.values).size !== entry.values.length)) {
+      throw new TypeError(`Option "${key}" values are the distinct numbers it may be`);
+    }
+  }
+  if (entry.nullable !== undefined && (entry.nullable !== true || !['number', 'text'].includes(entry.kind))) {
+    throw new TypeError(`Option "${key}" nullable is true on a number or a text, or left out`);
   }
 }
 
@@ -202,17 +256,42 @@ function refuseValue(entry, value, record, context) {
       break;
     }
     case 'number':
+      if (value === null && entry.nullable === true) break;
       if (typeof value !== 'number' || !Number.isFinite(value)) return `${label} must be a number`;
       if (entry.integer === true && !Number.isSafeInteger(value)) return `${label} must be a whole number`;
+      if (entry.values !== undefined && !entry.values.includes(value)) return `${label} must be ${entry.values.join(' or ')}`;
       if (entry.min !== undefined && value < entry.min) return `${label} must be at least ${entry.min}`;
+      if (entry.above !== undefined && value <= entry.above) return `${label} must be more than ${entry.above}`;
       if (entry.max !== undefined && value > entry.max) return `${label} must be at most ${entry.max}`;
       break;
     case 'boolean':
       if (typeof value !== 'boolean') return `${label} must be on or off`;
       break;
     case 'text':
+      if (value === null && entry.nullable === true) break;
       if (typeof value !== 'string') return `${label} must be text`;
       break;
+    case 'cells': {
+      const named = typeof value === 'string' && CELL_SCOPE.test(value);
+      const categories = isObjectRecord(value) && Object.keys(value).length === 2 &&
+        typeof value.field === 'string' && value.field.length > 0 &&
+        Array.isArray(value.categories) && value.categories.length > 0 &&
+        value.categories.every(category => typeof category === 'string' && category.length > 0) &&
+        new Set(value.categories).size === value.categories.length;
+      if (!named && !categories) return `${label} must be ${CELL_SCOPE_MEANS}, or the categories of a field as { field, categories }`;
+      const reason = context?.cellsRefusal?.(value) ?? null;
+      if (reason !== null) return `${label}: ${reason}`;
+      break;
+    }
+    case 'latent':
+    case 'graph': {
+      if (value === null) break;
+      const what = entry.kind === 'latent' ? 'a latent space (an obsm key)' : 'a neighbor graph (an obsp key)';
+      if (typeof value !== 'string' || value.length === 0) return `${label} must be ${what}, or left to the one the data offers`;
+      const reason = (entry.kind === 'latent' ? context?.latentRefusal?.(value) : context?.graphRefusal?.(value)) ?? null;
+      if (reason !== null) return `${label}: ${reason}`;
+      break;
+    }
     case 'groups':
       if (!isObjectRecord(value)) return `${label} must be all groups or a list of groups`;
       if (value.mode === 'all') {
@@ -265,8 +344,10 @@ function refuseValue(entry, value, record, context) {
  *
  * @param {object} spec
  * @param {string} spec.id - The analysis id (`genesPanel`, `differential`, …).
- * @param {Array<{id: string, title: string, tip?: string}>} spec.groups -
- *   The "More options" sections, in order.
+ * @param {Array<{id: string, title: string, tip?: string, flat?: boolean}>} spec.groups -
+ *   The "More options" sections, in order. `flat: true`: its options stand
+ *   under "More options" with no header of their own (a schema whose every
+ *   further option is one group needs no second thing to open).
  * @param {object[]} spec.options - The entries, in form order.
  */
 export function defineOptions(spec) {
@@ -283,10 +364,16 @@ export function defineOptions(spec) {
     groupIds.add(groupId);
     requireText(group.title, `Option group "${groupId}" title`);
     if (!isSentenceCase(group.title)) throw new TypeError(`Option group title "${group.title}" must be sentence case`);
-    return Object.freeze({ id: groupId, title: group.title, tip: group.tip ?? null });
+    if (group.flat !== undefined && group.flat !== true) throw new TypeError(`Option group "${groupId}" flat is true, or left out`);
+    return Object.freeze({ id: groupId, title: group.title, tip: group.tip ?? null, flat: group.flat === true });
   });
   const keys = new Set();
   for (const entry of spec.options) validateEntry(entry, groupIds, keys);
+  for (const entry of spec.options) {
+    if (entry.categoryOf !== undefined && !keys.has(entry.categoryOf)) {
+      throw new RangeError(`Option "${entry.key}" is a category of "${entry.categoryOf}", which options "${id}" do not have`);
+    }
+  }
   const entries = spec.options.map(entry => Object.freeze({ ...entry }));
   const byKey = new Map(entries.map(entry => [entry.key, entry]));
 
@@ -331,11 +418,18 @@ export function defineOptions(spec) {
     },
 
     /**
+     * @param {object} record
+     * @param {object} [context]
+     * @param {readonly string[]|null} [keys] - The options held to what the
+     *   data offers (`context`); every other one is held to its kind alone.
+     *   Null: every option. An action that sets some options checks those
+     *   against the data and leaves the rest as they are: an option that
+     *   names a field the dataset lost is no reason to refuse another.
      * @returns {{ valid: boolean, errors: string[] }} Every reason the
      *   record is refused: not an object, an unknown or missing key, or a
      *   value its entry refuses.
      */
-    validate(record, context) {
+    validate(record, context, keys = null) {
       const errors = [];
       if (!isObjectRecord(record)) {
         return { valid: false, errors: [`${id} options must be an object`] };
@@ -353,8 +447,8 @@ export function defineOptions(spec) {
         }
         // An option that does not apply (`when`) keeps its value but is held
         // only to its kind: its choices may name what this data lacks.
-        const applies = entry.when === undefined || context === undefined ||
-          (complete && entry.when(record, context) === true);
+        const applies = (keys === null || keys.includes(entry.key)) && (entry.when === undefined || context === undefined ||
+          (complete && entry.when(record, context) === true));
         const reason = refuseValue(entry, record[entry.key], record, applies ? context : undefined);
         if (reason !== null) errors.push(reason);
       }
@@ -366,9 +460,9 @@ export function defineOptions(spec) {
       return refuseValue(schema.entry(key), value, record, context);
     },
 
-    /** A validated copy; throws a TypeError naming every refusal. */
-    normalize(record, context) {
-      const { valid, errors } = schema.validate(record, context);
+    /** A validated copy (`validate`, with its `keys`); throws a TypeError naming every refusal. */
+    normalize(record, context, keys = null) {
+      const { valid, errors } = schema.validate(record, context, keys);
       if (!valid) throw new TypeError(errors.join('; '));
       const copy = {};
       for (const entry of entries) {
@@ -419,6 +513,66 @@ export function defineOptions(spec) {
     },
   };
   return Object.freeze(schema);
+}
+
+/**
+ * Whether an option names a stored array the open dataset does not hold
+ * (`context.holdsArray(slot, key)` answers false): a column computed and
+ * removed since, or replaced by nothing. Such a value is kept and said as
+ * such where the options are shown and run, never rewritten: the state a
+ * history step or a session holds is put back as it was, and the option is
+ * the person's to change.
+ */
+export function namesArrayGone(entry, value, context) {
+  return entry.names !== undefined && typeof value === 'string' && value !== '' &&
+    typeof context?.holdsArray === 'function' && context.holdsArray(entry.names, value) === false;
+}
+
+/**
+ * `record` with its dependent choices reconciled: a choice made from the
+ * data or from another option that no longer offers the value held returns
+ * to its default, else to the first choice offered (a list of flags keeps
+ * those still offered). Choices not known yet (null: the data is still
+ * being read) keep the value.
+ *
+ * What a person chose of the data is never rewritten because the data
+ * changed under it: the key of a stored array (`names`) stays when the data
+ * changes, and whenever the dataset no longer holds it (`namesArrayGone`);
+ * a category of a field (`categoryOf`) returns to its default only when
+ * that field is the option just changed. Whoever shows or runs the options
+ * says what such a value names no more.
+ *
+ * @param {ReturnType<typeof defineOptions>} schema
+ * @param {object} record
+ * @param {object} context
+ * @param {string|null} [changedKey] - The option a person or an action just
+ *   changed (left as it is); null when the data changed
+ * @returns {object} `record` itself when nothing changed
+ */
+export function reconcileChoices(schema, record, context, changedKey = null) {
+  let next = record;
+  for (const entry of schema.entries) {
+    if (entry.key === changedKey) continue;
+    if (entry.categoryOf !== undefined) {
+      if (entry.categoryOf === changedKey) next = { ...next, [entry.key]: schema.defaultOf(entry.key, context) };
+      continue;
+    }
+    if (typeof entry.choices !== 'function') continue;
+    const choices = choicesOf(entry, context, next);
+    if (choices === null) continue;
+    const value = next[entry.key];
+    if (entry.kind === 'flags') {
+      const allowed = new Set(choices.map(choice => choice.value));
+      const kept = value.filter(item => allowed.has(item));
+      if (kept.length !== value.length) next = { ...next, [entry.key]: kept };
+      continue;
+    }
+    if (choices.some(choice => choice.value === value)) continue;
+    if (entry.names !== undefined && value !== '' && (changedKey === null || namesArrayGone(entry, value, context))) continue;
+    const preferred = schema.defaultOf(entry.key, context);
+    next = { ...next, [entry.key]: choices.some(choice => choice.value === preferred) ? preferred : (choices[0]?.value ?? preferred) };
+  }
+  return next;
 }
 
 /**
@@ -476,8 +630,16 @@ export function describeValue(entry, value) {
     case 'variable':
       return value === null ? 'None' : value.key;
     case 'text':
-      return value.length === 0 ? 'None' : value;
+      return value === null || value.length === 0 ? 'None' : value;
+    case 'cells':
+      if (value === 'all') return 'All open cells';
+      if (value === 'visible') return 'Visible cells';
+      if (typeof value === 'string') return `Page ${value.slice('page:'.length)}`;
+      return `${value.field}: ${value.categories.join(', ')}`;
+    case 'latent':
+    case 'graph':
+      return value === null ? 'Automatic' : value;
     default:
-      return String(value);
+      return value === null ? 'None' : String(value);
   }
 }

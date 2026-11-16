@@ -57,8 +57,14 @@ app/
 │                            #   settings, exports/ (README.md)
 ├── reads/                   # What an agent reads of the open dataset: summary, fields, cells, views,
 │                            #   a picture of a view (README.md)
-├── analysis/                # Analysis windows, compute workers, plots, statistics (developer doc 11);
-│                            #   actions.js: the analyses as actions
+├── analysis/                # Analysis windows, operations, plots, statistics (developer doc 11);
+│                            #   actions.js: the analyses as actions; options/analysis-modes.js: the one
+│                            #   list of the analyses, options/analysis-rows.js: the accordion's rows
+├── worker-pool/             # The page's one worker pool, for analyses' tasks and kernel programs alike,
+│                            #   and running kernel programs from the page (README.md)
+├── compute/                 # Compute: the methods it offers and everything derived from them, the
+│                            #   computed results the dataset is shown with, and a method's action from
+│                            #   its dispatch to its step: the run, the queue, the price (README.md)
 ├── exports/                 # cell-exports.js (cells and values out of the viewer)
 ├── library/                 # What this browser keeps of the person's own datasets (README.md):
 │                            #   my-datasets.js (My datasets: the datasets opened here, how each opens

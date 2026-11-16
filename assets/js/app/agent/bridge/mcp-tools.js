@@ -58,10 +58,17 @@ const NOT_RECORDED = Object.freeze({
   camera: 'Camera moves are not recorded in this history (the person\'s History settings)',
   layout: 'Panels, windows and theme are not recorded in this history (the person\'s History settings)',
 });
-/** Cellucid's own annotation keywords (`schema.js`), each said in words to an agent instead. */
+/**
+ * Cellucid's own annotation keywords (`schema.js`), each said in words to an
+ * agent instead; null for one the parameter's own description already says
+ * (which array a key names).
+ */
 const ANNOTATION_NOTES = Object.freeze({
   'x-cells': 'Cells by their original position in the dataset (0-based).',
   'x-values': 'Numbers in the order of the cells they are of.',
+  'x-array': null,
+  // Words for a person reading generated documentation: an agent is told them once, in its instructions.
+  'x-doc': null,
 });
 
 /** The input schema an agent sees: the action's schema with Cellucid's own annotation keywords said in words. */
@@ -76,7 +83,7 @@ function toolSchemaOf(schema) {
       : toolSchemaOf(value);
   }
   for (const [keyword, note] of Object.entries(ANNOTATION_NOTES)) {
-    if (schema[keyword] !== true) continue;
+    if (note === null || schema[keyword] !== true) continue;
     out.description = out.description === undefined ? note : `${out.description} ${note}`;
   }
   return out;

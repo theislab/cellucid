@@ -2,6 +2,33 @@
    Legend + colormap menu
    ===================================================================== */
 
+/* Set by scripts while the page is used: a color bar's and a colormap
+   preview's stops, a category's color, and the height and offset of a long
+   legend's drawn window (ui/modules/legend-renderer.js, legend/categorical-
+   legend.js), each on the element that draws it. Each is read by the element
+   it is set on, so none inherits: a write restyles that element and nothing
+   under it (the rule and its reason: base/_global.css). */
+@property --colorbar-stops {
+  syntax: "*";
+  inherits: false;
+}
+@property --colormap-stops {
+  syntax: "*";
+  inherits: false;
+}
+@property --legend-swatch-color {
+  syntax: "*";
+  inherits: false;
+}
+@property --legend-virtual-height {
+  syntax: "*";
+  inherits: false;
+}
+@property --legend-virtual-offset {
+  syntax: "*";
+  inherits: false;
+}
+
 #legend {
   display: flex;
   flex-direction: column;

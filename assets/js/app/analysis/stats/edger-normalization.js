@@ -24,7 +24,7 @@
  * @module analysis/stats/edger-normalization
  */
 
-import { computeRanksWithTies } from '../compute/math-utils.js';
+import { computeRanksWithTies } from '../operations/math-utils.js';
 import { rMean, rMedian, rQuantile7 } from './limma.js';
 
 /** edgeR's prior count of `cpm(log = TRUE)`. */

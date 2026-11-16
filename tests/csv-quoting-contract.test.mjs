@@ -1,5 +1,5 @@
 /**
- * One quoting rule for every CSV the app writes (`compute/csv-export.js`
+ * One quoting rule for every CSV the app writes (`operations/csv-export.js`
  * `csvText`): a cell holding a quote, a comma or a line break, `\n` or `\r`,
  * is quoted. The composition and dot plot tables go through it: a copy of
  * their own would leave a `\r` (a label read from a file with Windows line
@@ -11,7 +11,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
-import { csvText, toCSVCell } from '../assets/js/app/analysis/compute/csv-export.js';
+import { csvText, toCSVCell } from '../assets/js/app/analysis/operations/csv-export.js';
 import { csvCell } from '../assets/js/app/exports/cell-exports.js';
 import { sourceFiles } from './helpers/source-files.mjs';
 
@@ -29,7 +29,7 @@ test('no module but the CSV writer quotes CSV text itself', () => {
   const quoting = sourceFiles('assets/js')
     .filter(file => /replace\(\/"\/g, '""'\)/.test(readFileSync(file.path, 'utf8')))
     .map(file => file.relative);
-  assert.deepEqual(quoting.filter(file => !file.startsWith('dev/')), ['app/analysis/compute/csv-export.js']);
+  assert.deepEqual(quoting.filter(file => !file.startsWith('dev/')), ['app/analysis/operations/csv-export.js']);
 });
 
 test('a missing value is an empty cell in every CSV, never NA', () => {

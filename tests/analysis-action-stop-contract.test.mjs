@@ -29,6 +29,7 @@ import { readFileSync } from 'node:fs';
 import { deferred, makePage } from './history-fake-page.mjs';
 import { analysisActions } from '../assets/js/app/actions/definitions/analysis.js';
 import { installAnalysisActions } from '../assets/js/app/analysis/actions.js';
+import { analysisRows, rowsOf } from '../assets/js/app/analysis/options/analysis-rows.js';
 import { BaseAnalysisUI } from '../assets/js/app/analysis/ui/base-analysis-ui.js';
 import { GenesPanelUI } from '../assets/js/app/analysis/ui/analysis-types/genes-panel-ui.js';
 import { QuickInsights } from '../assets/js/app/analysis/ui/analysis-types/quick-insights-ui.js';
@@ -98,6 +99,7 @@ function comparisonModuleOf(panelUi, windows) {
   return {
     dataLayer: { getPages: () => [{ id: 'p1', name: 'Page 1' }], getAvailableVariables: () => [] },
     getAnalysisWindowManager: () => windows,
+    getRows: () => rowsOf(analysisRows()),
     getPanelUI: () => panelUi,
     listPanelUIs: () => [],
     getOpenMode: () => 'genesPanel',

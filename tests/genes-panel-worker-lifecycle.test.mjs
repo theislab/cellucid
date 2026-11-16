@@ -9,7 +9,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { memoryReport, releaseResidentMemory } from '../assets/js/data/memory-budget.js';
 
-import { getWorkerPool } from '../assets/js/app/analysis/compute/worker-pool.js';
+import { getWorkerPool } from '../assets/js/app/worker-pool/worker-pool.js';
 import { computeCategoryGroupingDigest } from '../assets/js/app/analysis/data/data-layer.js';
 import { MarkerCache } from '../assets/js/app/analysis/genes-panel/marker-cache.js';
 import { MarkerDiscoveryEngine } from '../assets/js/app/analysis/genes-panel/marker-discovery-engine.js';

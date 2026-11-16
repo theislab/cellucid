@@ -33,6 +33,12 @@
  * Capture never waits for the analysis code: the history starts, and records
  * every change, while it loads. Restore waits for it only to show analyses.
  *
+ * A step that ran an analysis is compared by the result it made
+ * (`analysisPartMade`, `analysisPart`), not by the whole value: its result
+ * stays looked at while it is the result shown there, whatever other
+ * analysis was opened, set or run since and however it is drawn, so the
+ * history still says it is out of date once what it was computed on changes.
+ *
  * Restore closes the windows and opens the value's again, from their
  * descriptors (`createFromSessionDescriptor`), when the windows differ: the
  * n-th window opens at the place the n-th open one had (the `layout` domain,
@@ -48,6 +54,8 @@
 
 import { sameValue } from './same-value.js';
 import { formatCountOf } from '../../../utils/format-units.js';
+import { analysisModeNamed } from '../../analysis/options/analysis-modes.js';
+import { writeOutResultRefs } from '../../analysis/shared/analysis-result-codec.js';
 
 /**
  * What a result records about its run, not about the data: how long it took
@@ -86,6 +94,48 @@ export function canonicalAnalyses(value) {
       ...value.docked,
       modes: Object.fromEntries(Object.entries(value.docked.modes ?? {}).map(([mode, record]) => [mode, result(record)])),
     },
+  };
+}
+
+/**
+ * Which part of the analyses a step made (`history/parts.js`): the result
+ * of the analysis it ran, where it ran it (the panel, or a window by its
+ * number). Only a run makes a result, which stands on its own among the
+ * analyses; every other step is compared whole.
+ *
+ * @param {{type: string|null, params: any}} of
+ * @returns {{analysis: string, in: 'panel'|number}|undefined}
+ */
+export function analysisPartMade(of) {
+  if (of.type !== 'analysis.run' || typeof of.params?.analysis !== 'string') return undefined;
+  return { analysis: of.params.analysis, in: of.params.in ?? 'panel' };
+}
+
+/**
+ * That part of any value of the analyses (a value, or its shape): what the
+ * result there computed. The keys of its payload its analysis says hold
+ * that (`ANALYSIS_MODES` `computed`), without the run's records
+ * (`RUN_RECORD_KEYS`) and with every shared value written out, so a display
+ * option changed since leaves the part the same, and a run on other groups,
+ * other cells or other values does not. Undefined when the value has no
+ * such result: none, one a shared session left out, a window that shows
+ * another analysis now.
+ *
+ * @param {any} value
+ * @param {{analysis: string, in: 'panel'|number}} which
+ */
+export function analysisPart(value, which) {
+  const mode = analysisModeNamed(which.analysis);
+  if (mode === undefined || mode.options === null) return undefined;
+  const held = which.in === 'panel' ? value?.docked?.modes?.[mode.id] : value?.windows?.[which.in - 1];
+  if (held === undefined || held === null || (which.in !== 'panel' && held.modeId !== mode.id)) return undefined;
+  const payload = held.result?.payload;
+  if (payload === undefined) return undefined;
+  const whole = withoutRunRecords(writeOutResultRefs(payload));
+  if (mode.computed === null || whole?.$ !== 'object') return { kind: held.result.kind, computed: whole };
+  return {
+    kind: held.result.kind,
+    computed: whole.keys.flatMap((key, index) => (mode.computed.includes(key) ? [[key, whole.values[index]]] : [])),
   };
 }
 
@@ -142,6 +192,8 @@ export function createAnalysisDomain({ analysis, analysisArrived }) {
   return {
     capture,
     canonical: canonicalAnalyses,
+    partMade: analysisPartMade,
+    part: analysisPart,
     async restore(value) {
       // Checked whole before anything closes: a refusal changes nothing.
       if (value === null || typeof value !== 'object' || Object.keys(value).length !== 2 || !Array.isArray(value.windows)

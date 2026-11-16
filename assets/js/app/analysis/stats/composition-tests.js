@@ -72,7 +72,7 @@ import {
   tTest
 } from './statistical-tests.js';
 import { chiSquaredIndependence, fisherExact2x2 } from './categorical-tests.js';
-import { normalSurvival } from '../compute/math-utils.js';
+import { normalSurvival } from '../operations/math-utils.js';
 
 const COMPOSITION_METHODS = Object.freeze(['logit', 'rank', 'clr']);
 const COMPOSITION_CORRECTIONS = Object.freeze(['bh', 'bonferroni']);

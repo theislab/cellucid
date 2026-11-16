@@ -1,0 +1,129 @@
+{
+  "about": "What scanpy records of pp.neighbors and tl.umap, and what it reads of the records Compute writes. Written by scripts/generate-compute-fixtures.py.",
+  "read": {
+    "graphOfItsOwn": {
+      "readBy": {
+        "tl.umap": true
+      },
+      "record": {
+        "connectivities_key": "mine",
+        "distances_key": "mine",
+        "params": {
+          "method": "umap"
+        }
+      }
+    },
+    "neighbors": [
+      {
+        "readBy": {
+          "tl.diffmap": true,
+          "tl.umap": true
+        },
+        "record": {
+          "connectivities_key": "connectivities",
+          "distances_key": "distances",
+          "params": {
+            "method": "umap",
+            "metric": "euclidean",
+            "n_neighbors": 15,
+            "use_rep": "X_latent"
+          }
+        }
+      },
+      {
+        "readBy": {
+          "tl.diffmap": true,
+          "tl.umap": true
+        },
+        "record": {
+          "connectivities_key": "near_connectivities",
+          "distances_key": "near_distances",
+          "params": {
+            "method": "umap",
+            "metric": "euclidean",
+            "n_neighbors": 15,
+            "n_pcs": 5,
+            "random_state": 3,
+            "use_rep": "X_latent"
+          }
+        }
+      }
+    ]
+  },
+  "versions": {
+    "anndata": "0.12.19",
+    "scanpy": "1.11.5"
+  },
+  "written": {
+    "neighbors": {
+      "named": {
+        "obsp": [
+          "near_connectivities",
+          "near_distances"
+        ],
+        "uns": {
+          "near": {
+            "connectivities_key": "near_connectivities",
+            "distances_key": "near_distances",
+            "params": {
+              "method": "umap",
+              "metric": "euclidean",
+              "n_neighbors": 10,
+              "n_pcs": 5,
+              "random_state": 3,
+              "use_rep": "X_latent"
+            }
+          }
+        }
+      },
+      "usual": {
+        "obsp": [
+          "connectivities",
+          "distances"
+        ],
+        "uns": {
+          "neighbors": {
+            "connectivities_key": "connectivities",
+            "distances_key": "distances",
+            "params": {
+              "method": "umap",
+              "metric": "euclidean",
+              "n_neighbors": 15,
+              "random_state": 0,
+              "use_rep": "X_latent"
+            }
+          }
+        }
+      }
+    },
+    "umap": {
+      "named": {
+        "obsm": [
+          "X_mine"
+        ],
+        "uns": {
+          "X_mine": {
+            "params": {
+              "a": 0.5830300207571723,
+              "b": 1.3341669921303172,
+              "random_state": 4
+            }
+          }
+        }
+      },
+      "usual": {
+        "obsm": [
+          "X_umap"
+        ],
+        "uns": {
+          "umap": {
+            "params": {
+              "a": 0.5830300207571723,
+              "b": 1.3341669921303172
+            }
+          }
+        }
+      }
+    }
+  }
+}

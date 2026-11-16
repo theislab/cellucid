@@ -13,7 +13,10 @@
  * (format and host); for a format read once into this browser (an `.rds`, a
  * MatrixMarket folder), one line saying where it is kept and how many parts
  * were not read; the description, two lines with "More"; the bytes read
- * so far while it is read in place; and a "Details" disclosure with the rest
+ * so far while it is read in place; while the requests to its host are
+ * spaced apart (a host that stopped answering for a while:
+ * `formats/io/hosts.js`), a line saying so with Forget, which sends them
+ * unspaced again; and a "Details" disclosure with the rest
  * (source, citation, format, size, where it is kept, what was not read, obs
  * fields, embeddings, layers, raw, neighbor graph, latent space, vector
  * fields). Long values wrap; nothing is cut with an ellipsis.
@@ -27,6 +30,8 @@
 
 import { renderFactList } from '../components/controls.js';
 import { getTransferLog } from '../../../data/transfer-log.js';
+import { forgetHostPace, hostPaceNow } from '../../../data/host-link-memory.js';
+import { realmHosts } from '../../../formats/io/hosts.js';
 import { INPUT_FORMATS, inputFormat } from '../../../data/input-formats.js';
 import { getNotificationCenter } from '../../notification-center.js';
 import { getOpeningProgress } from '../../../data/opening-progress.js';
@@ -49,6 +54,9 @@ const CARD_DOM_KEYS = Object.freeze([
   'description',
   'descriptionToggle',
   'read',
+  'pace',
+  'paceText',
+  'paceForget',
   'details',
   'detailsList',
 ]);
@@ -310,6 +318,9 @@ export function describeGraph(graph) {
  *   dataset's mapping uses (`{genes, graph, embeddings: {shown, arrays},
  *   layers, raw, latent, vectorFields}`), or null without a mapping
  * @param {Object} [options.log] - The Transfers log
+ * @param {{now: (url: string) => ({origin: string, short: string, line: string, why: string}|null),
+ *   watch: (listener: () => void) => (() => void), forget: (origin: string) => void}} [options.pace] - The pace
+ *   the requests to a host are spaced at now, its changes, and its Forget (`data/host-link-memory.js`)
  * @param {Object} [options.notifications]
  * @param {{active: boolean}} [options.opening] - The page's opening progress
  */
@@ -321,6 +332,7 @@ export function initDatasetCard({
   describeCells = () => null,
   describeGraphShare = () => Promise.resolve(null),
   log = getTransferLog(),
+  pace = { now: hostPaceNow, watch: listener => realmHosts.watchPace(listener), forget: forgetHostPace },
   notifications = getNotificationCenter(),
   opening = getOpeningProgress(),
 }) {
@@ -356,6 +368,9 @@ export function initDatasetCard({
    */
   let readLineHeld = 0;
   let boxHeld = 0;
+  /** Whether the pace line was shown for the dataset shown (it then keeps its room), and the host it names. */
+  let paceShown = false;
+  let pacedOrigin = null;
   /** The dataset shown when a loading began (it may be the one read again), or null. */
   let shownBeforeLoading = null;
 
@@ -437,11 +452,51 @@ export function initDatasetCard({
     retryNotice = null;
   }
 
+  /**
+   * The pace line: shown while the requests to the dataset's host are
+   * spaced apart. It keeps its room once shown for a dataset, as the read
+   * line does (the controls below do not move when the pace relaxes to
+   * none), saying nothing then.
+   */
+  function renderPace() {
+    const now = readUrl === null ? null : pace.now(readUrl);
+    pacedOrigin = now?.origin ?? null;
+    if (now === null) {
+      // Forget pressed from the keyboard goes out of reach with its line: the focus goes on to the control under it.
+      const focused = elements.paceForget.ownerDocument?.activeElement === elements.paceForget;
+      // Shown before for this dataset: the line stays, saying nothing and out of reach (`data-idle`).
+      elements.pace.hidden = !paceShown;
+      elements.pace.dataset.idle = String(paceShown);
+      if (focused) elements.details.querySelector('.disclosure-header')?.focus();
+      return;
+    }
+    paceShown = true;
+    elements.pace.hidden = false;
+    elements.pace.dataset.idle = 'false';
+    setText(elements.paceText, now.short);
+    elements.pace.title = now.why;
+    elements.paceForget.setAttribute('aria-label', `Forget the spacing of requests to ${now.host}`);
+  }
+
+  function releasePace() {
+    paceShown = false;
+    pacedOrigin = null;
+    elements.pace.hidden = true;
+    elements.pace.dataset.idle = 'false';
+    setText(elements.paceText, '');
+  }
+
+  elements.paceForget.addEventListener('click', () => {
+    if (pacedOrigin !== null) pace.forget(pacedOrigin);
+  }, { signal: lifecycle.signal });
+  onAbort(lifecycle.signal, pace.watch(() => renderPace()));
+
   function renderRead() {
     readFrame = null;
     // The card was destroyed while this frame waited: a notice posted now
     // would outlive it, with nothing left to dismiss it.
     if (lifecycle.signal.aborted) return;
+    renderPace();
     const entry = readUrl === null ? null : log.entryFor(readUrl);
     if (entry === null || entry.bytes === 0) {
       elements.read.hidden = true;
@@ -500,6 +555,7 @@ export function initDatasetCard({
     elements.origin.hidden = true;
     elements.descriptionBlock.hidden = true;
     elements.read.hidden = true;
+    elements.pace.hidden = true;
     elements.details.hidden = true;
     setText(elements.cells, '');
     setText(elements.genes, '');
@@ -534,6 +590,7 @@ export function initDatasetCard({
   function showNone() {
     shownBeforeLoading = null;
     releaseReadLine();
+    releasePace();
     releaseBox();
     shown = null;
     readUrl = null;
@@ -583,7 +640,10 @@ export function initDatasetCard({
       graphShare = null;
     }
     // Another dataset: its read line takes the room it needs.
-    if (!sameDataset && !readAgain) releaseReadLine();
+    if (!sameDataset && !readAgain) {
+      releaseReadLine();
+      releasePace();
+    }
     let storage = null;
     try {
       storage = describeStorage(sourceType, metadata.id);

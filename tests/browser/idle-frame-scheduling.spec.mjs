@@ -593,7 +593,8 @@ test('input and calls that change nothing drawn do not redraw the scene: the poi
     // Each of these would mark the next frame if counted as a mutation, which redraws every pane of a
     // grid: the figure-export preview borrows view data on every build, panels
     // register listeners and handlers, and the navigation settings write input
-    // preferences the next gesture reads.
+    // preferences the next gesture reads; replacing the neighbor graph releases
+    // the edges and the KNN tool's graph whether or not either shows anything.
     const neutralDraws = await countDrawsDuringInput(page, async () => {
       await page.evaluate(async () => {
         const viewer = window._cellucidViewer;
@@ -607,6 +608,11 @@ test('input and calls that change nothing drawn do not redraw the scene: the poi
           viewer.setMoveSpeed(1);
           viewer.setPlanarZoomToCursor(true);
           viewer.stopInertia();
+          // The neighbor graph released (a data-mapping change does this) while no edge is drawn and
+          // no KNN gesture is under way.
+          viewer.setShowConnectivity(false);
+          viewer.clearEdgesV2();
+          viewer.clearKnnEdges();
           await new Promise(resolve => requestAnimationFrame(resolve));
         }
       });

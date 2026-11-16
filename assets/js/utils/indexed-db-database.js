@@ -48,12 +48,12 @@
  * }} Database
  */
 
-function keyRangeOf(range) {
+function keyRangeOf(range, KeyRange) {
   if (range === null || range === undefined) return undefined;
   if (Array.isArray(range?.prefix)) {
     // Arrays sort after every other key, so [...prefix, []] is above every key that starts with prefix.
     const lower = range.from === undefined ? range.prefix : [...range.prefix, range.from];
-    return IDBKeyRange.bound(lower, [...range.prefix, []]);
+    return KeyRange.bound(lower, [...range.prefix, []]);
   }
   return range;
 }
@@ -79,9 +79,11 @@ function requestResult(request) {
  * @param {string} databaseName
  * @param {{version: number, stores: string[]}} schema
  * @param {IDBFactory|undefined} [factory]
+ * @param {{bound: (lower: unknown, upper: unknown) => unknown}|undefined} [KeyRange] - The key ranges of
+ *   `factory`'s realm (`IDBKeyRange`)
  * @returns {Database|null}
  */
-export function indexedDbDatabase(databaseName, { version, stores }, factory = globalThis.indexedDB) {
+export function indexedDbDatabase(databaseName, { version, stores }, factory = globalThis.indexedDB, KeyRange = globalThis.IDBKeyRange) {
   if (factory === undefined || factory === null || typeof factory.open !== 'function') return null;
   let opening = null;
   const database = () => {
@@ -118,8 +120,8 @@ export function indexedDbDatabase(databaseName, { version, stores }, factory = g
       const tx = {
         get: (store, key) => read(() => transaction.objectStore(store).get(key)),
         has: async (store, key) => (await read(() => transaction.objectStore(store).count(key))) > 0,
-        getAll: (store, range = null) => read(() => transaction.objectStore(store).getAll(keyRangeOf(range))),
-        getAllKeys: (store, range = null) => read(() => transaction.objectStore(store).getAllKeys(keyRangeOf(range))),
+        getAll: (store, range = null) => read(() => transaction.objectStore(store).getAll(keyRangeOf(range, KeyRange))),
+        getAllKeys: (store, range = null) => read(() => transaction.objectStore(store).getAllKeys(keyRangeOf(range, KeyRange))),
         // Made at once and not awaited: a write that fails aborts the transaction (`done`).
         put: (store, key, value) => {
           wrote = true;
@@ -127,7 +129,7 @@ export function indexedDbDatabase(databaseName, { version, stores }, factory = g
         },
         delete: (store, key) => {
           wrote = true;
-          transaction.objectStore(store).delete(keyRangeOf(key));
+          transaction.objectStore(store).delete(keyRangeOf(key, KeyRange));
         },
       };
       let result;

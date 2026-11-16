@@ -163,7 +163,7 @@ test('a dense column becomes its non-zero entries, NaN kept; ranges split every 
 });
 
 /**
- * The analysis worker's handler, run in-process (`data-worker.js` with a
+ * The analysis worker's handler, run in-process (`pool-worker.js` with a
  * stand-in `self`, which every instance answers through: requests are
  * named per instance).
  */
@@ -175,7 +175,7 @@ async function analysisWorker(name) {
       answers.delete(message.requestId);
     },
   };
-  await import(`../assets/js/app/analysis/compute/data-worker.js?${name}`);
+  await import(`../assets/js/app/worker-pool/pool-worker.js?${name}`);
   const handler = globalThis.self.onmessage;
   let next = 0;
   return {

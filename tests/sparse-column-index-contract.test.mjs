@@ -531,13 +531,13 @@ test('malformed CSR structure is refused, never clamped', async () => {
 
 test('the column-index memory budget is its share of the estimated device memory', () => {
   const GiB = 1024 ** 3;
-  // Three eighths of the allowance, half the device.
-  assert.equal(columnIndexMemoryBudget({ navigator: { deviceMemory: 8 } }), 1.5 * GiB);
+  // Eleven thirty-seconds of the allowance, half the device.
+  assert.equal(columnIndexMemoryBudget({ navigator: { deviceMemory: 8 } }), 1.375 * GiB);
   assert.equal(
     columnIndexMemoryBudget({ navigator: {}, performance: { memory: { jsHeapSizeLimit: 4 * GiB } } }),
-    3 * GiB
+    2.75 * GiB
   );
-  assert.equal(columnIndexMemoryBudget({}), 1.5 * GiB);
+  assert.equal(columnIndexMemoryBudget({}), 1.375 * GiB);
 });
 
 test('a retired index still answers the genes already asked for, then lets go', async () => {
@@ -725,32 +725,40 @@ test('genes asked for together are weighed together: one reads its ranges, many 
   assert.equal(valueRanges.length, afterBatch, 'later genes read nothing');
 });
 
-test('an abandoned spill directory is swept when the app starts; a held one is kept', async () => {
-  const { sweepAbandonedIndexes } = await import('../assets/js/data/column-store-placement.js');
-  const removed = [];
-  const held = new Set(['cellucid-column-index/live']);
-  const parent = {
-    async *entries() {
-      yield ['live', {}];
-      yield ['crashed', {}];
-    },
-    async removeEntry(name) {
-      removed.push(name);
-    },
-  };
-  const environment = {
-    navigator: {
-      storage: { getDirectory: async () => ({ getDirectoryHandle: async () => parent }) },
-      locks: { request: async (name, _options, callback) => callback(held.has(name) ? null : { name }) },
-    },
-  };
-  await sweepAbandonedIndexes(environment);
-  assert.deepEqual(removed, ['crashed']);
-  // No OPFS, or no index directory yet: nothing to do, and nothing thrown.
-  await sweepAbandonedIndexes({ navigator: {} });
-  await sweepAbandonedIndexes({
-    navigator: { storage: { getDirectory: async () => ({ getDirectoryHandle: async () => { throw new DOMException('none', 'NotFoundError'); } }) } },
-  });
+test('a spilled index a closed tab left is removed when a page idles; one whose reader lives is kept', async t => {
+  const { openIndexFiles } = await import('../assets/js/data/column-store-placement.js');
+  const { keptCatalog } = await import('../assets/js/data/kept/catalog.js');
+  const { reconcileNames, sweepPending } = await import('../assets/js/data/kept/room.js');
+  const { opfsOnDisk } = await import('./helpers/opfs-on-disk.mjs');
+  const { existsSync, mkdirSync, readdirSync } = await import('node:fs');
+  const path = await import('node:path');
+  const disk = opfsOnDisk();
+  t.after(disk.cleanup);
+  const spills = () => (existsSync(path.join(disk.root, 'cellucid-column-index')) ? readdirSync(path.join(disk.root, 'cellucid-column-index')) : []);
+  // Two readers spill an index each; each is named by an intent that goes with its tab.
+  const live = await openIndexFiles(['indices.bin'], disk.environment);
+  const crashed = await openIndexFiles(['indices.bin'], disk.environment);
+  assert.equal(spills().length, 2);
+  assert.deepEqual((await keptCatalog(disk.environment).pending()).map(intent => intent.op), ['tab', 'tab']);
+  const [liveDirectory] = spills().filter(name => disk.environment.navigator.locks.held.has(`cellucid-column-index/${name}`)).slice(0, 1);
+  // One reader's tab dies: its handles and its lock go with it, its files stay.
+  crashed['indices.bin'].close();
+  const crashedDirectory = spills().find(name => name !== liveDirectory);
+  disk.environment.navigator.locks.held.delete(`cellucid-column-index/${crashedDirectory}`);
+  assert.equal(await sweepPending(disk.environment), 1);
+  assert.deepEqual(spills(), [liveDirectory], 'the dead reader\'s spill is removed, the live one kept');
+  // A spill no intent names (its record lost) is removed too, never adopted.
+  mkdirSync(path.join(disk.root, 'cellucid-column-index', 'unknown'));
+  await reconcileNames(disk.environment);
+  assert.deepEqual(spills(), [liveDirectory]);
+  // A reader that ends removes its own spill and its intent.
+  live['indices.bin'].close();
+  live.release();
+  await until(async () => spills().length === 0 && (await keptCatalog(disk.environment).pending()).length === 0, 'the ended reader\'s spill and its intent gone');
+  // No storage, or a realm whose catalog does not last: the index stays in memory, and nothing is thrown.
+  assert.equal(await openIndexFiles(['indices.bin'], { navigator: {} }), null);
+  assert.equal(await openIndexFiles(['indices.bin'], { navigator: disk.environment.navigator }), null);
+  assert.equal(await sweepPending({ navigator: {} }), 0);
 });
 
 test('a build that failed on a read is made again for the next gene, never answered by the old failure', async () => {

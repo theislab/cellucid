@@ -1,13 +1,13 @@
 /**
- * A kept directory's files are read and removed under one lock
- * (`data/anndata/transcode/space.js`, `readingFiles`, `removingFiles`): the
- * Stored listing of a page reads every directory's manifest without holding
- * the directory, and a reader's opening forgets or removes directories
- * meanwhile. WebKit logs a read of a file removed after the read began as a
- * failed load ("WebKitBlobResource error 1"), whatever the caller does with
- * the error (`kept-parts.spec.mjs`, macOS WebKit). Here a listing is held inside its read of a
- * manifest while another context forgets that file's kept copies: nothing
- * is removed until the read is done, and then the directory goes.
+ * Whoever reads a file of a kept directory holds the directory, for as long
+ * as the read lasts (`data/kept/locks.js`), so nothing of it is removed
+ * under a read: WebKit logs a read of a file removed after the read began
+ * as a failed load ("WebKitBlobResource error 1"), whatever the caller does
+ * with the error (`kept-parts.spec.mjs`, macOS WebKit). Here a reader is
+ * held inside its read of a kept directory's manifest while another
+ * context forgets every kept copy of the file: the record goes at once (no
+ * opening finds it again), nothing on disk is removed until the read is
+ * done and the reader let go, and then the directory goes.
  */
 import assert from 'node:assert/strict';
 import { existsSync, readdirSync } from 'node:fs';
@@ -16,13 +16,16 @@ import test from 'node:test';
 
 import {
   TRANSCODED_DIRECTORY,
+  findKeptStores,
   forgetKeptFile,
   listKeptStores,
   openKeptJournal,
 } from '../assets/js/data/anndata/transcode/space.js';
+import { sweepPending } from '../assets/js/data/kept/room.js';
 import { opfsOnDisk } from './helpers/opfs-on-disk.mjs';
 
 const IDENTITY = Object.freeze({ kind: 'remote', key: 'url:lung', version: 'census:1' });
+const FILED = Object.freeze({ parts: IDENTITY, size: 64 });
 
 /** `environment`'s storage, whose manifest reads wait for `held()` first. */
 function heldManifests(environment, held) {
@@ -37,15 +40,13 @@ function heldManifests(environment, held) {
   const parent = handle => ({
     ...handle,
     getDirectoryHandle: async (name, options) => folder(await handle.getDirectoryHandle(name, options)),
-    async *entries() {
-      for await (const [name, child] of handle.entries()) yield [name, child.kind === 'directory' ? folder(child) : child];
-    },
   });
   const root = handle => ({
     ...handle,
     getDirectoryHandle: async (name, options) => (name === TRANSCODED_DIRECTORY ? parent : folder)(await handle.getDirectoryHandle(name, options)),
   });
   return {
+    ...environment,
     navigator: {
       storage: { ...environment.navigator.storage, getDirectory: async () => root(await environment.navigator.storage.getDirectory()) },
       get locks() {
@@ -55,59 +56,47 @@ function heldManifests(environment, held) {
   };
 }
 
-test('a kept directory is removed only once the listing has read its files', async t => {
+test('a kept directory is removed only once whoever reads its files has let go', async t => {
   const disk = opfsOnDisk();
   t.after(() => disk.cleanup());
-  const journal = await openKeptJournal(IDENTITY, { environment: disk.environment, manifest: { kind: 'parts', size: 64 } });
+  const journal = await openKeptJournal(FILED, { environment: disk.environment, manifest: { kind: 'parts', size: 64 } });
   assert.notEqual(journal, null);
   await journal.appendRange('', 0, new Uint8Array(16).fill(7));
-  journal.close();
+  await journal.close();
   journal.release();
   const kept = path.join(disk.root, TRANSCODED_DIRECTORY);
   const [directory] = readdirSync(kept);
   const manifest = path.join(kept, directory, 'manifest.json');
+  assert.equal((await listKeptStores(disk.environment)).length, 1);
 
-  // The page lists what is kept, and is held inside its read of the manifest.
+  // A reader finds what is kept of the file, and is held inside its read of the manifest.
   let reached;
   const reading = new Promise(resolve => { reached = resolve; });
   let release;
   const released = new Promise(resolve => { release = resolve; });
   let first = true;
-  const listing = listKeptStores(heldManifests(disk.as('page'), async () => {
+  const finding = findKeptStores(FILED, heldManifests(disk.environment, async () => {
     if (!first) return;
     first = false;
     reached();
     await released;
-  }));
+  }), { tab: 'tab' });
   await reading;
 
-  // A reader's opening forgets the file meanwhile: its manifest and its
-  // directory wait for the read. Checked once it asks to remove them (an
-  // exclusive lock on the files, `space.js` `removingFiles`), or once it
-  // ends, had it removed them without asking.
-  let askedToRemove;
-  const removing = new Promise(resolve => { askedToRemove = resolve; });
-  const locks = disk.environment.navigator.locks;
-  const forgetter = {
-    navigator: {
-      storage: disk.environment.navigator.storage,
-      locks: {
-        request(name, options, callback) {
-          if (options?.mode === 'exclusive') askedToRemove();
-          return locks.request(name, options, callback);
-        },
-      },
-    },
-  };
-  const forgetting = forgetKeptFile(IDENTITY, forgetter);
-  await Promise.race([removing, forgetting]);
-  // A removal granted at once would have run by the next task.
-  await new Promise(resolve => setTimeout(resolve, 0));
-  assert.equal(existsSync(manifest), true, 'the manifest is not removed while it is read');
+  // Another context forgets the file meanwhile.
+  assert.equal(await forgetKeptFile(IDENTITY, disk.environment), 1);
+  assert.deepEqual(await listKeptStores(disk.environment), [], 'forgotten at once: nothing lists or finds it again');
+  assert.equal(existsSync(manifest), true, 'nothing of it is removed while it is read');
+  assert.equal(await sweepPending(disk.environment), 0, 'nor by a sweep, while its reader holds it');
+  assert.equal(existsSync(manifest), true);
 
   release();
-  const items = await listing;
-  assert.equal(await forgetting, 1);
-  assert.equal(items.filter(item => item.kind === 'parts').length, 1, 'the listing read it whole');
-  assert.equal(existsSync(path.join(kept, directory)), false, 'removed once read');
+  const found = await finding;
+  assert.equal(found.length, 1, 'the read that began before ends whole');
+  assert.equal(existsSync(path.join(kept, directory)), true, 'and its reader still holds what it found');
+  for (const store of found) store.release();
+  // The lock goes once its callback settles: after this task.
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(await sweepPending(disk.environment), 1);
+  assert.equal(existsSync(path.join(kept, directory)), false, 'removed once nobody reads it');
 });

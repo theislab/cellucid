@@ -136,6 +136,8 @@ export const DATA_STATE_METHODS = Object.freeze({
   // mapping-manager.js
   publishDatasetMapping: internal('dataset'),
   adoptMappingCandidates: internal('dataset'),
+  adoptComputedArrays: internal('dataset'),
+  isComputedArray: reads(),
   getLog1pRefuted: reads(),
   getDataMapping: reads(),
   getDataMappingOrigin: reads(),
@@ -159,6 +161,7 @@ export const DATA_STATE_METHODS = Object.freeze({
 
   // mapping-groups.js
   setMappingRuntime: internal('wiring'),
+  rebindMappedArrays: internal('dataset'),
   getConnectivityGraphFact: reads(),
   canChangeMappingGroup: reads(),
   getMappingChoiceUnusableReason: reads(),
@@ -227,6 +230,9 @@ export const DATA_STATE_METHODS = Object.freeze({
   reorderOpenCells: internal('dataset'),
   publishResizedCells: internal('dataset'),
   takeInNewlyOpenCells: internal('dataset'),
+
+  // field/dataset-fields.js
+  adoptObsFields: internal('dataset'),
 
   // field/overlay-public.js
   getFields: reads(),
@@ -428,8 +434,10 @@ export const VIEWER_METHODS = Object.freeze({
   pickCellRecordAtScreen: reads(),
   pickReadyCellRecordAtScreen: reads(),
   setFrameInvalidationTracing: internal('diagnostics'),
+  getDrawnFrameWork: reads(),
   getFrameScheduleState: reads(),
   isCameraInMotion: reads(),
+  isSelectionGestureActive: reads(),
   setPulseLayerCaching: internal('diagnostics'),
   getPulseLayerStats: reads(),
   setHighlightStoreDrawing: internal('diagnostics'),
@@ -691,6 +699,16 @@ export const MUTATION_OWNERS = Object.freeze([
     module: 'assets/js/app/dataset/publication.js',
     methods: ['clearActiveField', 'clearSnapshotViews', 'setViewName'],
     why: 'publishes a dataset (no field shown, no kept view, the live view unnamed: the state its history starts from)',
+  },
+  {
+    module: 'assets/js/app/compute/computed-data.js',
+    methods: ['applyDataMapping', 'setViewRepresentation', 'setActiveView', 'setActiveField'],
+    why: 'puts the `computed` domain back and lands a computed result: an array that leaves is withdrawn from the data mapping first, and a view that shows an array or a column another one replaced under its key shows it again',
+  },
+  {
+    module: 'assets/js/app/compute/landing.js',
+    methods: ['applyDataMapping', 'setViewEmbeddingRef', 'setActiveField'],
+    why: 'what a landed computed result does to what is shown, inside its action\'s step: its embedding enabled in the data mapping, its graph or latent space mapped when none is, and, when asked, the view in focus showing or colored by it',
   },
   {
     module: 'assets/js/app/ui/modules/connectivity-controls.js',

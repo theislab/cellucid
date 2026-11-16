@@ -20,7 +20,7 @@ at its own level:
 
 | Module | Owns |
 | --- | --- |
-| `element-writer.js` | `AnnDataElementWriter`: dataframes and their column kinds, `uns` values, sparse matrices, scalars, with anndata's encodings; each array with its **role** (how it is read). Subclasses decide where arrays go: `transcode/zarr-writer.js` (a kept store, uncompressed regions of the transcode space) and `ready-writer.js`. |
+| `element-writer.js` | `AnnDataElementWriter`: dataframes and their column kinds, `uns` values, sparse matrices, scalars, with anndata's encodings; each array with its **role** (how it is read). Subclasses decide where arrays go: `transcode/zarr-writer.js` (a kept store, uncompressed regions of the transcode space; the computed store writes a result with it, `../../kept/computed-store.js`) and `ready-writer.js`. An array of a column is a typed array in hand or, for a writer that keeps regions of a space, `{region, dtype}`. |
 | `layout.js` | The specification's §3 table: chunk shape by role (`gene-entries` 2^14, `cell` 2^16, `cell-rows`, `whole` 2^18, `gene-strips`, `columns`), codecs by kind (no shuffle for expression values, text, one-byte values), `roleOf` a source array by its path. |
 | `ready-writer.js` | `CellucidReadyWriter`: the element layer over a streamed Zarr v2 store at the top of a stored ZIP; `stream(path, …)` for arrays copied from a source. |
 | `copy.js` | `writeAnnDataCopy(root, sink, {changes, …})`: every element of the presented store copied (every cell, rows in stored order), every expression matrix gene-major, MuData written as a Cellucid-ready MuData, the changes written in place. |
@@ -52,6 +52,15 @@ renames or replaces `obs['cellucid_original_position']`, refused with
 keys, `uns['cellucid']` keys (checked against `CELLUCID_UNS_KEYS`; `priority`
 is the source's and is refused). Column kinds are `element-writer.js`
 `column()`'s.
+
+Computed results are not changes: the copy is written from the reader's
+presented root, where the results mounted are elements beside the file's own
+(`reader/mounted.js`), so each is streamed from the computed store as a
+stored element is from the file. `without` (`readCopyTarget`,
+`writeAnnDataCopy`: `slot/key` each, `storedRoot({without})`) names the
+mounted elements a copy leaves out: all of them for the target a plan reads
+(what the file itself holds), and the ones the plan did not write for the
+copy.
 
 ## Invariants
 

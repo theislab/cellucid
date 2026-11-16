@@ -9,15 +9,15 @@
 import { PlotFactory, PlotRegistry, BasePlot, COMMON_HOVER_STYLE } from '../plot-factory.js';
 import { PLOTLY_2D_SCATTER_TRACE_TYPE } from '../plotly-loader.js';
 import { adoptFiniteNumbers, finiteNumbers, mean } from '../../shared/number-utils.js';
-import { kernelDensityAt } from '../../compute/math-utils.js';
+import { kernelDensityAt } from '../../operations/math-utils.js';
 import {
   curveOf,
   densityCurveOrPlan,
   getBandwidthMultiplier,
   planDensity
 } from '../density-curve.js';
-import { getComputeManager } from '../../compute/compute-manager.js';
-import { OperationType } from '../../compute/operations.js';
+import { getComputeManager } from '../../operations/compute-manager.js';
+import { OperationType } from '../../operations/operations.js';
 import { escapeHtml } from '../../../utils/dom-utils.js';
 
 /**

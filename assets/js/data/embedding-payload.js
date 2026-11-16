@@ -49,7 +49,7 @@
  * reader worker posts it to the page, `utils/large-arrays.js`
  * `PieceSender`), so no array of the whole embedding is ever made in the
  * worker, and the page assembles one that may exceed an `ArrayBuffer`
- * (3-D positions above 178.8M cells on Chromium). Without a sink the pieces
+ * (where the engine refuses one buffer of its size). Without a sink the pieces
  * are assembled here (`ArrayAssembly`); one piece is the array itself.
  *
  * @module data/embedding-payload
@@ -907,6 +907,26 @@ export class EmbeddingPayloads {
       throw new MappingLoadError(key, reason, `${label} cannot be drawn: ${reason}.`);
     }
     return { vectors: sink.result, maxMagnitude, ...unplacedFields(unplaced) };
+  }
+
+  /**
+   * Forget what is remembered of `obsm[key]` (another array is presented
+   * under the key from now on): its transforms, its cell-order sums and
+   * its shared reads. A read of any array still under way remembers
+   * nothing (its result is made again when next asked for); what is
+   * remembered of every other key stays.
+   *
+   * @param {string} key
+   */
+  forget(key) {
+    // The sums waiting to be taken are taken first: those of every other key stay whole.
+    this._flushSums();
+    this._generation++;
+    const named = refKey => JSON.parse(refKey)[0] === key;
+    for (const kept of [this._transforms, this._handoffs, this._sums]) {
+      for (const refKey of [...kept.keys()]) if (named(refKey)) kept.delete(refKey);
+    }
+    for (const refKey of [...this._adopted]) if (named(refKey)) this._adopted.delete(refKey);
   }
 
   /** Forget every transform, cell-order sum and shared read. */

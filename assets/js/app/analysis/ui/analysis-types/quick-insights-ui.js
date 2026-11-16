@@ -26,9 +26,9 @@ import {
   isCategoricalCodes,
   missingCategoryCode
 } from '../../../../data/categorical-storage-contract.js';
-import { selectSorted } from '../../compute/math-utils.js';
-import { getComputeManager } from '../../compute/compute-manager.js';
-import { OperationType } from '../../compute/operations.js';
+import { selectSorted } from '../../operations/math-utils.js';
+import { getComputeManager } from '../../operations/compute-manager.js';
+import { OperationType } from '../../operations/operations.js';
 import { createSlicedYield } from '../../shared/concurrency-utils.js';
 import { CancellableJob } from '../../../jobs/cancellable-job.js';
 import { isCancellation, throwIfAborted } from '../../../../utils/abort.js';
@@ -359,7 +359,10 @@ export class QuickInsights extends BaseAnalysisUI {
 
   /**
    * @param {string[]} selectedKeys
-   * @param {string[]} availableKeys
+   * @param {string[]|null} availableKeys - The fields a person's or an
+   *   action's choice is made from; null for a selection a state holds
+   *   (a history step, a session), which is taken as it is: it may name a
+   *   field the dataset no longer holds, said where the insights are shown
    * @param {string} label
    * @returns {string[]} Validated selection
    * @private
@@ -368,11 +371,11 @@ export class QuickInsights extends BaseAnalysisUI {
     if (!Array.isArray(selectedKeys)) {
       throw new TypeError(`${label} selection must be an array`);
     }
-    if (!Array.isArray(availableKeys)) {
+    if (availableKeys !== null && !Array.isArray(availableKeys)) {
       throw new TypeError(`${label} variable inventory must be an array`);
     }
 
-    const available = new Set(availableKeys);
+    const available = availableKeys === null ? null : new Set(availableKeys);
     const out = [];
     const seen = new Set();
 
@@ -380,7 +383,7 @@ export class QuickInsights extends BaseAnalysisUI {
       if (typeof key !== 'string' || key.length === 0) {
         throw new TypeError(`${label} field keys must be non-empty strings`);
       }
-      if (!available.has(key)) {
+      if (available !== null && !available.has(key)) {
         throw new Error(`${label} field "${key}" is not available`);
       }
       if (seen.has(key)) {
@@ -422,6 +425,46 @@ export class QuickInsights extends BaseAnalysisUI {
       throw new TypeError(`${categorical ? 'Categorical' : 'Continuous'} observation variable inventory must be an array`);
     }
     return variables.slice(0, 2).map(variable => variable.key);
+  }
+
+  /**
+   * The chosen fields the dataset no longer holds as that kind (a computed
+   * column removed since, a state put back onto a dataset without it). They
+   * stay chosen and are said as such; the insights show the others.
+   * @returns {string[]}
+   * @private
+   */
+  _goneObsKeys() {
+    return [
+      ...this._selectedCategoricalObsKeys.filter(key => !this._hasField('categorical_obs', key)),
+      ...this._selectedContinuousObsKeys.filter(key => !this._hasField('continuous_obs', key)),
+    ];
+  }
+
+  /** Its page selector keeps the pages chosen by hand: it lets go of them too. @override */
+  dropPages(kept) {
+    super.dropPages(kept);
+    this._pageSelector?.refresh();
+  }
+
+  /** Say which chosen fields the dataset no longer holds, or nothing; the line is there once the panel is drawn. @private */
+  _syncGoneLine() {
+    if (this._goneLine == null) return;
+    const gone = this._goneObsKeys();
+    if (gone.length === 0) this._getGoneLine().set();
+    else this._getGoneLine().set(this._goneWords({ count: gone.length }), `${this._goneText(gone)} Choose other fields.`);
+  }
+
+  /**
+   * The fields changed: the insights are computed again on the fields there
+   * are now (another column under a chosen key, one that left or came back).
+   * @override
+   */
+  onFieldsChanged() {
+    if (this._isDestroyed) return;
+    this._syncGoneLine();
+    this._cache.clear();
+    this._triggerUpdate();
   }
 
   /**
@@ -468,6 +511,7 @@ export class QuickInsights extends BaseAnalysisUI {
       'Categorical observation'
     );
     this._hasUserSelectedCategoricalObsFields = true;
+    this._syncGoneLine();
   }
 
   /**
@@ -487,6 +531,7 @@ export class QuickInsights extends BaseAnalysisUI {
       'Continuous observation'
     );
     this._hasUserSelectedContinuousObsFields = true;
+    this._syncGoneLine();
   }
 
   /**
@@ -811,28 +856,14 @@ export class QuickInsights extends BaseAnalysisUI {
     const availableCatKeys = allCatFields.map(f => f.key);
     const availableContKeys = allContFields.map(f => f.key);
 
-    for (const key of this._selectedCategoricalObsKeys) {
-      if (!availableCatKeys.includes(key)) {
-        throw new Error(
-          `Selected categorical observation field "${key}" is not available`
-        );
-      }
-    }
-    for (const key of this._selectedContinuousObsKeys) {
-      if (!availableContKeys.includes(key)) {
-        throw new Error(
-          `Selected continuous observation field "${key}" is not available`
-        );
-      }
-    }
-
     insights.fieldSelectionMethod =
       (this._hasUserSelectedCategoricalObsFields || this._hasUserSelectedContinuousObsFields)
         ? 'manual'
         : 'default';
 
-    const selectedCatKeys = this._shownObsKeys('categorical');
-    const selectedContKeys = this._shownObsKeys('continuous');
+    // A chosen field the dataset no longer holds is left out (`_goneObsKeys` says it).
+    const selectedCatKeys = this._shownObsKeys('categorical').filter(key => availableCatKeys.includes(key));
+    const selectedContKeys = this._shownObsKeys('continuous').filter(key => availableContKeys.includes(key));
     const obsFields = [...selectedCatKeys, ...selectedContKeys];
     if (new Set(obsFields).size !== obsFields.length) {
       throw new Error(
@@ -1208,6 +1239,10 @@ export class QuickInsights extends BaseAnalysisUI {
     this._container.classList.add('quick-insights-panel');
     this._container.innerHTML = '';
 
+    // Chosen fields the dataset no longer holds are said here, above what the others show.
+    this._container.appendChild(this._getGoneLine().root);
+    this._syncGoneLine();
+
     // Create content container for insights
     this._contentContainer = document.createElement('div');
     this._contentContainer.className = 'quick-insights-content';
@@ -1319,7 +1354,7 @@ export class QuickInsights extends BaseAnalysisUI {
       buttonLabel: 'Choose composition fields',
       title: 'Composition fields',
       items: catItems,
-      selectedKeys: this._shownObsKeys('categorical'),
+      selectedKeys: this._shownObsKeys('categorical').filter(key => this._hasField('categorical_obs', key)),
       maxListHeight: 240,
       onApply: (keys) => {
         this._applyCategoricalSelection(keys);
@@ -1407,7 +1442,7 @@ export class QuickInsights extends BaseAnalysisUI {
       buttonLabel: 'Choose statistics fields',
       title: 'Statistics fields',
       items: contItems,
-      selectedKeys: this._shownObsKeys('continuous'),
+      selectedKeys: this._shownObsKeys('continuous').filter(key => this._hasField('continuous_obs', key)),
       maxListHeight: 240,
       onApply: (keys) => {
         this._applyContinuousSelection(keys);
@@ -1640,21 +1675,9 @@ export class QuickInsights extends BaseAnalysisUI {
       throw new TypeError('Quick Insights field selection flags must be booleans');
     }
 
-    const categoricalVariables = this.dataLayer.getAvailableVariables('categorical_obs');
-    const continuousVariables = this.dataLayer.getAvailableVariables('continuous_obs');
-    if (!Array.isArray(categoricalVariables) || !Array.isArray(continuousVariables)) {
-      throw new TypeError('Quick Insights observation variable inventories must be arrays');
-    }
-    const categoricalKeys = this._requireSelectedKeys(
-      settings.selectedCategoricalObsKeys,
-      categoricalVariables.map(variable => variable.key),
-      'Categorical observation'
-    );
-    const continuousKeys = this._requireSelectedKeys(
-      settings.selectedContinuousObsKeys,
-      continuousVariables.map(variable => variable.key),
-      'Continuous observation'
-    );
+    // The fields a state holds are put back as they are, whatever the dataset holds now.
+    const categoricalKeys = this._requireSelectedKeys(settings.selectedCategoricalObsKeys, null, 'Categorical observation');
+    const continuousKeys = this._requireSelectedKeys(settings.selectedContinuousObsKeys, null, 'Continuous observation');
 
     const state = settings.pageSelectorState;
     if (state === null || typeof state !== 'object' || Array.isArray(state)) {
@@ -1761,6 +1784,7 @@ export class QuickInsights extends BaseAnalysisUI {
       selectedPages,
       customColors
     });
+    this._syncGoneLine();
   }
 
   /**

@@ -115,6 +115,8 @@ export class DataState extends EventEmitter {
     // published with publishDatasetMapping(), changed with applyDataMapping().
     this.dataMapping = null;
     this._mappingCandidates = null;
+    /** The arrays of the catalog a computation made (`adoptComputedArrays`). @type {Readonly<{obsm: Set<string>, obsp: Set<string>}>|null} */
+    this._computedArrays = null;
     this._mappingOrigin = null;
     this._mappingPublicationOrigin = null;
     // How many datasets (or none) were published: a mapping change belongs to one.

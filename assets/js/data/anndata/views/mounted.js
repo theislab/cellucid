@@ -1,0 +1,405 @@
+/**
+ * Computed elements presented as part of the dataset: a root of the store
+ * model (`formats/store.js`) that is a base root with elements added, each
+ * a node the reader reads exactly as it reads a stored one. Nothing here
+ * knows a method or a recipe; an element is a node of a kept result
+ * (`data/kept/computed-store.js`: a small AnnData-shaped Zarr store on the
+ * **scope rows**, the cells it was computed on in ascending original
+ * position), or a stand-in for one whose values are not in this browser
+ * now (`notMadeElement`).
+ *
+ * ## The two bases
+ *
+ * The reader holds the store as stored (its rows the file's) and the open
+ * root (its rows the open cells, in their open order; the same object when
+ * every cell is open in file order). An element is placed on each by how
+ * the base's rows lie on the scope's (`placementOf`):
+ *
+ * | The base's rows | The element's node | Made of |
+ * | --- | --- | --- |
+ * | are the scope's rows, in order (`same`) | the result's own node | nothing |
+ * | each have a scope row (`all`) | the result's arrays gathered | `cell-subset.js` `columnRows`, `obsmEntryRows` (`gatheredArray`) over a `CellRows` |
+ * | some have none (`some`) | the gathered rows placed among the base's | `modalities.js` `placedObsColumn`, `placedNumbers` over a map that ascends |
+ *
+ * Outside its scope a categorical is the missing category (code -1), a
+ * float column NaN, an integer or boolean column masked (its nullable
+ * kind), an `obsm` row NaN, a graph without edges. `var`, `varm` and `uns`
+ * are not per cell and are presented as they are.
+ *
+ * A graph (`obsp`) is always on the file's rows, in both roots, as every
+ * stored graph is (the reader reads a subsample's induced subgraph from
+ * it): the result's own group when the file's rows are the scope's, else
+ * `placedGraph` (`placed-graph.js`), which names the stored graph and the
+ * two maps (`graphPlacement`: `graph-lines.js` streams its lines, some rows
+ * or an induced subgraph through them) and whose own arrays, for a caller
+ * that reads the matrix (the whole graph, a copy), are read a range at a
+ * time, so no more than the range asked for is ever held.
+ *
+ * ## Reads of a result
+ *
+ * A result's arrays are uncompressed ranges of one local file, read
+ * through its page checksums: every read is whole 16 KiB pages. So a
+ * gather joins the reads of rows less than a page apart
+ * (`RESULT_MERGE_GAP_BYTES`): they cost the same bytes in one read
+ * (measured: 40_decisions_compute.md).
+ *
+ * @module data/anndata/views/mounted
+ */
+
+import { BOOL_DTYPE, isArrayNode, isGroup, numericDtype, stringDtype, valueArrayClass } from '../../../formats/store.js';
+import { CHECK_PAGE_BYTES } from '../../../formats/io/page-checks.js';
+import { parseV2Dtype } from '../../../formats/zarr/dtypes.js';
+import { sharedOnce } from '../../../utils/abort.js';
+import { createCellIdentity } from '../../cell-identity.js';
+import { ComputedNotMade } from '../../kept/not-made.js';
+import { allocateTypedArray } from '../../sparse-column-index.js';
+import { AnnDataFormatError, attributeValue, encodingType } from '../elements.js';
+import { CellRows, columnRows, obsmEntryRows } from './cell-subset.js';
+import { placedNumbers, placedObsColumn } from './modalities.js';
+import { placedSparseGraph } from './placed-graph.js';
+import { computedArray, encodingAttrs, extendedFrame, groupWith, joinPath, valueArray, viewGroup } from './view-nodes.js';
+
+/** The gap a gather over a result joins two reads across: one page of its checksums, which every read is whole pages of. */
+export const RESULT_MERGE_GAP_BYTES = CHECK_PAGE_BYTES;
+
+/** What every gather over a result reads with: byte by byte, no decoded chunk kept (its chunks are slices of a local file). */
+const RESULT_GATHER = Object.freeze({ mergeGapBytes: () => RESULT_MERGE_GAP_BYTES, chunks: null });
+
+/** The slots an element may be mounted in, and whether each holds one value (or row, or line) a cell. */
+export const MOUNTED_SLOTS = Object.freeze({ obs: true, obsm: true, obsp: true, var: false, varm: false, uns: false });
+
+/**
+ * @typedef {Object} Placement - How the rows of a base lie on the rows of a scope
+ * @property {'same'|'all'|'some'} kind
+ * @property {number} nBase
+ * @property {number} nScope
+ * @property {Int32Array|null} at - The scope row of each base row, -1 where it has none; null for `same`
+ * @property {CellRows|null} rows - `all`: the scope row of each base row; `some`: of each base row that has one, in base order
+ * @property {Function|null} map - `some`: where each base row is among those (`modalities.js` `cellMapOf`'s shape: it ascends)
+ * @property {{rows: CellRows|null, arrays: ArrayBufferLike[], given: ArrayBufferLike|null, cells?: Object}} made - What it
+ *   made and holds: rows of its own (null when they are the reader's), other arrays, the buffer it was given
+ *   (not its own) and, for `some`, each base row's place among those that have a scope row
+ */
+
+/**
+ * How a base's rows lie on a scope's rows.
+ *
+ * @param {{nObs: number, cells: Uint32Array|null}} scope - The scope's cells (ascending original positions; null: every cell)
+ * @param {{rows: number, originals: Uint32Array|null, cellRows?: CellRows|null}} base - `rows`: the base's rows;
+ *   `originals`: the original position of each (null: row `i` is position `i`); `cellRows`: the base's
+ *   rows as the reader holds them, when they are `originals` over the dataset's cells (taken as they are
+ *   where every cell is in scope: no second set of lookups is made)
+ * @returns {Placement}
+ */
+export function placementOf(scope, base) {
+  const nScope = scope.cells === null ? scope.nObs : scope.cells.length;
+  const nBase = base.rows;
+  if (scope.cells === null) {
+    if (base.originals === null) return { kind: 'same', nBase, nScope, at: null, rows: null, map: null, made: NOTHING_MADE };
+    // Every cell is in scope: a row's scope row is its original position.
+    const own = base.cellRows ?? null;
+    const rows = own !== null && own.kept === base.originals ? own : new CellRows(base.originals, nScope);
+    const at = new Int32Array(base.originals.buffer, base.originals.byteOffset, base.originals.length);
+    return { kind: 'all', nBase, nScope, at, rows, map: null, made: { rows: rows === own ? null : rows, arrays: [], given: base.originals.buffer } };
+  }
+  const identity = createCellIdentity({ nObs: scope.nObs, kept: scope.cells });
+  let originals = base.originals;
+  if (originals === null) {
+    originals = allocateTypedArray(Uint32Array, nBase, 'Cell positions');
+    for (let row = 0; row < nBase; row++) originals[row] = row;
+  }
+  const at = identity.openPositionsOf(originals);
+  let placed = 0;
+  let inOrder = true;
+  for (let row = 0; row < nBase; row++) {
+    if (at[row] < 0) continue;
+    if (at[row] !== placed) inOrder = false;
+    placed++;
+  }
+  if (placed === nBase) {
+    if (inOrder && nBase === nScope) return { kind: 'same', nBase, nScope, at: null, rows: null, map: null, made: NOTHING_MADE };
+    const rows = new CellRows(new Uint32Array(at.buffer, at.byteOffset, at.length), nScope);
+    return { kind: 'all', nBase, nScope, at, rows, map: null, made: { rows, arrays: [], given: null } };
+  }
+  // The scope rows of the base rows that have one, in base order, and each base row's place among them.
+  const scopeRows = allocateTypedArray(Uint32Array, placed, 'Computed rows');
+  const place = allocateTypedArray(Int32Array, nBase, 'Computed rows').fill(-1);
+  for (let row = 0, next = 0; row < nBase; row++) {
+    if (at[row] < 0) continue;
+    scopeRows[next] = at[row];
+    place[row] = next++;
+  }
+  const rows = new CellRows(scopeRows, nScope);
+  const cells = { rows: place, identity: false, measured: placed };
+  const map = Object.assign(async () => cells, { rowsIn: async (_options, r0, r1) => place.subarray(r0, r1), asked: () => true });
+  return { kind: 'some', nBase, nScope, at, rows, map, made: { rows, arrays: [at.buffer, place.buffer], given: null, cells } };
+}
+
+const NOTHING_MADE = Object.freeze({ rows: null, arrays: Object.freeze([]), given: null });
+
+/** What a placement made and holds in memory, in bytes (its rows' lookups grow as they are first read through). */
+export function placementBytes(placement) {
+  const buffers = new Set(placement.made.arrays);
+  for (const buffer of placement.made.rows?.buffers() ?? []) buffers.add(buffer);
+  buffers.delete(placement.made.given);
+  let bytes = 0;
+  for (const buffer of buffers) bytes += buffer.byteLength;
+  return bytes;
+}
+
+/**
+ * A categorical column on a base some of whose rows are outside the scope:
+ * the missing category there (code -1), its codes at the width they are
+ * stored at and its categories its own.
+ *
+ * @param {Object} group - The column gathered onto the base rows that have a scope row, in base order
+ * @param {Placement} placement - `some`
+ * @param {string} path
+ * @returns {Object}
+ */
+function placedCategorical(group, placement, path) {
+  const { rows: place } = /** @type {{rows: Int32Array}} */ (placement.made.cells);
+  /** Codes of base rows `[r0, r1)`: those of the rows between the first and the last that have one, placed. */
+  const codesOf = async (codes, r0, r1, options) => {
+    const out = allocateTypedArray(/** @type {any} */ (valueArrayClass(codes.dtype)), r1 - r0, 'Computed codes').fill(-1);
+    let low = -1;
+    let high = -1;
+    for (let row = r0; row < r1; row++) {
+      if (place[row] < 0) continue;
+      if (low < 0) low = place[row];
+      high = place[row];
+    }
+    if (low < 0) return out;
+    const read = await codes.read([[low, high + 1]], options);
+    for (let row = r0; row < r1; row++) if (place[row] >= 0) out[row - r0] = read[place[row] - low];
+    return out;
+  };
+  return viewGroup({
+    path,
+    attrs: group.attrs,
+    sources: [group],
+    children: () => {
+      const codes = group.get('codes');
+      return new Map([
+        ['codes', () => computedArray({
+          path: joinPath(path, 'codes'),
+          dtype: codes.dtype,
+          shape: [placement.nBase],
+          attrs: codes.attrs,
+          compute: options => codesOf(codes, 0, placement.nBase, options),
+          computeRows: (options, r0, r1) => codesOf(codes, r0, r1, options),
+        })],
+        ['categories', () => group.get('categories')],
+      ]);
+    },
+  });
+}
+
+/**
+ * One per-cell column (`obs`) of a result on a base's rows.
+ *
+ * @param {Object} node - The column in the result (an array, a categorical or a nullable group), on scope rows
+ * @param {Placement} placement
+ * @param {string} path - Where it is presented
+ * @returns {Object}
+ */
+export function placedColumn(node, placement, path) {
+  if (placement.kind === 'same') return node;
+  const gathered = columnRows(node, { rows: placement.rows, ...RESULT_GATHER }) ?? node;
+  if (placement.kind === 'all') return gathered;
+  if (isGroup(gathered) && encodingType(gathered) === 'categorical') return placedCategorical(gathered, placement, path);
+  const placed = placedObsColumn(gathered, placement.map, placement.nBase, path);
+  if (placed === null) throw new AnnDataFormatError(`${path} is a column of a kind that cannot be shown on cells it was not computed on.`);
+  return placed;
+}
+
+/**
+ * One dense array of rows (`obsm`) of a result on a base's rows: NaN rows
+ * where a cell is outside the scope.
+ *
+ * @param {Object} node
+ * @param {Placement} placement
+ * @param {string} path
+ * @returns {Object}
+ */
+export function placedRows(node, placement, path) {
+  if (placement.kind === 'same' || !isArrayNode(node)) return node;
+  const gathered = obsmEntryRows(node, placement.rows, RESULT_GATHER);
+  return placement.kind === 'all' ? gathered : placedNumbers(gathered, placement.map, placement.nBase, path);
+}
+
+/**
+ * A sparse graph of a result (`obsp`, on scope rows) on a base's rows: its
+ * edges between cells of the scope, every other cell without edges
+ * (`placed-graph.js`: its lines through the placement, its own arrays a
+ * range at a time, gathered from the result's local file).
+ *
+ * @param {Object} group - The result's `csr_matrix` or `csc_matrix` group
+ * @param {Placement} placement - Of the base's rows on the scope's; not `same`
+ * @param {string} path
+ * @returns {Object}
+ */
+export function placedGraph(group, placement, path) {
+  const { nBase, nScope } = placement;
+  const rowOfCell = placement.at;
+  const maps = sharedOnce(async () => {
+    const cellOfRow = allocateTypedArray(Int32Array, nScope, `Computed graph ${path} cells`).fill(-1);
+    for (let cell = 0; cell < nBase; cell++) if (rowOfCell[cell] >= 0) cellOfRow[rowOfCell[cell]] = cell;
+    return { cellOfRow, rowOfCell };
+  });
+  return placedSparseGraph(group, { nCells: nBase, maps, gather: RESULT_GATHER, label: `Computed graph ${path}` }, path);
+}
+
+/** The store element type a Zarr data type string of a result names (`about.dtype`). */
+function dtypeOf(descr, what) {
+  return parseV2Dtype(descr, what).dtype;
+}
+
+/** An array node of `shape` whose every value read refuses: the element's values are not in this browser now. */
+function refusingArray(path, dtype, shape, refusal, attrs = encodingAttrs('array')) {
+  const refuse = async () => {
+    throw refusal();
+  };
+  return Object.freeze({
+    kind: 'array',
+    path,
+    name: path.slice(path.lastIndexOf('/') + 1),
+    attrs: Object.freeze({ ...attrs }),
+    attributeType: () => null,
+    shape: [...shape],
+    dtype,
+    chunks: null,
+    fillValue: null,
+    storedBytes: async () => null,
+    read: refuse,
+  });
+}
+
+/** JSON an `uns` element is whole in (`about.value`), as the nodes the element writer would have written. */
+function unsValueNode(path, value) {
+  if (typeof value === 'string') {
+    return valueArray({ path, dtype: stringDtype({ variable: true, encoding: 'utf-8' }), shape: [], values: [value], attrs: encodingAttrs('string') });
+  }
+  if (typeof value === 'boolean') return valueArray({ path, dtype: BOOL_DTYPE, shape: [], values: Uint8Array.of(value ? 1 : 0), attrs: encodingAttrs('numeric-scalar') });
+  if (typeof value === 'number') {
+    return Number.isSafeInteger(value)
+      ? valueArray({ path, dtype: numericDtype('int', 8), shape: [], values: BigInt64Array.of(BigInt(value)), attrs: encodingAttrs('numeric-scalar') })
+      : valueArray({ path, dtype: numericDtype('float', 8), shape: [], values: Float64Array.of(value), attrs: encodingAttrs('numeric-scalar') });
+  }
+  if (Array.isArray(value)) {
+    if (value.every(item => typeof item === 'string')) {
+      return valueArray({ path, dtype: stringDtype({ variable: true, encoding: 'utf-8' }), shape: [value.length], values: [...value], attrs: encodingAttrs('string-array') });
+    }
+    if (value.every(item => typeof item === 'boolean')) return valueArray({ path, dtype: BOOL_DTYPE, shape: [value.length], values: Uint8Array.from(value, Number), attrs: encodingAttrs('array') });
+    return valueArray({ path, dtype: numericDtype('float', 8), shape: [value.length], values: Float64Array.from(value, Number), attrs: encodingAttrs('array') });
+  }
+  const entries = Object.entries(value ?? {}).filter(([, item]) => item !== null && item !== undefined);
+  return viewGroup({ path, attrs: encodingAttrs('dict'), children: new Map(entries.map(([name, item]) => [name, () => unsValueNode(joinPath(path, name), item)])) });
+}
+
+/**
+ * A stand-in for one element of a result whose values are not in this
+ * browser now: a node true to what its record says of it (`about`: its
+ * encoding, element type, shape, categories), on the scope's rows as the
+ * result's own would be, whose value reads refuse with `ComputedNotMade`.
+ * A categorical's categories, and an `uns` element said whole in its
+ * record, are read from the record.
+ *
+ * @param {{id: string, slot: string, key: string, modality?: string|null, about: Object}} element
+ * @param {string} path - Where the result would hold it (`/obs/leiden`)
+ * @returns {Object}
+ */
+export function notMadeElement({ id, slot, key, about }, path) {
+  const refusal = () => new ComputedNotMade({ id, slot, key });
+  const shape = Array.isArray(about?.shape) ? about.shape.map(Number) : [];
+  const what = `${slot}['${key}']`;
+  const encoding = String(about?.encoding ?? '');
+  if (encoding === 'categorical') {
+    const categories = Array.isArray(about.categories) ? about.categories.map(String) : [];
+    return viewGroup({
+      path,
+      attrs: { ...encodingAttrs('categorical'), ordered: about.ordered === true },
+      children: new Map([
+        ['codes', () => refusingArray(joinPath(path, 'codes'), dtypeOf(about.dtype ?? '|i1', what), shape, refusal)],
+        ['categories', () => valueArray({
+          path: joinPath(path, 'categories'),
+          dtype: stringDtype({ variable: true, encoding: 'utf-8' }),
+          shape: [categories.length],
+          values: categories,
+          attrs: encodingAttrs('string-array'),
+        })],
+      ]),
+    });
+  }
+  if (encoding === 'nullable-integer' || encoding === 'nullable-boolean') {
+    return viewGroup({
+      path,
+      attrs: encodingAttrs(encoding),
+      children: new Map([
+        ['values', () => refusingArray(joinPath(path, 'values'), dtypeOf(about.dtype ?? '<i4', what), shape, refusal)],
+        ['mask', () => refusingArray(joinPath(path, 'mask'), BOOL_DTYPE, shape, refusal)],
+      ]),
+    });
+  }
+  if (encoding === 'csr_matrix' || encoding === 'csc_matrix') {
+    const lines = shape[encoding === 'csr_matrix' ? 0 : 1] ?? 0;
+    const nnz = Number(about.nnz ?? 0);
+    return viewGroup({
+      path,
+      attrs: { ...encodingAttrs(encoding), shape },
+      children: new Map([
+        ['data', () => refusingArray(joinPath(path, 'data'), dtypeOf(about.dtype ?? '<f4', what), [nnz], refusal, {})],
+        ['indices', () => refusingArray(joinPath(path, 'indices'), numericDtype('int', 4), [nnz], refusal, {})],
+        ['indptr', () => refusingArray(joinPath(path, 'indptr'), numericDtype('int', 4), [lines + 1], refusal, {})],
+      ]),
+    });
+  }
+  if (slot === 'uns') {
+    if (about?.value !== undefined && about.value !== null) return unsValueNode(path, about.value);
+    // A record of arrays not held: its entries are known only with its values.
+    return viewGroup({ path, attrs: encodingAttrs('dict'), children: () => { throw refusal(); } });
+  }
+  return refusingArray(path, dtypeOf(about?.dtype ?? '<f4', what), shape, refusal);
+}
+
+/**
+ * A group with elements added below it: `additions` names each by the path
+ * of the group it joins (`obs`, `obsm`, `uns`, `mod/rna/var`, …) and its
+ * key. A dataframe gains columns (`column-order` extended), a mapping
+ * entries; a mapping the base lacks (a file without `obsp`) is made. The
+ * base's own children keep their order and the added ones follow in the
+ * order given. Each node is made on its first access.
+ *
+ * @param {Object} base - A root (or any group)
+ * @param {Array<{parent: string, key: string, make: () => Object}>} additions
+ * @returns {Object}
+ */
+export function mountedRoot(base, additions) {
+  if (additions.length === 0) return base;
+  const tree = { added: new Map(), below: new Map() };
+  for (const { parent, key, make } of additions) {
+    let at = tree;
+    for (const name of parent.split('/').filter(Boolean)) {
+      if (!at.below.has(name)) at.below.set(name, { added: new Map(), below: new Map() });
+      at = at.below.get(name);
+    }
+    if (at.added.has(key)) throw new RangeError(`${parent}['${key}'] is presented once.`);
+    at.added.set(key, make);
+  }
+  const extend = (group, { added, below }, path) => {
+    const children = new Map(added);
+    const replaced = new Map();
+    for (const [name, sub] of below) {
+      const child = group.get(name);
+      if (isGroup(child)) replaced.set(name, () => extend(child, sub, joinPath(path, name)));
+      else {
+        // A mapping the base does not hold: made of the added entries alone.
+        children.set(name, () => extend(viewGroup({ path: joinPath(path, name), attrs: encodingAttrs('dict'), children: new Map() }), sub, joinPath(path, name)));
+      }
+    }
+    const frame = encodingType(group) === 'dataframe' && attributeValue(group, 'column-order') !== undefined;
+    const withAdded = children.size === 0 ? group : frame ? extendedFrame(group, children) : groupWith(group, children);
+    return replaced.size === 0 ? withAdded : groupWith(withAdded, new Map(), { within: replaced });
+  };
+  return extend(base, tree, base.path);
+}

@@ -29,6 +29,18 @@
  * kept, the least recently measured dropped first; `forgetHostLinks`
  * removes them all (the Session panel's Stored dialog).
  *
+ * **A host's pace** (`formats/io/hosts.js`: the time between two requests
+ * a host that blocked this network is sent at) is kept here too, per
+ * origin, only when the host gave evidence that it limits requests (its
+ * block came back after the pace relaxed, or it states a limit), and only
+ * as a starting point: an opening seeds the visit with it (`visitPace`),
+ * the visit halves it as the host keeps answering, and what is kept
+ * follows every change (`keepHostPace`, which the page wires to the book's
+ * `watchPace`), down to nothing once it relaxed to none. Each kept pace is
+ * listed with its own Forget (`rememberedHostPaces`, `forgetHostPace`: the
+ * Stored dialog, the opening's progress and the Dataset box, where it
+ * acts).
+ *
  * **How it prices** (`pricingLink`): the opening's own measurement, unless
  * it rests on fewer bytes than the record and has not yet measured its
  * bandwidth with a delivery that kept the link full (`formats/io/link.js`
@@ -74,31 +86,22 @@
 
 import { isLoopbackUrl } from '../utils/loopback.js';
 import { LOCAL_POLICY } from '../formats/io/byte-source.js';
+import { realmHosts } from '../formats/io/hosts.js';
 import { isHeld } from '../utils/machine.js';
 import { webStorage } from '../utils/web-storage.js';
+import { formatDuration } from '../utils/format-units.js';
 
 /** Where the records are kept. */
 export const HOST_LINK_STORAGE_KEY = 'cellucid:host-link:v1';
 
 /**
- * Where each host's pace is kept (`formats/io/hosts.js` `paceMs`: the least
- * time between two requests a host that blocked this network was found to
- * bear), by origin: `{paceMs, learntMs, blockedAt, blocks, at}` -- the pace
- * a visit starts from, the pace its last block taught (what a refusal snaps
- * back to), when that block was and how many blocks the host has met.
+ * Where each host's pace is kept (`formats/io/hosts.js` `paceMs`: the time
+ * between two requests a host that limits them is sent at), by origin:
+ * `{paceMs, at}` -- the pace the last visit ended at, and when it was
+ * written. Nothing else: a record says where a visit starts, and nothing in
+ * it can hold a pace longer than the host's own answers do.
  */
 const HOST_PACE_STORAGE_KEY = 'cellucid:host-pace:v1';
-
-/**
- * How long a host that blocked once must go without refusing before its
- * pace loosens (a day without refusals), and how
- * much each later visit loosens it: a fifth less time between requests (a
- * quarter more requests a minute). A refusal at a loosened pace snaps it
- * back to the pace the block taught and marks the host as one that blocks
- * again: it stays paced. A host that blocked twice stays paced likewise.
- */
-export const PACE_RECOVERY_AFTER_MS = 24 * 60 * 60 * 1000;
-export const PACE_RECOVERY_STEP = 1.25;
 
 /** The weight an earlier record keeps when a visit is blended in (each visit's bytes count fully; older ones fade). */
 const FADE = 0.5;
@@ -240,22 +243,23 @@ export function pageDownlinkBytesPerMs(timeline = globalThis.performance ?? null
  * measure the link (sent to the reader with the opening): what the host
  * delivered on earlier visits (`rememberedHostLink`, its fields; none when
  * nothing is kept), this browser's downlink (`downlinkBytesPerMs`,
- * `pageDownlinkBytesPerMs`) and the pace the host was found to bear
- * (`paceMs`, `rememberedHostPace`; 0 when none), and whether the host is
- * on this machine (`thisMachine`, `onThisMachine`). Null for a file on this
- * computer.
+ * `pageDownlinkBytesPerMs`), the pace its requests are spaced at in this
+ * visit (`pace`, `visitPace`; null when the visit knows none), and whether
+ * the host is on this machine (`thisMachine`, `onThisMachine`). Null for a
+ * file on this computer.
  *
  * @param {string|null} origin
- * @param {{storage?: Storage|null, timeline?: Object|null}} [where]
+ * @param {{storage?: Storage|null, timeline?: Object|null, hosts?: ReturnType<import('../formats/io/hosts.js').createHostBook>}} [where] -
+ *   `hosts`: this realm's book of hosts (the page's), which a kept pace seeds
  * @returns {Object|null}
  */
-export function hostLinkSeed(origin, { storage = pageStorage(), timeline = globalThis.performance ?? null, now = Date.now() } = {}) {
+export function hostLinkSeed(origin, { storage = pageStorage(), timeline = globalThis.performance ?? null, hosts = realmHosts } = {}) {
   if (typeof origin !== 'string') return null;
   return {
     ...rememberedHostLink(origin, storage),
     origin,
     downlinkBytesPerMs: pageDownlinkBytesPerMs(timeline),
-    paceMs: visitPace(origin, storage, now),
+    pace: visitPace(origin, storage, hosts),
     thisMachine: onThisMachine(origin),
   };
 }
@@ -285,91 +289,149 @@ function readPaces(storage) {
   }
 }
 
-/** Keep `all` (origin -> record), the most recently changed `HOST_LINK_RECORDS`. Never throws. */
-function writePaces(all, storage) {
-  const kept = Object.entries(all)
+/** The records of `all` that are a pace of a host that may have one, as `[origin, {paceMs, at}]`, the most recently written first. */
+function pacesOf(all) {
+  return Object.entries(all)
     // A host on this machine never keeps a pace (`rememberedHostPace`).
     .filter(([key, value]) => /^https?:\/\/[^/?#\s]+$/.test(key) && !onThisMachine(key) && value?.paceMs > 0 && Number.isFinite(value.paceMs))
-    .sort((a, b) => (b[1].at ?? 0) - (a[1].at ?? 0))
-    .slice(0, HOST_LINK_RECORDS);
+    .map(([key, value]) => /** @type {[string, {paceMs: number, at: number}]} */ ([key, { paceMs: value.paceMs, at: Number.isFinite(value.at) ? value.at : 0 }]))
+    .sort((a, b) => b[1].at - a[1].at);
+}
+
+/** Keep `all` (origin -> record), the most recently written `HOST_LINK_RECORDS`; no key when none is left. Never throws. */
+function writePaces(all, storage) {
+  const kept = pacesOf(all).slice(0, HOST_LINK_RECORDS);
   try {
-    storage.setItem(HOST_PACE_STORAGE_KEY, JSON.stringify(Object.fromEntries(kept)));
+    if (kept.length === 0) storage.removeItem(HOST_PACE_STORAGE_KEY);
+    else storage.setItem(HOST_PACE_STORAGE_KEY, JSON.stringify(Object.fromEntries(kept)));
   } catch {
     // Storage refused: the pace is learned again on the next block.
   }
 }
 
-/** Origins whose pace this page has loosened already: one step a visit. */
-const loosenedThisVisit = new Set();
-
 /**
  * The pace an opening of a file at `origin` starts from (`hostLinkSeed`):
- * the kept one, loosened by a step (`PACE_RECOVERY_STEP`) once per visit
- * when the host blocked only once and not for `PACE_RECOVERY_AFTER_MS`;
- * a pace loosened to under a millisecond between requests is no pace, and
- * its record goes. 0 when none is kept.
+ * the pace of this visit as `hosts` (the page's book) knows it, which the
+ * pace an earlier visit kept starts when the visit knows none yet. Null
+ * when the visit knows nothing of the host's pace.
  */
-function visitPace(origin, storage, now) {
-  const all = readPaces(storage);
-  const record = all[origin];
-  const paceMs = rememberedHostPace(origin, storage);
-  if (paceMs === 0 || storage === null || loosenedThisVisit.has(origin)) return paceMs;
-  const blocks = Number.isSafeInteger(record.blocks) ? record.blocks : 1;
-  const blockedAt = Number.isFinite(record.blockedAt) ? record.blockedAt : record.at ?? now;
-  if (blocks !== 1 || now - blockedAt < PACE_RECOVERY_AFTER_MS) return paceMs;
-  loosenedThisVisit.add(origin);
-  const loosened = paceMs / PACE_RECOVERY_STEP;
-  if (loosened < 1) delete all[origin];
-  else all[origin] = { ...record, paceMs: loosened, learntMs: Math.max(record.learntMs ?? 0, paceMs), at: now };
-  writePaces(all, storage);
-  return loosened < 1 ? 0 : loosened;
+function visitPace(origin, storage, hosts) {
+  const keptMs = rememberedHostPace(origin, storage);
+  // Taken only by a book that knows nothing of the host's pace yet: what this visit learnt stands.
+  if (keptMs > 0) hosts.seedPace(origin, { paceMs: keptMs, kept: true, earlier: true });
+  return hosts.paceState(origin);
 }
 
 /**
- * The least time between two requests `origin` was found to bear on an
- * earlier visit (`formats/io/hosts.js` `learnPace`), in milliseconds; 0
- * when none is kept.
+ * The time between two requests `origin` was last kept at
+ * (`keepHostPace`), in milliseconds; 0 when none is kept.
  *
  * @param {string|null} origin
  * @param {Storage|null} [storage]
  * @returns {number}
  */
 export function rememberedHostPace(origin, storage = pageStorage()) {
-  // A host on this machine blocks no network: silence from it is a server restarting or down,
-  // and a pace learned from it would slow every later visit for a day.
+  // A host on this machine blocks no network: silence from it is a server restarting or down.
   if (typeof origin !== 'string' || onThisMachine(origin)) return 0;
   const paceMs = readPaces(storage)[origin]?.paceMs;
   return paceMs > 0 && Number.isFinite(paceMs) ? paceMs : 0;
 }
 
 /**
- * Keep the pace `origin` was found to bear (`hosts.js` `watchPace`, a block
- * met in this visit): an origin and a number, the most recently learned
- * `HOST_LINK_RECORDS` kept. The pace kept is never faster than the one the
- * host's last block taught (`learntMs`): a block met at a pace loosened
- * since (`visitPace`) snaps it back, and counts as the host's second (it
- * stays paced from then on), as does a block that teaches a slower pace
- * still. The same pace heard again (learned in one realm, told to another)
- * is not another block. Never throws.
+ * Every pace kept, the most recently written first: what the Stored dialog
+ * lists, a row each.
+ *
+ * @param {Storage|null} [storage]
+ * @returns {Array<{origin: string, paceMs: number, at: number}>}
+ */
+export function rememberedHostPaces(storage = pageStorage()) {
+  return pacesOf(readPaces(storage)).slice(0, HOST_LINK_RECORDS).map(([origin, { paceMs, at }]) => ({ origin, paceMs, at }));
+}
+
+/**
+ * Follow a change of `origin`'s pace in this visit (`hosts.js` `watchPace`:
+ * `state` as the book tells it). A pace the host gave evidence for
+ * (`state.kept`) is written as it is now, and its record goes once it
+ * relaxed to none; a pace of this visit only writes nothing; a person's
+ * Forget (`state.forgotten`) removes the record. Never throws.
  *
  * @param {string|null} origin
- * @param {number} paceMs
+ * @param {{paceMs: number, kept?: boolean, forgotten?: boolean}} state
  * @param {Storage|null} [storage]
  * @param {number} [now]
  */
-export function rememberHostPace(origin, paceMs, storage = pageStorage(), now = Date.now()) {
-  if (typeof origin !== 'string' || !/^https?:\/\/[^/?#\s]+$/.test(origin) || !(paceMs > 0) || !Number.isFinite(paceMs) || storage === null) return;
+export function keepHostPace(origin, state, storage = pageStorage(), now = Date.now()) {
+  if (typeof origin !== 'string' || !/^https?:\/\/[^/?#\s]+$/.test(origin) || storage === null) return;
+  if (state?.kept !== true && state?.forgotten !== true) return;
+  const paceMs = state.forgotten === true ? 0 : state.paceMs;
+  if (!(paceMs >= 0) || !Number.isFinite(paceMs)) return;
   const all = readPaces(storage);
-  const prior = all[origin] ?? null;
-  const priorPace = rememberedHostPace(origin, storage);
-  const learntMs = Math.max(prior?.learntMs ?? 0, priorPace);
-  const loosened = priorPace > 0 && priorPace < learntMs;
-  const another = prior === null || priorPace === 0 || loosened || paceMs > learntMs;
-  if (!another) return;
-  const blocks = prior === null || priorPace === 0 ? 1 : (Number.isSafeInteger(prior.blocks) ? prior.blocks : 1) + 1;
-  const pace = Math.max(paceMs, learntMs);
-  all[origin] = { paceMs: pace, learntMs: pace, blockedAt: now, blocks, at: now };
+  // The pace as it is kept already (a visit seeded with it tells it back): its record says when it was written.
+  if (paceMs > 0 && all[origin]?.paceMs === paceMs) return;
+  if (paceMs > 0) all[origin] = { paceMs, at: now };
+  else if (origin in all) delete all[origin];
+  else return;
   writePaces(all, storage);
+}
+
+/**
+ * A pace in words, for where it acts (the opening's progress, the Dataset
+ * box) and where it is kept (the Stored dialog): `line` names the host
+ * ("Requests to zenodo.org are spaced 1.2 s apart"), `short` is the same
+ * where the host is said beside it, `why` what a person may want to know
+ * before pressing Forget.
+ *
+ * @param {string} origin
+ * @param {number} paceMs
+ * @returns {{host: string, apart: string, line: string, short: string, why: string}}
+ */
+export function describeHostPace(origin, paceMs) {
+  let host = origin;
+  try {
+    host = new URL(origin).host;
+  } catch {
+    // Named as it was given.
+  }
+  const apart = `${formatDuration(paceMs)} apart`;
+  return {
+    host,
+    apart,
+    line: `Requests to ${host} are spaced ${apart}`,
+    short: `Requests spaced ${apart}`,
+    why: `${host} stopped answering this site for a while, so requests to it are spaced apart. `
+      + 'The spacing halves as it keeps answering; Forget sends them unspaced again.',
+  };
+}
+
+/**
+ * The pace the requests to the host of `url` are spaced at now, with its
+ * words (`describeHostPace`), or null while there is none: what the
+ * opening's progress and the Dataset box show.
+ *
+ * @param {string|null} url - A URL of the host, or its origin
+ * @param {ReturnType<import('../formats/io/hosts.js').createHostBook>} [hosts]
+ * @returns {{origin: string, paceMs: number, host: string, apart: string, line: string, short: string, why: string}|null}
+ */
+export function hostPaceNow(url, hosts = realmHosts) {
+  if (typeof url !== 'string') return null;
+  const paceMs = hosts.pace(url);
+  if (!(paceMs > 0)) return null;
+  const origin = new URL(url).origin;
+  return { origin, paceMs, ...describeHostPace(origin, paceMs) };
+}
+
+/**
+ * Forget the pace of `origin`: the record kept, and the pace of this visit
+ * in every realm of this site (`hosts.js` `forgetPace`), so its requests
+ * go out unspaced again at once. A person's Forget. Never throws.
+ *
+ * @param {string} origin
+ * @param {{storage?: Storage|null, hosts?: ReturnType<import('../formats/io/hosts.js').createHostBook>}} [where]
+ */
+export function forgetHostPace(origin, { storage = pageStorage(), hosts = realmHosts } = {}) {
+  // The book tells whoever keeps the pace (`keepHostPace`); the record goes here too, for a book nobody watches.
+  hosts.forgetPace(origin);
+  keepHostPace(origin, { paceMs: 0, forgotten: true }, storage);
 }
 
 /** Each origin's record as it was when this page first read it: what this visit's measurements are blended into. */
@@ -435,9 +497,8 @@ export function rememberedHosts(storage = pageStorage()) {
 }
 
 /**
- * Forget every host's kept speed and pace (the Session panel's Stored
- * dialog): the next opening of each sizes from its own measurement and
- * learns its pace again. Never throws.
+ * Forget every host's kept speed (the Session panel's Stored dialog): the
+ * next opening of each sizes from its own measurement. Never throws.
  *
  * @param {Storage|null} [storage]
  */
@@ -445,10 +506,22 @@ export function forgetHostLinks(storage = pageStorage()) {
   baselines.clear();
   try {
     storage?.removeItem(HOST_LINK_STORAGE_KEY);
-    storage?.removeItem(HOST_PACE_STORAGE_KEY);
   } catch {
     // Storage refused: nothing to remove.
   }
+}
+
+/**
+ * Forget every host's pace (`forgetHostPace` of each kept one): the Stored
+ * dialog's Remove all. Resolves to how many were kept.
+ *
+ * @param {{storage?: Storage|null, hosts?: ReturnType<import('../formats/io/hosts.js').createHostBook>}} [where]
+ * @returns {number}
+ */
+export function forgetHostPaces({ storage = pageStorage(), hosts = realmHosts } = {}) {
+  const kept = rememberedHostPaces(storage);
+  for (const { origin } of kept) forgetHostPace(origin, { storage, hosts });
+  return kept.length;
 }
 
 /**

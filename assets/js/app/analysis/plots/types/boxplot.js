@@ -7,8 +7,8 @@
 
 import { PlotFactory, PlotRegistry } from '../plot-factory.js';
 import { adoptFiniteNumbers } from '../../shared/number-utils.js';
-import { getComputeManager } from '../../compute/compute-manager.js';
-import { OperationType } from '../../compute/operations.js';
+import { getComputeManager } from '../../operations/compute-manager.js';
+import { OperationType } from '../../operations/operations.js';
 
 /**
  * Finite values from which a page's box statistics are computed by an

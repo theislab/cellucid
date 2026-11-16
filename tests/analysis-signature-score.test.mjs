@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { SignaturePageScorer } from '../assets/js/app/analysis/stats/signature-score.js';
-import { medianInPlace } from '../assets/js/app/analysis/compute/math-utils.js';
+import { medianInPlace } from '../assets/js/app/analysis/operations/math-utils.js';
 
 function lcg(seed) {
   let state = seed >>> 0;

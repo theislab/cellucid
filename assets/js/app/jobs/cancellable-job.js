@@ -319,18 +319,31 @@ export class CancellableJob {
   /**
    * The job finished; `message` closes its notification (or, with
    * `successNotice`, is one of its own), `details` what it adds on demand.
+   * `action` (`{label, run}`): the one thing left to do about what it made;
+   * the outcome is then always told, in a notification of its own with that
+   * button (a card of work in progress is given no button when it ends, so
+   * it goes and the outcome's card takes its place), which stays until the
+   * person takes it or closes it.
+   *
+   * @returns {string|null} The id of the notification with the action, for
+   *   its owner to withdraw when it no longer applies; null without one
    */
-  succeed(message = `${this.title} done (${formatDuration(performance.now() - this.startedAt)})`, { details = '' } = {}) {
-    if (!this.running) return;
+  succeed(message = `${this.title} done (${formatDuration(performance.now() - this.startedAt)})`, { details = '', action = null } = {}) {
+    if (!this.running) return null;
     this.message = message;
     this._end('done');
     // Details stay until the person closes them (they are read on demand).
     const more = details === '' ? {} : { details, duration: 0 };
+    if (action !== null) {
+      if (this._notificationId !== null) this._closeNotification(id => this._notifications.dismiss(id));
+      return this._notifications.success(message, { category: this.category, action, ...more, duration: 0 }) ?? null;
+    }
     if (this._notificationId !== null) {
       this._closeNotification(id => this._notifications.complete(id, message, more));
     } else if (this._successNotice) {
       this._notifications.success(message, { category: this.category, ...more });
     }
+    return null;
   }
 
   /**

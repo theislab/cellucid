@@ -1,5 +1,5 @@
 /**
- * UCell scores (`compute/ucell.js`) equal the numpy reference of
+ * UCell scores (`operations/ucell.js`) equal the numpy reference of
  * `tests/fixtures/analysis/scanpy-reference.json` (`ucell`: each cell's genes
  * ranked highest first with `rankdata` average ties, ranks past `max_rank`
  * as `max_rank + 1`, score `1 − (Σ ranks − S(S+1)/2) / (S · max_rank)`), and
@@ -16,7 +16,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
-import { createUcellContext, ucellAddGenes, ucellContextBytesPerCell, ucellFinish } from '../assets/js/app/analysis/compute/ucell.js';
+import { createUcellContext, ucellAddGenes, ucellContextBytesPerCell, ucellFinish } from '../assets/js/app/analysis/operations/ucell.js';
 
 const REFERENCE = JSON.parse(readFileSync(new URL('./fixtures/analysis/scanpy-reference.json', import.meta.url), 'utf8'));
 const { var_names: GENES, X } = REFERENCE.data;

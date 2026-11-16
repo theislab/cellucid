@@ -46,7 +46,7 @@
  * @module analysis/stats/limma
  */
 
-import { normalSurvival, gammaLn } from '../compute/math-utils.js';
+import { normalSurvival, gammaLn } from '../operations/math-utils.js';
 
 // ============================================================================
 // Means and order statistics as R computes them

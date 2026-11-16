@@ -723,7 +723,6 @@ function createWindowManagerHarness() {
       return {
         id: 'exact',
         name: 'Exact',
-        tooltip: 'Exact analysis',
         factoryOptions: {},
         factory(options) {
           return {
@@ -1048,6 +1047,8 @@ test('analysis previews invoke their required full-view modal owner', async () =
       for (const modalCase of cases) {
         let modalOpenCalls = 0;
         const ui = Object.create(modalCase.prototype);
+        // A form whose controls are not drawn has no Run row.
+        ui._runRow = null;
         ui._resultContainer = new FakeElement('div');
         ui._analysisRequestTracker = createRequestIdTracker();
         ui._activeAnalysisRequestId = null;

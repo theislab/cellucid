@@ -203,7 +203,7 @@ test('a starting view puts back what its keepShown leaves, read from what is sho
   await api.begin(history);
   assert.equal(seen.length, 1);
   assert.notEqual(seen[0], 'starting view', 'read before the starting view is shown');
-  assert.equal(history.shownValue('colors').by, 'kept as shown');
+  assert.equal(history.shownShape('colors').by, 'kept as shown');
 });
 
 test('Continue on a saved state kept by an earlier version restores every part it can and keeps that saved state as it was', async () => {

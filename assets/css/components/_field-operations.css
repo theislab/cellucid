@@ -8,6 +8,15 @@
    - CategoryBuilder + ConfirmDialog
    ===================================================================== */
 
+/* Set by scripts while the page is used: a previewed category's color
+   (ui/category-builder.js), on its swatch. Each is read by the element it is
+   set on, so none inherits: a write restyles that element and nothing under
+   it (the rule and its reason: base/_global.css). */
+@property --preview-swatch-color {
+  syntax: "*";
+  inherits: false;
+}
+
 /* ------------------------------------------------------------------------
    Field selector rows (Filtering accordion)
    --------------------------------------------------------------------- */

@@ -50,6 +50,13 @@
  *   result holds the value of itself (a keyframe holds the camera it was
  *   saved at): replay still knows the step read them, but a later change of
  *   one never makes the step stale (`provenance.js`).
+ * - `names`: optional. `(params, before) => [{slot, key}]`: the stored
+ *   arrays it runs on beyond those its parameters name, read from the state
+ *   it finds (`before(domain)`: that domain's value, or undefined when it is
+ *   not at hand): an analysis run names the columns its settings do. A
+ *   step that names a computed array, either way, reads that part of the
+ *   computed data and is out of date once another array is under the key
+ *   (`param-names.js` `arraysNamed`, `app/history/history.js`).
  * - `context`: optional (none by default). The **name context**: the state
  *   its parameters' names resolve in, which its result does not follow (a
  *   field's name in `field-overlays`, the view in focus in `views`, a gene's
@@ -88,6 +95,19 @@
  *   path stopped, as a pause and `camera-path.stop` leave it). Its
  *   implementation hears the signal, ends where it is and answers. Only for
  *   an action that records a step.
+ * - `prepares`: its result takes long work that changes no state (minutes
+ *   of computing), so that work runs outside every order (false by
+ *   default). Its implementation gives two functions beside its handler
+ *   (`provide(type, handler, {plan, prepare})`, `dispatcher.js`): `plan`
+ *   reads what the work needs from one state, in order with the other
+ *   actions, and `prepare` does the work while the person goes on (other
+ *   actions, undo, redo, another branch); the handler then puts the finished
+ *   result into the state, and the step lands at the head as it is then. The
+ *   step records its inputs as `plan` read them, so a change made meanwhile
+ *   makes it stale, naming the step that changed it. Only for an action that
+ *   records a step and reads an input, and never one that supersedes,
+ *   coalesces or keeps what it did when stopped: its work is never one of
+ *   several merged into a step, and a stopped one has changed nothing.
  * - `rerun`: whether the same params dispatched again bring a step's own
  *   result up to date with its inputs (false by default): the analysis run
  *   again, a category or range group given the cells the view shows now.
@@ -199,7 +219,7 @@ export const ACTION_CONFIRM_TIMES = Object.freeze(['start', 'handler']);
 export const ACTION_TYPE_PATTERN = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*(?:\.[a-z][a-z0-9]*(?:-[a-z0-9]+)*)+$/;
 const DEFINITION_KEYS = new Set([
   'type', 'title', 'summary', 'group', 'params', 'touches', 'reads', 'captures', 'context', 'effect', 'confirm', 'confirmAt', 'opensLinks',
-  'coalesce', 'supersede', 'keepsWhenStopped', 'rerun', 'describe', 'code', 'result', 'version', 'upgrade', 'acts',
+  'coalesce', 'supersede', 'keepsWhenStopped', 'prepares', 'rerun', 'describe', 'code', 'result', 'version', 'upgrade', 'acts', 'names',
 ]);
 
 function requireLine(value, label, type) {
@@ -256,6 +276,9 @@ export function defineAction(definition) {
   if (!Array.isArray(context) || new Set(context).size !== context.length) {
     throw new TypeError(`Action "${type}" context must list distinct inputs`);
   }
+  if (definition.names !== undefined && (typeof definition.names !== 'function' || isSteplessEffect(definition.effect))) {
+    throw new TypeError(`Action "${type}" names is a function of its parameters and the state it runs on, of an action that records a step`);
+  }
   for (const input of context) {
     if (!ACTION_READ_INPUTS.includes(input)) throw new TypeError(`Action "${type}" context names unknown input "${input}"`);
     if (reads.includes(input) || touches.includes(input)) {
@@ -296,6 +319,26 @@ export function defineAction(definition) {
   }
   if (definition.keepsWhenStopped === true && isSteplessEffect(definition.effect)) {
     throw new TypeError(`Action "${type}" records no step, so there is nothing a Stop could keep (keepsWhenStopped)`);
+  }
+  if (definition.prepares !== undefined && typeof definition.prepares !== 'boolean') {
+    throw new TypeError(`Action "${type}" prepares must be a boolean`);
+  }
+  if (definition.prepares === true) {
+    if (isSteplessEffect(definition.effect)) {
+      throw new TypeError(`Action "${type}" records no step, so there is no result its work could prepare (prepares)`);
+    }
+    if (reads.length === 0) {
+      throw new TypeError(`Action "${type}" prepares its result from the state as it was planned on, but reads no input (reads is empty)`);
+    }
+    if (definition.supersede === true) {
+      throw new TypeError(`Action "${type}" prepares its result outside every order, where a newer one of its type cancels nothing (supersede)`);
+    }
+    if (definition.keepsWhenStopped === true) {
+      throw new TypeError(`Action "${type}" prepares its result before it changes anything, so a Stop leaves nothing to keep (keepsWhenStopped)`);
+    }
+    if (definition.coalesce !== undefined) {
+      throw new TypeError(`Action "${type}" prepares its result outside every order, so its steps never merge (coalesce)`);
+    }
   }
   if (definition.rerun !== undefined && typeof definition.rerun !== 'boolean') {
     throw new TypeError(`Action "${type}" rerun must be a boolean`);
@@ -346,6 +389,7 @@ export function defineAction(definition) {
     opensLinks: definition.opensLinks === true,
     supersede: definition.supersede === true,
     keepsWhenStopped: definition.keepsWhenStopped === true,
+    prepares: definition.prepares === true,
     rerun: definition.rerun === true,
     coalesce: definition.coalesce ?? null,
     result: definition.result ?? null,
@@ -355,14 +399,18 @@ export function defineAction(definition) {
   });
 }
 
-/** Words of a schema that are not its shape: changing them changes no parameter. */
-const SCHEMA_WORDS = new Set(['description', 'title', 'examples']);
+/**
+ * Words of a schema that are not its shape: changing them changes no
+ * parameter. `x-array` is one: it says which array a string names and
+ * changes no value the parameter accepts (`schema.js`).
+ */
+const SCHEMA_WORDS = new Set(['description', 'title', 'examples', 'x-array', 'x-doc']);
 
 /**
- * A params schema without its words (`description`, `title`, `examples`):
- * what a version of an action's parameters is. A new, renamed or retyped
- * parameter, another enumeration, bound or default changes it; rewording a
- * description does not. The version files and a session's action stamps
+ * A params schema without its words (`description`, `title`, `examples`,
+ * `x-array`): what a version of an action's parameters is. A new, renamed or
+ * retyped parameter, another enumeration, bound or default changes it;
+ * rewording a description or saying which array a string names does not. The version files and a session's action stamps
  * (`Session.actions[].params`, the SHA-256 of its canonical JSON) hold it.
  * @param {object} schema
  */
@@ -491,6 +539,7 @@ export function catalogDocument(catalog) {
       effect: definition.effect,
       confirm: definition.confirm,
       opensLinks: definition.opensLinks,
+      prepares: definition.prepares,
       touches: [...definition.touches],
       reads: [...definition.reads],
       captures: [...definition.captures],

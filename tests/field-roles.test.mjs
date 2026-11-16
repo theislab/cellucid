@@ -12,6 +12,7 @@ import {
   firstColoringCandidates,
   identityField,
   isNeverFirstColoring,
+  latentRepresentation,
   modestCategoryCount,
   normalizedFieldName,
   sampleField,
@@ -134,4 +135,29 @@ test('a dataset with no coloring opens colored by its best field, read only when
   assert.equal(await colorByFirstField({ state: chosen, activateField, signal }), null, 'a coloring already shown stays');
   assert.equal(await colorByFirstField({ state: fakeState([{ key: 'donor', kind: 'category', categoryCount: 4 }]), activateField, signal }), null);
   assert.deepEqual(shown, []);
+});
+
+test('the latent space a computation reads when told none: an integrated latent, then PCA, then LSI, never an embedding', () => {
+  const best = entries => latentRepresentation(entries.map(entry => (typeof entry === 'string' ? { key: entry, width: 30 } : { key: entry[0], width: entry[1] })));
+  // The conventions: scvi-tools, Harmony, Scanorama, mutual nearest neighbors, before the components they were made from.
+  for (const integrated of ['X_scVI', 'X_scANVI', 'X_totalVI', 'X_multiVI', 'X_peakVI', 'X_pca_harmony', 'X_harmony', 'X_scanorama', 'X_mnn', 'scvi']) {
+    assert.equal(best(['X_lsi', 'X_pca', integrated, ['X_umap', 2]]), integrated, integrated);
+  }
+  assert.equal(best(['X_lsi', 'X_pca', ['X_umap', 2], ['X_tsne', 2]]), 'X_pca');
+  assert.equal(best(['pca', 'X_lsi']), 'pca', 'a Seurat reduction\'s name');
+  assert.equal(best(['X_lsi', ['X_umap', 2]]), 'X_lsi');
+  assert.equal(best(['X_pca', 'X_pca_corrected']), 'X_pca', 'the plain name before one that only holds it');
+  // Never an embedding: by its name, whatever it was made from, and by its three columns or fewer.
+  assert.equal(best(['X_scVI_umap', 'X_pca_tsne', 'X_draw_graph_fa', 'X_umap', 'X_phate', 'spatial']), '');
+  assert.equal(best([['X_pca', 2], ['X_scVI', 3]]), '');
+  assert.equal(best([['X_pca', 4]]), 'X_pca');
+  assert.equal(latentRepresentation([{ key: 'X_pca' }]), 'X_pca', 'an array whose width is not known is ranked by its name');
+  // A name no convention holds is not guessed.
+  assert.equal(best(['X_emb', 'X_custom', 'latent']), '');
+  assert.equal(best([]), '');
+  // Among equals the dataset's own array, then the smaller key: one answer whatever the order they are listed in.
+  assert.equal(best(['rna:X_pca', 'X_pca']), 'X_pca');
+  assert.equal(best(['rna:X_pca', 'atac:X_lsi']), 'rna:X_pca', 'a modality\'s array is ranked by its own name');
+  assert.equal(best(['X_scVI_b', 'X_scVI_a']), best(['X_scVI_a', 'X_scVI_b']));
+  assert.equal(best(['X_scVI_b', 'X_scVI_a']), 'X_scVI_a');
 });

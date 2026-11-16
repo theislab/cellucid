@@ -23,7 +23,7 @@ import {
   mean as mathMean,
   std as mathStd,
   selectSorted
-} from '../compute/math-utils.js';
+} from '../operations/math-utils.js';
 import { isFiniteNumber } from '../../utils/number-utils.js';
 
 export { isFiniteNumber };
@@ -41,7 +41,7 @@ export { isFiniteNumber };
 
 /**
  * Calculate mean of an array.
- * Re-exported from compute/math-utils.js for convenience.
+ * Re-exported from operations/math-utils.js for convenience.
  *
  * @param {number[]} arr - Array of numeric values
  * @returns {number} Mean value, or NaN if empty
@@ -50,7 +50,7 @@ export const mean = mathMean;
 
 /**
  * Calculate standard deviation of an array.
- * Re-exported from compute/math-utils.js for convenience.
+ * Re-exported from operations/math-utils.js for convenience.
  *
  * @param {number[]} arr - Array of numeric values
  * @param {number} [ddof=0] - Delta degrees of freedom (0 for population, 1 for sample)

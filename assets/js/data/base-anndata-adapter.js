@@ -110,6 +110,27 @@ const JS_ARRAY_ELEMENT_BYTES = 8n;
  * @param {unknown} error
  * @returns {MappingLoadError}
  */
+/**
+ * The mapping probes of a mount (`fresh`, read without a matrix value) with
+ * what an earlier read of each expression matrix's values told (`counted`:
+ * whether it holds counts, whether they refute `uns['log1p']`): a mount
+ * adds no matrix and changes none, so those facts stand.
+ */
+function withMatrixFacts(fresh, counted) {
+  if (counted === null) return fresh;
+  const facts = (to, from) => (to === null || to === undefined || from === null || from === undefined ? to : { ...to, counts: from.counts ?? to.counts, notLog1p: from.notLog1p ?? to.notLog1p });
+  const group = (to, from) => (from === null || from === undefined ? to : {
+    ...to,
+    X: facts(to.X, from.X),
+    layers: to.layers.map(layer => facts(layer, from.layers.find(item => item.key === layer.key))),
+    raw: to.raw === null || from.raw === null || from.raw === undefined ? to.raw : { ...to.raw, X: facts(to.raw.X, from.raw.X) },
+  });
+  return {
+    ...group(fresh, counted),
+    modalities: fresh.modalities === null ? null : fresh.modalities.map(modality => group(modality, counted.modalities?.find(item => item.name === modality.name))),
+  };
+}
+
 function connectivityRefusal(key, error) {
   const message = error instanceof Error ? error.message : String(error);
   if (/symmetric/i.test(message)) {
@@ -161,6 +182,23 @@ function validateCellucidCategories(categories, fieldKey) {
     seen.add(category);
   }
   return nCategories;
+}
+
+/**
+ * How many categories a categorical obs field has, as far as its metadata
+ * says without its values read: its categories' count once they are known,
+ * else the size of its stored dictionary where the store's metadata states
+ * it (a categorical of a store whose tree is described in one place, a
+ * computed one), else null (a text or boolean column, whose categories are
+ * the labels found when it is loaded; a dictionary whose own metadata is
+ * read with the column).
+ *
+ * @param {{categories: ReadonlyArray<unknown>|null, categoryCount?: number|null}} field - A field's metadata
+ * @returns {number|null}
+ */
+function knownCategoryCount(field) {
+  if (Array.isArray(field.categories)) return field.categories.length;
+  return Number.isSafeInteger(field.categoryCount) ? field.categoryCount : null;
 }
 
 function getCellucidCategoryStorage(categories, fieldKey) {
@@ -448,6 +486,10 @@ export class BaseAnnDataAdapter {
     this._mappingResolution = null;
     /** The catalog completed with each matrix's counts (`completeMappingCandidates`), once asked. */
     this._candidatesCompleted = null;
+    /** The probes that completion read (each matrix's counts among them): what a mount keeps of them (`applyMount`). */
+    this._countedProbes = null;
+    /** The obs keys of mounted computed fields, shown beside the file's (`applyMount`). @type {string[]} */
+    this._mountedObsKeys = [];
 
     /**
      * The described `obsm` entries, set before the catalog is assembled so the
@@ -1442,6 +1484,7 @@ export class BaseAnnDataAdapter {
       const resolution = this._mappingResolution;
       this._candidatesCompleted = this._loader.probeMapping().then(probes => {
         this._assertLifecycleGeneration(generation);
+        this._countedProbes = probes;
         this._candidates = this._assembleCandidates(describeAnnDataProbes(probes), resolution);
         return this._candidates;
       });
@@ -1469,46 +1512,53 @@ export class BaseAnnDataAdapter {
     // boolean column is categorical too; its categories are its distinct
     // values, found when it is first loaded, so one that cannot be a
     // categorical is refused then, never at open.
-    const describe = async key => {
-      const fieldInfo = await this._loader.getObsFieldKind(key);
-      this._assertLifecycleGeneration(generation);
-      if (fieldInfo.dtype === 'categorical') {
-        return {
-          key,
-          kind: 'category',
-          categories: null,
-          // How many there are is metadata, known without reading them.
-          categoryCount: fieldInfo.categoryCount,
-          ordered: fieldInfo.ordered,
-          // Scanpy's `uns['<key>_colors']`, read with the categories.
-          palette: null,
-          _dictionaryOnLoad: true,
-        };
-      }
-      if (fieldInfo.dtype === 'float' || fieldInfo.dtype === 'int' || fieldInfo.dtype === 'uint') {
-        return { key, kind: 'continuous', min: null, max: null };
-      }
-      if (fieldInfo.dtype === 'string' || fieldInfo.dtype === 'bool' || fieldInfo.dtype === 'labels') {
-        // A text or boolean column's categories, or integer labels' (a Loom
-        // clustering), are found by reading it (the reader worker codes it,
-        // `discovered-categories.js`): its labels in label order, each in
-        // the color its label names.
-        return { key, kind: 'category', categories: null, categorySlots: null, palette: null, _needsCodeComputation: true };
-      }
-      throw new Error(`Observation field '${key}' has unsupported dtype '${fieldInfo.dtype}'`);
-    };
-    const obsFieldsMetadata = await Promise.all(this._shownObsKeys().map(describe));
+    const obsFieldsMetadata = await Promise.all(this._shownObsKeys().map(key => this._describeObsField(key, generation)));
 
     this._assertLifecycleGeneration(generation);
     this._obsFieldsMetadata = obsFieldsMetadata;
+    this._noteObsFields();
+  }
 
-    // Update metadata with field info
+  /**
+   * One obs field described from its metadata alone (`_computeObsFieldsMetadata`).
+   * @private
+   */
+  async _describeObsField(key, generation) {
+    const fieldInfo = await this._loader.getObsFieldKind(key);
+    this._assertLifecycleGeneration(generation);
+    if (fieldInfo.dtype === 'categorical') {
+      return {
+        key,
+        kind: 'category',
+        categories: null,
+        // How many there are is metadata, known without reading them.
+        categoryCount: fieldInfo.categoryCount,
+        ordered: fieldInfo.ordered,
+        // Scanpy's `uns['<key>_colors']`, read with the categories.
+        palette: null,
+        _dictionaryOnLoad: true,
+      };
+    }
+    if (fieldInfo.dtype === 'float' || fieldInfo.dtype === 'int' || fieldInfo.dtype === 'uint') {
+      return { key, kind: 'continuous', min: null, max: null };
+    }
+    if (fieldInfo.dtype === 'string' || fieldInfo.dtype === 'bool' || fieldInfo.dtype === 'labels') {
+      // A text or boolean column's categories, or integer labels' (a Loom
+      // clustering), are found by reading it (the reader worker codes it,
+      // `discovered-categories.js`): its labels in label order, each in
+      // the color its label names.
+      return { key, kind: 'category', categories: null, categorySlots: null, palette: null, _needsCodeComputation: true };
+    }
+    throw new Error(`Observation field '${key}' has unsupported dtype '${fieldInfo.dtype}'`);
+  }
+
+  /** The dataset metadata's list of obs fields and their counts by kind, from the fields' metadata. @private */
+  _noteObsFields() {
+    const obsFieldsMetadata = this._obsFieldsMetadata;
     this._metadata.obs_fields = obsFieldsMetadata.map(f => ({
       key: f.key,
       kind: f.kind,
-      // A stored dictionary's count is metadata; null for a text column,
-      // whose categories are found when it is loaded.
-      n_categories: f.kind === 'category' ? (f.categories?.length ?? f.categoryCount ?? null) : undefined,
+      n_categories: f.kind === 'category' ? knownCategoryCount(f) : undefined,
       ...(typeof f.ordered === 'boolean'
         ? { ordered: f.ordered }
         : {}),
@@ -1522,6 +1572,24 @@ export class BaseAnnDataAdapter {
   }
 
   /**
+   * The obs fields as the dataset's identity lists them (`validateDatasetIdentity`):
+   * each field of the field list by its key and kind, a categorical one with
+   * its count of categories.
+   * @private
+   */
+  _identityObsFields() {
+    return this.getObsFields().fields.map(field => (
+      field.kind === 'continuous'
+        ? { key: field.key, kind: 'continuous' }
+        : {
+            key: field.key,
+            kind: 'category',
+            n_categories: field.categoryCount,
+          }
+    ));
+  }
+
+  /**
    * The obs columns shown, in order: the ones a launch named
    * (`defaults.obsKeys`), else every column.
    *
@@ -1531,6 +1599,9 @@ export class BaseAnnDataAdapter {
   _shownObsKeys() {
     const available = this._loader.obsKeys;
     if (!Object.hasOwn(this._defaults, 'obsKeys')) return available;
+    // A launch names columns of the file; what was computed since is shown beside them.
+    const mounted = this._mountedObsKeys.filter(key => available.includes(key) && !this._defaults.obsKeys.includes(key));
+    if (mounted.length > 0) return [...this._defaults.obsKeys, ...mounted];
     const missing = this._defaults.obsKeys.filter(key => !available.includes(key));
     if (missing.length > 0) {
       throw new RangeError(
@@ -2033,19 +2104,7 @@ export class BaseAnnDataAdapter {
       ? null
       : expressionAxisRoute(this._candidates, mappingDefaults.expression, mappingDefaults.modality ?? null);
     const geneCount = geneAxisRoute === null ? 0 : axisGeneCount(this._candidates, geneAxisRoute);
-    const obsFields = this.getObsFields().fields.map(field => (
-      field.kind === 'continuous'
-        ? { key: field.key, kind: 'continuous' }
-        : {
-            key: field.key,
-            kind: 'category',
-            // A stored dictionary's count is metadata; null for a string or
-            // boolean column, whose categories are found when it is loaded.
-            n_categories: field.categories === null
-              ? (this._obsFieldsMetadata[field.fieldIndex]?.categoryCount ?? null)
-              : field.categories.length,
-          }
-    ));
+    const obsFields = this._identityObsFields();
 
     const identity = {
       id,
@@ -2339,7 +2398,9 @@ export class BaseAnnDataAdapter {
    * position in the file's obs field list (`fieldIndex`). A categorical
    * field states its categories, code dtype and missing code (all null for
    * a string or boolean column, whose categories are found when it is first
-   * loaded, `getObsFieldData`) and the route of its outlier quantiles in the
+   * loaded, `getObsFieldData`), how many categories it has as far as its
+   * metadata says without its values read (`categoryCount`,
+   * `knownCategoryCount`) and the route of its outlier quantiles in the
    * latent space the dataset opens with (null without one).
    *
    * @returns {Object}
@@ -2373,6 +2434,7 @@ export class BaseAnnDataAdapter {
         kind: 'category',
         fieldIndex,
         categories: field.categories,
+        categoryCount: knownCategoryCount(field),
         codesDtype: storage.dtype,
         codesMissingValue: storage.missingValue,
         palette: field.palette,
@@ -2454,15 +2516,17 @@ export class BaseAnnDataAdapter {
    * (`AnnDataReaderClient.readCopyTarget`): the stored obs columns, the
    * values of those `names` lists over every cell by original position, the
    * root `uns` keys, the colors of the columns `colors` lists
-   * (`uns['<column>_colors']`), and `uns['cellucid']`. A dataset replaced
+   * (`uns['<column>_colors']`), and `uns['cellucid']`. `without`: the mounted
+   * computed elements left out of what is read. A dataset replaced
    * meanwhile fails it.
    *
    * @param {string[]} names
-   * @param {{signal?: AbortSignal|null, owner?: string|null, varModality?: string|null, colors?: string[]}} [options]
+   * @param {{signal?: AbortSignal|null, owner?: string|null, varModality?: string|null, colors?: string[],
+   *   without?: ReadonlyArray<{slot: string, key: string, modality?: string|null}>|null}} [options]
    */
-  async readCopyTarget(names, { signal = null, owner = null, varModality = null, colors = [] } = {}) {
+  async readCopyTarget(names, { signal = null, owner = null, varModality = null, colors = [], without = null } = {}) {
     const generation = this._captureLifecycleGeneration();
-    const target = await this._loader.readCopyTarget(names, { signal, owner, varModality, colors });
+    const target = await this._loader.readCopyTarget(names, { signal, owner, varModality, colors, without });
     this._assertLifecycleGeneration(generation);
     return target;
   }
@@ -2472,19 +2536,20 @@ export class BaseAnnDataAdapter {
    * with `changes`, its bytes handed to `sink` as they are written
    * (`AnnDataReaderClient.writeAnnDataCopy`, `anndata/write/copy.js`), one
    * `Blob` a batch; its progress is its read activity's, of the job `owner`.
-   * The dataset's id and name are the copy's where its file names none. A
-   * dataset replaced meanwhile fails the copy. On a failure the caller
-   * aborts its writable (never closes it) and removes its spool.
+   * The dataset's id and name are the copy's where its file names none. The
+   * mounted computed elements are written with it, but those `without`
+   * names. A dataset replaced meanwhile fails the copy. On a failure the
+   * caller aborts its writable (never closes it) and removes its spool.
    *
    * @param {Object} changes
    * @param {{sink: {write: (part: Blob) => (void|Promise<void>)}, signal?: AbortSignal|null,
-   *   owner?: string|null}} options
+   *   owner?: string|null, without?: ReadonlyArray<{slot: string, key: string, modality?: string|null}>|null}} options
    */
-  async writeAnnDataCopy(changes, { sink, signal = null, owner = null }) {
+  async writeAnnDataCopy(changes, { sink, signal = null, owner = null, without = null }) {
     const generation = this._captureLifecycleGeneration();
     // The copy names the dataset it copies (where its file names none): opened again, it is the same dataset.
     const dataset = { id: this._metadata?.id ?? null, name: this._metadata?.name ?? null };
-    const result = await this._loader.writeAnnDataCopy(changes, { sink, signal, owner, dataset });
+    const result = await this._loader.writeAnnDataCopy(changes, { sink, signal, owner, dataset, without });
     this._assertLifecycleGeneration(generation);
     return result;
   }
@@ -2746,7 +2811,7 @@ export class BaseAnnDataAdapter {
           // and the field as a text column is listed before its first load
           // (its categories are the ones above).
           ...(typeof fieldData.asText === 'string'
-            ? { asText: fieldData.asText, descriptor: { ...this.getObsFields().fields.find(field => field.key === key), categories: null, codesDtype: null, codesMissingValue: null, palette: null } }
+            ? { asText: fieldData.asText, descriptor: { ...this.getObsFields().fields.find(field => field.key === key), categories: null, categoryCount: null, codesDtype: null, codesMissingValue: null, palette: null } }
             : {}),
         };
       },
@@ -3208,6 +3273,181 @@ export class BaseAnnDataAdapter {
     const delivered = await this._loader.deliverMatrixColumnsSparse(element, genes, delivery, { signal, owner });
     this._assertLifecycleGeneration(generation);
     return delivered;
+  }
+
+  /**
+   * Present exactly the computed elements `requests` name beside the
+   * dataset's own (the reader's `mount`), and take what changed into this
+   * adapter (`applyMount`). Resolves to `{snapshot, changed}`: the reader's
+   * `MountSnapshot`, and `applyMount`'s answer.
+   *
+   * @param {Array<Object>} requests
+   * @param {{signal?: AbortSignal|null}} [options]
+   * @returns {Promise<{snapshot: Object, changed: Object}>}
+   */
+  async mount(requests, { signal = null } = {}) {
+    const snapshot = await this._loader.mount(requests, { signal });
+    return { snapshot, changed: await this.applyMount(snapshot) };
+  }
+
+  /**
+   * Take a mount into this adapter (`MountSnapshot`, the reader's): the
+   * data-mapping catalog is assembled again from the snapshot's probes with
+   * the embedding slots the opening resolved (what a matrix's values told
+   * before is kept); the obs fields that joined are described and those
+   * that left go, every other field as it is; the vector fields the catalog
+   * binds are recorded again; and what was cached of an element that
+   * changed is let go. The mounted keys follow the file's in every list, so
+   * a stored element keeps its place (`obsm/{i}`, a field's index).
+   *
+   * What the page does next is its own: adopt `getMappingCandidates()`
+   * (`state.adoptMappingCandidates`), install a layout provider over it,
+   * `DimensionManager.rebind`, and add or drop the fields in its lists.
+   *
+   * @param {Object} snapshot
+   * @returns {Promise<{fields: {added: string[], removed: string[], replaced: string[]},
+   *   obsm: {added: string[], removed: string[], replaced: string[]},
+   *   obsp: {added: string[], removed: string[], replaced: string[]},
+   *   var: {added: Array<{key: string, modality: string|null}>, removed: Array<{key: string, modality: string|null}>, replaced: Array<{key: string, modality: string|null}>},
+   *   uns: {added: string[], removed: string[], replaced: string[]}}>}
+   */
+  async applyMount(snapshot) {
+    if (this._candidates === null || this._metadata === null) throw new Error('A mount is taken once the dataset is open.');
+    const generation = this._captureLifecycleGeneration();
+    const of = slot => Object.fromEntries(['added', 'removed', 'replaced'].map(change => [
+      change,
+      snapshot[change].filter(ref => ref.slot === slot).map(ref => (slot === 'var' ? { key: ref.key, modality: ref.modality ?? null } : ref.key)),
+    ]));
+    const changed = { fields: of('obs'), obsm: of('obsm'), obsp: of('obsp'), var: of('var'), uns: of('uns') };
+    // The catalog, from the mount's probes; a matrix's counts, read once, are the file's whatever is mounted.
+    const probes = withMatrixFacts(snapshot.probes, this._countedProbes);
+    const described = describeAnnDataProbes(probes);
+    if (described.nObs !== this._loader.nObs) throw new Error('AnnData mapping probes must describe the loader cell axis exactly');
+    const candidates = this._assembleCandidates(described, this._mappingResolution);
+    // The fields: those that left go with what was read of them; those that joined are described.
+    const mounted = snapshot.results.flatMap(result => result.elements.filter(ref => ref.slot === 'obs' && (ref.modality ?? null) === null).map(ref => ref.key));
+    const gone = new Set([...changed.fields.removed, ...changed.fields.replaced]);
+    const joined = [...changed.fields.added, ...changed.fields.replaced];
+    const described_fields = new Map(await Promise.all(joined.map(async key => [key, await this._describeObsField(key, generation)])));
+    this._assertLifecycleGeneration(generation);
+    this._describedObsm = described.obsm;
+    this._candidates = candidates;
+    if (this._candidatesCompleted !== null) this._candidatesCompleted = this._countedProbes === null ? null : Promise.resolve(candidates);
+    this._mountedObsKeys = mounted;
+    for (const key of gone) this._deleteObsFieldDataCache(key);
+    const kept = new Map((this._obsFieldsMetadata ?? []).filter(field => !gone.has(field.key)).map(field => [field.key, field]));
+    this._obsFieldsMetadata = this._shownObsKeys().map(key => described_fields.get(key) ?? kept.get(key)).filter(field => field !== undefined);
+    this._noteObsFields();
+    // Once the dataset's identity is made, the metadata is that identity: its fields are listed as an identity lists them.
+    if (this._directIdentityFinalized) this._metadata.obs_fields = this._identityObsFields();
+    await this._computeVectorFieldsMetadata(generation);
+    // What was cached of an element that changed: a graph's edges by its key, coordinates by their
+    // embedding (a vector field's route names positions, which a mounted key that left may have moved).
+    for (const key of [...changed.obsp.removed, ...changed.obsp.replaced]) this._connectivityCache.delete(key);
+    const obsm = new Set([...changed.obsm.removed, ...changed.obsm.replaced]);
+    if (obsm.size > 0) {
+      for (const [cacheKey, entry] of [...this._coordinateCacheLru]) {
+        const named = entry.kind === 'embedding' ? [...obsm].some(key => entry.embeddingId === key || entry.embeddingId.startsWith(`${key}[`)) : true;
+        if (named && !this._isCoordinateCacheKeyPinned(cacheKey)) this._deleteCoordinateCacheEntry(cacheKey);
+      }
+    }
+    return changed;
+  }
+
+  /**
+   * The computed results of the open dataset (`kept/computed-store.js`),
+   * written and read by its reader. `computedClaim(id)`: the record of the
+   * result kept, or a write to store it with.
+   */
+  computedClaim(id) {
+    return this._loader.computedClaim(id);
+  }
+
+  /** Store one element of the result being written; its digest and what a list needs of it. */
+  computedPut(write, spec, options) {
+    return this._loader.computedPut(write, spec, options);
+  }
+
+  /** The result is whole: its record. */
+  computedFinish(write, said) {
+    return this._loader.computedFinish(write, said);
+  }
+
+  /** Stop writing a result. */
+  computedAbort(write) {
+    return this._loader.computedAbort(write);
+  }
+
+  /** One element of a kept result, whole: `{parts, literals}`. */
+  computedRecord(id) {
+    return this._loader.computedRecord(id);
+  }
+
+  computedRead(id, element, options) {
+    return this._loader.computedRead(id, element, options);
+  }
+
+  /** Name the cells a computation runs on: `{digest, n}` (`anndata/reader/compute-reads.js`). */
+  defineScope(cells) {
+    return this._loader.defineScope(cells);
+  }
+
+  /** The work that named each of the scopes `digests` (`defineScope`, once each) has ended, with a result or without. */
+  releaseScopes(digests) {
+    return this._loader.releaseScopes(digests);
+  }
+
+  /** The cells of a scope by its digest, ascending original positions; null when they are not known here. */
+  scopeCells(digest) {
+    return this._loader.scopeCells(digest);
+  }
+
+  /** Fill an array a computation holds with a latent space's rows at a scope's cells. */
+  fillObsmRows(key, options) {
+    return this._loader.fillObsmRows(key, options);
+  }
+
+  /** What a neighbor graph among a scope's cells takes to hold. */
+  graphShape(key, options) {
+    return this._loader.graphShape(key, options);
+  }
+
+  /** Fill the arrays a computation holds with a neighbor graph among a scope's cells, in rows. */
+  fillGraph(key, options) {
+    return this._loader.fillGraph(key, options);
+  }
+
+  /** An `uns` record with its arrays; null when the dataset has none there. */
+  readUns(path, options) {
+    return this._loader.readUns(path, options);
+  }
+
+  /** Which results a tab (`{kind: 'tab'}`) or a saved state (`{kind: 'history', id}`) refers to from now on, and the scopes they are computed on. */
+  computedRefer(holder, ids, scopes = []) {
+    return this._loader.computedRefer(holder, ids, scopes);
+  }
+
+  /** Name who has a computed result made when a read finds its values not here (the reader's `setNotMadeHandler`). */
+  setNotMadeHandler(handler) {
+    this._loader.setNotMadeHandler(handler);
+  }
+
+  /**
+   * Whether `other` is an adapter of the same reader: the open dataset
+   * read again with other cells has a new adapter over the reader it had
+   * (`anndata-file-source.js` `reopenCells`), and what is mounted in a
+   * reader is that reader's whichever adapter asks.
+   *
+   * @param {unknown} other
+   * @returns {boolean}
+   */
+  sharesReaderWith(other) {
+    return other instanceof BaseAnnDataAdapter && other._loader === this._loader;
+  }
+
+  /** The results its reader presents, by id (the reader's `mountedIds`). */
+  mountedIds() {
+    return this._loader.mountedIds;
   }
 
   /**

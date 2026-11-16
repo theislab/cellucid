@@ -15,6 +15,7 @@ import { readFileSync } from 'node:fs';
 import { DOMAIN_IDS, createDomainRegistry } from '../assets/js/app/actions/domains.js';
 import { hashValue } from '../assets/js/app/history/value-pool.js';
 import { OWNERS, installStateDomains } from '../assets/js/app/state/domains/index.js';
+import { createComputedData } from '../assets/js/app/compute/computed-data.js';
 import { openCellList, openColumn, originalCellList, originalColumn } from '../assets/js/app/state/domains/cell-positions.js';
 import { sameValue } from '../assets/js/app/state/domains/same-value.js';
 import { compareRefs, fieldRef, findField, loadFields, refId } from '../assets/js/app/state/domains/fields.js';
@@ -178,19 +179,29 @@ test('every state domain has exactly one owner module, and installing provides e
   try {
     const { state, viewer } = stateOfSixCells();
     const sidebar = { querySelectorAll: () => [] };
+    // The page's computed data, with no dataset to mount anything in (`tests/computed-domain-contract.test.mjs` holds it over a real one).
+    const computed = createComputedData({ state, getAdapter: () => null });
     const uninstall = installStateDomains({
       domains, state, viewer, sidebar, refreshUi: () => {}, cinematicCamera: null, figureExport: null,
       analysis: () => null, analysisArrived: async () => null, getDockable: () => null, openCells: fakeOpenCells().openCells,
-      sidebarLayout: { isSidebarShown: () => true, showSidebar() {}, setSidebarWidth() {} },
+      sidebarLayout: { isSidebarShown: () => true, showSidebar() {}, setSidebarWidth() {} }, computed,
     });
     assert.deepEqual(domains.missing(), []);
     for (const id of DOMAIN_IDS) assert.equal(typeof domains.owner(id).describe, 'function', `${id} describes its changes`);
+    // The arrays a computation made are named by the domains after it as the file's own: it is put back before them.
+    assert.deepEqual(DOMAIN_IDS.slice(0, 3), ['cells', 'computed', 'mapping']);
+    assert.deepEqual(domains.owner('computed').capture(), { results: [], inputs: {} });
+    assert.equal(typeof domains.owner('computed').settle, 'function', 'what the value it left named goes once the other domains are back');
     uninstall();
     assert.deepEqual(domains.missing(), [...DOMAIN_IDS]);
     assert.throws(() => installStateDomains({
-      domains, state, viewer, sidebar, refreshUi: () => {}, openCells: fakeOpenCells().openCells,
+      domains, state, viewer, sidebar, refreshUi: () => {}, openCells: fakeOpenCells().openCells, computed,
       sidebarLayout: { isSidebarShown: () => true, showSidebar() {}, setSidebarWidth() {} },
     }), /need analysis\(\)/);
+    assert.throws(() => installStateDomains({
+      domains, state, viewer, sidebar, refreshUi: () => {}, analysis: () => null, analysisArrived: async () => null, getDockable: () => null,
+      openCells: fakeOpenCells().openCells, sidebarLayout: { isSidebarShown: () => true, showSidebar() {}, setSidebarWidth() {} },
+    }), /need the page's computed/);
     assert.throws(() => installStateDomains({
       domains, state, viewer, sidebar, refreshUi: () => {}, analysis: () => null, analysisArrived: async () => null, getDockable: () => null,
     }), /need the page's openCells/);

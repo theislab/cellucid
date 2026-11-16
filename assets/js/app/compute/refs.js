@@ -1,0 +1,206 @@
+/**
+ * @fileoverview Which computed results this tab and this browser's saved
+ * states refer to: what keeps a result's bytes in the dataset's computed
+ * store (`data/kept/computed-store.js`, kept by reference: what no holder
+ * refers to goes at once).
+ *
+ * Two kinds of holder, both said through the reader (`computedRefer`):
+ *
+ * - **the tab**: every result a step of the open history names, in any
+ *   branch and in what was recently deleted, mounted or not. So an undo, a
+ *   redo and a restore from Recently deleted find the bytes while the
+ *   dataset is open. It goes with the tab.
+ * - **a saved state**: what its history keeps for a later visit. The
+ *   results a person asked for are kept wherever a kept step names them
+ *   (a result with a final element); what was computed on the way to them
+ *   (a result of intermediates alone: a neighbor graph, a PCA) is kept where
+ *   work goes on from, each branch's tip and the head.
+ *
+ * Both are worked out from the `computed` values the steps name, each read
+ * once (a value never changes under its hash), and said again only when the
+ * set of results differs. With the results a holder names go the scopes
+ * they are computed on (their digests): the store keeps a scope's cells
+ * for as long as a holder names it, so a result that is named and not made
+ * (one of a session opened as recipes, one removed for room) can be made
+ * for as long as its history is there.
+ *
+ * @module app/compute/refs
+ */
+
+import { valuesAt } from '../history/tree.js';
+
+const COMPUTED = 'computed';
+
+/** A result a person asked for: one of its elements is final. */
+const isFinal = result => result.elements.some(element => element.role === 'final');
+
+/**
+ * @param {{
+ *   refer: (holder: {kind: 'tab'}|{kind: 'history', id: string}, ids: string[], scopes: string[]) => Promise<unknown>,
+ *   forget: (id: string) => Promise<unknown>,
+ *   onError?: (error: unknown) => void,
+ * }} options - `refer`: the reader's `computedRefer` of the dataset shown; `forget(id)`: the saved state `id`
+ *   is gone, with what only it referred to
+ */
+export function createComputedRefs({ refer, forget, onError = () => {} }) {
+  if (typeof refer !== 'function' || typeof forget !== 'function') throw new TypeError('The references of computed results need refer() and forget().');
+  /** What each `computed` value names: every result, the final ones, and the scope each is computed on (null: every cell). @type {Map<string, {all: string[], finals: string[], scopes: Map<string, string|null>}>} */
+  const named = new Map();
+  /** What each holder was last told, as text. @type {Map<string, string>} */
+  const told = new Map();
+  /** One call a holder at a time, each telling what holds when it runs. @type {Promise<unknown>} */
+  let turn = Promise.resolve();
+
+  function namedBy(pool, hash) {
+    let ids = named.get(hash);
+    if (ids === undefined) {
+      const value = pool.has(hash) ? pool.get(hash) : null;
+      const results = value?.results ?? [];
+      ids = Object.freeze({
+        all: results.map(result => result.id), finals: results.filter(isFinal).map(result => result.id),
+        scopes: new Map(results.map(result => [result.id, result.recipe?.scope?.cells ?? null])),
+      });
+      // A value the pool does not hold yet (a saved history still being read) is asked again.
+      if (value !== null) named.set(hash, ids);
+    }
+    return ids;
+  }
+
+  /**
+   * The results the trackers of `history` name: `tab`, every one a step of
+   * any tracker names (what was recently deleted and a paused draft
+   * included); `kept`, what a saved state of it keeps.
+   *
+   * @param {{pool: object, allTrackers: () => object[], shownHashes: () => Record<string, string>}} history
+   * @returns {{tab: string[], kept: string[], scopes: Map<string, string|null>}} `scopes`: the scope of each result named
+   */
+  function resultsOf(history) {
+    const pool = history.pool;
+    const tab = new Set();
+    const kept = new Set();
+    const scopes = new Map();
+    const whole = hash => {
+      if (hash === undefined) return;
+      const ids = namedBy(pool, hash);
+      for (const id of ids.all) tab.add(id);
+      for (const [id, scope] of ids.scopes) scopes.set(id, scope);
+    };
+    const keep = (hash, everything) => {
+      if (hash === undefined) return;
+      const ids = namedBy(pool, hash);
+      for (const id of everything ? ids.all : ids.finals) kept.add(id);
+      for (const [id, scope] of ids.scopes) scopes.set(id, scope);
+    };
+    whole(history.shownHashes()[COMPUTED]);
+    for (const tracker of history.allTrackers()) {
+      whole(tracker.rootValues?.[COMPUTED]);
+      whole(tracker.paused?.draft?.[COMPUTED]);
+      for (const step of tracker.steps.values()) {
+        whole(step.before[COMPUTED]);
+        whole(step.after[COMPUTED]);
+      }
+      for (const entry of tracker.journal) {
+        if (entry.purged) continue;
+        for (const step of [...entry.before.steps, ...entry.after.steps]) {
+          whole(step.before[COMPUTED]);
+          whole(step.after[COMPUTED]);
+        }
+      }
+      if (tracker.removed !== null) continue;
+      keep(tracker.rootValues?.[COMPUTED], false);
+      for (const step of tracker.steps.values()) {
+        keep(step.before[COMPUTED], false);
+        keep(step.after[COMPUTED], false);
+        // Where work goes on from: a branch's tip, and the head, with everything the state there names.
+        if (step.children.length === 0 || step.id === tracker.headId) keep(valuesAt(tracker, step.id)[COMPUTED], true);
+      }
+    }
+    return { tab: [...tab].sort(), kept: [...kept].sort(), scopes };
+  }
+
+  /** The scopes the results `ids` are computed on (`scopes`: each result's), without every cell. */
+  const scopesOf = (ids, scopes) => [...new Set(ids.map(id => scopes.get(id) ?? null).filter(digest => digest !== null))].sort();
+
+  function tell(holder, ids, scopes) {
+    const name = holder.kind === 'tab' ? 'tab' : `history:${holder.id}`;
+    const digests = scopesOf(ids, scopes);
+    const text = `${ids.join(' ')}|${digests.join(' ')}`;
+    if (told.get(name) === text) return turn;
+    told.set(name, text);
+    turn = turn.then(() => refer(holder, ids, digests)).catch(error => {
+      // Told again at the next change.
+      if (told.get(name) === text) told.delete(name);
+      onError(error);
+    });
+    return turn;
+  }
+
+  return Object.freeze({
+    resultsOf,
+    /**
+     * Follow the open history: its holders are told now and after every
+     * change that can name another result. `savedId()`: the saved state the
+     * history is written into once it is listed among the saved states, or
+     * null while there is none.
+     *
+     * @param {object} history - `createHistory`'s
+     * @param {{savedId?: () => string|null|Promise<string|null>}} [options]
+     * @returns {{sync: () => Promise<unknown>, stop: () => void}} `sync`: tell now (the saved state was first written)
+     */
+    follow(history, { savedId = () => null } = {}) {
+      told.clear();
+      const sync = async () => {
+        if (history.destroyed) return;
+        const { tab, kept, scopes } = resultsOf(history);
+        const tabTold = tell({ kind: 'tab' }, tab, scopes);
+        const id = await savedId();
+        await (id === null || history.destroyed ? tabTold : tell({ kind: 'history', id }, kept, scopes));
+      };
+      const touches = (tracker, ids) => (ids ?? []).some(id => {
+        const step = tracker?.steps.get(id);
+        return step !== undefined && (step.before[COMPUTED] !== undefined || step.after[COMPUTED] !== undefined);
+      });
+      const stop = history.subscribe(event => {
+        if (event.kind === 'step') {
+          // A step that did not touch the domain names what its parent names.
+          const tracker = history.allTrackers().find(each => each.id === event.tracker);
+          if (!touches(tracker, event.steps ?? [event.step])) return;
+        } else if (!['edited', 'replayed', 'loaded', 'tracker'].includes(event.kind)) {
+          return;
+        }
+        void sync().catch(onError);
+      });
+      void sync().catch(onError);
+      return { sync, stop };
+    },
+    /**
+     * A saved state was made of `history` as it is now (a named save): it
+     * refers to what it keeps of it. `content`: what it holds
+     * (`session/share-scope.js`): the whole history; the state shown alone
+     * (every result that state names: work goes on from it); or the steps
+     * alone, which name no value.
+     *
+     * @param {string} id
+     * @param {object} history
+     * @param {{content?: 'history'|'state'|'steps'}} [options]
+     */
+    keep(id, history, { content = 'history' } = {}) {
+      if (content === 'steps') return turn;
+      const shown = history.shownHashes()[COMPUTED];
+      const whole = resultsOf(history);
+      const ids = content === 'history' ? whole.kept : shown === undefined ? [] : [...namedBy(history.pool, shown).all].sort();
+      return tell({ kind: 'history', id }, ids, whole.scopes);
+    },
+    /**
+     * Saved states are gone: so are what only they referred to.
+     * @param {Iterable<string>} ids
+     */
+    drop(ids) {
+      for (const id of ids) {
+        told.delete(`history:${id}`);
+        turn = turn.then(() => forget(id)).catch(onError);
+      }
+      return turn;
+    },
+  });
+}

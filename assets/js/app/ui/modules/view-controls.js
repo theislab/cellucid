@@ -1350,14 +1350,15 @@ export function initViewControls({ state, viewer, dom, renderDom, callbacks }) {
       throw new ActionRefused('The history of this dataset has not started; there is no branch to keep a view of.', { code: 'unavailable' });
     }
     const tip = history.tipNamed(branch);
-    const selected = history.valueAt(tip, 'views').focus;
+    const selected = history.shapeAt(tip, 'views').focus;
     const position = [LIVE_VIEW_ID, ...viewer.getSnapshotViews().map(snapshot => snapshot.id)].indexOf(viewId);
     const domains = getStateDomains();
     for (const id of PER_VIEW_DOMAINS) {
       throwIfAborted(signal);
       const owner = domains.owner(id);
       const now = await owner.capture();
-      const entry = history.valueAt(tip, id).views[selected];
+      // Put back into a view: the value whole (read from storage when the history keeps its arrays there).
+      const entry = (await history.valueAt(tip, id)).views[selected];
       await owner.restore({ ...now, views: now.views.map((value, index) => (index === position ? entry : value)) }, { signal });
     }
     throwIfAborted(signal);

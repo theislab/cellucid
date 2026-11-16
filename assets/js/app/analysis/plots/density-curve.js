@@ -12,7 +12,7 @@ import {
   DistinctValueIndex,
   MAX_TABULATED_DISTINCT_VALUES,
   kernelDensityAt
-} from '../compute/math-utils.js';
+} from '../operations/math-utils.js';
 
 /**
  * The evaluation grid and weighted support of a Gaussian kernel density, or

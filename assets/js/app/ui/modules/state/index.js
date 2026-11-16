@@ -425,7 +425,8 @@ export function initStateSection({
       if (step.parent !== null) diff.open(step.parent, step.id, ownerDocument.activeElement);
     },
     runAgain(step) {
-      void run(() => dispatch(step.type, step.params ?? {}, { origin: 'user' }), `Running “${step.label}” again`);
+      // The step's record names its parameters' arrays; the action takes them whole (`history.paramsOf`).
+      void run(async () => dispatch(step.type, await history.paramsOf(step), { origin: 'user' }), `Running “${step.label}” again`);
     },
     /** Whether a step's view can be shown (a viewer to set cameras on). */
     canShowView: () => camera !== null,
@@ -437,13 +438,13 @@ export function initStateSection({
     showView(step) {
       if (history?.active == null || view === null) return undefined;
       return run(async () => {
-        const kept = history.valueAt(step.id, 'camera').views;
-        const views = history.shownValue('views');
+        const kept = history.shapeAt(step.id, 'camera').views;
+        const views = history.shownShape('views');
         if (kept.length !== views.views.length) {
           notify(`This step had ${formatCountOf(kept.length, 'view')}; ${formatCountOf(views.views.length, 'view is', 'views are')} open now, so its view cannot be shown. Show the step instead.`, 'warning');
           return;
         }
-        const now = history.shownValue('camera').views;
+        const now = history.shownShape('camera').views;
         for (let index = 0; index < kept.length; index++) {
           // The hidden live view has no name to set its camera by; it is not shown either.
           if (views.liveHidden && index === 0) continue;
@@ -1030,8 +1031,8 @@ export function initStateSection({
     onChange: () => render(),
     recordedCamera: stepId => {
       if (!offDomains().has('camera') || history?.active == null || view?.step(stepId) === undefined) return null;
-      const focus = history.shownValue('views').focus;
-      return history.valueAt(stepId, 'camera').views[focus] ?? null;
+      const focus = history.shownShape('views').focus;
+      return history.shapeAt(stepId, 'camera').views[focus] ?? null;
     },
     // Anyone else changing the history while the tour plays ends it where they are.
     subscribe: listener => (history === null ? () => {} : history.subscribe(listener)),

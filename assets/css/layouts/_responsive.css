@@ -22,6 +22,17 @@
   }
 }
 
+/* How far up from the bottom of the viewport the notification cards reach
+   (app/notification-center.js publishes it on `.sidebar-scroll`, its one
+   reader, below). It does not inherit: the cards come and go while the page
+   works, and an inherited property would have every element under its
+   reader compute its style again each time. */
+@property --notification-stack-block-size {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
 /* Mobile layout: pin sidebar to the viewport edges for maximum usable space. */
 @media (max-width: 720px) {
   /* The selection bar belongs to the plot: while the sidebar covers the

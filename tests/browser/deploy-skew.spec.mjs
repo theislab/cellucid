@@ -95,10 +95,10 @@ async function deployNextModule(page, path, body) {
  * say whether its script started: it answers the worker pool's first message
  * (`INIT`, acknowledged by `INIT_ACK`), or its script fails to load (`error`).
  */
-async function startDataWorker() {
+async function startPoolWorker() {
   const { startWorker } = await import('/assets/js/workers/worker-script.js');
-  const { dataWorkerScript } = await import('/assets/workers/scripts.js');
-  const worker = startWorker(dataWorkerScript(), { type: 'module', name: 'cellucid-data' });
+  const { poolWorkerScript } = await import('/assets/workers/scripts.js');
+  const worker = startWorker(poolWorkerScript(), { type: 'module', name: 'cellucid-data' });
   const started = await new Promise(resolve => {
     worker.addEventListener('message', event => {
       if (event.data?.type === 'INIT_ACK') resolve(true);
@@ -277,7 +277,7 @@ test('a worker started after a deploy says Cellucid was updated, while the worke
     if (route.request().resourceType() !== 'fetch') return route.fallback();
     return route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: NEXT_INDEX_HTML });
   });
-  await page.route(`**${WORKER_SCRIPTS.get('dataWorker').bundle}`, route => route.fulfill({
+  await page.route(`**${WORKER_SCRIPTS.get('poolWorker').bundle}`, route => route.fulfill({
     status: 404,
     contentType: 'text/html; charset=utf-8',
     body: '<!doctype html><title>File not found</title>',
@@ -286,7 +286,7 @@ test('a worker started after a deploy says Cellucid was updated, while the worke
   // An analysis worker starts now, from the bundle this page names, through
   // the one worker-start module the page and its bundle share (imported at
   // its own versioned URL: build-page-bundle.mjs, PAGE_EXTERNALS).
-  const started = await page.evaluate(startDataWorker);
+  const started = await page.evaluate(startPoolWorker);
   expect(started).toBe(false);
 
   const notice = page.locator('#cellucid-code-updated');
@@ -328,9 +328,9 @@ test('a worker that fails to start on the current build is not called an update'
     if (route.request().resourceType() === 'fetch') checked = true;
     return route.fallback();
   });
-  await page.route(`**${WORKER_SCRIPTS.get('dataWorker').bundle}`, route => route.abort());
+  await page.route(`**${WORKER_SCRIPTS.get('poolWorker').bundle}`, route => route.abort());
 
-  await page.evaluate(startDataWorker);
+  await page.evaluate(startPoolWorker);
 
   await expect.poll(() => checked).toBe(true);
   await expect(page.locator('#cellucid-code-updated')).toHaveCount(0);

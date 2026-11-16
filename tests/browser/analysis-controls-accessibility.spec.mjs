@@ -28,20 +28,15 @@ import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { tabKey } from './helpers/dialog-keys.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
+import { rowsOf } from '../../assets/js/app/analysis/options/analysis-rows.js';
+import { ACCORDION_SECTIONS } from '../../assets/js/app/compute/rows.js';
 
 const PREPARED_DATASET_URL =
   `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=analysis-controls-ci`;
 
-const MODES = Object.freeze([
-  'simple',
-  'detailed',
-  'correlation',
-  'differential',
-  'signature',
-  'genesPanel',
-  'dotplot',
-  'composition'
-]);
+// The accordion's rows, from their one registry: the page draws these.
+const SECTIONS = ACCORDION_SECTIONS;
+const MODES = rowsOf(SECTIONS).map(row => row.id);
 
 function observeProductErrors(page) {
   const errors = [];
@@ -167,6 +162,27 @@ test('the analysis panels by keyboard and by name: headers, every control, page 
     expect(productErrors).toEqual([]);
   });
 
+  await test.step('the accordion draws the registry\'s rows: its sections in order, each row with its title and its (i)', async () => {
+    const drawn = await page.locator('#page-analysis-section .analysis-mode-section').evaluateAll(sections => sections.map(section => ({
+      title: section.querySelector(':scope > .control-group-header > .section-title').textContent,
+      labelled: document.getElementById(section.getAttribute('aria-labelledby'))?.textContent ?? null,
+      rows: [...section.querySelectorAll('.analysis-mode')].map(item => ({
+        id: item.dataset.mode,
+        header: item.querySelector(':scope > .disclosure-header-row > .disclosure-header').id,
+        title: item.querySelector(':scope > .disclosure-header-row > .disclosure-header > .disclosure-title').textContent,
+        tip: item.querySelector(':scope > .info-tooltip').dataset.infoTip,
+        about: item.querySelector(':scope > .disclosure-header-row > .info-btn').getAttribute('aria-label'),
+      })),
+    })));
+    expect(drawn).toEqual(SECTIONS.map(section => ({
+      title: section.title,
+      labelled: section.title,
+      rows: section.rows.map(row => ({
+        id: row.id, header: `analysis-header-${row.id}`, title: row.title, tip: row.tip, about: `About ${row.title.toLowerCase()}${row.kind === 'analysis' ? ' analysis' : ''}`,
+      })),
+    })));
+  });
+
   await test.step('every analysis accordion header controls a region that exists', async () => {
     // Headers are native disclosure buttons with no control nested inside
     // them, and the accordion does not claim a tablist it does not implement.
@@ -182,7 +198,8 @@ test('the analysis panels by keyboard and by name: headers, every control, page 
         })),
     }))).toEqual({
       tablists: 0,
-      headers: MODES.map(() => ({ tag: 'BUTTON', nested: 0, copySibling: true })),
+      // An analysis is copied to a window; a Compute row is not.
+      headers: rowsOf(SECTIONS).map(row => ({ tag: 'BUTTON', nested: 0, copySibling: row.kind === 'analysis' })),
     });
 
     const relationships = await page.evaluate(() =>
@@ -206,11 +223,15 @@ test('the analysis panels by keyboard and by name: headers, every control, page 
   });
 
   await test.step('every control in every analysis panel has an accessible name', async () => {
-    for (const mode of MODES) {
+    for (const row of rowsOf(SECTIONS)) {
+      const mode = row.id;
       const header = await openMode(page, mode);
       const controls = await readControlNames(page, panelFor(mode));
-      expect(controls.length, `${mode} exposes at least one control`)
-        .toBeGreaterThan(0);
+      // The list of what was computed holds a control only once something is.
+      if (row.kind !== 'computed') {
+        expect(controls.length, `${mode} exposes at least one control`)
+          .toBeGreaterThan(0);
+      }
       expect(
         controls.filter(control => !control.named).map(c => c.description),
         `unnamed controls in ${mode}`

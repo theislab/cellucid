@@ -1,0 +1,96 @@
+# `data/kept/`: the catalog of what this browser keeps, its locks and its room, and the computed store
+
+Everything Cellucid keeps in this browser for later visits has its bytes in
+the origin-private file system and one record here. Each kind's keeper
+writes its own bytes and records them through the catalog, the locks and
+the room of this folder: `../anndata/transcode/space.js` the converted
+stores, downloads, parts journals and gene index runs under
+`cellucid-transcoded/`; `../column-store-placement.js` a reader's spilled
+index under `cellucid-column-index/`; and, in this folder, the computed
+store, which keeps what a computation made under `cellucid-computed/`.
+
+| Module | Owns |
+| --- | --- |
+| `catalog.js` | The IndexedDB database `cellucid-kept` (`keptCatalog(environment)`; in memory where a realm has none, `lasts()` then false): a record a kept thing (`KeptRecord`), found by its file (`ofFile`), its address (`atAddress`, `hasAddress`), its path (`byPath`) or all (`list`); the intents of work under way (`begin`, `complete`, `remove`, `settled`, `pending`); when a thing was last opened (`touch`); what refers to results, and the scopes they are computed on (`setRefs`, `dropHolder`, `holders`, `referenced`); a result's layout beside its record (`entries`); a scope's cells for as long as a kept result or a holder names the scope, removed by the transaction that removes the last of them (`scope`, `scopes`, `keepScope`); `onKeptChange(listener)`, heard in every tab and worker of the site. |
+| `locks.js` | The Web Locks of kept things: the lock of whoever uses one, named by its path (`holdShared`, `whileUnheld`), its writer's (`writingLock`), a tab's own (`tabLock`, `holdTab`), who holds what in one question (`heldLocks`), and the removal of what the storage holds at a path (`removeEntryAt`). |
+| `room.js` | The one removal of a kept thing (`removeKept`, `forgetKept`), room made in one order for every kind (`makeRoom`, `makeRoomByEstimate`, `roomToMake`), the places kept things live (`registerKeptPlace`), and what keeps catalog and storage true to each other off every opening's path (`sweepPending`, `reconcileNames`, `removeUnreferred`, `collectKept`). |
+
+### The computed store
+
+| Module | Owns |
+| --- | --- |
+| `computed-format.js` | What a kept result is, with no storage in it: what a dataset's results are filed under (`filedUnder`: a folder a version of a file; a folder of the opening's own for a file without a version), a result's path, what an element may be (`ElementSpec`, `requireElementSpec`), where the next array starts in a result's blob (a page of the page checksums), the digests (`arrayDigest` from an array's own page CRC-32s, `elementDigest`), the width a categorical's codes are stored at, and the spec an element read back is stored with again (`specOfRead`). **Covered by the `computed` code fingerprint**: a change to its code makes every browser make its results again. |
+| `computed-store.js` | The store of one open dataset, in its reader worker, the one writer (`createComputedStore`): `claim` → `put` … → `finish` (or `abort`), `open(id)` (the result's Zarr root, read through the page checksums; what the reader mounts, `anndata/reader/mounted.js`), `read(id, element)` (one element whole), `release(id)`, `refer(holder, ids, scopes)` (which results a tab or a saved state refers to, and the scopes they are computed on), `noteScope`/`releaseScopes`/`scope` (the cells of a scope: held here, counted in the working set, only while work that told them has not ended, a result kept in memory is computed on them or, where nothing lasts, the open history names them; the catalog's beside the first result of the scope or the reference of a holder that names it), `close`. A result under `INLINE_RESULT_BYTES` is kept with its record and has no file; a write the browser refuses twice, and a realm without storage, keep the result in memory for the tab. |
+| `computed-results.js` | What the page needs of the results without writing any: their place for the idle collection (`registerKeptPlace`: every result by name, what other code wrote), and their listing and removal for the Stored dialog (`listComputedResults`, `removeComputedResults`). |
+| `not-made.js` | The one refusal of a computed result whose values are not in this browser now (`ComputedNotMade`, code `COMPUTED_NOT_MADE`; `notMadeOf(error)`): what the reader's stand-in for such a result refuses a value read with, what a damaged page of a kept result refuses with, and what the reader's client answers by having the result made. |
+| `handoff.js` | An array a kernel run hands over or takes (`numerics/engine/handoff.js`), a piece at a time on either transport: `readSource` (a handoff or a typed array in hand, in order) and `openTarget` (a handoff filled in order, or by rows met in another order). An array over a port is read and filled only under a signal (the one that says its other side is gone); the store adds its own, which ends with the dataset. |
+
+A result is one run of one method: a small AnnData-shaped Zarr store whose
+documents and small arrays are its `entries` in the catalog and whose other
+arrays are ranges of one blob, each starting on a 16 KiB page, on **scope
+rows** (the cells of its scope in ascending original position). Its record
+(`computed-format.js` `ResultRecord`) carries two stamps: `format`, the
+`computed` fingerprint (how it is laid out), and `code`, the fingerprint of
+its method's kernel (`compute:<method>`, one kind a method with a kernel:
+`scripts/kept-code-fingerprints.mjs` `keptKinds`). Another of either and the
+result is never read: it is made again from its recipe.
+
+The store holds the lock of each result it wrote, found or opened until
+`release`, `close` or the result's removal. Results are kept **by
+reference**: a kept history and an open tab say which they refer to
+(`catalog.setRefs`), and what nothing refers to goes first when room is
+made.
+
+## Rules
+
+- **A record names bytes written whole.** A keeper calls `catalog.begin`
+  before its first byte, writes, then `catalog.complete`; a removal calls
+  `catalog.remove`, removes the bytes, then `catalog.settled` (`room.js`
+  does all three). A tab that dies in between leaves an intent, which
+  `sweepPending` settles when a page idles.
+- **No question about every kept thing opens a file of one.** Listing, room,
+  forgetting other versions and finding what is kept of a file read records.
+  A keeper reads the manifest of a directory only when it is about to use
+  that directory. `tests/kept-catalog-bounds.test.mjs` compares the calls of
+  each walk over a storage keeping ten things and one keeping ten thousand.
+- **Whoever reads a file of a kept thing holds its lock** (its path) for as
+  long as the read lasts; a removal takes the lock only when it is free.
+- **Nothing here runs on an opening's path** but the record reads an opening
+  asks for. `collectKept` runs when the page idles after its first view
+  (`app/main.js`) and when the Stored dialog opens.
+- **A new kind** registers its folder (`registerKeptPlace`: its names, what a
+  record written by other code looks like, how a thing the catalog does not
+  know is adopted or that it never is), writes records with its own `kind`,
+  `item` and `file` (what the Stored dialog lists it under), and gives each
+  record the `rank` and `cost` room is made by. A kind kept only while
+  something refers to it sets `byReference` and is referred to through
+  `setRefs`.
+- `catalog.js`, `locks.js` and `room.js` decide which kept things are there,
+  never what one holds: no code fingerprint covers them
+  (`scripts/kept-code-fingerprints.mjs` `LEFT_OUT`). Of the computed store,
+  only `computed-format.js` is covered; keep in it only what decides a
+  result's bytes, its digests or what it is filed under.
+
+## Tests
+
+`tests/kept-catalog-contract.test.mjs` (the catalog over IndexedDB and in
+memory, every point a tab can die at, holders, the order of removal, the
+estimate), `tests/kept-catalog-bounds.test.mjs`,
+`tests/computed-store-contract.test.mjs` (every kind of element stored and
+read again, one digest however an array arrives and wherever it is kept, two
+tabs and one result, a refused write, a damaged page, a file without a
+version), and the keepers' own:
+`tests/transcode-space-contract.test.mjs`,
+`tests/transcode-cache-contract.test.mjs`, `tests/kept-parts-contract.test.mjs`,
+`tests/kept-column-index-contract.test.mjs`,
+`tests/kept-store-file-locks-contract.test.mjs`; in the browser
+`tests/browser/kept-parts.spec.mjs` and, for the Stored dialog's rows,
+`tests/browser/kept-stores-dialog.spec.mjs`.
+
+## Decision record
+
+`cellucid-python/docs/user_guide/web_app/p_developer_docs/23_decisions_partial_reading.md`
+("The catalog of kept data": what it does, the decisions, what was measured
+before it, what was tried and removed, known limits) and, for the computed
+store, `40_decisions_compute.md`. Update them in the same change as the
+code.

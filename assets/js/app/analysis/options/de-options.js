@@ -61,7 +61,7 @@ export const DE_OPTIONS = defineOptions({
       pages: true,
     },
     {
-      key: 'field', kind: 'select', label: 'Field', tip: 'analysis-differential', group: 'essentials',
+      key: 'field', kind: 'select', names: 'obs', label: 'Field', tip: 'analysis-differential', group: 'essentials',
       default: defaultCellTypeField,
       defaultText: 'The coloring field when it is not named like a sample, else the best field named like a cell type, annotation, lineage or cluster, else the first not named like a sample',
       when: record => record.compare === 'categories',
@@ -87,7 +87,7 @@ export const DE_OPTIONS = defineOptions({
       choices: context => [...cellScopeChoices(context), { value: 'category', label: 'Categories of a field' }],
     },
     {
-      key: 'withinField', kind: 'select', label: 'Within field', tip: 'analysis-groups-and-cells', group: 'cells',
+      key: 'withinField', kind: 'select', names: 'obs', label: 'Within field', tip: 'analysis-groups-and-cells', group: 'cells',
       default: context => context?.categoricalFields?.[0]?.key ?? '',
       defaultText: 'The first categorical field',
       when: record => record.within === 'category',
@@ -103,7 +103,7 @@ export const DE_OPTIONS = defineOptions({
       default: 10, min: 2, integer: true,
     },
     {
-      key: 'replicates', kind: 'select', label: 'Replicates', tip: 'analysis-replicates', group: 'test',
+      key: 'replicates', kind: 'select', names: 'obs', label: 'Replicates', tip: 'analysis-replicates', group: 'test',
       means: 'empty: each cell an observation; or a sample or donor field: pseudobulk, each sample\'s cells of a group one observation (counts: its raw summed counts, TMM-normalized log-CPM; otherwise its mean), limma\'s moderated t across samples (the test to trust when groups come from different donors)',
       default: '',
       defaultText: 'None (cells)',

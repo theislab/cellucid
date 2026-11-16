@@ -1,6 +1,6 @@
 /**
  * Analysis results in a session: one envelope per result, and the checks a
- * restored result must pass against the open dataset.
+ * restored result must pass.
  *
  * `exportResult()` of an analysis UI returns
  *
@@ -11,9 +11,26 @@
  * result encoded by `shared/analysis-result-codec.js` (JSON values plus typed
  * numeric arrays), and `provenance` is what it was computed on
  * (`shared/result-provenance.js`), so a restored result is current or stale
- * as it is against the page it is restored on. Genes, observation fields and
- * categories are named by key; `importResult()` refuses a result that names
- * one the open dataset lacks.
+ * as it is against the page it is restored on.
+ *
+ * **A result holds what it was computed on.** The groups of a result (the
+ * categories of the field it grouped by, the cell types and samples it
+ * counted, the labels it colored by, the highlight pages it compared) are
+ * in it under the names they had when it ran, with the key of each field it
+ * read and, where it keeps a value a cell, the cells that were each group's
+ * then. Nothing that says what a result is reads the column or the page
+ * again: not `exportResult()` (a capture of the history, a session save),
+ * not the drawing of a shown or a restored result, not `importResult()`.
+ * The column under a key can be another one later (a category renamed,
+ * merged or deleted, other clusters computed under the key, the result that
+ * made it removed) or not be read yet, a page can have other cells or be
+ * removed, and the result is still the groups it ran on; whether it is up
+ * to date is said by what it was computed on (its provenance, and its run's
+ * step in the history), never by refusing it: a state with a result whose
+ * page was removed since is one a person is in, and Undo must put it back.
+ * So `importResult()` asks the open dataset for no field, no category and
+ * no page: it checks the payload itself (`requireResultGroups`) and refuses
+ * only a gene the open dataset lacks (`requireDatasetGenes`).
  *
  * A result **left out** of a shared session (Share › Results: compute again
  * on open, `session/share-scope.js`) is `{kind, leftOut: true, provenance}`:
@@ -138,40 +155,21 @@ export async function requireDatasetGenes(dataLayer, genes, label, matrix = 'map
 }
 
 /**
- * Throw unless the variable exists in the open dataset.
+ * Throw unless a restored result's groups are each identified by a text of
+ * its own (a payload read from a session is not trusted): what its list,
+ * its plot and the group chosen in it tell the groups apart by. The ids are
+ * the result's own; the column it grouped by is not asked for them.
  *
- * @param {{getVariableInfo: Function}} dataLayer
- * @param {string} type - 'gene_expression' | 'categorical_obs' | 'continuous_obs'
- * @param {string} key
- * @param {string} label
- * @returns {Object} The variable's info
- */
-export function requireDatasetVariable(dataLayer, type, key, label) {
-  const info = typeof key === 'string' && key.length > 0
-    ? dataLayer.getVariableInfo(type, key)
-    : null;
-  if (info === null || info === undefined) {
-    const what = type === 'gene_expression' ? 'gene' : 'field';
-    throw new Error(`${label} names the ${what} "${String(key)}", which the open dataset lacks`);
-  }
-  return info;
-}
-
-/**
- * Throw unless every page exists.
- *
- * @param {{getPageInfo: Function}} dataLayer
- * @param {Iterable<string>} pageIds
+ * @param {ReadonlyArray<unknown>} groups
+ * @param {(group: any) => unknown} idOf - A group's id
  * @param {string} label
  */
-export function requireDatasetPages(dataLayer, pageIds, label) {
-  const missing = [];
-  for (const pageId of new Set(pageIds)) {
-    if (typeof pageId !== 'string' || dataLayer.getPageInfo(pageId) === null) {
-      missing.push(String(pageId));
-    }
-  }
-  if (missing.length > 0) {
-    throw new Error(`${label} names cell groups that do not exist: ${missingList(missing)}`);
+export function requireResultGroups(groups, idOf, label) {
+  const seen = new Set();
+  for (const group of groups) {
+    const id = idOf(group);
+    if (typeof id !== 'string' || id.length === 0) throw new TypeError(`${label} must identify each of its groups`);
+    if (seen.has(id)) throw new TypeError(`${label} holds the group "${id}" more than once`);
+    seen.add(id);
   }
 }

@@ -214,6 +214,38 @@ export class DataStateMappingGroupMethods {
   }
 
   /**
+   * Bind what the mapping names to the dataset's arrays again, after the
+   * arrays it presents changed (a computed one joined, left, or was
+   * replaced under its key) and the mapping did not: an array's route names
+   * its place in the catalog, which another array leaving may move, and what
+   * was read of an array is of the one that was under its key then.
+   *
+   * - `knn`: the neighbor graph is read again from where it is listed now;
+   * - `vectorFields`: the vector fields are bound again (nothing is read
+   *   until a view shows one);
+   * - `latent`: the outlier quantiles held are of the latent space that was
+   *   under the key, and go (`stageLatentReplacement`).
+   *
+   * A mapping applied meanwhile bound its own arrays: nothing is published
+   * then.
+   *
+   * @this {import('../core/data-state.js').DataState}
+   * @param {{knn?: boolean, vectorFields?: boolean, latent?: boolean}} [groups]
+   * @returns {Promise<boolean>} Whether anything was bound again
+   */
+  async rebindMappedArrays({ knn = false, vectorFields = false, latent = false } = {}) {
+    const mapping = this.dataMapping;
+    if (mapping === null) return false;
+    const stages = [];
+    if (knn && mapping.knn !== null) stages.push(await GROUP_STAGES.knn.call(this, mapping));
+    if (vectorFields && mapping.vectorFields.length > 0) stages.push(await GROUP_STAGES.vectorFields.call(this, mapping, mapping));
+    if (latent && mapping.latent !== null) stages.push(await GROUP_STAGES.latent.call(this, mapping));
+    if (this.dataMapping !== mapping || stages.length === 0) return false;
+    for (const stage of stages) stage.commit();
+    return true;
+  }
+
+  /**
    * The neighbor graph in use: null for none, else its edge count (null
    * while a graph read straight from a file is not counted yet).
    *

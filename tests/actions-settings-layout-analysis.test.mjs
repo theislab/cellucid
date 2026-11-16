@@ -21,6 +21,12 @@ import { layoutActions } from '../assets/js/app/actions/definitions/layout.js';
 import { readActions } from '../assets/js/app/actions/definitions/reads.js';
 import { historyActions } from '../assets/js/app/actions/definitions/history.js';
 import { ANALYSIS_MODES, analysisModeNamed, analysisModeOfId } from '../assets/js/app/analysis/options/analysis-modes.js';
+import { CompositionUI } from '../assets/js/app/analysis/ui/analysis-types/composition-ui.js';
+import { CorrelationAnalysisUI } from '../assets/js/app/analysis/ui/analysis-types/correlation-analysis-ui.js';
+import { DEAnalysisUI } from '../assets/js/app/analysis/ui/analysis-types/de-analysis-ui.js';
+import { DotplotUI } from '../assets/js/app/analysis/ui/analysis-types/dotplot-ui.js';
+import { GeneSignatureUI } from '../assets/js/app/analysis/ui/analysis-types/gene-signature-ui.js';
+import { GenesPanelUI } from '../assets/js/app/analysis/ui/analysis-types/genes-panel-ui.js';
 import { defineOptions } from '../assets/js/app/analysis/options/option-schema.js';
 import { HEATMAP_VIEW_CHOICES, HEATMAP_VIEW_SWITCHES, viewKeysOf } from '../assets/js/app/analysis/options/analysis-views.js';
 import { CONTROL_DOMAIN_IDS, SETTING_CONTROL_DOMAINS } from '../assets/js/app/state-serializer/ui-controls.js';
@@ -96,7 +102,7 @@ test('each action applies its own example and labels it in a sentence and a line
   }
 });
 
-test('the analyses are listed once: each with options has its own schema, by its panel mode', async () => {
+test('the analyses are listed once: each with options has its own schema, by its panel mode', () => {
   const names = ANALYSIS_MODES.map(mode => mode.name);
   assert.equal(new Set(names).size, names.length);
   assert.equal(new Set(ANALYSIS_MODES.map(mode => mode.id)).size, names.length);
@@ -105,16 +111,13 @@ test('the analyses are listed once: each with options has its own schema, by its
     assert.equal(analysisModeNamed(mode.name), mode);
     assert.equal(analysisModeOfId(mode.id), mode);
   }
-  // The panel offers exactly these modes (comparison-module.js ANALYSIS_SECTIONS).
-  const source = await readFile(new URL('../assets/js/app/analysis/comparison-module.js', import.meta.url), 'utf8');
-  const offered = [...source.matchAll(/\{ mode: '([A-Za-z]+)', title: '([^']+)'/g)].map(match => [match[1], match[2]]);
-  assert.deepEqual(offered.map(([id]) => id).sort(), ANALYSIS_MODES.map(mode => mode.id).sort());
-  for (const [id, title] of offered) assert.equal(analysisModeOfId(id).title, title, `${id} is titled the same`);
-  // Every analysis UI with a Run button returns the registry's schema.
-  for (const file of ['de-analysis-ui', 'genes-panel-ui', 'gene-signature-ui', 'correlation-analysis-ui', 'dotplot-ui', 'composition-ui']) {
-    const ui = await readFile(new URL(`../assets/js/app/analysis/ui/analysis-types/${file}.js`, import.meta.url), 'utf8');
-    assert.match(ui, /_resultTable\(result, top\)/, `${file} gives its result to an agent`);
-  }
+  // The panel offers exactly these modes: its rows are made from this list
+  // (`analysis-rows.js`; `tests/analysis-single-type-registry-contract.test.mjs`
+  // holds the rows, `tests/browser/analysis-controls-accessibility.spec.mjs` what is drawn).
+  // Every analysis UI with a Run button gives its result to an agent: its own table, not the base's refusal.
+  const runnable = [DEAnalysisUI, GenesPanelUI, GeneSignatureUI, CorrelationAnalysisUI, DotplotUI, CompositionUI];
+  assert.equal(runnable.length, ANALYSIS_MODES.filter(mode => mode.options !== null).length);
+  for (const UI of runnable) assert.ok(Object.hasOwn(UI.prototype, '_resultTable'), `${UI.name} gives its result to an agent`);
 });
 
 test('how an analysis is shown is one action: each analysis\'s view keys, named choices, and labels that say what changed', async () => {

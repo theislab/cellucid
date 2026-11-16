@@ -17,6 +17,7 @@
 import { DOMAIN_IDS } from '../../actions/domains.js';
 import { getStateDomains } from '../../actions/index.js';
 import { createCellsDomain } from './cells.js';
+import { createComputedDomain } from './computed.js';
 import { createMappingDomain } from './mapping.js';
 import { createExpressionDomain } from './expression.js';
 import { createFieldOverlaysDomain } from './field-overlays.js';
@@ -38,6 +39,7 @@ import { readRecordShape, writeRecordShape } from './record-keys.js';
 /** Each domain's owner factory, by domain id. */
 export const OWNERS = Object.freeze({
   cells: createCellsDomain,
+  computed: createComputedDomain,
   mapping: createMappingDomain,
   expression: createExpressionDomain,
   'field-overlays': createFieldOverlaysDomain,
@@ -96,12 +98,13 @@ export function readingRecords(owner, shape, id) {
  *   getDockable: () => object|null,
  *   openCells: object,
  *   sidebarLayout: object,
+ *   computed: ReturnType<typeof import('../../compute/computed-data.js').createComputedData>,
  *   domains?: ReturnType<typeof import('../../actions/domains.js').createDomainRegistry>,
  * }} options
  * @returns {() => void} Withdraws every owner (the page closes).
  */
 export function installStateDomains({ domains = getStateDomains(), ...context }) {
-  for (const key of ['state', 'viewer', 'sidebar', 'openCells', 'sidebarLayout']) {
+  for (const key of ['state', 'viewer', 'sidebar', 'openCells', 'sidebarLayout', 'computed']) {
     if (context[key] === null || typeof context[key] !== 'object') throw new TypeError(`The state domains need the page's ${key}.`);
   }
   for (const key of ['refreshUi', 'analysis', 'analysisArrived', 'getDockable']) {

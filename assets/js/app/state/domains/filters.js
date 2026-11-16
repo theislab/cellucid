@@ -36,7 +36,7 @@
  */
 
 import { compareRefs, fieldName, fieldRef, categoryPlaces, loadFields, requireCategoriesOf, requireField, refId, whenGenesListed } from './fields.js';
-import { differingViews, inEachView, requireViewsFit, viewIdsOf, viewOwner, viewReadPart } from './view-list.js';
+import { differingViews, inEachView, requireViewsFit, viewIdsOf, viewOwner, viewPart, viewPartRead } from './view-list.js';
 import { viewNameInValue } from '../../actions/targets/views.js';
 import { pendingCategoryState, holdPendingCategoryState } from '../managers/field/pending-categories.js';
 import { categoryCellLimitAt, categoryCellLimitsOf } from '../managers/category-cell-sample.js';
@@ -285,7 +285,8 @@ export function describePerViewFields(state, a, b, describe, liveHidden, viewLab
 export function createFiltersDomain({ state, viewer, refreshUi }) {
   return {
     // A step read the view it acted in: staleness compares that view's part alone.
-    readPart: viewReadPart,
+    partRead: viewPartRead,
+    part: viewPart,
     capture() {
       const views = viewIdsOf(viewer).map(id => captureViewFilters(viewOwner(state, id)));
       return { views };

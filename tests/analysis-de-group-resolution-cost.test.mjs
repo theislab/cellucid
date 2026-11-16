@@ -74,6 +74,8 @@ test('a field whose categories could not be read says so, once, until the field 
   const notices = [];
   let fail = null;
   Object.assign(ui, {
+    // The dataset holds the field asked of.
+    dataLayer: { getVariableInfo: (type, key) => ({ key }) },
     _fieldGroups: new Map(),
     _fieldGroupFailures: new Map(),
     _pendingFields: new Set(),

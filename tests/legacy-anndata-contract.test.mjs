@@ -75,6 +75,20 @@ const twins = {
   '0.6': readAll(await openH5ad('legacy-0.6-twin-current.h5ad')),
 };
 
+/**
+ * An obs field list without what each categorical says of its count before
+ * it is read, and those counts by key. A store says the count where its
+ * metadata holds it by then: an older layout is read through a view that
+ * holds each dictionary, a current `.h5ad` reads a dictionary's size with
+ * the column.
+ */
+function withoutCounts(list) {
+  return {
+    list: { ...list, fields: list.fields.map(({ categoryCount: _count, ...field }) => field) },
+    counts: Object.fromEntries(list.fields.filter(field => field.kind === 'category').map(field => [field.key, field.categoryCount])),
+  };
+}
+
 /** The fields an obs field list holds, by kind, whatever their order. */
 function fieldsByKind(list) {
   const keys = kind => list.fields.filter(field => field.kind === kind).map(field => field.key).sort();
@@ -100,9 +114,15 @@ for (const [name, open, era, orderKnown] of [
     assert.equal(legacy.name, `Legacy AnnData ${era} fixture`, 'the title it gives itself');
     assert.deepEqual(legacy.stats, current.stats);
     if (orderKnown) {
-      assert.deepEqual(legacy.obsFields, current.obsFields);
+      assert.deepEqual(withoutCounts(legacy.obsFields).list, withoutCounts(current.obsFields).list);
     } else {
       assert.deepEqual(fieldsByKind(legacy.obsFields), fieldsByKind(current.obsFields));
+    }
+    // A count said before a field is read is the count of the categories its load finds, in either layout.
+    for (const listed of [legacy, current]) {
+      for (const [key, count] of Object.entries(withoutCounts(listed.obsFields).counts)) {
+        if (count !== null) assert.equal(count, listed.fields[key].categories.length, `the categories of ${key}`);
+      }
     }
     assert.deepEqual(Object.keys(legacy.fields).sort(), Object.keys(current.fields).sort());
     for (const key of Object.keys(current.fields)) {

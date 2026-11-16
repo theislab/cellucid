@@ -6,15 +6,17 @@
  *
  * - a store is filed under its source's identity; one whose identity names
  *   its version (a local file's modification time, a remote file's ETag or
- *   provider revision) is kept for later visits: the start-up sweep leaves
- *   it, and a later visit opens it without reading the file; one known only
- *   by its size (a host that reports no version) is kept for the tab only;
+ *   provider revision) is kept for later visits: the page's idle
+ *   collection leaves it, and a later visit opens it without reading the
+ *   file; one known only by its size (a host that reports no version) is
+ *   kept for the tab only;
  * - a kept store is checked before it is opened: its code fingerprint (a
  *   directory stamped by other code is removed, never read or listed, of
  *   every kind), its full identity and every file it lists at its size; one
  *   that fails is removed and the file is read again;
- * - room is made under the browser's real quota, least recently opened
- *   first, never removing a store a tab holds; `listKeptStores` lists each
+ * - room is made when the browser's storage refuses a write (an estimate
+ *   alone removes no converted store), least recently opened first, never
+ *   removing a store a tab holds; `listKeptStores` lists each
  *   kept item by its file's name and host (never its link), and
  *   `removeKeptStores` removes the items chosen, or every one, no tab holds;
  * - a file a host serves only whole is kept as it arrives, never gathered
@@ -44,8 +46,9 @@ import {
   releaseKeptDownload,
   removeKeptStores,
   forgetKeptCopy,
-  sweepAbandonedTranscodes,
 } from '../assets/js/data/anndata/transcode/space.js';
+import { keptCatalog } from '../assets/js/data/kept/catalog.js';
+import { collectKept, makeRoom } from '../assets/js/data/kept/room.js';
 import { KEPT_CODE_FINGERPRINTS } from '../assets/js/data/anndata/transcode/kept-code-fingerprints.js';
 import { identityDigest, keptAbout } from '../assets/js/data/anndata/transcode/kept-format.js';
 import { persistsAcrossVisits } from '../assets/js/data/sources/identity.js';
@@ -152,7 +155,7 @@ test('a store of a file whose identity names its version is kept for later visit
 
   // The next visit: nobody holds it, the sweep leaves it, and it opens without the file.
   newVisit(disk);
-  await sweepAbandonedTranscodes(disk.environment);
+  await collectKept(disk.environment);
   assert.deepEqual(directories(disk.root), [kept]);
   const again = counted();
   const two = await TRANSCODERS.rds.transcode({ file }, { byteReaderOf: again.byteReaderOf, environment: disk.environment });
@@ -184,7 +187,7 @@ test('a store of a file whose identity names its version is kept for later visit
   const inA = await TRANSCODERS.rds.transcode({ file: loose }, { byteReaderOf, environment: disk.environment, tab: 'tab-a' });
   assert.equal(inA.conversion.reused, true);
   newVisit(disk);
-  await sweepAbandonedTranscodes(disk.environment);
+  await collectKept(disk.environment);
   assert.equal(directories(disk.root).length, 2);
   assert.ok(!directories(disk.root).includes(events.at(-1).directory));
 });
@@ -217,19 +220,25 @@ test('a kept store is filed under what the file is, never its credentials: a lin
  */
 async function keptStore(disk, identity, bytes) {
   const space = await openTranscodeSpace(identity, { environment: disk.environment });
-  const writer = await space.sink.open(bytes);
-  writer.write(new Uint8Array(bytes).fill(7));
-  const region = writer.close();
-  await space.finish({ whole: true, about: keptAbout({ name: identity.name }), objects: [{ name: '', label: 'x', kind: 'Seurat', version: null, notes: [], entries: {} }] }, new Set([region.store]));
+  try {
+    const writer = await space.sink.open(bytes);
+    writer.write(new Uint8Array(bytes).fill(7));
+    const region = writer.close();
+    await space.finish({ whole: true, about: keptAbout({ name: identity.name }), objects: [{ name: '', label: 'x', kind: 'Seurat', version: null, notes: [], entries: {} }] }, new Set([region.store]));
+  } catch (error) {
+    // A pass that fails discards what it wrote, as a transcoder does.
+    await space.discard();
+    throw error;
+  }
   return space.directory;
 }
 
 const identityOf = name => Object.freeze({ kind: 'file', name, size: 1, lastModified: 1 });
 
-test('a kept directory\'s last-used time is written while no read of its files runs: under the lock the Stored listing reads them under', async t => {
+test('when a kept store was last opened is the catalog\'s: opening it rewrites no file, and the listing asks for no lock a directory', async t => {
   // WebKit refuses a page's read of a file a worker rewrites meanwhile, and
-  // logs it as a failed load: the listing read the last-used time of a
-  // dataset a later visit's reader was opening (`space.js` `filesOf`).
+  // logs it as a failed load; a time kept in a file of the directory was
+  // rewritten by every opening while the Stored listing read it.
   const disk = opfsOnDisk();
   t.after(disk.cleanup);
   const requested = [];
@@ -244,27 +253,27 @@ test('a kept directory\'s last-used time is written while no read of its files r
       query: () => base.query(),
     };
   };
-  const rewrites = directory => requested.filter(item => item.name === `${TRANSCODED_DIRECTORY}/${directory}#files` && item.mode === 'exclusive').length;
-  const usedAt = directory => Number(readFileSync(path.join(parentOf(disk.root), directory, 'used'), 'utf8'));
-  // Kept: its first time is written under the lock.
-  record();
+  const catalog = keptCatalog(disk.environment);
+  const usedAt = async directory => (await catalog.byPath(`${TRANSCODED_DIRECTORY}/${directory}`)).used;
   const directory = await keptStore(disk, identityOf('a.rds'), 1000);
-  assert.equal(rewrites(directory), 1, 'written under the files lock when the store is kept');
-  const first = usedAt(directory);
+  const filesBefore = readdirSync(path.join(parentOf(disk.root), directory)).sort();
+  const first = await usedAt(directory);
   assert.ok(first > 0);
-  // A later visit opening it: found, and its time written again under the same lock.
+  // A later visit opening it: found, its time recorded, nothing of the directory written.
+  await aLaterMillisecond();
   newVisit(disk);
-  requested.length = 0;
   record();
   const found = await findKeptStores(identityOf('a.rds'), disk.environment);
   assert.deepEqual(found.map(store => store.directory), [directory], 'the later visit finds the kept store');
-  assert.equal(rewrites(directory), 1, 'written under the files lock when a later visit opens it');
-  assert.ok(usedAt(directory) >= first);
-  // The listing reads it under the same lock, shared.
+  assert.ok(await usedAt(directory) > first, 'opened later, recorded later');
+  assert.deepEqual(readdirSync(path.join(parentOf(disk.root), directory)).sort(), filesBefore);
+  assert.deepEqual(requested, [{ name: `${TRANSCODED_DIRECTORY}/${directory}`, mode: 'shared' }], 'it is held by who found it, and no other lock is asked for');
+  // The listing reads the catalog and asks the browser once who holds what.
   requested.length = 0;
   const [item] = await listKeptStores(disk.environment);
-  assert.ok(item.used >= first);
-  assert.ok(requested.some(entry => entry.name === `${TRANSCODED_DIRECTORY}/${directory}#files` && entry.mode === 'shared'));
+  assert.equal(item.used, await usedAt(directory));
+  assert.equal(item.held, 'other-tab', 'the reader that found it holds it');
+  assert.deepEqual(requested, [], 'no lock is asked for to list what is kept');
   for (const store of found) store.release();
 });
 
@@ -303,7 +312,7 @@ test('a kept store that is not what its manifest says is removed and the file is
   writeFileSync(path.join(parentOf(disk.root), directory, 'manifest.json'), '{"codeFingerprint":');
   newVisit(disk);
   assert.equal(await keptStoreManifest(identity, disk.environment), null);
-  await sweepAbandonedTranscodes(disk.environment);
+  await collectKept(disk.environment);
   assert.deepEqual(directories(disk.root), []);
 
   // Through a transcoder: the file is read again and a new store kept.
@@ -320,7 +329,7 @@ test('a kept store that is not what its manifest says is removed and the file is
   assert.notEqual(directories(disk.root)[0], first);
 });
 
-test('room is made under the real quota, least recently opened first, never from a store a tab holds', async t => {
+test('room is made when the storage refuses a write, least recently opened first, never from a store a tab holds', async t => {
   const disk = opfsOnDisk();
   t.after(disk.cleanup);
   const size = 64 * 1024;
@@ -330,13 +339,20 @@ test('room is made under the real quota, least recently opened first, never from
     // Opened one after another: each later by the clock that stamps their use.
     await aLaterMillisecond();
   }
+  // As dear to make again as one another: which was opened last decides.
+  for (const directory of made) await keptCatalog(disk.environment).update(`${TRANSCODED_DIRECTORY}/${directory}`, record => ({ ...record, cost: { ms: 1000 } }));
   newVisit(disk);
   // Opening the first again makes the second the least recently opened.
   assert.notEqual(await keptStoreManifest(identityOf('store-0.rds'), disk.environment), null);
   newVisit(disk);
   await holdAsAnotherTab(disk, made[2]);
-  // Room for half a store: one has to go for the next.
-  withQuota(disk, usage(disk.root) + size / 2);
+  // Room for half a store: one has to go for the next. The browser's estimate
+  // alone removes no converted store; the write it refuses is the limit, and
+  // whoever runs the pass then makes room and runs it once more (`session.js`).
+  disk.setQuota(usage(disk.root) + size / 2);
+  await assert.rejects(keptStore(disk, identityOf('store-3.rds'), size), error => error.details?.reason === 'storage-full');
+  assert.equal(directories(disk.root).length, 3, 'the estimate cost no kept store, and the refused pass left nothing');
+  assert.ok(await makeRoom(disk.environment, size) >= size, 'one store makes the room');
   await keptStore(disk, identityOf('store-3.rds'), size);
   const left = directories(disk.root);
   assert.ok(!left.includes(made[1]), 'the least recently opened store made room');
@@ -344,12 +360,13 @@ test('room is made under the real quota, least recently opened first, never from
   assert.ok(left.includes(made[2]), 'a store a tab holds stays');
   assert.equal(left.length, 3);
 
-  // Nothing left that may go (every store open in some tab): refused as storage-full.
+  // Nothing left that may go (every store open in some tab): no room is made, and the pass stays refused.
   newVisit(disk);
   await Promise.all(directories(disk.root).map(directory => holdAsAnotherTab(disk, directory)));
-  withQuota(disk, usage(disk.root) + size / 2);
+  disk.setQuota(usage(disk.root) + size / 2);
   await assert.rejects(keptStore(disk, identityOf('store-4.rds'), size), error => error.details?.reason === 'storage-full');
-  assert.equal(directories(disk.root).length, 4, 'the refused pass is discarded by its transcoder; here its directory is the fourth');
+  assert.equal(await makeRoom(disk.environment, size), 0);
+  assert.equal(directories(disk.root).length, 3);
 });
 
 /**
@@ -437,15 +454,28 @@ test('the kept items are listed by name, size, last use and use, and removed as 
     ...disk.environment,
     navigator: {
       ...disk.environment.navigator,
-      locks: { request: (name, options, callback) => base.request(name, options, async lock => {
-        const out = await callback(lock);
-        await new Promise(resolve => setTimeout(resolve, 5));
-        return out;
-      }) },
+      locks: {
+        request: (name, options, callback) => base.request(name, options, async lock => {
+          const out = await callback(lock);
+          await new Promise(resolve => setTimeout(resolve, 5));
+          return out;
+        }),
+        query: () => base.query(),
+      },
     },
   };
   const together = await Promise.all([listKeptStores(slow), listKeptStores(slow), listKeptStores(slow)]);
   for (const listed of together) assert.deepEqual(listed.map(entry => entry.held).sort(), ['none', 'none', 'other-tab']);
+
+  // A kind another module keeps (its bytes elsewhere in the storage) is listed by what its record says.
+  await keptCatalog(disk.environment).complete({
+    kind: 'computed', id: 'result-1', path: 'cellucid-computed/abc/result-1.bin', key: 'k', fileKey: 'f', address: null, persist: true, codeFingerprint: 'its own',
+    bytes: 2048, saves: null, used: 7, createdAt: 7, cost: { ms: 90 }, rank: 0, item: 'computed:f', file: 'f', about: { name: 'atlas.h5ad', host: 'example.org' },
+  });
+  const other = (await listKeptStores(disk.environment)).find(item => item.kind === 'computed');
+  assert.deepEqual(other, { id: 'computed:f', kind: 'computed', file: 'f', name: 'atlas.h5ad', host: 'example.org', matrix: null, order: null, bytes: 2048, count: 1, used: 7, held: 'none' });
+  await keptCatalog(disk.environment).remove([other === undefined ? '' : 'cellucid-computed/abc/result-1.bin']);
+  await keptCatalog(disk.environment).settled(['cellucid-computed/abc/result-1.bin']);
 
   // Chosen items go; one a tab holds stays, and says so.
   const byName = name => items.find(item => item.name === name).id;
@@ -482,7 +512,7 @@ test('a file a host serves only whole is kept as it arrives, found again by its 
 
   // The next visit finds it without downloading.
   newVisit(disk);
-  await sweepAbandonedTranscodes(disk.environment);
+  await collectKept(disk.environment);
   const found = await findKeptDownload(identity, 'seu.rds', disk.environment);
   assert.deepEqual(new Uint8Array(await found.file.arrayBuffer()), bytes);
   assert.deepEqual(found.checks.sums, kept.checks.sums, 'its page checksums are found with it');
@@ -550,7 +580,7 @@ test('a converted store read back from this browser is checked page by page: dam
   await assert.rejects(damaged.store.getMany(keys), error => error instanceof KeptCopyDamage && /kept in this browser is damaged/.test(error.message));
   // Forgotten: removed once nobody holds it, and the file is read again.
   newVisit(disk);
-  await sweepAbandonedTranscodes(disk.environment);
+  await collectKept(disk.environment);
   assert.deepEqual(directories(disk.root), []);
   const reads = counted();
   const converted = await TRANSCODERS.rds.transcode({ file }, { byteReaderOf: reads.byteReaderOf, environment: disk.environment });
@@ -608,11 +638,13 @@ test('the opening says up front that a file cannot be read in parts, how much is
 });
 
 /** Stamp a kept directory as other code would have: its manifest says another code fingerprint. */
-function stampAsOtherCode(disk, directory) {
+/** A kept directory as other code left it: its manifest and its record stamped by that code. */
+async function stampAsOtherCode(disk, directory) {
   writeFileSync(path.join(parentOf(disk.root), directory, 'manifest.json'), JSON.stringify({ ...manifestOf(disk.root, directory), codeFingerprint: 'other code' }));
+  await keptCatalog(disk.environment).update(`${TRANSCODED_DIRECTORY}/${directory}`, record => ({ ...record, codeFingerprint: 'other code' }));
 }
 
-test('every kind is stamped with its own code fingerprint; a directory stamped by other code is never listed and is removed when the app starts', async t => {
+test('every kind is stamped with its own code fingerprint; a directory stamped by other code is never listed and is removed when the page idles', async t => {
   const disk = opfsOnDisk();
   t.after(disk.cleanup);
   /** One kept directory of every kind, as its keeper leaves it; their names by kind. */
@@ -628,7 +660,7 @@ test('every kind is stamped with its own code fingerprint; a directory stamped b
     made.index = index.directory;
     const journal = await openKeptJournal({ parts: remote, size: 5000 }, { environment: disk.environment, manifest: { kind: 'parts', source: await identityDigest(remote), about: keptAbout({ name: `${tag}.h5ad` }), size: 5000 } });
     await journal.appendRange('', 0, new Uint8Array(100).fill(9));
-    journal.close();
+    await journal.close();
     journal.release();
     made.parts = journal.directory;
     return made;
@@ -639,16 +671,16 @@ test('every kind is stamped with its own code fingerprint; a directory stamped b
     assert.equal(manifest.codeFingerprint, KEPT_CODE_FINGERPRINTS[kind], `${kind}: stamped with its kind's code fingerprint`);
     assert.equal(manifest.codeFingerprint, codeFingerprintOf(manifest), `${kind}: the fingerprint it is read under`);
   }
-  assert.equal(new Set(Object.values(KEPT_CODE_FINGERPRINTS)).size, 4, 'each kind has code of its own');
+  assert.equal(new Set(Object.values(KEPT_CODE_FINGERPRINTS)).size, Object.keys(KEPT_CODE_FINGERPRINTS).length, 'each kind has code of its own');
   const theirs = await keepOneOfEach('theirs');
-  for (const directory of Object.values(theirs)) stampAsOtherCode(disk, directory);
+  for (const directory of Object.values(theirs)) await stampAsOtherCode(disk, directory);
 
-  // A later visit: what other code wrote is not listed, and the start-up sweep removes it; this code's stays.
+  // A later visit: what other code wrote is not listed, and the page's idle collection removes it; this code's stays.
   newVisit(disk);
   const listed = await listKeptStores(disk.environment);
   assert.deepEqual(listed.map(item => item.kind).sort(), ['converted', 'download', 'gene-index', 'parts']);
   assert.ok(listed.every(item => item.name.startsWith('mine')), 'only what this code wrote is listed');
-  await sweepAbandonedTranscodes(disk.environment);
+  await collectKept(disk.environment);
   assert.deepEqual(directories(disk.root), Object.values(mine).sort(), 'what other code wrote is removed, of every kind');
   assert.deepEqual((await listKeptStores(disk.environment)).map(item => item.kind).sort(), ['converted', 'download', 'gene-index', 'parts']);
 });
@@ -659,7 +691,7 @@ test('a file downloaded whole and stamped by other code is not read: it is remov
   const bytes = new Uint8Array(40_000).map((_, i) => (i * 13) & 0xff);
   const identity = Object.freeze({ kind: 'remote', key: 'example:whole.h5ad', version: '"etag-1"' });
   const kept = await keepDownload(identity, piecesOf(bytes, 7000), { name: 'whole.h5ad', size: bytes.length, environment: disk.environment });
-  stampAsOtherCode(disk, kept.checks.directory);
+  await stampAsOtherCode(disk, kept.checks.directory);
   newVisit(disk);
   assert.equal(await findKeptDownload(identity, 'whole.h5ad', disk.environment), null, 'not read');
   assert.deepEqual(directories(disk.root), [], 'removed');

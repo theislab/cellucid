@@ -200,16 +200,18 @@ test('parameters name branches and trackers by name or id, steps, notes and entr
   no('history.share', { content: 'everything' });
   ok('history.save', { name: 'Before reclustering', content: 'steps', results: 'recompute' });
   assert.deepEqual(withDefaults(catalog.get('history.share').params, {}),
-    { content: 'history', results: 'include', notes: true, chats: false, journal: false, source: 'full' },
-    'a share holds the history with its results and notes by default; times follow the content');
+    { content: 'history', results: 'include', intermediates: 'recompute', notes: true, chats: false, journal: false, source: 'full' },
+    'a share holds the history with its results and notes by default, and the recipes of computed intermediates; times follow the content');
   assert.deepEqual(withDefaults(catalog.get('history.save').params, {}), { content: 'history', results: 'include' });
   assert.deepEqual(withDefaults(catalog.get('history.get').params, {}), { all_branches: false, limit: HISTORY_PAGE_STEPS });
   // What a share writes, one rule for every surface: steps only never hold results; a state names nobody and keeps no notes or times unless asked.
   assert.deepEqual(shareScopeOf(withDefaults(catalog.get('history.share').params, {})),
-    { content: 'history', results: 'include', notes: true, chats: false, journal: false, times: 'exact', source: 'full' });
+    { content: 'history', results: 'include', intermediates: 'recompute', notes: true, chats: false, journal: false, times: 'exact', source: 'full' });
   assert.deepEqual(shareScopeOf({ content: 'steps', results: 'include' }).results, 'recompute');
+  assert.deepEqual(shareScopeOf({ content: 'steps', intermediates: 'include' }).intermediates, 'recompute');
+  assert.equal(shareScopeOf({ intermediates: 'include' }).intermediates, 'include');
   assert.deepEqual(shareScopeOf({ content: 'state', notes: true, chats: true, journal: true }),
-    { content: 'state', results: 'include', notes: false, chats: false, journal: false, times: 'none', source: 'full' });
+    { content: 'state', results: 'include', intermediates: 'recompute', notes: false, chats: false, journal: false, times: 'none', source: 'full' });
   assert.equal(shareScopeOf({ content: 'state', times: 'dates' }).times, 'dates');
   for (const type of ['history.share', 'history.save']) {
     assert.deepEqual(catalog.get(type).params.properties.content.enum, SHARE_CONTENTS, type);

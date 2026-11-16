@@ -45,7 +45,7 @@ export const CORE_CONTRACT_TESTS = Object.freeze([
       'anndata-corpus-conformance', 'anndata-reader-contract', 'zarr-reader-contract',
       'legacy-anndata-contract', 'anndata-adapter-lifecycle', 'anndata-sparse-columns-contract',
       'sparse-column-index-contract', 'categorical-storage-contract', 'categorical-integration-contract',
-      'connectivity-extraction-contract', 'anndata-cellucid-metadata-contract',
+      'connectivity-extraction-contract', 'graph-csr-contract', 'compute-reads-contract', 'anndata-cellucid-metadata-contract',
       'anndata-launch-defaults-contract', 'data-mapping-conformance', 'subsample-conformance',
       'subsample-auto-fit', 'gene-sample-contract', 'share-open-every-chunk-contract',
       'gene-reads-fetch-once', 'every-cell-opening-parity-contract', 'lod-priority-order',
@@ -64,7 +64,7 @@ export const CORE_CONTRACT_TESTS = Object.freeze([
   {
     layer: 'state and domains',
     files: [
-      'state-domains-contract', 'kept-view-category-ownership', 'ui-state-exact-contract',
+      'state-domains-contract', 'computed-domain-contract', 'kept-view-category-ownership', 'ui-state-exact-contract',
       'view-dimension-exact-contract', 'filter-visibility-index-contract',
       'user-defined-field-identity-contract', 'open-cells-resize-state',
       'highlight-membership-definition-contract', 'camera-state-boundaries', 'category-color-table-contract',
@@ -79,13 +79,13 @@ export const CORE_CONTRACT_TESTS = Object.freeze([
       'actions-settings-layout-analysis', 'action-dispatch-stop-contract', 'action-reads-contract',
       'dataset-open-action', 'history-v2-core', 'history-v2-restore', 'history-v2-replay-steps',
       'history-v2-concurrency', 'history-model-contract', 'history-model-schema', 'history-autosave',
-      'history-golden-fixture',
+      'history-pool-storage', 'history-golden-fixture',
     ],
   },
   {
     layer: 'session files',
     files: [
-      'session-serializer-contract', 'session-history-file', 'session-share-scope',
+      'session-serializer-contract', 'session-history-file', 'session-share-scope', 'computed-travel-contract',
       'session-cell-order-identity-contract', 'session-adjacent-exact-contract',
       'session-ui-controls-exact-contract', 'session-bundle-not-a-session-contract', 'library-file',
     ],
@@ -111,12 +111,20 @@ export const CORE_CONTRACT_TESTS = Object.freeze([
     ],
   },
   {
+    layer: 'numerics',
+    files: ['numerics-programs', 'numerics-engine-contract', 'numerics-neighbors', 'numerics-det-math', 'numerics-graph', 'kernel-run-contract'],
+  },
+  {
+    layer: 'compute methods',
+    files: ['compute-registry-contract', 'compute-validation-neighbors', 'compute-validation-umap', 'compute-validation-leiden', 'compute-tools-budget', 'compute-run-contract', 'compute-pushes-contract'],
+  },
+  {
     layer: 'exports',
     files: [
       'figure-export-scientific-fidelity', 'figure-export-viewer-layer-fidelity',
       'figure-export-crop-raster-parity', 'figure-export-physical-size', 'figure-export-multiview-parity',
       'figure-export-vector-field', 'cell-export-reads', 'history-exports', 'history-anndata-copy',
-      'element-names-contract',
+      'computed-copy-contract', 'element-names-contract',
     ],
   },
   {

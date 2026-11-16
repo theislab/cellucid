@@ -43,7 +43,8 @@ import { listSavedStates, onSavedStatesChange } from '../../../history/autosave.
 import { LIBRARY_FILE_EXTENSION, exportLibrary, importLibrary } from '../../../library/library-file.js';
 import { downloadBlob, fileTimestamp } from '../../../utils/download.js';
 import { getSavedHistories, subscribeCurrentHistory } from '../../../history/current.js';
-import { keptStoragePlace, listKeptStores, onKeptStoresChange } from '../../../../data/anndata/transcode/space.js';
+import { keptStoragePlace, listKeptStores } from '../../../../data/anndata/transcode/space.js';
+import { onKeptChange } from '../../../../data/kept/catalog.js';
 import { setNextCellSubsetRequest, withdrawNextCellSubsetRequest } from '../../../../data/cell-subset-policy.js';
 import { getNotificationCenter } from '../../../notification-center.js';
 import { initMyDatasetsMenu } from './menu.js';
@@ -251,7 +252,7 @@ export function initMyDatasets(dom, {
     onDatasetChange(() => void refresh()),
     onSavedStatesChange(whileAllOpen),
     subscribeCurrentHistory(whileAllOpen),
-    onKeptStoresChange(whileAllOpen),
+    onKeptChange(whileAllOpen),
   ];
   void refresh();
 

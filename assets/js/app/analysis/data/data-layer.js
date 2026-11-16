@@ -95,7 +95,7 @@ function matrixName(matrix, counts = false) {
   return counts ? `${name} · counts` : name;
 }
 
-/** @typedef {import('../compute/task-values.js').RunValues} RunValues */
+/** @typedef {import('../operations/task-values.js').RunValues} RunValues */
 
 /** The values as stored, as a run's values. */
 export const RAW_RUN_VALUES = Object.freeze({ transform: RAW_VALUES, sizes: null, key: transformKey(RAW_VALUES), record: null });
@@ -1615,7 +1615,7 @@ export class DataLayer {
    * loaded (a gene a view shows, a user-defined copy) -- shared, so read it
    * only -- else its non-zero entries `{length, indices, values}` read from
    * the source, owned by the caller (`DataState.readVarSparseColumn`). The
-   * analysis kernels take either (`compute/gene-statistics.js`).
+   * analysis kernels take either (`operations/gene-statistics.js`).
    *
    * `owner` is the job the read is for (`app/jobs/cancellable-job.js`).
    *
@@ -2461,6 +2461,22 @@ export class DataLayer {
       if (key.startsWith(prefix)) {
         this._dataCache.delete(key);
       }
+    }
+  }
+
+  /**
+   * The fields changed (one created, deleted, replaced under its key, its
+   * categories edited): the page values kept of every obs field are let go,
+   * and a read of one under way is neither joined nor kept, so the next read
+   * of a key is of the field under it now. A gene's values stay: no field
+   * change moves them.
+   */
+  forgetObsFieldValues() {
+    this._cacheGeneration += 1;
+    const ofObsField = key => typeof key === 'string' && (key.startsWith('categorical_obs:') || key.startsWith('continuous_obs:'));
+    for (const kept of [this._dataCache, this._pendingRequests]) {
+      if (!kept) continue;
+      for (const key of [...kept.keys()]) if (ofObsField(key)) kept.delete(key);
     }
   }
 

@@ -10,12 +10,17 @@
  * window from its top-left corner, so canvas-local CSS pixels are also the
  * viewport pixels the bar's fixed box is laid out in.
  *
- * The bar's height is published as `--select-bar-block-size` on the root, so
- * notifications, which share the bottom edge, stack above it instead of
- * covering it.
+ * The bar's height is published as `--select-bar-block-size`, so
+ * notifications and the agents' dock, which share the bottom edge, stack
+ * above it instead of covering it. It is published to the elements that
+ * read it (`ui/core/published-lengths.js`), never set on the root: the bar
+ * changes height as a selection goes on, and a write restyles those
+ * elements and nothing else.
  *
  * @module ui/modules/select-bar-placement
  */
+
+import { publishLength, withdrawLength } from '../core/published-lengths.js';
 
 /**
  * Center the bar in the presented area of one resolved layout.
@@ -63,7 +68,7 @@ export function initSelectBarPlacement({ bar }) {
     const height = card.getBoundingClientRect().height;
     const bottom = height > 0 ? bar.getBoundingClientRect().bottom : 0;
     const reserved = height > 0 ? Math.max(0, root.clientHeight - bottom) + height : 0;
-    root.style.setProperty('--select-bar-block-size', `${Math.ceil(reserved)}px`);
+    publishLength(bar.ownerDocument, '--select-bar-block-size', `${Math.ceil(reserved)}px`);
   };
   const observer = new ResizeObserver(publishBlockSize);
   observer.observe(card);
@@ -78,7 +83,7 @@ export function initSelectBarPlacement({ bar }) {
       if (destroyed) return;
       destroyed = true;
       observer.disconnect();
-      root.style.removeProperty('--select-bar-block-size');
+      withdrawLength(bar.ownerDocument, '--select-bar-block-size');
     }
   };
 }

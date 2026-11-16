@@ -210,6 +210,24 @@ test('on a phone the panel is a sheet behind a bar: before the first dataset has
     await page.mouse.wheel(0, 400);
     await expect.poll(() => scroller.evaluate(element => element.scrollTop))
       .toBeGreaterThan(before);
+
+    // The menu's scroll end grows by how far up the cards reach, so its last
+    // control scrolls clear of them. Only the scroll box holds that reach:
+    // the cards come and go while the page works, and nothing else in the
+    // document is to compute its style again for them.
+    const reach = () => scroller.evaluate(element => {
+      element.scrollTo(0, element.scrollHeight);
+      const shown = [...element.children].filter(child => child.getClientRects().length > 0);
+      const held = holder => getComputedStyle(holder).getPropertyValue('--notification-stack-block-size').trim();
+      return {
+        lastControlClear: shown.at(-1).getBoundingClientRect().bottom
+          <= document.getElementById('notification-center').getBoundingClientRect().top,
+        onScrollBox: parseFloat(held(element)) > 0,
+        onItsContent: held(shown[0]),
+        onRoot: held(document.documentElement),
+      };
+    });
+    await expect.poll(reach).toEqual({ lastControlClear: true, onScrollBox: true, onItsContent: '0px', onRoot: '0px' });
   });
 });
 

@@ -765,7 +765,7 @@ test('a change observed with the work it set off is recorded once that work sett
   const step = await recorded;
   await idleDone;
   assert.equal(history.active.steps.size, 2, 'one step');
-  assert.deepEqual(history.valueAt(step.id, 'field-overlays'), { a: 'chosen', b: 'ran' }, 'the step holds the choice and what its work changed');
+  assert.deepEqual(await history.valueAt(step.id, 'field-overlays'), { a: 'chosen', b: 'ran' }, 'the step holds the choice and what its work changed');
   assert.deepEqual(history.shownHashes(), (await stateFingerprint(page.domains)).domains, 'nothing differs from what the history shows');
 });
 

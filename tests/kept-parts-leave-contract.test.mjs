@@ -19,6 +19,7 @@ import { opfsOnDisk, createLocks } from './helpers/opfs-on-disk.mjs';
 import { createByteReader } from '../assets/js/formats/io/byte-reader.js';
 import { httpByteSource } from '../assets/js/formats/io/byte-source.js';
 import { confirmFileVersion, flushKeptParts, keptPartsOf, withKeptParts } from '../assets/js/formats/io/kept-parts.js';
+import { keptCatalog } from '../assets/js/data/kept/catalog.js';
 import { parseKeptJournal } from '../assets/js/data/anndata/transcode/kept-journal.js';
 import { ResponseClock } from '../assets/js/formats/io/link.js';
 import { until } from './helpers/until.mjs';
@@ -224,8 +225,8 @@ test('a file whose reads name no version (Google Drive\'s public reads) is used 
   await createByteReader(withKeptParts(httpByteSource(file), watched)).read(2000, 1000);
   await watched.flush();
   assert.equal(changed, 1, 'a version that no longer holds is a changed file');
-  // Forgotten as the change is found, on the disk's own threads: until it is.
-  await until(() => manifests(disk).every(manifest => manifest === null), 'nothing kept under a version that no longer holds');
+  // Forgotten as the change is found: no record of it is left (what no tab holds is removed with it).
+  await until(async () => (await keptCatalog(disk.environment).list()).length === 0, 'nothing kept under a version that no longer holds');
   await later.close();
   await parts.close();
 });

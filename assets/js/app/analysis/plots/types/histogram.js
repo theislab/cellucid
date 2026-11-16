@@ -9,8 +9,8 @@ import { PlotFactory, PlotRegistry, COMMON_HOVER_STYLE } from '../plot-factory.j
 import { escapeHtml } from '../../../utils/dom-utils.js';
 import { histogramSamples } from '../plotly-histogram-bins.js';
 import { adoptFiniteNumbers } from '../../shared/number-utils.js';
-import { getComputeManager } from '../../compute/compute-manager.js';
-import { OperationType } from '../../compute/operations.js';
+import { getComputeManager } from '../../operations/compute-manager.js';
+import { OperationType } from '../../operations/operations.js';
 
 /**
  * Values (over all pages) from which a histogram's bins and samples are

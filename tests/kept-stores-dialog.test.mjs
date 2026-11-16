@@ -10,15 +10,21 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { createFakeIndexedDB, FakeKeyRange } from './helpers/fake-indexeddb.mjs';
+
 import {
   describeKeptItem,
   describeKeptKind,
+  describeKeptResult,
   describeSavedState,
   describeMyDatasets,
   describeDecoderDecisions,
   describeRememberedHosts,
+  describeRememberedPace,
   describeRemoval,
   groupKeptItems,
+  listRequestSpacing,
+  spacedOriginsOf,
 } from '../assets/js/app/ui/modules/kept-stores-dialog.js';
 import { initKeptStoresLine, summarizeKeptStores } from '../assets/js/app/ui/modules/kept-stores-line.js';
 
@@ -56,11 +62,23 @@ test('a kept item says what it is, its size, when last used, whether a tab uses 
   const index = item({ kind: 'gene-index', matrix: 'X', order: { order: 'priority', nObs: 10, method: 'blocks', seed: 0, blockSize: 19 }, held: 'this-tab', used: NOW - DAY });
   assert.deepEqual(describeKeptItem(index, NOW), { name: 'Gene index (X, blocks of 19, seed 0)', size: '3.0 MB', meta: 'used 1 day ago · in use by this tab', removable: false });
   assert.equal(describeKeptItem(item({ used: 0 }), NOW).meta, 'not used yet');
-  assert.equal(describeKeptKind(item({ kind: 'gene-index', matrix: 'layers/counts', order: { order: 'file' } })), 'Gene index (layers/counts, every cell)');
-  assert.equal(describeKeptKind(item({ kind: 'gene-index' })), 'Gene index');
-  // A kind that knows what it spares the next opening says it.
-  assert.deepEqual(describeKeptItem(item({ kind: 'parts', saves: 524_288_000, used: 0 }), NOW), { name: 'Downloaded parts', size: '3.0 MB', meta: 'saves 500 MB next open', removable: true });
-  assert.equal(describeKeptKind(item({ kind: 'future' })), 'Kept future', 'the list is open to other kinds');
+  // A dataset's computed data is one row that says how many results it is.
+  assert.match(describeKeptKind(item({ kind: 'computed', count: 3 })), /\b3 results\b/);
+  assert.match(describeKeptKind(item({ kind: 'computed', count: 1 })), /\b1 result\b/);
+});
+
+test('a computed result says its method and keys and how many saved states use it; one an open tab uses cannot be removed', () => {
+  const result = more => ({ id: 'result:p', item: 'computed:00', method: 'umap', keys: ['obsm X_umap', 'uns umap'], bytes: 2_097_152, used: NOW - 60_000, held: false, histories: 0, tabs: 0, ...more });
+  const free = describeKeptResult(result({}), NOW);
+  for (const said of ['umap', 'obsm X_umap', 'uns umap']) assert.ok(free.name.includes(said), said);
+  assert.equal(free.size, describeKeptItem(item({ bytes: 2_097_152 }), NOW).size, 'its size in the words of every row');
+  assert.equal(free.removable, true);
+  assert.match(describeKeptResult(result({ histories: 2 }), NOW).meta, /\b2 saved states\b/);
+  const used = describeKeptResult(result({ held: true, tabs: 1 }), NOW);
+  assert.equal(used.removable, false);
+  // What nothing refers to says so; what a tab uses, or a saved state, does not.
+  assert.notEqual(used.meta, free.meta);
+  assert.notEqual(describeKeptResult(result({ histories: 1 }), NOW).meta, free.meta);
 });
 
 test('kept items are grouped by dataset: its name and host, its kinds in order, most recently used first', () => {
@@ -110,6 +128,7 @@ test('what a removal did', () => {
   assert.equal(describeRemoval({ removed: 2, held: 0, hosts: 3 }), 'Removed 2 items. Forgot the connection speeds of 3 hosts.');
   assert.equal(describeRemoval({ removed: 0, held: 0, hosts: 1 }), 'Forgot the connection speeds of 1 host.');
   assert.equal(describeRemoval({ removed: 0, held: 0, hosts: 1, decoders: 4 }), 'Forgot the connection speeds of 1 host. Forgot the decoder choices.');
+  assert.equal(describeRemoval({ removed: 0, held: 0, paces: 1 }), 'Forgot the request spacing of 1 host.');
   assert.equal(describeRemoval({ removed: 1, held: 0, datasets: 3 }), 'Removed 1 item. Forgot 3 datasets of My datasets.');
   assert.equal(describeRemoval({ removed: 0, held: 0, datasets: 1 }), 'Forgot 1 dataset of My datasets.');
 });
@@ -120,6 +139,45 @@ test('the decoder choices kept are one row, none while nothing is kept', () => {
   assert.equal(row.name, 'Decoder choices measured (3 chunk sizes)');
   assert.equal(describeDecoderDecisions(1).name, 'Decoder choices measured (1 chunk size)');
   assert.match(row.title, /No dataset is kept/);
+});
+
+test('a host whose requests a visit starts spaced apart is a row of its own: the host, the spacing and when it was kept; the Stored row counts it, so Manage… is there for it alone', async () => {
+  const row = describeRememberedPace({ origin: 'https://zenodo.org', paceMs: 1237, at: NOW - 2 * 60 * 60 * 1000 }, NOW);
+  assert.equal(row.name, 'Request spacing');
+  assert.equal(row.facts, 'zenodo.org · 1.2 s apart · kept 2 hours ago');
+  assert.equal(row.host, 'zenodo.org');
+  assert.ok(row.title.includes('Forget'), 'the tooltip says what Forget does');
+  assert.deepEqual(summarizeKeptStores([], 0, 0, 1), { text: '1 request spacing', title: '1 request spacing' });
+  assert.deepEqual(summarizeKeptStores([], 1, 0, 1), { text: '2 items', title: '1 connection speed · 1 request spacing' });
+  const line = { root: { hidden: true }, text: { textContent: '' }, manage: { addEventListener() {}, removeEventListener() {} } };
+  await initKeptStoresLine(line, {
+    opening: { subscribe: () => () => {} }, changes: () => () => {}, savedChanges: () => () => {}, savedStates: async () => [],
+    list: async () => [], place: async () => ({ available: true }), hosts: () => [], paces: () => [{ origin: 'https://zenodo.org', paceMs: 1237, at: NOW }],
+  }).refresh();
+  assert.equal(line.root.hidden, false);
+  assert.equal(line.text.textContent, '1 request spacing');
+});
+
+test('an agent reads the hosts whose requests are spaced apart as their rows name them, and forgets one host\'s spacing by that name; a name no row has is refused with the ones there are', () => {
+  const paces = [
+    { origin: 'https://zenodo.org', paceMs: 1237, at: NOW - 60_000 },
+    { origin: 'https://datasets.example.org:8443', paceMs: 300, at: 0 },
+  ];
+  const listed = listRequestSpacing(paces);
+  assert.deepEqual(listed, [
+    { host: 'zenodo.org', apart_ms: 1237, kept: new Date(NOW - 60_000).toISOString() },
+    { host: 'datasets.example.org:8443', apart_ms: 300, kept: null },
+  ]);
+  // The name an agent gives back is the one it was told, and the one the row shows.
+  for (const [index, pace] of paces.entries()) {
+    assert.equal(listed[index].host, describeRememberedPace(pace, NOW).host);
+    assert.deepEqual(spacedOriginsOf([listed[index].host], paces), [pace.origin]);
+  }
+  assert.deepEqual(spacedOriginsOf(listed.map(each => each.host), paces), paces.map(pace => pace.origin));
+  assert.throws(() => spacedOriginsOf(['zenodo.org', 'github.com'], paces), error => (
+    error.name === 'ActionRefused' && error.code === 'no-target' && error.message.includes('github.com') && error.message.includes('datasets.example.org:8443')
+  ));
+  assert.throws(() => spacedOriginsOf(['zenodo.org'], []), error => error.name === 'ActionRefused' && error.code === 'no-target');
 });
 
 test('the connection speeds remembered per host are one row: the hosts, each one\'s figures as its tooltip', () => {
@@ -197,6 +255,46 @@ test('the Stored row: the datasets kept and their bytes; with none, the hosts re
   assert.equal(opened, bare.manage, 'Manage… opens the dialog from its button');
 });
 
+test('the Stored row reads what is kept once for the changes heard while it reads, never once for each', async () => {
+  const { initKeptStoresLine } = await import('../assets/js/app/ui/modules/kept-stores-line.js');
+  const element = () => ({ textContent: '', hidden: true, title: '', addEventListener() {}, removeEventListener() {} });
+  const dom = { root: element(), text: element(), manage: element() };
+  let hear = null;
+  let reads = 0;
+  let release = null;
+  let kept = [item({ id: 'parts:a', kind: 'parts', file: 'f1', bytes: 1_048_576 })];
+  const line = initKeptStoresLine(dom, {
+    opening: { subscribe: () => () => {} },
+    list: () => new Promise(resolve => {
+      reads++;
+      const now = kept;
+      release = () => resolve(now);
+    }),
+    place: async () => ({ available: true }),
+    hosts: () => [],
+    savedStates: async () => [],
+    changes: listener => {
+      hear = listener;
+      return () => { hear = null; };
+    },
+    savedChanges: () => () => {},
+  });
+  // The first read is under way; an opening that finds a hundred kept directories tells of each.
+  assert.equal(reads, 1);
+  kept = [...kept, item({ id: 'converted:c', file: 'f2', bytes: 1_048_576 })];
+  for (let i = 0; i < 100; i++) hear();
+  const shown = line.refresh();
+  assert.equal(reads, 1, 'nothing more is read while a read runs');
+  release();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(reads, 2, 'one more read for everything heard meanwhile');
+  release();
+  await shown;
+  assert.equal(dom.text.textContent, '2 datasets · 2.0 MB kept', 'and it shows what is kept now');
+  assert.equal(reads, 2);
+  line.destroy();
+});
+
 test('where it is kept, as the browser says it: its private storage for this site, its figures, and whether it keeps it', async () => {
   const { keptStoragePlace, keepKeptStoresWhenSpaceIsLow } = await import('../assets/js/data/anndata/transcode/space.js');
   const { whereFacts } = await import('../assets/js/app/ui/modules/kept-stores-dialog.js');
@@ -207,8 +305,10 @@ test('where it is kept, as the browser says it: its private storage for this sit
     persisted: async () => false,
     persist: async () => { asked++; return true; },
   };
-  const environment = { navigator: { storage }, location: { origin: 'https://www.cellucid.com' } };
+  // A window that gives the site storage that lasts: its private file system, and the IndexedDB its catalog is in.
+  const environment = { navigator: { storage }, location: { origin: 'https://www.cellucid.com' }, indexedDB: createFakeIndexedDB({ acrossMicrotasks: true }), IDBKeyRange: FakeKeyRange };
   const place = await keptStoragePlace(environment);
+  assert.equal((await keptStoragePlace({ navigator: { storage }, location: environment.location })).available, false, 'without it nothing is kept past the tab');
   assert.deepEqual(place, {
     origin: 'https://www.cellucid.com',
     available: true,
@@ -238,7 +338,7 @@ test('where it is kept, as the browser says it: its private storage for this sit
   assert.equal(whereFacts({ ...place, persisted: true }).at(-1).value, 'yes');
   assert.equal(whereFacts({ ...place, persisted: null }).at(-1).value, 'not said by the browser');
   // A browser whose estimate or persisted() throws says nothing of them; never asked for persist().
-  const failing = await keptStoragePlace({ navigator: { storage: { ...storage, estimate: async () => { throw new Error('no'); }, persisted: async () => { throw new Error('no'); } } }, location: { origin: 'null' } });
+  const failing = await keptStoragePlace({ ...environment, navigator: { storage: { ...storage, estimate: async () => { throw new Error('no'); }, persisted: async () => { throw new Error('no'); } } }, location: { origin: 'null' } });
   assert.deepEqual([failing.origin, failing.estimate, failing.persisted, failing.canPersist], [null, null, null, true]);
   assert.equal(asked, 1, 'listing the place never asks');
   assert.equal(Object.fromEntries(whereFacts(failing).map(row => [row.label, row.value])).Place, "this browser's private storage for this site");

@@ -10,6 +10,8 @@
  * - A step taken by an agent or a notebook says so in a trailing comment.
  * - A run of steps in a group opens with `# --- QC ---` and closes with
  *   `# --- end of QC ---`.
+ * - A step whose result names what to cite (a computation: its method's
+ *   paper) is followed by `# Cite: <what>`.
  * - A bookmarked step is followed by `# Bookmark: <name>`; a squashed step
  *   by the bookmarks of the steps it replaced too, each `(on a step merged
  *   into this one)`.
@@ -21,7 +23,7 @@
  */
 
 import {
-  bookmarksOf, branchPath, groupRuns, originOf, squashPhrase, touchedNames,
+  bookmarksOf, branchPath, citationOf, groupRuns, originOf, squashPhrase, touchedNames,
 } from './step-text.js';
 import { idNumber } from '../model.js';
 import { formatCountOf } from '../../../utils/format-units.js';
@@ -63,6 +65,8 @@ export function historyPseudocode({ tracker, branch = null, to = null, dataset =
     if (name !== null) lines.push(`# --- ${name} ---`);
     for (const step of run.steps) {
       lines.push(stepLine(step));
+      const cite = step.kind === 'action' && step.status !== 'unapplicable' ? citationOf(step) : null;
+      if (cite !== null) lines.push(`# Cite: ${commentText(cite)}`);
       for (const { name: bookmark, carried } of bookmarksOf(step)) {
         lines.push(`# Bookmark: ${commentText(bookmark)}${carried ? ' (on a step merged into this one)' : ''}`);
       }

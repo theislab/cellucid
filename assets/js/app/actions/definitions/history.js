@@ -81,7 +81,8 @@ import { PLAIN_QUOTE } from '../targets/names.js';
 import { DOMAIN_IDS } from '../domains.js';
 import { ACTION_HOSTS } from '../dispatcher.js';
 import {
-  APPLY_ROW_KINDS, APPLY_ROW_STATUSES, BY_ORIGINS, HISTORY_ID_PATTERNS, idNumber, REPLAY_MISSING_KINDS, REPLAY_OUTCOMES, SHARE_CONTENTS, SHARE_RESULTS, SHARE_SOURCES,
+  APPLY_ROW_KINDS, APPLY_ROW_STATUSES, BY_ORIGINS, HISTORY_ID_PATTERNS, idNumber, REPLAY_MISSING_KINDS, REPLAY_OUTCOMES, SHARE_CONTENTS, SHARE_INTERMEDIATES,
+  SHARE_RESULTS, SHARE_SOURCES,
   SHARE_TIMES, SQUASH_CAUSES, STEP_KINDS, STEP_STATUSES, TRACKER_START_KINDS,
 } from '../../history/model.js';
 import { RESULT_TEXT_CHARS } from '../../agent/bridge/relay-protocol.js';
@@ -296,7 +297,11 @@ const CONTENT = Object.freeze({
 });
 const RESULTS = Object.freeze({
   enum: [...SHARE_RESULTS], default: 'include',
-  description: 'Analysis results: include them, or leave them out to compute again on open from their recorded inputs (smaller; always so for steps).',
+  description: 'Analysis results, and the values of computed results (a clustering, an embedding): include them, or leave them out to compute again on open from their recorded inputs (smaller; always so for steps).',
+});
+const INTERMEDIATES = Object.freeze({
+  enum: [...SHARE_INTERMEDIATES], default: 'recompute',
+  description: 'What was computed on the way to a result (a neighbor graph): leave its values out to compute again when first needed, or include them (larger; never for steps).',
 });
 
 function object(required, properties) {
@@ -1231,6 +1236,7 @@ export const historyActions = Object.freeze([
       },
       content: CONTENT,
       results: { ...RESULTS, description: `${RESULTS.description} Steps only always recompute, whatever is given.` },
+      intermediates: INTERMEDIATES,
       notes: { type: 'boolean', default: true, description: 'Notes and bookmarks (never with a state).' },
       chats: { type: 'boolean', default: false, description: 'Conversations kept with the trackers (never with a state).' },
       journal: { type: 'boolean', default: false, description: 'Recently deleted (never with a state).' },
@@ -1247,7 +1253,7 @@ export const historyActions = Object.freeze([
       trackers: { type: 'array', items: ID_NAME }, steps: { type: 'integer', description: 'Steps written.' },
     }),
     describe: (params, outcome, quote = PLAIN_QUOTE) => `Shared ${params.content === 'state' ? 'the current state' : params.content === 'steps' ? 'the steps' : 'the history'} as a file`,
-    code: params => `share_history(${args(params, ['include', 'content', 'results', 'notes', 'chats', 'journal', 'times', 'source', 'file'])})`,
+    code: params => `share_history(${args(params, ['include', 'content', 'results', 'intermediates', 'notes', 'chats', 'journal', 'times', 'source', 'file'])})`,
   }),
   defineAction({
     type: 'history.save',
@@ -1382,17 +1388,20 @@ export const historyActions = Object.freeze([
  * What a `history.share` or `history.save` writes, from its parameters (the
  * catalog's defaults applied): one rule for the panel, agents, Python and R.
  * A state names nobody and keeps no notes, conversations, Recently deleted or
- * times unless asked; steps only never hold results.
+ * times unless asked; steps only never hold results, nor the values of
+ * computed intermediates.
  *
- * @param {{content?: string, results?: string, notes?: boolean, chats?: boolean, journal?: boolean,
+ * @param {{content?: string, results?: string, intermediates?: string, notes?: boolean, chats?: boolean, journal?: boolean,
  *   times?: string, source?: string}} params
- * @returns {{content: string, results: string, notes: boolean, chats: boolean, journal: boolean, times: string, source: string}}
+ * @returns {{content: string, results: string, intermediates: string, notes: boolean, chats: boolean, journal: boolean,
+ *   times: string, source: string}}
  */
-export function shareScopeOf({ content = 'history', results = 'include', notes = true, chats = false, journal = false, times, source = 'full' }) {
+export function shareScopeOf({ content = 'history', results = 'include', intermediates = 'recompute', notes = true, chats = false, journal = false, times, source = 'full' }) {
   const state = content === 'state';
   return {
     content,
     results: content === 'steps' ? 'recompute' : results,
+    intermediates: content === 'steps' ? 'recompute' : intermediates,
     notes: state ? false : notes,
     chats: state ? false : chats,
     journal: state ? false : journal,

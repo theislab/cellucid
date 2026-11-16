@@ -22,7 +22,7 @@
  */
 
 import {
-  actorsOf, bookmarksOf, branchPath, groupRuns, originOf, parameterFacts, runHeadings, squashPhrase, touchedNames,
+  actorsOf, bookmarksOf, branchPath, citationOf, groupRuns, originOf, parameterFacts, runHeadings, squashPhrase, touchedNames,
 } from './step-text.js';
 import { methodsParts } from './methods.js';
 import { historyPseudocode } from './pseudocode.js';
@@ -99,6 +99,9 @@ export function reportEntries({ tracker, branch = null, to = null, catalog }) {
         const definition = catalog.has(step.type) ? catalog.get(step.type) : null;
         facts.push({ label: 'Action', value: definition === null ? `${step.type} (not known to this version)` : definition.title });
         facts.push(...parameterFacts(step.params, definition?.params ?? null));
+        // What its result is cited by (a computation's method).
+        const cite = citationOf(step);
+        if (cite !== null) facts.push({ label: 'Cite', value: cite });
       }
       return {
         id: step.id,

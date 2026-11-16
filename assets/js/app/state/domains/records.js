@@ -78,6 +78,19 @@ const HIGHLIGHT_GROUP = record({
  */
 export const RECORDS = Object.freeze({
   cells: record({ required: ['open', 'genes'], fields: { open: nullable(OPEN_CELLS) } }),
+  computed: record({
+    required: ['results', 'inputs'],
+    fields: {
+      // A recipe, an action's params and an element's `about` are the method's: each is read by what made it.
+      results: listOf(record({
+        required: ['id', 'method', 'asked', 'recipe', 'elements', 'summary'],
+        fields: {
+          asked: record({ required: ['type', 'v', 'params'] }),
+          elements: listOf(record({ required: ['slot', 'key', 'modality', 'role', 'structure', 'digest', 'about'] })),
+        },
+      })),
+    },
+  }),
   expression: record({ required: ['normalize', 'log1p'] }),
   'field-overlays': record({
     required: ['renamedFields', 'renamedCategories', 'deletedFields', 'userFields'],

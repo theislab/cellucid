@@ -6,7 +6,7 @@
  * cells of Group B another (a sample with cells on both sides gives a unit to
  * each). A gene's sum over each unit's cells is read in one O(nnz) pass over
  * its non-zero entries by the analysis workers
- * (`compute/group-expression-summary.js`, one group a unit), for every gene
+ * (`operations/group-expression-summary.js`, one group a unit), for every gene
  * of the matrix; the model is fit once they are all in (`pseudobulkLimma`),
  * since the normalization and the variance moderation take every gene.
  *
@@ -60,7 +60,7 @@
 
 import { lmFit, eBayes, rMedian } from './limma.js';
 import { tmmNormFactors, logCpm } from './edger-normalization.js';
-import { foldChangeOfMeans } from '../compute/gene-statistics.js';
+import { foldChangeOfMeans } from '../operations/gene-statistics.js';
 import { formatCountOf } from '../../../utils/format-units.js';
 
 /**

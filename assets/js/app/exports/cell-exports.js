@@ -73,7 +73,7 @@ import { releaseInactiveFieldsOverBudget } from '../state/managers/field/residen
 import { throwIfAborted } from '../../utils/abort.js';
 import { hexOfRgb01 } from '../../utils/hex-color.js';
 import { portableElementName } from '../../data/anndata/write/names.js';
-import { csvText } from '../analysis/compute/csv-export.js';
+import { csvText } from '../analysis/operations/csv-export.js';
 import { openFileWritable } from '../../utils/file-writable.js';
 
 /** The first column of an obs-column CSV. */

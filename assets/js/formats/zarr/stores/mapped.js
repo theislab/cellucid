@@ -11,7 +11,7 @@
  * A blob is anything with `read(offset, length, options) → Promise<Uint8Array>`
  * (`blobReader` wraps a `Blob`), and a `link` when it measures its own reads
  * (a byte reader of the file transcoded from). Reads of many keys run many
- * at a time; ranges of one blob asked for in the same task, by any number of
+ * at a time, as many as hold `BYTES_IN_FLIGHT` between them; ranges of one blob asked for in the same task, by any number of
  * reads and keys (the chunks of a kept array, the few counted entries of
  * many genes), are one read where they lie within what one more read costs
  * on the blob's link (its merge gap; a blob without one is measured here as
@@ -27,6 +27,19 @@ import { throwIfAborted } from '../../../utils/abort.js';
 
 /** Reads of the store's blobs in flight at once (as a picked folder's, `directory.js`). */
 const CONCURRENCY = 16;
+
+/**
+ * Bytes the reads in flight hold between them, beside their count. The
+ * bytes of a `Blob` reach a worker through the page's own thread in WebKit
+ * (the page runs the loads of its workers), and the answers of reads that
+ * end together are handled there back to back: sixteen chunks of a kept
+ * copy read at once hold the page's thread for as long as the read lasts,
+ * and the page draws no frame meanwhile. Bounded so, a kept copy's chunks
+ * are read two at a time and small ranges still many at once; a read longer
+ * than the bound runs alone. A scheduling choice (measured:
+ * 40_decisions_compute.md).
+ */
+const BYTES_IN_FLIGHT = 8 * 1024 * 1024;
 
 /**
  * A blob reader over a `Blob` (or `File`).
@@ -46,11 +59,11 @@ export function blobReader(blob) {
 /**
  * @param {Map<string, {bytes: Uint8Array}|{blob: string, offset: number, length: number, size?: number}>} entries
  * @param {Record<string, {read: Function}>|Map<string, {read: Function}>} blobs - The blobs, by name
- * @param {{name?: string, concurrency?: number}} [options]
+ * @param {{name?: string, concurrency?: number, bytesInFlight?: number}} [options]
  */
-export function mappedStore(entries, blobs, { name = 'store', concurrency = CONCURRENCY } = {}) {
+export function mappedStore(entries, blobs, { name = 'store', concurrency = CONCURRENCY, bytesInFlight = BYTES_IN_FLIGHT } = {}) {
   const blobOf = blobs instanceof Map ? key => blobs.get(key) : key => blobs[key];
-  const limit = createLimiter(concurrency);
+  const limit = createLimiter(concurrency, { bytesInFlight });
   const stats = { requests: 0, bytes: 0 };
 
   /** Each blob's link: its own, else one measured here (a file on this computer). */
@@ -83,7 +96,7 @@ export function mappedStore(entries, blobs, { name = 'store', concurrency = CONC
       stats.bytes += bytes.length;
       activity?.fetched?.(bytes.length, 1);
       return bytes;
-    }, signal, activity);
+    }, signal, activity, end - start);
   }
   const ranged = batchedRanges({
     read: (blobName, start, end, { signal, activity }) => readBlobRange(blobName, start, end, signal, activity),

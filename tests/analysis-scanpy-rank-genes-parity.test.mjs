@@ -38,7 +38,7 @@ import {
   geneSampleOf,
   groupMarkers,
   twoSampleDifferential,
-} from '../assets/js/app/analysis/compute/gene-statistics.js';
+} from '../assets/js/app/analysis/operations/gene-statistics.js';
 import {
   benjaminiHochbergAdjusted,
   bonferroniAdjusted,

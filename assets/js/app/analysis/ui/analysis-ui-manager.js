@@ -123,10 +123,6 @@ export class AnalysisUIManager {
    * @param {string} config.name - Display name
    * @param {Function} config.factory - Factory function to create UI instance
    * @param {Object} [config.factoryOptions] - Additional options passed to factory
-   * @param {number} [config.minPages=1] - Minimum required pages
-   * @param {number|null} [config.maxPages=null] - Maximum pages (null = unlimited)
-   * @param {string} [config.icon] - Icon for mode toggle button
-   * @param {string} [config.tooltip] - Tooltip text
    */
   register(config) {
     if (this._destroyRequested === true) {
@@ -141,11 +137,7 @@ export class AnalysisUIManager {
       id: config.id,
       name: config.name,
       factory: config.factory,
-      factoryOptions: config.factoryOptions || {},
-      minPages: config.minPages ?? 1,
-      maxPages: config.maxPages ?? null,
-      icon: config.icon || '',
-      tooltip: config.tooltip || config.name
+      factoryOptions: config.factoryOptions || {}
     });
   }
 
@@ -451,6 +443,7 @@ export class AnalysisUIManager {
     }
     this._currentPages = nextPages;
     this._currentPagesGiven = true;
+    this._dropUnselectablePages();
 
     if (!notifyActiveUI) return;
 
@@ -468,12 +461,30 @@ export class AnalysisUIManager {
   }
 
   /**
+   * The pages or their cells changed: every built analysis but the active
+   * one lets go of the pages it can no longer be given (one removed, one
+   * with no cell left), without drawing. The active one is handed the
+   * shared selection (`_handCurrentPages`), another when it is shown; until
+   * then its own selection is what a history step and a session keep of it,
+   * and a state that named a page that is gone could not be put back.
+   * @private
+   */
+  _dropUnselectablePages() {
+    const selectable = selectablePageIdSet(this.dataLayer.getPages());
+    const kept = pageId => selectable.has(pageId) && this.dataLayer.getCellCountForPageId(pageId) > 0;
+    for (const [id, entry] of this._uis) {
+      if (id !== this._activeMode) entry.ui?.dropPages?.(kept);
+    }
+  }
+
+  /**
    * Notify highlight changed (cells added/removed). The active UI brings
    * itself up to date now; every other built one records the change
    * (`noteHiddenChange`) and catches up when it is shown, so a result it
    * shows is marked stale and its groups are read again.
    */
   onHighlightChanged() {
+    this._dropUnselectablePages();
     this._notifyInputChange('highlight', ui => ui.onHighlightChanged?.());
   }
 
@@ -594,33 +605,6 @@ export class AnalysisUIManager {
    */
   getAllTypes() {
     return Array.from(this._registry.values());
-  }
-
-  /**
-   * Get types available for given page count
-   * @param {number} pageCount - Number of selected pages
-   * @returns {Object[]} Available type configurations
-   */
-  getAvailableTypes(pageCount) {
-    return this.getAllTypes().filter(type => {
-      if (type.minPages && pageCount < type.minPages) return false;
-      if (type.maxPages !== null && pageCount > type.maxPages) return false;
-      return true;
-    });
-  }
-
-  /**
-   * Check if type is available for page count
-   * @param {string} modeId - Mode ID
-   * @param {number} pageCount - Number of selected pages
-   * @returns {boolean}
-   */
-  isTypeAvailable(modeId, pageCount) {
-    const type = this._registry.get(modeId);
-    if (!type) return false;
-    if (type.minPages && pageCount < type.minPages) return false;
-    if (type.maxPages !== null && pageCount > type.maxPages) return false;
-    return true;
   }
 
   // ===========================================================================

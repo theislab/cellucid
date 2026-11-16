@@ -42,7 +42,7 @@ import {
   placedNumbers,
   placedObsColumn,
 } from './modalities.js';
-import { encodingAttrs, joinPath, viewGroup } from './view-nodes.js';
+import { encodingAttrs, extendedFrame, joinPath, viewGroup } from './view-nodes.js';
 
 /** How the AnnData reader names a MuData store in messages. */
 export const H5MU_FORMAT = Object.freeze({ storage: 'HDF5', file: 'MuData (.h5mu)' });
@@ -63,23 +63,6 @@ function modalityNames(mod) {
   const stored = attributeValue(mod, 'mod-order');
   const listed = [...new Set((Array.isArray(stored) ? stored : (typeof stored === 'string' ? [stored] : [])).map(String))];
   return present.every(name => listed.includes(name)) ? listed.filter(name => present.includes(name)) : present;
-}
-
-/** A dataframe group with more columns: the real one's and `added`. */
-function extendedFrame(frame, added) {
-  const order = attributeValue(frame, 'column-order');
-  const columns = Array.isArray(order) ? order.map(String) : [];
-  return viewGroup({
-    path: frame.path,
-    real: frame,
-    attrs: { ...frame.attrs, 'column-order': [...columns, ...added.keys()] },
-    ownAttributes: ['column-order'],
-    children: () => {
-      const children = new Map(frame.keys().map(key => [key, () => frame.get(key)]));
-      for (const [key, make] of added) children.set(key, make);
-      return children;
-    },
-  });
 }
 
 /** A mapping group with more children. */

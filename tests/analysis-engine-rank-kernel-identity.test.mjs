@@ -23,11 +23,11 @@ import {
   welchTTestFromMoments,
   mean,
   variance
-} from '../assets/js/app/analysis/compute/math-utils.js';
+} from '../assets/js/app/analysis/operations/math-utils.js';
 import {
   computeCorrelation,
   computeDifferential
-} from '../assets/js/app/analysis/compute/operation-handlers.js';
+} from '../assets/js/app/analysis/operations/operation-handlers.js';
 import {
   kruskalWallis,
   mannWhitneyU as displayedMannWhitneyU,

@@ -11,8 +11,8 @@
  * @module analysis-types/field-groups
  */
 
-import { getComputeManager } from '../../compute/compute-manager.js';
-import { OperationType } from '../../compute/operations.js';
+import { getComputeManager } from '../../operations/compute-manager.js';
+import { OperationType } from '../../operations/operations.js';
 import { fieldCategoryCss } from '../../../utils/category-state.js';
 import { categoryDisplayName } from '../../../actions/targets/names.js';
 
@@ -63,9 +63,10 @@ export function createFieldGroups({ dataLayer, onReady, onError }) {
   }
 
   return {
-    /** The groups of a field, or [] while they are being counted. */
+    /** The groups of a field, or [] while they are being counted, and for a field the dataset does not hold (it is never read). */
     groups(fieldKey) {
       if (typeof fieldKey !== 'string' || fieldKey === '') return [];
+      if (dataLayer.getVariableInfo('categorical_obs', fieldKey) === null) return [];
       const known = byField.get(fieldKey);
       if (known?.groups) return known.groups;
       if (known?.task) return [];

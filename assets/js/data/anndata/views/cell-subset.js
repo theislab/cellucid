@@ -1558,38 +1558,42 @@ function contextOf(rows, ctx) {
 }
 
 
+/**
+ * One column of a dataframe on the kept rows (`ctx.rows`), or null for a
+ * child that is not one value a row (its node is then presented as it is):
+ * an array of the frame's rows gathered; a categorical with its codes
+ * gathered and its categories its own; a nullable column with its values
+ * and mask gathered.
+ *
+ * @param {Object} node - The column as stored (an array or a group)
+ * @param {{rows: CellRows, mergeGapBytes: () => number, chunks?: DecodedChunks|null}} ctx
+ * @returns {Object|null}
+ */
+export function columnRows(node, ctx) {
+  const n = ctx.rows.nOriginal;
+  const gatherIfRows = part => (isArrayNode(part) && part.shape.length >= 1 && part.shape[0] === n
+    ? gatheredArray(part, ctx.rows.runs(), { mergeGapBytes: ctx.mergeGapBytes , chunks: ctx.chunks })
+    : null);
+  if (isArrayNode(node)) return gatherIfRows(node);
+  if (!isGroup(node)) return null;
+  const encoding = encodingType(node);
+  const parts = encoding === 'categorical' ? ['codes'] : encoding.startsWith('nullable-') ? ['values', 'mask'] : null;
+  if (parts === null) return null;
+  return viewGroup({
+    path: node.path,
+    attrs: node.attrs,
+    real: node,
+    children: () => passChildren(node, (name, part) => (parts.includes(name) ? gatherIfRows(part) : null)),
+  });
+}
+
 /** A dataframe of the kept rows: every column, categorical codes, nullable values and masks. */
 function dataFrameRows(frame, ctx) {
-  const n = ctx.rows.nOriginal;
-  const gatherIfRows = node => (isArrayNode(node) && node.shape.length >= 1 && node.shape[0] === n
-    ? gatheredArray(node, ctx.rows.runs(), { mergeGapBytes: ctx.mergeGapBytes , chunks: ctx.chunks })
-    : null);
   return viewGroup({
     path: frame.path,
     attrs: frame.attrs,
     real: frame,
-    children: () => passChildren(frame, (key, node) => {
-      if (isArrayNode(node)) return gatherIfRows(node);
-      if (!isGroup(node)) return null;
-      const encoding = encodingType(node);
-      if (encoding === 'categorical') {
-        return viewGroup({
-          path: node.path,
-          attrs: node.attrs,
-          real: node,
-          children: () => passChildren(node, (name, part) => (name === 'codes' ? gatherIfRows(part) : null)),
-        });
-      }
-      if (encoding.startsWith('nullable-')) {
-        return viewGroup({
-          path: node.path,
-          attrs: node.attrs,
-          real: node,
-          children: () => passChildren(node, (name, part) => (name === 'values' || name === 'mask' ? gatherIfRows(part) : null)),
-        });
-      }
-      return null;
-    }),
+    children: () => passChildren(frame, (key, node) => columnRows(node, ctx)),
   });
 }
 
@@ -1848,13 +1852,24 @@ function mappingOf(group, wrap) {
   return viewGroup({ path: group.path, attrs: group.attrs, real: group, children: () => passChildren(group, (key, node) => wrap(node)) });
 }
 
-/** `obsm` of the kept rows: dense arrays gathered, dataframes and sparse matrices by rows. */
+/**
+ * One `obsm` entry on the kept rows: a dense array gathered (as it is when
+ * its rows are not the axis's), a dataframe or a sparse matrix by rows.
+ *
+ * @param {Object} node - The entry as stored
+ * @param {CellRows} rows
+ * @param {{mergeGapBytes: () => number, chunks?: DecodedChunks|null}} ctx - A view's context (`cellSubsetView`)
+ * @returns {Object}
+ */
+export function obsmEntryRows(node, rows, ctx) {
+  if (isArrayNode(node)) return node.shape[0] === rows.nOriginal ? gatheredArray(node, rows.runs(), { mergeGapBytes: ctx.mergeGapBytes , chunks: ctx.chunks }) : node;
+  if (encodingType(node) === 'dataframe') return dataFrameRows(node, contextOf(rows, ctx));
+  return matrixRows(node, rows, ctx);
+}
+
+/** `obsm` of the kept rows: each entry by rows (`obsmEntryRows`). */
 function obsmRows(obsm, rows, ctx) {
-  return mappingOf(obsm, node => {
-    if (isArrayNode(node)) return node.shape[0] === rows.nOriginal ? gatheredArray(node, rows.runs(), { mergeGapBytes: ctx.mergeGapBytes , chunks: ctx.chunks }) : node;
-    if (encodingType(node) === 'dataframe') return dataFrameRows(node, contextOf(rows, ctx));
-    return matrixRows(node, rows, ctx);
-  });
+  return mappingOf(obsm, node => obsmEntryRows(node, rows, ctx));
 }
 
 /** One AnnData group (the root's cells, or a modality's rows) with every cell-axis element of the kept rows. */

@@ -91,8 +91,10 @@ async function readTextColors(unsNode, name, readOptions) {
  * The obs columns of the store at `source` (a MuData's global obs: the
  * columns placed from its modalities, `<modality>:<key>`, apart), the
  * values of the columns `names` lists that it has, its root `uns` keys, the
- * colors of the columns `colors` lists (`uns['<column>_colors']` as text, or
- * null), and its `uns['cellucid']`.
+ * keys of its `obsm` and `obsp` (those placed from a MuData's modalities
+ * apart) and of each `var` and `varm` it holds (`elements`: what a computed
+ * element would be written over), the colors of the columns `colors` lists
+ * (`uns['<column>_colors']` as text, or null), and its `uns['cellucid']`.
  *
  * Also the columns of the var frame a copy's var changes go to (`varModality`'s
  * in a MuData, as `copy.js` `CopyChanges` names it; the root's otherwise).
@@ -102,7 +104,9 @@ async function readTextColors(unsNode, name, readOptions) {
  * @param {{signal?: AbortSignal|null, activity?: Object|null}} [readOptions]
  * @param {{varModality?: string|null, colors?: string[]}} [options]
  * @returns {Promise<{nObs: number, obsColumns: string[], modalityColumns: string[], varColumns: string[],
- *   columns: Record<string, Object>, unsKeys: string[], colors: Record<string, string[]|null>, cellucid: Object|null}>}
+ *   columns: Record<string, Object>, unsKeys: string[], colors: Record<string, string[]|null>, cellucid: Object|null,
+ *   elements: {obsm: string[], obsp: string[], var: Record<string, string[]>, varm: Record<string, string[]>}}>}
+ *   `elements.var`, `elements.varm`: by modality (`''`: the dataset's own, where it has no modalities)
  */
 export async function readCopyTarget(source, names, readOptions = {}, { varModality = null, colors: colorsOf = [] } = {}) {
   if (!isGroup(source)) throw new TypeError('A copy is planned against a store root group.');
@@ -142,5 +146,20 @@ export async function readCopyTarget(source, names, readOptions = {}, { varModal
     throwIfAborted(readOptions.signal ?? null);
     colors[name] = await readTextColors(unsNode, name, readOptions);
   }
-  return { nObs, obsColumns, modalityColumns: stored.filter(placed), varColumns, columns, unsKeys, colors, cellucid };
+  const keysOf = path => {
+    const group = root.get(path);
+    return isGroup(group) ? group.keys().map(String) : [];
+  };
+  const columnsOf = path => {
+    const frame = root.get(path);
+    const order = isGroup(frame) ? attributeValue(frame, 'column-order') : null;
+    return Array.isArray(order) ? order.map(String) : [];
+  };
+  const elements = {
+    obsm: keysOf('obsm').filter(name => !placed(name) && !modalities.includes(name)),
+    obsp: keysOf('obsp').filter(name => !placed(name)),
+    var: Object.fromEntries(modalities.length === 0 ? [['', columnsOf('var')]] : modalities.map(name => [name, columnsOf(`mod/${name}/var`)])),
+    varm: Object.fromEntries(modalities.length === 0 ? [['', keysOf('varm')]] : modalities.map(name => [name, keysOf(`mod/${name}/varm`)])),
+  };
+  return { nObs, obsColumns, modalityColumns: stored.filter(placed), varColumns, columns, unsKeys, colors, cellucid, elements };
 }

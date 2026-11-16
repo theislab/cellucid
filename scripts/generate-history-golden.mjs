@@ -30,7 +30,15 @@
  * and the tracker (its abstract); a bookmark; a deleted step whose dependent
  * step no longer applies (flagged, with the system's reason) and the journal
  * entry that can restore it, with the edits before it; a coalesced step; an
- * analysis result made stale by a later step. Every action step records the
+ * analysis result made stale by a later step; a branch of computations (the
+ * neighbors of some categories' cells, their Leiden clusters and their UMAP,
+ * then Leiden again at another resolution, then a cluster renamed): one
+ * computed result of every structure a method writes
+ * (`app/compute/structures.js`), computed here by the methods' own kernels
+ * (`tests/helpers/compute-inline.mjs`) and kept in a computed store
+ * (`data/kept/computed-store.js`), whose elements the file carries
+ * (`manifest.computed`), but the second clustering, which travels as its
+ * recipe. Every action step records the
  * version of its parameters (`v`). Values hold numbers JSON cannot hold (-0,
  * NaN), so a reader hashes them as the viewer does.
  *
@@ -50,7 +58,11 @@
  * another branch's tip, one after another on the same object, with the
  * var columns each writes (`var_columns`: a gene set written or replaced,
  * `cellucid_gene_set__<name>`, one boolean per var row) and the
- * provenance the first records. Python, R and the browser's AnnData copy
+ * provenance the first records; then the tip of the branch of computations
+ * and that again, with what each computed element holds once written on the
+ * dataset's rows (`computed`: a cell outside the cells computed on holds no
+ * category, a row of NaN, no edge) and the record of them
+ * (`uns['cellucid']['computed']`). Python, R and the browser's AnnData copy
  * (`app/history/exports/anndata-copy.js`) follow the same plan rules and
  * compare with these rows field by field. The rules are written out in the
  * packages' session docs.
@@ -76,9 +88,17 @@ import {
   squashedLabel, validateSession,
 } from '../assets/js/app/history/model.js';
 import { hashValue } from '../assets/js/app/history/value-pool.js';
-import { valuesAtStep, writeHistoryFile } from '../assets/js/app/session/history-file.js';
+import { namedComputed, valuesAtStep, writeHistoryFile } from '../assets/js/app/session/history-file.js';
 import { actionStamps, appStamp } from '../assets/js/app/session/app-stamp.js';
-import { STATE_DEFAULTS, writeSharedHistory } from '../assets/js/app/session/share-scope.js';
+import { STATE_DEFAULTS, carriedComputed, writeSharedHistory } from '../assets/js/app/session/share-scope.js';
+import { EMPTY_COMPUTED, withResult } from '../assets/js/app/compute/computed-value.js';
+import { decideKeys } from '../assets/js/app/compute/keys.js';
+import { summaryOf } from '../assets/js/app/compute/methods/define-method.js';
+import { citeText, methodOf } from '../assets/js/app/compute/methods/index.js';
+import { recipeId, recipeOf } from '../assets/js/app/compute/recipe.js';
+import { cellSetDigest } from '../assets/js/data/cell-identity.js';
+import { createComputedStore } from '../assets/js/data/kept/computed-store.js';
+import { computeInline } from '../tests/helpers/compute-inline.mjs';
 import { cellOrderDigest } from '../assets/js/data/cell-order-digest.js';
 import { validateDataMapping } from '../assets/js/data/data-mapping.js';
 import { createActionCatalog } from '../assets/js/app/actions/catalog.js';
@@ -90,6 +110,7 @@ import { createGeneSetsDomain } from '../assets/js/app/state/domains/gene-sets.j
 import { createCellsDomain } from '../assets/js/app/state/domains/cells.js';
 import { methodsParagraph } from '../assets/js/app/history/exports/methods.js';
 import { historyPseudocode } from '../assets/js/app/history/exports/pseudocode.js';
+import { RECIPE_ONLY_NOTES as RECIPE_ONLY } from '../assets/js/app/history/exports/anndata-copy.js';
 import { renderActionCatalog } from './generate-action-catalog.mjs';
 import { copyPaths, sharedFile } from './shared-files.mjs';
 
@@ -144,6 +165,8 @@ const replayBy = createBy({ origin: 'replay' });
 const emptyOverlays = { renamedFields: [], renamedCategories: [], deletedFields: [], userFields: [] };
 const ROOT_VALUES = {
   cells: { open: null, genes: null },
+  // Nothing computed (`app/compute/computed-value.js`).
+  computed: { results: [], inputs: {} },
   mapping,
   // The values as stored, the default (`app/state/domains/expression.js`).
   expression: { normalize: false, log1p: false },
@@ -198,6 +221,133 @@ const markersResult = {
   kind: 'markers', version: 1,
   payload: { groupBy: 'cell_type', genes: ['CD3E', 'NKG7'], scores: Float32Array.of(2.5, 1.25) },
 };
+
+// ---------------------------------------------------------------------------
+// The computations: real results of the methods' kernels on the golden dataset
+
+/** The cells the golden's computations run on: every T cell and NK cell, by original position. */
+const COMPUTED_CELLS = Uint32Array.from(range(0, N).filter(i => cellTypeOf(i) !== 0));
+const COMPUTED_SCOPE = cellSetDigest(N, COMPUTED_CELLS);
+/** How the steps name those cells (`cells`): categories of a field, by the labels shown when they ran. */
+const COMPUTED_ASKED_CELLS = { field: 'cell_type', categories: ['T cell', 'NK'] };
+/** What the dataset's results are filed under, as a recipe names an input the file stores. */
+const GOLDEN_FILE_KEY = 'history_golden';
+/** The keys the golden dataset stores, by slot: a computed result never takes one. */
+const STORED_KEYS = { obs: ['cell_type', 'leiden'], obsm: ['X_umap'], obsp: [], uns: [], var: [], varm: [] };
+
+/**
+ * The golden's four results, each as its step lands it (the `computed`
+ * value's `MountedResult`, `app/compute/computed-value.js`) with the keys it
+ * takes, and the store that keeps the values of the first three (the last is
+ * kept by another store: its values are not at hand where the file is
+ * written, so it travels as its recipe).
+ */
+async function computeGolden() {
+  const here = createComputedStore({ identity: null, opening: 'history-golden' });
+  const elsewhere = createComputedStore({ identity: null, opening: 'history-golden-elsewhere' });
+  // The rows of the stored embedding at those cells: what the neighbors are searched in.
+  const latent = Float32Array.from({ length: COMPUTED_CELLS.length * 2 }, (_, at) => UMAP[2 * COMPUTED_CELLS[at >> 1] + (at & 1)]);
+  const shape = { cells: COMPUTED_CELLS.length, width: 2 };
+  let value = EMPTY_COMPUTED;
+  const taken = {
+    file: (slot, key) => STORED_KEYS[slot].includes(key),
+    computed: (slot, key) => value.results.find(result => result.elements.some(element => element.slot === slot && element.key === key))?.id ?? null,
+  };
+  // The run: neighbors, then each method that reads its graph, as one chain.
+  const asked = [
+    ['neighbors', { use_rep: 'X_umap', cells: COMPUTED_ASKED_CELLS }],
+    ['leiden', { cells: COMPUTED_ASKED_CELLS }],
+    ['umap', { cells: COMPUTED_ASKED_CELLS }],
+    ['leiden', { resolution: 0.5, cells: COMPUTED_ASKED_CELLS }],
+  ];
+  const run = [];
+  const said = [];
+  for (const [id, given] of asked) {
+    const method = methodOf(id);
+    const params = { ...method.options.defaults(), ...given };
+    const resolved = method.kernel.resolve(params, shape);
+    // Each result's keys are decided against what the ones before it took, as its step would.
+    const decided = decideKeys({ method, params, taken });
+    if (decided.refusal !== null) throw new Error(decided.refusal);
+    const first = run.length === 0;
+    run.push({
+      method, resolved, shape, keys: decided.keys,
+      feeds: first ? {} : { graph: { method: 0, output: 'connectivities' } },
+      arrays: { rep: { values: latent } },
+      inputs: { rep: { key: 'X_umap', columns: resolved.columns.rep ?? null }, graph: { key: run[0]?.keys.connectivities ?? null, columns: null } },
+    });
+    said.push({ method, given, resolved, decided });
+    // The keys it takes are taken from here on (the value itself is built below, with the real ids).
+    const placeholder = { id: `pending-${run.length}`, elements: method.outputs.map(output => ({ slot: output.slot, key: decided.keys[output.role], modality: null })) };
+    value = { results: [...value.results, placeholder], inputs: {} };
+  }
+  const made = computeInline(run);
+  value = EMPTY_COMPUTED;
+  const results = [];
+  for (let index = 0; index < run.length; index++) {
+    const { method, given, resolved, decided } = said[index];
+    const inputs = {};
+    for (const input of method.inputs) {
+      inputs[input.role] = input.kind === 'graph'
+        ? { key: run[0].keys.connectivities, from: { result: results[0].result.id } }
+        : { key: 'X_umap', from: { file: GOLDEN_FILE_KEY } };
+    }
+    const recipe = recipeOf({ method, resolved, inputs, scope: { cells: COMPUTED_SCOPE, n: COMPUTED_CELLS.length }, keys: decided.keys });
+    const id = await recipeId(recipe);
+    // Kept as a run keeps it: claimed, each element put, finished with what the method says of it.
+    const store = index === run.length - 1 ? elsewhere : here;
+    const claim = await store.claim(id);
+    const put = [];
+    for (const element of made[index].elements) put.push(await store.put(claim.write, element));
+    const about = Object.fromEntries(method.outputs.map((output, at) => [output.role, put[at].about]));
+    const summary = summaryOf(method, { resolved, shape, summaries: made[index].summaries, about });
+    await store.finish(claim.write, { recipe, method: method.id, summary });
+    const definition = catalog.get(method.action);
+    const result = {
+      id, method: method.id, asked: { type: method.action, v: definition.version, params: given }, recipe,
+      elements: method.outputs.map((output, at) => ({
+        slot: output.slot, key: decided.keys[output.role], modality: null, role: output.final ? 'final' : 'intermediate',
+        structure: output.structure, digest: put[at].digest, about: put[at].about,
+      })),
+      summary,
+    };
+    value = withResult(value, result);
+    results.push({
+      result, method, params: given, name: decided.name, value,
+      // What its step answers, as the history keeps it: the result, where it was written, the method's numbers.
+      outcome: {
+        result: id, name: decided.name, ...summary,
+        ...(method.inputs.some(input => input.kind === 'graph') ? { followed: 'knn' } : {}),
+        cite: citeText(method),
+        arrays: method.outputs.map(output => ({ slot: output.slot, key: decided.keys[output.role] })),
+      },
+    });
+  }
+  return { results, here };
+}
+
+/** The golden's results and the store that keeps their values, computed once a run of this script. */
+let computedGolden = null;
+const goldenComputed = () => (computedGolden ??= computeGolden());
+
+/**
+ * Where a file of the golden history reads the values of its computed
+ * results and the cells of their scope (`share-scope.js` `carriedComputed`):
+ * the store the generator kept them in.
+ */
+async function goldenComputedSource() {
+  const { here } = await goldenComputed();
+  return {
+    record: async id => {
+      const claim = await here.claim(id);
+      if (claim.record !== undefined) return claim.record;
+      await here.abort(claim.write);
+      return null;
+    },
+    read: (id, element) => here.read(id, element),
+    scopeCells: async digest => (digest === COMPUTED_SCOPE ? COMPUTED_CELLS : null),
+  };
+}
 
 // ---------------------------------------------------------------------------
 // The history, step by step
@@ -568,6 +718,42 @@ async function makeAnnotation() {
   tracker.nextNote = noteNumber;
   tracker.nextJournal = journalNumber;
   tracker.headId = 's13';
+
+  // A branch of computations from the head, each a step of its own: the neighbors of the T and NK cells in
+  // the stored embedding, their Leiden clusters and their UMAP, Leiden again at another resolution, then a
+  // cluster of the first clustering renamed (a computed column is labeled as a stored one is).
+  const { results } = await goldenComputed();
+  const computedAt = index => START + 60_000 * (200 + index);
+  let shownMapping = mapping;
+  let last = 's13';
+  for (let index = 0; index < results.length; index++) {
+    const { result, method, params, value, outcome } = results[index];
+    const id = `s${19 + index}`;
+    // Landing: a graph is mapped when none is, and an embedding is enabled beside the stored one.
+    if (method.id === 'neighbors') shownMapping = validateDataMapping({ ...shownMapping, knn: result.recipe.keys.connectivities }, { label: 'golden mapping' });
+    if (method.id === 'umap') {
+      const made = { key: result.recipe.keys.embedding, columns: [0, 1] };
+      shownMapping = validateDataMapping({ ...shownMapping, embeddings: { ...shownMapping.embeddings, enabled: [...shownMapping.embeddings.enabled, made] } }, { label: 'golden mapping' });
+    }
+    const follows = method.inputs.some(input => input.kind === 'graph');
+    await recordStep(tracker, {
+      id, parent: last, branch: 'b5', type: method.action, by: user, params, at: computedAt(index), ms: 850,
+      changes: { computed: value, mapping: shownMapping },
+      reads: await readsAt(tracker, last, follows ? ['cells', 'computed', 'mapping'] : ['cells']),
+      outcome,
+    });
+    last = id;
+  }
+  const clustering = results[1].result.elements.find(element => element.slot === 'obs');
+  const relabel = await recordStep(tracker, {
+    id: 's23', parent: last, branch: 'b5', type: 'category.rename', by: user, at: computedAt(results.length),
+    params: { field: { source: 'obs', key: clustering.key }, category: '0', name: 'T-like' },
+    changes: { 'field-overlays': { ...statesOf.get(`${T1}/s13`)['field-overlays'], renamedCategories: [nkRename, { source: 'obs', field: clustering.key, category: '0', name: 'T-like' }] } },
+    outcome: { renamed: 1 },
+  });
+  tracker.branches.push(createBranch({ id: 'b5', name: 'Computed', base: 's13', tip: relabel.id, createdAt: computedAt(0), by: user }));
+  tracker.nextBranch = 6;
+  tracker.nextStep = 24;
   return tracker;
 }
 
@@ -649,10 +835,13 @@ async function writeSession(trackers, { activeTracker, header, app, actions, sco
   const referenced = new Set();
   for (const tracker of trackers) {
     const steps = [...tracker.steps, ...tracker.journal.flatMap(entry => (entry.purged ? [] : [...entry.before.steps, ...entry.after.steps]))];
-    for (const step of steps) for (const hash of [...Object.values(step.before), ...Object.values(step.after)]) referenced.add(hash);
+    for (const step of steps) for (const hash of [...Object.values(step.before), ...Object.values(step.after), ...Object.values(step.reads)]) referenced.add(hash);
   }
+  const history = { activeTracker, trackers };
   const blob = await writeHistoryFile({
-    header, app, actions, scope, history: { activeTracker, trackers }, valueOf: hash => pool.get(hash),
+    header, app, actions, scope, history, valueOf: hash => pool.get(hash),
+    // The computed results its values name, read from the store that keeps them.
+    computed: await carriedComputed(namedComputed(history, hash => pool.get(hash), scope), await goldenComputedSource()),
     // The page chrome sessions carry outside the history: the selection tool pressed.
     chrome: GOLDEN_CHROME,
   });
@@ -801,7 +990,9 @@ function pseudocodeText(tracker, branchId, app) {
 // The apply plans, as the rules give them (one object, applied in order)
 
 const PRESENTATION_NOTE = 'Presentation: not applied to the object.';
-const DATA_DOMAINS = new Set(['cells', 'field-overlays', 'gene-sets', 'highlights']);
+const DATA_DOMAINS = new Set(['cells', 'computed', 'field-overlays', 'gene-sets', 'highlights']);
+/** Why an element whose values the file does not carry is not written, by its role (the packages' words). */
+const RECIPE_ONLY_NOTES = RECIPE_ONLY;
 
 function countKnown(values) {
   let n = 0;
@@ -825,7 +1016,7 @@ function row(kind, domain, name, status, extra = {}) {
   return { kind, domain, name, column: null, from: [], cells: null, status, note: null, ...extra };
 }
 
-function plans(annotation) {
+function plans(annotation, computed) {
   const nkCells = range(0, N).filter(i => cellTypeOf(i) === 2).length;
   const scoreKnown = countKnown(scoreValues);
   // 1. The head (s13 on Main): every row written.
@@ -864,12 +1055,96 @@ function plans(annotation) {
   // boolean per var row, true on the genes the set lists.
   const geneSetColumn = (name, genes) => ({ name, values: GENES.map(gene => genes.includes(gene)) });
   const headVar = [geneSetColumn('cellucid_gene_set__T_cell_markers', ['CD3E', 'NKG7'])];
+  // 5. The tip of the branch of computations (s23) after them: each element of the three results the file
+  //    carries written, the second clustering (its recipe only) not, and a cluster of the first renamed.
+  const computedRows = status => computed.results.flatMap(({ result }, index) => result.elements.map(element => {
+    const carried = index < computed.results.length - 1;
+    return row('computed', 'computed', `${element.slot}/${element.key}`, carried ? status : 'not-applied', {
+      cells: element.slot === 'uns' ? null : COMPUTED_CELLS.length, note: carried ? null : RECIPE_ONLY_NOTES[element.role],
+    });
+  }));
+  const clustering = computed.results[1].result.elements.find(element => element.slot === 'obs');
+  const firstCluster = clustering.about.sizes[0];
+  const tip = written => inDomainOrder([
+    ...computedRows(written ? 'unchanged' : 'write'),
+    row('categories-renamed', 'field-overlays', 'NK', 'unchanged', { column: 'cell_type', from: ['NK cell'] }),
+    row('categories-renamed', 'field-overlays', 'T-like', written ? 'unchanged' : 'write', { column: clustering.key, from: ['0'], cells: written ? null : firstCluster }),
+    row('user-field', 'field-overlays', 'score', 'unchanged', { cells: scoreKnown }),
+    row('user-field', 'field-overlays', 'cell_type (merged)', 'unchanged', { cells: N }),
+    row('gene-set', 'gene-sets', 'T cell markers', 'unchanged'),
+    row('highlight', 'highlights', 'cellucid_highlight__QC__Doublets', 'unchanged', { cells: doublets.length }),
+    ...presentationRows(annotation, 's23'),
+  ]);
+  const onTip = { tracker: T1, branch: 'b5', step: 's23' };
   return [
     { name: 'head', tracker: T1, branch: null, step: null, expect: { tracker: T1, branch: 'b0', step: 's13' }, requires: { obs: [], var: ['CD3E'] }, rows: head, var_columns: headVar, applied: true },
     { name: 'again', tracker: T1, branch: null, step: null, expect: { tracker: T1, branch: 'b0', step: 's13' }, requires: { obs: [], var: ['CD3E'] }, rows: again, var_columns: [], applied: false },
     { name: 'bookmark', tracker: 'Annotation', branch: null, step: 's5', expect: { tracker: T1, branch: 'b0', step: 's5' }, requires: { obs: ['cell_type'], var: [] }, rows: bookmark, var_columns: [], applied: false },
     { name: 'branch', tracker: null, branch: 'Without score', step: null, expect: { tracker: T1, branch: 'b1', step: 's8' }, requires: { obs: ['cell_type'], var: [] }, rows: branch, var_columns: [], applied: true },
+    { name: 'computed', tracker: null, branch: 'Computed', step: null, expect: onTip, requires: { obs: [], var: ['CD3E'] }, rows: tip(false), var_columns: [], applied: true },
+    { name: 'computed again', tracker: null, branch: 'Computed', step: null, expect: onTip, requires: { obs: [], var: ['CD3E'] }, rows: tip(true), var_columns: [], applied: false },
   ];
+}
+
+/**
+ * What each computed element the file carries holds once written on the
+ * dataset's rows (every cell by original position; a cell outside the cells
+ * computed on as its structure's `outside` says), and the record of the
+ * results written: what the packages' applies and the browser's copy are
+ * compared with.
+ */
+async function computedExpected(computed) {
+  const { results, here } = computed;
+  const rowOf = new Int32Array(N).fill(-1);
+  COMPUTED_CELLS.forEach((cell, row) => { rowOf[cell] = row; });
+  const elements = {};
+  const written = results.slice(0, -1);
+  for (const { result } of written) {
+    for (const element of result.elements) {
+      const { parts, literals } = await here.read(result.id, element);
+      const name = `${element.slot}/${element.key}`;
+      if (literals.form === 'column') {
+        elements[name] = { structure: element.structure, categories: literals.categories, codes: range(0, N).map(cell => (rowOf[cell] < 0 ? -1 : parts.codes[rowOf[cell]])) };
+      } else if (literals.form === 'array') {
+        const width = literals.shape[1];
+        elements[name] = {
+          structure: element.structure, shape: [N, width],
+          rows: range(0, N).map(cell => (rowOf[cell] < 0 ? null : Array.from(parts.values.subarray(rowOf[cell] * width, (rowOf[cell] + 1) * width)))),
+        };
+      } else if (literals.form === 'sparse') {
+        // On the dataset's rows: a cell computed on keeps its row, its partners named by their original position.
+        const indptr = [0];
+        const entries = [];
+        for (let cell = 0; cell < N; cell++) {
+          const row = rowOf[cell];
+          if (row >= 0) for (let at = parts.indptr[row]; at < parts.indptr[row + 1]; at++) entries.push([COMPUTED_CELLS[parts.indices[at]], parts.data[at]]);
+          indptr.push(entries.length);
+        }
+        const shown = [COMPUTED_CELLS[0], COMPUTED_CELLS[1], COMPUTED_CELLS[COMPUTED_CELLS.length - 1]];
+        elements[name] = {
+          structure: element.structure, shape: [N, N], nnz: entries.length, indptr,
+          index_sum: entries.reduce((sum, [column]) => sum + column, 0),
+          data_sum: entries.reduce((sum, [, weight]) => sum + weight, 0),
+          rows: Object.fromEntries(shown.map(cell => [String(cell), {
+            indices: entries.slice(indptr[cell], indptr[cell + 1]).map(([column]) => column),
+            data: entries.slice(indptr[cell], indptr[cell + 1]).map(([, weight]) => weight),
+          }])),
+        };
+      } else {
+        elements[name] = { structure: element.structure, value: literals.value };
+      }
+    }
+  }
+  return {
+    scope: { digest: COMPUTED_SCOPE, cells: Array.from(COMPUTED_CELLS) },
+    results: results.map(({ result }, index) => ({
+      id: result.id, method: result.method, carried: index < results.length - 1, keys: result.elements.map(element => `${element.slot}/${element.key}`),
+    })),
+    elements,
+    // uns['cellucid']['computed'] once the tip of the branch is applied (its JSON text, parsed).
+    record: written.map(({ result }) => ({ id: result.id, method: result.method, recipe: result.recipe, keys: result.elements.map(element => `${element.slot}/${element.key}`) })),
+    recipe_only_notes: RECIPE_ONLY_NOTES,
+  };
 }
 
 /** What the first apply (the head) records, but for its time, version and package. */
@@ -890,7 +1165,8 @@ function headProvenance(sha, rows) {
 
 /**
  * The golden history as the writer takes it: the trackers (the model's
- * records), the values by hash, and the header, stamps and scope of its file.
+ * records), the values by hash, the header, stamps and scope of its file,
+ * and the computed results it carries (`computed`, with their reader).
  * The persistence tests write and read it (`tests/session-history-file.test.mjs`).
  */
 export async function goldenSession() {
@@ -913,7 +1189,7 @@ export async function goldenSession() {
   const scope = {
     trackers: trackers.map(tracker => tracker.id),
     branches: trackers.map(tracker => ({ tracker: tracker.id, branches: tracker.branches.map(branch => branch.id) })),
-    content: 'history', results: 'include', notes: true, chats: true, journal: true, times: 'exact', source: 'full',
+    content: 'history', results: 'include', intermediates: 'include', notes: true, chats: true, journal: true, times: 'exact', source: 'full',
   };
   const header = {
     createdAt: '2026-11-04T12:00:00.000Z',
@@ -923,13 +1199,18 @@ export async function goldenSession() {
     source: { kind: 'sample', dataset: DATASET_ID },
     requires: { obs: [], var: ['CD3E'] },
   };
-  validateSession({ ...header, app, actions, scope, cells: null, genes: null, activeTracker: T1, trackers });
-  return { trackers, activeTracker: T1, header, app, actions, scope, values: new Map(pool), catalog };
+  const history = { activeTracker: T1, trackers };
+  // What the file carries of its computed results, as its writer takes it (`history-file.js`).
+  const computed = await carriedComputed(namedComputed(history, hash => pool.get(hash), scope), await goldenComputedSource());
+  // The records, checked whole (what the file carries of the results is checked once its arrays are read).
+  validateSession({ ...header, app, actions, scope, cells: null, genes: null, computed: { results: [], scopes: {} }, activeTracker: T1, trackers });
+  return { trackers, activeTracker: T1, header, app, actions, scope, values: new Map(pool), catalog, computed };
 }
 
 /** The golden session file and its expected reading, made afresh (the same bytes every run). */
 export async function buildHistoryGolden() {
   const { trackers, header, app, actions, scope } = await goldenSession();
+  const golden = await goldenComputed();
   const [annotation, replay] = trackers;
   const file = await writeSession(trackers, { activeTracker: T1, header, app, actions, scope });
   const sha = createHash('sha256').update(file.bytes).digest('hex');
@@ -978,17 +1259,20 @@ export async function buildHistoryGolden() {
       { tracker: T1, branch: 'b0', text: methodsText(annotation, 'b0', app) },
       { tracker: T1, branch: 'b2', text: methodsText(annotation, 'b2', app) },
       { tracker: T1, branch: 'b3', text: methodsText(annotation, 'b3', app) },
+      { tracker: T1, branch: 'b5', text: methodsText(annotation, 'b5', app) },
     ],
     pseudocode: [
       { tracker: T1, branch: 'b0', text: pseudocodeText(annotation, 'b0', app) },
       { tracker: T1, branch: 'b3', text: pseudocodeText(annotation, 'b3', app) },
+      { tracker: T1, branch: 'b5', text: pseudocodeText(annotation, 'b5', app) },
       { tracker: T2, branch: 'b0', text: pseudocodeText(replay, 'b0', app) },
     ],
     apply: {
       presentation_note: PRESENTATION_NOTE,
-      sequence: plans(annotation),
+      sequence: plans(annotation, golden),
       provenance: null,
     },
+    computed: await computedExpected(golden),
   };
   expected.apply.provenance = headProvenance(sha, expected.apply.sequence[0].rows);
   const expectedText = `${JSON.stringify(expected, null, 2)}\n`;
@@ -1008,7 +1292,7 @@ export async function buildHistoryGoldenState() {
     snapshot: { dataset: active.dataset, activeTracker: session.activeTracker, trackers: session.trackers },
     shown: valuesAtStep(active.steps, active.headId), valueOf: hash => session.values.get(hash), choice: STATE_DEFAULTS,
     header: session.header, catalog, version: session.app.version, newTrackerId: () => 't-5a1e0000-0000-4000-8000-000000000001',
-    now: Date.parse(session.header.createdAt),
+    now: Date.parse(session.header.createdAt), computed: await goldenComputedSource(),
   });
   return new Uint8Array(await blob.arrayBuffer());
 }

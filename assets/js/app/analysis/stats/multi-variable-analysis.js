@@ -9,8 +9,8 @@
  * Designed for scientists who need deeper insights beyond single-variable comparisons.
  */
 
-import { getComputeManager } from '../compute/compute-manager.js';
-import { OperationType } from '../compute/operations.js';
+import { getComputeManager } from '../operations/compute-manager.js';
+import { OperationType } from '../operations/operations.js';
 import { formatCount, formatCountOf } from '../../../utils/format-units.js';
 import {
   createFrameThrottle,
@@ -20,18 +20,18 @@ import { GeneRoute } from '../data/gene-route.js';
 import { lowerBoundOf, sparseEntriesOf, splitColumnsByCellRanges } from '../../../data/gene-delivery.js';
 import { isFiniteNumber } from '../shared/number-utils.js';
 import { benjaminiHochbergTestable, bonferroniAdjusted } from './statistical-tests.js';
-import { selectSorted } from '../compute/math-utils.js';
+import { selectSorted } from '../operations/math-utils.js';
 import { sharedCellCount } from '../shared/page-overlap.js';
 import { cellsReadFor, describeGroupInGeneSample, fillUnread, geneSampleUse } from '../shared/gene-sample-cells.js';
 import { SignaturePageScorer } from './signature-score.js';
-import { ucellContextBytesPerCell } from '../compute/ucell.js';
+import { ucellContextBytesPerCell } from '../operations/ucell.js';
 import { pairedUnits, pseudobulkLimma, pseudobulkUnits, unitLibrarySizes } from './pseudobulk.js';
-import { runScale, taskTransform, withCellScale } from '../compute/task-values.js';
+import { runScale, taskTransform, withCellScale } from '../operations/task-values.js';
 import { moduleScoreControls } from './module-score.js';
-import { geneMomentsOf } from '../compute/operation-handlers.js';
+import { geneMomentsOf } from '../operations/operation-handlers.js';
 import { geneMomentsFor, momentsMatrixOf, momentsMean, momentsStd } from '../shared/gene-moments-cache.js';
 import { createRunTunerFor, runGeneStream, taskGenes, visitGeneColumnsHere } from '../shared/gene-stream-runner.js';
-import { ANALYSIS_CONTEXT_BYTES_PER_CELL, analysisRunBudgetBytes, getWorkerPool } from '../compute/worker-pool.js';
+import { ANALYSIS_CONTEXT_BYTES_PER_CELL, analysisRunBudgetBytes, getWorkerPool } from '../../worker-pool/worker-pool.js';
 import { SIGNATURE_METHODS } from '../options/signature-options.js';
 import { startMemoryTracking } from '../shared/memory-tracker.js';
 import { registerResidentHolder } from '../../../data/memory-budget.js';
@@ -1728,7 +1728,7 @@ export class MultiVariableAnalysis {
   }
 
   /**
-   * UCell scores (`compute/ucell.js`) of every set for the pages' cells, from
+   * UCell scores (`operations/ucell.js`) of every set for the pages' cells, from
    * a pass over every gene: the cells are split into one contiguous range
    * per analysis worker; each worker keeps its range's set-gene values and
    * counts (`ucellContextBytesPerCell` a cell), and each task's genes reach

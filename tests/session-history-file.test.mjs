@@ -17,7 +17,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { goldenSession } from '../scripts/generate-history-golden.mjs';
-import {
+import { computedOf,
   CHUNK_TEXT_CHARS, assembleHistory, assertHistoryManifest, openHistoryFile, readHistoryFile, readHistoryFileManifest,
   writeHistoryFile,
 } from '../assets/js/app/session/history-file.js';
@@ -275,6 +275,14 @@ test('a manifest that is not exactly a history is refused before any chunk is re
   }
   assert.deepEqual(assertHistoryManifest(structuredClone(manifest)), manifest);
   assert.deepEqual(await readHistoryFileManifest(await session.write()), manifest);
+  // Written here with no computed result named: the file holds no `computed`, as a file did before computed
+  // results existed, and reads as naming none; one that says so in full reads the same.
+  assert.equal(Object.hasOwn(manifest, 'computed'), false);
+  assert.deepEqual(computedOf(manifest), { results: [], scopes: {} });
+  assertHistoryManifest({ ...structuredClone(manifest), computed: { results: [], scopes: {} } });
+  // A file written before a share chose its intermediates says nothing of them, and is a session all the same.
+  const { intermediates: _left, ...before } = manifest.scope;
+  assertHistoryManifest({ ...structuredClone(manifest), scope: before });
 });
 
 test('the model\'s rules are the writer\'s and the reader\'s: a broken tree is refused, naming the rule', async () => {

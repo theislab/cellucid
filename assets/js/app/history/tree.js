@@ -271,19 +271,6 @@ export function redoTarget(tracker) {
   return ancestorAt(tracker, tip, depthOf(tracker, tracker.headId) + 1);
 }
 
-/** Every step below `stepId`, parents before children, oldest child first. */
-export function descendantsOf(tracker, stepId) {
-  const out = [];
-  const stack = [...stepOf(tracker, stepId).children].reverse();
-  while (stack.length > 0) {
-    const id = stack.pop();
-    const step = stepOf(tracker, id);
-    out.push(step);
-    for (let i = step.children.length - 1; i >= 0; i--) stack.push(step.children[i]);
-  }
-  return out;
-}
-
 /** The branches whose fork step is `stepId`. */
 export function branchesForkingAt(tracker, stepId) {
   const out = [];
@@ -317,6 +304,19 @@ export function referencedHashes(tracker, into = new Set()) {
 
 // ---------------------------------------------------------------------------
 // Changing (the history's operations call these; each keeps the indexes)
+
+/**
+ * Set a step's notes. A squashed step carries the notes of the steps it
+ * replaced among its own (`Squash.carried.notes`, by id): one taken away is
+ * carried no more, so the step never names a note it does not hold.
+ */
+export function setStepNotes(step, notes) {
+  step.notes = notes;
+  if (step.kind !== 'squashed') return;
+  const held = new Set(notes.map(note => note.id));
+  if (step.squashed.carried.notes.every(id => held.has(id))) return;
+  step.squashed = { ...step.squashed, carried: { ...step.squashed.carried, notes: step.squashed.carried.notes.filter(id => held.has(id)) } };
+}
 
 /** Add a recorded step below its parent (its record made by `model.js` `createStep`). */
 export function insertStep(tracker, step) {

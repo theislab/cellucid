@@ -51,6 +51,41 @@
       ],
       "type": "object"
     },
+    "AppliedComputed": {
+      "additionalProperties": false,
+      "description": "One computed result an apply or a copy wrote into an object, recorded in uns['cellucid']['computed'] (JSON text: a list of these; misc / metadata in R).",
+      "properties": {
+        "id": {
+          "description": "The SHA-256 of its recipe.",
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "keys": {
+          "description": "The elements of it the object holds, each as slot/key (obs/leiden, obsm/X_umap).",
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "method": {
+          "description": "The method that made it.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "recipe": {
+          "description": "Everything its values depend on: the method, its parameters, its inputs, the cells, the seed and the keys.",
+          "type": "object"
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "recipe",
+        "keys"
+      ],
+      "type": "object"
+    },
     "ApplyPlan": {
       "additionalProperties": false,
       "description": "What applying a step would change, written nowhere yet (a dry run).",
@@ -105,7 +140,7 @@
       "description": "One change an apply makes to an AnnData, a Seurat object or a SingleCellExperiment.",
       "properties": {
         "cells": {
-          "description": "The cells it marks or labels.",
+          "description": "The cells it marks or labels (a computed element: the cells it was computed on).",
           "minimum": 0,
           "type": [
             "integer",
@@ -124,6 +159,7 @@
           "description": "The state domain it comes from.",
           "enum": [
             "cells",
+            "computed",
             "mapping",
             "expression",
             "field-overlays",
@@ -152,6 +188,7 @@
         "kind": {
           "description": "What it is.",
           "enum": [
+            "computed",
             "user-field",
             "highlight",
             "column-renamed",
@@ -164,7 +201,7 @@
           ]
         },
         "name": {
-          "description": "The column, gene set or domain it writes or reports.",
+          "description": "The column, gene set or domain it writes or reports; a computed element as slot/key (obsm/X_umap).",
           "minLength": 1,
           "type": "string"
         },
@@ -539,6 +576,120 @@
       ],
       "type": "object"
     },
+    "ComputedCarried": {
+      "additionalProperties": false,
+      "description": "The computed results a session file names (manifest.computed), beside its history: their values travel as array chunks, never inside a state value.",
+      "properties": {
+        "results": {
+          "description": "Every result a state value of the file mounts, by id.",
+          "items": {
+            "$ref": "#/$defs/ComputedResult"
+          },
+          "type": "array"
+        },
+        "scopes": {
+          "description": "The cells of every scope a recipe of the file names: the scope's digest to the digest of an array chunk (a Uint32Array of ascending original positions).",
+          "type": "object"
+        }
+      },
+      "required": [
+        "results",
+        "scopes"
+      ],
+      "type": "object"
+    },
+    "ComputedElement": {
+      "additionalProperties": false,
+      "description": "One element of a computed result a session file names, with its values when the file carries them: on the rows of the result's scope (the cells it was computed on, in ascending original position).",
+      "properties": {
+        "arrays": {
+          "description": "Its arrays by part (codes, values, mask, indptr, indices, data, or the path of one inside an uns record), each the digest of an array chunk of the file. Null when the file does not carry its values.",
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "key": {
+          "description": "Its key there.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "literals": {
+          "description": "What it is beside its arrays: its form (column, array, sparse or value) and what that form names (a column's kind, categories and order; an array's shape; a sparse matrix's format and shape; an uns record's JSON, an array inside it named {$part, shape} and a sparse matrix {$sparse, format, shape}). Null when the file does not carry its values.",
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "modality": {
+          "description": "The modality a var or varm element is of; null otherwise.",
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "role": {
+          "description": "final: a person asked for it; intermediate: computed on the way.",
+          "enum": [
+            "final",
+            "intermediate"
+          ]
+        },
+        "slot": {
+          "description": "Where it is in an AnnData.",
+          "enum": [
+            "obs",
+            "var",
+            "obsm",
+            "varm",
+            "obsp",
+            "uns"
+          ]
+        }
+      },
+      "required": [
+        "slot",
+        "key",
+        "modality",
+        "role",
+        "literals",
+        "arrays"
+      ],
+      "type": "object"
+    },
+    "ComputedResult": {
+      "additionalProperties": false,
+      "description": "One computed result the values of a session file name.",
+      "properties": {
+        "elements": {
+          "description": "Its elements: every one of them with its values, or (the file holds its recipe only, and it is computed again when its values are first needed) the ones the file's values mount, each without.",
+          "items": {
+            "$ref": "#/$defs/ComputedElement"
+          },
+          "type": "array"
+        },
+        "id": {
+          "description": "The SHA-256 of its recipe.",
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "scope": {
+          "description": "The digest of the cells it was computed on (a key of the file's scopes); null: every cell of the dataset.",
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "scope",
+        "elements"
+      ],
+      "type": "object"
+    },
     "DatasetIdentity": {
       "additionalProperties": false,
       "description": "The dataset a history is of.",
@@ -636,6 +787,11 @@
         },
         "colors": {
           "description": "The value hash of \"colors\".",
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "computed": {
+          "description": "The value hash of \"computed\".",
           "pattern": "^[0-9a-f]{64}$",
           "type": "string"
         },
@@ -1349,6 +1505,11 @@
           "pattern": "^[0-9a-f]{64}$",
           "type": "string"
         },
+        "computed": {
+          "description": "The value hash of \"computed\".",
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
         "expression": {
           "description": "The value hash of \"expression\".",
           "pattern": "^[0-9a-f]{64}$",
@@ -1643,6 +1804,13 @@
             "steps"
           ]
         },
+        "intermediates": {
+          "description": "recompute: the values of what was computed on the way to a result (a neighbor graph) are left out and computed again when first needed (always so for steps); include: kept. A file leaves it out for recompute, as every file written before it existed does.",
+          "enum": [
+            "recompute",
+            "include"
+          ]
+        },
         "journal": {
           "description": "Recently deleted included.",
           "type": "boolean"
@@ -1652,7 +1820,7 @@
           "type": "boolean"
         },
         "results": {
-          "description": "include: analysis results kept; recompute: left out, computed again on open from their recorded inputs (always so for steps).",
+          "description": "include: analysis results kept, and the values of the computed results a person asked for (a clustering, an embedding); recompute: left out, computed again on open from their recorded inputs (always so for steps).",
           "enum": [
             "include",
             "recompute"
@@ -1750,6 +1918,10 @@
             "null"
           ]
         },
+        "computed": {
+          "$ref": "#/$defs/ComputedCarried",
+          "description": "The computed results its values name, with the values it carries of them."
+        },
         "createdAt": {
           "description": "Canonical ISO time of the save.",
           "minLength": 1,
@@ -1799,6 +1971,7 @@
         "requires",
         "cells",
         "genes",
+        "computed",
         "activeTracker",
         "trackers"
       ],
@@ -1819,6 +1992,7 @@
         "kind": {
           "description": "What it is.",
           "enum": [
+            "computed",
             "user-field",
             "highlight",
             "column-renamed",
@@ -2134,6 +2308,7 @@
           "items": {
             "enum": [
               "cells",
+              "computed",
               "mapping",
               "expression",
               "field-overlays",
@@ -2614,6 +2789,7 @@
   },
   "x-domains": [
     "cells",
+    "computed",
     "mapping",
     "expression",
     "field-overlays",
@@ -2695,6 +2871,7 @@
   },
   "x-readInputs": [
     "cells",
+    "computed",
     "mapping",
     "expression",
     "field-overlays",

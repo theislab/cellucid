@@ -39,7 +39,7 @@ export const SIGNATURE_OPTIONS = defineOptions({
       defaultText: 'One empty set',
     },
     {
-      key: 'groupBy', kind: 'select', label: 'Group by', tip: 'signature-group-by', group: 'essentials',
+      key: 'groupBy', kind: 'select', names: 'obs', label: 'Group by', tip: 'signature-group-by', group: 'essentials',
       means: 'empty: the highlight pages chosen; or a categorical field: each of its categories scored and compared, no highlight page needed',
       default: '',
       defaultText: 'Pages (the highlight pages chosen)',

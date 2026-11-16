@@ -39,7 +39,7 @@
  * @module session/published-default
  */
 
-import { readHistoryFile, valuesAtStep, writeHistoryFile } from './history-file.js';
+import { computedOf, readHistoryFile, valuesAtStep, writeHistoryFile } from './history-file.js';
 import { assertDatasetFingerprint } from './session-context.js';
 import { domainDescription } from '../actions/domains.js';
 import { FIRST_BRANCH_ID, ROOT_STEP_ID, createBy, createTracker } from '../history/model.js';
@@ -53,10 +53,14 @@ export const STARTING_VIEW_CONTENT_DOMAINS = Object.freeze([
  * The domains a starting view does not hold: which cells are open (the
  * person's or the link's choice; a starting view applies to any subsample of
  * its dataset), the Expression values the genes are shown in (the person's
- * setting, as stored until they choose: `app/state/domains/expression.js`)
- * and the person's own workspace.
+ * setting, as stored until they choose: `app/state/domains/expression.js`),
+ * the person's own workspace, and what was computed in the browser: a
+ * starting view is a view of the file as published, and opening a published
+ * dataset never starts a computation. So a starting view names no computed
+ * result (`manifest.computed`), and none of its values names a computed
+ * array ({@link computedArraysNamed}).
  */
-export const STARTING_VIEW_OMITTED_DOMAINS = Object.freeze(['cells', 'expression', 'layout']);
+export const STARTING_VIEW_OMITTED_DOMAINS = Object.freeze(['cells', 'expression', 'layout', 'computed']);
 
 /**
  * The settings a starting view holds but leaves as shown: the viewer's
@@ -113,6 +117,10 @@ export function assertPublishedDefaultProfile(manifest) {
   if (tracker.chats.length !== 0) throw refuse('it holds a conversation.');
   if (tracker.journal !== null) throw refuse('it holds Recently deleted.');
   if (manifest.chunks.some(chunk => chunk.priority !== 'eager')) throw refuse('it holds values beyond its one state.');
+  const computed = computedOf(manifest);
+  if (computed.results.length > 0 || Object.keys(computed.scopes).length > 0) {
+    throw refuse('it names computed results; a starting view shows what the file stores.');
+  }
   return manifest;
 }
 
@@ -189,6 +197,45 @@ function domainLabel(id) {
   return domainDescription(id).replace(/\.$/, '').toLowerCase();
 }
 
+/** The slots whose arrays a state's values name by key: a column, an embedding, a graph. */
+const NAMED_SLOTS = Object.freeze(['obs', 'obsm', 'obsp', 'var']);
+
+/**
+ * The computed arrays the values of a state name, each with the domains
+ * that name it: one walk of every value for the key of an element the
+ * `computed` value mounts, wherever a value holds it (an embedding a view
+ * shows, the mapped graph, the field a view is colored by or a filter reads,
+ * a column's colors, the field a highlight group was made from).
+ *
+ * @param {{results?: Array<{elements: Array<{slot: string, key: string}>}>}|null|undefined} computed - a `computed` state value
+ * @param {Record<string, unknown>} values - the other domains' values, by domain id
+ * @returns {Array<{slot: string, key: string, domains: string[]}>} in the order the results list them
+ */
+export function computedArraysNamed(computed, values) {
+  const arrays = new Map();
+  for (const result of computed?.results ?? []) {
+    for (const { slot, key } of result.elements) {
+      if (NAMED_SLOTS.includes(slot) && !arrays.has(key)) arrays.set(key, { slot, key, domains: [] });
+    }
+  }
+  if (arrays.size === 0) return [];
+  const walk = (node, domain) => {
+    if (typeof node === 'string') {
+      const named = arrays.get(node);
+      if (named !== undefined && !named.domains.includes(domain)) named.domains.push(domain);
+    } else if (Array.isArray(node)) {
+      for (const item of node) walk(item, domain);
+    } else if (node !== null && typeof node === 'object' && !ArrayBuffer.isView(node)) {
+      for (const [name, item] of Object.entries(node)) {
+        walk(name, domain);
+        walk(item, domain);
+      }
+    }
+  };
+  for (const [domain, value] of Object.entries(values)) walk(value, domain);
+  return [...arrays.values()].filter(named => named.domains.length > 0);
+}
+
 /**
  * Turn a Save of a dataset into its starting view, or refuse.
  *
@@ -214,6 +261,19 @@ export async function trimToPublishedDefault(source, publishedIdentity) {
   }
   const at = Date.parse(header.createdAt);
   const after = Object.fromEntries(Object.entries(headValues).filter(([id]) => !STARTING_VIEW_OMITTED_DOMAINS.includes(id)));
+  // What was computed in the capture is not published, so nothing published may show it.
+  const named = computedArraysNamed(
+    values.get(headValues.computed),
+    Object.fromEntries(Object.entries(after).map(([id, hash]) => [id, values.get(hash)])),
+  );
+  if (named.length > 0) {
+    const [first] = named;
+    throw new Error(
+      `Publishing would show ${named.map(({ slot, key }) => `${slot}['${key}']`).join(', ')}, computed in the capture `
+      + `(${first.slot}['${first.key}'] is named by ${first.domains.map(domainLabel).join('; ')}), and a starting view shows `
+      + 'what the file stores: choose stored data there, or undo the computation, then capture the view again.'
+    );
+  }
   const fingerprint = rebindPublishedDefaultFingerprint(header.datasetFingerprint, publishedIdentity);
   const view = createTracker({
     id: tracker.id,

@@ -10,6 +10,9 @@
  *   right after it (putting back what it replaces at once is work for
  *   nothing).
  * - A read stopped ends at once (it changes nothing; nothing waits for it).
+ * - A change whose result is prepared (`prepares`), stopped while its long
+ *   work runs, ends at once too: that work holds no state. Work that
+ *   finishes later all the same never lands.
  * - A change that keeps what it did when stopped (`keepsWhenStopped`: a
  *   camera path stays where the film stopped) answers and keeps its
  *   step; its implementation hears the signal and ends where it is.
@@ -42,6 +45,10 @@ const SLOW_LOOP = defineAction({
   type: 'slow.loop', title: 'Slow loop', summary: 'Starts work that goes on after it answers.', group: 'T', params: NONE,
   touches: ['filters'], reads: [], effect: 'state', describe: () => 'loop', code: () => 'loop()',
 });
+const SLOW_WORK = defineAction({
+  type: 'slow.work', title: 'Slow work', summary: 'Sets a after long work.', group: 'T', params: NUMBER,
+  touches: ['filters'], reads: ['colors'], effect: 'state', prepares: true, describe: p => `a = ${p.v}`, code: p => `work(${p.v})`,
+});
 const SLOW_READ = defineAction({
   type: 'slow.read', title: 'Slow read', summary: 'Reads a, slowly.', group: 'T', params: NONE,
   reads: [], effect: 'read', describe: () => 'a', code: () => 'read()',
@@ -52,7 +59,7 @@ async function pageWithSlowActions() {
   const hold = deferred();
   const entered = [];
   const made = await makePage({
-    extra: [SLOW_SET, SLOW_PICK, SLOW_FILM, SLOW_LOOP, SLOW_READ],
+    extra: [SLOW_SET, SLOW_PICK, SLOW_FILM, SLOW_LOOP, SLOW_WORK, SLOW_READ],
     provide: (dispatcher, page) => {
       const slowly = async v => {
         page.state.a = v;
@@ -68,6 +75,14 @@ async function pageWithSlowActions() {
         page.state.a = 5;
         entered.shift()?.resolve();
         return new Promise(resolve => signal.addEventListener('abort', () => resolve({ ended: 'stopped', a: page.state.a }), { once: true }));
+      });
+      // Its long work waits on `hold` without looking at its signal, then answers.
+      dispatcher.provide('slow.work', ({ v }) => { page.state.a = v; }, {
+        plan: () => null,
+        prepare: async () => {
+          entered.shift()?.resolve();
+          await hold.promise;
+        },
       });
       dispatcher.provide('slow.read', async () => {
         entered.shift()?.resolve();
@@ -136,6 +151,23 @@ test('a read stopped ends at once, whatever its implementation waits for', async
   // Not released: the read ends without its handler.
   await assert.rejects(reading, error => error === reason && isCancellation(error));
   hold.resolve();
+});
+
+test('a change stopped while its long work runs ends at once, and work that finishes later never lands', async () => {
+  const { page, history, dispatcher, hold, inside } = await pageWithSlowActions();
+  const steps = history.active.steps.size;
+  const reached = inside();
+  const working = dispatcher.dispatch('slow.work', { v: 9 }, AGENT);
+  await reached;
+  const reason = cancelled('user', 'The person stopped Claude.');
+  assert.equal(dispatcher.stop({ turn: AGENT.turn }, reason), 1);
+  // Not released: it ends without its work.
+  await assert.rejects(working, error => error === reason && isCancellation(error));
+  hold.resolve();
+  await dispatcher.whenPrepared();
+  await dispatcher.idle();
+  assert.equal(page.state.a, 0, 'its handler never ran');
+  assert.equal(history.active.steps.size, steps, 'no step');
 });
 
 test('an action not stopped is untouched: its change and its step stay', async () => {

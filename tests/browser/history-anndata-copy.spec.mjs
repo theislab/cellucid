@@ -19,7 +19,10 @@
  * And a cancel while the copy's bytes are being written (its job's Cancel):
  * the file's writable is aborted, never closed, and nothing is said to be
  * saved. A MuData dataset is saved as a Cellucid-ready MuData, the
- * highlight on its global obs.
+ * highlight on its global obs. What Compute made (clusters and an embedding
+ * computed here by the real actions) is in the copy under its keys, value
+ * for value, with the record of each result, and nothing is computed for
+ * the copy.
  */
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
@@ -34,6 +37,9 @@ import { dismissWelcome } from './helpers/welcome.mjs';
 import { openPhoneSheet, openCollapsedPanels } from './helpers/panels.mjs';
 import { takeSteps, waitForHistory } from './helpers/state-history.mjs';
 import { chooseFiles } from './helpers/file-input.mjs';
+import { waitForPageAtRest, whenActionsDone } from './helpers/dataset-ready.mjs';
+import { installComputed } from './helpers/computed.mjs';
+import { copyElements, saveAnnDataCopy } from './helpers/anndata-copy-file.mjs';
 import { SKIP as PYTHON_SKIP, python } from '../helpers/anndata-copy-python.mjs';
 
 const DATASET_URL = `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=history-anndata-copy`;
@@ -323,4 +329,81 @@ test('a MuData dataset is saved as a Cellucid-ready MuData, the highlight on its
   } finally {
     for (const directory of made) await rm(directory, { recursive: true, force: true });
   }
+});
+
+test('what Compute made is in the copy under its keys, with the record of each result, and nothing is computed for the copy', async ({ page, browserName }) => {
+  const errors = observeProductErrors(page);
+  await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
+  await dismissWelcome(page);
+  await openCollapsedPanels(page);
+  // A file a person picks (300 cells; it stores a neighbor graph, `connectivities`).
+  await chooseFiles(page.locator('#user-data-file-input'), path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'data-mapping-full.h5ad'));
+  await page.waitForFunction(() => window._cellucidHistories?.current()?.dataset?.name === 'data-mapping-full' && window._cellucidHistories.current().active != null);
+  await whenActionsDone(page);
+  await waitForPageAtRest(page);
+  await installComputed(page);
+  // Clusters and an embedding computed from the file's own graph, and what the page holds of each.
+  const here = await page.evaluate(async () => {
+    const { getActions } = await import('/assets/js/app/actions/index.js');
+    const leiden = (await getActions().dispatch('compute.leiden', { graph: 'connectivities' })).outcome;
+    const umap = (await getActions().dispatch('compute.umap', { graph: 'connectivities', maxiter: 30 })).outcome;
+    const adapter = window.computedSpec.adapter;
+    const keyIn = (outcome, slot) => outcome.arrays.find(array => array.slot === slot).key;
+    const column = await adapter.computedRead(leiden.result, { slot: 'obs', key: keyIn(leiden, 'obs'), modality: null });
+    const embedding = await adapter.computedRead(umap.result, { slot: 'obsm', key: keyIn(umap, 'obsm'), modality: null });
+    // What is computed from now on (a result finished with how it was made), counted.
+    window.computedFinished = 0;
+    const finish = adapter.computedFinish.bind(adapter);
+    adapter.computedFinish = (write, said) => {
+      if (said?.made !== undefined) window.computedFinished += 1;
+      return finish(write, said);
+    };
+    return {
+      leiden: { id: leiden.result, key: keyIn(leiden, 'obs'), record: keyIn(leiden, 'uns'), arrays: leiden.arrays, categories: column.literals.categories, codes: Array.from(column.parts.codes) },
+      umap: { id: umap.result, key: keyIn(umap, 'obsm'), record: keyIn(umap, 'uns'), arrays: umap.arrays, values: Array.from(embedding.parts.values) },
+    };
+  });
+  await whenActionsDone(page);
+
+  const bytes = await saveAnnDataCopy(page, browserName);
+  const copy = await page.evaluate(async ({ base64, leiden, umap }) => {
+    const { openDatasetStore } = await import('/assets/js/data/anndata/open.js');
+    const stored = Uint8Array.from(atob(base64), character => character.charCodeAt(0));
+    const { root } = await openDatasetStore({ source: { file: new File([stored], 'copy.zarr.zip') } }, { decodedChunkCacheBytes: 64 * 1024 * 1024 });
+    await root.load();
+    const obs = root.get('obs');
+    const position = obs.get('cellucid_original_position');
+    const order = position === null ? null : Array.from(await position.read(), Number);
+    const original = row => (order === null ? row : order[row]);
+    const column = obs.get(leiden);
+    const codes = Array.from(await column.get('codes').read(), Number);
+    const embedding = root.get(`obsm/${umap}`);
+    const coordinates = await embedding.read();
+    return {
+      encoding: column.attrs['encoding-type'],
+      categories: Array.from(await column.get('categories').read()),
+      // Each cell's cluster and coordinates, by original position.
+      codes: codes.reduce((out, code, row) => { out[original(row)] = code; return out; }, []),
+      shape: Array.from(embedding.shape),
+      values: codes.reduce((out, _code, row) => { out[original(row) * 2] = coordinates[row * 2]; out[original(row) * 2 + 1] = coordinates[row * 2 + 1]; return out; }, []),
+      record: JSON.parse(await root.get('uns/cellucid/computed').read()).map(({ id, method, keys }) => ({ id, method, keys })),
+      finished: window.computedFinished,
+    };
+  }, { base64: bytes.toString('base64'), leiden: here.leiden.key, umap: here.umap.key });
+  expect(copy.encoding).toBe('categorical');
+  expect(copy.categories).toEqual(here.leiden.categories);
+  expect(copy.codes).toEqual(here.leiden.codes);
+  expect(copy.shape).toEqual([300, 2]);
+  expect(copy.values).toEqual(here.umap.values);
+  // Each result written, with every element of it the file holds (its column or array, and its uns record).
+  const keysOf = result => result.arrays.map(array => `${array.slot}/${array.key}`).sort();
+  expect(copy.record.map(entry => ({ ...entry, keys: [...entry.keys].sort() })).sort((a, b) => (a.method < b.method ? -1 : 1))).toEqual([
+    { id: here.leiden.id, method: 'leiden', keys: keysOf(here.leiden) },
+    { id: here.umap.id, method: 'umap', keys: keysOf(here.umap) },
+  ]);
+  const [leidenRecord, umapRecord] = await copyElements(page, bytes, [{ slot: 'uns', key: here.leiden.record }, { slot: 'uns', key: here.umap.record }]);
+  expect(leidenRecord?.encoding).toBe('dict');
+  expect(umapRecord?.encoding).toBe('dict');
+  expect(copy.finished).toBe(0);
+  expect(errors).toEqual([]);
 });

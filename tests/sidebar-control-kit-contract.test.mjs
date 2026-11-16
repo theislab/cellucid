@@ -42,6 +42,27 @@ class FakeNode {
     return this.attributes.has(name) ? this.attributes.get(name) : null;
   }
 
+  removeAttribute(name) {
+    this.attributes.delete(name);
+  }
+
+  get parentNode() {
+    return this.parentElement;
+  }
+
+  after(node) {
+    const siblings = this.parentElement.children;
+    node.parentElement = this.parentElement;
+    siblings.splice(siblings.indexOf(this) + 1, 0, node);
+  }
+
+  remove() {
+    if (this.parentElement === null) return;
+    const siblings = this.parentElement.children;
+    siblings.splice(siblings.indexOf(this), 1);
+    this.parentElement = null;
+  }
+
   addEventListener(type, listener) {
     if (!this.listeners.has(type)) this.listeners.set(type, []);
     this.listeners.get(type).push(listener);
@@ -79,10 +100,13 @@ const {
   createIconButton,
   createListItem,
   createSegmented,
+  createSelect,
   createSliderField,
   createStatusLine,
   createSwitch,
-  ICONS
+  ICONS,
+  markMissingChoice,
+  missingChoiceLabel
 } = await import('../assets/js/app/ui/components/controls.js');
 
 test('counts, units and multipliers read one way everywhere', () => {
@@ -226,4 +250,31 @@ test('checkboxes, list rows and status lines are named and announced', () => {
   assert.equal(status.root.dataset.tone, 'danger');
   status.set('');
   assert.equal(status.root.hidden, false, 'an empty live region stays in the tree');
+});
+
+test('a select that holds a value its choices no longer offer says so in its option, is invalid and described by why, and is unmarked once it holds a choice again', () => {
+  const label = missingChoiceLabel('leiden');
+  assert.ok(label.startsWith('leiden') && label !== 'leiden', 'the option keeps the value and adds that it is missing');
+  const select = createSelect({ options: [{ value: 'cell_type', label: 'cell_type' }, { value: 'leiden', label, selected: true }] });
+  const field = createField({ label: 'Group by', control: select });
+  const notes = () => field.children.filter(child => child.className === 'sr-only');
+
+  markMissingChoice(select, true);
+  assert.equal(select.getAttribute('aria-invalid'), 'true');
+  assert.equal(notes().length, 1);
+  assert.equal(select.getAttribute('aria-describedby'), notes()[0].id);
+  assert.notEqual(notes()[0].textContent, '', 'the description says why');
+  assert.equal(field.children.indexOf(notes()[0]), field.children.indexOf(select) + 1, 'the description stands beside the select');
+
+  // Marked again while it is marked (its choices were listed again): still one description.
+  markMissingChoice(select, true);
+  assert.equal(notes().length, 1);
+
+  markMissingChoice(select, false);
+  assert.equal(select.getAttribute('aria-invalid'), null);
+  assert.equal(select.getAttribute('aria-describedby'), null);
+  assert.equal(notes().length, 0);
+  // A select never marked is left alone.
+  markMissingChoice(select, false);
+  assert.equal(select.getAttribute('aria-invalid'), null);
 });

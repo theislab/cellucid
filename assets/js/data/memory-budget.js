@@ -29,11 +29,11 @@
  *   the GPU, the colored field), a neighbor graph while a view shows its
  *   edges (`setWorkingSet('graph', bytes)`), what a worker builds while it
  *   builds it (a worker's `setWorkingSet` reaches the page, counted under the
- *   worker's name: the reader worker's `'graph build'`), the values the
- *   action history keeps for every step of the dataset shown
- *   (`setWorkingSet('history', bytes)`, `app/history/dataset-history.js`: the
- *   typed arrays of its value pool, each buffer once; the person's work,
- *   never evicted, held while the dataset is shown), and, where the browser can
+ *   worker's name: the reader worker's `'graph build'`), the values of
+ *   the action history that shown state uses: what is shown, the head's, work
+ *   under way (`setWorkingSet('history', bytes)`,
+ *   `app/history/dataset-history.js`: the typed arrays of its value pool that
+ *   stay in memory whatever the budgets, each buffer once), and, where the browser can
  *   measure the page (`measureUserAgentSpecificMemory`, cross-origin isolated
  *   pages only), what it uses beyond everything counted. The auto-fit sizes
  *   the open cells against the allowance (`anndata/subsample-plan.js`).
@@ -118,7 +118,7 @@ export const RESIDENCY_SHARES = Object.freeze({
    * stored entry), with the row pointers of the cell-major matrices it is
    * built from (8 bytes a stored row).
    */
-  columnIndex: 3 / 8,
+  columnIndex: 11 / 32,
   /** Decoded embedding positions of layouts no view shows. */
   positions: 1 / 8,
   /** Loaded but unused field arrays kept for fast re-selection. */
@@ -159,6 +159,14 @@ export const RESIDENCY_SHARES = Object.freeze({
   decodeWorkers: 1 / 32,
   /** Earlier selection steps a highlight tool can undo to (every tool together). */
   undoHistory: 1 / 32,
+  /**
+   * The typed arrays of the action history's steps that no shown state uses
+   * (`app/history/value-pool.js`): beyond this they live in the browser's
+   * storage, least recently used first, and are read back when a move needs
+   * them. Where storage takes none (no storage, no room, a refused write)
+   * they stay in memory, counted here, over the budget.
+   */
+  history: 1 / 32,
 });
 
 /**
@@ -167,8 +175,10 @@ export const RESIDENCY_SHARES = Object.freeze({
  * decode workers started again; cached copies are read again from the
  * reader; analysis values and unshown layouts are read and decoded again; a
  * latent hold is a pass over a latent space; a gene-column index a pass over
- * the matrix. Selection undo steps are the person's work: kept to their
- * budget, never released on their own.
+ * the matrix. Selection undo steps and the history's arrays are the person's
+ * work: kept to their budgets, never released on their own (the history's
+ * leave memory only once a write to storage is confirmed, which a page going
+ * away cannot wait for).
  */
 export const RELEASE_ORDER = Object.freeze([
   'decodedBlocks',
@@ -182,12 +192,13 @@ export const RELEASE_ORDER = Object.freeze([
   'latentHold',
   'columnIndex',
   'undoHistory',
+  'history',
 ]);
 
 /** The shares each release level empties (`releaseResidentMemory`). */
 const RELEASE_LEVELS = Object.freeze({
-  caches: Object.freeze(RELEASE_ORDER.filter(name => name !== 'columnIndex' && name !== 'undoHistory')),
-  all: Object.freeze(RELEASE_ORDER.filter(name => name !== 'undoHistory')),
+  caches: Object.freeze(RELEASE_ORDER.filter(name => name !== 'columnIndex' && name !== 'undoHistory' && name !== 'history')),
+  all: Object.freeze(RELEASE_ORDER.filter(name => name !== 'undoHistory' && name !== 'history')),
 });
 
 if (RELEASE_ORDER.length !== Object.keys(RESIDENCY_SHARES).length ||
@@ -839,6 +850,29 @@ export function receiveMemoryMessage(message) {
 
 let measuring = false;
 
+/** Holds on the measurement (`holdMeasuredSamples`) not yet released. */
+let sampleHolds = 0;
+
+/**
+ * Take no measurement of the page's memory until the hold is released: the
+ * browser counts a buffer shared with workers once in every thread that
+ * holds it, so while a computation's shared memory lives the measurement
+ * would count it several times over and every cache would be trimmed for
+ * memory nothing uses (measured: 27_decisions_memory_model.md). What is
+ * counted stands meanwhile.
+ *
+ * @returns {() => void} Release the hold (once)
+ */
+export function holdMeasuredSamples() {
+  sampleHolds++;
+  let held = true;
+  return () => {
+    if (!held) return;
+    held = false;
+    sampleHolds--;
+  };
+}
+
 /**
  * Where the browser measures the page's own memory
  * (`performance.measureUserAgentSpecificMemory`, which exists only in
@@ -855,7 +889,7 @@ let measuring = false;
  */
 async function sampleMeasuredMemory() {
   const measure = globalThis.performance?.measureUserAgentSpecificMemory;
-  if (handed !== null || measuring || globalThis.crossOriginIsolated !== true || typeof measure !== 'function') return;
+  if (handed !== null || measuring || sampleHolds > 0 || globalThis.crossOriginIsolated !== true || typeof measure !== 'function') return;
   measuring = true;
   let measured;
   try {
@@ -865,7 +899,8 @@ async function sampleMeasuredMemory() {
   } finally {
     measuring = false;
   }
-  if (!Number.isFinite(measured)) return;
+  // A hold taken while the browser measured: what it counted then is not what is held now.
+  if (!Number.isFinite(measured) || sampleHolds > 0) return;
   const counted = workingSetBytes() - (workingSet.get('unaccounted') ?? 0) + heldBytes();
   setWorkingSet('unaccounted', Math.max(0, measured - counted));
 }
@@ -923,6 +958,7 @@ export function resetMemoryModel() {
   workerParts.clear();
   connections.clear();
   reporter = null;
+  sampleHolds = 0;
   changeListeners.clear();
   releaseListeners.clear();
   heldListeners.clear();

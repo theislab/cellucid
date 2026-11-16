@@ -38,7 +38,7 @@ test('worker-summed density curves equal the one-thread curves bit for bit', asy
     ));
     const variableInfo = { key: 'S', name: 'S', kind: 'continuous' };
     const definition = (await import('/assets/js/app/analysis/plots/types/densityplot.js')).default;
-    const { getComputeManager } = await import('/assets/js/app/analysis/compute/compute-manager.js');
+    const { getComputeManager } = await import('/assets/js/app/analysis/operations/compute-manager.js');
     const manager = getComputeManager();
     const execute = manager.execute.bind(manager);
     let dispatched = 0;

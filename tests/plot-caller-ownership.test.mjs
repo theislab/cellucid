@@ -757,6 +757,8 @@ test('Detailed invalid and failed reruns retire preview and modal scientific sta
         comparisonModule: {},
         dataLayer: {},
       });
+      // Its row is open: a rerun starts only where the analysis can draw.
+      ui.isShown = () => true;
       ui._previewContainer = attachRoot(
         document,
         'analysis-preview-container',
@@ -843,6 +845,8 @@ test('Detailed stale failure is a cancel once a newer request starts', { concurr
       comparisonModule: {},
       dataLayer: {},
     });
+    // Its row is open: a run starts only where the analysis can draw.
+    ui.isShown = () => true;
     ui._previewContainer = attachRoot(
       document,
       'analysis-preview-container',

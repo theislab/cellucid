@@ -499,12 +499,31 @@ function requireCategoryPalette(palette, categories, key) {
 }
 
 /**
+ * How many categories a categorical field is listed with: the count of the
+ * categories it lists; without them, a whole number of zero or more (a
+ * stored dictionary's size, said by the store's metadata) or null (known
+ * once the field is loaded).
+ */
+function requireCategoryCount(categoryCount, categories, key) {
+  const said = categoryCount === null || (Number.isSafeInteger(categoryCount) && categoryCount >= 0);
+  if (!said || (Array.isArray(categories) && categoryCount !== categories.length)) {
+    throw new Error(
+      `Invalid obs field "${key}": categoryCount must be the number of the categories listed, or without them a whole number or null`
+    );
+  }
+}
+
+/**
  * Check the obs field list the adapter answers
  * (`BaseAnnDataAdapter.getObsFields`). A continuous field is `{key, kind:
  * 'continuous', fieldIndex, outlierQuantilesPath: null}`; a categorical
- * field is `{key, kind: 'category', fieldIndex, categories, codesDtype,
- * codesMissingValue, palette, discovered, outlierQuantilesPath}`, its
- * categories (and code width) null when they are found on first load,
+ * field is `{key, kind: 'category', fieldIndex, categories, categoryCount,
+ * codesDtype, codesMissingValue, palette, discovered,
+ * outlierQuantilesPath}`, its categories (and code width) null when they
+ * are found on first load, `categoryCount` how many categories it has as
+ * far as its metadata says before anything read it (the count of the
+ * categories listed; else the size of a stored dictionary, or null when
+ * that is known only once the field is loaded),
  * `discovered` whether they are the labels its open cells hold (a text or
  * boolean column, `discovered-categories.js`) rather than a stored
  * dictionary, its palette the RGB color
@@ -557,6 +576,7 @@ export function checkObsFields(list) {
       'kind',
       'fieldIndex',
       'categories',
+      'categoryCount',
       'codesDtype',
       'codesMissingValue',
       'palette',
@@ -568,9 +588,10 @@ export function checkObsFields(list) {
     }
     const key = validateFieldName(field.key, { names, label: 'obs field list' });
     const fieldIndex = requireFieldIndex(field.fieldIndex, `obs field "${key}"`);
-    const { categories, codesDtype, codesMissingValue, palette, discovered, outlierQuantilesPath } = field;
+    const { categories, categoryCount, codesDtype, codesMissingValue, palette, discovered, outlierQuantilesPath } = field;
     const storage = { categories, dtype: codesDtype, missingValue: codesMissingValue, fieldKey: key };
     if (!categoriesFoundOnLoad(storage)) validateCategoricalStorage(storage);
+    requireCategoryCount(categoryCount, categories, key);
     if (typeof discovered !== 'boolean') {
       throw new Error(`Invalid obs field "${key}": discovered must be a boolean`);
     }
@@ -589,6 +610,7 @@ export function checkObsFields(list) {
       kind: 'category',
       fieldIndex,
       categories,
+      categoryCount,
       codesDtype,
       codesMissingValue,
       palette,
@@ -618,6 +640,7 @@ function textColumnDescriptor(descriptor, field) {
     'kind',
     'fieldIndex',
     'categories',
+    'categoryCount',
     'codesDtype',
     'codesMissingValue',
     'palette',
@@ -626,7 +649,7 @@ function textColumnDescriptor(descriptor, field) {
   ], 'text obs field');
   if (
     descriptor.kind !== 'category' || descriptor.key !== field.key || descriptor.fieldIndex !== field.fieldIndex ||
-    descriptor.discovered !== true || descriptor.categories !== null || descriptor.palette !== null
+    descriptor.discovered !== true || descriptor.categories !== null || descriptor.categoryCount !== null || descriptor.palette !== null
   ) {
     throw new Error(`Invalid field "${field.key}": a column read as text is listed as a text column of the same place`);
   }

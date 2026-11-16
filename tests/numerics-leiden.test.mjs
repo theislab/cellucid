@@ -1,0 +1,224 @@
+/**
+ * Leiden clusters (`assets/js/numerics/programs/leiden.js`): what the labels
+ * are, where `tests/numerics-programs.test.mjs` holds that they are the same
+ * bytes whoever computes them.
+ *
+ * - Graphs whose best clusters are known: cliques joined by one edge, a ring
+ *   of cliques at resolutions that join them all, keep each, and split each.
+ * - The quality the program reports is the modularity of its labels,
+ *   computed here from the definition.
+ * - On a graph of planted groups the clusters are as good as the references
+ *   available without GPL software: networkx's Louvain communities
+ *   (modularity, at three resolutions) and the planted groups themselves
+ *   (adjusted Rand index, beside Louvain's and scikit-learn's spectral
+ *   clustering's).
+ * - A ladder's clusters at a resolution are that resolution's clusters
+ *   alone; a subset's are its induced subgraph's; a vertex with no edge is
+ *   in no cluster; a vertex's own weight counts in the quality.
+ *
+ * References: `fixtures/numerics/graph-reference.json`
+ * (`scripts/generate-numerics-fixtures.py`).
+ */
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import { runInline } from '../assets/js/numerics/engine/inline.js';
+import { FUZZY_GRAPH } from '../assets/js/numerics/programs/fuzzy-graph.js';
+import { exampleGraph } from '../assets/js/numerics/programs/graph-input.js';
+import { LEIDEN } from '../assets/js/numerics/programs/leiden.js';
+import { NEIGHBOR_EXACT } from '../assets/js/numerics/programs/neighbor-exact.js';
+import { makeStream } from '../assets/js/numerics/rng.js';
+import { twin } from '../assets/js/numerics/wasm/neighbors-twin.js';
+import { adjustedRand, graphOfEdges, inducedGraph, modularityOf } from './helpers/cluster-quality.mjs';
+import { assertCostsRise, costOf, graphReference, unpacked } from './helpers/numerics-fixtures.mjs';
+
+const NONE = { selfWeight: new Float32Array(0), subset: new Int32Array(0) };
+
+/** The clusters of `graph` at `resolutions`; the run's labels cut into one array a resolution. */
+function clustersOf(graph, resolutions, { iterations = 2, seed = 0, selfWeight = NONE.selfWeight, subset = null } = {}) {
+  const { outputs, summary } = runInline(LEIDEN, {
+    params: { resolutions, iterations, randomness: 0.01, seed, subset: subset !== null },
+    inputs: { ...graph, selfWeight, subset: subset ?? NONE.subset },
+  });
+  const m = summary.vertices;
+  return { summary, labels: resolutions.map((_, at) => outputs.labels.subarray(at * m, (at + 1) * m)) };
+}
+
+/** Cliques of `size` vertices, clique c joined to the next by one edge (`ring`: the last to the first too). */
+function cliques(count, size, ring) {
+  const edges = [];
+  for (let c = 0; c < count; c++) {
+    for (let i = 0; i < size; i++) {
+      for (let j = i + 1; j < size; j++) edges.push([c * size + i, c * size + j, 1]);
+    }
+    if (c + 1 < count || (ring && count > 2)) edges.push([c * size + size - 1, ((c + 1) % count) * size, 1]);
+  }
+  return graphOfEdges(count * size, edges);
+}
+
+test('cliques joined by one edge are the clusters, the larger first', () => {
+  // A clique of 4 (vertices 0-3) and one of 6 (vertices 4-9), joined by the edge 3-4.
+  const edges = [[3, 4, 1]];
+  for (let i = 0; i < 4; i++) for (let j = i + 1; j < 4; j++) edges.push([i, j, 1]);
+  for (let i = 4; i < 10; i++) for (let j = i + 1; j < 10; j++) edges.push([i, j, 1]);
+  const { labels, summary } = clustersOf(graphOfEdges(10, edges), [1]);
+  assert.deepEqual([...labels[0]], [1, 1, 1, 1, 0, 0, 0, 0, 0, 0]);
+  assert.equal(summary.clusters0, 2);
+  // 2m = 44; inside 12 + 30; strengths 13 and 31: Q = 42/44 − (13² + 31²)/44².
+  assert.ok(Math.abs(summary.quality0 - (42 / 44 - (13 * 13 + 31 * 31) / (44 * 44))) < 1e-15);
+
+  // Two cliques of the same size: the one that holds the first vertex is 0.
+  const even = clustersOf(cliques(2, 5, false), [1]);
+  assert.deepEqual([...even.labels[0]], [0, 0, 0, 0, 0, 1, 1, 1, 1, 1]);
+});
+
+test('a ring of cliques: one cluster, the cliques, or every vertex, by the resolution', () => {
+  const ring = cliques(8, 5, true);
+  const { labels, summary } = clustersOf(ring, [0.02, 1, 20]);
+  assert.equal(summary.clusters0, 1, 'a low resolution joins the ring');
+  assert.ok(labels[0].every(label => label === 0));
+  assert.equal(summary.clusters1, 8, 'resolution 1 keeps each clique');
+  for (let vertex = 0; vertex < 40; vertex++) assert.equal(labels[1][vertex], Math.floor(vertex / 5));
+  assert.equal(summary.clusters2, 40, 'a high resolution leaves every vertex alone');
+  assert.deepEqual([...labels[2]], Array.from({ length: 40 }, (_, vertex) => vertex));
+  // The cliques at resolution 1: 2m = 176, 20 inside each clique, strength 22 each.
+  assert.ok(Math.abs(summary.quality1 - (160 / 176 - (8 * 22 * 22) / (176 * 176))) < 1e-15);
+});
+
+test('the reported quality is the modularity of the labels, on every example', () => {
+  for (const example of LEIDEN.examples) {
+    const inputs = example.inputs(makeStream(1));
+    const { outputs, summary } = runInline(LEIDEN, { params: example.params, inputs });
+    const n = inputs.indptr.length - 1;
+    const graph = { indptr: inputs.indptr, indices: inputs.indices.subarray(0, inputs.indptr[n]), data: inputs.data.subarray(0, inputs.indptr[n]) };
+    const scope = example.params.subset ? inputs.subset : Int32Array.from({ length: n }, (_, vertex) => vertex);
+    example.params.resolutions.forEach((resolution, at) => {
+      const ofGraph = new Int32Array(n).fill(-1);
+      const labels = outputs.labels.subarray(at * scope.length, (at + 1) * scope.length);
+      scope.forEach((vertex, p) => { ofGraph[vertex] = labels[p]; });
+      // Vertices outside the subset are not of its subgraph; inside it, a vertex with no edge has label −1.
+      const expected = modularityOf(example.params.subset ? withoutOutside(graph, scope) : graph, ofGraph, resolution, inputs.selfWeight.length > 0 ? inputs.selfWeight : null);
+      assert.ok(Math.abs(summary[`quality${at}`] - expected) < 1e-12, `${example.name}, resolution ${resolution}: ${summary[`quality${at}`]} is not ${expected}`);
+      assert.equal(summary[`clusters${at}`], new Set(labels.filter(label => label >= 0)).size);
+      assert.equal(summary.edgeless, labels.filter(label => label < 0).length);
+      // Labels by falling size.
+      const sizes = [];
+      for (const label of labels) if (label >= 0) sizes[label] = (sizes[label] ?? 0) + 1;
+      for (let label = 1; label < sizes.length; label++) assert.ok(sizes[label] <= sizes[label - 1], `${example.name}: label ${label} is no larger than the one before`);
+    });
+  }
+});
+
+/** `graph` with every entry to or from a vertex outside `scope` taken out. */
+function withoutOutside(graph, scope) {
+  const n = graph.indptr.length - 1;
+  const inside = new Uint8Array(n);
+  scope.forEach(vertex => { inside[vertex] = 1; });
+  const edges = [];
+  for (let i = 0; i < n; i++) {
+    for (let e = graph.indptr[i]; e < graph.indptr[i + 1]; e++) {
+      if (inside[i] && inside[graph.indices[e]] && graph.indices[e] > i) edges.push([i, graph.indices[e], graph.data[e]]);
+    }
+  }
+  return graphOfEdges(n, edges);
+}
+
+test('on planted groups the clusters are as good as Louvain\'s, and as true', () => {
+  const reference = graphReference().layout;
+  const latent = unpacked(reference.latent.values);
+  const planted = unpacked(reference.planted);
+  const k = reference.nNeighbors - 1;
+  const lists = runInline(NEIGHBOR_EXACT, { params: { d: reference.latent.d, k }, inputs: { latent }, kernels: twin }).outputs;
+  const { indptr, indices, data } = runInline(FUZZY_GRAPH, { params: { nNeighbors: reference.nNeighbors }, inputs: lists }).outputs;
+  const graph = { indptr, indices, data };
+
+  // The helpers themselves, against the libraries: scikit-learn's index and networkx's modularity of Louvain's labels.
+  for (const louvain of reference.louvain) {
+    const labels = unpacked(louvain.labels);
+    assert.ok(Math.abs(adjustedRand(planted, labels) - louvain.adjustedRand) < 1e-12, `the adjusted Rand index at resolution ${louvain.resolution}`);
+    assert.ok(Math.abs(modularityOf(graph, labels, louvain.resolution) - louvain.modularity) < 1e-5, `the modularity at resolution ${louvain.resolution}`);
+  }
+  assert.ok(Math.abs(adjustedRand(planted, unpacked(reference.spectral.labels)) - reference.spectral.adjustedRand) < 1e-12);
+
+  const resolutions = reference.louvain.map(({ resolution }) => resolution);
+  const { labels, summary } = clustersOf(graph, resolutions);
+  reference.louvain.forEach((louvain, at) => {
+    const quality = modularityOf(graph, labels[at], louvain.resolution);
+    assert.ok(Math.abs(summary[`quality${at}`] - quality) < 1e-12);
+    assert.ok(quality >= louvain.modularity - 0.002, `resolution ${louvain.resolution}: modularity ${quality.toFixed(4)} against Louvain's ${louvain.modularity.toFixed(4)}`);
+  });
+  const atOne = resolutions.indexOf(1);
+  const found = adjustedRand(planted, labels[atOne]);
+  assert.ok(
+    found >= reference.louvain[atOne].adjustedRand - 0.02,
+    `adjusted Rand index ${found.toFixed(4)} with the planted groups, against Louvain's ${reference.louvain[atOne].adjustedRand.toFixed(4)} and spectral clustering's ${reference.spectral.adjustedRand.toFixed(4)}`
+  );
+});
+
+test('a resolution gives the same clusters alone and in a ladder', () => {
+  const graph = exampleGraph(makeStream(8), { n: 500, groups: 6, degree: 5 });
+  const ladder = clustersOf(graph, [0.4, 1, 1.7, 3], { seed: 9 });
+  [0.4, 1, 1.7, 3].forEach((resolution, at) => {
+    const alone = clustersOf(graph, [resolution], { seed: 9 });
+    assert.deepEqual(ladder.labels[at], alone.labels[0], `resolution ${resolution}`);
+    assert.equal(ladder.summary[`quality${at}`], alone.summary.quality0);
+  });
+});
+
+test('a subset is clustered as the subgraph it induces; a vertex with no edge in it is in no cluster', () => {
+  const graph = exampleGraph(makeStream(5), { n: 400, groups: 4, degree: 4 });
+  const n = 400;
+  const entries = { indptr: graph.indptr, indices: graph.indices.subarray(0, graph.indptr[n]), data: graph.data.subarray(0, graph.indptr[n]) };
+  // Two of the four groups, and a few vertices of a third whose neighbours are mostly outside.
+  const subset = Int32Array.from({ length: n }, (_, vertex) => vertex).filter(vertex => vertex % 4 < 2 || vertex % 44 === 3);
+  const ofSubset = clustersOf(graph, [1, 0.3], { subset });
+  const ofInduced = clustersOf(inducedGraph(entries, subset), [1, 0.3]);
+  assert.equal(ofSubset.summary.vertices, subset.length);
+  assert.deepEqual(ofSubset.labels, ofInduced.labels);
+  assert.deepEqual(ofSubset.summary, ofInduced.summary);
+  assert.ok(ofSubset.summary.edgeless > 0, 'the subset holds vertices with no edge inside it');
+  subset.forEach((vertex, p) => {
+    let edges = 0;
+    for (let e = graph.indptr[vertex]; e < graph.indptr[vertex + 1]; e++) if (subset.includes(graph.indices[e])) edges++;
+    assert.equal(ofSubset.labels[0][p] < 0, edges === 0, `vertex ${vertex}`);
+  });
+});
+
+test('a vertex\'s own weight counts in its strength and in the quality, and moves nothing by itself', () => {
+  const pair = cliques(2, 5, false);
+  // No weights of their own: the two cliques. A weight on every vertex changes each strength alike: the same clusters.
+  const even = clustersOf(pair, [1], { selfWeight: new Float32Array(10).fill(1.5) });
+  assert.deepEqual([...even.labels[0]], [0, 0, 0, 0, 0, 1, 1, 1, 1, 1]);
+  assert.ok(Math.abs(even.summary.quality0 - modularityOf(pair, even.labels[0], 1, new Float32Array(10).fill(1.5))) < 1e-15);
+  // One vertex whose own weight is most of the graph's: by chance alone it would hold most of every
+  // cluster's weight, so it is best left alone, and the reported quality says what that is worth.
+  const selfWeight = new Float32Array(10);
+  selfWeight[2] = 500;
+  const heavy = clustersOf(pair, [1], { selfWeight });
+  assert.equal(heavy.labels[0].filter(label => label === heavy.labels[0][2]).length, 1, 'the heavy vertex is alone');
+  const quality = modularityOf(pair, heavy.labels[0], 1, selfWeight);
+  assert.ok(Math.abs(heavy.summary.quality0 - quality) < 1e-15);
+  assert.ok(quality > modularityOf(pair, [0, 0, 0, 0, 0, 1, 1, 1, 1, 1], 1, selfWeight), 'which is worth more than the two cliques');
+});
+
+test('more iterations never lower the quality', () => {
+  const graph = exampleGraph(makeStream(21), { n: 600, groups: 7, degree: 5 });
+  let before = -Infinity;
+  for (const iterations of [1, 2, 4]) {
+    const { summary } = clustersOf(graph, [1], { iterations });
+    assert.ok(summary.quality0 >= before - 1e-12, `${iterations} iterations: ${summary.quality0} after ${before}`);
+    before = summary.quality0;
+  }
+});
+
+test('a share of the cells never costs more than a larger share, nor a subset more than the whole', () => {
+  const cells = 561947;
+  const params = { resolutions: [1], iterations: 2, randomness: 0.01, seed: 0, subset: false };
+  assertCostsRise([0.1, 0.25, 0.5, 1].map(share => {
+    const n = Math.round(cells * share);
+    return costOf(LEIDEN, params, { indptr: n + 1, indices: n * 28, data: n * 28, selfWeight: 0, subset: 0 });
+  }), 'leiden');
+  const whole = costOf(LEIDEN, params, { indptr: cells + 1, indices: cells * 28, data: cells * 28, selfWeight: 0, subset: 0 });
+  const part = costOf(LEIDEN, { ...params, subset: true }, { indptr: cells + 1, indices: cells * 28, data: cells * 28, selfWeight: 0, subset: 20000 });
+  assert.ok(part.work < whole.work && part.bytes <= whole.bytes);
+});

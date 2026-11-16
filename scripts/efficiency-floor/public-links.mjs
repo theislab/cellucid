@@ -368,6 +368,9 @@ async function runOne(entry, { share, genes, label, storage }) {
   // storage (on disk), one set of locks.
   Object.defineProperty(globalThis.navigator, 'storage', { value: disk.environment.navigator.storage, configurable: true });
   Object.defineProperty(globalThis.navigator, 'locks', { value: disk.environment.navigator.locks, configurable: true });
+  // With the IndexedDB of the same storage: the catalog of what is kept in it (`data/kept/catalog.js`).
+  globalThis.indexedDB = disk.environment.indexedDB;
+  globalThis.IDBKeyRange = disk.environment.IDBKeyRange;
   const storedAt = path.join(storage, 'local-storage.json');
   const memory = new Map(existsSync(storedAt) ? Object.entries(JSON.parse(readFileSync(storedAt, 'utf8'))) : []);
   const save = () => writeFileSync(storedAt, JSON.stringify(Object.fromEntries(memory)));

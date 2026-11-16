@@ -1,0 +1,68 @@
+{
+  "examples": [
+    {
+      "cells": [
+        0
+      ],
+      "dimensions": 2,
+      "key": "X_tsne",
+      "n_obs": 0,
+      "show": false,
+      "values": [
+        0
+      ]
+    }
+  ],
+  "params": {
+    "additionalProperties": false,
+    "properties": {
+      "cells": {
+        "items": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type": [
+          "array",
+          "null"
+        ],
+        "x-cells": true
+      },
+      "dimensions": {
+        "enum": [
+          2,
+          3
+        ],
+        "type": "integer"
+      },
+      "key": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "n_obs": {
+        "minimum": 0,
+        "type": "integer"
+      },
+      "show": {
+        "default": false,
+        "type": "boolean"
+      },
+      "values": {
+        "items": {
+          "type": "number"
+        },
+        "type": "array",
+        "x-values": true
+      }
+    },
+    "required": [
+      "key",
+      "n_obs",
+      "cells",
+      "dimensions",
+      "values"
+    ],
+    "type": "object"
+  },
+  "type": "embedding.push",
+  "version": 1
+}

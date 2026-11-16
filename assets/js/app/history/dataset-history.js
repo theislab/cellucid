@@ -17,9 +17,14 @@
  *   dataset read again on other cells is not another dataset: its history
  *   is kept (`dataset/reload.js`, `keepHistory`), since that reading is one of its
  *   steps (`cells.open`) or one of its steps shown (the `cells` domain).
- * - **Memory**: the bytes of the values the history keeps are part of the
- *   working set (`data/memory-budget.js`, part `'history'`): the person's
- *   work, never evicted, held while the dataset is shown.
+ * - **Memory**: the history's typed arrays that shown state uses are part of
+ *   the working set (`data/memory-budget.js`, part `'history'`); the rest
+ *   are a holder of the share `history`, kept in memory to its budget and
+ *   beyond it in this browser's storage (`value-pool.js`, over the saved
+ *   states' store: `autosave.js` `poolStorage`), read back when a move needs
+ *   them. Where storage takes none they stay in memory, counted. A retired
+ *   history's pool lets go of what storage kept for it once the autosave has
+ *   written what was left.
  * - **Saved states** (`savedStates`): the interface the State section calls
  *   (list, open, replay, rename, remove, save as, room), over `autosave.js`.
  * - **Replay** (`replay`): a saved history (a session file, a saved state), of
@@ -32,10 +37,11 @@
 
 import { getCurrentHistory, getSavedHistories, setCurrentHistory, setSavedHistories } from './current.js';
 import { createHistory } from './history.js';
+import { createValuePool } from './value-pool.js';
 import { readReplayPlan } from './replay.js';
 import {
   collectSavedStates, createAutosave, keepAsSavedState, keepSavedStatesWhenSpaceIsLow, listSavedStates, onSavedStatesChange,
-  openSavedState, removeSavedStates, renameSavedState, savedStatesStorage,
+  openSavedState, poolStorage, removeSavedStates, renameSavedState, savedStatesStorage,
 } from './autosave.js';
 import { defaultHistoryStore } from './autosave-store.js';
 import { historySettings, offDomainsOf, onHistorySettingsChange } from './history-settings.js';
@@ -46,7 +52,7 @@ import { appStamp } from '../session/app-stamp.js';
 import { pageVersion } from '../utils/page-version.js';
 import { getActionCatalog } from '../actions/index.js';
 import { PLACES, placePath } from '../ui/place-names.js';
-import { setWorkingSet } from '../../data/memory-budget.js';
+import { registerResidentHolder, residencyBudgetBytes, setWorkingSet } from '../../data/memory-budget.js';
 import { afterWelcome } from '../../utils/startup-sequence.js';
 import { NO_DATASET_OPEN, noDatasetOpenTo } from '../ui/no-dataset.js';
 
@@ -98,7 +104,9 @@ const CONTENT_EVENTS = new Set(['step', 'edited', 'replayed', 'tracker', 'chat',
 
 export function createDatasetHistories({
   dispatcher, domains, notifications, header, loadSavedHistory, openSavedState: openFromList,
-  store = defaultHistoryStore(), now = () => Date.now(), chrome = null, version = () => pageVersion(),
+  store = defaultHistoryStore(), now = () => Date.now(), chrome = null, version = () => pageVersion(), computedRefs = null,
+  locks = globalThis.navigator?.locks ?? null,
+  reapplyMs = () => null,
 }) {
   const pageChrome = () => chrome?.capture() ?? NO_PAGE_CHROME;
   /** What wrote a saved state: this page's version and catalog (null where the page names no version). */
@@ -118,8 +126,17 @@ export function createDatasetHistories({
    */
   const offerHolds = new Set();
 
+  /** What shown state uses of the history's arrays is drawn; the rest is the pool's own holder (`open`). */
   function accountMemory(history) {
-    setWorkingSet('history', history.destroyed ? 0 : history.pool.byteLength());
+    setWorkingSet('history', history.destroyed ? 0 : history.pool.inUseBytes());
+  }
+
+  function valuesLost() {
+    notifications.warning(
+      'This browser\'s stored data for Cellucid was cleared while this page was open, so earlier steps whose values were kept there can no longer be shown. '
+      + 'What is shown and the steps still in memory are unaffected; save a session file to keep them.',
+      { category: 'session', duration: 0 }
+    );
   }
 
   const stopSettings = onHistorySettingsChange(settings => {
@@ -218,7 +235,13 @@ export function createDatasetHistories({
      */
     open(dataset) {
       api.retire();
+      // Its arrays no shown state uses are kept in memory to the `history` share and beyond it in the saved
+      // states' store, held for this page (`autosave.js` `poolStorage`).
+      const pool = createValuePool({
+        storage: poolStorage(store, { locks }), budgetBytes: () => residencyBudgetBytes('history'), onLost: valuesLost,
+      });
       const history = createHistory({
+        pool,
         dispatcher, domains, dataset: { id: dataset.id, name: dataset.name, cellOrder: null },
         newTrackerId: () => `t-${createOpaqueId()}`, now,
         // `history.replay` reads a saved state of this browser.
@@ -227,6 +250,8 @@ export function createDatasetHistories({
         offDomains: () => offDomainsOf(historySettings()),
         recordNewTrackers: () => historySettings().recordNewDatasets,
         person: () => historySettings().personName,
+        // What applying a step again in its place costs, where its action says so (a computation's landing).
+        reapplyMs,
       });
       let pending = false;
       const stop = history.subscribe(() => {
@@ -244,7 +269,14 @@ export function createDatasetHistories({
         if (CONTENT_EVENTS.has(event?.kind) && current?.history === history) current.changes += 1;
       });
       const stopAccounting = current.stop;
-      current.stop = () => { stopCounting(); stopAccounting(); };
+      const stopHolding = registerResidentHolder('history', {
+        label: 'earlier history steps',
+        bytes: () => Math.max(0, pool.byteLength() - pool.inUseBytes()),
+        trim: budget => pool.trim(budget),
+      });
+      // Room made in storage (a saved state removed, here or in another tab) lets the pool write again.
+      const stopRoom = onSavedStatesChange(() => pool.retryWrites());
+      current.stop = () => { stopCounting(); stopAccounting(); stopHolding(); stopRoom(); };
       return history;
     },
     /**
@@ -276,9 +308,26 @@ export function createDatasetHistories({
         // Room was made (a removal anywhere): a later full storage is said again.
         onResume: () => { quotaSaid = false; },
       });
+      if (computedRefs !== null) {
+        // The computed results the history names are kept while it is open, and those its saved state keeps
+        // for as long as that is listed (`app/compute/refs.js`): told once the saved state is written.
+        let listed = null;
+        const savedId = async () => {
+          const id = owned.autosave?.entryId ?? null;
+          if (id === null || id === listed) return id;
+          if ((await listSavedStates(store)).some(state => state.id === id)) listed = id;
+          return listed === id ? id : null;
+        };
+        const following = computedRefs.follow(owned.history, { savedId });
+        const stopSaved = onSavedStatesChange(() => {
+          if ((owned.autosave?.entryId ?? null) !== listed) void following.sync();
+        });
+        const stopBefore = owned.stop;
+        owned.stop = () => { following.stop(); stopSaved(); stopBefore(); };
+      }
       if (!collected) {
         collected = true;
-        void collectSavedStates(store);
+        void collectSavedStates(store, { locks });
       }
       void offerToContinue(owned);
     },
@@ -291,7 +340,15 @@ export function createDatasetHistories({
       owned.stop();
       owned.history.destroy();
       setWorkingSet('history', 0);
-      return owned.autosave === null ? Promise.resolve() : owned.autosave.retire();
+      const { pool } = owned.history;
+      const written = owned.autosave === null ? Promise.resolve() : owned.autosave.retire();
+      // Once the autosave has written what was left (it relies on the arrays the pool keeps in the store), the
+      // pool keeps none; what no saved state names of them is removed then.
+      return written.finally(async () => {
+        const kept = pool.stats().heldInStorage > 0;
+        await pool.close();
+        if (kept) void collectSavedStates(store, { locks });
+      });
     },
     /** Write what changed now (the page is being left). */
     flush: () => current?.autosave?.flush() ?? Promise.resolve(),
@@ -432,11 +489,11 @@ export function createDatasetHistories({
           : String(name).trim();
         if (exact.length === 0) throw new TypeError('A saved state needs a name');
         const taken = await header();
-        // The values read across awaits stay readable while they are read (`value-pool.js` hold).
-        const unhold = history.pool.hold();
+        // The history whole, in memory while it is kept: an array its pool keeps in storage is read once for it.
+        const whole = await history.readWhole();
         try {
           const shared = await shareHistory({
-            snapshot: history.snapshot(), shown: history.shownHashes(), valueOf: hash => history.pool.get(hash),
+            snapshot: whole.snapshot, shown: history.shownHashes(), valueOf: whole.valueOf,
             choice: { ...SAVE_DEFAULTS, chats: true, content, results }, catalog: getActionCatalog(),
             newTrackerId: () => `t-${createOpaqueId()}`, now: at,
           });
@@ -447,9 +504,10 @@ export function createDatasetHistories({
             chrome: pageChrome(), app: await stamp(),
           }, store);
           if (shared.scope.content === 'history' && current === owned) api.markSaved();
+          if (computedRefs !== null && current === owned) void computedRefs.keep(saved.id, history, { content: shared.scope.content });
           return { ...saved, name: exact, content: shared.scope.content };
         } finally {
-          unhold();
+          whole.release();
         }
       },
       subscribe: listener => onSavedStatesChange(listener),

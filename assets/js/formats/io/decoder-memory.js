@@ -1,6 +1,8 @@
 /**
  * The decoders the probe decided on (`decoder-choice.js`), kept in this
- * browser so that only a first visit measures them.
+ * browser so that a visit decodes its first chunks with what the last one
+ * measured fastest. What is kept is a starting point: each visit measures
+ * the keys it meets again, once, while idle, and the record follows.
  *
  * - **Where**: IndexedDB, database `cellucid-decoders`, one record
  *   (`DECODER_MEMORY_KEY`): `{version, decided, at}`, `decided` the decoder
@@ -14,12 +16,14 @@
  *   measures again, and the record is replaced by the first decision made.
  * - **Read** once, by the thread that runs the decode pool, when the pool
  *   is made (`decode-pool.js`); until it is read the pool decodes with the
- *   priors and measures nothing. **Written** on each decision, merged into
- *   the record of the same version.
+ *   priors and measures nothing. **Written** on each decision (a first
+ *   measurement, or a kept one measured again), merged into the record of
+ *   the same version.
  * - A browser that keeps nothing (no IndexedDB, a private window that
  *   refuses it, an error) measures on every visit: keeping is a
- *   convenience, never required. The Stored dialog's Remove all forgets
- *   the record (`forgetDecoderDecisions`).
+ *   convenience, never required. The Stored dialog lists the record as a
+ *   row with its own Remove, and Remove all forgets it too
+ *   (`forgetDecoderDecisions`).
  *
  * @module formats/io/decoder-memory
  */

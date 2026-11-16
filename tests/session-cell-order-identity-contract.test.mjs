@@ -803,6 +803,75 @@ test('cellOrder.embedding names the live layout by obsm key and columns, whateve
   await assert.rejects(fingerprintOf(unnamed), /no AnnData obsm provenance/);
 });
 
+test('the cells are told by an embedding the file stores: a computed one shown in the live view is not part of the dataset\'s identity', async () => {
+  const shows = liveLayoutKey => makeDatasetState({ cellOrder: IDENTITY_ORDER, pages: emptyPages(), kind: 'anndata', liveLayoutKey });
+  const onStored = await fingerprintOf(shows('X_umap'));
+  // The live view shows columns of an array a computation made: the first enabled embedding the file stores is taken.
+  const onComputed = shows('X_pca:3,1');
+  onComputed.adoptComputedArrays({ obsm: ['X_pca'], obsp: [] });
+  const fingerprint = await fingerprintOf(onComputed);
+  assert.deepEqual(fingerprint.cellOrder, onStored.cellOrder, 'the same cell order as when the live view shows the stored embedding');
+  assert.deepEqual(fingerprint.cellOrder.embedding, { key: 'X_umap', columns: [0, 1] });
+  assert.equal(onComputed.dimensionManager.getViewLayout('live'), 'X_pca:3,1', 'the view goes on showing what it showed');
+  // The live view's own embedding when the file stores it, whatever else was computed.
+  const besides = shows('X_umap_3d');
+  besides.adoptComputedArrays({ obsm: ['X_pca'], obsp: ['connectivities'] });
+  assert.deepEqual((await fingerprintOf(besides)).cellOrder.embedding, { key: 'X_umap_3d', columns: [0, 1, 2] });
+  // Nothing stored is enabled: there is nothing to tell the cells by.
+  const none = shows('X_pca:3,1');
+  none.adoptComputedArrays({ obsm: ['X_pca', 'X_umap', 'X_umap_3d'], obsp: [] });
+  await assert.rejects(fingerprintOf(none), /needs one the file stores to tell its cells by/);
+});
+
+test('a key the session\'s own computed elements carry is not asked of the dataset it is opened on', async () => {
+  // Saved while a computed embedding, graph and latent space were mapped.
+  const source = makeDatasetState({
+    cellOrder: IDENTITY_ORDER, pages: emptyPages(), kind: 'anndata', liveLayoutKey: 'X_pca:3,1',
+    mapping: anndataMapping({ latent: 'X_pca', vectorFields: [{ key: 'velocity_pca', embedding: { key: 'X_pca', columns: [3, 1] } }, { key: 'velocity_umap', embedding: { key: 'X_umap', columns: [0, 1] } }] }),
+  });
+  source.adoptComputedArrays({ obsm: ['X_pca', 'velocity_pca'], obsp: ['connectivities'] });
+  const saved = await fingerprintOf(source);
+  assert.deepEqual(saved.cellOrder.embedding, { key: 'X_umap', columns: [0, 1] });
+
+  // The dataset as its file gives it: none of the computed arrays, and the mapping it opens with.
+  const opened = () => {
+    const state = makeDatasetState({
+      cellOrder: IDENTITY_ORDER, pages: emptyPages(), kind: 'anndata',
+      layouts: ANNDATA_LAYOUTS.filter(layout => layout.provenance.key !== 'X_pca'),
+      mapping: anndataMapping({ embeddings: anndataEmbeddings(['umap', 'umap3d'], { d2: 'umap', d3: 'umap3d' }), knn: null }),
+    });
+    const asked = [];
+    const lacks = new Set(['X_pca', 'velocity_pca', 'connectivities']);
+    state.describeEmbeddingRefusal = ref => {
+      asked.push(['embedding', ref.key]);
+      return lacks.has(ref.key) ? 'this dataset does not have' : null;
+    };
+    state.describeMappingChoiceRefusal = (group, value) => {
+      asked.push([group, value]);
+      const names = Array.isArray(value) ? value.flatMap(binding => [binding.key, binding.embedding.key]) : [value];
+      return names.some(name => lacks.has(name)) ? 'this dataset does not have' : null;
+    };
+    return { state, asked, ctx: { dataSourceManager: makeDataSourceManager(), state } };
+  };
+
+  // Without what the session carries, the first key the dataset lacks refuses it.
+  const bare = opened();
+  assert.match(await verifySessionFingerprint(bare.ctx, saved), /^This session shows obsm\['X_pca'\] columns \[3, 1\], which this dataset does not have\./);
+  // With it, the carried keys are the session's own; what it does not carry is still asked.
+  const computed = { results: [
+    { id: 'r1', elements: [{ slot: 'obsm', key: 'X_pca' }, { slot: 'obs', key: 'leiden' }] },
+    { id: 'r2', elements: [{ slot: 'obsp', key: 'connectivities' }, { slot: 'obsm', key: 'velocity_pca' }] },
+  ] };
+  const carrying = opened();
+  assert.equal(await verifySessionFingerprint(carrying.ctx, saved, { computed }), null);
+  assert.deepEqual(carrying.asked, [['vectorFields', [{ key: 'velocity_umap', embedding: { key: 'X_umap', columns: [0, 1] } }]]], 'only the vector field on stored arrays is asked');
+  // A carried graph does not excuse an embedding the session does not carry.
+  const partly = opened();
+  assert.match(await verifySessionFingerprint(partly.ctx, saved, { computed: { results: [computed.results[1]] } }), /^This session shows obsm\['X_pca'\]/);
+  const withoutGraph = opened();
+  assert.match(await verifySessionFingerprint(withoutGraph.ctx, saved, { computed: { results: [computed.results[0]] } }), /obsp\['connectivities'\] as its neighbor graph, which this dataset does not have/);
+});
+
 test('an AnnData session is verified on the obsm columns it names', async () => {
   const { bundle } = await captureSelectionBundle({
     kind: 'anndata',

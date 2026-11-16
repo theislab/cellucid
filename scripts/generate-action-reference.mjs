@@ -97,6 +97,8 @@ function typeWords(schema) {
       const keys = Object.keys(schema.properties ?? {});
       return keys.length === 0 ? 'object' : `object (${keys.map(code).join(', ')})`;
     }
+    // A string that names an array of the dataset says where that array is.
+    if (type === 'string' && typeof schema['x-array'] === 'string') return `string (a key of ${code(schema['x-array'])})`;
     return type;
   }).join(' or ');
 }
@@ -128,7 +130,9 @@ function propertyRows(schema, { withRequired }) {
   const required = new Set(schema.required ?? []);
   return Object.entries(schema.properties ?? {}).map(([name, sub]) => {
     const notes = [];
-    if (typeof sub.description === 'string' && sub.description.trim().length > 0) notes.push(sentence(sub.description));
+    // A parameter whose words are said once to an agent (`x-doc`) has them here, for a person.
+    const words = sub.description ?? sub['x-doc'];
+    if (typeof words === 'string' && words.trim().length > 0) notes.push(sentence(words));
     const limits = limitSentence(sub);
     if (limits !== null) notes.push(limits);
     if (sub.default !== undefined) notes.push(`Default ${code(JSON.stringify(sub.default))}.`);
@@ -170,6 +174,7 @@ function actionSection(definition) {
   }
   if (definition.coalesce !== null) lines.push('- Repeated at once (a drag, a gesture), it is one step');
   if (definition.supersede) lines.push('- A newer one replaces one still running');
+  if (definition.prepares) lines.push('- Its result is prepared by long work that holds no state: other actions and the history go on meanwhile, and its step is recorded when the work ends');
   if (definition.keepsWhenStopped) lines.push('- Stopped (the person\'s Stop of an agent), it keeps what it did, as its step records');
   if (definition.rerun) lines.push('- Run again on a stale step (the State panel) brings its result up to date');
   lines.push('');

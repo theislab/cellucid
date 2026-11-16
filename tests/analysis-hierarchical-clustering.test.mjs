@@ -7,8 +7,8 @@ import {
   condensedRowRanges,
   dendrogramLeafOrder,
   pairwiseDistanceRows
-} from '../assets/js/app/analysis/compute/hierarchical-clustering.js';
-import { pearsonCorrelation } from '../assets/js/app/analysis/compute/math-utils.js';
+} from '../assets/js/app/analysis/operations/hierarchical-clustering.js';
+import { pearsonCorrelation } from '../assets/js/app/analysis/operations/math-utils.js';
 import { ClusteringEngine } from '../assets/js/app/analysis/genes-panel/clustering-engine.js';
 
 function lcg(seed) {

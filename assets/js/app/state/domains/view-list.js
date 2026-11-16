@@ -136,17 +136,30 @@ export function differingViews(current, target, same = sameValue) {
 }
 
 /**
- * The part of a per-view value (`{views: [...]}`) the view a step acted in
- * reads: its entry at the `focus` of `views` (the `views` value the step ran
- * with), or undefined when there is none. An owner's `readPart`
+ * Which part of a per-view value (`{views: [...]}`) a step read: the entry
+ * of the view it acted in, the `focus` of the `views` value it ran with
+ * (`{view}`, null when that value names none); the whole value when the
+ * views it ran with are not known. A per-view owner's `partRead`
  * (`actions/domains.js`): staleness compares this part, so keeping another
  * view or changing another view's state never makes a step stale.
  *
+ * @param {{views?: {focus?: number}|null}} of - the step's facts (`app/history/parts.js`)
+ * @returns {{view: number|null}|undefined}
+ */
+export function viewPartRead(of) {
+  if (of.views === undefined) return undefined;
+  const focus = of.views?.focus;
+  return { view: Number.isInteger(focus) ? focus : null };
+}
+
+/**
+ * That view's entry of a per-view value, or undefined when it has none. A
+ * per-view owner's `part`.
+ *
  * @param {{views?: unknown[]}|null|undefined} value
- * @param {{focus?: number}|null|undefined} views
+ * @param {{view: number|null}} which
  * @returns {unknown}
  */
-export function viewReadPart(value, views) {
-  const focus = views?.focus;
-  return Number.isInteger(focus) && Array.isArray(value?.views) ? value.views[focus] : undefined;
+export function viewPart(value, which) {
+  return which.view !== null && Array.isArray(value?.views) ? value.views[which.view] : undefined;
 }

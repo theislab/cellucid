@@ -61,7 +61,7 @@ function createHarness(pending) {
     error() {},
   };
   const button = { disabled: false, textContent: 'Run', dataset: {}, removeAttribute() {}, setAttribute() {} };
-  ui._runRow = { button, reason: { hidden: true, textContent: '' } };
+  ui._runRow = { button, reason: { root: { removeAttribute() {}, title: '' }, set() {} } };
   ui._runAnalysisImpl = () => pending.shift().promise;
   return { ui, button };
 }

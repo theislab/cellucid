@@ -17,6 +17,8 @@ function managerWith(uis, active) {
   const manager = Object.create(AnalysisUIManager.prototype);
   manager._uis = new Map(Object.entries(uis).map(([id, ui]) => [id, { ui, initialized: true }]));
   manager._activeMode = active;
+  // The highlight pages, as the manager asks which of them an analysis can still be given.
+  manager.dataLayer = { getPages: () => [], getCellCountForPageId: () => 0 };
   return manager;
 }
 

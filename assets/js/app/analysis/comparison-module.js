@@ -19,16 +19,11 @@ import { analysisViewSizes } from './shared/analysis-view-sizes.js';
 import { setOwnDataProperty } from '../../utils/exact-record.js';
 import { createGroup, createInfoTip } from '../ui/components/controls.js';
 
-// Import unified UI manager and analysis type factories
+// The analyses (the one registry), the accordion's rows made from it, and each analysis's UI factory
+import { ANALYSIS_MODES } from './options/analysis-modes.js';
+import { analysisRows, rowsOf } from './options/analysis-rows.js';
 import { createAnalysisUIManager } from './ui/analysis-ui-manager.js';
-import { createQuickInsights } from './ui/analysis-types/quick-insights-ui.js';
-import { createDetailedAnalysisUI } from './ui/analysis-types/detailed-analysis-ui.js';
-import { createCorrelationAnalysisUI } from './ui/analysis-types/correlation-analysis-ui.js';
-import { createDEAnalysisUI } from './ui/analysis-types/de-analysis-ui.js';
-import { createGeneSignatureUI } from './ui/analysis-types/gene-signature-ui.js';
-import { createGenesPanelUI } from './ui/analysis-types/genes-panel-ui.js';
-import { createCompositionUI } from './ui/analysis-types/composition-ui.js';
-import { createDotplotUI } from './ui/analysis-types/dotplot-ui.js';
+import { analysisFactoryOf } from './ui/analysis-types/factories.js';
 import { createAnalysisWindowManager } from './ui/analysis-window-manager.js';
 import { prefetchPlotly } from './plots/plotly-loader.js';
 
@@ -43,7 +38,7 @@ import './plots/types/heatmap.js';
 import './plots/types/volcanoplot.js';
 import './plots/types/scatterplot.js';
 import './plots/types/gene-heatmap.js';
-import { formatCountOf } from '../../utils/format-units.js';
+import { formatCount, formatCountOf } from '../../utils/format-units.js';
 import { isLeftOutResult } from './shared/analysis-result-session.js';
 import { failureDetails, sayFailure } from '../../utils/errors.js';
 import { isCancellation } from '../../utils/abort.js';
@@ -51,6 +46,22 @@ import { GeneUnavailableError, describeUnavailableGene } from '../utils/gene-loo
 import { promiseWithResolvers } from '../../utils/promise-resolvers.js';
 
 /** @typedef {import('./ui/analysis-ui-manager.js').AnalysisUIManager} AnalysisUIManager */
+/** @typedef {import('./options/analysis-rows.js').AnalysisRow} AnalysisRow */
+
+/**
+ * What draws a row of the accordion that is not an analysis (a Compute
+ * family, the Computed list). The row's header, its (i) and its open state
+ * are the accordion's; the renderer fills the region under the header.
+ *
+ * @typedef {object} AnalysisRowRenderer
+ * @property {(container: HTMLElement) => void} mount - Fill the row's region.
+ *   Called when the row first opens, and when it next opens after an `unmount`.
+ * @property {(inSight: boolean) => void} [shown] - The row opened (after
+ *   `mount`) or closed.
+ * @property {() => void} unmount - Let go of what `mount` made: the open
+ *   dataset is being replaced, the renderer is taken away, or the panel is
+ *   leaving. The region is emptied after it.
+ */
 
 /**
  * Comparison Module class
@@ -85,10 +96,20 @@ export class ComparisonModule {
    * @param {Object} options
    * @param {Object} options.state - DataState instance
    * @param {HTMLElement} options.container - Container element
+   * @param {(geneKey: string) => Promise<void>} options.colorByGene - The sidebar gene selector's
+   * @param {readonly import('./options/analysis-rows.js').AnalysisRowSection[]} [options.rows] -
+   *   The accordion's sections (`analysisRows(...)`); left out, the analyses alone.
    */
   constructor(options) {
     this.state = options.state;
     this.container = options.container;
+    // The accordion's rows by id (`options/analysis-rows.js`), and what
+    // draws each row that is not an analysis (`registerRowRenderer`).
+    this._rowSections = options.rows ?? analysisRows();
+    /** @type {Map<string, AnalysisRow>} */
+    this._rows = new Map(rowsOf(this._rowSections).map(row => [row.id, row]));
+    /** @type {Map<string, {renderer: AnalysisRowRenderer, mounted: boolean}>} */
+    this._rowRenderers = new Map();
     if (typeof options.colorByGene !== 'function') {
       throw new TypeError('The analysis module needs colorByGene(geneKey), the sidebar gene selector\'s');
     }
@@ -158,56 +179,18 @@ export class ComparisonModule {
       return;
     }
 
-    // Analysis type accordion (minimalist design). Each header is a native
-    // disclosure button; the copy action is its sibling rather than a button
-    // nested inside it, so both controls stay operable and announced.
-    // What each mode does is told by its (i), beside the title. The rows are
-    // grouped by what they are asked of: genes, cells, or a field to explore.
-    const ANALYSIS_SECTIONS = [
-      { title: 'Genes', modes: [
-        { mode: 'genesPanel', title: 'Marker genes', tip: 'analysis-marker-genes' },
-        { mode: 'differential', title: 'Differential expression', tip: 'analysis-differential' },
-        { mode: 'dotplot', title: 'Dot plot', tip: 'analysis-dotplot' },
-        { mode: 'signature', title: 'Gene signature', tip: 'analysis-signature' },
-      ] },
-      { title: 'Cells', modes: [
-        { mode: 'composition', title: 'Composition', tip: 'analysis-composition' },
-      ] },
-      { title: 'Explore', modes: [
-        { mode: 'simple', title: 'Quick', tip: 'analysis-quick' },
-        { mode: 'detailed', title: 'Detailed', tip: 'analysis-detailed' },
-        { mode: 'correlation', title: 'Correlation', tip: 'analysis-correlation' },
-      ] },
-    ];
-    const modeRow = ({ mode, title }) => `
-      <div class="disclosure analysis-mode" data-mode="${mode}">
-        <div class="disclosure-header-row">
-          <button type="button" id="analysis-header-${mode}" class="disclosure-header" aria-expanded="false" aria-controls="analysis-panel-${mode}">
-            <span class="disclosure-title">${title}</span>
-            <span class="disclosure-chevron" aria-hidden="true"></span>
-          </button>
-          <button type="button" class="analysis-mode-copy-btn accordion-copy-btn" aria-label="Copy ${title} analysis window" title="Copy ${title} analysis window"></button>
-        </div>
-        <div class="disclosure-content analysis-mode-content" id="analysis-panel-${mode}" data-mode="${mode}" role="region" aria-labelledby="analysis-header-${mode}" hidden></div>
-      </div>`;
+    // The accordion (minimalist design): the sections of the row registry,
+    // one disclosure a row, grouped by what the rows are asked of.
     this._modeToggleContainer = document.createElement('div');
     this._modeToggleContainer.className = 'analysis-mode-sections';
-    for (const section of ANALYSIS_SECTIONS) {
+    for (const section of this._rowSections) {
       const group = createGroup({ title: section.title });
       group.root.classList.add('analysis-mode-section');
       const list = document.createElement('div');
       list.className = 'disclosure-list analysis-mode-list';
-      list.innerHTML = section.modes.map(modeRow).join('');
+      for (const row of section.rows) list.appendChild(this._drawRow(row));
       group.body.appendChild(list);
       this._modeToggleContainer.appendChild(group.root);
-    }
-    for (const { mode, title, tip } of ANALYSIS_SECTIONS.flatMap(section => section.modes)) {
-      const row = this._modeToggleContainer.querySelector(
-        `.analysis-mode[data-mode="${mode}"] > .disclosure-header-row`
-      );
-      const info = createInfoTip({ tip, label: `About ${title.toLowerCase()} analysis` });
-      row.insertBefore(info.button, row.querySelector('.analysis-mode-copy-btn'));
-      row.after(info.popover);
     }
     accordionContent.appendChild(this._modeToggleContainer);
 
@@ -222,9 +205,9 @@ export class ComparisonModule {
         this._copyModeToWindow(copyBtn);
         return;
       }
-      // Only a mode's own header switches modes: the disclosures inside a
-      // mode's form (Clustering, for one) are headers too, and
-      // their clicks bubble through this list.
+      // Only a row's own header opens and closes it: the disclosures inside
+      // a row's form (Clustering, for one) are headers too, and their clicks
+      // bubble through this list.
       const header = target?.closest(
         '.analysis-mode > .disclosure-header-row > .disclosure-header'
       ) ?? null;
@@ -232,16 +215,16 @@ export class ComparisonModule {
       const item = header.closest('.analysis-mode');
       if (!item) return;
       this._setAnalysisMode(item.dataset.mode);
-      // The person opened (or closed) a mode: a step.
+      // The person opened (or closed) a row: a step.
       const open = this._getOpenMode();
       this.recordAnalysisChange(null, open === null ? 'close' : 'open', { mode: open ?? item.dataset.mode });
     });
 
-    // Build container map from accordion content areas
+    // The analyses' regions, by mode: where the UI manager makes each one.
     const containerMap = {};
-    this._modeToggleContainer.querySelectorAll('.analysis-mode-content').forEach(content => {
-      setOwnDataProperty(containerMap, content.dataset.mode, content);
-    });
+    for (const mode of ANALYSIS_MODES) {
+      setOwnDataProperty(containerMap, mode.id, this._rowRegion(mode.id));
+    }
 
     // Create unified UI manager with accordion containers
     this._uiManager = createAnalysisUIManager({
@@ -250,7 +233,7 @@ export class ComparisonModule {
       comparisonModule: this
     });
 
-    // Register all analysis types (unified - all treated equally)
+    // Every analysis of the registry, each made by its factory.
     this._registerAnalysisTypes();
 
     // Initialize containers for all types
@@ -331,28 +314,87 @@ export class ComparisonModule {
   }
 
   /**
-   * Register all analysis types with the UI manager
-   * All types are treated equally - no special handling per type
+   * One accordion row: a native disclosure button as its header, with the
+   * (i) that says what the row does and, for an analysis, the copy action as
+   * the header's siblings (never nested in it, so each control stays
+   * operable and announced), then the region the header shows and hides.
+   *
+   * @param {AnalysisRow} row
+   * @returns {HTMLDivElement}
+   * @private
+   */
+  _drawRow(row) {
+    const analysis = row.kind === 'analysis';
+    const item = document.createElement('div');
+    item.className = 'disclosure analysis-mode';
+    item.dataset.mode = row.id;
+
+    const headerRow = document.createElement('div');
+    headerRow.className = 'disclosure-header-row';
+    const header = document.createElement('button');
+    header.type = 'button';
+    header.id = `analysis-header-${row.id}`;
+    header.className = 'disclosure-header';
+    header.setAttribute('aria-expanded', 'false');
+    header.setAttribute('aria-controls', `analysis-panel-${row.id}`);
+    const title = document.createElement('span');
+    title.className = 'disclosure-title';
+    title.textContent = row.title;
+    const chevron = document.createElement('span');
+    chevron.className = 'disclosure-chevron';
+    chevron.setAttribute('aria-hidden', 'true');
+    header.append(title, chevron);
+    const about = row.title.toLowerCase();
+    const info = createInfoTip({ tip: row.tip, label: analysis ? `About ${about} analysis` : `About ${about}` });
+    headerRow.append(header, info.button);
+    if (analysis) {
+      // Only an analysis opens in a floating window.
+      const copy = document.createElement('button');
+      copy.type = 'button';
+      copy.className = 'analysis-mode-copy-btn accordion-copy-btn';
+      copy.setAttribute('aria-label', `Copy ${row.title} analysis window`);
+      copy.title = `Copy ${row.title} analysis window`;
+      headerRow.append(copy);
+    }
+
+    const region = document.createElement('div');
+    region.className = 'disclosure-content analysis-mode-content';
+    region.id = `analysis-panel-${row.id}`;
+    region.dataset.mode = row.id;
+    region.setAttribute('role', 'region');
+    region.setAttribute('aria-labelledby', header.id);
+    region.hidden = true;
+    // A renderer fills its region when the row opens, as an analysis does,
+    // so its controls are no part of the page's control inventory either
+    // (`AnalysisUIManager.initContainers` says why, and marks the analyses').
+    if (!analysis) region.setAttribute('data-state-serializer-skip', 'true');
+
+    item.append(headerRow, info.popover, region);
+    return item;
+  }
+
+  /**
+   * The region under a row's header.
+   * @param {string} rowId
+   * @returns {HTMLElement}
+   * @private
+   */
+  _rowRegion(rowId) {
+    return /** @type {HTMLElement} */ (this._modeToggleContainer.querySelector(`#analysis-panel-${rowId}`));
+  }
+
+  /**
+   * Register every analysis of the registry with the UI manager, each with
+   * the factory that draws it (an analysis without one is refused by name).
    * @private
    */
   _registerAnalysisTypes() {
-    // Quick Insights (simple mode)
-    this._uiManager.register({
-      id: 'simple',
-      name: 'Quick',
-      factory: createQuickInsights,
-      minPages: 1,
-      maxPages: null,
-      icon: 'bolt',
-      tooltip: 'Automatic insights for the active page'
-    });
-
-    // Detailed Analysis
-    this._uiManager.register({
-      id: 'detailed',
-      name: 'Detailed',
-      factory: createDetailedAnalysisUI,
-      factoryOptions: {
+    /**
+     * What the panel's own UI of an analysis is given beside the shared
+     * options (a window's copy takes no callback of the panel's).
+     */
+    const panelOptions = {
+      detailed: {
         onConfigChange: (config) => {
           const next = { ...this.currentConfig, ...config };
           if (Array.isArray(config?.pages)) {
@@ -361,78 +403,103 @@ export class ComparisonModule {
           }
           this.currentConfig = next;
         }
-      },
-      minPages: 1,
-      maxPages: null,
-      icon: 'settings',
-      tooltip: 'Full control over analysis options'
-    });
+      }
+    };
+    for (const mode of ANALYSIS_MODES) {
+      this._uiManager.register({
+        id: mode.id,
+        name: mode.title,
+        factory: analysisFactoryOf(mode),
+        factoryOptions: Object.hasOwn(panelOptions, mode.id) ? panelOptions[mode.id] : {}
+      });
+    }
+  }
 
-    // Correlation Analysis
-    this._uiManager.register({
-      id: 'correlation',
-      name: 'Correlation',
-      factory: createCorrelationAnalysisUI,
-      minPages: 1,
-      maxPages: null,
-      icon: 'scatter',
-      tooltip: 'Explore correlations between variables'
-    });
+  // ===========================================================================
+  // Rows that are not analyses
+  // ===========================================================================
 
-    // Differential Expression
-    this._uiManager.register({
-      id: 'differential',
-      name: 'Differential expression',
-      factory: createDEAnalysisUI,
-      minPages: 1,
-      maxPages: null, // User can select which 2 pages to compare from available pages
-      icon: 'bar-chart',
-      tooltip: 'Find differentially expressed genes'
-    });
+  /** The accordion's rows, in the order they are drawn. */
+  getRows() {
+    return rowsOf(this._rowSections);
+  }
 
-    // Gene Signature Score
-    this._uiManager.register({
-      id: 'signature',
-      name: 'Gene signature',
-      factory: createGeneSignatureUI,
-      minPages: 1,
-      maxPages: null,
-      icon: 'list',
-      tooltip: 'Compute gene signature scores'
-    });
+  /**
+   * Say how many things a row that is not an analysis holds, in its header
+   * ("Computed (3)"); null: its title alone. The header says it whether the
+   * row is open or closed, so it is told here and not by the row's renderer,
+   * which exists only once the row was opened.
+   *
+   * @param {string} rowId
+   * @param {number|null} count
+   */
+  setRowCount(rowId, count) {
+    const row = this._rows.get(rowId);
+    if (row === undefined || row.kind === 'analysis') throw new Error(`The Analysis accordion has no row "${rowId}" that counts what it holds`);
+    const title = this._modeToggleContainer?.querySelector(`#analysis-header-${rowId} .disclosure-title`);
+    if (title) title.textContent = count === null ? row.title : `${row.title} (${formatCount(count)})`;
+  }
 
-    // Marker Genes Panel
-    this._uiManager.register({
-      id: 'genesPanel',
-      name: 'Marker genes',
-      factory: createGenesPanelUI,
-      minPages: 1,
-      maxPages: null,
-      icon: 'grid',
-      tooltip: 'Discover and visualize marker genes across cell groups'
-    });
+  /**
+   * Give a row that is not an analysis what draws it. A row open already
+   * (a restored state opened it before its code arrived) is mounted at once.
+   *
+   * @param {string} rowId
+   * @param {AnalysisRowRenderer} renderer
+   * @returns {() => void} Takes the renderer away, unmounting what it mounted.
+   */
+  registerRowRenderer(rowId, renderer) {
+    const row = this._rows.get(rowId);
+    if (row === undefined) throw new Error(`The Analysis accordion has no row "${rowId}"`);
+    if (row.kind === 'analysis') {
+      throw new Error(`The row "${rowId}" is an analysis: its factory draws it (ui/analysis-types/factories.js)`);
+    }
+    if (typeof renderer?.mount !== 'function' || typeof renderer.unmount !== 'function'
+      || (renderer.shown !== undefined && typeof renderer.shown !== 'function')) {
+      throw new TypeError(`The renderer of the row "${rowId}" needs mount(container) and unmount(), and may have shown(inSight)`);
+    }
+    if (this._rowRenderers.has(rowId)) throw new Error(`The row "${rowId}" already has a renderer`);
+    const entry = { renderer, mounted: false };
+    this._rowRenderers.set(rowId, entry);
+    if (this._getOpenMode() === rowId) this._showRendererRow(rowId);
+    return () => {
+      if (this._rowRenderers.get(rowId) !== entry) return;
+      this._rowRenderers.delete(rowId);
+      this._unmountRow(rowId, entry);
+    };
+  }
 
-    // Dot plot
-    this._uiManager.register({
-      id: 'dotplot',
-      name: 'Dot plot',
-      factory: createDotplotUI,
-      minPages: 0,
-      maxPages: null,
-      icon: 'grid',
-      tooltip: 'Mean expression and fraction expressing of genes across groups'
-    });
+  /**
+   * A row a renderer draws came into sight: mounted first when it is not.
+   * A row whose renderer has not been registered yet shows its empty region
+   * until it is (`registerRowRenderer` mounts an open row).
+   * @param {string} rowId
+   * @private
+   */
+  _showRendererRow(rowId) {
+    const entry = this._rowRenderers.get(rowId);
+    if (entry === undefined) return;
+    if (!entry.mounted) {
+      entry.renderer.mount(this._rowRegion(rowId));
+      entry.mounted = true;
+    }
+    entry.renderer.shown?.(true);
+  }
 
-    // Composition
-    this._uiManager.register({
-      id: 'composition',
-      name: 'Composition',
-      factory: createCompositionUI,
-      minPages: 0,
-      maxPages: null,
-      icon: 'bar-chart',
-      tooltip: 'Cell-type proportions across samples and conditions'
-    });
+  /**
+   * Unmount a row's renderer and empty its region; nothing when it is not mounted.
+   * @param {string} rowId
+   * @param {{renderer: AnalysisRowRenderer, mounted: boolean}} entry
+   * @private
+   */
+  _unmountRow(rowId, entry) {
+    if (!entry.mounted) return;
+    entry.mounted = false;
+    try {
+      entry.renderer.unmount();
+    } finally {
+      this._rowRegion(rowId)?.replaceChildren();
+    }
   }
 
   /**
@@ -503,7 +570,7 @@ export class ComparisonModule {
   }
 
   /**
-   * Set the analysis mode with proper accordion toggle behavior
+   * Toggle a row of the accordion, an analysis or not
    *
    * Accordion behavior:
    * - Clicking a closed item opens it and closes all others
@@ -512,7 +579,7 @@ export class ComparisonModule {
    *
    * ARIA: Updates aria-expanded attributes for screen reader accessibility
    *
-   * @param {'simple'|'detailed'|'correlation'|'differential'|'signature'|'genesPanel'|'dotplot'|'composition'} mode
+   * @param {string} mode - A row's id (an analysis's mode id, or the id of a row a renderer draws)
    */
   _setAnalysisMode(mode) {
     const allItems = this._modeToggleContainer.querySelectorAll('.analysis-mode');
@@ -522,13 +589,23 @@ export class ComparisonModule {
 
     // IMPORTANT: Check if clicked item is ALREADY open BEFORE any DOM changes
     const isAlreadyOpen = clickedItem !== null && isModeItemOpen(clickedItem);
+    const openBefore = this._getOpenMode();
 
     // Close ALL accordion items: aria-expanded and the region's `hidden`
     // are the one record of the open state.
     allItems.forEach(item => setModeItemOpen(item, false));
+    // The row open until now closes either way (toggled, or replaced): a
+    // renderer's row is told so.
+    if (openBefore !== null) this._rowRenderers.get(openBefore)?.renderer.shown?.(false);
 
     // Toggle behavior: only open if it wasn't already open
-    if (!isAlreadyOpen && clickedItem) {
+    if (!isAlreadyOpen && clickedItem && this._rows.get(mode).kind !== 'analysis') {
+      // A row a renderer draws: no analysis is the active one while it is open.
+      setModeItemOpen(clickedItem, true);
+      this._analysisMode = null;
+      this._uiManager.clearActiveMode();
+      this._showRendererRow(mode);
+    } else if (!isAlreadyOpen && clickedItem) {
       setModeItemOpen(clickedItem, true);
       // Every analysis draws with Plotly: it loads while this one is set up.
       prefetchPlotly();
@@ -721,11 +798,13 @@ export class ComparisonModule {
   }
 
   /**
-   * A field was created, renamed, deleted or had its categories edited: every
-   * analysis offers the fields there are now, with their categories read
-   * again, in the panel and in every window.
+   * A field was created, renamed, deleted, replaced under its key or had its
+   * categories edited: what the data layer kept of the fields' values is let
+   * go, and every analysis offers the fields there are now, with their
+   * categories read again, in the panel and in every window.
    */
   onFieldsChanged() {
+    this.dataLayer.forgetObsFieldValues();
     this._uiManager.onFieldsChanged();
     this._analysisWindowManager.onFieldsChanged();
   }
@@ -779,17 +858,18 @@ export class ComparisonModule {
     this._changeRecorder?.(ui, kind, detail, options);
   }
 
-  /** The mode open in the panel, or null. */
+  /** The row open in the panel (an analysis's mode id, or the id of a row a renderer draws), or null. */
   getOpenMode() {
     return this._getOpenMode();
   }
 
-  /** Open a mode in the panel (no change when it is open). */
+  /** Open a row of the panel by its id (no change when it is open). */
   openMode(modeId) {
+    if (!this._rows.has(modeId)) throw new Error(`The Analysis accordion has no row "${modeId}"`);
     if (this._getOpenMode() !== modeId) this._setAnalysisMode(modeId);
   }
 
-  /** Close the mode open in the panel (no change when none is). */
+  /** Close the row open in the panel (no change when none is). */
   closeOpenMode() {
     const open = this._getOpenMode();
     if (open !== null) this._setAnalysisMode(open);
@@ -908,13 +988,23 @@ export class ComparisonModule {
         }
       }
     }
+    // The rows renderers drew leave with the panel.
+    const rowErrors = [];
+    for (const [rowId, entry] of this._rowRenderers) {
+      try {
+        this._unmountRow(rowId, entry);
+      } catch (error) {
+        rowErrors.push(error);
+      }
+    }
+    this._rowRenderers.clear();
     const windowManager = this._analysisWindowManager;
     const uiManager = this._uiManager;
     const dataLayer = this.dataLayer;
     const datasetResetTask = this._datasetResetPromise;
 
     this._destroyPromise = Promise.resolve().then(async () => {
-      const errors = [...stateSubscriptionErrors];
+      const errors = [...stateSubscriptionErrors, ...rowErrors];
 
       // A dataset reset owns both managers until it has fully settled. Retire
       // those managers only after that owner releases them; otherwise destroy()
@@ -1181,6 +1271,11 @@ export class ComparisonModule {
           managerTasks.push(closeTask);
         }
       }
+      // What a renderer drew is of the dataset that is leaving: its row,
+      // closed above, is mounted again when it next opens.
+      for (const [rowId, entry] of this._rowRenderers) {
+        runSynchronous(() => this._unmountRow(rowId, entry));
+      }
       // Window and expanded-view sizes belong to the dataset they were given on.
       runSynchronous(() => analysisViewSizes.clear());
       if (uiManager !== null && uiManager !== undefined) {
@@ -1344,7 +1439,8 @@ export class ComparisonModule {
   // ===========================================================================
 
   /**
-   * The docked mode whose row is open, or null when every row is closed.
+   * The id of the row that is open (an analysis's mode, or a row a renderer
+   * draws), or null when every row is closed.
    * @returns {string|null}
    * @private
    */
@@ -1357,7 +1453,7 @@ export class ComparisonModule {
   }
 
   /**
-   * The docked analysis panel for a session: which mode row is open, and for
+   * The docked analysis panel for a session: which row is open, and for
    * every mode created so far its settings (`ui.exportSettings()`) and result
    * (`ui.exportResult()`: null, or `{kind, version, payload}` of JSON values
    * and typed arrays; see shared/analysis-result-session.js). A mode never
@@ -1377,15 +1473,17 @@ export class ComparisonModule {
         result: ui.exportResult()
       });
     }
+    // An open row that is not an analysis is named by `openMode` alone: it
+    // holds no settings or result here.
     const openMode = this._getOpenMode();
-    if (openMode !== null && !Object.hasOwn(modes, openMode)) {
+    if (openMode !== null && this._rows.get(openMode).kind === 'analysis' && !Object.hasOwn(modes, openMode)) {
       throw new Error(`The open analysis mode "${openMode}" has no initialized panel`);
     }
     return { openMode, modes };
   }
 
   /**
-   * Restore `exportSessionState()` output: open the saved mode row the way a
+   * Restore `exportSessionState()` output: open the saved row the way a
    * click does (or close the open one), then for each mode apply its
    * settings and then its result (or the record of a result a shared
    * session left out). The value is checked whole before anything
@@ -1426,8 +1524,9 @@ export class ComparisonModule {
       }
     }
     const { openMode } = state;
-    if (openMode !== null && !Object.hasOwn(state.modes, openMode)) {
-      throw new TypeError('Analysis session openMode must be null or one of its modes');
+    const opensOtherRow = this._rows.has(openMode) && this._rows.get(openMode).kind !== 'analysis';
+    if (openMode !== null && !Object.hasOwn(state.modes, openMode) && !opensOtherRow) {
+      throw new TypeError('Analysis session openMode must be null, one of its modes, or a row of the panel that is not an analysis');
     }
 
     const currentOpenMode = this._getOpenMode();

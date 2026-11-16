@@ -1,6 +1,6 @@
 /**
  * Every sorted copy, order statistic and rank in the analysis layer comes from
- * the linear-time ordering kernels in compute/math-utils.js (radix sorting and
+ * the linear-time ordering kernels in operations/math-utils.js (radix sorting and
  * radix selection over order-preserving keys) instead of a comparison sort.
  * They must order exactly as the native numeric sort does — ascending, -0
  * before +0, NaN last — so every result built on them is the same number it
@@ -16,7 +16,7 @@ import {
   mannWhitneyU,
   selectSorted,
   sortedAscending
-} from '../assets/js/app/analysis/compute/math-utils.js';
+} from '../assets/js/app/analysis/operations/math-utils.js';
 import { kruskalWallis } from '../assets/js/app/analysis/stats/statistical-tests.js';
 
 function mulberry32(seed) {

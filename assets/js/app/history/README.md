@@ -26,17 +26,37 @@ generated from), and the history's core:
   refusal, a field that could not be read) gives no verdict, and whatever happens the state shown
   comes back before the scratch tracker goes; if it cannot, that tracker stays in use and says so,
   so what is shown and the tracker in use always agree. `api.active` is the live tracker,
-  read-only for every reader.
+  read-only for every reader. **An action that prepares** (`prepares`, `app/actions/dispatcher.js`)
+  is recorded in two parts: at its plan the recorder takes a reading (`recorder.reading`: the hash
+  of each declared input as shown then, narrowed to those the plan read, and the time; an agent's
+  turn the person left is refused there); when its result lands, `recorder.before` is given the
+  reading, so the step at the head as it is then holds the inputs it was planned on.
+  `recorder.release` closes a reading; until then its values stay in the pool, held one by one
+  with those of an action being recorded (`readByWork`), never by holding the pool. **A chain** of
+  required actions (`meta.chain`) is a step an action: consecutive ones on one branch by the
+  person are put in one group named by the action that required them (`chainStep`), and each
+  required step's label says what it was for. After every pass that puts domains back (`putBack`),
+  the owners restored are settled (`domains.settle`), after a failed pass too, and the domains
+  that follow a settled one are captured again (what an owner dropped at its settle may have been
+  named by a domain the pass did not put back). A step records, beside the inputs its action declares, each
+  domain whose value shown holds a stored array its parameters name (the owner's `holds`,
+  `actions/param-names.js` `arraysNamed`). `load` (a history in place of the one shown) ends the work planned in
+  the history it replaces as its trackers are replaced (`dispatcher.closePlanned`): a result planned
+  there never lands as a step of the loaded one.
 - `actions.js`: the history's own catalog actions (every `history.*` but methods, pseudocode,
   share, save and the saved-states list, which `persistence-actions.js` provides), each resolving its names and answering its
   result schema, and the estimates of the long ones; `delete-restore.js`: deleting steps (only the
-  steps whose touched domains, or whose inputs but for generated ids, changed are applied again)
-  and restoring from Recently deleted. Both take the history's context (`h`: its operations, and
+  steps whose touched domains, or whose inputs but for generated ids, changed are applied again;
+  a prepared step's inputs are the ones it recorded, and one that would need another action first
+  is kept, flagged)
+  and restoring from Recently deleted (a branch made main again is shown again when it was
+  archived since). Both take the history's context (`h`: its operations, and
   getters and setters of what it holds), never the page.
 - `branches.js`: names (unique by key, refused like ids), where a new step goes (a new branch when
   the head is not its branch's tip, the branch is locked, or "Branch here" is pending; an agent's
   is named after it), and the structural edits as pure changes: delete a branch (its own steps
-  after the last fork go; the shared ones join the oldest branch forking there), take steps out,
+  after the last fork go; the shared ones join the oldest branch forking there, and a turn that
+  went on across the join is put in one group, `groupTurnAcrossJoin`), take steps out,
   squash a run (the squashed step keeps the run's last id; notes and bookmarks carried), groups.
 - `journal.js`: every structural edit as the exact records it replaced and made (group edits as
   memberships); a restore puts them back exactly, as an entry of its own (tried on the records and
@@ -51,18 +71,48 @@ generated from), and the history's core:
 - `provenance.js`: what a step read (`Step.reads`: its result inputs, the catalog's `reads`), and
   which steps of any action are stale at the head, with their cause. The state its parameters'
   names resolve in is the action's `context`, never recorded, so a rename or a focus change never
-  marks a step stale.
+  marks a step stale. A prepared step read its inputs before it landed: one changed in between is
+  stale from the step that changed it ("… while this was computed"), looked for before the step;
+  an input a step itself changed is compared with the value it landed on and, from the value it
+  left, with the head. Every comparison is of the part the domain's owner names for the step
+  (`parts.js`: `partRead`, `partMade`, `part` of the owner contract; kept by the two hashes and
+  the part's key): a step stays looked at while the part it made is in the value shown, is stale
+  when the part it read changed, and its cause is the step since which that part has differed.
+  `delete-restore.js` asks the same of an input before it applies a step again, and the branch
+  delete's dry run counts a step that made a part as a result.
 - `search.js`: steps by words and filters (`stepMatches`, the one rule `history.search` and the
   State panel's search box apply). `describe.js`: `history.summary`, the paged
   `history.get`, `history.step`.
 - `replay.js`: a saved history's plan (a branch, main by default), the name mapping
   (`mapParams`, by the parameter schema: fields, genes, categories; `mappingWith`, the names a
-  report's "Use instead" chose added from the recorded ones), the report in words.
+  report's "Use instead" chose added from the recorded ones), the report in words. A step that
+  makes stored arrays names them in its outcome (`arraysOfOutcome`); where a replay makes them
+  under other keys, its later steps name those (`mappingWithArrays`: pairs `{slot, from, to}` in
+  the mapping the replay applies, worked out again by every replay and kept by none).
 
 Beside the core: the content-addressed pool of domain values (`value-pool.js`: SHA-256 of the
 canonical text, written in one synchronous pass after the arrays' digests; its byte count is a
 counter kept as values come and go; `bytesAdded` attributes it, on demand, to the parts
-`history.memoryParts()` names: "Highlights at step 31: 8 MB"), a value as a JSON skeleton plus the typed arrays it names
+`history.memoryParts()` names: "Highlights at step 31: 8 MB"). **The pool keeps every typed array
+once, by digest, in memory or in the browser's storage** (its second tier). An array a value or a
+step's parameters holds is the pool's; a step's record names its parameters' arrays by digest
+(`{"$array": "<digest>"}`: `keepParams` at recording, `fillParams` where an action runs from a
+step: a replay, Run again, a delete's re-apply, `history.paramsOf`). What shown state uses (what
+is shown, the head's values, a paused draft in use, work under way, a capture no record took yet,
+whatever is loaded) stays in memory; of the rest the pool keeps its budget's worth
+(`data/memory-budget.js`, the share `history`) and moves the least recently used to storage: the
+saved states' own store of arrays (`autosave.js` `poolStorage`, `autosave-store.js` store `held`,
+one holder a pool and an array, the pool alive while its page holds its Web Lock), one array a
+transaction, dropped from memory only once that transaction has committed. A value with an array
+out is kept as its **shape** (the value with each array named by digest, `shapeOf`): `pool.get`
+refuses it, `pool.load(hashes)` reads its arrays back (each checked against its digest) and holds
+them until released, and `pool.shape(hash)` is what every comparison reads (staleness by part, a
+delete's changed inputs, Verify's canonical hashes, a label's views), so none waits for storage.
+`history.valueAt` is the value whole (a promise), `history.shapeAt` and `shownShape` its structure
+at once, `history.readWhole()` the whole history in memory for a writer (a session file, a named
+save). Storage that is missing (no IndexedDB, no Web Locks), full or failing leaves arrays in
+memory, counted; an array storage lost refuses the move that needs it, in words, and what is shown
+stays. Also beside the core: a value as a JSON skeleton plus the typed arrays it names
 (`value-parts.js`: what the session file and the autosave store; `step-records.js`: which values a
 step names, every step of a tracker, a step and a journal entry as stored), the dataset's history from its
 opening to its replacement (`dataset-history.js`), the history kept in this browser and the saved
@@ -95,7 +145,8 @@ checked whole by its validator:
 - **Groups** (`Group`, ids `g<n>`, counter `nextGroup`): a named run of consecutive steps of one
   branch. The step names its group (`Step.group`) and the group lists no step, so a group costs the
   same whatever it spans and a deleted step leaves it consistent; it holds whole turns and no
-  group. Turns, replays and auto-folded runs stay display groups, not records.
+  group. Turns, replays and auto-folded runs stay display groups, not records; the person's own
+  chain of required actions is a record, made as its steps are recorded (`history.js`).
 - **The recording switch** (`Tracker.paused`: null while recording, else `{at, by, draft}`): who
   paused it and who acted meanwhile, and the draft of what differs from the head as value hashes,
   so the autosave keeps the work of a paused period across a crash (its values count as
@@ -122,7 +173,7 @@ checked whole by its validator:
   Only a broken structure, a cancellation or a replaced dataset ends a load whole. A move
   (undo, jump) stays whole: one refusal puts back what was shown.
 - Staleness (`provenance.js`) names each changed input with its own cause, and compares an input
-  held per view at the view the step acted in (the owner's `readPart`). A step that changed
+  held per view at the view the step acted in (the part its owner names, `parts.js`). A step that changed
   some views of several, not all, names them in its label (`labelWithViews`).
 - The value of a domain at a step is read from the path root → step (`valuesAt`); showing a step
   restores only the domains whose value differs.
@@ -161,12 +212,22 @@ checked whole by its validator:
   the store's writer check): a second tab continuing it opens a copy. A saved state removed while it
   is written is written whole again; a full storage pauses it and says so once, and any removal of
   saved states, in any tab, resumes it.
-- The pool's typed arrays are part of the working set (`data/memory-budget.js`, part `history`).
+- The pool's typed arrays that shown state uses are part of the working set
+  (`data/memory-budget.js`, part `history`); the others are a holder of the share `history`, in
+  memory to its budget and in storage beyond it. Nothing leaves memory before its write is
+  confirmed, and a removal of saved states, in any tab, never takes an array an open page's pool
+  holds (`autosave-store.js` `planCollect`); a page that is gone is found by its Web Lock and its
+  holders collected (`deadPools`).
+- A continued saved state reads only what its head shows: its other values and its steps'
+  parameters come as shapes, their arrays held where they are and checked when first read.
 
 **Tests:** `tests/history-anndata-copy.test.mjs` (the apply plan against the golden's), `tests/history-anndata-copy-save.test.mjs` (where the bytes go), `tests/history-v2-core.test.mjs`, `tests/history-tree-properties-*.test.mjs` (2,100
 seeded random operation sequences in three shards, `history-tree-properties.mjs`: every invariant
 after each operation, older restores, interleaved turns, two writers at once, loads beside, each
-step's before-values its parent's, no loose value in the pool), regressions by area
+step's before-values its parent's, no loose value in the pool), `tests/history-pool-storage.test.mjs` (the
+pool's two tiers: confirmation before a drop, refused writes, lost storage, two pages over one store,
+and a long day of edits, moves, a delete, Verify and a reload within the budget),
+`tests/browser/history-pool-storage.spec.mjs`, regressions by area
 (`tests/history-v2-concurrency`, `-restore`, `-turns`, `-paused`, `-replay-steps`, `-pool`,
 `-canonical`, `-derived-domains`, `-stale` `.test.mjs`, over `tests/history-fake-page.mjs`),
 `tests/session-selection-tool-contract.test.mjs` (page chrome), `tests/history-catalog-contract.test.mjs`,

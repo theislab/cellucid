@@ -1083,6 +1083,7 @@ test(
   async () => {
     const state = new EventEmitter();
     const comparison = Object.create(ComparisonModule.prototype);
+    comparison._rowRenderers = new Map();
     let highlightChanges = 0;
     let pageChanges = 0;
     comparison.state = state;
@@ -1134,6 +1135,7 @@ test(
     const embeddedDestruction = deferred();
     let dataLayerDestroyed = false;
     const comparison = Object.create(ComparisonModule.prototype);
+    comparison._rowRenderers = new Map();
     comparison._analysisWindowManager = {
       closeAll() {
         return windowsDestruction.promise;
@@ -1172,6 +1174,7 @@ test(
     const embeddedDestruction = deferred();
     const events = [];
     const comparison = Object.create(ComparisonModule.prototype);
+    comparison._rowRenderers = new Map();
     comparison._analysisWindowManager = {
       closeAll() {
         events.push('windows:start');
@@ -1229,6 +1232,7 @@ test(
     let resetInFlight = false;
     let destroyedDuringReset = false;
     const comparison = Object.create(ComparisonModule.prototype);
+    comparison._rowRenderers = new Map();
     comparison._destroyPromise = null;
     comparison._datasetResetPromise = null;
     comparison._analysisWindowManager = {
@@ -1303,6 +1307,7 @@ test(
     let destroyTask = null;
     let closeCalls = 0;
     const comparison = Object.create(ComparisonModule.prototype);
+    comparison._rowRenderers = new Map();
     comparison._destroyPromise = null;
     comparison._datasetResetPromise = null;
     comparison._modeToggleContainer = null;
@@ -1396,6 +1401,7 @@ test(
     const resetRelease = deferred();
     const events = [];
     const comparison = Object.create(ComparisonModule.prototype);
+    comparison._rowRenderers = new Map();
     comparison._destroyPromise = null;
     comparison._datasetResetPromise = resetRelease.promise.then(() => {
       events.push('reset:done');
@@ -1446,6 +1452,7 @@ test(
     const resetFailure = new Error('exact in-flight dataset reset failure');
     let dataLayerDestroyed = false;
     const comparison = Object.create(ComparisonModule.prototype);
+    comparison._rowRenderers = new Map();
     comparison._destroyPromise = null;
     comparison._datasetResetPromise = null;
     comparison._analysisWindowManager = null;
@@ -1486,6 +1493,7 @@ test(
   async () => {
     const resetFailure = new Error('exact dataset reset failure');
     const comparison = Object.create(ComparisonModule.prototype);
+    comparison._rowRenderers = new Map();
     comparison._destroyPromise = null;
     comparison._datasetResetPromise = null;
     comparison._analysisWindowManager = null;
@@ -1530,6 +1538,7 @@ test(
     const managerDestruction = deferred();
     let dataLayerReset = false;
     const comparison = Object.create(ComparisonModule.prototype);
+    comparison._rowRenderers = new Map();
     comparison._destroyPromise = null;
     comparison._datasetResetPromise = null;
     comparison._analysisWindowManager = {

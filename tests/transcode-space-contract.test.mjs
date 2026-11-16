@@ -10,15 +10,20 @@
  * - the same file opened again finds the complete directory and reads none
  *   of the file;
  * - a refused file, a stopped pass and a full browser storage leave no
- *   directory behind; the start-up sweep removes directories nobody holds.
+ *   directory behind; what a closed tab left (an intent in the catalog of
+ *   kept data whose lock nobody holds) is removed when the page idles, and
+ *   a directory the catalog does not know is adopted when it is whole,
+ *   else removed.
  */
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 
 import { TRANSCODERS } from '../assets/js/data/anndata/transcode/index.js';
-import { TRANSCODED_DIRECTORY, holdTranscodedStore, openTranscodeSpace, sweepAbandonedTranscodes } from '../assets/js/data/anndata/transcode/space.js';
+import { TRANSCODED_DIRECTORY, findKeptStore, holdTranscodedStore, listKeptStores, openTranscodeSpace } from '../assets/js/data/anndata/transcode/space.js';
+import { keptCatalog } from '../assets/js/data/kept/catalog.js';
+import { collectKept, reconcileNames, sweepPending } from '../assets/js/data/kept/room.js';
 import { createByteReader } from '../assets/js/formats/io/byte-reader.js';
 import { blobByteSource, bytesByteSource } from '../assets/js/formats/io/byte-source.js';
 import { openZipArchive } from '../assets/js/formats/zip/index.js';
@@ -73,7 +78,7 @@ test('one pass writes one kept directory whose store reads as the store kept in 
   // Each file it refers to, with its page checksums (`formats/io/page-checks.js`).
   const blobs = Object.keys(manifest.blobs);
   assert.deepEqual(Object.keys(manifest.checks.files).sort(), blobs.sort(), 'every kept file is checked');
-  assert.deepEqual(files, [...blobs, ...blobs.map(name => `${name}.sums`), 'manifest.json', 'used'].sort(), 'only what the store refers to is kept');
+  assert.deepEqual(files, [...blobs, ...blobs.map(name => `${name}.sums`), 'manifest.json'].sort(), 'only what the store refers to is kept');
   assert.deepEqual(await allKeys(kept.store), await allKeys(memory.store));
 });
 
@@ -124,18 +129,30 @@ test('a refused file, a stopped pass and a full storage leave no directory', asy
   );
   assert.deepEqual(directories(disk.root), []);
 
-  // What a pass keeps is checked against what the browser says it has left.
-  disk.environment.navigator.storage.estimate = async () => ({ quota: 4000, usage: 0 });
+  // What a pass keeps is bounded by what the browser's storage takes: a write it refuses is the limit.
+  disk.setQuota(4000);
   const space = await openTranscodeSpace({ kind: 'file', name: 'big' }, { environment: disk.environment });
-  await assert.rejects(space.put(new Uint8Array(5000)), error => error.details?.reason === 'storage-full' && /storage has room/.test(error.message));
+  await assert.rejects(space.put(new Uint8Array(5000)), error => error.details?.reason === 'storage-full' && /storage for this site is full/.test(error.message));
   await space.discard();
   assert.deepEqual(directories(disk.root), []);
+  assert.deepEqual(await keptCatalog(disk.environment).pending(), [], 'a pass that ended leaves no intent behind');
+});
+
+test('an estimate that says nothing fits refuses nothing: the write is the limit', async t => {
+  const disk = opfsOnDisk();
+  t.after(disk.cleanup);
+  // A browser whose estimate counts more than is there (WebKit after removals): the storage itself takes the bytes.
+  disk.environment.navigator.storage.estimate = async () => ({ quota: 4000, usage: 4000 });
+  const space = await openTranscodeSpace({ kind: 'file', name: 'fits' }, { environment: disk.environment });
+  const region = await space.put(new Uint8Array(5000).fill(7));
+  assert.equal((await space.read(region)).length, 5000);
+  await space.discard();
 });
 
 test('a payload the parser gives back is deleted at once and no longer counts against the storage left', async t => {
   const disk = opfsOnDisk();
   t.after(disk.cleanup);
-  disk.environment.navigator.storage.estimate = async () => ({ quota: 3000, usage: 0 });
+  disk.setQuota(4000);
   const space = await openTranscodeSpace({ kind: 'file', name: 'layers' }, { environment: disk.environment });
   const keep = async bytes => {
     const writer = await space.sink.open(bytes);
@@ -146,8 +163,8 @@ test('a payload the parser gives back is deleted at once and no longer counts ag
   const scaled = await keep(1500);
   const folder = path.join(disk.root, TRANSCODED_DIRECTORY, space.directory);
   assert.ok(readdirSync(folder).includes(scaled.store));
-  // Refused before anything is written, and the refusal is not counted.
-  await assert.rejects(space.sink.open(1000), error => error.details?.reason === 'storage-full');
+  // A payload the storage has no room for is refused where it is written.
+  await assert.rejects(keep(2000), error => error.details?.reason === 'storage-full');
   await space.sink.release(scaled);
   assert.ok(!readdirSync(folder).includes(scaled.store), 'deleted at once, not when the store is complete');
   const data = await keep(1900);
@@ -165,20 +182,58 @@ test('a payload the parser gives back is deleted at once and no longer counts ag
   await assert.rejects(memory.read(region), /missing/);
 });
 
-test('the start-up sweep removes directories nobody holds and keeps the held ones', async t => {
+test('what a closed tab left is removed when the page idles; what a tab holds stays', async t => {
   const disk = opfsOnDisk();
   t.after(disk.cleanup);
   const { byteReaderOf } = counted();
   const events = [];
+  const catalog = keptCatalog(disk.environment);
   // A pass whose reader still runs holds its directory; a crashed tab's
-  // directory is held by nobody.
+  // directory is held by nobody, and its intent says where it is.
   await TRANSCODERS.rds.transcode({ file: await fileOf('seurat5_gzip.rds') }, { byteReaderOf, environment: disk.environment, onStore: event => events.push(event) });
   mkdirSync(path.join(disk.root, TRANSCODED_DIRECTORY, 'crashed-tab'));
   writeFileSync(path.join(disk.root, TRANSCODED_DIRECTORY, 'crashed-tab', 'p0.bin'), new Uint8Array(8));
+  await catalog.begin({ path: `${TRANSCODED_DIRECTORY}/crashed-tab` });
   // Held once the page's lock is granted (`holdTranscodedStore` resolves then).
   await holdTranscodedStore(events.at(-1).directory, disk.environment);
-  await sweepAbandonedTranscodes(disk.environment);
+  assert.equal(await sweepPending(disk.environment), 1);
   assert.deepEqual(directories(disk.root), [events.at(-1).directory]);
-  // No OPFS: nothing to do, nothing thrown.
-  await sweepAbandonedTranscodes({ navigator: {} });
+  assert.deepEqual(await catalog.pending(), [], 'nothing is left to settle');
+  assert.deepEqual((await catalog.list()).map(record => record.id), [events.at(-1).directory]);
+  // No storage: nothing to do, nothing thrown.
+  assert.equal(await sweepPending({ navigator: {} }), 0);
+  await collectKept({ navigator: {} });
+});
+
+test('a directory the catalog does not know is adopted when it is whole and this code\'s, else removed', async t => {
+  const disk = opfsOnDisk();
+  t.after(disk.cleanup);
+  const { byteReaderOf } = counted();
+  const events = [];
+  // A file whose identity names its version: its store is kept for later visits.
+  const file = new File([await (await fileOf('seurat5_gzip.rds')).arrayBuffer()], 'kept.rds', { lastModified: 5 });
+  await TRANSCODERS.rds.transcode({ file }, { byteReaderOf, environment: disk.environment, onStore: event => events.push(event) });
+  const [directory] = directories(disk.root);
+  const catalog = keptCatalog(disk.environment);
+  const [record] = await catalog.list();
+  assert.equal(record.id, directory);
+  // The catalog is lost alone (cleared by hand, or written by a version of the app before it existed).
+  await catalog.remove([record.path]);
+  await catalog.settled([record.path]);
+  mkdirSync(path.join(disk.root, TRANSCODED_DIRECTORY, 'no-manifest'));
+  assert.deepEqual(await listKeptStores(disk.environment), []);
+  // The reader that wrote it has gone, and with it its hold.
+  disk.environment.navigator.locks.held.clear();
+  await reconcileNames(disk.environment);
+  assert.deepEqual(directories(disk.root), [directory], 'the whole one is kept, the other removed');
+  const [adopted] = await catalog.list();
+  assert.deepEqual({ ...adopted, used: 0, cost: null }, { ...record, used: 0, cost: null }, 'adopted as it was recorded, its cost no longer known');
+  assert.equal(adopted.cost.ms, null);
+  assert.equal((await listKeptStores(disk.environment)).length, 1);
+  assert.notEqual(await findKeptStore({ kind: 'file', name: 'kept.rds', size: file.size, lastModified: 5 }, disk.environment), null, 'and found again by an opening');
+  // A record whose bytes are gone goes too.
+  rmSync(path.join(disk.root, TRANSCODED_DIRECTORY, directory), { recursive: true });
+  disk.environment.navigator.locks.held.clear();
+  await reconcileNames(disk.environment);
+  assert.deepEqual(await catalog.list(), []);
 });

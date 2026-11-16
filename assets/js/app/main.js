@@ -46,7 +46,9 @@ import { downloadBlob } from './utils/download.js';
 import { datasetFactsOf } from './ui/modules/state/dataset-facts.js';
 import { cellucidCitationReader } from './citation.js';
 import { getActions, getStateDomains } from './actions/index.js';
+import { memoryReport } from '../data/memory-budget.js';
 import { createDatasetHistories } from './history/dataset-history.js';
+import { listSavedStates, onSavedStatesRemoved } from './history/autosave.js';
 import { createPublishedDatasetState } from './dataset/published-state.js';
 import { createUnkeptWorkGuard } from './unkept-work-guard.js';
 import { showConfirmDialog } from './ui/components/confirm-dialog.js';
@@ -61,6 +63,11 @@ import { createDatasetChanges } from './dataset/reload.js';
 import { initDockableAccordions } from './dockable-accordions.js';
 import { getDockableAccordions, setDockableAccordions } from './dockable-accordions-registry.js';
 import { installStateDomains } from './state/domains/index.js';
+import { installCompute } from './compute/actions.js';
+import { ACCORDION_SECTIONS } from './compute/rows.js';
+import { installComputeRows } from './compute/ui/install.js';
+import { createComputedData } from './compute/computed-data.js';
+import { createComputedRefs } from './compute/refs.js';
 import { installSettingsActions } from './ui/modules/settings-actions.js';
 import { installLayoutActions } from './ui/modules/layout-actions.js';
 import { installReadActions } from './reads/index.js';
@@ -88,8 +95,13 @@ import { parseSubsampleUrlParameters } from './subsample-url.js';
 import { setNextCellSubsetRequest, setTabCellSubsetRequest, withdrawNextCellSubsetRequest } from '../data/cell-subset-policy.js';
 import { getDataSourceManager } from '../data/data-source-manager.js';
 import { getTransferLog } from '../data/transfer-log.js';
-import { sweepAbandonedIndexes } from '../data/column-store-placement.js';
-import { sweepAbandonedTranscodes } from '../data/anndata/transcode/space.js';
+import { collectKept, removeUnreferred } from '../data/kept/room.js';
+import { keptCatalog } from '../data/kept/catalog.js';
+// The keepers of what this browser stores register their places as they load
+// (`room.js` `registerKeptPlace`): the idle collection compares each with the catalog.
+import '../data/anndata/transcode/space.js';
+import '../data/column-store-placement.js';
+import '../data/kept/computed-results.js';
 import { createLocalUserDirDataSource } from '../data/local-user-source.js';
 import { createRemoteDataSource, validateRemoteServerUrl } from '../data/remote-source.js';
 import {
@@ -99,6 +111,7 @@ import {
 import { viewerHostWords } from '../data/viewer-protocol.js';
 import { installViewerHostChannel, installViewerHostSessionBundles } from './viewer-host/host-channel.js';
 import { installViewerHostView } from './viewer-host/host-view.js';
+import { setPageDrawingProbe } from './worker-pool/frame-watch.js';
 import { dispatchFromControl } from './actions/control-dispatch.js';
 import { viewNameOf } from './actions/targets/views.js';
 import { createOpenCellsResize } from './open-cells-resize.js';
@@ -163,11 +176,6 @@ const PAGE_CHROME = Object.freeze({ capture: () => capturePageChrome(), plan: ch
 // never awaited: calls made before it arrives are queued, so it never blocks
 // or breaks startup.
 void analytics.load();
-// A closed or crashed tab's spilled gene-column index (OPFS) is removed now,
-// not only when this tab first spills one of its own; so are the stores a
-// closed tab read single-stream files into (R objects, MatrixMarket folders).
-void sweepAbandonedIndexes();
-void sweepAbandonedTranscodes();
 
 (async function bootstrap() {
   let statsEl = null;
@@ -356,6 +364,9 @@ void sweepAbandonedTranscodes();
 
     // Expose viewer globally for dev tools (benchmark, debugging)
     window._cellucidViewer = viewer;
+    // The frames the viewer draws are the page's own: the worker pool's frame watch asks for them, so that a frame
+    // late behind the page's drawing teaches nothing of a computation's workers.
+    setPageDrawingProbe(() => (viewer.isDisposed() ? null : viewer.getDrawnFrameWork()));
 
     // Browser page closure is not guaranteed to run asynchronous cleanup, so
     // publish one terminal owner as soon as the viewer exists. It remains
@@ -456,6 +467,11 @@ void sweepAbandonedTranscodes();
 
     // Expose state globally for dev tools
     window._cellucidState = state;
+    // The action registry and the memory model's report: what a test or a console reaches on a page that runs its
+    // bundle (a deployed site), where importing a module by its path gives a second instance of it that knows
+    // nothing of this page.
+    window._cellucidActions = getActions();
+    window._cellucidMemory = memoryReport;
 
     // Long reads of an AnnData file say how much is left while they run.
     actionOwners.push(showReadProgress({ notifications }));
@@ -1193,10 +1209,38 @@ void sweepAbandonedTranscodes();
       onLoaded: () => { ui?.cinematicCamera?.startAutoplay(); },
       // The page chrome sessions carry outside the history: the selection tool.
       chrome: PAGE_CHROME,
+      // The dataset shown, whose computed store a session's computed results are read from and put into.
+      getAdapter: () => shownAnnDataSource()?.getAdapter?.() ?? null,
     });
+    // The computed data of the dataset shown (`app/compute/computed-data.js`): what the `computed` state domain
+    // holds, mounted beside the file's own by its reader; and who refers to its results (`app/compute/refs.js`).
+    const shownAdapter = () => shownAnnDataSource()?.getAdapter?.() ?? null;
+    // A view it colors is drawn by the interface once there is one.
+    const computedData = createComputedData({ state, getAdapter: shownAdapter, refreshView: () => ui?.refreshActiveView() });
+    /** Compute's handle (`app/compute/actions.js`), once the interface that shows it exists. @type {ReturnType<typeof installCompute>|null} */
+    let compute = null;
+    const computedRefs = createComputedRefs({
+      refer: async (holder, ids, scopes) => {
+        const adapter = shownAdapter();
+        return adapter === null ? 0 : adapter.computedRefer(holder, ids, scopes);
+      },
+      forget: async id => removeUnreferred(globalThis, await keptCatalog().dropHolder(id)),
+      onError: error => {
+        if (!isCancellation(error)) console.warn('[Main] The computed results a history refers to could not be recorded:', error);
+      },
+    });
+    onAbort(applicationSignal, onSavedStatesRemoved(ids => {
+      // What a removed saved state alone referred to goes with it; one that is still listed keeps its results.
+      void listSavedStates().then(listed => {
+        const still = new Set(listed.map(saved => saved.id));
+        return computedRefs.drop(ids.filter(id => !still.has(id)));
+      }).catch(() => {});
+    }));
     datasetHistories = createDatasetHistories({
       dispatcher: getActions(),
       domains: getStateDomains(),
+      computedRefs,
+      reapplyMs: type => compute?.reapplyMs(type) ?? null,
       notifications,
       header: () => sessionSerializer.captureSessionHeader(),
       loadSavedHistory: (open, options) => sessionSerializer.loadSavedHistory(open, options),
@@ -1246,6 +1290,8 @@ void sweepAbandonedTranscodes();
       createSpool,
       download: (blob, filename) => downloadBlob(blob, filename),
       notifications,
+      // Whether the values of each computed result the state mounts are in this browser.
+      computed: computedData,
     }));
     // What a re-read of the open dataset with other cells keeps (Cells to open).
     const viewCarry = createViewCarry({ domains: getStateDomains() });
@@ -1316,6 +1362,21 @@ void sweepAbandonedTranscodes();
     });
     window._cellucidUi = ui;
     window._cellucidHistories = datasetHistories;
+    window._cellucidComputed = computedData;
+    // Compute: the queue, the price, the `compute.*` actions, and the pushes of an embedding or a graph
+    // (`embedding.push`, `graph.push`) (`app/compute/actions.js`).
+    compute = installCompute({
+      actions: getActions(),
+      state,
+      viewer,
+      computed: computedData,
+      getAdapter: shownAdapter,
+      getHistory: () => datasetHistories?.current() ?? null,
+      // What names the open dataset in a result's recipe.
+      datasetKey: () => String(dataSourceManager.getCurrentDatasetId?.() ?? ''),
+    });
+    actionOwners.push(compute.remove);
+    window._cellucidCompute = compute;
     // What an agent, a notebook or a test reads of the open dataset.
     actionOwners.push(installReadActions({
       actions: getActions(),
@@ -1367,7 +1428,8 @@ void sweepAbandonedTranscodes();
           // My datasets keeps the cells it is open with now.
           void recordDatasetOpened(dataSourceManager, { counted: false });
           if (viewerHostResults !== null) await viewerHostResults.resync();
-        }
+        },
+        refreshView: () => ui.refreshActiveView()
       }
     });
     // The runtime publications made before the interface existed reached no
@@ -1406,8 +1468,13 @@ void sweepAbandonedTranscodes();
       comparisonModule = createComparisonModule({
         state,
         container: pageAnalysisSection,
-        colorByGene: ui.colorByGene
+        colorByGene: ui.colorByGene,
+        rows: ACCORDION_SECTIONS
       });
+      // What draws Compute's rows (the families' forms, the list of what was computed).
+      if (compute !== null) {
+        actionOwners.push(installComputeRows({ comparisonModule, compute, computed: computedData, state, actions: getActions(), getHistory: () => datasetHistories?.current() ?? null }));
+      }
       // Store reference for potential external access
       window._comparisonModule = comparisonModule;
       // The analyses as actions; their results name the dataset they are of.
@@ -1448,6 +1515,7 @@ void sweepAbandonedTranscodes();
       getDockable: getDockableAccordions,
       openCells: ui.openCells,
       sidebarLayout,
+      computed: computedData,
     });
 
     const isApplicationRetired = () => applicationRetired;
@@ -1615,6 +1683,18 @@ void sweepAbandonedTranscodes();
     // Opened, or startup showed none: a failure was said where it happened.
     if (startupOutcome === 'ready') startupOpening.end();
     else startupOpening.dismiss();
+    // What closed or crashed tabs left in this browser's storage (a spilled
+    // gene-column index, a store a pass did not finish, a result nothing
+    // refers to) is removed now that nothing waits for the page, never
+    // while a dataset opens (`data/kept/room.js`).
+    const collect = () => void collectKept();
+    if (typeof window.requestIdleCallback === 'function') {
+      const idle = window.requestIdleCallback(collect, { timeout: 10_000 });
+      onAbort(applicationSignal, () => window.cancelIdleCallback(idle));
+    } else {
+      const timer = setTimeout(collect, 3000);
+      onAbort(applicationSignal, () => clearTimeout(timer));
+    }
     analytics.trackAppReady({
       viewer,
       hasDataset: startupOutcome === 'ready'

@@ -1,0 +1,106 @@
+/**
+ * What the specs of Compute's rows share: the picked file, the rows of the
+ * Analysis panel, and `look`, which holds a state of a row to the
+ * interface's rule (nothing of a one-line part is cut off or wrapped, at the
+ * sidebar's narrowest and widest widths) and saves its pictures when a walk
+ * is asked for (`helpers/walk.mjs`); `lookInWindow` does the same of an
+ * analysis in a floating window.
+ */
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { expect } from './test.mjs';
+import { ENCODED_SAMPLE_CATALOG_URL } from './origins.mjs';
+import { dismissWelcome } from './welcome.mjs';
+import { chooseFiles } from './file-input.mjs';
+import { openCollapsedPanels, openSessionSectionsOnLoad } from './panels.mjs';
+import { waitForPageAtRest, whenActionsDone } from './dataset-ready.mjs';
+import { lookAt } from './walk.mjs';
+
+// A file a person picks: 300 cells, a latent space of 10 columns, three stored graphs.
+export const ROWS_FIXTURE = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'fixtures', 'data-mapping-full.h5ad');
+export const ROWS_CELLS = 300;
+
+/**
+ * The parts of the Analysis panel's rows that are one line each: none is wider than its box, and none takes two
+ * lines. Compute's rows, and what an analysis says of its own state (why Run is off, a setting that names a field
+ * the dataset no longer holds).
+ */
+const ONE_LINE = [
+  '.compute-status', '.compute-queue-line', '.compute-result-about', '.compute-result-state', '.compute-computed > .empty-state',
+  '.compute-family .field-label', '.compute-family .disclosure-title',
+  '.analysis-run-reason', '.analysis-setting-gone',
+].join(', ');
+/** The rows of controls that stand on one line: every control of one is at the same height. */
+const ONE_ROW = '.compute-status-row, .compute-actions, .compute-result-actions, .compute-queue-run';
+
+/**
+ * Dispatch an action in the page: its outcome, or `{refused: code}`. Through the registry the app sets for dev
+ * tools, which is the page's own on a page of sources and on one that runs its bundle alike.
+ */
+export const act = (page, type, params = {}) => page.evaluate(async ([actionType, actionParams]) => {
+  try {
+    return (await window._cellucidActions.dispatch(actionType, actionParams)).outcome ?? {};
+  } catch (error) {
+    if (error?.name === 'ActionRefused') return { refused: error.code };
+    throw error;
+  }
+}, [type, params]);
+
+/**
+ * Open the app, pick the file, and answer the Analysis panel's rows.
+ *
+ * @param {import('@playwright/test').Page} page
+ * @param {string} acceptance - Names the opening in the start address
+ */
+export async function openRows(page, acceptance) {
+  await openSessionSectionsOnLoad(page);
+  await page.goto(`/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=${acceptance}`, { waitUntil: 'domcontentloaded' });
+  await dismissWelcome(page);
+  await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
+  await openCollapsedPanels(page);
+  await chooseFiles(page.locator('#user-data-file-input'), ROWS_FIXTURE);
+  await expect.poll(() => page.evaluate(() => window._cellucidState.pointCount)).toBe(ROWS_CELLS);
+  await page.waitForFunction(() => window._cellucidHistories?.current()?.active != null);
+  await whenActionsDone(page);
+  await waitForPageAtRest(page);
+  const panel = page.locator('#page-analysis-section');
+  await panel.scrollIntoViewIfNeeded();
+  return {
+    panel,
+    header: id => panel.locator(`#analysis-header-${id}`),
+    region: id => panel.locator(`#analysis-panel-${id}`),
+  };
+}
+
+/**
+ * Hold what the page shows of a row of the Analysis panel to the rule, at
+ * both widths of the sidebar, and save its pictures when a walk is asked
+ * for (`helpers/walk.mjs` `lookAt`).
+ *
+ * @param {import('@playwright/test').Page} page
+ * @param {import('@playwright/test').TestInfo} testInfo
+ * @param {string} name - What the state is, as the picture's name
+ * @param {string} row - The row's id (`clustering`, `computed`, an analysis's)
+ * @param {{with?: string|null, at?: string|null}} [options] - `with`: a selector of what stands above the page
+ *   beside the row (an open tip, a dialog), shown in the picture too; `at`: a selector of the part of a tall row
+ *   the state is about (a result of the Computed list), which the picture starts at
+ */
+export const look = (page, testInfo, name, row, { with: beside = null, at = null } = {}) => lookAt(page, testInfo, name, {
+  subject: `#page-analysis-section .analysis-mode[data-mode="${row}"]`, part: at, beside,
+  oneLine: ONE_LINE, oneRow: ONE_ROW, controls: 'button, select, input, .compute-result-name',
+});
+
+/**
+ * The same of an analysis in a floating window, as the window stands: nothing of it runs out of the window.
+ *
+ * @param {import('@playwright/test').Page} page
+ * @param {import('@playwright/test').TestInfo} testInfo
+ * @param {string} name
+ * @param {string} mode - The analysis's row id (`genesPanel`, `simple`, `detailed`)
+ * @param {{with?: string|null, at?: string|null}} [options]
+ */
+export const lookInWindow = (page, testInfo, name, mode, { with: beside = null, at = null } = {}) => lookAt(page, testInfo, name, {
+  subject: `.analysis-window-panel[data-analysis-mode="${mode}"]`, part: at, beside, box: `.analysis-window-frame:has(.analysis-window-panel[data-analysis-mode="${mode}"])`,
+  oneLine: ONE_LINE, oneRow: ONE_ROW, widths: 'as-is',
+});

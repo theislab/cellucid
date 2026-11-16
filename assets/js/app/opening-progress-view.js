@@ -9,6 +9,12 @@
  * - **A notification with Cancel**, while another dataset stays on screen:
  *   the same words, updated as it goes.
  *
+ * While the requests to the host it reads from are spaced apart (a host
+ * that stopped answering for a while: `formats/io/hosts.js`), the opening
+ * says so on a line of its own, with Forget, which sends them unspaced
+ * again (`data/host-link-memory.js` `forgetHostPace`): what slows an
+ * opening is said where it slows it.
+ *
  * How it ended goes to the notification center: opened (with how long it
  * took; over the empty viewer only what the layer that opened it said, the
  * dataset appearing says the rest), failed (one short sentence; the
@@ -44,6 +50,7 @@ import { createButton } from './ui/components/controls.js';
 import { NO_DATASET_LABEL, OPEN_DATASET_PLACE } from './ui/no-dataset.js';
 import { revealInSidebar } from './ui/modules/sidebar-controls.js';
 import { getOpeningProgress } from '../data/opening-progress.js';
+import { forgetHostPace } from '../data/host-link-memory.js';
 import { describeHostFault, isExplainedFailure } from '../data/data-source.js';
 import { formatBytes, formatDuration } from '../utils/format-units.js';
 import { debounce } from '../utils/debounce.js';
@@ -129,6 +136,13 @@ function buildOverlay(documentOwner, onCancel) {
   const note = documentOwner.createElement('p');
   note.className = 'opening-note';
   note.hidden = true;
+  // The pace its host's requests are spaced at, while there is one, with its own Forget.
+  const pace = documentOwner.createElement('p');
+  pace.className = 'opening-pace tabular-nums';
+  pace.hidden = true;
+  const paceText = documentOwner.createElement('span');
+  const paceForget = createButton({ label: 'Forget', variant: 'quiet', className: 'opening-pace-forget' });
+  pace.append(paceText, paceForget);
   const cancel = createButton({ label: 'Cancel', className: 'btn-compact opening-cancel', onClick: onCancel });
   // A failed opening: the failure's own message, folded (the brand card's
   // Details, components/_welcome.css), and the ways on.
@@ -141,9 +155,9 @@ function buildOverlay(documentOwner, onCancel) {
   failure.append(failureSummary, failureText);
   const actions = documentOwner.createElement('div');
   actions.className = 'opening-actions';
-  panel.append(title, step, bar, detail, note, failure, actions, cancel);
+  panel.append(title, step, bar, detail, pace, note, failure, actions, cancel);
   root.appendChild(panel);
-  return { root, panel, title, step, bar, fill, detail, note, cancel, failure, failureText, actions };
+  return { root, panel, title, step, bar, fill, detail, pace, paceText, paceForget, note, cancel, failure, failureText, actions };
 }
 
 /**
@@ -180,10 +194,16 @@ export function showOpeningProgress({
   documentOwner = document,
   progress = getOpeningProgress(),
   notifications = getNotificationCenter(),
+  forgetPace = forgetHostPace,
 }) {
   if (typeof hasDataset !== 'function') throw new TypeError('The opening view needs hasDataset().');
   const overlay = buildOverlay(documentOwner, () => progress.cancel());
   documentOwner.body.appendChild(overlay.root);
+  /** The host whose pace the overlay's line shows, or null. */
+  let pacedOrigin = null;
+  overlay.paceForget.addEventListener('click', () => {
+    if (pacedOrigin !== null) forgetPace(pacedOrigin);
+  });
 
   /** @type {{id: number, mode: 'overlay'|'notification', notificationId: string|null, title: string|null}|null} The opening shown, and the name it was last drawn with */
   let shown = null;
@@ -193,7 +213,26 @@ export function showOpeningProgress({
 
   function notificationMessage(snapshot) {
     const running = snapshot.detail ? `${stepText(snapshot)} ${snapshot.detail}` : stepText(snapshot);
-    return snapshot.note ? `${running}\n${snapshot.note}` : running;
+    return [running, snapshot.pace ? `${snapshot.pace.line}.` : null, snapshot.note].filter(Boolean).join('\n');
+  }
+
+  /**
+   * The pace line: shown while the requests of the opening's host are
+   * spaced, with what Forget does as its tooltip. The opening's title names
+   * the host, so the line says the spacing alone and stays one line beside
+   * its Forget.
+   */
+  function drawPace(snapshot) {
+    const pace = snapshot.pace ?? null;
+    pacedOrigin = pace?.origin ?? null;
+    // Forget pressed from the keyboard goes with its line: the focus goes on to Cancel, the control under it.
+    const focused = pace === null && overlay.paceForget.ownerDocument?.activeElement === overlay.paceForget;
+    overlay.pace.hidden = pace === null;
+    if (focused) overlay.cancel.focus();
+    if (pace === null) return;
+    overlay.paceText.textContent = pace.short;
+    overlay.pace.title = pace.why;
+    overlay.paceForget.setAttribute('aria-label', `Forget the spacing of requests to ${new URL(pace.origin).host}`);
   }
 
   function drawNote(snapshot) {
@@ -245,6 +284,7 @@ export function showOpeningProgress({
       overlay.title.textContent = `Opening ${snapshot.title}`;
       overlay.step.textContent = stepText(snapshot);
       overlay.detail.textContent = snapshot.detail ?? '';
+      drawPace(snapshot);
       drawNote(snapshot);
       const percent = snapshot.percent;
       overlay.bar.classList.toggle('indeterminate', percent === null);

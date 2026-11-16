@@ -17,7 +17,6 @@ import { createDomainRegistry } from '../assets/js/app/actions/domains.js';
 import { historyActions } from '../assets/js/app/actions/definitions/history.js';
 import { createHistory } from '../assets/js/app/history/history.js';
 import { methodsParagraph } from '../assets/js/app/history/exports/methods.js';
-import { viewReadPart } from '../assets/js/app/state/domains/view-list.js';
 
 const object = (required, properties) => ({ type: 'object', additionalProperties: false, required, properties });
 
@@ -26,7 +25,7 @@ async function page() {
     views: { layout: 'grid', focus: 0, liveHidden: false, views: [{ embedding: null }] },
     'active-field': { views: [null] },
   };
-  const perView = id => ({ capture: () => structuredClone(state[id]), restore: value => { state[id] = structuredClone(value); }, readPart: viewReadPart });
+  const perView = id => ({ capture: () => structuredClone(state[id]), restore: value => { state[id] = structuredClone(value); } });
   const domains = createDomainRegistry();
   domains.provide('views', perView('views'));
   domains.provide('active-field', perView('active-field'));

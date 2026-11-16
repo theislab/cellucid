@@ -11,7 +11,9 @@
  *
  * Covered across the live view and a kept view, after a data-mapping change
  * (the mapping is restored first, and the views and fields read against it),
- * and on a subsample (cells by original position).
+ * on a subsample (cells by original position), and with computed data (a
+ * computed column colored by and filtered, a computed embedding shown: the
+ * `computed` domain is restored before the domains that name its arrays).
  *
  * Two domains have no control in the interface and are changed the way a
  * notebook changes them: cells hidden one by one (`setVisibility`, here
@@ -30,6 +32,7 @@ import { openCollapsedPanels, openSessionSectionsOnLoad } from './helpers/panels
 import { fulfillFile } from './helpers/anndata-zarr-zip.mjs';
 import { chooseFiles } from './helpers/file-input.mjs';
 import { waitForDatasetReady, waitForPageAtRest, whenActionsDone } from './helpers/dataset-ready.mjs';
+import { act, installComputed } from './helpers/computed.mjs';
 
 const FIXTURES = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures');
 const CURRENT_UI_URL = `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=state-domains-ci`;
@@ -73,7 +76,8 @@ function fingerprint(page) {
  * Restore, in domain order, every domain whose value differs from the one
  * captured under `name`, each compared again just before it (an earlier
  * domain's restore may have brought it back already, as a mapping does for
- * the views that follow its default). Returns the domains restored.
+ * the views that follow its default), then settle them, as the history
+ * does. Returns the domains restored.
  */
 function restoreAll(page, name) {
   return page.evaluate(async ({ name: key, urls }) => {
@@ -89,6 +93,8 @@ function restoreAll(page, name) {
       await owner.restore(saved[id]);
       restored.push(id);
     }
+    // Every domain is back: an owner that kept what the value it left named until now drops it (`settle`).
+    await domains.settle(restored);
     return restored;
   }, { name, urls: URLS });
 }
@@ -584,5 +590,45 @@ test('on a subsample, cells are named by original position and come back on the 
   expect(highlights.pages[0].groups[0].cells).toEqual(named.group);
   expect(visibility.views[0]).toEqual(named.hidden);
   expect(named.nOriginal).toBe(300);
+  expect(errors).toEqual([]);
+});
+
+test('computed data comes back with what was made of it: a computed column colored by and filtered, a computed embedding shown', async ({ page }) => {
+  test.setTimeout(180_000);
+  const errors = collectProductErrors(page);
+  await openCurrentUi(page);
+  await installComputed(page);
+  const columns = await page.locator('#categorical-field option').allTextContents();
+  let made = null;
+
+  const captured = await roundTrip(page, {
+    name: 'computed',
+    domain: 'computed',
+    first: async p => {
+      // Clusters and a layout are computed (the product's own actions); the view is colored by the clusters, one
+      // cluster hidden, and shows the layout.
+      const leiden = await act(p, 'compute.leiden', {});
+      const umap = await act(p, 'compute.umap', { maxiter: 30, show: true });
+      made = { leiden: leiden.arrays.find(array => array.slot === 'obs').key, umap: umap.arrays.find(array => array.slot === 'obsm').key, clusters: leiden.clusters };
+      await p.locator('#categorical-field').selectOption({ label: made.leiden });
+      await expect(p.locator('.legend-item')).toHaveCount(made.clusters);
+      await legendRow(p, '0').locator('.legend-checkbox').uncheck();
+      await whenActionsDone(p);
+    },
+    // Both removed: the view is colored by nothing and shows the embedding the dataset opens on.
+    second: async p => {
+      await act(p, 'compute.remove', { result: `obs/${made.leiden}` });
+      await act(p, 'compute.remove', { result: `obsm/${made.umap}` });
+    },
+  });
+  expect(Object.keys(captured.domains)).toContain('computed');
+  const value = await savedValue(page, 'computed', 'computed');
+  const named = value.results.flatMap(result => result.elements.map(element => `${element.slot}/${element.key}`));
+  expect(named).toEqual(expect.arrayContaining([`obs/${made.leiden}`, `obsm/${made.umap}`]));
+  expect(await page.locator('#categorical-field option').allTextContents()).toEqual([...columns, made.leiden]);
+  await expect(legendRow(page, '0').locator('.legend-checkbox')).not.toBeChecked();
+  expect(await page.evaluate(() => window._cellucidState.getViewEmbeddingRef('live'))).toEqual({ key: made.umap, columns: [0, 1] });
+  expect(await page.evaluate(() => window.computedSpec.presented())).toEqual([...named].sort());
+  expect(await page.evaluate(() => window.computedSpec.computed()), 'putting the domains back computed nothing').toBe(value.results.length);
   expect(errors).toEqual([]);
 });

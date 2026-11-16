@@ -276,15 +276,19 @@ function currentFingerprintScalars(ctx) {
 
 /**
  * The current dataset fingerprint without its cell-order digest, and the
- * layout the digest is taken over: the one the live view shows, which
- * `cellOrder.embedding` names under the dataset's data mapping. @private
+ * layout the digest is taken over, which `cellOrder.embedding` names under
+ * the dataset's data mapping: an embedding the file stores, the one the
+ * live view shows when it is one, else the first enabled one that is (the
+ * mapping's own order). The digest identifies the dataset, and an embedding
+ * a computation made is not part of it: a session that carries only its
+ * recipe has no values of it to digest when it opens. @private
  */
 function describeCurrentFingerprint(ctx) {
   const scalars = currentFingerprintScalars(ctx);
   const state = ctx.state;
   const dataMapping = requireCurrentDataMapping(state);
   const positions = state.positionsArray;
-  const dimension = assertSafeInteger(
+  const liveDimension = assertSafeInteger(
     requireMethod(
       state,
       'getViewDimensionLevel',
@@ -295,19 +299,26 @@ function describeCurrentFingerprint(ctx) {
   );
   if (
     !(positions instanceof Float32Array)
-    || positions.length !== scalars.cellCount * dimension
+    || positions.length !== scalars.cellCount * liveDimension
   ) {
     throw new TypeError(
       'Dataset fingerprint requires the exact live dataset positions in the live view dimension.'
     );
   }
-  const layoutKey = requireMethod(
+  const liveKey = requireMethod(
     state,
     'getViewLayoutKey',
     'Dataset fingerprint DataState'
   ).call(state, 'live');
-  const embedding = layoutEmbeddingRef(state.dimensionManager, layoutKey);
-  return { scalars, dataMapping, embedding, dimension, layoutKey };
+  const live = layoutEmbeddingRef(state.dimensionManager, liveKey);
+  const computed = ref => typeof state.isComputedArray === 'function' && state.isComputedArray('obsm', ref.key);
+  if (!computed(live)) return { scalars, dataMapping, embedding: live, dimension: liveDimension, layoutKey: liveKey };
+  const stored = dataMapping.embeddings.enabled.find(ref => !computed(ref));
+  if (stored === undefined) {
+    throw new RangeError('Every embedding this dataset is shown with was computed: a session needs one the file stores to tell its cells by. Turn one on in the data mapping.');
+  }
+  const layoutKey = state.dimensionManager.resolveRepresentation(stored);
+  return { scalars, dataMapping, embedding: { key: stored.key, columns: [...stored.columns] }, dimension: stored.columns.length, layoutKey };
 }
 
 /**
@@ -315,7 +326,8 @@ function describeCurrentFingerprint(ctx) {
  *
  * All five fields are mandatory; the dataset id may be explicitly null only
  * when no data-source manager owns the loaded state. The cell-order digest is
- * taken over the stored values of the embedding the live view shows, each
+ * taken over the stored values of an embedding the file stores (the one the
+ * live view shows when it is one, else the first enabled one that is), each
  * open cell named by its original position (`data/cell-order-digest.js`),
  * and `cellOrder.embedding` names that embedding under the dataset's data
  * mapping. The reader worker summed the values as it read them, so this
@@ -576,13 +588,32 @@ const CELL_ORDER_MISMATCH_MESSAGE =
  * taken from the cells a subsample holds: the catalog binds the view to its
  * dataset's generation by SHA-256 instead.
  *
+ * A session carries the elements its computations made (`computed`: its
+ * results, each with the elements it presents). A key of its data mapping
+ * found there (an embedding, the neighbor graph, the latent space, a vector
+ * field) is the session's own, mounted when it is restored: it is not asked
+ * of the dataset.
+ *
  * @param {object} ctx
  * @param {any} saved - A validated `manifest.datasetFingerprint`.
- * @param {{profile?: 'published-default'|null}} [options]
+ * @param {{profile?: 'published-default'|null,
+ *   computed?: {results: ReadonlyArray<{elements: ReadonlyArray<{slot: string, key: string}>}>}|null}} [options]
  * @returns {Promise<string|null>} The refusal to show, or null when it matches.
  */
-export async function verifySessionFingerprint(ctx, saved, { profile = null } = {}) {
+export async function verifySessionFingerprint(ctx, saved, { profile = null, computed = null } = {}) {
   assertDatasetFingerprint(saved, 'Saved dataset fingerprint');
+  const carried = { obsm: new Set(), obsp: new Set() };
+  for (const result of computed?.results ?? []) {
+    for (const element of result.elements) if (Object.hasOwn(carried, element.slot)) carried[element.slot].add(element.key);
+  }
+  // What a mapping group names that the session does not carry: the part the dataset is asked for (null: nothing).
+  const askedOf = (group, value) => {
+    if (group === 'knn') return carried.obsp.has(value) ? null : value;
+    if (group === 'latent') return carried.obsm.has(value) ? null : value;
+    if (group !== 'vectorFields' || !Array.isArray(value)) return value;
+    const asked = value.filter(binding => !carried.obsm.has(binding.key) && !carried.obsm.has(binding.embedding.key));
+    return asked.length === value.length ? value : asked.length === 0 ? null : asked;
+  };
   const opened = currentFingerprintScalars(ctx);
   const cells = ctx.state.cellIdentity ?? null;
   const ontoSubsample = profile === 'published-default' && cells?.isSubset === true && cells.nOriginal === saved.cellCount;
@@ -614,18 +645,21 @@ export async function verifySessionFingerprint(ctx, saved, { profile = null } = 
       saved.dataMapping,
       current.dataMapping,
       {
-        describeEmbeddingRefusal: requireMethod(
+        describeEmbeddingRefusal: ref => (carried.obsm.has(ref.key) ? null : requireMethod(
           ctx.state,
           'describeEmbeddingRefusal',
           'Session restore DataState'
-        ).bind(ctx.state),
+        ).call(ctx.state, ref)),
         // Expression choices are those of the session's modality, and gene
         // names and highly variable genes those of its matrix's var axis.
-        describeChoiceRefusal: (group, value) => requireMethod(
-          ctx.state,
-          'describeMappingChoiceRefusal',
-          'Session restore DataState'
-        ).call(ctx.state, group, value, saved.dataMapping),
+        describeChoiceRefusal: (group, value) => {
+          const asked = askedOf(group, value);
+          return asked === null && value !== null ? null : requireMethod(
+            ctx.state,
+            'describeMappingChoiceRefusal',
+            'Session restore DataState'
+          ).call(ctx.state, group, asked, saved.dataMapping);
+        },
       }
     );
     if (mapping !== null) return mapping;

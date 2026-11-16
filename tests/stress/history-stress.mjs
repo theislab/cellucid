@@ -228,13 +228,18 @@ function fileBreakdown(manifest) {
 }
 
 /** The history written as the page's Save writes it, with what `choice` holds (`writeSharedHistory`). */
-function sessionFileOf(stress, choice) {
+async function sessionFileOf(stress, choice) {
   const { history, dataset, page } = stress;
-  return writeSharedHistory({
-    snapshot: history.snapshot(), shown: history.shownHashes(), valueOf: hash => history.pool.get(hash), choice,
-    header: dataset.header, catalog: page.dispatcher.catalog, version: '0.9.7',
-    newTrackerId: () => 't-00000000-0000-4000-8000-0000000000ff', now: Date.now(),
-  });
+  const whole = await history.readWhole();
+  try {
+    return await writeSharedHistory({
+      snapshot: whole.snapshot, shown: history.shownHashes(), valueOf: whole.valueOf, choice,
+      header: dataset.header, catalog: page.dispatcher.catalog, version: '0.9.7',
+      newTrackerId: () => 't-00000000-0000-4000-8000-0000000000ff', now: Date.now(),
+    });
+  } finally {
+    whole.release();
+  }
 }
 
 /**
@@ -491,10 +496,16 @@ async function checkpoint(stress, { sampleSteps, deletes, replaySteps, jumps, se
       await autosave.flush();
       out.autosaveStoreBeforeSaveAs = database.usage();
       let start = now();
-      const { id } = await keepAsSavedState({
-        history: history.snapshot(), valueOf: hash => history.pool.get(hash), header: stress.dataset.header,
-        dataset: { id: 'stress', name: 'History stress' }, name: 'stress', createdAt: 0, updatedAt: 0,
-      }, stress.store);
+      const whole = await history.readWhole();
+      let id;
+      try {
+        ({ id } = await keepAsSavedState({
+          history: whole.snapshot, valueOf: whole.valueOf, header: stress.dataset.header,
+          dataset: { id: 'stress', name: 'History stress' }, name: 'stress', createdAt: 0, updatedAt: 0,
+        }, stress.store));
+      } finally {
+        whole.release();
+      }
       out.saveAsMs = now() - start;
       out.autosaveStoreAfterSaveAs = database.usage();
       // What a removal of saved states anywhere collects, over every record this browser keeps

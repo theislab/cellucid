@@ -14,6 +14,7 @@ import {
   stoppableOpening,
 } from '../assets/js/data/opening-progress.js';
 import { TransferLog } from '../assets/js/data/transfer-log.js';
+import { createHostBook } from '../assets/js/formats/io/hosts.js';
 import { until } from './helpers/settles.mjs';
 
 /** A read activity log that reports what the test records. */
@@ -203,6 +204,33 @@ test('a request made again shows as Retrying with why; a whole-file read shows i
   assert.equal(seen.at(-1).retrying, false, 'bytes arriving again end the retry');
   assert.equal(seen.at(-1).percent, 25);
   assert.match(seen.at(-1).detail, /250 B of 1000 B/);
+});
+
+test('while the requests to a host the opening reads from are spaced apart, the opening says so beside its step, as the pace changes, and no longer once it is forgotten', () => {
+  const log = fakeLog();
+  const transfers = new TransferLog({ console: null });
+  const hosts = createHostBook();
+  const progress = new OpeningProgress({ log, transfers, hosts });
+  const seen = [];
+  progress.subscribe(snapshot => seen.push(snapshot));
+  // A transfer under way before the opening is not its own: its host's pace is not this opening's.
+  transfers.begin({ key: 'https://earlier.test/b.h5ad', label: 'b', why: 'test' });
+  hosts.seedPace('https://earlier.test', { paceMs: 900 });
+  progress.begin({ title: 'a.zarr' });
+  const entry = transfers.begin({ key: 'https://data.test/a.zarr/', label: 'a', why: 'test' });
+  assert.equal(seen.at(-1).pace, null);
+  hosts.seedPace('https://data.test', { paceMs: 700 });
+  assert.deepEqual({ origin: seen.at(-1).pace.origin, paceMs: seen.at(-1).pace.paceMs, line: seen.at(-1).pace.line, short: seen.at(-1).pace.short },
+    { origin: 'https://data.test', paceMs: 700, line: 'Requests to data.test are spaced 700 ms apart', short: 'Requests spaced 700 ms apart' });
+  // The step is still what is being read: a pace is no wait the host named.
+  log.record({ id: 1, kind: 'embedding', label: "obsm['X_umap']", status: 'running', requests: 1, bytesFetched: 10, bytesPlanned: 100, bytesTotal: 100 });
+  assert.equal(seen.at(-1).step, 'Reading embedding X_umap');
+  assert.equal(seen.at(-1).waiting, false);
+  hosts.forgetPace('https://data.test');
+  assert.equal(seen.at(-1).pace, null);
+  transfers.record(entry.key, { bytes: 10 });
+  progress.cancel();
+  assert.equal(seen.at(-1).pace, null);
 });
 
 test('reads are named as people say them', () => {

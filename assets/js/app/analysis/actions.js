@@ -27,6 +27,17 @@ import { listNames, quoteName } from '../actions/targets/names.js';
 import { describeProvenance } from './shared/result-provenance.js';
 import { expandPagesWithDerived } from './shared/page-derivation-utils.js';
 import { downloadBlob } from '../utils/download.js';
+import { PLACES } from '../ui/place-names.js';
+
+/**
+ * What an analysis reads of the data mapping, as its run's step says it
+ * (`followed`, `state/domains/mapping.js`): the expression matrix with its
+ * modality, gene names, log1p and highly variable genes, and the latent
+ * space the outlier filters of "Visible cells" are measured in. The run is
+ * compared by these alone, so an embedding turned on or a graph mapped
+ * since (a layout or neighbors computed) leaves its result up to date.
+ */
+const MAPPING_ROLES_READ = 'modality geneNames expression log1p highlyVariable latent';
 
 /**
  * The plot options a view change sets, as the step names them (the options column's labels:
@@ -57,6 +68,24 @@ export function installAnalysisActions({ actions, comparisonModule, dockable, se
       throw new ActionRefused(`There is no analysis ${quoteName(name)}; the analyses are ${ANALYSIS_MODES.map(m => m.name).join(', ')}.`, { code: 'no-target' });
     }
     return mode;
+  }
+
+  /**
+   * A row of the panel's accordion by the name an action calls it, an
+   * analysis or not: the rows are the panel's (`ComparisonModule.getRows`).
+   */
+  function rowNamed(name) {
+    const rows = comparisonModule.getRows();
+    const row = rows.find(candidate => candidate.name === name);
+    if (row === undefined) {
+      throw new ActionRefused(`The ${PLACES.analysis.name} panel has no row ${quoteName(name)}; its rows are ${rows.map(candidate => candidate.name).join(', ')}.`, { code: 'no-target' });
+    }
+    return row;
+  }
+
+  /** The row of an id, as the panel names the open one (`getOpenMode`) and a person's change names its row. */
+  function rowOfId(id) {
+    return comparisonModule.getRows().find(row => row.id === id);
   }
 
   function windowNumbered(number) {
@@ -232,22 +261,25 @@ export function installAnalysisActions({ actions, comparisonModule, dockable, se
 
   const removers = [
     actions.provide('analysis.open', async ({ analysis, window }, { signal }) => {
-      const mode = modeNamed(analysis);
+      const row = rowNamed(analysis);
       if (window) {
-        const id = await windows.copyFromEmbedded(mode.id);
+        if (row.kind !== 'analysis') {
+          throw new ActionRefused(`${row.title} has no window of its own: it opens in the ${PLACES.analysis.name} panel (analysis.open without window).`, { code: 'unavailable', type: 'analysis.open' });
+        }
+        const id = await windows.copyFromEmbedded(row.id);
         // The step holds what the new window's first update changes (stopped, that update stops).
         await windows.whenWindowSettled(id, { signal });
         return { window: windows.windowNumberOf(id) };
       }
       if (section !== null) section.open = true;
-      comparisonModule.openMode(mode.id);
-      return { title: mode.title };
+      comparisonModule.openMode(row.id);
+      return { title: row.title };
     }),
     actions.provide('analysis.close', () => {
       const open = comparisonModule.getOpenMode();
       if (open === null) return null;
       comparisonModule.closeOpenMode();
-      return { title: analysisModeOfId(open)?.title ?? open };
+      return { title: rowOfId(open).title };
     }),
     actions.provide('analysis.pages.set', async ({ analysis, in: where, pages }, { signal }) => {
       const { mode, ui } = analysisAt(analysis, where);
@@ -260,9 +292,12 @@ export function installAnalysisActions({ actions, comparisonModule, dockable, se
     }),
     actions.provide('analysis.quick.set', async ({ in: where, categorical, continuous }, { signal }) => {
       const { mode, ui } = analysisAt('quick', where);
-      for (const [kind, keys, words] of [['categorical_obs', categorical, 'categorical'], ['continuous_obs', continuous, 'continuous']]) {
+      // Each kind of field Quick follows (`analysis-modes.js` `follows`), by the parameter that names it.
+      const given = { categorical, continuous };
+      for (const { key: words, type } of mode.follows) {
+        const keys = given[words];
         if (keys === undefined) continue;
-        const known = dataLayer.getAvailableVariables(kind).map(entry => entry.key);
+        const known = dataLayer.getAvailableVariables(type).map(entry => entry.key);
         const unknown = keys.find(key => !known.includes(key));
         if (unknown !== undefined) {
           throw new ActionRefused(`There is no ${words} field ${quoteName(unknown)}; the choices are ${listNames(known)}.`, {
@@ -311,7 +346,7 @@ export function installAnalysisActions({ actions, comparisonModule, dockable, se
         if (error instanceof RangeError) throw new ActionRefused(error.marked ?? error.message, { code: 'refused', type: 'analysis.run' });
         throw error;
       }
-      return { rows: ui.describeResult(1)?.total ?? 0 };
+      return { rows: ui.describeResult(1)?.total ?? 0, followed: MAPPING_ROLES_READ };
     }),
     // What a run would take, for the agent presence's heavy work (measured runs of this analysis).
     actions.provideEstimate('analysis.run', ({ analysis, in: where }) => {
@@ -354,7 +389,7 @@ export function installAnalysisActions({ actions, comparisonModule, dockable, se
       return { window };
     }),
     actions.provide('analysis.list', async () => ({
-      open: analysisModeOfId(comparisonModule.getOpenMode())?.name ?? null,
+      open: rowOfId(comparisonModule.getOpenMode())?.name ?? null,
       analyses: await Promise.all([
         ...comparisonModule.listPanelUIs().map(({ modeId, ui }) => ({ modeId, ui, where: 'panel' })),
         ...windows.listWindows().map(entry => ({ modeId: entry.modeId, ui: entry.ui, where: entry.number })),
@@ -468,9 +503,10 @@ export function installAnalysisActions({ actions, comparisonModule, dockable, se
   function recordPersonChange(ui, kind, detail, { after = null } = {}) {
     try {
       if (kind === 'open') {
-        record('analysis.open', { analysis: analysisModeOfId(detail.mode).name, window: false }, { title: analysisModeOfId(detail.mode).title });
+        const row = rowOfId(detail.mode);
+        record('analysis.open', { analysis: row.name, window: false }, { title: row.title });
       } else if (kind === 'close') {
-        record('analysis.close', {}, { title: analysisModeOfId(detail.mode)?.title ?? detail.mode });
+        record('analysis.close', {}, { title: rowOfId(detail.mode).title });
       } else if (kind === 'window-open') {
         record('analysis.open', { analysis: analysisModeOfId(detail.mode).name, window: true }, { window: windows.listWindows().length }, after);
       } else if (kind === 'window-copy') {

@@ -15,6 +15,41 @@
    empty slot (`summary::after`) so its title never runs under the controls.
 */
 
+/* Set by scripts while the page is used: a floating panel's place, width and
+   layer on its frame, the drag ghost's width, a snap guide's place, and the
+   cursor of a resize on <body> (dockable-accordions.js, dockable-
+   accordions/interactions.js, utils/style-manager.js). Each is read by the
+   element it is set on, so none inherits: a write restyles that element and
+   nothing under it (the rule and its reason: base/_global.css). */
+@property --dock-resize-cursor {
+  syntax: "*";
+  inherits: false;
+}
+@property --ghost-width {
+  syntax: "*";
+  inherits: false;
+}
+@property --guide-at {
+  syntax: "*";
+  inherits: false;
+}
+@property --pos-width {
+  syntax: "*";
+  inherits: false;
+}
+@property --pos-x {
+  syntax: "*";
+  inherits: false;
+}
+@property --pos-y {
+  syntax: "*";
+  inherits: false;
+}
+@property --z-layer {
+  syntax: "*";
+  inherits: false;
+}
+
 .accordion-panel.accordion-floating {
   left: var(--pos-x, var(--space-2));
   top: var(--pos-y, var(--space-2));

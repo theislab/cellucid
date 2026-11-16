@@ -117,6 +117,52 @@ export function createSelect({ options, name, id, onChange }) {
 }
 
 /**
+ * What the option of a value held says when the choices no longer offer it
+ * (a field the dataset no longer holds): the value, and that it is missing,
+ * in the select itself.
+ *
+ * @param {string} value
+ * @returns {string}
+ */
+export function missingChoiceLabel(value) {
+  return `${value} (missing)`;
+}
+
+/** Each marked select's description, read after its value. */
+const missingChoiceNotes = new WeakMap();
+
+/**
+ * Mark a select that holds a value its choices no longer offer, or take the
+ * mark off. Marked, it is invalid and described by why: words kept beside it
+ * for a screen reader (its option says the same to the eye,
+ * `missingChoiceLabel`). The select stands in its field when it is marked.
+ *
+ * @param {HTMLSelectElement} select
+ * @param {boolean} missing
+ */
+export function markMissingChoice(select, missing) {
+  let note = missingChoiceNotes.get(select) ?? null;
+  if (!missing) {
+    if (note === null) return;
+    select.removeAttribute('aria-invalid');
+    select.removeAttribute('aria-describedby');
+    note.remove();
+    missingChoiceNotes.delete(select);
+    return;
+  }
+  if (note === null) {
+    note = document.createElement('span');
+    note.className = 'sr-only';
+    note.id = createDomId('missing-choice');
+    note.textContent = 'The value held is no longer among the choices. Choose another.';
+    missingChoiceNotes.set(select, note);
+  }
+  if (note.parentNode !== select.parentNode) select.after(note);
+  select.setAttribute('aria-invalid', 'true');
+  select.setAttribute('aria-describedby', note.id);
+}
+
+/**
  * Coalesce a stream of calls to one per animation frame, always with the
  * latest arguments. A slider fires `input` for every pixel the thumb moves —
  * several times per frame on a fast pointer — and nothing it drives can show

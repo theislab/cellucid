@@ -29,6 +29,8 @@ import {
   renderInfoTip,
 } from '../assets/js/app/ui/components/info-tips.js';
 
+import { methodTips } from '../assets/js/app/compute/methods/index.js';
+
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const indexHtml = await readFile(path.join(ROOT, 'index.html'), 'utf8');
 
@@ -62,7 +64,8 @@ const componentKeys = componentSources.flatMap(([, source]) => [
 ]);
 
 test('every tip the interface names is in the registry, and every entry is used', () => {
-  const used = new Set([...staticKeys, ...componentKeys]);
+  // A row, a method and an option of Compute name their tips through the method registry, not by a literal.
+  const used = new Set([...staticKeys, ...componentKeys, ...Object.keys(methodTips())]);
   assert.ok(staticKeys.length >= 35, `the sidebar names its tips (${staticKeys.length})`);
   assert.ok(componentKeys.length >= 8, `components name their tips (${componentKeys.length})`);
   for (const key of used) assert.ok(Object.hasOwn(INFO_TIPS, key), `unknown tip "${key}"`);
@@ -112,6 +115,8 @@ test('every tip has a title, a body and docs links named by their target', () =>
 
 /** Every distinct link the tips use, pinned. */
 const PINNED_LINKS = [
+  // Compute's rows, methods and options: the method registry's tips (`methodTips`), each to its section of the guide.
+  ...new Set(Object.values(methodTips()).flatMap(tip => tip.links.map(link => `${link.page}#${link.anchor}`))),
   'b_data_loading/13_data_mapping#neighbor-graph',
   'b_data_loading/13_data_mapping#genes-and-expression',
   'b_data_loading/13_data_mapping#expression-values',

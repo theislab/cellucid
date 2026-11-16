@@ -48,7 +48,8 @@ async function shownResult(Class) {
   };
   const result = { full: { results: [], summary: {}, metadata: {} }, data: {} };
   Object.assign(ui, {
-    dataLayer: { state },
+    // The dataset holds every field an option names.
+    dataLayer: { state, getVariableInfo: (type, key) => ({ key }) },
     _options: OPTIONS,
     _lastResult: result,
     _selectedPages: new Set(),

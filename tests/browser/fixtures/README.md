@@ -61,6 +61,9 @@ dataset (the embedding, camera, point size and palette it opens with). The 12,00
 `data-mapping-representations.h5ad` and `data-mapping-full.h5ad` (with its Zarr
 ZIP) are described in the generator. Every array is drawn from a seeded
 generator, so a second run writes the same bytes.
+`compute-first-class.h5ad` is the full fixture with `uns['scvi']`, the record
+scanpy writes beside a neighbor graph: a file that stores a twin of every
+structure a Compute method writes (`tests/browser/compute-first-class.spec.mjs`).
 `data-mapping-full.expected.json` is what the browser must read from the full
 fixture -- each neighbor graph's edges or its refusal, every gene list's names
 and values, the outlier quantiles of every latent space and categorical field,

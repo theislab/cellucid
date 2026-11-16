@@ -6,7 +6,10 @@
  * refused with the name to use instead. A restore as new applies
  * every removed step again (a squash's run in full, from its before-patch),
  * hangs a sub-branch on its restored parent, says the branch it made and
- * the report, and is itself journaled, so it can be undone.
+ * the report, and is itself journaled, so it can be undone. A branch made
+ * main again by a restore is shown again when it was archived since, as any
+ * branch made main is. A note taken off a squashed step that carried it (the
+ * note removed, or its adding undone) is carried no more.
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -71,6 +74,48 @@ test('an older entry whose exact restore would not be a valid history is restore
   assert.equal(historyProblem(history), null);
   assert.ok(grouped.journal);
 });
+
+test('undoing "set main" after the old main branch was archived makes it main again and shows it', async () => {
+  const { history, act, step } = await makePage();
+  await step('a.set', { v: 1 });
+  await history.undo();
+  const other = await step('b.inc');
+  const { journal } = await act('history.branch.set-main', { branch: other.branch });
+  await act('history.branch.archive', { branch: 'b0', archived: true });
+  const restored = await act('history.journal.undo', { entry: journal });
+  assert.equal(restored.restored, 'as-new', 'the archive changed what the entry made');
+  assert.equal(history.active.mainBranch, 'b0');
+  assert.equal(history.active.branches.get('b0').archived, false);
+  assert.equal(historyProblem(history), null);
+  // Undone in turn: the other branch is main again and the first archived, as before the restore.
+  await act('history.journal.undo', { entry: restored.journal });
+  assert.equal(history.active.mainBranch, other.branch);
+  assert.equal(history.active.branches.get('b0').archived, true);
+  assert.equal(historyProblem(history), null);
+});
+
+for (const way of ['the note is removed', 'adding the note is undone']) {
+  test(`a squashed step carries only notes it holds: ${way}`, async () => {
+    const { history, act, step } = await makePage();
+    const s1 = await step('a.set', { v: 1 });
+    await step('b.inc');
+    const added = await act('history.note.add', { target: { step: s1.id }, text: 'A note.' });
+    // Squashed alone, the step carries its own note.
+    await act('history.squash', { from: s1.id, to: s1.id });
+    assert.deepEqual(history.active.steps.get(s1.id).squashed.carried.notes, [added.note]);
+    const taken = way === 'the note is removed'
+      ? await act('history.note.remove', { note: added.note })
+      : await act('history.journal.undo', { entry: added.journal });
+    const squashed = history.active.steps.get(s1.id);
+    assert.deepEqual([squashed.notes, squashed.squashed.carried.notes], [[], []]);
+    assert.equal(historyProblem(history), null);
+    // Undone in turn, the note is back and carried again.
+    await act('history.journal.undo', { entry: taken.journal });
+    const back = history.active.steps.get(s1.id);
+    assert.deepEqual([back.notes.map(note => note.id), back.squashed.carried.notes], [[added.note], [added.note]]);
+    assert.equal(historyProblem(history), null);
+  });
+}
 
 test('a deleted branch is restored exactly after a move elsewhere, and after a step added below its fork', async () => {
   const { history, act, step } = await makePage();

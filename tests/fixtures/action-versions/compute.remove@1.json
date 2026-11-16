@@ -1,0 +1,27 @@
+{
+  "examples": [
+    {
+      "result": "obs/leiden",
+      "with_dependents": false
+    }
+  ],
+  "params": {
+    "additionalProperties": false,
+    "properties": {
+      "result": {
+        "pattern": "^(obs|var|obsm|varm|obsp|uns)/.+$",
+        "type": "string"
+      },
+      "with_dependents": {
+        "default": false,
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "result"
+    ],
+    "type": "object"
+  },
+  "type": "compute.remove",
+  "version": 1
+}

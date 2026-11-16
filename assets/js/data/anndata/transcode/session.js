@@ -9,7 +9,8 @@
  * @module data/anndata/transcode/session
  */
 
-import { THIS_TAB, findKeptStore, makeRoomForRetry, openTranscodeSpace } from './space.js';
+import { THIS_TAB, findKeptStore, openTranscodeSpace } from './space.js';
+import { makeRoom } from '../../kept/room.js';
 import { entriesFromJson, entriesToJson, keptStore } from './kept-store.js';
 import { RObjectRefusal } from './refusals.js';
 
@@ -86,7 +87,7 @@ export async function transcodeOnce(options) {
     // make room, and the pass runs once more (reading the source again).
     if (error?.details?.reason !== 'storage-full' || options.context.memory === true) throw error;
     const deficit = Number.isFinite(error.details.written) ? error.details.written : Infinity;
-    if (await makeRoomForRetry(options.context.environment ?? globalThis, deficit) === 0) throw error;
+    if (await makeRoom(options.context.environment ?? globalThis, Math.max(1, deficit)) === 0) throw error;
     return transcodeOnceIn(options);
   }
 }

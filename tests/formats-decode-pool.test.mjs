@@ -777,7 +777,43 @@ test('a read never goes with an untested decoder; the probe measures on its own 
   forgetDecidedDecoders();
   assert.equal(adoptDecidedDecoders({ 'zstd:19': 'js', 'lz4:20': 'gone', 'nofamily:3': 'js' }), 1);
   assert.deepEqual(decidedDecoders(), { 'zstd:19': 'js' });
-  assert.equal(new DecoderProbe(() => 2).explore(['zstd:19']), null, 'a key decided before is not measured');
+  forgetDecidedDecoders();
+  usePriorsOf(null);
+});
+
+test('a decision kept from an earlier visit is a starting point: chunks go with it from the first, its key is measured again once, and the slowest decoder kept gives way to the faster measured', () => {
+  forgetDecidedDecoders();
+  usePriorsOf('webkit');
+  const width = 2;
+  const size = 1 << 19;
+  const key = choiceKey('zstd', size);
+  // The record of an earlier visit names the slower decoder (JavaScript, where WebAssembly is the prior and the faster).
+  assert.equal(adoptDecidedDecoders({ [key]: 'js' }), 1);
+  const decisions = [];
+  const probe = new DecoderProbe(() => width, { onDecided: (name, decoder) => decisions.push([name, decoder]) });
+  assert.deepEqual(probe.assign('zstd', size), { key, decoder: 'js', check: false, phase: null }, 'a read\'s chunk goes with the kept decision: nothing is tried on a read');
+  assert.equal(decoderFor('zstd', size), 'js');
+  assert.equal(probe.undecided(key), true, 'and the key is still to be measured in this visit');
+  const perPhase = PHASE_MESSAGES_PER_WORKER * width;
+  const run = (bytes, busy) => {
+    const sent = [];
+    for (let i = 0; i < perPhase; i++) sent.push(probe.explore([key]));
+    for (const choice of sent) probe.answered(choice.phase, bytes / perPhase, busy / perPhase);
+    return sent[0].decoder;
+  };
+  // Measured as any key is: both warm-ups, then counted phases in turn; WebAssembly four times as fast.
+  assert.equal(run(100e6, 250), 'wasm');
+  assert.equal(run(100e6, 1000), 'js');
+  for (let round = 0; round < PROBE_PHASES; round++) {
+    assert.equal(decoderFor('zstd', size), 'js', 'the kept decision until the key is measured');
+    assert.equal(run(100e6, 250), 'wasm');
+    assert.equal(run(100e6, 1000), 'js');
+  }
+  assert.equal(decoderFor('zstd', size), 'wasm');
+  assert.deepEqual(decisions, [[key, 'wasm']], 'told once, to whoever keeps the record');
+  assert.equal(probe.undecided(key), false);
+  assert.equal(probe.explore([key]), null, 'measured once a visit: nothing left to measure');
+  assert.deepEqual(probe.assign('zstd', size), { key, decoder: 'wasm', check: false, phase: null });
   forgetDecidedDecoders();
   usePriorsOf(null);
 });
@@ -859,7 +895,7 @@ test('a decoder fast only once warm loses to one fast cold when its warm-up cost
   usePriorsOf(null);
 });
 
-test('the pool measures the DEFLATE decoders while idle, on copies of its chunks: a read is only ever sent the prior or the decision', async () => {
+test('the pool measures the DEFLATE decoders while idle, on copies of its chunks: a read is only ever sent the prior or the decision, and a later visit starts from the kept decision and measures it again once', async () => {
   usePriorsOf('gecko');
   const { sent, createWorker } = recordingWorkers();
   const memory = memoryStore();
@@ -883,20 +919,32 @@ test('the pool measures the DEFLATE decoders while idle, on copies of its chunks
   assert.equal(decoderFor('deflate', 64 * 1024), summary.decided);
   await until(() => memory.map.get(DECODER_MEMORY_KEY)?.decided?.[key] === summary.decided, 'kept');
   assert.equal(memory.map.get(DECODER_MEMORY_KEY).version, decoderMemoryVersion());
-  // A later visit (a new pool, the same browser): decided from the start, nothing measured, no copy kept.
+  // A later visit (a new pool, the same browser) whose record names the other decoder, as a
+  // record gone wrong would: every chunk of its read goes with what is kept, from the first.
+  const other = summary.decided === 'native' ? 'fflate' : 'native';
+  await keepDecoderDecisions(memory, decoderMemoryVersion(), { [key]: other });
+  const written = memory.map.get(DECODER_MEMORY_KEY);
   sent.length = 0;
   configureDecodePool({ createWorker, size: 2, minBytes: 1024, memory });
   warmDecodePool();
-  await until(() => decodePoolStats().decoders[key]?.decided === summary.decided, 'recalled');
+  await until(() => decodePoolStats().decoders[key]?.decided === other, 'recalled');
   const again = await Promise.all(chunks.map(data => decodeChunkBytes(zlibTask(data))));
   again.forEach((result, index) => assert.deepEqual(result, chunks[index]));
-  // The pool measures only once idle this long: past it, then a turn for a
-  // measuring message it would send then, nothing more is sent.
+  const recalledReads = sent.filter(entry => entry.message.choices !== undefined);
+  assert.equal(recalledReads.length, chunks.length);
+  assert.ok(recalledReads.every(entry => entry.message.choices[key] === other), 'the read went with the kept decision');
+  // Idle, the pool measures the key again, both decoders, once: the decision and the record are then this visit's.
+  await until(() => memory.map.get(DECODER_MEMORY_KEY) !== written, 'measured again and kept');
+  assert.equal(memory.map.get(DECODER_MEMORY_KEY).decided[key], decodePoolStats().decoders[key].decided, 'the record follows what this visit measured');
+  assert.deepEqual(Object.keys(decodePoolStats().decoders[key].MBps).sort(), ['fflate', 'native']);
+  const measuredAgain = sent.slice(chunks.length).filter(entry => entry.message.choices !== undefined);
+  assert.deepEqual([...new Set(measuredAgain.map(entry => entry.message.choices[key]))].sort(), ['fflate', 'native']);
+  const messages = sent.length;
+  // Once a visit: past the idle time again, nothing more is measured.
   await new Promise(resolve => setTimeout(resolve, EXPLORE_AFTER_IDLE_MS));
   await new Promise(resolve => setTimeout(resolve, 0));
-  const decodes = sent.filter(entry => entry.message.choices !== undefined);
-  assert.equal(decodes.length, chunks.length, 'no measuring message');
-  assert.ok(decodes.every(entry => entry.message.choices[key] === summary.decided));
+  assert.equal(sent.length, messages, 'no further measuring message');
+  assert.equal(decoderFor('deflate', 64 * 1024), decodePoolStats().decoders[key].decided);
   // Without a store (tests, a browser that keeps nothing) a new pool starts from the prior.
   configureDecodePool({ createWorker, size: 2, minBytes: 1024, memory: null });
   assert.equal(decoderFor('deflate', 64 * 1024), 'fflate', 'a new pool measures afresh');

@@ -6,8 +6,12 @@
  * - **Save and Share** write what the person chose of the open dataset's
  *   history (`share-scope.js`: the whole history, the current state only, or
  *   its steps only; which trackers and branches; notes, conversations,
- *   Recently deleted, times, the dataset's source, analysis results), stamped
- *   with what wrote it (`app-stamp.js`). Changes made while recording was
+ *   Recently deleted, times, the dataset's source, analysis results, the
+ *   values of computed results and of their intermediates), stamped
+ *   with what wrote it (`app-stamp.js`). The values of the computed results
+ *   the file carries are read from the open dataset's computed store, each
+ *   element once (`computedSource`); one this browser does not hold travels
+ *   as its recipe, and nothing is computed for a save. Changes made while recording was
  *   paused are made one step first (`history.settlePaused`), and a change
  *   made outside an action one too (`history.reconcile`), so what is shown is
  *   what is written. The dataset part (fingerprint, source, the cells and
@@ -16,11 +20,18 @@
  *   until it is written, and a dataset replaced meanwhile is refused.
  * - **Load** verifies the file against the open dataset before anything is
  *   applied (its identity, data mapping and cell order,
- *   `verifySessionFingerprint`; the fields it uses), then adds its trackers
+ *   `verifySessionFingerprint`; the fields it uses; a key the computed
+ *   results its head mounts carry is the session's own and is not asked of
+ *   the dataset), then adds its trackers
  *   beside the person's own (`history.importTrackers`): the
  *   file's active head is shown as soon as the eager chunks are read, the
  *   rest is read while it is shown, and a failure anywhere puts back what was
- *   shown before. A file of steps only opens as a replay plan
+ *   shown before. The computed results a file carries the values of go to
+ *   the open dataset's computed store before a state that mounts them is
+ *   shown (`keepCarried`: the cells of each scope named to the reader, then
+ *   each result claimed, put and finished), so the restore finds them made;
+ *   a result that travels as its recipe is mounted not made, and made when
+ *   its values are first needed. A file of steps only opens as a replay plan
  *   (`history.replay`). The autosave's saved states (`app/history/autosave.js`)
  *   replace the history (`loadSavedHistory`, `history.load`): continuing one
  *   is continuing that work. Once either is shown, each analysis result it
@@ -36,8 +47,11 @@
  * @module session/session-serializer
  */
 
-import { NO_PAGE_CHROME, openHistoryFile, readHistoryFileManifest } from './history-file.js';
+import { NO_PAGE_CHROME, computedOf, openHistoryFile, readHistoryFileManifest, valuesAtStep } from './history-file.js';
 import { HistoryModelError } from '../history/model.js';
+import { everyStep } from '../history/step-records.js';
+import { recipeId } from '../compute/recipe.js';
+import { specOfRead } from '../../data/kept/computed-format.js';
 import { SAVE_DEFAULTS, writeSharedHistory } from './share-scope.js';
 import { readReplayPlan } from '../history/replay.js';
 import { recomputeLeftOutResults, recomputeSentences } from './recompute-results.js';
@@ -75,11 +89,19 @@ import { formatCountOf } from '../../utils/format-units.js';
  * @property {object} header - createdAt, datasetFingerprint, source, requires, cells?, genes?
  * @property {'history'|'state'|'steps'} content - what it holds: a history (or a state) to show, or steps only to replay
  * @property {{pressed: Record<string, string>}} chrome - the page chrome it carries outside its history
+ * @property {{results: Array<{elements: Array<{slot: string, key: string}>}>}} [computed] - the computed results
+ *   its values name, each with the elements it presents (a session file's `manifest.computed`); a source
+ *   without it says them in the values of the step it shows
  * @property {{app: {version: string, catalog: string}, actions: Array<object>|null}} stamps - what wrote it:
  *   a file's manifest stamps; a saved state of this browser, its app and null actions (compare by `app.catalog`)
- * @property {() => Promise<{history: object, values: Map<string, unknown>}>} readEager
- * @property {() => Promise<{values: Map<string, unknown>, chats: Array<object>, journals: Array<object>,
- *   params: Array<object>}>} readRest - `history-file.js` `openHistoryFile`
+ * @property {(options?: {stored?: boolean}) => Promise<{history: object, values: Map<string, unknown>, computed?: object}>} readEager
+ * @property {(options?: {stored?: boolean}) => Promise<{values: Map<string, unknown>, shapes?: Map<string, unknown>,
+ *   chats: Array<object>, journals: Array<object>, params: Array<object>, computed?: object}>} readRest - `history-file.js`
+ *   `openHistoryFile`. `stored`: the history's pool keeps arrays in this browser's store of saved states, so a
+ *   saved state of that store gives its other values as `shapes` and its steps' parameters as shapes
+ *   (`autosave.js` `openSavedState`); a file reads every value whole. `computed`: the computed results a
+ *   session file carries the values of (a saved state of this browser carries none: its results are kept
+ *   with its dataset)
  * @property {(reason: unknown) => Promise<void>} cancel
  */
 
@@ -180,6 +202,111 @@ export function describeUnrestored(unrestored, { other = null, savedState = fals
   };
 }
 
+const COMPUTED = 'computed';
+
+/**
+ * The elements the step a saved history shows mounts (its head's `computed`
+ * value), as `verifySessionFingerprint` reads them: a key found there is the
+ * session's own.
+ */
+function computedShownBy(eager) {
+  const active = eager.history.trackers.find(tracker => tracker.id === eager.history.activeTracker);
+  const hash = active === undefined ? undefined : valuesAtStep(active.steps, active.headId)[COMPUTED];
+  const value = hash === undefined ? null : eager.values.get(hash) ?? null;
+  return { results: (value?.results ?? []).map(result => ({ elements: result.elements.map(({ slot, key }) => ({ slot, key })) })) };
+}
+
+/**
+ * What the `computed` values of a saved history say of each result they
+ * mount, by id: its method, its recipe and its summary (what the computed
+ * store's record of it holds beside its elements).
+ *
+ * @param {{trackers: object[]}} history
+ * @param {Array<Map<string, unknown>>} pools - The values read so far
+ * @returns {Map<string, {method: string, recipe: object, summary: object}>}
+ */
+function resultsSaidBy(history, pools) {
+  const said = new Map();
+  const seen = new Set();
+  for (const tracker of history.trackers) {
+    for (const step of everyStep(tracker)) {
+      for (const side of [step.before, step.after, step.reads]) {
+        const hash = side?.[COMPUTED];
+        if (typeof hash !== 'string' || seen.has(hash)) continue;
+        const value = pools.map(pool => pool.get(hash)).find(found => found !== undefined);
+        if (value === undefined) continue;
+        seen.add(hash);
+        for (const result of value?.results ?? []) {
+          if (!said.has(result.id)) said.set(result.id, { method: result.method, recipe: result.recipe, summary: result.summary });
+        }
+      }
+    }
+  }
+  return said;
+}
+
+/**
+ * Where a save reads the values of computed results and the cells of their
+ * scopes (`share-scope.js` `carriedComputed`): the computed store of the
+ * dataset `adapter` reads. A result is held when a claim of it answers its
+ * record (a claim that would write it is let go at once: a save computes
+ * nothing).
+ *
+ * @param {object} adapter - The open dataset's `BaseAnnDataAdapter`
+ */
+export function computedSource(adapter) {
+  return {
+    async record(id) {
+      const claim = await adapter.computedClaim(id);
+      if (claim.record !== undefined) return claim.record;
+      await adapter.computedAbort(claim.write);
+      return null;
+    },
+    read: (id, element) => adapter.computedRead(id, element),
+    scopeCells: digest => adapter.scopeCells(digest),
+  };
+}
+
+/**
+ * Put what a session file carries of computed results into the computed
+ * store of the dataset `adapter` reads: the cells of each scope are named
+ * to the reader, then each result is claimed, its elements put and its
+ * record finished with what the file's values say of it. A result the
+ * store holds already is left as it is. A result whose id is not the hash
+ * of the recipe its value names is refused: the store keeps a result by
+ * its recipe, and the next run of that recipe would find these values.
+ *
+ * @param {object} adapter
+ * @param {{scopes?: Map<string, Uint32Array>, results: object[]}} computed - `openHistoryFile`'s
+ * @param {Map<string, {method: string, recipe: object, summary: object}>} said - `resultsSaidBy`
+ * @param {AbortSignal|null} signal
+ */
+export async function keepCarried(adapter, computed, said, signal) {
+  for (const [name, cells] of computed.scopes ?? []) {
+    throwIfAborted(signal);
+    const { digest } = await adapter.defineScope(cells);
+    if (digest !== name) throw new RangeError('This session names the cells of a computed result by a digest that is not theirs on this dataset.');
+  }
+  for (const result of computed.results) {
+    throwIfAborted(signal);
+    const of = said.get(result.id);
+    // A result no state value of the file mounts is nothing a restore asks for.
+    if (of === undefined) continue;
+    if (await recipeId(of.recipe) !== result.id) throw new RangeError('This session carries a computed result under an id that is not its recipe\'s.');
+    const claim = await adapter.computedClaim(result.id);
+    if (claim.record !== undefined) continue;
+    try {
+      for (const element of result.elements) {
+        await adapter.computedPut(claim.write, specOfRead(element, { parts: element.parts, literals: element.literals }), { signal });
+      }
+      await adapter.computedFinish(claim.write, { recipe: of.recipe, method: of.method, summary: of.summary });
+    } catch (error) {
+      await adapter.computedAbort(claim.write).catch(() => {});
+      throw error;
+    }
+  }
+}
+
 function isDismissal(error, signal) {
   return ['superseded', 'user'].includes(cancellationKind(error))
     || ['superseded', 'user'].includes(cancellationKind(signal.reason));
@@ -239,7 +366,10 @@ export class SessionSerializer {
    *   catalog?: object,
    *   version?: () => string,
    *   chrome?: {capture: () => {pressed: Record<string, string>}, plan: (chrome: {pressed: Record<string, string>}) => {notes: string[], apply: () => void}},
-   * }} options - `getHistory`: the open dataset's history, or null while none is
+   *   getAdapter?: () => object|null,
+   * }} options - `getAdapter`: the adapter of the dataset shown (`BaseAnnDataAdapter`), whose computed
+   *   store the values of computed results are read from and put into (none: a page without one
+   *   saves and loads recipes only); `getHistory`: the open dataset's history, or null while none is
    *   open; `onLoaded`: a session file, saved state or starting view is shown (the
    *   camera path saved with Autoplay on starts, `cinematic-camera` `startAutoplay`);
    *   `catalog`: the action catalog files are stamped with (the page's);
@@ -249,7 +379,7 @@ export class SessionSerializer {
    */
   constructor(options) {
     const keys = ['state', 'dataSourceManager', 'getHistory', 'dispatcher', 'onLoaded'];
-    requireExactKeys(options, [...keys, ...['catalog', 'version', 'chrome'].filter(key => Object.hasOwn(options ?? {}, key))], 'SessionSerializer options');
+    requireExactKeys(options, [...keys, ...['catalog', 'version', 'chrome', 'getAdapter'].filter(key => Object.hasOwn(options ?? {}, key))], 'SessionSerializer options');
     if (options.state === null || typeof options.state !== 'object') throw new TypeError('SessionSerializer needs the DataState.');
     if (typeof options.getHistory !== 'function') throw new TypeError('SessionSerializer needs getHistory().');
     if (typeof options.onLoaded !== 'function') throw new TypeError('SessionSerializer needs onLoaded().');
@@ -262,6 +392,7 @@ export class SessionSerializer {
     this._catalog = options.catalog ?? getActionCatalog();
     this._version = options.version ?? writingVersion;
     this._chrome = options.chrome ?? null;
+    this._getAdapter = options.getAdapter ?? (() => null);
     /** @type {AbortController|null} */
     this._activeRestoreAbort = null;
     /** @type {Promise<void>|null} */
@@ -345,6 +476,8 @@ export class SessionSerializer {
    * where it opens from, the cells and genes it was saved on, and the
    * fields the shown state uses, taken together with the open cells in use.
    * A dataset replaced, remapped or resized while it is taken is refused.
+   * A column a computation made is the session's own, as a field the person
+   * made is: it is not among the fields asked of the dataset (`requires`).
    *
    * @returns {Promise<{createdAt: string, datasetFingerprint: object, source: object|null,
    *   requires: {obs: string[], var: string[]}, cells?: object, genes?: object}>}
@@ -374,11 +507,15 @@ export class SessionSerializer {
       }
       const cells = captureCellSubsetRecord(dataSourceManager);
       const genes = captureGeneSampleRecord(dataSourceManager);
+      const required = collectRequiredFields(state);
+      const history = this._getHistory();
+      const shown = history === null ? null : history.pool.get(history.shownHashes()[COMPUTED]) ?? null;
+      const made = new Set((shown?.results ?? []).flatMap(result => result.elements.filter(element => element.slot === 'obs').map(element => element.key)));
       return {
         createdAt: new Date().toISOString(),
         datasetFingerprint,
         source: captureDatasetSourceRecord(dataSourceManager),
-        requires: collectRequiredFields(state),
+        requires: { obs: required.obs.filter(key => !made.has(key)), var: required.var },
         ...(cells === null ? {} : { cells }),
         ...(genes === null ? {} : { genes }),
       };
@@ -419,14 +556,17 @@ export class SessionSerializer {
       await history.settlePaused({ origin: 'session' });
       await history.reconcile();
       const header = await this.captureSessionHeader();
-      // The values read across awaits stay readable while they are read (`value-pool.js` hold).
-      const unhold = history.pool.hold();
+      // The history whole, in memory while it is written: an array its pool keeps in storage is read once for it.
+      const whole = await history.readWhole();
+      const adapter = this._getAdapter();
       try {
         return await writeSharedHistory({
-          snapshot: history.snapshot(),
+          snapshot: whole.snapshot,
           shown: history.shownHashes(),
-          valueOf: hash => history.pool.get(hash),
+          valueOf: whole.valueOf,
           choice,
+          computed: adapter === null ? null : computedSource(adapter),
+          signal,
           header,
           catalog: this._catalog,
           version: this._version(),
@@ -435,7 +575,7 @@ export class SessionSerializer {
           chrome: this._chrome?.capture() ?? NO_PAGE_CHROME,
         });
       } finally {
-        unhold();
+        whole.release();
       }
     }), { signal });
   }
@@ -702,8 +842,22 @@ export class SessionSerializer {
       source = await openSource(controller);
       throwIfAborted(controller.signal);
       const ctx = { state: this._state, dataSourceManager: this._dataSourceManager };
+      // What its computed results present is the session's own, not asked of the dataset. A file names it in
+      // its manifest, so it is refused before a chunk is read; a saved state of this browser names it in the
+      // values of the step it shows, which are read now (they are here). A file of steps only shows no step.
+      // A saved state of this browser, where the history's pool keeps arrays in the same store: only what the
+      // head shows is read with its arrays; the rest stays where it is, held for the pool (`autosave.js`).
+      const stored = this._getHistory()?.pool.stores ?? false;
+      let eager = null;
+      let own = source.computed ?? null;
+      if (own === null && (startingView || source.content !== 'steps')) {
+        eager = await source.readEager({ stored });
+        throwIfAborted(controller.signal);
+        own = computedShownBy(eager);
+      }
       const mismatch = await verifySessionFingerprint(ctx, source.header.datasetFingerprint, {
         profile: startingView ? 'published-default' : null,
+        computed: own,
       });
       throwIfAborted(controller.signal);
       if (mismatch !== null) throw new RangeError(mismatch);
@@ -725,7 +879,7 @@ export class SessionSerializer {
         this._onLoaded();
         return;
       }
-      const eager = await source.readEager();
+      eager ??= await source.readEager({ stored });
       throwIfAborted(controller.signal);
       if (startingView) {
         await source.readRest();
@@ -752,10 +906,21 @@ export class SessionSerializer {
         this._onLoaded();
         return;
       }
+      // The computed results the file carries the values of go to this dataset's computed store before a
+      // state that mounts them is shown: those of the step it shows now, the others with the rest of the file.
+      const adapter = this._getAdapter();
+      if (adapter !== null && eager.computed !== undefined) {
+        await keepCarried(adapter, eager.computed, resultsSaidBy(eager.history, [eager.values]), controller.signal);
+      }
       const rest = async () => {
         throwIfAborted(controller.signal);
-        const more = await source.readRest();
+        const more = await source.readRest({ stored });
         throwIfAborted(controller.signal);
+        if (adapter !== null && more.computed !== undefined) {
+          const journals = new Map(more.journals.map(entry => [entry.tracker, entry.journal]));
+          const whole = { trackers: eager.history.trackers.map(tracker => ({ ...tracker, journal: journals.get(tracker.id) ?? [] })) };
+          await keepCarried(adapter, more.computed, resultsSaidBy(whole, [eager.values, more.values]), controller.signal);
+        }
         return more;
       };
       // Changes made while recording was paused are kept as one step before anything else is shown.
@@ -856,6 +1021,8 @@ function sourceFacts(manifest) {
   return {
     header: manifest, content: manifest.scope.content, chrome: manifest.chrome,
     stamps: { app: manifest.app, actions: manifest.actions },
+    // The computed results its values name, each with the elements it presents (`history-file.js`).
+    computed: computedOf(manifest),
   };
 }
 

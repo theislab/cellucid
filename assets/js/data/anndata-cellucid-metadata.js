@@ -18,13 +18,15 @@
  * | `history_applied` | the record of each saved history the Python or R package applied to the data (`apply_cellucid_session_to_anndata`, `cellucid_apply_session()`): JSON text; never read |
  * | `gene_sets` | the gene sets a package pulled from the viewer or wrote from an applied history, by name; never read |
  * | `pulled` | what each column a package's pull wrote came from, by column; never read |
+ * | `computed` | the computed results a copy of the dataset or a package's apply wrote into it (Save AnnData with this state, `apply_cellucid_session_to_anndata`, `cellucid_apply_session()`), each `{id, method, recipe, keys}`: JSON text; read at opening as which results the file holds and under which keys (a state that names one of them finds it in the file, `app/compute/computed-data.js`), and when a copy is planned; one this viewer cannot read is not used, never refused |
  * | `totalCounts` | `{field, over}`: the obs field holding each cell's total count (its library size), `over` `'all genes'` (the writer's caller's column, before any gene was selected), `'source panel'` (the writer's caller's column, over every gene of the source's gene panel: more than the file stores, not the whole transcriptome) or `'stored genes'` (the sum of X's rows as written); a MuData's maps each modality to its own record, `field` named as the viewer shows it (`rna:total_counts`) |
  * | `priority` | `{seed, specVersion, nObs, levels}`: the file stores its cells in priority order (`anndata/priority-layout.js`): the subsampling specification's `uniform` rank under `seed`, `specVersion` that specification's version, `nObs` the cell count it was written with, `levels` the ascending prefix sizes `varm['cellucid_prefix_counts']` counts at |
  *
  * Every key is optional, and a file without `uns['cellucid']` opens exactly as
- * any AnnData file does. The packages keep their own records under the last
- * three keys on the AnnData a person works with, so that object opens again in
- * the viewer as it is (`show_anndata(adata)` after a pull or an apply). A key that is present must be exactly right, and a key
+ * any AnnData file does. The packages keep their own records under
+ * `history_applied`, `gene_sets`, `pulled` and `computed` on the AnnData a
+ * person works with, so that object opens again in the viewer as it is
+ * (`show_anndata(adata)` after a pull or an apply). A key that is present must be exactly right, and a key
  * not in the table refuses the file, so a misspelt default never passes
  * unnoticed -- except `priority`, which is never checked here: the reader
  * verifies it against the file's cells, and a record that does not describe
@@ -47,7 +49,7 @@ export const CELLUCID_UNS_SCHEMA = 1;
 /** The keys `uns['cellucid']` may hold (a copy's changes are checked against them, `anndata/write/copy.js`). */
 export const CELLUCID_UNS_KEYS = Object.freeze([
   'schema', 'id', 'name', 'description', 'citation', 'source', 'defaults', 'outlierQuantiles', 'totalCounts', 'priority',
-  'history_applied', 'gene_sets', 'pulled',
+  'history_applied', 'gene_sets', 'pulled', 'computed',
 ]);
 const TOTAL_COUNTS_KEYS = Object.freeze(['field', 'over']);
 /**
@@ -299,6 +301,9 @@ function totalCountsOf(value, sourceType) {
  *   stores of outlier quantiles, described (no values are read at open)
  * @property {ReadonlyMap<string|null, {field: string, over: 'all genes'|'source panel'|'stored genes'}>|null} totalCounts -
  *   The record of each matrix's cell totals, by modality (null: an AnnData's X)
+ * @property {ReadonlyArray<{id: string, keys: ReadonlyArray<string>}>} computed - The computed results the
+ *   file says it holds (a copy's or an apply's record): each by its id, with the elements of it the file
+ *   stores (`slot/key`); empty when it records none
  */
 
 /**
@@ -318,7 +323,7 @@ function totalCountsOf(value, sourceType) {
  * @returns {Readonly<CellucidFileMetadata>}
  */
 export function requireCellucidFileMetadata(value, sourceType) {
-  const empty = { id: null, name: null, description: null, citation: null, source: null, defaults: {}, outlierQuantiles: null, totalCounts: null };
+  const empty = { id: null, name: null, description: null, citation: null, source: null, defaults: {}, outlierQuantiles: null, totalCounts: null, computed: Object.freeze([]) };
   if (value === null) return Object.freeze(empty);
   requireMetadataKeys(value, CELLUCID_UNS_KEYS, "uns['cellucid']", sourceType);
   if (Object.hasOwn(value, 'schema')) {
@@ -362,5 +367,35 @@ export function requireCellucidFileMetadata(value, sourceType) {
     metadata.outlierQuantiles = storedOutlierQuantilesOf(value.outlierQuantiles, sourceType);
   }
   if (Object.hasOwn(value, 'totalCounts')) metadata.totalCounts = totalCountsOf(value.totalCounts, sourceType);
+  if (Object.hasOwn(value, 'computed')) metadata.computed = storedComputedOf(value.computed);
   return Object.freeze(metadata);
+}
+
+/**
+ * The computed results a file says it holds (`uns['cellucid']['computed']`,
+ * JSON text: a list of `{id, method, recipe, keys}` a copy of the dataset or
+ * a package's apply wrote): each id with the elements stored under it. The
+ * page reads them so that a state which names one of these results finds it
+ * in the file (`app/compute/computed-data.js`). A package keeps this record
+ * on the object a person works with, so one this viewer cannot read (not
+ * JSON, not that list) is not used, never a reason to refuse the file; an
+ * entry without an id or keys is passed over.
+ *
+ * @param {unknown} value
+ * @returns {ReadonlyArray<{id: string, keys: ReadonlyArray<string>}>}
+ */
+function storedComputedOf(value) {
+  const text = single(value);
+  let entries = null;
+  if (typeof text === 'string') {
+    try {
+      entries = JSON.parse(text);
+    } catch {
+      // Not JSON: no record this viewer reads.
+    }
+  }
+  if (!Array.isArray(entries)) return Object.freeze([]);
+  return Object.freeze(entries
+    .filter(entry => isObjectRecord(entry) && typeof entry.id === 'string' && Array.isArray(entry.keys) && entry.keys.every(key => typeof key === 'string'))
+    .map(entry => Object.freeze({ id: entry.id, keys: Object.freeze([...entry.keys]) })));
 }

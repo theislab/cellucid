@@ -29,10 +29,23 @@ import { formatCountOf } from '../../../utils/format-units.js';
 import { cellsReadFor, geneSampleUse, maskReadFor } from '../shared/gene-sample-cells.js';
 import { throwIfAborted } from '../../../utils/abort.js';
 
-/** Synthetic id of a category's group. */
-export const GROUP_ID_PREFIX = 'category-code:';
-/** Synthetic id of the pooled small groups. */
+/** Id of the pooled small groups. */
 export const POOLED_GROUP_ID = 'pooled:small';
+
+/**
+ * The id of a category's group: the category by its label (the JSON of it,
+ * so a number and the text of it are two groups). A result identifies its
+ * groups by what they were called when it ran, never by a code of the
+ * column: the column under that key may hold other categories later (a
+ * category edit, other clusters computed under the key), and the result is
+ * still the groups it ran on, in the page, the history and a session alike.
+ *
+ * @param {unknown} label - The category as the column holds it
+ * @returns {string}
+ */
+export function markerGroupId(label) {
+  return `category:${JSON.stringify(label)}`;
+}
 
 const DEFAULT_GROUP_PALETTE = [
   '#1f77b4', '#ff7f0e', '#2ca02c', '#d62728', '#9467bd',
@@ -164,7 +177,7 @@ export class GenesPanelController {
       const label = categories[code];
       const declared = typeof label === 'string' && Object.hasOwn(colors, label) ? colors[label] : undefined;
       groups.push({
-        groupId: `${GROUP_ID_PREFIX}${code}`,
+        groupId: markerGroupId(label),
         optionId: categoryOptionId(label),
         groupName: label,
         code,

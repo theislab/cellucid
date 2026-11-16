@@ -36,8 +36,9 @@
  *   message at most. Chunks that only
  *   travel together (smaller than `POOL_MIN_BYTES`) are not kept: their
  *   keys stay with the prior. The decisions are
- *   kept in this browser (`decoder-memory.js`): a later visit measures
- *   nothing it decided before.
+ *   kept in this browser (`decoder-memory.js`): a later visit decodes with
+ *   them from its first chunk and measures each key it meets again once,
+ *   idle as above, the record following what it measures.
  * - **Priority**: a `background` task (a gene index being built while no one
  *   waits for it) waits behind every other: a field chosen meanwhile is
  *   decoded first.
@@ -174,7 +175,7 @@ class DecodePool {
     this.noWorkers = false;
     /** Contexts of work tasks by key: what a worker is sent once, before its first task that names it. */
     this.contexts = new Map();
-    /** Copies of chunks of each key not yet decided, what its decoders are measured on (by key). */
+    /** Copies of chunks of each key not yet measured here, what its decoders are measured on (by key). */
     this.samples = new Map();
     /** When a read's chunk was last sent or answered, and the timer that measures once the pool has been idle since. */
     this.lastReadAt = -Infinity;
@@ -191,7 +192,7 @@ class DecodePool {
         this.keeping = this.keeping.then(() => keepDecoderDecisions(this.memory, this.memoryVersion, { [key]: decoder }));
       },
     });
-    /** The decisions of earlier visits being read: nothing is measured until they are. */
+    /** The decisions of earlier visits being read: nothing is measured until they are (each is then measured again once). */
     this.recalling = memory === null ? null : recallDecoderDecisions(memory, this.memoryVersion).then(decisions => {
       adoptDecidedDecoders(decisions);
       for (const key of [...this.samples.keys()]) if (!this.probe.undecided(key)) this.samples.delete(key);
@@ -436,7 +437,7 @@ class DecodePool {
 
   /**
    * Keep a copy of `job`'s chunk to measure its key's decoders on, while
-   * the key is not decided and holds fewer copies than the pool has
+   * the key is not measured here and holds fewer copies than the pool has
    * workers.
    */
   keepSample(job) {

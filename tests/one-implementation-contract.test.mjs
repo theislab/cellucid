@@ -418,6 +418,7 @@ const RAW_FETCH = {
   'app/citation.js': [1, 'the page\'s own CITATION.cff (readCitationFile, the one reader)'],
   'app/ui/core/code-load-watch.js': [1, 'a classic script that runs before any module: the page\'s own HTML'],
   'formats/io/wasm-codecs.js': [1, 'the page\'s own WebAssembly module, compiled as it streams'],
+  'app/worker-pool/kernel-run.js': [1, 'the page\'s own WebAssembly module (the numeric kernels), compiled as it streams'],
   'dev/benchmark.js': [1, 'a developer benchmark\'s own file'],
 };
 

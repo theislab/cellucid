@@ -50,6 +50,30 @@ skeleton plus the typed arrays it names (`app/history/value-parts.js`).
 | `journal/<n>` | `journal` | lazy | the n-th tracker's journal (`JournalEntry` records: Recently deleted and changed), written only when included |
 | `chat/<n>/<m>` | `chat` | lazy | one conversation of the n-th tracker, written only when included |
 
+**Computed results.** `manifest.computed` is there when the file names a computed result (a file
+without it names none: every file written before computed results existed, and every file of a
+history nothing was computed in, byte for byte as before; readers take it through `computedOf`), and
+`scope.intermediates` when the intermediates are included (left out: computed again). It is `{results, scopes}` (`history-file.js`
+`namedComputed`, checked by `history/model.js` `validateCarried`): every result a `computed` value
+of the file mounts, sorted by id, each `{id, scope, elements}` with the elements it presents
+(`{slot, key, modality, role, literals, arrays}`), and each scope's cells by its digest. A result
+whose values travel has `literals` (the JSON of each element: a column's categories, a shape, an
+`uns` record) and `arrays` (part name → the digest of an ordinary `array` chunk, stored once
+whatever holds it) for every element, and its `scope` names an entry of `scopes` when it was
+computed on some of the cells (a `cell-set` array chunk, always eager: a result cannot be placed
+without it); the arrays are eager when the head mounts the result, else lazy. A result that travels
+as its recipe has `literals` and `arrays` null on every element: the recipe itself is in the
+`computed` value, as for any result. Which travel with values is the scope's: an element of role
+`final` makes its result follow `results`, a result of intermediates only follows
+`intermediates`, an array a notebook pushed (method `pushed`) always carries its values (nothing
+computes it again), and a result this browser does not hold travels as its recipe whatever is chosen
+(`share-scope.js` `carriedComputed`: a save never computes). The values are read from the open
+dataset's computed store and put into the receiver's before a state that mounts them is shown
+(`session-serializer.js` `computedSource`, `keepCarried`: the scope's cells are verified against
+the dataset's, a result's id against its recipe's). The dataset check does not ask the dataset for
+a key the file's own results present (`verifySessionFingerprint`'s `computed`), and `requires`
+leaves out the obs columns they present.
+
 **Order.** Every eager chunk comes before any lazy one, and within each priority the kinds come in
 the order of the table (`steps`, `parts`, `array`, `values`, `journal`, `chat`). A file of steps only
 holds no `values` chunk; any other holds at least one eager one.
@@ -160,6 +184,10 @@ journal, times, source}`) is what the file holds:
   whose result was left out, and says where the result computed here differs from the shared one's
   inputs (`recompute-results.js`); later jumps never run one again (always so with
   `content: 'steps'`, whose replay runs its steps); `'include'` keeps them;
+- `results` decides the values of the computed results a person asked for the same way, and
+  `intermediates` (`'recompute'` or `'include'`) those of what was computed on the way (a neighbor
+  graph): left out, a result travels as its recipe and is made when its values are first read
+  (`app/compute/computed-data.js`), never at opening;
 - `times: 'dates'` rounds every time down to its UTC day, `'none'` writes every time as null: the
   records' times, the times values hold (a user field's `createdAt`, an analysis result's
   `computedAt`; each such value is written under its own hash, `share-scope.js` `VALUE_TIMES`) and
@@ -315,4 +343,5 @@ shape.
 
 **Tests:** `tests/session-history-file.test.mjs`, `tests/session-serializer-contract.test.mjs`,
 `tests/session-starting-view-contract.test.mjs`, `tests/session-cell-order-identity-contract.test.mjs`,
-`tests/browser/history-session-file.spec.mjs`.
+`tests/computed-travel-contract.test.mjs` (computed results in a file, and between two stores),
+`tests/browser/history-session-file.spec.mjs`, `tests/browser/computed-session.spec.mjs`.

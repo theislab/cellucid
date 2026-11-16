@@ -7,6 +7,33 @@
    Controls inside keep the shared look of _controls.css and _buttons.css.
    Nothing here truncates: long names wrap and rows grow. */
 
+/* Set by scripts while the page is used: a lane's column and an elbow's
+   span, a row's offset, the hint's place (ui/modules/state/graph.js) and how
+   far the tour is (state/tour.js), each on the element that draws it. Each
+   is read by the element it is set on, so none inherits: a write restyles
+   that element and nothing under it (the rule and its reason:
+   base/_global.css). */
+@property --hg-column {
+  syntax: "*";
+  inherits: false;
+}
+@property --hg-elbow-span {
+  syntax: "*";
+  inherits: false;
+}
+@property --hg-hint-top {
+  syntax: "*";
+  inherits: false;
+}
+@property --hg-top {
+  syntax: "*";
+  inherits: false;
+}
+@property --history-tour-progress {
+  syntax: "*";
+  inherits: false;
+}
+
 /* ------------------------------------------------------------------------
    Header: search, undo, redo, settings and the menu; the session's actions
    --------------------------------------------------------------------- */
@@ -802,9 +829,16 @@
   gap: var(--space-2);
 }
 
+/* The rows under what is included: a label column as wide as their longest
+   label ("Intermediates"), whether or not that row is shown. */
+.history-share-options-details .history-share-option {
+  grid-template-columns: var(--space-20) minmax(0, 1fr);
+}
+
 .history-share-include[hidden],
 .history-share-inside[hidden],
-#history-share-chats-row[hidden] {
+#history-share-chats-row[hidden],
+#history-share-intermediates-row[hidden] {
   display: none;
 }
 

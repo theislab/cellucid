@@ -125,7 +125,7 @@ test('form-based analysis requires concrete result rendering and propagates exec
   ui._analysisInvalidationOwner = null;
   ui._getTitle = () => 'Manual';
   // A run records what it is computed on: the settings its schema names.
-  ui._getOptionsSchema = () => ({ keys: [] });
+  ui._getOptionsSchema = () => ({ keys: [], entries: [] });
   ui._options = {};
   ui._selectedPages = [];
   ui._runRow = null;

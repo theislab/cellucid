@@ -63,31 +63,51 @@
  *   asked for, `cellucid serve` laying a matrix out) holds that request
  *   only (`byte-source.js` `withRetries`), never the host.
  *
- * - **Its pace** (`pace`, `seedPace`, `watchPace`): a host that blocks a
- *   network for sending too many requests (a host that answered and then
- *   sends nothing a page may read to two rounds in a row: Zenodo's
- *   and Google's "unusual traffic" pages, which Zenodo sends a network that
- *   read a few hundred ranges in a few minutes, within the 133 a minute
- *   its headers state) is a host whose real limit is lower than anything it
- *   says. When it answered most of the requests sent in the minute before
- *   the block (`PACE_WINDOW_MS`), those requests are what it refused, however
- *   fast they went (one that answered few of them refuses outright: no pace
- *   mends that); from
- *   then on requests to it are spaced so a minute holds half as many (`paceMs`:
- *   multiplicative decrease, as TCP halves its window on a loss), whatever
- *   its headers allow, and a further block halves the rate again. Readers
- *   price a request at no less (`requestCostMs`), so a plan reads through
- *   larger gaps in fewer requests instead of meeting the limit. The pace is
- *   told to the other realms of this site and to whoever watches it (the
- *   page keeps it per origin across visits: `data/host-link-memory.js`),
- *   and an opening starts from what was kept (`seedPace`), so a visit never
- *   sends the burst that blocked an earlier one. A host on this machine
- *   (`utils/loopback.js`) learns no pace: it blocks no network, and its
- *   silence is a server restarting or down. Nor do requests lost on this
- *   side of the link (`lostOnThisSide`: this computer offline, or a request
- *   failing in less than half the host's quickest answer, which a refusal,
- *   being an answer, never does): a connection that drops for a moment is
- *   no block, and a pace learned from it would slow the host for a day.
+ * - **Its pace** (`pace`, `paceState`, `seedPace`, `watchPace`,
+ *   `forgetPace`): a host that blocks a network for sending too many
+ *   requests (a host that answered and then sends nothing a page may read to
+ *   two rounds in a row: Zenodo's and Google's "unusual traffic" pages, which
+ *   Zenodo sends a network that read a few hundred ranges in a few minutes,
+ *   within the 133 a minute its headers state) is a host whose real limit is
+ *   lower than anything it says. A block is all a page ever sees of such a
+ *   limit, and a host that fails for a moment (GitHub Pages' `503` without
+ *   CORS headers) looks the same, so one block is not yet evidence of a
+ *   limit, and a pace is nothing a later visit may be bound by unmeasured:
+ *   - **Learnt** (`learnPace`). When the host answered most of the requests
+ *     sent in the minute before the block (`PACE_WINDOW_MS`), those
+ *     requests are what it refused, however fast they went (one that
+ *     answered few of them refuses outright: no pace mends that); from then
+ *     on requests to it are spaced so a minute holds half as many (`paceMs`:
+ *     multiplicative decrease, as TCP halves its window on a loss), whatever
+ *     its headers allow, and a further block halves the rate again. Readers
+ *     price a request at no less (`requestCostMs`), so a plan reads through
+ *     larger gaps in fewer requests instead of meeting the limit.
+ *   - **Relaxed** (`paceAnswered`). The pace halves after each window of
+ *     requests of this realm the host answers in a row
+ *     (`PACE_RELAX_ANSWERS`), while no address of it is left unasked, down
+ *     to none (under a millisecond between requests is no pace). A pace a
+ *     moment's failure taught is gone within one opening's requests.
+ *   - **Evidence of a limit.** A block that comes back after the pace
+ *     relaxed, or at a pace an earlier visit kept, is a host that limits
+ *     requests: the pace it then teaches holds for the rest of the visit
+ *     (relaxing is what met the block) and is kept across visits. So is the
+ *     pace of a first block from a host that states a limit a page can read
+ *     (a budget header, a `429`, a wait it named): that one relaxes.
+ *   - **Kept** by the page per origin (`data/host-link-memory.js`), which
+ *     hears every change (`watchPace`): what is kept is what the visit's
+ *     pace is now, and nothing once it relaxed to none. An opening starts
+ *     from what was kept (`seedPace`) and relaxes it the same way, so a kept
+ *     pace is a starting point the visit measures again, never a rule.
+ *   - **One pace for the site.** Every change (learnt, relaxed, forgotten)
+ *     is told to the other realms of this site, which take it as theirs:
+ *     the newest change stands, and of two made at once the slower pace.
+ *     `forgetPace` (a person's Forget) ends it everywhere.
+ *   A host on this machine (`utils/loopback.js`) learns no pace: it blocks
+ *   no network, and its silence is a server restarting or down. Nor do
+ *   requests lost on this side of the link (`lostOnThisSide`: this computer
+ *   offline, or a request failing in less than half the host's quickest
+ *   answer, which a refusal, being an answer, never does): a connection
+ *   that drops for a moment is no block.
  *
  * - **Whether it answers at all** (`answeredBefore`): a request that gets
  *   no answer a page may read (no connection, or an answer without CORS
@@ -145,6 +165,19 @@ export const MAX_QUIET_MS = 60_000;
  * Face's shortest), and RFC 6298's longest retransmission timer.
  */
 const PACE_WINDOW_MS = 60_000;
+
+/**
+ * The requests a host answers in a row before its pace halves (a measuring
+ * choice): a round, as many as a browser has on their way to one host at
+ * once over HTTP/1.1. A block refuses every request of a round, so a round
+ * answered at a spacing is a host that bears it; and a pace of a second
+ * relaxes to none within the requests one opening of a store folder makes
+ * (measured: 22_decisions_link_model_and_request_planning.md).
+ */
+export const PACE_RELAX_ANSWERS = 6;
+
+/** A pace under this many milliseconds between two requests is no pace. */
+const PACE_LEAST_MS = 1;
 
 /** The resolution of every reset a host states (whole seconds). */
 const RESET_RESOLUTION_MS = 1000;
@@ -343,6 +376,21 @@ export function createHostBook({
         answeredAt: [],
         paceMs: 0,
         lastSentAt: -Infinity,
+        // The pace's life in this visit (the module doc): whether it is kept
+        // across visits, holds (no longer relaxes), has relaxed since it was
+        // learnt or seeded, and came from an earlier visit; the requests
+        // answered in a row at it; how many times it changed (what tells a
+        // newer change from an older one between realms); whether this realm
+        // knows anything of it yet (a seed is taken only by one that does
+        // not); and whether the host stated a limit a page can read.
+        paceKept: false,
+        paceHolds: false,
+        paceRelaxed: false,
+        paceEarlier: false,
+        paceAnswers: 0,
+        paceVersion: 0,
+        paceKnown: false,
+        statesLimit: false,
         // The quickest answer it gave (from its request sent to the answer):
         // no answer of it comes sooner, so a request lost sooner than half of
         // it never reached it (`lostOnThisSide`).
@@ -362,11 +410,19 @@ export function createHostBook({
     }
   }
 
+  /** Until when the pace alone holds the next request to `host` (no wait it named does), or null. */
+  function pacedUntil(host) {
+    const at = now();
+    if (at < host.holdUntil) return null;
+    return host.paceMs > 0 && at < host.lastSentAt + host.paceMs ? host.lastSentAt + host.paceMs : null;
+  }
+
   /** Whether one more request to `host` may be sent now; else when to look again (Infinity: on an answer). */
   function nextFree(host) {
     const at = now();
     if (at < host.holdUntil) return host.holdUntil;
-    if (host.paceMs > 0 && at < host.lastSentAt + host.paceMs) return host.lastSentAt + host.paceMs;
+    const paced = pacedUntil(host);
+    if (paced !== null) return paced;
     if (host.resetAt !== null && at >= host.resetAt) {
       // A new window, by this machine's clock: one request asks the host
       // what it has (a host whose clock is behind still counts the old
@@ -399,7 +455,9 @@ export function createHostBook({
             pump(host);
           });
         }
-        for (const waiter of host.queue) waiter.waiting(free);
+        // A request spaced by the pace waits for nothing its host said: nobody is told of a wait.
+        const paced = free === pacedUntil(host);
+        if (!paced) for (const waiter of host.queue) waiter.waiting(free);
         if (host.remaining !== null && host.remaining - host.inFlight <= 0) host.bound = true;
         return;
       }
@@ -416,6 +474,8 @@ export function createHostBook({
       host.windowAsked = false;
       host.remaining = host.limit;
     }
+    // A budget on an answer, a refusal for its limit, a wait it named: the host states a limit a page can read.
+    if ((said !== null && (said.limit !== null || said.remaining !== null)) || limiting || (waitMs !== null && waitMs > 0)) host.statesLimit = true;
     if (said !== null) {
       if (said.limit !== null) host.limit = said.limit;
       if (said.remaining !== null) {
@@ -487,9 +547,7 @@ export function createHostBook({
     // A host that answered this site and now refuses it blocks this network:
     // it is sent no faster than half the rate that met the block. Not when
     // the requests were lost on this side (this computer offline, its link
-    // down for a moment): no pace mends that, and a pace learned from it
-    // would slow every read of the host for the rest of the visit and, kept,
-    // the next day's.
+    // down for a moment): no pace mends that.
     if (loss.streak === 2 && host.deliveries > 0 && !loss.thisSide) learnPace(host);
     const refused = host.queue.filter(waiter => waiter.address === address);
     host.queue = host.queue.filter(waiter => waiter.address !== address);
@@ -527,12 +585,14 @@ export function createHostBook({
   /**
    * `host` blocked this network for its requests: its pace lets a window
    * (`PACE_WINDOW_MS`) hold half the requests sent in the window before, and
-   * is never faster than a pace known already (a second block halves again).
-   * Only a host that answered most of them is taken to refuse their rate.
+   * is never faster than twice the pace in force (a further block halves the
+   * rate again). Only a host that answered most of them is taken to refuse
+   * their rate. Whether the pace holds and is kept is the module doc's
+   * "evidence of a limit".
    */
   function learnPace(host) {
     // A host on this machine blocks no network: its silence is a server restarting or down, which
-    // no pace mends (and a pace kept from it would slow every later visit).
+    // no pace mends.
     if (isLoopbackUrl(host.origin)) return;
     const at = now();
     const recent = host.sentAt.filter(time => time >= at - PACE_WINDOW_MS).length;
@@ -544,17 +604,93 @@ export function createHostBook({
     // The window's count was refused, however fast it was sent: the window
     // bears at most half of it.
     const refusedMs = PACE_WINDOW_MS / recent;
-    const paceMs = Math.max(2 * refusedMs, host.paceMs > 0 ? 2 * host.paceMs : 0);
-    setPace(host, paceMs, true);
+    const recurred = host.paceRelaxed || host.paceEarlier;
+    host.paceKept = host.paceKept || recurred || host.statesLimit;
+    host.paceHolds = host.paceHolds || recurred;
+    host.paceRelaxed = false;
+    setPace(host, Math.max(2 * refusedMs, 2 * host.paceMs), true);
   }
 
-  /** `host`'s pace is `paceMs` (never lowered here); `tellOthers`: learned in this realm. */
-  function setPace(host, paceMs, tellOthers) {
-    if (!(paceMs > host.paceMs) || !Number.isFinite(paceMs)) return;
+  /**
+   * What `host`'s pace is in this visit, as realms tell each other, as
+   * watchers hear it and as an opening is seeded with it.
+   *
+   * @returns {{paceMs: number, kept: boolean, holds: boolean, relaxed: boolean, earlier: boolean, version: number}}
+   */
+  function paceStateOf(host) {
+    return {
+      paceMs: host.paceMs, kept: host.paceKept, holds: host.paceHolds, relaxed: host.paceRelaxed,
+      earlier: host.paceEarlier, version: host.paceVersion,
+    };
+  }
+
+  /**
+   * `host`'s pace is `paceMs` from now on (0: none), its life as the host's
+   * fields say. `here`: changed in this realm (the others are told);
+   * `forgotten`: a person's Forget; `counting`: the answers this realm has
+   * counted stand (a step another realm relaxed it by: the requests of one
+   * opening are spread over realms, and each step is a window of answers
+   * counted in one of them). Whoever watches hears the state as it was
+   * changed to; a pace that ended keeps nothing of its life but that it
+   * relaxed (a block after it is one that came back).
+   */
+  function setPace(host, paceMs, here, { forgotten = false, counting = false } = {}) {
     host.paceMs = paceMs;
-    if (tellOthers) tell({ pace: { origin: host.origin, paceMs } });
-    paceWatchers.notify(host.origin, paceMs);
+    if (!counting) host.paceAnswers = 0;
+    host.paceKnown = true;
+    if (here) host.paceVersion++;
+    const state = { ...paceStateOf(host), ...(forgotten ? { forgotten: true } : {}) };
+    if (paceMs === 0) {
+      host.paceKept = false;
+      host.paceHolds = false;
+      host.paceEarlier = false;
+    }
+    if (here) tell({ pace: { origin: host.origin, ...state } });
+    paceWatchers.notify(host.origin, state);
     pump(host);
+  }
+
+  /**
+   * The host answered a request while paced: a window of answers in a row
+   * (`PACE_RELAX_ANSWERS`) halves the pace, down to none. `bears`: the
+   * answer is one a host bearing the pace gives (not a refusal for its
+   * limit, not a failure of its own). Nothing is counted while the pace
+   * holds, or while an address of the host is left unasked (it answers
+   * some requests and blocks others).
+   */
+  function paceAnswered(host, bears) {
+    if (host.paceMs === 0 || host.paceHolds) return;
+    if (!bears) {
+      host.paceAnswers = 0;
+      return;
+    }
+    for (const loss of host.losses.values()) if (loss.streak >= 2) return;
+    host.paceAnswers++;
+    if (host.paceAnswers < PACE_RELAX_ANSWERS) return;
+    host.paceRelaxed = true;
+    const paceMs = host.paceMs / 2;
+    setPace(host, paceMs < PACE_LEAST_MS ? 0 : paceMs, true);
+  }
+
+  /**
+   * Another realm of this site changed `host`'s pace (`told`: its
+   * `paceStateOf`): taken as this realm's when it is the newer change, or of
+   * two made at once the slower pace. A person's Forget is taken whatever
+   * this realm has counted: a tab opened later knows fewer changes than one
+   * that read the host all along.
+   */
+  function adoptPace(host, told) {
+    const paceMs = Number(told?.paceMs);
+    if (!(paceMs >= 0) || !Number.isFinite(paceMs)) return;
+    const version = Number.isSafeInteger(told.version) ? told.version : 0;
+    const forgotten = told.forgotten === true;
+    if (!forgotten && (version < host.paceVersion || (version === host.paceVersion && !(paceMs > host.paceMs)))) return;
+    host.paceVersion = Math.max(host.paceVersion, version);
+    host.paceKept = told.kept === true;
+    host.paceHolds = told.holds === true;
+    host.paceRelaxed = told.relaxed === true;
+    host.paceEarlier = told.earlier === true;
+    setPace(host, paceMs, false, { forgotten, counting: !forgotten && paceMs > 0 && paceMs < host.paceMs });
   }
 
   /** Ask a host less at once from now on: half of what was on its way (multiplicative decrease). */
@@ -588,7 +724,7 @@ export function createHostBook({
         return;
       }
       if (message.pace !== undefined) {
-        setPace(host, Number(message.pace.paceMs), false);
+        adoptPace(host, message.pace);
         return;
       }
       const { limit, remaining, resetEpoch, holdEpoch } = message.budget;
@@ -734,6 +870,7 @@ export function createHostBook({
           // Only a host that answered this site before is a witness: a new
           // host's silence may be CORS or a mistyped name, not the connection.
           if (host.deliveries > 0) lostAt.set(siteOf(origin), now());
+          host.paceAnswers = 0;
         } else if (response !== null) {
           answeredAt = now();
           lostAt.delete(siteOf(origin));
@@ -756,6 +893,7 @@ export function createHostBook({
         }
         learnBudget(host, said, { limiting, waitMs });
         if (said !== null || limiting || (waitMs ?? 0) > 0) tellBudget(host);
+        if (response !== null) paceAnswered(host, !limiting && !(response.status >= 500));
         pump(host);
       };
       // A host that stopped answering is not asked until its quiet ends, and
@@ -846,24 +984,70 @@ export function createHostBook({
       return Math.max(host.paceMs, interval * Math.min(1, Math.max(0, 1 - left / host.limit)));
     },
 
-    /** The least time between two requests to the host of `url` it was found to bear (0: none known). */
+    /** The least time between two requests to the host of `url` now (0: none). */
     pace(url) {
       const origin = originOf(url);
       return origin === null ? 0 : hosts.get(origin)?.paceMs ?? 0;
     },
 
     /**
-     * Start the host of `url` (a URL or an origin) at a pace kept from an
-     * earlier visit (`data/host-link-memory.js`): its requests are spaced
-     * at least `paceMs` apart. Never makes a known pace faster.
+     * The pace of the host of `url` (a URL or an origin) in this visit, with
+     * its life (`{paceMs, kept, holds, relaxed, earlier, version}`: what
+     * `seedPace` takes and `watchPace` tells), or null when this realm knows
+     * nothing of it.
      */
-    seedPace(url, paceMs) {
+    paceState(url) {
       const origin = originOf(url);
-      if (origin === null || !(paceMs > 0)) return;
-      setPace(hostOf(origin), paceMs, false);
+      const host = origin === null ? undefined : hosts.get(origin);
+      return host === undefined || !host.paceKnown ? null : paceStateOf(host);
     },
 
-    /** Hear every host's pace as it is learned or told (`(origin, paceMs) => void`); returns what stops it. */
+    /**
+     * Start the host of `url` (a URL or an origin) at a pace: one an earlier
+     * visit kept (`data/host-link-memory.js`: `{paceMs, kept: true, earlier:
+     * true}`), or the pace of this visit as another realm knows it
+     * (`paceState`: a reader worker is seeded with the page's). Taken only by
+     * a realm that knows nothing of the host's pace yet: what it learnt or
+     * was told since is the visit's.
+     *
+     * @param {string} url
+     * @param {{paceMs: number, kept?: boolean, holds?: boolean, relaxed?: boolean, earlier?: boolean, version?: number}|null} seed
+     */
+    seedPace(url, seed) {
+      const origin = originOf(url);
+      if (origin === null || seed === null || typeof seed !== 'object' || !(seed.paceMs >= 0) || !Number.isFinite(seed.paceMs)) return;
+      if (isLoopbackUrl(origin)) return;
+      const host = hostOf(origin);
+      if (host.paceKnown) return;
+      host.paceKept = seed.kept === true;
+      host.paceHolds = seed.holds === true;
+      host.paceRelaxed = seed.relaxed === true;
+      host.paceEarlier = seed.earlier === true;
+      host.paceVersion = Number.isSafeInteger(seed.version) ? seed.version : 0;
+      setPace(host, seed.paceMs, false);
+    },
+
+    /**
+     * Forget the pace of the host of `url` (a URL or an origin), in every
+     * realm of this site: its requests go out unspaced again, and a block
+     * after this is a first one. A person's Forget.
+     */
+    forgetPace(url) {
+      const origin = originOf(url);
+      if (origin === null) return;
+      const host = hostOf(origin);
+      host.paceKept = false;
+      host.paceHolds = false;
+      host.paceRelaxed = false;
+      host.paceEarlier = false;
+      setPace(host, 0, true, { forgotten: true });
+    },
+
+    /**
+     * Hear every change of a host's pace, made here or told by another
+     * realm (`(origin, state) => void`, `state` as `paceState` answers it,
+     * `forgotten: true` for a person's Forget); returns what stops it.
+     */
     watchPace(listener) {
       return paceWatchers.add(listener);
     },

@@ -24,7 +24,11 @@ import { fileURLToPath } from 'node:url';
 
 import { pythonDocsRoot, skipAbsentSibling } from '../scripts/shared-files.mjs';
 import { INFO_TIPS } from '../assets/js/app/ui/components/info-tips.js';
-import { isSentenceCase } from '../assets/js/app/analysis/options/option-schema.js';
+import { choicesOf, isSentenceCase } from '../assets/js/app/analysis/options/option-schema.js';
+import { ANALYSIS_MODES } from '../assets/js/app/analysis/options/analysis-modes.js';
+import { followedParamSchema, optionParamSchema } from '../assets/js/app/actions/definitions/analysis.js';
+import { arraysNamed } from '../assets/js/app/actions/param-names.js';
+import { METHODS } from '../assets/js/app/compute/methods/index.js';
 import { MARKER_OPTIONS } from '../assets/js/app/analysis/options/marker-options.js';
 import { DE_OPTIONS } from '../assets/js/app/analysis/options/de-options.js';
 import { SIGNATURE_OPTIONS } from '../assets/js/app/analysis/options/signature-options.js';
@@ -190,5 +194,80 @@ test('a list of groups has one form, the picker\'s order: an agent\'s order is k
     assert.deepEqual(unlisted.ids, ['Epicardial fibroblast', 'zeta', 'alpha']);
     // Before the groups are known (none listed), the value is kept as given.
     assert.deepEqual(schema.normalize(record, CONTEXT)[key], asked);
+  }
+});
+
+test('an option that names a column of the cells, an embedding or a graph says so, and its action parameter is found by what it names', () => {
+  // A dataset whose every field and array is called so that a choice made from them is told at sight.
+  const probe = name => `probe_${name}`;
+  const context = {
+    ...CONTEXT,
+    // More fields than one analysis takes: an option that offers the fields the others left still has one to offer.
+    categoricalFields: ['cluster', 'sample', 'condition', 'batch'].map(name => ({ key: probe(name), name: probe(name), categoryCount: 3 })),
+    continuousFields: [{ key: probe('score'), name: probe('score') }],
+    colorField: null,
+  };
+  const fromData = value => typeof value === 'string' && value.startsWith('probe_');
+  const gaps = [];
+  const owners = [
+    ...ANALYSIS_MODES.filter(mode => mode.options !== null).map(mode => ({ of: `the ${mode.title} analysis`, options: mode.options })),
+    ...METHODS.map(method => ({ of: `the ${method.title} method`, options: method.options })),
+  ];
+  let named = 0;
+  for (const { of, options } of owners) {
+    const record = options.defaults(context);
+    for (const entry of options.entries) {
+      const where = `${of}, option "${entry.key}"`;
+      const schema = optionParamSchema(entry);
+      const definition = { params: { type: 'object', properties: { [entry.key]: schema } } };
+      const finds = value => arraysNamed(definition, { [entry.key]: value });
+      if (['select', 'segmented', 'flags'].includes(entry.kind)) {
+        // Asked of the form itself: do its choices come from the dataset's fields?
+        const lists = (choicesOf(entry, context, record) ?? []).some(choice => fromData(choice.value));
+        if (lists && entry.names === undefined) gaps.push(`${where} lists the dataset's fields and does not say what its value names (names: 'obs')`);
+        if (!lists && entry.names !== undefined) gaps.push(`${where} says its value names an ${entry.names} array, and its choices list none`);
+        if (lists && entry.names !== undefined) {
+          assert.deepEqual(finds(probe('cluster')), [{ slot: entry.names, key: probe('cluster') }], where);
+          named++;
+        }
+      } else if (entry.kind === 'variable') {
+        const type = entry.types.find(each => each.endsWith('_obs'));
+        assert.deepEqual(finds({ type, key: probe('score') }), [{ slot: 'obs', key: probe('score') }], where);
+        if (entry.types.includes('gene_expression')) assert.deepEqual(finds({ type: 'gene_expression', key: probe('score') }), [], `${where}: a gene is no array`);
+        named++;
+      } else if (entry.kind === 'cells') {
+        assert.deepEqual(finds({ field: probe('cluster'), categories: ['a'] }), [{ slot: 'obs', key: probe('cluster') }], where);
+        assert.deepEqual(finds('visible'), [], where);
+        named++;
+      } else if (entry.kind === 'latent' || entry.kind === 'graph') {
+        const slot = entry.kind === 'latent' ? 'obsm' : 'obsp';
+        assert.deepEqual(finds(probe('array')), [{ slot, key: probe('array') }], where);
+        named++;
+      } else {
+        assert.deepEqual(finds(record[entry.key]), [], `${where} names no array`);
+      }
+    }
+  }
+  assert.deepEqual(gaps, []);
+  assert.ok(named > 0);
+
+  // An analysis without options follows its settings: every one says what they name (`follows`), and the
+  // parameter made from each is found the same way. One that says nothing would compute on columns no step names.
+  for (const mode of ANALYSIS_MODES.filter(each => each.options === null)) {
+    assert.ok(Array.isArray(mode.follows) && mode.follows.length > 0, `the ${mode.title} analysis has no options and says what its settings name`);
+    for (const entry of mode.follows) {
+      const where = `the ${mode.title} analysis, setting "${entry.key}"`;
+      const definition = { params: { type: 'object', properties: { [entry.key]: followedParamSchema(entry) } } };
+      const finds = value => arraysNamed(definition, { [entry.key]: value });
+      if (entry.kind === 'fields') {
+        assert.deepEqual(finds([probe('cluster'), probe('batch')]), [{ slot: 'obs', key: probe('cluster') }, { slot: 'obs', key: probe('batch') }], where);
+        assert.deepEqual(finds([]), [], where);
+      } else {
+        assert.equal(entry.kind, 'variable', where);
+        assert.deepEqual(finds({ type: 'categorical_obs', key: probe('cluster') }), [{ slot: 'obs', key: probe('cluster') }], where);
+        assert.deepEqual(finds({ type: 'gene_expression', key: probe('score') }), [], `${where}: a gene is no array`);
+        assert.deepEqual(finds(null), [], where);
+      }
+    }
   }
 });

@@ -47,7 +47,7 @@ test('each is run again as a step of analysis.run; other inputs and refusals are
     // The panel's run: computed on 60 open cells where the shared one had 30.
     ['s4', { windows: [], docked: { openMode: 'genesPanel', modes: { genesPanel: { settings: {}, result: result(60) } } } }],
   ]);
-  const history = { active: { headId: 's3' }, valueAt: (step, domain) => (assert.equal(domain, 'analysis'), values.get(step)) };
+  const history = { active: { headId: 's3' }, shapeAt: (step, domain) => (assert.equal(domain, 'analysis'), values.get(step)) };
   const dispatched = [];
   const dispatcher = {
     async dispatch(type, params, meta) {
@@ -73,6 +73,6 @@ test('each is run again as a step of analysis.run; other inputs and refusals are
     { tone: 'info', text: 'Computed again on open (left out of the file): Marker genes.' },
   ]);
   // Nothing left out: nothing runs, nothing is said.
-  assert.deepEqual(await recomputeLeftOutResults({ history: { active: { headId: 's4' }, valueAt: () => values.get('s4') }, dispatcher }), { ran: [], notRun: [] });
+  assert.deepEqual(await recomputeLeftOutResults({ history: { active: { headId: 's4' }, shapeAt: () => values.get('s4') }, dispatcher }), { ran: [], notRun: [] });
   assert.deepEqual(recomputeSentences({ ran: [], notRun: [] }), []);
 });

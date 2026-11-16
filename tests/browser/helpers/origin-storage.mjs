@@ -11,6 +11,8 @@
  * name, and holds the app to the behavior of that case.
  */
 
+import { expect } from './test.mjs';
+
 /**
  * Whether a dedicated worker of this page can open the origin-private file
  * system, as the app's reader worker does to keep what it converts.
@@ -71,4 +73,22 @@ export async function conversionPlace(page) {
     persistent: line.dataset.persistent ?? null,
     reused: line.dataset.reused ?? null,
   }));
+}
+
+/**
+ * Wait until the page's idle collection of what this browser keeps has run
+ * (`data/kept/room.js` `collectKept`, started once the first view is shown
+ * and the page idles): the first in a browser profile ends by recording
+ * when it compared the storage's names with the catalog of kept data. A
+ * spec that writes kept directories by hand, without the locks their
+ * keepers hold, waits for it first: the collection removes a directory it
+ * finds half written that nobody holds.
+ *
+ * @param {import('@playwright/test').Page} page
+ */
+export async function keptCollected(page) {
+  await expect.poll(() => page.evaluate(async () => {
+    const { keptCatalog } = await import('/assets/js/data/kept/catalog.js');
+    return (await keptCatalog().meta('reconciledAt')) !== null;
+  }), { timeout: 60_000 }).toBe(true);
 }

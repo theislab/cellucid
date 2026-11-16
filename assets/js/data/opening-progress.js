@@ -43,6 +43,8 @@
 import { getReadActivityLog } from './read-activity-log.js';
 import { textWithPublicLinks } from './sources/link-text.js';
 import { getTransferLog } from './transfer-log.js';
+import { hostPaceNow } from './host-link-memory.js';
+import { realmHosts } from '../formats/io/hosts.js';
 import { formatBytes, formatDuration, formatRemaining } from '../utils/format-units.js';
 import { createDeadline } from '../utils/deadline.js';
 import { onWaitingOnPerson, whileWaitingOnPerson } from '../utils/person-wait.js';
@@ -110,6 +112,9 @@ export function openingCancelledError(title) {
  * @property {boolean} waiting - Whether a request waits for a wait its host named (its request
  *   budget, a `Retry-After`: a server preparing what was asked for); `detail` says what, in the
  *   host's own words when it sent some. Not a failure, and not a stall
+ * @property {{origin: string, paceMs: number, line: string, short: string, why: string}|null} pace - The pace the
+ *   requests to a host this opening reads from are spaced at now (`host-link-memory.js` `hostPaceNow`), or null:
+ *   shown with its own Forget, beside the step it slows (`short` where the host is named beside it, `line` with it)
  * @property {number|null} percent - 0–100 when known
  * @property {number} bytes - Bytes the opening's reads fetched
  * @property {number} elapsedMs
@@ -269,14 +274,16 @@ export class OpeningProgress {
    *   after?: (ms: number, callback: () => void) => () => void,
    *   personWaits?: (listener: (waiting: boolean) => void) => () => void,
    *   stepDeadlines?: (listener: (measuring: boolean) => void) => () => void,
+   *   hosts?: ReturnType<import('../formats/io/hosts.js').createHostBook>,
    *   console?: Console|null}} [options]
    *   `stallMs`: how long an opening may make no progress before it says
    *   what it waits on (a startup step's deadline); `after`: the timer that
    *   measures it (a virtual clock's in tests); `personWaits`: the page's
    *   waits on the person, which are not silence (`onWaitingOnPerson`);
    *   `stepDeadlines`: when a startup step's deadline measures the wait
-   *   instead (`onStartupStepDeadline`); `console`: where a stall is
-   *   reported
+   *   instead (`onStartupStepDeadline`); `hosts`: the page's book of
+   *   hosts, whose pace for a host the opening reads from is shown;
+   *   `console`: where a stall is reported
    */
   constructor({
     log = getReadActivityLog(),
@@ -285,6 +292,7 @@ export class OpeningProgress {
     after = afterUnheld,
     personWaits = onWaitingOnPerson,
     stepDeadlines = onStartupStepDeadline,
+    hosts = realmHosts,
     console: output = globalThis.console,
   } = {}) {
     if (!Number.isFinite(stallMs) || stallMs <= 0) {
@@ -296,6 +304,7 @@ export class OpeningProgress {
     this._after = after;
     this._personWaits = personWaits;
     this._stepDeadlines = stepDeadlines;
+    this._hosts = hosts;
     this._console = output;
     /** @type {Opening|null} */
     this._current = null;
@@ -619,6 +628,7 @@ export class OpeningProgress {
       step: retrying ? 'Retrying' : waiting ? 'Waiting for the host' : step,
       detail: retrying ? opening.retrying : waiting ? opening.waiting : stalled ?? parts.join(' · '),
       note: opening.note,
+      pace: opening.state === 'running' ? this._paceOf(opening) : null,
       stalled,
       retrying,
       waiting,
@@ -637,6 +647,20 @@ export class OpeningProgress {
         })
         : null,
     });
+  }
+
+  /**
+   * The pace of the first host this opening's own transfers read from
+   * whose requests are spaced now, or null.
+   * @private
+   */
+  _paceOf(opening) {
+    for (const entry of this._transfers.entries()) {
+      if (entry.status !== 'active' || opening.knownTransfers.has(entry.key)) continue;
+      const pace = hostPaceNow(entry.key, this._hosts);
+      if (pace !== null) return Object.freeze({ origin: pace.origin, paceMs: pace.paceMs, line: pace.line, short: pace.short, why: pace.why });
+    }
+    return null;
   }
 
   /**
@@ -691,6 +715,10 @@ export class OpeningProgress {
         opening.waiting = waiting;
         this._publish();
       }
+    }));
+    // A host's pace learnt, relaxed or forgotten while the opening runs is shown as it changes.
+    this._unsubscribe.push(this._hosts.watchPace(() => {
+      if (this._current === opening && opening.state === 'running') this._publish();
     }));
   }
 

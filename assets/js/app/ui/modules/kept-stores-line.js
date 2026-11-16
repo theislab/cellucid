@@ -8,20 +8,24 @@
  * every item by dataset, the saved states of histories
  * (`app/history/autosave.js`), My datasets (`app/library/my-datasets.js`,
  * listed in its own dialog; it has its own control above, so this line does
- * not count it) and the connection speeds remembered per host
- * (`data/host-link-memory.js`).
+ * not count it), the connection speeds remembered per host and the hosts
+ * whose requests a visit starts spaced apart (`data/host-link-memory.js`).
  *
  * Hidden while nothing is kept, except in a window that gives the site no
  * storage that lasts (a private window): there it says so, and Manage…
  * shows where data is kept (`keptStoragePlace`). Refreshed when the app starts, whenever an
- * opening ends (it may have kept a file), and whenever what this page holds
- * or removed changed (`space.js` `onKeptStoresChange`).
+ * opening ends (it may have kept a file), and whenever what is kept changed,
+ * in this page, a worker of it or another tab (`data/kept/catalog.js`
+ * `onKeptChange`). A refresh reads the catalog's records once, whatever is
+ * kept, and refreshes asked for while one runs are one more refresh after
+ * it, not one each.
  *
  * @module ui/modules/kept-stores-line
  */
 
-import { keptStoragePlace, listKeptStores, onKeptStoresChange } from '../../../data/anndata/transcode/space.js';
-import { rememberedHosts } from '../../../data/host-link-memory.js';
+import { keptStoragePlace, listKeptStores } from '../../../data/anndata/transcode/space.js';
+import { onKeptChange } from '../../../data/kept/catalog.js';
+import { rememberedHostPaces, rememberedHosts } from '../../../data/host-link-memory.js';
 import { listSavedStates, onSavedStatesChange } from '../../history/autosave.js';
 import { getOpeningProgress } from '../../../data/opening-progress.js';
 import { formatBytes, formatCountOf } from '../../../utils/format-units.js';
@@ -32,7 +36,8 @@ import { formatBytes, formatCountOf } from '../../../utils/format-units.js';
  * The line names the datasets something is kept of (a converted copy, its
  * download, gene indexes and downloaded parts of one file are one dataset)
  * and the bytes all of it takes ("2 datasets · 540 MB kept"); the rest --
- * saved states of histories, hosts whose connection speed is remembered --
+ * saved states of histories, hosts whose connection speed or request
+ * spacing is remembered --
  * are named in the title and listed by Manage… (a count of unlike things,
  * "· 23 more", says nothing and would run under Manage…); with
  * no dataset, the one kind kept ("1 connection speed") or how many items
@@ -42,14 +47,16 @@ import { formatBytes, formatCountOf } from '../../../utils/format-units.js';
  * @param {ReadonlyArray<import('../../../data/anndata/transcode/space.js').KeptItem>} items
  * @param {number} [hosts] - the hosts whose connection speed is remembered
  * @param {number} [saved] - the saved states kept
+ * @param {number} [paces] - the hosts whose requests a visit starts spaced apart
  * @returns {{text: string, title: string}}
  */
-export function summarizeKeptStores(items, hosts = 0, saved = 0) {
+export function summarizeKeptStores(items, hosts = 0, saved = 0, paces = 0) {
   const also = [
     ...(saved > 0 ? [formatCountOf(saved, 'saved state')] : []),
     ...(hosts > 0 ? [formatCountOf(hosts, 'connection speed')] : []),
+    ...(paces > 0 ? [formatCountOf(paces, 'request spacing')] : []),
   ];
-  const others = saved + hosts;
+  const others = saved + hosts + paces;
   if (items.length === 0) {
     if (also.length === 0) return { text: '', title: '' };
     return { text: also.length === 1 ? also[0] : formatCountOf(others, 'item'), title: also.join(' · ') };
@@ -67,29 +74,48 @@ const KEPT_UNTIL_TAB_CLOSES = 'Kept for this tab only';
 /**
  * @param {{root: HTMLElement, text: HTMLElement, manage: HTMLButtonElement}} dom
  * @param {{opening?: Object, list?: () => Promise<Array>, place?: () => Promise<{available: boolean}>,
- *   hosts?: () => Array, savedStates?: () => Promise<Array>, changes?: (listener: () => void) => (() => void),
+ *   hosts?: () => Array, paces?: () => Array, savedStates?: () => Promise<Array>, changes?: (listener: () => void) => (() => void),
  *   savedChanges?: (listener: () => void) => (() => void), onManage?: (opener: HTMLElement) => void}} [options] -
- *   `hosts`: the connection speeds remembered; `savedStates`: the saved states of histories; `onManage`: open the
- *   Stored dialog
+ *   `hosts`: the connection speeds remembered; `paces`: the hosts whose requests a visit starts spaced apart;
+ *   `savedStates`: the saved states of histories; `onManage`: open the Stored dialog
  * @returns {{refresh: () => Promise<void>, destroy: () => void}}
  */
 export function initKeptStoresLine(dom, {
-  opening = getOpeningProgress(), list = listKeptStores, place = keptStoragePlace, hosts = rememberedHosts,
-  savedStates = listSavedStates, changes = onKeptStoresChange, savedChanges = onSavedStatesChange, onManage = () => {},
+  opening = getOpeningProgress(), list = listKeptStores, place = keptStoragePlace, hosts = rememberedHosts, paces = rememberedHostPaces,
+  savedStates = listSavedStates, changes = onKeptChange, savedChanges = onSavedStatesChange, onManage = () => {},
 } = {}) {
   if (!dom?.root || !dom?.text || !dom?.manage) throw new TypeError('The Stored row needs its root, text and Manage button.');
-  let generation = 0;
   let lastState = null;
+  /** The refresh under way, and whether another was asked for since it began. */
+  let running = null;
+  let again = false;
 
-  async function refresh() {
-    const mine = ++generation;
+  async function read() {
     const [items, where, savedList] = await Promise.all([list(), place(), savedStates()]);
-    if (mine !== generation) return;
     // A window that keeps nothing says so instead of what it holds for this visit.
-    const summary = where.available ? summarizeKeptStores(items, hosts().length, savedList.length) : { text: KEPT_UNTIL_TAB_CLOSES, title: KEPT_UNTIL_TAB_CLOSES };
+    const summary = where.available ? summarizeKeptStores(items, hosts().length, savedList.length, paces().length) : { text: KEPT_UNTIL_TAB_CLOSES, title: KEPT_UNTIL_TAB_CLOSES };
     dom.text.textContent = summary.text;
     dom.text.title = summary.title;
     dom.root.hidden = summary.text === '';
+  }
+
+  /** Show what is kept now: resolves once a read begun after this call was shown. */
+  function refresh() {
+    if (running !== null) {
+      again = true;
+      return running;
+    }
+    running = (async () => {
+      try {
+        do {
+          again = false;
+          await read();
+        } while (again);
+      } finally {
+        running = null;
+      }
+    })();
+    return running;
   }
 
   const manage = () => onManage(dom.manage);

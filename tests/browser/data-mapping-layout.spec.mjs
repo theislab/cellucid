@@ -407,6 +407,11 @@ test('a change anywhere in the panel keeps the sidebar where it was and the focu
   const latent = page.locator('#data-mapping-latent');
   expect(await settle(latent, () => latent.selectOption({ index: 1 }))).toEqual(steady);
 
+  // A keyboard user from here on, the mouse left resting over the sidebar
+  // below the control they act on: the rows that open under the control
+  // move what is under the mouse, and the sidebar keeps the control.
+  const frame = await page.locator('.sidebar-scroll').boundingBox();
+  await page.mouse.move(frame.x + frame.width / 2, frame.y + frame.height - 12);
   const coordinates = row(page, 'coordinates 1,2');
   const enable = coordinates.locator('.data-mapping-enable');
   expect(await settle(enable, () => page.keyboard.press('Space'))).toEqual(steady);

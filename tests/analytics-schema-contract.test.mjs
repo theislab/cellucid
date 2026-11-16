@@ -25,6 +25,7 @@ import {
   validateEvent,
   validateUserProperties,
 } from '../assets/js/analytics/schema.js';
+import { ANALYSIS_MODES } from '../assets/js/app/analysis/options/analysis-modes.js';
 import { DATA_LOAD_METHODS } from '../assets/js/app/data-load-methods.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -282,7 +283,10 @@ test('the schema covers every call site, and every declared event has one', asyn
   }
 
   // Every control the tracker listens for exists: element ids in the page or
-  // built with that literal id, declared attributes set by their owners.
+  // built with that literal id, the header of an analysis's row (the
+  // accordion draws `analysis-header-<mode id>` for every analysis of its
+  // registry, `tests/browser/analysis-controls-accessibility.spec.mjs`),
+  // declared attributes set by their owners.
   const html = await read('index.html');
   const generated = (await Promise.all(modules.map(file => readFile(file, 'utf8')))).join('\n');
   const block = name => {
@@ -297,9 +301,7 @@ test('the schema covers every call site, and every declared event has one', asyn
     const present =
       html.includes(`id="${id}"`) ||
       generated.includes(`id: '${id}'`) ||
-      (id.startsWith('analysis-header-') &&
-        generated.includes('id="analysis-header-${mode}"') &&
-        generated.includes(`mode: '${id.slice('analysis-header-'.length)}',`));
+      ANALYSIS_MODES.some(mode => id === `analysis-header-${mode.id}`);
     assert.ok(present, `tracked control #${id} does not exist`);
   }
   for (const declared of block('DECLARED_CONTROLS')) {

@@ -27,7 +27,10 @@
  *   that made no step names its domains and fails;
  * - no "Changed outside the history" step was kept;
  * - a changed fingerprint came with exactly one new step (a drag's events
- *   amend it) with a label, and undo puts every domain back exactly;
+ *   amend it) with a label, and undo puts every domain back exactly; an
+ *   action that requires another first (a Compute method that computes the
+ *   neighbors it needs) makes one step for each as one chain in one group,
+ *   and as many undos put every domain back;
  * - a history control (a step shown, a tracker, a deleted step, a rename)
  *   moved the history, which shows exactly the values it records.
  *
@@ -38,7 +41,12 @@
  * listed below with why. A control a click cannot reach (something covers
  * it) is pressed from the keyboard and listed; one shown once through other
  * controls but not again (a panel's draft changed since) is listed as
- * unreached. After each control
+ * unreached. A control shown only while a run is under way (a method's
+ * Cancel) is walked while one is: every control is operated with the runs it
+ * starts held at their first read of the dataset (`holdRuns`); what shows
+ * then and not before is walked at once, a run each, and passes when it ends
+ * the run and the run leaves no step; the control that started the run is
+ * then operated once more, and judged by its own step. After each control
  * the history is put back as it was (`history.load` of the tree saved
  * where the control began: the scene, or for a control shown through others
  * the state they made), so every control the scene shows starts from the
@@ -57,7 +65,12 @@
  * (`CELLUCID_CONTROL_WALK=only` and `--shard=<k>/<n>`, a file each; the
  * browser job's shards set it `apart`: `playwright.config.mjs`,
  * `.github/workflows/test.yml`). One part is walked alone with
- * `--grep "<section id>"`. Another
+ * `--grep "<section id>"`, and a few controls of a long part alone with
+ * `CELLUCID_CONTROL_WALK_KEYS` (their keys as the report prints them, apart
+ * by commas: `#analysis-header-clustering,#analysis-header-computed`): only
+ * those are walked of what a scene shows, with what each opens, and the
+ * control inventory and the weights, which are about a whole part, are left
+ * alone. Another
  * test walks the Visualization section of a dataset with neighbor graphs
  * and vector fields (their controls show only there). A control is judged by
  * what it does, never by how long it takes: the walk is bounded by its
@@ -199,6 +212,9 @@ const LEFT_OUT_ROLES = Object.freeze({
   link: 'a link leaves the page or opens another one; it changes no state',
   file: 'a file input opens the system file picker, outside the page',
 });
+
+/** The keys of the only controls to walk of what a scene shows (`CELLUCID_CONTROL_WALK_KEYS`), or null: every one. */
+const ONLY_KEYS = (process.env.CELLUCID_CONTROL_WALK_KEYS ?? '') === '' ? null : process.env.CELLUCID_CONTROL_WALK_KEYS.split(',').map(key => key.trim());
 
 /** The part a section (or OUTSIDE_SECTIONS) is walked in. */
 function partOfSection(section) {
@@ -394,13 +410,16 @@ async function installWalker(page) {
     const frame = () => new Promise(resolve => requestAnimationFrame(() => resolve()));
 
     /**
-     * Wait until nothing is under way (the dispatcher's actions, the
-     * history's operations and observed changes: `history.idle()`), no
+     * Wait until nothing is under way (`underWay`: but a run the walk holds,
+     * `holdRuns`) (the dispatcher's actions, long work
+     * included: `idle()` passes a computation whose result has not landed,
+     * and a control is judged by the step its run makes, `whenPrepared()`;
+     * the history's operations and observed changes: `history.idle()`), no
      * camera moves, and three reads of the fingerprint and the history, two
      * frames apart, agree: a control's own work that starts a frame later (a
      * module it loads first) is waited for too.
      */
-    async function settle() {
+    async function settle({ underWay = false } = {}) {
       let last = null;
       let agreed = 0;
       // The slowest frame waited for: how fast the page draws now (the walk's `actionTimeout`).
@@ -409,6 +428,8 @@ async function installWalker(page) {
       for (let round = 0; round < 600; round++) {
         window.__walk.stats.rounds += 1;
         let start = performance.now();
+        // A run held under way (`holdRuns`) is long work `whenPrepared` would wait for until it is let go.
+        if (!underWay) await getActions().whenPrepared();
         await getActions().idle();
         await history()?.idle();
         window.__walk.stats.idleMs += performance.now() - start;
@@ -448,8 +469,67 @@ async function installWalker(page) {
       return { saved, values };
     }
 
+    /**
+     * The reads a computation's run makes of the open dataset (its latent space, its graph): a run the walk holds
+     * waits at its first until the walk lets it go, so what is shown only while a run is under way (its Cancel)
+     * stands still to be walked. Compute's specs hold a run the same way (`compute-rows.spec.mjs`).
+     */
+    const RUN_READS = ['fillObsmRows', 'fillGraph'];
+    let held = null;
+    async function openAdapter() {
+      const { getDataSourceManager } = await import('/assets/js/data/data-source-manager.js');
+      const manager = getDataSourceManager();
+      return manager.getSource(manager.getCurrentSourceType())?.getAnnDataSource?.(manager.getCurrentDatasetId())?.getAdapter?.() ?? null;
+    }
+
     window.__walk = {
       stats: { settles: 0, rounds: 0, idleMs: 0, framesMs: 0, factsMs: 0 },
+      /** Hold every run that starts from now on at its first read of the dataset, until `releaseRuns`. */
+      async holdRuns() {
+        if (held !== null) return;
+        const adapter = await openAdapter();
+        if (adapter === null) return;
+        let release;
+        let reached;
+        const gate = new Promise(resolve => { release = resolve; });
+        held = { adapter, release, reached: new Promise(resolve => { reached = resolve; }), reads: {} };
+        for (const read of RUN_READS) {
+          if (typeof adapter[read] !== 'function') continue;
+          const own = adapter[read];
+          held.reads[read] = own;
+          adapter[read] = async (...args) => {
+            reached();
+            // A stopped run's read ends at once, as the dataset's own does: Cancel is judged by what it does.
+            const signal = args[1]?.signal ?? null;
+            await Promise.race([gate, new Promise(resolve => {
+              if (signal?.aborted) resolve();
+              signal?.addEventListener('abort', () => resolve(), { once: true });
+            })]);
+            return own.apply(adapter, args);
+          };
+        }
+      },
+      /** Let the held runs go on, and the reads be the dataset's own again. */
+      releaseRuns() {
+        if (held === null) return;
+        for (const [read, own] of Object.entries(held.reads)) held.adapter[read] = own;
+        held.release();
+        held = null;
+      },
+      /**
+       * After a control was operated while runs are held: 'held' once a run it started waits at its read (the
+       * page then settled around the run under way), 'ended' once nothing of the kind is under way.
+       */
+      async heldOrEnded() {
+        if (held === null) return 'ended';
+        const outcome = await Promise.race([held.reached.then(() => 'held'), getActions().whenPrepared().then(() => 'ended')]);
+        if (outcome === 'held') await settle({ underWay: true });
+        return outcome;
+      },
+      /** How many computations are running or waiting. */
+      runs() {
+        return window._cellucidCompute?.queue.state().runs.length ?? 0;
+      },
       history: history(),
       discover,
       mark,
@@ -519,7 +599,7 @@ async function installWalker(page) {
       },
       step(id) {
         const step = history().active.steps.get(id);
-        return step === undefined ? null : { type: step.type, label: step.label, parent: step.parent, origin: step.by.origin };
+        return step === undefined ? null : { type: step.type, label: step.label, parent: step.parent, origin: step.by.origin, group: step.group ?? null };
       },
       /**
        * How much a control opened is open: dialogs, menus, popovers and
@@ -717,7 +797,14 @@ function controlValue(page, control) {
   return page.locator('[data-walk-target]').evaluate(element => ({
     index: element instanceof HTMLSelectElement ? element.selectedIndex : null,
     value: typeof element.value === 'string' ? element.value : null,
+    pressed: element.getAttribute('aria-checked') ?? element.getAttribute('aria-pressed') ?? (typeof element.checked === 'boolean' ? String(element.checked) : null),
   }));
+}
+
+/** Whether a control shows something else than `memo` (`controlValue`): another option, another value, another side of a switch. */
+function showsAnother(now, memo) {
+  if (now === null || memo === null) return false;
+  return now.index !== memo.index || now.value !== memo.value || now.pressed !== memo.pressed;
 }
 
 /**
@@ -967,15 +1054,26 @@ function createWalk(page) {
     entry.detail = how;
     if (newSteps.length > 0 && sameTrackers && removedSteps.length === 0 && !otherBranch) {
       const step = await page.evaluate(id => window.__walk.step(id), after.tree.head);
-      if (newSteps.length !== 1) problems.push(`made ${newSteps.length} steps (${newSteps.join(', ')})`);
-      else if (after.tree.head !== newSteps[0]) problems.push(`made step ${newSteps[0]} but shows ${after.tree.head}`);
-      else if (step.parent !== before.tree.head) problems.push(`its step does not follow the step shown before (${step.parent} ≠ ${before.tree.head})`);
+      // One action that requires another first (a method that computes the neighbors it needs) makes a step for
+      // each, as one chain: the steps follow one another from the step shown before, in one group of the history
+      // (`history.js`, a chain's group), and the last is the action asked for. Anything else is more than one step.
+      const made = newSteps.length === 1 ? [] : await page.evaluate(ids => ids.map(id => ({ id, ...window.__walk.step(id) })), newSteps);
+      const chain = [];
+      for (let parent = before.tree.head, next; (next = made.find(each => each.parent === parent)) !== undefined; parent = next.id) chain.push(next);
+      const oneChain = made.length > 1 && chain.length === made.length && chain.at(-1).id === after.tree.head
+        && chain.every(each => each.group !== null && each.group === chain[0].group);
+      if (newSteps.length !== 1 && !oneChain) problems.push(`made ${newSteps.length} steps (${newSteps.join(', ')})`);
+      else if (newSteps.length === 1 && after.tree.head !== newSteps[0]) problems.push(`made step ${newSteps[0]} but shows ${after.tree.head}`);
+      else if (newSteps.length === 1 && step.parent !== before.tree.head) problems.push(`its step does not follow the step shown before (${step.parent} ≠ ${before.tree.head})`);
       if (!step?.label) problems.push('its step has no label');
       if (changed.length === 0) problems.push('made a step that changed nothing');
       entry.outcome = 'step';
       entry.detail = `${how} → "${step?.label}" (${step?.type}; ${changed.join(', ')})`;
+      if (oneChain) entry.detail += `, after ${chain.length - 1} step(s) it required first`;
       if (problems.length === 0) {
-        const undone = await timed('undo', () => page.evaluate(() => window.__walk.undo()));
+        // Undo, once a step made: a chain is taken back step by step.
+        let undone = null;
+        for (let taken = 0; taken < newSteps.length; taken++) undone = await timed('undo', () => page.evaluate(() => window.__walk.undo()));
         const back = differing(before.fingerprint, undone.fingerprint);
         if (back.length > 0) problems.push(`undo did not put back ${back.join(', ')}`);
         if (undone.tree.head !== before.tree.head) problems.push(`undo shows ${undone.tree.head}, not ${before.tree.head}`);
@@ -1001,6 +1099,49 @@ function createWalk(page) {
       entry.outcome = 'failed';
       entry.detail = `${how}: ${problems.join('; ')}`;
     }
+  }
+
+  /**
+   * Walk a control shown only while a run is under way (a Cancel), with the run `path` started held at its read:
+   * operated, it ends the run, and the run leaves nothing (no step, no state).
+   */
+  async function walkUnderWay(scene, control, path) {
+    visited.add(control.key);
+    const started = performance.now();
+    const via = path.map(item => item.key);
+    const entry = { scene, key: control.key, role: control.role, name: control.name, via, outcome: null, detail: '', section: sectionOf(path[0]), ms: 0 };
+    report.push(entry);
+    try {
+      const before = await timed('settle', () => page.evaluate(() => window.__walk.settle({ underWay: true })));
+      if (!await mark(page, control.key)) {
+        entry.outcome = 'failed';
+        entry.detail = `was ${await markState(page, control.key)} while the run was held under way`;
+      } else {
+        const errorsBefore = errors.length;
+        const how = await timed('operate', () => operate(page, control));
+        // Judged once the run has ended (a stopped run's held read ends with it), before the reads are let go.
+        const after = await settle(page);
+        const runsLeft = await page.evaluate(() => window.__walk.runs());
+        await judge(entry, how, before, after, errorsBefore);
+        if (entry.outcome !== 'failed') {
+          if (runsLeft > 0) {
+            entry.outcome = 'failed';
+            entry.detail = `${how}: the run went on (${runsLeft} under way)`;
+          } else if (entry.outcome === 'no change') {
+            entry.detail = `${how} → ended the run, which left no step`;
+          } else {
+            entry.detail = `${how}: ending the run was "${entry.outcome}" (${entry.detail})`;
+            entry.outcome = 'failed';
+          }
+        }
+      }
+    } catch (error) {
+      entry.outcome = 'failed';
+      entry.detail = `${entry.detail ? `${entry.detail}: ` : ''}${errorWords(error)}`;
+      if (error?.fatal === true) throw error;
+    }
+    entry.ms = Math.round(performance.now() - started);
+    console.log(line(entry));
   }
 
   /** Walk one control (shown through `path`), then what it opened, made or enabled. */
@@ -1032,6 +1173,8 @@ function createWalk(page) {
     // the state they made (its home), so it and its siblings start there
     // and a sibling is reached without operating them again.
     let home = scene;
+    /** What the control showed before it was operated (`controlValue`). */
+    let shownAtFirst = null;
     try {
       await untilHung(page, async () => {
         if (!await mark(page, control.key) && !await timed('reach (inclusive)', () => reach(control, path, scene), { inclusive: true })) {
@@ -1078,7 +1221,43 @@ function createWalk(page) {
         // detail switch left off (Camera moves) would leave every later control's camera unrecorded.
         const preferences = await page.evaluate(() => window.__walk.preferences());
         const memo = await controlValue(page, control);
-        const how = await timed('operate', () => operate(page, control));
+        shownAtFirst = memo;
+        // A run it starts is held at its first read (`holdRuns`): what shows only while a run is under way (its
+        // Cancel) is walked then, a run each, and the control is operated once more for its own step.
+        await page.evaluate(() => window.__walk.holdRuns());
+        let how = await timed('operate', () => operate(page, control));
+        if (await page.evaluate(() => window.__walk.heldOrEnded()) === 'held') {
+          const walkable = item => item.enabled && !item.walked && !shownBefore.includes(item.key) && !seen.has(item.key) && !visited.has(item.key);
+          const runOnly = (await discover(page)).filter(walkable);
+          for (const [at, child] of runOnly.entries()) {
+            if (at > 0) {
+              await page.evaluate(() => window.__walk.holdRuns());
+              // Walking the control of the run marked that one: the control that starts it is marked again.
+              await mark(page, control.key);
+              await timed('operate', () => operate(page, control));
+              if (await page.evaluate(() => window.__walk.heldOrEnded()) !== 'held') {
+                for (const left of runOnly.slice(at)) {
+                  visited.add(left.key);
+                  const skipped = { scene, key: left.key, role: left.role, name: left.name, via: [...via, control.key], outcome: 'unreached', detail: 'shown only while a run is under way, and operated again it started none', section: sectionOf(path[0] ?? control), ms: 0 };
+                  report.push(skipped);
+                  console.log(line(skipped));
+                }
+                break;
+              }
+            }
+            await walkUnderWay(scene, child, [...path, control]);
+          }
+          await page.evaluate(() => window.__walk.releaseRuns());
+          if (runOnly.length > 0) {
+            const between = await settle(page);
+            if (between.fingerprint.digest !== before.fingerprint.digest || JSON.stringify(between.tree) !== JSON.stringify(before.tree)) {
+              await timed('restore', () => page.evaluate(name => window.__walk.restore(name), home));
+            }
+            if (!await mark(page, control.key)) throw new Error(`was ${await markState(page, control.key)} once the run walked under it had ended`);
+            how = await timed('operate', () => operate(page, control));
+          }
+        }
+        await page.evaluate(() => window.__walk.releaseRuns());
         const after = await settle(page);
         // A control that takes the pointer (Capture pointer, in Free-fly) has
         // the browser lock it to the plot: every later click goes to the
@@ -1114,7 +1293,10 @@ function createWalk(page) {
           const shownNow = await discover(page);
           const keysNow = new Set(shownNow.map(item => item.key));
           const changedSurface = surface.some(item => !keysNow.has(item.key)) || shownNow.some(item => !shownBefore.includes(item.key));
-          if (changedSurface && await mark(page, control.key)) {
+          // Or it holds a choice of a form that is a draft (a method's options: no state, so no step, and the
+          // history's load puts nothing of it back): chosen back, so the form's next control meets it as it was.
+          const changedItself = await mark(page, control.key) && showsAnother(await controlValue(page, control), memo);
+          if ((changedSurface || changedItself) && await mark(page, control.key)) {
             await timed('operate back', () => undoOperation(page, control, memo));
             await settle(page);
             await timed('close', () => closeTransient(page, shownBefore));
@@ -1128,6 +1310,7 @@ function createWalk(page) {
         }
       }, control.key);
     } catch (error) {
+      await page.evaluate(() => window.__walk.releaseRuns()).catch(() => {});
       entry.outcome = 'failed';
       entry.detail = `${entry.detail ? `${entry.detail}: ` : ''}${errorWords(error)}`;
       if (error?.fatal === true) {
@@ -1152,6 +1335,12 @@ function createWalk(page) {
       // closed before the next control.
       await timed('restore', () => page.evaluate(name => window.__walk.restore(name), home));
       if (shownBefore !== null) await timed('close', () => closeTransient(page, shownBefore));
+      // A choice of a draft its children were shown through (a Method select: the method's own options and its
+      // Run) is still the one that showed them: chosen back, so the controls after it are the ones the scene shows.
+      if (await mark(page, control.key) && showsAnother(await controlValue(page, control), shownAtFirst)) {
+        await undoOperation(page, control, shownAtFirst);
+        await settle(page);
+      }
     }
     if (home !== scene) await page.evaluate(name => window.__walk.forget(name), home);
     if (path.length === 0) lastTopEntry = entry;
@@ -1167,6 +1356,7 @@ function createWalk(page) {
     for (const control of surface) {
       if (visited.has(control.key)) continue;
       if (partOfSection(sectionOf(control)) !== part) continue;
+      if (ONLY_KEYS !== null && !ONLY_KEYS.includes(control.key)) continue;
       await walkControl(scene, control, [], known);
     }
   }
@@ -1315,7 +1505,7 @@ function declarePartTest(test, part) {
       // The control inventory: a setting of this part shown now that the
       // walk never met is one the discovery missed; one shown in no scene is
       // reported.
-      const settings = (await page.evaluate(() => window.__walk.settings()))
+      const settings = (ONLY_KEYS !== null ? [] : await page.evaluate(() => window.__walk.settings()))
         .filter(setting => partOfSection(setting.section ?? OUTSIDE_SECTIONS) === part)
         .filter(setting => !walk.met(setting));
       missed = settings.filter(setting => setting.shown).map(setting => setting.id);
@@ -1336,7 +1526,7 @@ function declarePartTest(test, part) {
       await testInfo.attach('control-walk.json', { body: JSON.stringify(report, null, 1), contentType: 'application/json' });
       PROGRESS.onProgress = null;
     }
-    if (recordsWalkWeights()) recordWalkWeight(part, walk.report);
+    if (recordsWalkWeights() && ONLY_KEYS === null) recordWalkWeight(part, walk.report);
 
     expect(walk.report.length, `the page shows controls ${where}`).toBeGreaterThan(0);
     const failed = walk.report.filter(entry => entry.outcome === 'failed');

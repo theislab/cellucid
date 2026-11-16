@@ -57,6 +57,13 @@ const KINDS = new Set(['time', 'poll', 'deadline']);
  */
 const ALLOWED_FIXED_WAITS = Object.freeze([
   {
+    file: 'tests/browser/host-pace.spec.mjs',
+    source: 'await new Promise(resolve => setTimeout(resolve, 1000));',
+    count: 1,
+    kind: 'time',
+    reason: 'The routed host fails a request as late as a host across a network answers anything: one that failed at once is a request lost on this side of the link (`hosts.js` `lostOnThisSide`), which teaches no pace, so how late it fails is what the case is about.',
+  },
+  {
     file: 'tests/browser/helpers/control-walk.mjs',
     source: 'new Promise(resolve => { bound = setTimeout(() => resolve(null), quiet); }),',
     count: 1,

@@ -13,6 +13,8 @@
  * - Steps that only presented the data (camera, panels, render settings,
  *   kept views, colors) are counted, not listed; so is a change made outside
  *   an action, or a squashed step, that touched only those.
+ * - A step whose result names what to cite (a computation: its method's
+ *   paper, `citationOf`) is followed by it in square brackets.
  * - A step that no longer applies is counted and left out.
  * - A change made outside an action is listed as what it was ("filters
  *   changed outside the recorded steps").
@@ -32,7 +34,7 @@
  */
 
 import {
-  actorsOf, branchPath, groupRuns, METHOD_DOMAINS, originOf, originPhrase, runHeadings, squashPhrase,
+  actorsOf, branchPath, citationOf, groupRuns, METHOD_DOMAINS, originOf, originPhrase, runHeadings, squashPhrase,
 } from './step-text.js';
 import { domainName } from '../../actions/domains.js';
 import { countNoun, formatCount, formatCountOf, formatShare } from '../../../utils/format-units.js';
@@ -98,7 +100,8 @@ function stepItem(step) {
   if (step.kind === 'squashed') {
     return `${lowerFirst(squashPhrase(step.squashed))}${step.touches.length > 0 ? ` (${lowerDomains(step.touches)})` : ''}`;
   }
-  return lowerFirst(trimEnd(step.label));
+  const cite = citationOf(step);
+  return `${lowerFirst(trimEnd(step.label))}${cite === null ? '' : ` [${trimEnd(cite)}]`}`;
 }
 
 /** "Step 2 was taken by …, and steps 4–6 by …", or null when the person took them all. */

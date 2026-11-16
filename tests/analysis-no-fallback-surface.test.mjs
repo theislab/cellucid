@@ -317,6 +317,7 @@ test('streaming gene loads and analysis cleanup preserve exact failures', async 
 
   const resetFailure = new Error('exact dataset reset failure');
   const comparison = Object.create(ComparisonModule.prototype);
+  comparison._rowRenderers = new Map();
   comparison._analysisWindowManager = {
     closeAll() {
       throw resetFailure;

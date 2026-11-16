@@ -15,7 +15,7 @@
 import { PLACES, placePath } from '../../../ui/place-names.js';
 import { countNoun, formatCount, formatCountOf, formatPercent, formatPValue } from '../../../../utils/format-units.js';
 import { FormBasedAnalysisUI } from './base/form-based-analysis.js';
-import { geneNameColumns, toCSVCell } from '../../compute/csv-export.js';
+import { geneNameColumns, toCSVCell } from '../../operations/csv-export.js';
 import { isFiniteNumber } from '../../shared/number-utils.js';
 import { expandPagesWithDerived } from '../../shared/page-derivation-utils.js';
 import { DE_DISPLAY_KEYS, DE_OPTIONS } from '../../options/de-options.js';
@@ -124,7 +124,8 @@ export class DEAnalysisUI extends FormBasedAnalysisUI {
   }
 
   _groupsOfField(field) {
-    if (!field) return [];
+    // A field the dataset no longer holds has no categories to read (Run says it is gone, `_goneReason`).
+    if (!field || !this._datasetHolds('obs', field)) return [];
     const described = this._fieldGroups.get(field);
     if (described !== undefined) return described.groups;
     // A field whose categories could not be read is not read again on every

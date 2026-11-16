@@ -15,21 +15,17 @@
 
 import { connectivityEdgesFromLines } from '../../connectivity-edges.js';
 import { requireObspKey } from '../../data-mapping-candidates.js';
-import { isAnnDataMatrixDataKind } from '../../anndata-value-kinds.js';
 import { allocateTypedArray } from '../../sparse-column-index.js';
 import { isGroup } from '../../../formats/store.js';
-import { AnnDataFormatError, requireMapping, shapeOf, validateArrayEncoding, valueKind } from '../elements.js';
-import { sparseContract } from '../sparse.js';
+import { AnnDataFormatError } from '../elements.js';
 import {
-  denseGraphLines,
   gatheredGraph,
-  heldGraphLines,
-  inducedGraphLines,
-  placedGraphLines,
+  graphLinesOn,
   readGraphRows,
   readInducedGraph,
   readPlacedGraphRows,
   sparseGraphLines,
+  storedGraph,
 } from '../graph-lines.js';
 import { formatCountOf } from '../../../utils/format-units.js';
 
@@ -60,32 +56,9 @@ export class AnnDataReaderGraphMethods {
     requireObspKey(key);
     const cacheKey = `connectivity:metadata:${key}`;
     if (this._cache.has(cacheKey)) return this._cache.get(cacheKey);
-    const format = this._format;
-    let result = null;
-    if (this._root.has('obsp')) {
-      const obsp = requireMapping(this._root.get('obsp'), format, `${format.file} obsp mapping`);
-      if (obsp.has(key)) {
-        const conn = obsp.get(key);
-        // A subsample's graphs are stored on every cell; their induced
-        // subgraph is read (`readInducedGraph`).
-        const nStored = this._cellSubset?.rows?.nOriginal ?? this._nObs;
-        if (isGroup(conn)) {
-          const sparse = sparseContract(conn, format, 'Connectivity matrix');
-          if (sparse.shape[0] !== nStored || sparse.shape[1] !== nStored) {
-            throw new AnnDataFormatError(`Connectivity matrix shape ${sparse.shape[0]}×${sparse.shape[1]} does not match ${formatCountOf(nStored, 'cell')}`);
-          }
-          result = { kind: 'sparse', node: conn };
-        } else {
-          validateArrayEncoding(conn, format, 'Dense connectivity matrix', 'array');
-          const shape = shapeOf(conn, 'Dense connectivity matrix', 2);
-          if (shape[0] !== nStored || shape[1] !== nStored) {
-            throw new AnnDataFormatError(`Connectivity matrix shape ${shape[0]}×${shape[1]} does not match ${formatCountOf(nStored, 'cell')}`);
-          }
-          if (!isAnnDataMatrixDataKind(valueKind(conn))) throw new AnnDataFormatError('Dense connectivity matrix must use a numeric dtype');
-          result = { kind: 'dense', node: conn, shape };
-        }
-      }
-    }
+    // A subsample's graphs are stored on every cell; their induced
+    // subgraph is read (`readInducedGraph`).
+    const result = storedGraph(this._root, key, this._cellSubset?.rows?.nOriginal ?? this._nObs, this._format);
     this._cache.set(cacheKey, result);
     return result;
   }
@@ -154,12 +127,12 @@ export class AnnDataReaderGraphMethods {
       for (let i = 1; i < lines.length; i++) {
         if (lines[i] === lines[i - 1]) throw new RangeError('Connectivity rows are asked for distinct cells.');
       }
-      const rowOptions = { mergeGapBytes: () => this._mergeGapBytes(), readOptions, chunks: this._decodedChunks, inFlightEntries: this._graphReadAhead() };
+      const rowOptions = this._graphLineOptions(readOptions);
       // The rows alone, or the whole graph streamed when that costs less
       // (a large frontier: `_graphReadPlan`); a MuData modality's graph
       // placed on the cells in its own rows.
       const read = typeof metadata.node.graphPlacement === 'function'
-        ? await readPlacedGraphRows(metadata.node, lines, { ...rowOptions, choose: target => this._graphReadPlan(target) })
+        ? await readPlacedGraphRows(metadata.node, lines, rowOptions)
         : await readGraphRows(metadata.node, lines, nStored, {
           ...rowOptions,
           plan: metadata.kind === 'sparse' ? await this._graphReadPlan({ group: metadata.node, rows: lines, nRows: nStored }) : 'rows',
@@ -226,30 +199,40 @@ export class AnnDataReaderGraphMethods {
   }
 
   /**
-   * The lines of `obsp[key]` as the open cells see it (`graph-lines.js`),
-   * streamed: a subsample's induced subgraph a slab of open cells at a time
-   * (a dense one, small by nature, held), else the stored graph.
+   * The lines of `obsp[key]` as the open cells see it (`graph-lines.js`
+   * `graphLinesOn`), streamed: a subsample's induced subgraph a slab of
+   * open cells at a time (a dense one, small by nature, held), else the
+   * stored graph.
    * @this {import('../reader.js').AnnDataReader}
    * @private
    */
-  async _connectivityLines(key, metadata, readOptions) {
-    const rows = this._cellSubset?.rows ?? null;
-    if (rows !== null && metadata.kind === 'sparse') {
-      return inducedGraphLines(metadata.node, rows, {
-        mergeGapBytes: () => this._mergeGapBytes(),
-        roundTripBytes: () => this._link?.roundTripBytes ?? 0,
-        readOptions,
-        chunks: this._decodedChunks,
-        choose: target => this._graphReadPlan(target),
-        onShare: share => this._graphShares.set(key, share),
-        inFlightEntries: this._graphReadAhead(),
-      });
-    }
-    if (rows !== null) return heldGraphLines(await this._inducedGraph(key, metadata, readOptions));
-    // A MuData modality's graph placed on the cells, streamed in its own rows.
-    if (typeof metadata.node.graphPlacement === 'function') return placedGraphLines(metadata.node, this._nObs, { readOptions });
-    if (metadata.kind === 'dense') return denseGraphLines(metadata.node, metadata.shape[0], readOptions);
-    return sparseGraphLines(metadata.node, this._format, 'Connectivity matrix', readOptions);
+  _connectivityLines(key, metadata, readOptions) {
+    return graphLinesOn(metadata, this._cellSubset?.rows ?? null, this._nObs, {
+      ...this._graphLineOptions(readOptions),
+      onShare: share => this._graphShares.set(key, share),
+    });
+  }
+
+  /**
+   * How this reader reads a graph's lines (`graph-lines.js` `graphLinesOn`,
+   * `readInducedGraph`, `readGraphRows`), under `readOptions`: the link's
+   * merge gap and round trip, the store's decoded chunks, which of the two
+   * reads some rows take (`_graphReadPlan`) and how far slabs are read
+   * ahead (`_graphReadAhead`). The one place the drawn edges, the k-NN
+   * rows, the whole graph and a computation's rows (`compute-reads.js`)
+   * take them from.
+   * @this {import('../reader.js').AnnDataReader}
+   */
+  _graphLineOptions(readOptions) {
+    return {
+      format: this._format,
+      readOptions,
+      mergeGapBytes: () => this._mergeGapBytes(),
+      roundTripBytes: () => this._link?.roundTripBytes ?? 0,
+      chunks: this._decodedChunks,
+      choose: target => this._graphReadPlan(target),
+      inFlightEntries: this._graphReadAhead(),
+    };
   }
 
   /**
@@ -292,14 +275,7 @@ export class AnnDataReaderGraphMethods {
    */
   async _inducedGraph(key, metadata, readOptions) {
     const generation = this._generation;
-    const { share, ...graph } = await readInducedGraph(metadata.node, this._cellSubset.rows, {
-      mergeGapBytes: () => this._mergeGapBytes(),
-      roundTripBytes: () => this._link?.roundTripBytes ?? 0,
-      readOptions,
-      chunks: this._decodedChunks,
-      choose: target => this._graphReadPlan(target),
-      inFlightEntries: this._graphReadAhead(),
-    });
+    const { share, ...graph } = await readInducedGraph(metadata.node, this._cellSubset.rows, this._graphLineOptions(readOptions));
     this._assertGeneration(generation, 'loading connectivity data');
     this._graphShares.set(key, share);
     return graph;

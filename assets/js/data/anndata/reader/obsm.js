@@ -63,13 +63,19 @@ export class AnnDataReaderObsmMethods {
   }
 
   /**
-   * One dense numeric `obsm` array, checked: one row per cell, one or two dimensions.
+   * One dense numeric `obsm` array, checked: one row per cell, one or two
+   * dimensions. Of the open cells' root unless another is named: a
+   * computation reads the store as stored (`compute-reads.js`: `root` the
+   * stored root, `rows` its cells).
    * @this {import('../reader.js').AnnDataReader}
-   * @private
+   * @param {string} key
+   * @param {{root?: Object, rows?: number}} [of]
    */
-  _obsmArray(key) {
+  _obsmArray(key, of = {}) {
+    const root = of.root ?? this._root;
+    const rows = of.rows ?? this._nObs;
     const label = `obsm['${key}']`;
-    const obsm = requireMapping(child(this._root, 'obsm'), this._format, `${this._format.file} obsm mapping`);
+    const obsm = requireMapping(child(root, 'obsm'), this._format, `${this._format.file} obsm mapping`);
     if (!obsm.has(key)) throw new Error(`${label} does not exist in this file`);
     const array = obsm.get(key);
     if (isGroup(array)) {
@@ -86,7 +92,7 @@ export class AnnDataReaderObsmMethods {
     validateArrayEncoding(array, this._format, label, 'array');
     const shape = shapeOf(array, label);
     if (shape.length !== 1 && shape.length !== 2) throw new AnnDataFormatError(`${label} must be a one- or two-dimensional array`);
-    if (shape[0] !== this._nObs) throw new AnnDataFormatError(`${label} has ${formatCountOf(shape[0], 'row')} but the dataset has ${formatCountOf(this._nObs, 'cell')}`);
+    if (shape[0] !== rows) throw new AnnDataFormatError(`${label} has ${formatCountOf(shape[0], 'row')} but the dataset has ${formatCountOf(rows, 'cell')}`);
     if (!isAnnDataNumericValueKind(valueKind(array))) throw new AnnDataFormatError(`${label} must use a numeric dtype`);
     return { array, shape, width: shape.length === 1 ? 1 : shape[1], label };
   }

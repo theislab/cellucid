@@ -16,6 +16,7 @@
 import { formatBound, formatCount, formatCountOf } from '../../../utils/format-units.js';
 import { domainName } from '../../actions/domains.js';
 import { idNumber, nameKey, OUTSIDE_CHANGE_TYPE } from '../model.js';
+import { namedArrayLength } from '../value-pool.js';
 import { upperFirst } from '../../../utils/text-case.js';
 
 /** The type of the step the history keeps for a change made outside an action (`model.js`). */
@@ -27,7 +28,7 @@ export { OUTSIDE_CHANGE_TYPE };
  * only present it (camera, panels, render settings, kept views, colors).
  */
 export const METHOD_DOMAINS = Object.freeze(new Set([
-  'mapping', 'expression', 'field-overlays', 'gene-sets', 'active-field', 'filters', 'visibility', 'highlights', 'analysis',
+  'computed', 'mapping', 'expression', 'field-overlays', 'gene-sets', 'active-field', 'filters', 'visibility', 'highlights', 'analysis',
 ]));
 
 const AGENT_KEYS = new Map([['claude', 'claude'], ['chatgpt', 'chatgpt']]);
@@ -121,6 +122,19 @@ export function bookmarksOf(step) {
   return [...own, ...carried];
 }
 
+/**
+ * What a step's result is cited by, as its action answered it (the outcome's
+ * `cite`: the method of a computation, with its DOI), or null for a step
+ * that names nothing to cite. A methods paragraph, the pseudocode and the
+ * report each say it with the step.
+ * @param {{outcome?: {cite?: unknown}|null}} step
+ * @returns {string|null}
+ */
+export function citationOf(step) {
+  const cite = step.outcome?.cite;
+  return typeof cite === 'string' && cite.trim() !== '' ? cite.trim() : null;
+}
+
 /** The names of the domains a step changed, in domain order ("Colors", "Filters"). */
 export function touchedNames(step) {
   return (step.touches ?? []).map(domainName);
@@ -162,6 +176,9 @@ export function parameterValue(value, schema = null) {
   if (typeof value === 'boolean') return { value: value ? 'Yes' : 'No', title: null };
   if (typeof value === 'number') return { value: Number.isFinite(value) ? shortNumber(value) : String(value), title: null };
   if (typeof value === 'string') return { value: value.length === 0 ? '(empty)' : value, title: null };
+  // A recorded step names its arrays by digest (the history's pool holds them): the digest says how many.
+  const named = namedArrayLength(value);
+  if (named !== null) return { value: formatCountOf(named, 'cell'), title: null };
   if (ArrayBuffer.isView(value) || schema?.['x-cells'] === true) {
     return { value: formatCountOf(value.length, 'cell'), title: null };
   }

@@ -24,8 +24,8 @@ The step-by-step read path is developer doc 20
 | Module | Owns |
 | --- | --- |
 | `open.js` | `openDatasetStore()`: the one entry from a source to a store root, whatever the file arrived as (view, transcoder, older layout). |
-| `views/` | Layout views by input-format id (`views/index.js`): `loom.js`, `tenx-h5.js`, `tenx-outs.js`, `mudata.js`, `modalities.js` (several feature spaces on the same cells), `h5seurat.js` and `refusal.js` (recognized, refused with what to do), `view-nodes.js` (the node wrappers), and `cell-subset.js` (a subsample presented as a smaller AnnData; see below). |
-| `transcode/` | One pass over a stream into an AnnData Zarr store in the origin-private file system: `r-object.js` (+ `seurat.js`, `sce.js`, `r-matrices.js`, `r-values.js`), `matrix-market.js`, `tables.js`, `entries.js`, `zarr-writer.js`, `priority.js`, `session.js` (one transcoding, reused across tabs and visits), `space.js` (**kept-store storage for the whole stack**: it keeps the OPFS directories of every kind of kept data under locks and the quota, and stamps and checks each manifest's code fingerprint), `kept-format.js` (what a kept directory is on disk: its files' names, what it is filed under, its manifest, the page checksum tables; pure), `kept-journal.js` (a journal's records: the downloaded parts of files; pure), `kept-code-fingerprints.js` (generated: the code fingerprint of each kind), `kept-store.js`, `anndata-model.js`, `refusals.js`. |
+| `views/` | Layout views by input-format id (`views/index.js`): `loom.js`, `tenx-h5.js`, `tenx-outs.js`, `mudata.js`, `modalities.js` (several feature spaces on the same cells), `h5seurat.js` and `refusal.js` (recognized, refused with what to do), `view-nodes.js` (the node wrappers; `groupWith`: a group with children added), `cell-subset.js` (a subsample presented as a smaller AnnData; see below), and `mounted.js` with `placed-graph.js` (computed elements presented as part of the dataset: a kept result's nodes placed on the rows of the open cells and of the file; see `reader/mounted.js`). |
+| `transcode/` | One pass over a stream into an AnnData Zarr store in the origin-private file system: `r-object.js` (+ `seurat.js`, `sce.js`, `r-matrices.js`, `r-values.js`), `matrix-market.js`, `tables.js`, `entries.js`, `zarr-writer.js`, `priority.js`, `session.js` (one transcoding, reused across tabs and visits), `space.js` (**kept-store storage for the whole stack**: it keeps the OPFS directories of converted stores, downloads, parts journals and gene index runs, records each in the catalog of kept data, `../kept/`, whose records answer every question about what is kept, and stamps and checks each manifest's code fingerprint), `kept-format.js` (what a kept directory is on disk: its files' names, what it is filed under, its manifest, the page checksum tables; pure), `kept-journal.js` (a journal's records: the downloaded parts of files; pure), `kept-code-fingerprints.js` (generated: the code fingerprint of each kind), `kept-store.js`, `anndata-model.js`, `refusals.js`. |
 | `older-layouts.js` | Files written before anndata 0.8, presented in the current layout. |
 | `elements.js`, `dataframe.js`, `sparse.js`, `values.js` | The element rules and readers of dataframes, sparse groups and arrays (`readRowsInStoreOrder`, `readInSourceOrder`, exact integers). A file that breaks a rule is refused with `AnnDataFormatError` (`elements.js`), as is every other check of what a file holds (the reader, `matrix-access.js`, `graph-lines.js`, `priority-layout.js`, `views/`); `open.js` `explainFormatError` says it as the file's problem. A check of Cellucid's own work throws a plain error. |
 
@@ -53,7 +53,7 @@ The step-by-step read path is developer doc 20
 | `prefix-column-index.js` | Gene columns of a priority-ordered cell-major matrix, indexed in segments of rows. |
 | `kept-column-index.js` | Gene indexes kept in this browser across visits. |
 | `subset-entries.js` | Keeping a CSC gene's entries that fall in a cell subset. |
-| `graph-lines.js` | Neighbor graphs (`obsp`) read line by line; the induced subgraph of open cells. |
+| `graph-lines.js` | Neighbor graphs (`obsp`) read line by line: one graph of a store found and checked (`storedGraph`), its lines as some cells see it (`graphLinesOn`), the induced subgraph of open cells. |
 
 ## Invariants
 
@@ -90,8 +90,8 @@ The step-by-step read path is developer doc 20
   again), so keep in those five modules only what decides a kept
   directory's bytes or how they are checked. Transport, link measurement,
   cancellation, scheduling, memory policy, messages, the SHA-256 and CRC-32
-  implementations (held to their standards' vectors) and `space.js` itself
-  are in no fingerprint.
+  implementations (held to their standards' vectors), `space.js` itself and
+  the catalog of kept data (`../kept/`) are in no fingerprint.
 
 ## Tests
 

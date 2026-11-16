@@ -10,7 +10,7 @@ import test from 'node:test';
 import {
   DISPATCH_CLONE_BYTES_PER_TASK,
   WorkerPool,
-} from '../assets/js/app/analysis/compute/worker-pool.js';
+} from '../assets/js/app/worker-pool/worker-pool.js';
 
 function installWorkers(t) {
   const original = globalThis.Worker;

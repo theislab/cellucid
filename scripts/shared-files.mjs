@@ -4,8 +4,9 @@
  *
  * What the web app, the Python package and the R package must agree on (the
  * action catalog, the agents' tools, the history model, the input-format
- * registry, the viewer protocol, the conformance fixtures, the golden
- * history, the older AnnData layouts) is one file with its home in this
+ * registry, the structures of computed elements, the viewer protocol, the
+ * conformance fixtures, the golden history, the older AnnData layouts) is
+ * one file with its home in this
  * repository and a copy in each package that reads it. Nothing pins a digest
  * of one. Three things keep them the same:
  *
@@ -85,6 +86,8 @@ export const SHARED_FILES = Object.freeze([
   shipped('mcp-tools.json', 'scripts/generate-action-catalog.mjs'),
   shipped('history-model.schema.json', 'scripts/generate-history-model.mjs'),
   shipped('input-formats.json', 'scripts/generate-protocol-documents.mjs'),
+  // What each kind of computed element is: the packages write a result onto an object by it.
+  shipped('computed-structures.json', 'scripts/generate-protocol-documents.mjs'),
   fixture('viewer-protocol.json', 'scripts/generate-protocol-documents.mjs'),
   fixture('category-default-colors.json', 'scripts/generate-category-default-colors.mjs'),
   fixture('data-mapping-conformance.json'),

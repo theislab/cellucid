@@ -4,6 +4,32 @@
    connection lines, and the notice next to the dataset dropdown. Controls
    inside keep the shared look of _controls.css and _buttons.css. */
 
+/* Set by scripts while the page is used: where the Open… menu and a popup
+   menu stand (ui/modules/open-data-menu.js, ui/components/menu.js), each on
+   the menu. Each is read by the element it is set on, so none inherits: a
+   write restyles that element and nothing under it (the rule and its reason:
+   base/_global.css). */
+@property --open-menu-left {
+  syntax: "*";
+  inherits: false;
+}
+@property --open-menu-top {
+  syntax: "*";
+  inherits: false;
+}
+@property --open-menu-width {
+  syntax: "*";
+  inherits: false;
+}
+@property --popup-menu-left {
+  syntax: "*";
+  inherits: false;
+}
+@property --popup-menu-top {
+  syntax: "*";
+  inherits: false;
+}
+
 /* ------------------------------------------------------------------------
    Dataset box
    --------------------------------------------------------------------- */
@@ -70,6 +96,30 @@
 
 .dataset-card-read {
   font-variant-numeric: tabular-nums;
+}
+
+/* The pace the dataset's host is read at, while its requests are spaced
+   (ui/modules/dataset-card.js): one line under the bytes read, its Forget
+   beside it. */
+.dataset-card-pace {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-1-5);
+  font-size: var(--type-hint);
+  font-variant-numeric: tabular-nums;
+  line-height: var(--leading-normal);
+  color: var(--color-text-tertiary);
+  white-space: nowrap;
+}
+
+.dataset-card-pace[hidden] {
+  display: none;
+}
+
+/* No pace any more for the dataset shown: the line keeps its room, so the
+   controls below do not move under a pointer when the spacing ends. */
+.dataset-card-pace[data-idle="true"] {
+  visibility: hidden;
 }
 
 .dataset-card-description-block {

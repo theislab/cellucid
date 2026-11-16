@@ -450,6 +450,33 @@ export function planBranchDelete(tracker, branch, { withSubBranches = false } = 
   return { branches, removed, kept, absorber, head };
 }
 
+/**
+ * Keep a turn's run in one group where two lines of steps were joined into
+ * one branch at `last` (the last step of the upper line): a group holds
+ * whole runs of a turn, and a turn that went on from `last` on the branch
+ * that now holds it was, until the join, a run of its own. The steps of the
+ * run below the join take the group of those above it, as a turn's later
+ * steps join its group when they are recorded; when only those below have a
+ * group, the ones above join that.
+ */
+function groupTurnAcrossJoin(tracker, edit, last) {
+  const turn = last.by.turn;
+  if (turn === null) return;
+  const ofRun = step => step !== undefined && step.branch === last.branch && step.by.turn === turn;
+  const below = step => step.children.map(id => stepOf(tracker, id)).find(ofRun);
+  const first = below(last);
+  if (first === undefined || first.group === last.group) return;
+  const regroup = (step, group) => {
+    edit.step(step.id);
+    step.group = group;
+  };
+  if (last.group !== null) {
+    for (let step = first; step !== undefined; step = below(step)) regroup(step, last.group);
+  } else {
+    for (let step = last; ofRun(step); step = step.parent === null ? undefined : stepOf(tracker, step.parent)) regroup(step, first.group);
+  }
+}
+
 /** Delete a branch as planned (`planBranchDelete`): the kept steps join the absorbing branch, the rest go. */
 export function applyBranchDelete(tracker, edit, plan) {
   const { branch } = { branch: plan.branches[0] };
@@ -463,6 +490,7 @@ export function applyBranchDelete(tracker, edit, plan) {
     plan.absorber.base = branch.base;
     // The branch's own steps now end where the absorber's begin; X keeps only the removed ones.
     branch.tip = plan.removed.length > 0 ? branch.tip : null;
+    groupTurnAcrossJoin(tracker, edit, plan.kept.at(-1));
   }
   const removed = takeOut(tracker, edit, plan.removed.map(step => step.id));
   for (const each of plan.branches) {

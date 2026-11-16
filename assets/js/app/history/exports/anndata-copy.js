@@ -10,7 +10,21 @@
  * the shared expected plan `history-golden.expected.json`
  * (`expected.apply.sequence`, `tests/history-anndata-copy.test.mjs`):
  *
- * - **Rows**, in domain order. `field-overlays`: renamed obs columns, then
+ * - **Rows**, in domain order. `computed`: one row an element of every
+ *   computed result the step mounts (`slot/key`: a column, an embedding, a
+ *   graph, an `uns` record), written as its structure says
+ *   (`app/compute/structures.js`, the packages' `computed-structures.json`):
+ *   on the object's rows, a cell outside the result's scope holding what the
+ *   structure's `outside` says. Its row is `write` (the object lacks the
+ *   key and the values are at hand), `unchanged` (the object holds it from
+ *   this result already: `uns['cellucid']['computed']` says so), `replace`
+ *   (an earlier apply wrote the key from another result, with `overwrite`)
+ *   or `not-applied`, with the reason: a key the object holds that Cellucid
+ *   did not write is never replaced, and a result whose values are not at
+ *   hand (the session carries its recipe only; this browser does not hold
+ *   it) says how to get them. Everything after it is planned against the
+ *   object with those elements written: a computed column renamed, relabeled
+ *   or recolored in the session is, in the copy. `field-overlays`: renamed obs columns, then
  *   renamed categories (`categories-merged` when the new label is one the
  *   column has, or another rename of the column takes it too), then deleted
  *   fields (recorded, never applied), then user-defined fields (a column
@@ -29,6 +43,11 @@
  *   did not open (`known`: the open cells of a subsample) is unknown, so it
  *   is missing in a field's column and `<NA>` in a highlight's (a nullable
  *   boolean), never "not selected".
+ * - **Computed results written** are recorded in `uns['cellucid']['computed']`
+ *   (JSON text: a list of the model's `AppliedComputed`, `{id, method,
+ *   recipe, keys}`, one a result, `keys` the elements of it the object
+ *   holds as `slot/key`): what a later apply reads to tell its own elements
+ *   from the dataset's, and what says how each array was made.
  * - **Provenance**: one record appended to `uns['cellucid']['history_applied']`
  *   (JSON text of the model's `Provenance`, `package: 'web'`) when anything
  *   is written. It records the step's expression values (`expression`: the
@@ -82,13 +101,33 @@
 import { DOMAIN_IDS, domainName } from '../../actions/domains.js';
 import { liveTracker, valuesAt, stepOf, pathTo } from '../tree.js';
 import { nameKey, validateRecord } from '../model.js';
+import { PUSHED_METHOD } from '../../compute/methods/index.js';
+import { PLACES, placePath } from '../../ui/place-names.js';
 import { countNoun, formatCountOf } from '../../../utils/format-units.js';
 import { requireExpressionTransform } from '../../../data/expression-transform.js';
 import { getCategoryColor } from '../../../data/palettes.js';
 import { HEX_COLOR, bytesOfHex, hexOfBytes, hexOfRgb01 } from '../../../utils/hex-color.js';
 
 /** The domains an apply writes; every other domain is presentation. */
-export const DATA_DOMAINS = Object.freeze(['cells', 'field-overlays', 'gene-sets', 'highlights']);
+export const DATA_DOMAINS = Object.freeze(['cells', 'computed', 'field-overlays', 'gene-sets', 'highlights']);
+/** The plan row of one element of a computed result. */
+export const COMPUTED_KIND = 'computed';
+/** Where the computed results an apply or a copy wrote are recorded (`uns['cellucid']`, JSON text). */
+export const COMPUTED_KEY = 'computed';
+/** Where a person finds what was computed, and makes a result again. */
+const COMPUTED_PLACE = placePath(PLACES.analysis, PLACES.computed);
+/**
+ * Why an element is not written when only its recipe is at hand, by its
+ * role, with how to get its values, and for an array a notebook pushed
+ * (the packages' words).
+ */
+export const RECIPE_ONLY_NOTES = Object.freeze({
+  final: 'Only its recipe is here, not its values. Cellucid computes it again when its values are first needed '
+    + `(${COMPUTED_PLACE} › Make); then save the session with its values (Share › Results: Include), or save the AnnData again.`,
+  intermediate: 'Only its recipe is here, not its values. Cellucid computes it again when its values are first needed '
+    + `(${COMPUTED_PLACE} › Make); then save the session with its values (Share › Intermediates: Include), or save the AnnData again.`,
+  pushed: 'Only its record is here, not its values: a notebook pushed it, and nothing computes it. Push it again, then save the session or the AnnData again.',
+});
 /** Why a presentation domain is not applied (the packages' words). */
 export const PRESENTATION_NOTE = 'Presentation: not applied to the object.';
 /** The colors row's note when a field's colors went with its column (the packages' words). */
@@ -112,6 +151,11 @@ export const DELETION_NOTE = 'A deletion is recorded, never applied to the objec
 export const DELETED_NOTE = 'Deleted in the session.';
 export const PURGED_NOTE = 'Deleted for good in the session: it holds no values.';
 
+/** A computed element as the object names it: `obsm['X_umap']`, a modality's `mod['rna'].var['x']`. */
+const elementWords = ({ slot, key, modality = null }) => (modality === null ? `${slot}['${key}']` : `mod['${modality}'].${slot}['${key}']`);
+const takenElementNote = element => `The object already has ${elementWords(element)} that Cellucid did not write; it is never replaced.`;
+const ownedElementNote = element => `An earlier apply wrote ${elementWords(element)} from another computation; overwrite replaces it.`;
+const REPLACED_ELEMENT_NOTE = 'Written by an earlier apply from another computation; replaced.';
 const absentColumnNote = column => `The object has no obs column "${column}".`;
 const modalityColumnNote = column => `"${column}" is a column of a MuData modality; labels apply to the global obs.`;
 const takenColumnNote = column => `The object already has an obs column "${column}" that Cellucid did not write; it is never replaced.`;
@@ -212,6 +256,8 @@ export function chooseStep(trackers, { activeTracker = null, tracker = null, bra
  */
 function requiredFields(valueOf) {
   const required = { obs: new Set(), var: new Set() };
+  // A column a computation made is the session's own, as a field the person made is.
+  const made = new Set((valueOf('computed')?.results ?? []).flatMap(result => result.elements.filter(element => element.slot === 'obs').map(element => element.key)));
   const add = ref => {
     if (ref !== null && typeof ref === 'object' && typeof ref.key === 'string' && Object.hasOwn(required, ref.source)) required[ref.source].add(ref.key);
   };
@@ -220,7 +266,7 @@ function requiredFields(valueOf) {
   }
   for (const ref of valueOf('active-field')?.views ?? []) add(ref);
   for (const page of valueOf('highlights')?.pages ?? []) for (const group of page.groups ?? []) add(group.field ?? null);
-  return { obs: sortText(required.obs), var: sortText(required.var) };
+  return { obs: sortText(required.obs).filter(key => !made.has(key)), var: sortText(required.var) };
 }
 
 // ---------------------------------------------------------------------------
@@ -304,6 +350,115 @@ function sameColumn(existing, planned) {
     default:
       return sameArray(existing.values, planned.values);
   }
+}
+
+// ---------------------------------------------------------------------------
+// Computed results
+
+/** How an element is named among the computed ones (`app/compute/computed-value.js` `elementKey`): `slot/key`. */
+function computedName({ slot, key, modality = null }) {
+  return modality === null ? `${slot}/${key}` : `${modality}:${slot}/${key}`;
+}
+
+/**
+ * The computed results earlier applies and copies wrote into a dataset
+ * (`uns['cellucid']['computed']`, JSON text: a list of the model's
+ * `AppliedComputed`), oldest first.
+ *
+ * @param {Object|null} record - `uns['cellucid']` as plain values
+ * @returns {Array<{id: string, method: string, recipe: object, keys: string[]}>}
+ */
+export function computedApplied(record) {
+  const text = record?.[COMPUTED_KEY] ?? null;
+  if (text === null) return [];
+  if (typeof text !== 'string') throw new TypeError("This dataset's uns['cellucid']['computed'] must be JSON text (a list of computed results).");
+  let entries;
+  try {
+    entries = JSON.parse(text);
+  } catch {
+    throw new TypeError("This dataset's uns['cellucid']['computed'] is not JSON.");
+  }
+  if (!Array.isArray(entries)) throw new TypeError("This dataset's uns['cellucid']['computed'] must be a list of computed results.");
+  entries.forEach((entry, index) => validateRecord('AppliedComputed', entry, `computed[${index}]`));
+  return entries;
+}
+
+/**
+ * One row an element of every computed result the step mounts, in the
+ * value's order, and what the object's record of computed results becomes.
+ *
+ * @param {{results: ReadonlyArray<Object>}|null|undefined} value - The step's `computed` value
+ * @param {CopyTarget} target
+ * @param {boolean} overwrite
+ * @returns {{rows: object[], written: object[], present: object[], left: object[], record: string|null}}
+ *   `written`: the elements written or replaced; `present`: those and the ones the object holds already
+ *   (`unchanged`); `left`: the elements not applied; `record`: the JSON text of
+ *   `uns['cellucid']['computed']` once applied, or null when it stays as it is
+ */
+function planComputed(value, target, overwrite) {
+  const earlier = computedApplied(target.cellucid);
+  const owner = new Map();
+  for (const entry of earlier) for (const name of entry.keys) owner.set(name, entry.id);
+  const rows = [];
+  const written = [];
+  const present = [];
+  const left = [];
+  /** id -> {method, recipe, keys} of what this apply writes. */
+  const wrote = new Map();
+  for (const result of value?.results ?? []) {
+    const perCell = result.recipe?.scope?.n ?? null;
+    for (const element of result.elements) {
+      const ref = { slot: element.slot, key: element.key, modality: element.modality ?? null };
+      const name = computedName(ref);
+      const row = (status, note = null) => ({
+        kind: COMPUTED_KIND, domain: 'computed', name, column: null, from: [],
+        cells: ['obs', 'obsm', 'obsp'].includes(ref.slot) && Number.isSafeInteger(perCell) ? perCell : null, status, note,
+      });
+      const held = target.has(ref);
+      const by = owner.get(name);
+      const write = status => {
+        written.push(ref);
+        present.push(ref);
+        if (!wrote.has(result.id)) wrote.set(result.id, { method: result.method, recipe: result.recipe, keys: [] });
+        wrote.get(result.id).keys.push(name);
+        return status;
+      };
+      if (held && by === result.id) {
+        present.push(ref);
+        rows.push(row('unchanged'));
+      } else if (held && by === undefined) {
+        left.push(ref);
+        rows.push(row('not-applied', takenElementNote(ref)));
+      } else if (!target.carried(result.id)) {
+        left.push(ref);
+        rows.push(row('not-applied', result.method === PUSHED_METHOD.id ? RECIPE_ONLY_NOTES.pushed : RECIPE_ONLY_NOTES[element.role] ?? RECIPE_ONLY_NOTES.final));
+      } else if (!held) {
+        rows.push(row(write('write')));
+      } else if (overwrite) {
+        rows.push(row(write('replace'), REPLACED_ELEMENT_NOTE));
+      } else {
+        left.push(ref);
+        rows.push(row('not-applied', ownedElementNote(ref)));
+      }
+    }
+  }
+  if (wrote.size === 0) return { rows, written, present, left, record: null };
+  // The record: each earlier result with the keys it still holds, then what this apply wrote.
+  const taken = new Set([...wrote.values()].flatMap(entry => entry.keys));
+  const entries = [];
+  for (const entry of earlier) {
+    const kept = entry.keys.filter(name => !taken.has(name));
+    const again = wrote.get(entry.id);
+    if (again !== undefined) {
+      entries.push({ id: entry.id, method: again.method, recipe: again.recipe, keys: [...kept, ...again.keys] });
+      wrote.delete(entry.id);
+    } else if (kept.length > 0) {
+      entries.push({ ...entry, keys: kept });
+    }
+  }
+  for (const [id, entry] of wrote) entries.push({ id, method: entry.method, recipe: entry.recipe, keys: entry.keys });
+  entries.forEach((entry, index) => validateRecord('AppliedComputed', entry, `computed[${index}]`));
+  return { rows, written, present, left, record: JSON.stringify(entries) };
 }
 
 // ---------------------------------------------------------------------------
@@ -855,6 +1010,14 @@ export function historyApplied(record) {
 /**
  * @typedef {Object} CopyTarget - The dataset a copy is planned against, as stored (every cell)
  * @property {number} nObs - Its cells
+ * @property {(element: {slot: string, key: string, modality: string|null}) => boolean} has - Whether it stores an
+ *   element under that key (an obs column, an `obsm` or `obsp` array, an `uns` key, a modality's `var` column or
+ *   `varm` array): what a computed element would be written over
+ * @property {(id: string) => boolean} carried - Whether the values of the computed result `id` are at hand (the
+ *   browser's computed store holds it; a session file carries it)
+ * @property {(element: {slot: 'obs', key: string}) => Promise<Object|null>} computedColumn - A computed obs
+ *   column over every cell by original position, as `column` answers a stored one: what the labels and colors of
+ *   the step are planned against once it is written
  * @property {string[]} obsColumns - Its obs columns, in order (a MuData's global obs)
  * @property {Set<string>} modalityColumns - Columns the viewer shows from a MuData's modalities (`<modality>:<key>`)
  * @property {(name: string) => Promise<Object|null>} column - One obs column over every cell by original position,
@@ -899,21 +1062,32 @@ function expressionValuesOf(value, step) {
  * @param {string} options.version - Cellucid's version (the provenance's `cellucid_version`)
  * @param {string} [options.appliedAt] - When (canonical ISO time, UTC)
  * @param {boolean} [options.overwrite=false]
- * @returns {Promise<{plan: object, changes: object, provenance: object|null, leftOut: string[]}>}
+ * @returns {Promise<{plan: object, changes: object, provenance: object|null, leftOut: string[],
+ *   computed: {written: object[], left: object[]}}>} `computed`: the computed elements the copy writes
+ *   (`written`) and the ones it leaves out (`left`), each `{slot, key, modality}`
  */
-export async function planAnnDataCopy({ choice, valueOf, target, sessionSha256, version, appliedAt = new Date().toISOString(), overwrite = false }) {
+export async function planAnnDataCopy({ choice, valueOf, target: stored, sessionSha256, version, appliedAt = new Date().toISOString(), overwrite = false }) {
   const { live, step } = choice;
   const hashes = valuesAt(live, step);
   const root = valuesAt(live, live.rootId);
-  const nObs = target.nObs;
-  const unknown = unknownMask(nObs, target.known);
+  const nObs = stored.nObs;
+  const unknown = unknownMask(nObs, stored.known);
   const requires = requiredFields(valueOf);
   const expression = expressionValuesOf(valueOf('expression'), step);
 
-  const applied = historyApplied(target.cellucid);
+  const applied = historyApplied(stored.cellucid);
   const owners = new Map();
   for (const record of applied) for (const column of record.columns) owners.set(column, record.step);
   const earlierRenames = applied.flatMap(record => record.renamed);
+
+  // The computed elements first: everything after is planned against the object with them written.
+  const computed = planComputed(valueOf('computed'), stored, overwrite);
+  const computedObs = new Set(computed.written.filter(ref => ref.slot === 'obs' && ref.modality === null).map(ref => ref.key));
+  const target = computedObs.size === 0 ? stored : {
+    ...stored,
+    obsColumns: [...stored.obsColumns.filter(name => !computedObs.has(name)), ...computedObs],
+    column: name => (computedObs.has(name) ? stored.computedColumn({ slot: 'obs', key: name }) : stored.column(name)),
+  };
 
   const overlays = valueOf('field-overlays');
   const labels = await planLabels(overlays, target, earlierRenames);
@@ -969,6 +1143,7 @@ export async function planAnnDataCopy({ choice, valueOf, target, sessionSha256, 
     return [{ kind: 'presentation', domain, name: domainName(domain), column: null, from: [], cells: null, status: 'not-applied', note }];
   };
   const byDomain = new Map([
+    ['computed', computed.rows],
     ['field-overlays', [...labels.rows, ...fieldRows]],
     ['gene-sets', geneSets.rows],
     ['highlights', highlightRows],
@@ -1043,6 +1218,7 @@ export async function planAnnDataCopy({ choice, valueOf, target, sessionSha256, 
     };
     validateRecord('Provenance', provenance, 'provenance');
     if (geneSets.writes.size > 0) cellucid[GENE_SETS_KEY] = { ...(currentSets ?? {}), ...Object.fromEntries(geneSets.writes) };
+    if (computed.record !== null) cellucid[COMPUTED_KEY] = computed.record;
     cellucid[HISTORY_APPLIED_KEY] = JSON.stringify([...applied, provenance]);
   }
   const changes = { obs, var: varChanges };
@@ -1050,7 +1226,7 @@ export async function planAnnDataCopy({ choice, valueOf, target, sessionSha256, 
   const uns = await colorChanges(target, labels, written, columnColors.recolor);
   if (Object.keys(uns).length > 0) changes.uns = uns;
   if (Object.keys(cellucid).length > 0) changes.cellucid = cellucid;
-  return { plan, changes, provenance, leftOut };
+  return { plan, changes, provenance, leftOut, computed: { written: computed.written, left: computed.left } };
 }
 
 /**

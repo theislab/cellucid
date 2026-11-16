@@ -318,7 +318,7 @@ function adoptTextColumn(state, fieldIndex, descriptor, asText) {
     if (!copy || copy.kind === FieldKind.CATEGORY) continue;
     copy.kind = FieldKind.CATEGORY;
     copy.centroidsByLayout = centroidsByLayout;
-    for (const key of ['categories', 'codesDtype', 'codesMissingValue', 'palette', 'discovered', 'outlierQuantilesPath']) copy[key] = descriptor[key];
+    for (const key of ['categories', 'categoryCount', 'codesDtype', 'codesMissingValue', 'palette', 'discovered', 'outlierQuantilesPath']) copy[key] = descriptor[key];
     delete copy.values;
     delete copy.outlierQuantiles;
     copy.asText = asText;

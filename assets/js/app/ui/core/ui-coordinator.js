@@ -475,11 +475,14 @@ export function initUI({
   /**
    * The surfaces that describe whichever view is active.
    *
-   * Two callers need exactly this sequence, so it has one copy: a second,
+   * Every caller needs exactly this sequence, so it has one copy: a second,
    * partial copy of a refresh list leaves a surface stale (see the comment
-   * above `handleActiveFieldChanged`).
+   * above `handleActiveFieldChanged`). Besides the view controls, the
+   * dataset controls, Compute's computed data and a resize of the open
+   * cells (`refreshActiveView`, a view colored through the state) draw the
+   * active view's surfaces here.
    *
-   * The view id is a parameter because the two callers know it differently: the
+   * The view id is a parameter because the callers know it differently: the
    * view-controls callback is told which view it activated, while an outside
    * caller has to ask the state.
    *
@@ -1249,6 +1252,8 @@ export function initUI({
     prepareDatasetReplacement: fieldSelector.prepareDatasetReplacement,
     publishCellPresence,
     refreshUiAfterStateLoad,
+    // A view colored through the state (`app/compute/computed-data.js`): its legend and menus follow.
+    refreshActiveView: () => refreshViewDependentSurfaces(state.getActiveViewId()),
     showSessionStatus,
     // A saved state from the lists or the Continue offer: its dataset, then its history.
     openSavedState: sessionControls.openSavedState,

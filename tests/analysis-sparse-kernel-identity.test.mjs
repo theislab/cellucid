@@ -22,7 +22,7 @@ import {
   mannWhitneyU,
   mean,
   welchTTest
-} from '../assets/js/app/analysis/compute/math-utils.js';
+} from '../assets/js/app/analysis/operations/math-utils.js';
 import {
   createGroupingContext,
   createTwoGroupContext,
@@ -30,14 +30,14 @@ import {
   groupMarkers,
   splitTwoGroups,
   twoSampleDifferential
-} from '../assets/js/app/analysis/compute/gene-statistics.js';
+} from '../assets/js/app/analysis/operations/gene-statistics.js';
 import {
   computeDifferential,
   computeDifferentialOfColumns,
   computeDifferentialOfSubset,
   clearTwoGroupContext,
   setTwoGroupContext
-} from '../assets/js/app/analysis/compute/operation-handlers.js';
+} from '../assets/js/app/analysis/operations/operation-handlers.js';
 import { benjaminiHochbergAdjusted } from '../assets/js/app/analysis/stats/statistical-tests.js';
 import { createFrameThrottle } from '../assets/js/app/analysis/shared/concurrency-utils.js';
 

@@ -86,6 +86,35 @@
  *   genes, owner, delivery, runGenes)` reads a cell subset and posts each run of genes
  *   to its worker. Each answers only the bytes it sent (`{bytes}`, one
  *   number per gene for columns): the genes never reach the page.
+ * - Computed results (`kept/computed-store.js`, whose one writer this
+ *   reader is): `computedClaim(id)` answers `{record}` of the result kept,
+ *   or `{write}` to write it; `computedPut(write, spec)` stores one element
+ *   from arrays in hand or handed over by a kernel run (a handoff's port
+ *   transferred) and answers its digest; `computedFinish(write, {recipe,
+ *   method, summary, made})` its record; `computedAbort(write)` drops it;
+ *   `computedRecord(id)` answers `{id, method}` of a kept result or null, with no claim;
+ *   `computedRead(id, {slot, key, modality})` answers one element whole
+ *   (`{parts, literals}`, the arrays transferred); `computedRefer(holder,
+ *   ids, scopes)` says which results a tab or a saved state refers to, and
+ *   the scopes they are computed on.
+ * - `mount(requests)` presents exactly the computed elements named, beside
+ *   the dataset's own (`anndata/reader/mounted.js`), and answers what
+ *   changed (`MountSnapshot`); `mounted()` the mount as it is. Every call
+ *   above and below then reads a mounted element as a stored one. One whose
+ *   values are not in this browser refuses its value reads with the code
+ *   `COMPUTED_NOT_MADE` (`kept/not-made.js`), which the client answers by
+ *   having the result made and asking again.
+ * - What a computation reads (`anndata/reader/compute-reads.js`):
+ *   `defineScope(cells)` names the cells it runs on (`{digest, n}`),
+ *   `releaseScopes(digests)` says the work that named them has ended, and
+ *   `scopeCells(digest)` answers the cells of a scope named here or on an
+ *   earlier visit (null when they are not known);
+ *   `fillObsmRows(key, {scope, columns, target, owner})` fills an array the
+ *   computation holds with a latent space's rows (the handoff's port
+ *   transferred, or its region of shared memory filled in place);
+ *   `graphShape(key, {scope})` and `fillGraph(key, {scope, check, targets,
+ *   owner})` a neighbor graph among the scope's cells, in rows;
+ *   `readUns(path, {modality})` an `uns` record with its arrays.
  * - `{id, method: 'readCopyTarget', args: [names, owner, varModality, colors]}` answers
  *   what a copy is planned against (`anndata/write/copy-target.js`): the
  *   stored obs columns, the values of those `names` lists over every cell
@@ -191,8 +220,10 @@
  */
 
 import { AnnDataReader } from './anndata/reader.js';
+import { defineScope, fillGraph, fillObsmRows, graphShape, readUns, releaseScopes, scopeCells } from './anndata/reader/compute-reads.js';
 import { describeAnnDataStore } from './anndata/probe.js';
 import { keptAbout } from './anndata/transcode/kept-format.js';
+import { createComputedStore } from './kept/computed-store.js';
 import { createOpaqueId } from '../utils/opaque-id.js';
 import { linkIdentity } from './sources/link-credentials.js';
 import { explainFormatError, openDatasetStore, openTranscodedStore } from './anndata/open.js';
@@ -845,6 +876,36 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
    * too, reads it again, as its source may have changed.
    */
   let openingTab = null;
+  /**
+   * What the open dataset is for the computed results kept of it
+   * (`kept/computed-store.js`: its identity, what it is listed as, and the
+   * opening results of a file without a version belong to), and the store
+   * of them once one is asked for. A reading again of the same bytes with
+   * other cells keeps both: a result's rows are the cells of its scope,
+   * whichever cells are open.
+   */
+  let computedOf = null;
+  let computed = null;
+  const computedStore = () => {
+    if (computedOf === null) throw new Error('No AnnData file is open in the reader.');
+    // Between the pieces of an array being stored, what the page waits for is read.
+    computed ??= createComputedStore({ ...computedOf, betweenPieces: () => reader?.yieldToForeground() ?? Promise.resolve() });
+    // What the reader presents of the computed results, it opens from this store.
+    if (reader !== null) reader.computed = computed;
+    return computed;
+  };
+  /** The open dataset's reader, holding its computed store: who names a scope, and finds the cells of one a read is asked for. */
+  const readerWithStore = () => {
+    computedStore();
+    return reader;
+  };
+  /** The open dataset is another, or none: its computed results are let go (a write under way stops). */
+  const closeComputed = () => {
+    const store = computed;
+    computed = null;
+    computedOf = null;
+    void store?.close();
+  };
 
   /**
    * The open gene routes, by id: each analysis worker's port and its
@@ -889,9 +950,9 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
       const signal = requestSignal == null ? opening.stop.signal : AbortSignal.any([requestSignal, opening.stop.signal]);
       // What is kept of a file with no version is this opening's (and its readings again with other cells).
       const keptTab = reopen && openingTab !== null ? openingTab : `${tab ?? 'tab'}:${createOpaqueId()}`;
-      // A host found to bear only a pace on an earlier visit is sent no
-      // faster from the first request (`hosts.js` `seedPace`).
-      if (hostLink?.paceMs > 0) realmHosts.seedPace(hostLink.origin, hostLink.paceMs);
+      // The pace the page's visit spaces the host's requests at is this
+      // thread's from its first request (`hosts.js` `seedPace`).
+      if (hostLink?.pace != null) realmHosts.seedPace(hostLink.origin, hostLink.pace);
       // Decode workers start while the structure is read, not on the first chunk.
       warmDecodePool();
       // One activity for the whole opening: the file's structure, then the
@@ -1049,6 +1110,10 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
       previous?.close();
       held = key !== null || opened.folder != null ? { key, folder: opened.folder ?? null, opened } : null;
       openSource = source;
+      if (!reuse) {
+        closeComputed();
+        computedOf = { identity: opened.identity ?? null, opening: keptTab, about: keptAboutOf(source, opened.name) };
+      }
       // A matrix read after its map: the share sized to this device is read
       // now, in the background, for the cells a progressive opening grows
       // to (`AnnDataReader.shareRows`): its steps, readings again of the
@@ -1203,10 +1268,12 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
     // What a copy is planned against (`anndata/write/copy-target.js`): the
     // stored obs columns, the values of those the plan reads (every cell, by
     // original position) and `uns['cellucid']`; its reads of the job `owner`.
-    readCopyTarget: async ({ signal }, names = [], owner = null, varModality = null, colors = []) => {
+    // `without`: the mounted elements the copy's plan leaves out (`reader.storedRoot`), so a result whose
+    // values are not in this browser is neither read nor made for a copy.
+    readCopyTarget: async ({ signal }, names = [], owner = null, varModality = null, colors = [], without = null) => {
       const activity = createActivity({ kind: 'cells', label: 'the columns a copy of the dataset changes', owner });
       try {
-        const target = await readCopyTarget(reader.storedRoot(), names, { signal, activity }, { varModality, colors });
+        const target = await readCopyTarget(reader.storedRoot({ without }), names, { signal, activity }, { varModality, colors });
         activity.finish();
         return target;
       } catch (error) {
@@ -1214,8 +1281,8 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
         throw error;
       }
     },
-    writeAnnDataCopy: async ({ signal, partial }, changes = {}, owner = null, dataset = null) => {
-      const root = reader.storedRoot();
+    writeAnnDataCopy: async ({ signal, partial }, changes = {}, owner = null, dataset = null, without = null) => {
+      const root = reader.storedRoot({ without });
       const ticket = nextCopy++;
       const acknowledged = createAcknowledgedSink(message => partial(message), { ticket, signal });
       copies.set(ticket, acknowledged);
@@ -1357,6 +1424,32 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
     getConnectivityEdges: ({ signal }, key, keys = null) => reader.getConnectivityEdges(key, { signal, keys }),
     getConnectivityRows: ({ signal }, key, cells) => reader.getConnectivityRows(key, cells, { signal }),
     getDatasetMetadata: () => reader.getDatasetMetadata(),
+    computedClaim: (_context, id) => computedStore().claim(id),
+    computedPut: ({ signal }, write, spec) => computedStore().put(write, spec, { signal }),
+    computedFinish: (_context, write, said) => computedStore().finish(write, said),
+    computedAbort: (_context, write) => computedStore().abort(write),
+    computedRead: ({ signal }, id, element) => computedStore().read(id, element, { signal }),
+    // Whether a result is kept, asked with no claim: nothing is held, locked or written.
+    computedRecord: async (_context, id) => {
+      const record = await computedStore().record(id);
+      return record === null ? null : { id: record.id, method: record.method };
+    },
+    computedRefer: (_context, holder, ids, scopes) => computedStore().refer(holder, ids, scopes ?? []),
+    async mount({ signal }, requests) {
+      computedStore();
+      const snapshot = await reader.mount(requests, { signal });
+      // A latent space kept in memory is the array that was under its key.
+      if ([...snapshot.removed, ...snapshot.replaced].some(ref => ref.slot === 'obsm' && ref.key === latent?.heldKey)) latent.clear();
+      return snapshot;
+    },
+    mounted: () => reader.mounted(),
+    defineScope: (_context, cells) => defineScope(readerWithStore(), cells),
+    releaseScopes: (_context, digests) => releaseScopes(readerWithStore(), digests),
+    scopeCells: (_context, digest) => scopeCells(readerWithStore(), digest),
+    fillObsmRows: ({ signal }, key, options) => fillObsmRows(readerWithStore(), key, { ...options, signal }),
+    graphShape: ({ signal }, key, options) => graphShape(readerWithStore(), key, { ...options, signal }),
+    fillGraph: ({ signal }, key, options) => fillGraph(readerWithStore(), key, { ...options, signal }),
+    readUns: ({ signal }, path, options) => readUns(reader, path, { ...options, signal }),
     clearCache() {
       latent?.clear();
       reader?.clearCache();
@@ -1368,6 +1461,7 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
       latent = null;
       held = null;
       openSource = null;
+      closeComputed();
       stopCounting?.();
       current?.close();
     },
@@ -1376,7 +1470,7 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
   /** @type {Map<number, AbortController>} The requests under way, by id */
   const running = new Map();
 
-  return async function handle(message) {
+  const handleMessage = async message => {
     if (message?.choice !== undefined) {
       const waiting = choices.get(message.choice);
       choices.delete(message.choice);
@@ -1513,6 +1607,8 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
       noteMemoryChanged();
     }
   };
+  // The requests it answers, by name: what holds each to answer for a mounted element as for a stored one.
+  return Object.assign(handleMessage, { methods: Object.freeze(Object.keys(methods)) });
 }
 
 if (

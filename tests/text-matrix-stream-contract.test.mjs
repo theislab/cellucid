@@ -422,8 +422,7 @@ function keptDirectories(disk) {
 async function openInWorker(source, disk, msPerCell) {
   const { recordShownCells, resetShownCells } = await import('../assets/js/data/opening-cost.js');
   const { onMatrixShare } = await import('../assets/js/data/anndata-reader-client.js');
-  const before = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
-  Object.defineProperty(globalThis, 'navigator', { value: disk.environment.navigator, configurable: true, writable: true });
+  const restore = disk.installAsGlobal();
   resetShownCells();
   if (msPerCell !== null) recordShownCells(1, msPerCell);
   const passes = [];
@@ -447,8 +446,7 @@ async function openInWorker(source, disk, msPerCell) {
   } finally {
     stop();
     resetShownCells();
-    if (before === undefined) delete globalThis.navigator;
-    else Object.defineProperty(globalThis, 'navigator', before);
+    restore();
   }
 }
 

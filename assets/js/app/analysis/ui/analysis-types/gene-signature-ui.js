@@ -28,12 +28,11 @@ import {
   createResultEnvelope,
   readResultEnvelope,
   requireDatasetGenes,
-  requireDatasetPages
+  requireResultGroups
 } from '../../shared/analysis-result-session.js';
 import { SIGNATURE_DISPLAY_KEYS, SIGNATURE_OPTIONS } from '../../options/signature-options.js';
 import { createGeneIndex, geneIdentities, notebookGeneSets, resolveGenes } from '../../shared/gene-sets.js';
 import { writePerCellCSV } from '../base-analysis-ui.js';
-import { cellsReadFor } from '../../shared/gene-sample-cells.js';
 import { listNames, namedError, quoteName } from '../../../actions/targets/names.js';
 import { runStatisticalTests } from '../../stats/statistical-tests.js';
 import { sharedCellsReason } from '../../shared/page-overlap.js';
@@ -615,7 +614,9 @@ export class GeneSignatureUI extends FormBasedAnalysisUI {
       for (const page of set.pages) {
         for (let index = 0; index < page.cellIndices.length; index++) {
           const cell = page.cellIndices[index];
-          if (scored[cell] === 1) continue;
+          // A result restored onto other open cells (out of date, withdrawn
+          // once that is known) may name a cell this page does not have.
+          if (cell >= pointCount || scored[cell] === 1) continue;
           scored[cell] = 1;
           byCell[cell] = page.scores[index];
           count++;
@@ -724,7 +725,7 @@ export class GeneSignatureUI extends FormBasedAnalysisUI {
     ) {
       throw new TypeError('A gene signature result must hold its sets, what they were scored by and their values');
     }
-    const categories = raw.groupBy === null ? null : await this._requireGroupField(raw.groupBy);
+    const byField = raw.groupBy !== null;
     // The gene sample the pages were scored on (`computeSignatureScore`):
     // each page's cells among the first `cells` open cells; null when every
     // open cell's genes were read.
@@ -735,66 +736,41 @@ export class GeneSignatureUI extends FormBasedAnalysisUI {
     }
     for (const set of raw.sets) {
       await requireDatasetGenes(this.dataLayer, [...set.genes, ...set.controlGenes], 'The gene signature result');
-      if (categories !== null) {
-        this._requireCategoryGroups(set.pages, categories, raw.groupBy);
-        continue;
-      }
-      requireDatasetPages(this.dataLayer, set.pages.map(page => page?.pageId), 'The gene signature result');
-      for (const page of set.pages) {
-        if (!ArrayBuffer.isView(page.scores) || !ArrayBuffer.isView(page.cellIndices)) {
-          throw new TypeError(`Gene signature scores of "${page.pageId}" and their cells must be typed arrays`);
-        }
-        // The cells it was scored on: the page's, or those of them genes were read for.
-        const [asked] = this.dataLayer.getPageCells([page.pageId]);
-        const cells = cellsReadFor(asked.cellIndices, geneSample);
-        const among = geneSample === null ? '' : ` among the first ${formatCountOf(geneSample.cells, 'open cell')}, those genes were read for`;
-        if (page.scores.length !== cells.length || page.cellIndices.length !== cells.length) {
-          throw new RangeError(
-            `Gene signature result holds ${page.scores.length} scores for cell group ` +
-            `"${page.pageId}", which now has ${formatCountOf(cells.length, 'cell')}${among}`
-          );
-        }
-        for (let index = 0; index < cells.length; index++) {
-          if (page.cellIndices[index] !== cells[index]) {
-            throw new RangeError(`Gene signature result scored other cells of cell group "${page.pageId}" than it holds now${among}`);
-          }
-        }
-      }
+      // A page's cells are those of it genes were read for; a category's are counted on the cells of its pass.
+      this._requireScoredGroups(set.pages, byField ? null : geneSample);
     }
     const result = await this._buildResult(raw, this._requireOptions());
     await this._restoreAnalysisResult(result, envelope.provenance);
   }
 
-  /** The categories of a result's Group by field, which the dataset must still have. */
-  async _requireGroupField(fieldKey) {
-    if (this.dataLayer.getVariableInfo('categorical_obs', fieldKey) === null) {
-      throw new Error(`The gene signature result groups by "${fieldKey}", which this dataset lacks`);
-    }
-    return this.dataLayer.ensureObsFieldLoaded(fieldKey);
-  }
-
   /**
-   * A result's category groups, checked against the field: each a category
-   * it has, its scores one a cell, its cells ascending and each of that
-   * category now.
+   * A result's groups (the pages it scored, or the categories of its Group
+   * by field), checked as the payload they are: each identified, its scores
+   * one a cell, its cells ascending and, where genes were read for a sample
+   * of the open cells (`geneSample`), among those. They are the groups it
+   * ran on and the cells that were each one's then: neither a page nor the
+   * field is asked whether it still has them.
+   *
+   * @param {Array<{pageId: string, pageName: string, scores: ArrayLike<number>, cellIndices: ArrayLike<number>}>} groups
+   * @param {{cells: number}|null} geneSample
    */
-  _requireCategoryGroups(groups, field, fieldKey) {
-    const codeOf = new Map(field.categories.map((category, code) => [categoryGroupId(String(category)), code]));
-    const pointCount = field.codes.length;
+  _requireScoredGroups(groups, geneSample) {
+    requireResultGroups(groups, group => group?.pageId, 'The gene signature result');
     for (const group of groups) {
-      const code = codeOf.get(group?.pageId);
-      if (code === undefined) {
-        throw new Error(`The gene signature result scores group "${group?.pageName}", which field "${fieldKey}" lacks`);
-      }
-      if (!ArrayBuffer.isView(group.scores) || !(group.cellIndices instanceof Uint32Array) || group.scores.length !== group.cellIndices.length) {
+      if (!ArrayBuffer.isView(group.scores) || !ArrayBuffer.isView(group.cellIndices) || group.cellIndices instanceof DataView ||
+        group.scores.length !== group.cellIndices.length) {
         throw new TypeError(`Gene signature scores of "${group.pageName}" and their cells must be typed arrays of one length`);
       }
       let previous = -1;
       for (const cell of group.cellIndices) {
-        if (cell <= previous || cell >= pointCount || field.codes[cell] !== code) {
-          throw new RangeError(`The gene signature result scored cells of group "${group.pageName}" that are not of it now`);
-        }
+        if (cell <= previous) throw new RangeError(`The gene signature result's cells of group "${group.pageName}" must be in ascending order`);
         previous = cell;
+      }
+      if (geneSample !== null && previous >= geneSample.cells) {
+        throw new RangeError(
+          `The gene signature result holds scores of "${group.pageName}" for cells beyond the first ` +
+          `${formatCountOf(geneSample.cells, 'open cell')}, those genes were read for`
+        );
       }
     }
   }

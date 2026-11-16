@@ -11,11 +11,10 @@
 import { DOMAIN_IDS, domainName } from '../actions/domains.js';
 import { formatCountOf } from '../../utils/format-units.js';
 import { createBy, createNote, FRESH_START_BRANCH_NAME, HISTORY_SENTENCES, idNumber, idOf, nameKey, suffixedName } from './model.js';
-import { branchOf, branchSteps, isOnPath, orderedDomains, pathBetween, pathTo, stepOf, valuesAt } from './tree.js';
+import { branchOf, branchSteps, isOnPath, orderedDomains, pathBetween, pathTo, setStepNotes, stepOf, valuesAt } from './tree.js';
 import { applyBranchDelete, archiveBranch, bookmarked, branchNamed, checkedName, createGroupOver, extendGroup, groupNamed, lockBranch, planBranchDelete, removeGroup, renameBranch, renameGroup, setBookmark, setMainBranch, squashableRun, squashRun, stepNamed, authorsOf } from './branches.js';
 import { purgeEntries } from './journal.js';
 import { staleOnPath, staleReasons } from './provenance.js';
-import { sameValue } from '../state/domains/same-value.js';
 import { describeStep, historyPage, historySummary } from './describe.js';
 import { readReplayPlan, replayPlanOf } from './replay.js';
 import { ActionRefused } from '../actions/dispatcher.js';
@@ -36,7 +35,7 @@ function unverifiedSentence(branch, { step, error }) {
  */
 export function createHistoryActions(h) {
   const {
-    appendRecord, beginTracker, byOf, carryTurn, catalog, dataset, domains, exclusive, journaled, jumpNow, liveTrackers, notify, now, off, openSaved, pool, prune, putBack, replayAsBranch, replaySteps, requireStarted, restoreEntry, restoreTo, sameCanonical, settleBeforeMove, show, startTracker, trackerNamed, trackerOf, trackers, use, useTrackerNow, withoutOff,
+    appendRecord, beginTracker, byOf, carryTurn, catalog, dataset, domains, exclusive, journaled, jumpNow, liveTrackers, notify, now, off, openSaved, parts, pool, prune, putBack, replayAsBranch, replaySteps, requireStarted, restoreEntry, restoreTo, sameCanonical, settleBeforeMove, show, startTracker, trackerNamed, trackerOf, trackers, use, useTrackerNow, withoutOff,
   } = h;
 
   /** Whether a kept view's branch has moved on since it was kept (or is gone). */
@@ -46,36 +45,13 @@ export function createHistoryActions(h) {
     return branch === undefined || branch.tip !== read.tip;
   }
 
-  /** `${input}\0${recorded}\0${now}\0${views}` → whether the read part is the same (values never change under a hash). */
-  const sameReads = new Map();
-
-  /**
-   * Whether an input a step read is still what it read although its hash
-   * differs (`staleOnPath`'s `sameRead`): a per-view input whose owner gives
-   * the part the view the step acted in reads (`readPart(value, views)`, the
-   * `views` value it ran with), compared by content. Any other input
-   * differs.
-   */
-  function sameRead(input, recorded, current, views) {
-    if (recorded === current) return true;
-    if (current === undefined || views === undefined || !domains.has(input)) return false;
-    const owner = domains.owner(input);
-    if (typeof owner.readPart !== 'function' || !pool.has(recorded) || !pool.has(current) || !pool.has(views)) return false;
-    const key = `${input}\u0000${recorded}\u0000${current}\u0000${views}`;
-    let same = sameReads.get(key);
-    if (same === undefined) {
-      const at = pool.get(views);
-      same = sameValue(owner.readPart(pool.get(recorded), at), owner.readPart(pool.get(current), at));
-      sameReads.set(key, same);
-    }
-    return same;
-  }
-
-  /** What staleness asks (`provenance.js` `staleOnPath`): a branch moved on, an action's captured inputs, a per-view input's part. */
+  /** What staleness asks (`provenance.js` `staleOnPath`): a branch moved on, an action's captured inputs, whether it prepares, the part of a value a step made or read. */
   const staleness = {
     branchMoved,
     capturedOf: type => (catalog.has(type) ? catalog.get(type).captures : []),
-    sameRead,
+    prepares: type => catalog.has(type) && catalog.get(type).prepares,
+    partOf: parts.which,
+    samePart: parts.same,
   };
 
   /** The dry run of a branch delete in the result's words. */
@@ -96,7 +72,9 @@ export function createHistoryActions(h) {
       steps: plan.removed.length,
       first: plan.removed[0]?.id ?? null,
       last: plan.removed.at(-1)?.id ?? null,
-      results: plan.removed.filter(step => step.touches.includes('analysis') && step.kind === 'action').length,
+      // A result: an analysis's, or the part of a domain its owner says the step made (`parts.js`).
+      results: plan.removed.filter(step => step.kind === 'action'
+        && (step.touches.includes('analysis') || step.touches.some(domain => parts.which('made', domain, step, undefined) !== undefined))).length,
       kept_views: keptViews,
       replays,
       absorbed_by: plan.absorber === null ? null : { id: plan.absorber.id, name: plan.absorber.name },
@@ -347,7 +325,16 @@ export function createHistoryActions(h) {
             if (!await sameCanonical(id, madeAt[id], srcAt[id], madeAt['field-overlays'], srcAt['field-overlays'])) { first = entry.source; break; }
           }
           const owner = domains.owner(id);
-          const lines = typeof owner.describe === 'function' ? await owner.describe(pool.get(expected[id]), pool.get(got[id]), {}) : ['differs'];
+          let lines = ['differs'];
+          if (typeof owner.describe === 'function') {
+            // An owner describes values whole: both are in memory while it does.
+            const loaded = await pool.load([expected[id], got[id]]);
+            try {
+              lines = await owner.describe(pool.get(expected[id]), pool.get(got[id]), {});
+            } finally {
+              loaded();
+            }
+          }
           domainsDiffering.push({ domain: id, first_step: first, lines });
         }
       } catch (error) {
@@ -657,7 +644,7 @@ export function createHistoryActions(h) {
     }
     for (const step of tracker.steps.values()) {
       const note = step.notes.find(each => each.id === noteId);
-      if (note) return { note, holder: { notes: () => step.notes, set: list => { step.notes = list; }, tell: edit => edit.step(step.id) } };
+      if (note) return { note, holder: { notes: () => step.notes, set: list => setStepNotes(step, list), tell: edit => edit.step(step.id) } };
     }
     throw refuse(`There is no note ${quoteName(noteId)} in the tracker ${quoteName(tracker.name)}.`, 'no-target');
   }

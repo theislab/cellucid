@@ -17,13 +17,13 @@
 import { FormBasedAnalysisUI } from './base/form-based-analysis.js';
 import { compositionOptions, COMPOSITION_DISPLAY_OPTIONS } from '../../options/composition-options.js';
 import { MIN_PAIRS_WITH_CELLS, NO_CELLS, TOO_FEW_PAIRS, compositionPairs, testComposition } from '../../stats/composition-tests.js';
-import { presentCompositionUnits } from '../../compute/composition-counts.js';
-import { getComputeManager } from '../../compute/compute-manager.js';
-import { OperationType } from '../../compute/operations.js';
+import { presentCompositionUnits } from '../../operations/composition-counts.js';
+import { getComputeManager } from '../../operations/compute-manager.js';
+import { OperationType } from '../../operations/operations.js';
 import { createResultEnvelope, readResultEnvelope } from '../../shared/analysis-result-session.js';
 import { describeOpenCellChoice } from '../../shared/open-cell-choice.js';
 import { downloadCSV } from '../../shared/analysis-utils.js';
-import { toCSVCell } from '../../compute/csv-export.js';
+import { toCSVCell } from '../../operations/csv-export.js';
 import { categoryDisplayName } from '../../../actions/targets/names.js';
 import { createFieldGroups } from './field-groups.js';
 import { fieldCategoryCss } from '../../../utils/category-state.js';
@@ -719,11 +719,7 @@ export class CompositionUI extends FormBasedAnalysisUI {
     ) {
       throw new TypeError('A composition result must hold its counts per cell type and unit');
     }
-    for (const key of Object.values(composition.fields)) {
-      if (key !== '' && this.dataLayer.getVariableInfo('categorical_obs', key) === null) {
-        throw new Error(`The composition result names the field "${key}", which this dataset lacks`);
-      }
-    }
+    // Its cell types, samples and conditions are the ones it counted: the fields it names are not asked for.
     await this._restoreAnalysisResult(result, envelope.provenance);
   }
 }

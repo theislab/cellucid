@@ -6,7 +6,7 @@
  * ones, or a page; all groups or a chosen few) are held by every worker
  * (`GROUP_SUMMARY_SET_CONTEXT`), and each gene is summed per group in one
  * pass over its non-zero entries (`GROUP_SUMMARY_COMPUTE_GENES`,
- * `compute/group-expression-summary.js`). How the sums are shown — the
+ * `operations/group-expression-summary.js`). How the sums are shown — the
  * scaling, the mean of expressing cells, dot or matrix, the axes, the group
  * order, the colors — is applied to the sums on this thread without reading
  * again.
@@ -17,16 +17,16 @@
 import { FormBasedAnalysisUI } from './base/form-based-analysis.js';
 import { dotplotOptions, DOTPLOT_DISPLAY_OPTIONS } from '../../options/dotplot-options.js';
 import { createGeneIndex, geneIdentities, notebookGeneSets, resolveGenes } from '../../shared/gene-sets.js';
-import { getComputeManager } from '../../compute/compute-manager.js';
-import { OperationType } from '../../compute/operations.js';
-import { toCSVCell } from '../../compute/csv-export.js';
+import { getComputeManager } from '../../operations/compute-manager.js';
+import { OperationType } from '../../operations/operations.js';
+import { toCSVCell } from '../../operations/csv-export.js';
 import { categoryDisplayName } from '../../../actions/targets/names.js';
-import { groupSummaryValues, scaleByGene } from '../../compute/group-expression-summary.js';
+import { groupSummaryValues, scaleByGene } from '../../operations/group-expression-summary.js';
 import {
   agglomerate,
   dendrogramLeafOrder,
   pairwiseDistanceRows
-} from '../../compute/hierarchical-clustering.js';
+} from '../../operations/hierarchical-clustering.js';
 import { createRunTunerFor, runGeneStream, taskGenes } from '../../shared/gene-stream-runner.js';
 import { GeneRoute } from '../../data/gene-route.js';
 import { createResultEnvelope, readResultEnvelope, requireDatasetGenes } from '../../shared/analysis-result-session.js';
@@ -39,7 +39,7 @@ import { dotplotMinimumHeight, dotplotMinimumWidth } from '../../plots/types/dot
 import { maskReadFor } from '../../shared/gene-sample-cells.js';
 import { failureDetails, sayFailure } from '../../../../utils/errors.js';
 import { buttonClassName } from '../../../ui/components/controls.js';
-import { runScale, taskTransform, withCellScale } from '../../compute/task-values.js';
+import { runScale, taskTransform, withCellScale } from '../../operations/task-values.js';
 import { describeValues, geneValueLabel, isValuesRecord } from '../../../../data/expression-transform.js';
 
 let groupSummaryRun = 0;
@@ -723,10 +723,8 @@ export class DotplotUI extends FormBasedAnalysisUI {
     ) {
       throw new TypeError('A dot plot result must hold its per-group sums and expression matrix');
     }
+    // Its groups are the ones it ran on (`summary.groups`): the field it grouped by is not asked for.
     await requireDatasetGenes(this.dataLayer, summary.genes, 'The dot plot result', summary.matrix);
-    if (this.dataLayer.getVariableInfo('categorical_obs', summary.groupBy) === null) {
-      throw new Error(`The dot plot result groups by "${summary.groupBy}", which this dataset lacks`);
-    }
     await this._restoreAnalysisResult(result, envelope.provenance);
   }
 }

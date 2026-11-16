@@ -41,7 +41,7 @@
 import { createRunTuner, genesPerTaskFor } from './run-tuner.js';
 import { noteMemoryChanged, onMemoryChange, registerResidentHolder } from '../../../data/memory-budget.js';
 import { CELL_SUBSET_ENTRY_BYTES, subsetRun } from '../../../data/gene-delivery.js';
-import { analysisRunBudgetBytes } from '../compute/worker-pool.js';
+import { analysisRunBudgetBytes } from '../../worker-pool/worker-pool.js';
 import { formatCountOf } from '../../../utils/format-units.js';
 import { throwIfAborted, abortReason, cancelled, onAbort } from '../../../utils/abort.js';
 import { promiseWithResolvers } from '../../../utils/promise-resolvers.js';
@@ -91,7 +91,7 @@ export function taskTiming(tuner) {
  * (whole columns, or a cell subset's block). Genes read here are in the
  * run's values already (`runGeneStream`'s `values`); delivered genes come as
  * stored and the task names the run's values (`transform`,
- * `compute/task-values.js` `taskTransform`), which the thread it runs on puts
+ * `operations/task-values.js` `taskTransform`), which the thread it runs on puts
  * them in.
  *
  * @param {GeneTask} task
@@ -172,7 +172,7 @@ function requireGeneList(genes) {
  *   each gene's every cell. Every gene must then be read from the source
  *   (`DataLayer.isGeneDeliverable`).
  * @param {string} [options.matrix='mapped'] - The expression matrix read
- * @param {import('../compute/task-values.js').RunValues|null} [options.values] - The
+ * @param {import('../operations/task-values.js').RunValues|null} [options.values] - The
  *   values the genes read here are given in (`DataLayer.runValues`; null: as
  *   stored); the matrix's now when omitted. Delivered genes come as stored:
  *   `dispatch` names the run's values (`taskGenes(task, transform)`)
@@ -518,7 +518,7 @@ export async function runGeneStream({
  *   Takes each gene in turn (read only: a dense column may be a view's);
  *   false stops the pass
  * @param {string} [options.matrix='mapped']
- * @param {import('../compute/task-values.js').RunValues|null} [options.values] - The
+ * @param {import('../operations/task-values.js').RunValues|null} [options.values] - The
  *   values the genes are given in (`DataLayer.runValues`); the matrix's now when omitted
  * @param {string|null} [options.owner] - The job the reads are for
  * @param {AbortSignal|null} [options.signal]

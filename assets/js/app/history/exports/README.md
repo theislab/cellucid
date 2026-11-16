@@ -22,7 +22,17 @@ it is shown in, in the view in focus, any other column written with none, a
 rename carrying them, a merged category taking its first category's color,
 and a dataset column recolored in the view in focus with the colors it is
 shown in, a `column-colors` row each: `planColumnColors`, `openingPalette`),
-`history_applied` with `package: 'web'`).
+`history_applied` with `package: 'web'`; and the computed results the state
+mounts, one `computed` row an element before every other row
+(`planComputed`): written when this browser holds its values and the dataset
+has no such key of its own, `unchanged` when the file records the same
+result under it (`uns['cellucid']['computed']`, `computedApplied`), replaced
+only with `overwrite` when an earlier apply wrote another result's, and
+`not-applied` with how to get its values when only its recipe is here. The
+copy takes the elements from the reader's mounted view, as the page reads
+them, and leaves out the ones the plan did not write (`computed.left`); the
+labels, colors and highlights are planned on the dataset with the computed
+columns in it).
 
 **Entry points:** `historyPseudocode`, `methodsParagraph` + `methodsParts`,
 `reportDocument` + `reportEntries` + `reportPictureDefaults`, `formatWhen`,
@@ -58,6 +68,10 @@ without being shown.
   (`cellucid.history`) and R (`R/history.R`) write the same methods text and
   pseudocode, pinned by the golden history's `expected.methods` and
   `expected.pseudocode`.
+- A step that ran a computation says what to cite for it, from the step's own
+  record (`step-text.js` `citationOf`: the outcome's `cite`): in square
+  brackets after its sentence in the methods text, as a `# Cite:` line in the
+  pseudocode, and as a fact of the step in the report.
 
 - The apply plan is the packages' (`expected.apply.sequence` of the golden
   history pins its rows, its requires and its provenance, plan after plan on
@@ -65,4 +79,5 @@ without being shown.
   field's column, `<NA>` in a highlight's), never "not selected".
 
 **Tests:** `tests/history-exports.test.mjs`, `tests/history-golden-fixture.test.mjs`,
-`tests/history-anndata-copy.test.mjs`.
+`tests/history-anndata-copy.test.mjs`, `tests/computed-copy-contract.test.mjs`
+(every structure a method writes, in a copy anndata reads).

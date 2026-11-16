@@ -236,7 +236,7 @@ async function legacyDensity(values, bandwidthMult) {
     '../assets/js/app/analysis/shared/number-utils.js'
   );
   const { DistinctValueIndex, MAX_TABULATED_DISTINCT_VALUES } = await import(
-    '../assets/js/app/analysis/compute/math-utils.js'
+    '../assets/js/app/analysis/operations/math-utils.js'
   );
   function weightedSupport(data) {
     const index = new DistinctValueIndex();
@@ -327,9 +327,9 @@ test('density curves are bit-identical to the double computation and computed on
 });
 
 test('kernel density slices computed apart join into the one-thread curve', async () => {
-  const { executeOperation } = await import('../assets/js/app/analysis/compute/operation-handlers.js');
-  const { OperationType } = await import('../assets/js/app/analysis/compute/operations.js');
-  const { kernelDensityAt } = await import('../assets/js/app/analysis/compute/math-utils.js');
+  const { executeOperation } = await import('../assets/js/app/analysis/operations/operation-handlers.js');
+  const { OperationType } = await import('../assets/js/app/analysis/operations/operations.js');
+  const { kernelDensityAt } = await import('../assets/js/app/analysis/operations/math-utils.js');
   const random = lcg(77);
   const support = Float64Array.from({ length: 5000 }, () => Math.fround(random() * 6 - 3));
   const weights = new Float64Array(support.length).fill(1);

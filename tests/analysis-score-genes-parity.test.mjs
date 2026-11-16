@@ -31,7 +31,7 @@ import {
   roundHalfEven,
 } from '../assets/js/app/analysis/stats/module-score.js';
 import { geneMomentsFor, momentsMean } from '../assets/js/app/analysis/shared/gene-moments-cache.js';
-import { geneMomentsOf } from '../assets/js/app/analysis/compute/operation-handlers.js';
+import { geneMomentsOf } from '../assets/js/app/analysis/operations/operation-handlers.js';
 
 const REFERENCE = JSON.parse(readFileSync(new URL('./fixtures/analysis/scanpy-reference.json', import.meta.url), 'utf8'));
 const { var_names: GENES, X } = REFERENCE.data;

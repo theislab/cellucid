@@ -130,9 +130,9 @@ test('every analysis that reads a uint32 categorical field counts each cell unde
   expect(measured.quick).toEqual({ total: 115, counts: expected });
   // Every gene of the fixture (six) is tested for every group in the workers.
   expect(measured.markers).toEqual({
-    alpha: { id: 'category-code:65536', cells: 40, genesTested: 6 },
-    beta: { id: 'category-code:69999', cells: 40, genesTested: 6 },
-    gamma: { id: 'category-code:0', cells: 35, genesTested: 6 },
+    alpha: { id: 'category:"alpha"', cells: 40, genesTested: 6 },
+    beta: { id: 'category:"beta"', cells: 40, genesTested: 6 },
+    gamma: { id: 'category:"gamma"', cells: 35, genesTested: 6 },
   });
   expect(browserErrors).toEqual([]);
 });

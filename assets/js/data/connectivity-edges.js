@@ -1,11 +1,28 @@
 /**
- * Neighbor-graph extraction: turns one stored adjacency matrix (`obsp`,
- * dense or CSR/CSC) into the `ConnectivityEdges` payload the reader worker
- * hands to the page -- the forward adjacency of the unique undirected edges
- * (each edge once, at its smaller cell) with each edge's drawing strength.
- * Which edges a pane shows, and in what order, is computed from it
- * (rendering/connectivity-edge-selection.js); a cell's whole neighbor list
- * (the k-NN tool's) is read from the file by row (`getConnectivityRows`).
+ * A neighbor graph (`obsp`, dense or CSR/CSC) checked and turned into what
+ * reads it.
+ *
+ * One check (`createGraphCheck`) walks a graph's lines as they arrive:
+ * bounds, lines sorted where they do not ascend, no duplicate coordinate,
+ * finite non-negative weights, exact symmetry of topology and weight. What
+ * it leaves is the graph's upper triangle with exact weights
+ * (`GraphTriangle`), and two finishers read that:
+ *
+ * - `strengthsOf`: the `ConnectivityEdges` payload the reader worker hands
+ *   to the page -- the forward adjacency of the unique undirected edges
+ *   (each edge once, at its smaller cell) with each edge's drawing strength.
+ *   Which edges a pane shows, and in what order, is computed from it
+ *   (rendering/connectivity-edge-selection.js); a cell's whole neighbor
+ *   list (the k-NN tool's) is read from the file by row
+ *   (`getConnectivityRows`).
+ * - `symmetricCsrInto`: the graph in rows for a computation (`indptr`,
+ *   `indices`, `data`: both directions, partners ascending, float32
+ *   weights), written a piece at a time in ascending order, so neither the
+ *   graph nor its rows are ever held whole beside the triangle.
+ *
+ * A matrix that is not symmetric (`obsp['distances']`) is handed over in
+ * rows by `rowsCsrInto`, through the same refusals of an entry
+ * (`requireEntry`) and without the symmetry.
  *
  * Gene-expression columns are read by `data/anndata/matrix-access.js`, not
  * here.
@@ -124,12 +141,12 @@ export async function connectivityEdgesOf(conn, nCells) {
   return drain(connectivityEdgeSteps(conn, nCells));
 }
 
-/** Run a generator of steps to its end, yielding to other work between steps. */
-async function drain(steps) {
+/** Run a generator of steps to its end, yielding to other work between steps (`pause()` awaited). */
+async function drain(walk, pause = yieldToMacrotask) {
   for (;;) {
-    const step = steps.next();
+    const step = walk.next();
     if (step.done) return step.value;
-    await yieldToMacrotask();
+    await pause();
   }
 }
 
@@ -152,6 +169,9 @@ async function drain(steps) {
  *
  * @typedef {Object} ConnectivityLines
  * @property {number} nnz - Stored entries of the lines handed out, at most (the edges are sized by them)
+ * @property {ArrayLike<number>} [pointers] - Each line's first entry among all those handed out (one more
+ *   than the lines), where the lines know it before any slab is read (a graph as stored; lines none of
+ *   whose entries is left out)
  * @property {boolean} float32 - Whether its weights are float32 (else held as float64)
  * @property {{positions: Uint32Array, nCells: number, wholeBuildBytes?: number}|null} [relabel] -
  *   `wholeBuildBytes`: what every stored line's edges take to build (`connectivityEdgeBytes`), which
@@ -176,14 +196,15 @@ async function drain(steps) {
 export async function connectivityEdgesFromLines(lines, nCells, { run = work => work() } = {}) {
   const relabel = lines.relabel ?? null;
   if (relabel !== null && relabel.nCells !== nCells) throw new Error('Connectivity lines are relabeled onto another count of cells');
-  const builder = createEdgeBuilder(relabel === null ? nCells : relabel.positions.length, lines.nnz, lines.float32, { relabel });
+  const nLines = relabel === null ? nCells : relabel.positions.length;
+  const check = createGraphCheck(nLines, lines.nnz, lines.float32, { relabel, plan: edgeBuildPlan({ nCells: nLines, nnz: lines.nnz, float32: lines.float32, relabelCells: relabel?.nCells ?? null }) });
   try {
-    for await (const slab of lines.slabs) await run(() => drain(builder.add(slab)));
-    const held = { edges: await run(() => drain(builder.finish())) };
+    for await (const slab of lines.slabs) await run(() => drain(check.add(slab)));
+    const held = { edges: await run(() => drain(checkedEdges(check))) };
     // The built edges are handed over, not kept here: placing them lets each array go as soon as it is read.
     return relabel === null ? held.edges : await run(() => drain(relabelledEdges(held, relabel.positions, relabel.nCells, relabel.wholeBuildBytes ?? 0)));
   } finally {
-    builder.release();
+    check.release();
   }
 }
 
@@ -193,7 +214,7 @@ export async function connectivityEdgesFromLines(lines, nCells, { run = work => 
  * each edge between lines `r1 < r2` is the edge between cells
  * `positions[r1]` and `positions[r2]`, kept at the smaller with the same
  * strength; a cell's edges, counted as the lines arrived (`cellOffsets`,
- * `createEdgeBuilder` `relabel`), are numbered after every earlier cell's,
+ * `createGraphCheck` `relabel`), are numbered after every earlier cell's,
  * placed, and sorted by partner. The built edges are handed over in
  * `held.edges` (and dropped there). Each edge's strength and partner are
  * placed in one walk when the four edge arrays (the lines' and the cells')
@@ -211,8 +232,9 @@ export async function connectivityEdgesFromLines(lines, nCells, { run = work => 
  * @param {Uint32Array} positions
  * @param {number} nCells
  * @param {number} wholeBuildBytes
+ * @param {string} [part] - The working-set part the build is counted under (`createGraphCheck`)
  */
-function* relabelledEdges(held, positions, nCells, wholeBuildBytes) {
+function* relabelledEdges(held, positions, nCells, wholeBuildBytes, part = GRAPH_BUILD_PART) {
   let { forwardOffsets: lineOffsets, partners: linePartners, strengths: lineStrengths } = held.edges;
   const { nEdges, maxWeight, maxNeighbors, cellOffsets: forwardOffsets } = held.edges;
   held.edges = null;
@@ -221,7 +243,7 @@ function* relabelledEdges(held, positions, nCells, wholeBuildBytes) {
   // Each edge's place among the cells' edges, met in the same order once or twice.
   const together = lineOffsets.byteLength + linePartners.byteLength + lineStrengths.byteLength + 8 * nEdges + forwardOffsets.byteLength + 4 * nCells;
   const once = together <= wholeBuildBytes && together <= memoryAllowanceBytes();
-  if (once) setWorkingSet('graph build', together);
+  if (once) setWorkingSet(part, together);
   const strengths = allocateTypedArray(Float32Array, nEdges, 'Connectivity strengths');
   let partners = once ? allocateTypedArray(Uint32Array, nEdges, 'Connectivity edge partners') : null;
   let next = copyTypedArray(Uint32Array, forwardOffsets.subarray(0, nCells), 'Connectivity offsets');
@@ -556,13 +578,13 @@ function lineSorter() {
 
 /**
  * The bytes building and holding the edges of a graph of `nnz` stored
- * entries over `nCells` cells cost (`createEdgeBuilder`), sized as the
- * builder sizes its arrays (at most `nnz / 2` edges): `held`, what the page
- * keeps (`ConnectivityEdges`: forward offsets, each edge's partner and
- * strength); `build`, the reader's peak (those, the next due edge of each
- * cell, and, for float64 weights, the exact weights until the strongest is
- * known). A k = 15 graph of 50M cells (700M stored entries, 350M edges) of
- * float32 weights: 3.2 GB to build, 3.0 GB to hold.
+ * entries over `nCells` cells cost (`createGraphCheck`, `strengthsOf`),
+ * sized as the check sizes its arrays (at most `nnz / 2` edges): `held`,
+ * what the page keeps (`ConnectivityEdges`: forward offsets, each edge's
+ * partner and strength); `build`, the reader's peak (those, the next due
+ * edge of each cell, and, for float64 weights, the exact weights until the
+ * strongest is known). A k = 15 graph of 50M cells (700M stored entries,
+ * 350M edges) of float32 weights: 3.2 GB to build, 3.0 GB to hold.
  *
  * Lines in another order than the cells' (`relabelCells`: the cells they
  * are placed on, `relabelledEdges`) hold three of the four edge arrays (the
@@ -582,13 +604,132 @@ export function connectivityEdgeBytes({ nCells, nnz, float32, relabelCells = nul
   // whole beside the strengths they become.
   const build = held + 4 * nCells + (float32 ? 0 : 8 * edges);
   if (relabelCells === null) return { edges, build, held };
-  // The cells' offsets are counted as the lines arrive (`createEdgeBuilder` `relabel`).
+  // The cells' offsets are counted as the lines arrive (`createGraphCheck` `relabel`).
   const placed = 4 * (relabelCells + 1) + 8 * edges;
   return { edges, build: Math.max(build + 4 * (relabelCells + 1), offsets + 12 * edges + 8 * (relabelCells + 1)), held: placed };
 }
 
 /**
- * The edges of a graph built as its lines arrive, in order, in one walk
+ * What a check is told of the build it is part of (`createGraphCheck`
+ * `plan`): the bytes the build holds at its peak, and the refusal's words
+ * where the device's allowance is less.
+ *
+ * @typedef {{build: number, tooLarge: (allowance: number) => string}} GraphBuildPlan
+ */
+
+/** The plan of a build of drawn edges (`connectivityEdgeBytes`). @returns {GraphBuildPlan} */
+function edgeBuildPlan(graph) {
+  const plan = connectivityEdgeBytes(graph);
+  return {
+    build: plan.build,
+    tooLarge: allowance => `The neighbor graph's ${formatCountOf(plan.edges, 'edge')} need ${formatBytes(plan.build)} to build ` +
+      `and ${formatBytes(plan.held)} to show, more than this device's ${formatBytes(allowance)} for Cellucid.`,
+  };
+}
+
+/**
+ * The bytes the reader holds at its peak while it hands a symmetric graph
+ * of `nnz` stored entries to a computation in rows (`createGraphCheck`,
+ * `symmetricCsrInto`): the check's triangle as the drawn edges' build holds
+ * it (`connectivityEdgeBytes`), then the triangle with three cursors a cell
+ * and the pieces being written (`pieceElements` entries of 8 bytes, and as
+ * many row pointers), and the self-weights when they are asked for. The
+ * rows themselves are the computation's, never the reader's.
+ *
+ * @param {{nCells: number, nnz: number, float32: boolean, relabelCells?: number|null, pieceElements: number, diagonal?: boolean}} graph -
+ *   `nCells`: the lines checked (the cells, unless `relabelCells` are)
+ * @returns {number}
+ */
+export function symmetricCsrBytes({ nCells, nnz, float32, relabelCells = null, pieceElements, diagonal = false }) {
+  const check = connectivityEdgeBytes({ nCells, nnz, float32, relabelCells });
+  const cells = relabelCells ?? nCells;
+  const written = 4 * (cells + 1) + 8 * check.edges + 12 * cells + 12 * pieceElements;
+  return Math.max(check.build, written) + (diagonal ? 4 * nCells + 4 * cells : 0);
+}
+
+/** The plan of a symmetric graph handed to a computation in rows (`symmetricCsrBytes`). @returns {GraphBuildPlan} */
+function symmetricCsrPlan(graph) {
+  const build = symmetricCsrBytes(graph);
+  return {
+    build,
+    tooLarge: allowance => `The neighbor graph's ${formatCountOf(graph.nnz, 'stored entry', 'stored entries')} need ${formatBytes(build)} ` +
+      `to be checked for a computation, more than this device's ${formatBytes(allowance)} for Cellucid.`,
+  };
+}
+
+/** The working-set part (`memory-budget.js`) a build of drawn edges is counted under. */
+const GRAPH_BUILD_PART = 'graph build';
+
+/** A slab of lines, checked as one: the next lines due, its pointers one more than its lines, an index a weight. */
+function requireSlab({ start, end, pointers, indices, data }, next, nLines) {
+  if (start !== next || !(end >= start) || end > nLines) {
+    throw new Error('Connectivity lines must arrive once each, in order');
+  }
+  if (!pointers || pointers.length !== end - start + 1 || !indices || !data || indices.length !== data.length) {
+    throw new Error('Sparse connectivity data and indices lengths differ');
+  }
+}
+
+/** A line's entries `[from, to)` of a slab of `length` entries, checked. */
+function requireLine(from, to, length) {
+  if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from < 0 || to < from || to > length) {
+    throw new Error('Connectivity pointers must be monotonic safe integers within the sparse entry bounds');
+  }
+}
+
+/**
+ * Refuse an entry of a line that is none of a graph over `bound` cells: an
+ * index outside them or not whole, the coordinate before it again, a weight
+ * that is not a finite non-negative number. Every walk of a graph's lines
+ * (`createGraphCheck`, `rowsCsrInto`) calls it for the entries its own one
+ * test of the common case does not pass; it returns for those that are
+ * right all the same (indices that are not typed integers, weights held as
+ * numbers).
+ */
+function requireEntry(minor, previous, weight, bound, label) {
+  if (!(minor >= 0 && minor < bound) || !Number.isInteger(minor)) {
+    throw new Error(`Connectivity index ${minor} is outside cell bounds`);
+  }
+  if (minor === previous) {
+    throw new Error('Sparse connectivity matrix contains a duplicate coordinate');
+  }
+  connectivityWeight(weight, label);
+}
+
+/** Whether `indices` are typed integers of 32 bits or fewer, and `data` a typed array of numbers: what a walk's one test reads as they are. */
+function typedEntries(indices, data) {
+  return (indices instanceof Int32Array || indices instanceof Uint32Array ||
+    indices instanceof Int16Array || indices instanceof Uint16Array ||
+    indices instanceof Int8Array || indices instanceof Uint8Array) &&
+    ArrayBuffer.isView(data) && !(data instanceof BigInt64Array) && !(data instanceof BigUint64Array);
+}
+
+/**
+ * The upper triangle of a checked symmetric graph, in the order its lines
+ * arrived: line `l`'s edges are `forwardOffsets[l] .. forwardOffsets[l + 1]`,
+ * each its partner (a later line, ascending) and exact weight. `partners`
+ * and `weights` are sized by the stored entries before the walk, so their
+ * share past `nEdges` was never written. `selfWeights` (with
+ * `keepDiagonal`): each line's weight to itself, 0 where it stores none;
+ * `selfCount`: the lines that store one. `cellOffsets` (with `relabel`):
+ * each edge counted at the smaller of the two cells it is placed on, at
+ * `cell + 1`. A finisher takes the arrays out of it as it reads them.
+ *
+ * @typedef {Object} GraphTriangle
+ * @property {number} nCells - The lines checked
+ * @property {Uint32Array|null} forwardOffsets
+ * @property {Uint32Array|null} partners
+ * @property {Float32Array|Float64Array|null} weights
+ * @property {number} nEdges
+ * @property {number} maxWeight
+ * @property {number} maxNeighbors - The most entries of a line that are edges (either direction)
+ * @property {Uint32Array|null} cellOffsets
+ * @property {Float32Array|Float64Array|null} selfWeights
+ * @property {number} selfCount
+ */
+
+/**
+ * The one check of a graph, made as its lines arrive, in order, in one walk
  * that checks every entry: bounds, ascending order without duplicates,
  * finite non-negative weights, exact symmetry of topology and weight.
  *
@@ -600,11 +741,11 @@ export function connectivityEdgeBytes({ nCells, nnz, float32, relabelCells = nul
  * order), each kept with its partner and exact weight; its lower entries
  * (`minor < major`) must each be the partner placed at the next edge of
  * line `minor`, met in ascending `major`. Once every line has arrived,
- * every edge must have met its partner, and each weight becomes its
- * strength relative to the strongest. A self-loop (a diagonal entry: Seurat
- * counts each cell among its own neighbors) is no edge anyone can draw,
- * and is left out as a stored zero is; symmetry is unaffected, a diagonal
- * entry being its own transpose.
+ * every edge must have met its partner (`triangle`). A self-loop (a
+ * diagonal entry: Seurat counts each cell among its own neighbors) is no
+ * edge anyone can draw, and is left out as a stored zero is (kept apart
+ * with `keepDiagonal`); symmetry is unaffected, a diagonal entry being its
+ * own transpose.
  *
  * Graphs too large to keep the forward adjacency in memory (100M cells; not
  * built) keep this exact count
@@ -613,19 +754,22 @@ export function connectivityEdgeBytes({ nCells, nnz, float32, relabelCells = nul
  * (a false pass has probability 2^-128).
  *
  * Capacities are the stored entries (`nnz`): a symmetric graph has at most
- * `nnz / 2` edges; more is asymmetry. While it builds, what it holds is part
- * of the working set (`memory-budget.js`, `'graph build'`): the caches of
- * every thread make room for it, and `release()` ends it.
+ * `nnz / 2` edges; more is asymmetry. While it builds, what its build holds
+ * (`plan.build`) is part of the working set (`memory-budget.js`, `part`):
+ * the caches of every thread make room for it, and `release()` ends it. A
+ * build the device's allowance cannot hold is refused before any of it is
+ * allocated (`plan.tooLarge`).
  *
- * @param {number} nCells
+ * @param {number} nCells - The lines checked
  * @param {number} nnz
  * @param {boolean} float32 - Whether the weights are float32 (they are kept exactly)
- * @param {{relabel?: {positions: Uint32Array, nCells: number}|null}} [options] - The cells the
- *   lines are then placed on (`ConnectivityLines` `relabel`, `relabelledEdges`): the working
- *   set counts both, and each edge is counted at its smaller cell as its line arrives
+ * @param {{relabel?: {positions: Uint32Array, nCells: number}|null, keepDiagonal?: boolean, plan: GraphBuildPlan, part?: string}} options -
+ *   `relabel`: the cells the lines are then placed on (`ConnectivityLines` `relabel`,
+ *   `relabelledEdges`): each edge is counted at its smaller cell as its line arrives
  *   (`cellOffsets`), while the walk waits for the next slab, not after the last
+ * @returns {{add: (slab: Object) => Generator<void, void, void>, triangle: () => Generator<void, GraphTriangle, void>, release: () => void}}
  */
-function createEdgeBuilder(nCells, nnz, float32, { relabel = null } = {}) {
+function createGraphCheck(nCells, nnz, float32, { relabel = null, keepDiagonal = false, plan, part = GRAPH_BUILD_PART }) {
   const relabelCells = relabel?.nCells ?? null;
   if (!Number.isSafeInteger(nCells) || nCells <= 0) {
     throw new Error('Connectivity cell count must be a positive safe integer');
@@ -634,23 +778,19 @@ function createEdgeBuilder(nCells, nnz, float32, { relabel = null } = {}) {
   // Refused before any of it is allocated when the build cannot fit the
   // device's allowance (`memory-budget.js`): a partial build of gigabytes
   // only to fail at its last array, naming no size.
-  const plan = connectivityEdgeBytes({ nCells, nnz, float32, relabelCells });
   const allowance = memoryAllowanceBytes();
   if (plan.build > allowance) {
-    const refusal = new RangeError(
-      `The neighbor graph's ${formatCountOf(plan.edges, 'edge')} need ${formatBytes(plan.build)} to build ` +
-      `and ${formatBytes(plan.held)} to show, more than this device's ${formatBytes(allowance)} for Cellucid.`
-    );
+    const refusal = new RangeError(plan.tooLarge(allowance));
     refusal.code = 'TOO_LARGE';
     refusal.bytes = plan.build;
     throw refusal;
   }
-  setWorkingSet('graph build', plan.build);
+  setWorkingSet(part, plan.build);
   let released = false;
   const release = () => {
     if (released) return;
     released = true;
-    setWorkingSet('graph build', 0);
+    setWorkingSet(part, 0);
   };
   let forwardOffsets;
   let placed;
@@ -658,6 +798,8 @@ function createEdgeBuilder(nCells, nnz, float32, { relabel = null } = {}) {
   let weights;
   // Each cell's edges kept at it, counted (at `cell + 1`) as the lines arrive, when they are placed on other cells.
   let cellOffsets = null;
+  // Each line's weight to itself, when it is kept.
+  let selfWeights = null;
   const positions = relabel?.positions ?? null;
   const capacity = Math.floor(nnz / 2);
   try {
@@ -666,9 +808,10 @@ function createEdgeBuilder(nCells, nnz, float32, { relabel = null } = {}) {
     // The next edge of each line whose partner (a later line's lower entry) is due.
     placed = allocateTypedArray(Uint32Array, nCells, 'Connectivity offsets');
     // Each edge's partner and exact weight: the partner stays (the forward
-    // adjacency), the weight becomes its strength.
+    // adjacency), the weight becomes what its finisher makes of it.
     partners = allocateTypedArray(Uint32Array, capacity, 'Connectivity edge partners');
     weights = allocateTypedArray(float32 ? Float32Array : Float64Array, capacity, 'Connectivity weights');
+    if (keepDiagonal) selfWeights = allocateTypedArray(float32 ? Float32Array : Float64Array, nCells, 'Connectivity self-weights');
   } catch (error) {
     release();
     throw error;
@@ -678,33 +821,25 @@ function createEdgeBuilder(nCells, nnz, float32, { relabel = null } = {}) {
   let next = 0;
   let maxWeight = 0;
   let maxNeighbors = 0;
+  let selfCount = 0;
 
   /** One slab of lines, `[start, end)`, walked in steps. */
-  function* add({ start, end, pointers, indices, data }) {
-    if (start !== next || !(end >= start) || end > nCells) {
-      throw new Error('Connectivity lines must arrive once each, in order');
-    }
-    if (!pointers || pointers.length !== end - start + 1 || !indices || !data || indices.length !== data.length) {
-      throw new Error('Sparse connectivity data and indices lengths differ');
-    }
-    const integral = indices instanceof Int32Array || indices instanceof Uint32Array ||
-      indices instanceof Int16Array || indices instanceof Uint16Array ||
-      indices instanceof Int8Array || indices instanceof Uint8Array;
-    const typedWeights = ArrayBuffer.isView(data) && !(data instanceof BigInt64Array) && !(data instanceof BigUint64Array);
+  function* add(slab) {
+    requireSlab(slab, next, nCells);
+    const { start, end, pointers, indices, data } = slab;
+    const typed = typedEntries(indices, data);
     let stepStart = 0;
     for (let major = start; major < end; major++) {
       let from = pointers[major - start];
       let to = pointers[major - start + 1];
-      if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from < 0 || to < from || to > indices.length) {
-        throw new Error('Connectivity pointers must be monotonic safe integers within the sparse entry bounds');
-      }
+      requireLine(from, to, indices.length);
       if (to - stepStart >= CONNECTIVITY_STEP_ENTRIES) {
         stepStart = to;
         yield;
       }
       let lineIndices = indices;
       let lineData = data;
-      let fast = integral && typedWeights;
+      let fast = typed;
       if (!ascends(indices, from, to)) {
         ({ indices: lineIndices, data: lineData } = sort(indices, data, from, to));
         to -= from;
@@ -720,17 +855,15 @@ function createEdgeBuilder(nCells, nnz, float32, { relabel = null } = {}) {
         const weight = lineData[j];
         // One test for the common case: integer indices ascending within the
         // shape, typed finite non-negative weights.
-        if (!(fast && minor > previous && minor < nCells && weight >= 0 && weight !== Infinity)) {
-          if (!(minor >= 0 && minor < nCells) || !Number.isInteger(minor)) {
-            throw new Error(`Connectivity index ${minor} is outside cell bounds`);
-          }
-          if (minor === previous) {
-            throw new Error('Sparse connectivity matrix contains a duplicate coordinate');
-          }
-          connectivityWeight(weight, label);
-        }
+        if (!(fast && minor > previous && minor < nCells && weight >= 0 && weight !== Infinity)) requireEntry(minor, previous, weight, nCells, label);
         previous = minor;
-        if (weight === 0 || minor === major) continue;
+        if (weight === 0 || minor === major) {
+          if (weight !== 0) {
+            selfCount++;
+            if (selfWeights !== null) selfWeights[major] = weight;
+          }
+          continue;
+        }
         if (weight > maxWeight) maxWeight = weight;
         degree++;
         if (minor < major) {
@@ -751,61 +884,451 @@ function createEdgeBuilder(nCells, nnz, float32, { relabel = null } = {}) {
     next = end;
   }
 
-  /** Every line arrived: check every edge met its partner, and turn each weight into its strength. */
-  function* finish() {
+  /** Every line arrived: check every edge met its partner, and hand the triangle over (the check keeps nothing of it). */
+  function* triangle() {
     if (next !== nCells) throw new Error('Sparse connectivity matrix must be square and cell-aligned');
     for (let cell = 0; cell < nCells; cell++) {
       if (placed[cell] !== forwardOffsets[cell + 1]) throw connectivityAsymmetry();
     }
     placed = null;
-    const edgeCount = requireEdgeCount(forwardOffsets[nCells]);
+    const nEdges = requireEdgeCount(forwardOffsets[nCells]);
     yield;
-    // float32 weights become their strengths in place; float64 ones are
-    // read into a float32 array of their own, then let go.
-    const strengths = float32 ? weights : allocateTypedArray(Float32Array, edgeCount, 'Connectivity strengths');
-    for (let stepStart = 0; stepStart < edgeCount; stepStart += CONNECTIVITY_STEP_ENTRIES) {
-      const stepEnd = Math.min(edgeCount, stepStart + CONNECTIVITY_STEP_ENTRIES);
-      for (let edge = stepStart; edge < stepEnd; edge++) {
-        const relative = Math.fround(weights[edge] / maxWeight);
-        strengths[edge] = relative > 0 ? relative : FAINTEST_STRENGTH;
-      }
-      if (stepEnd < edgeCount) yield;
-    }
-    weights = null;
-    // A graph with at most half the edges its stored entries allowed (a
-    // subsample's induced subgraph, sized by the open cells' entries) is
-    // copied to its exact size: the copy is no larger than the part never
-    // written, which was never resident either.
-    let shownPartners = partners;
-    let shownStrengths = strengths;
-    if (2 * edgeCount <= partners.length && edgeCount < partners.length) {
-      yield;
-      shownPartners = copyTypedArray(Uint32Array, partners.subarray(0, edgeCount), 'Connectivity edge partners');
-      partners = null;
-      if (shownStrengths.length !== edgeCount) {
-        shownStrengths = copyTypedArray(Float32Array, strengths.subarray(0, edgeCount), 'Connectivity strengths');
-      }
-    }
-    // Handed over whole: the builder keeps nothing of them (edges placed on
-    // other cells, `relabelledEdges`, let each go as soon as it is read).
-    const shownOffsets = forwardOffsets;
+    const made = { nCells, forwardOffsets, partners, weights, nEdges, maxWeight, maxNeighbors, cellOffsets, selfWeights, selfCount };
     forwardOffsets = null;
     partners = null;
-    const counted = cellOffsets;
+    weights = null;
     cellOffsets = null;
-    return {
-      ...(counted === null ? {} : { cellOffsets: counted }),
-      forwardOffsets: shownOffsets,
-      partners: shownPartners,
-      strengths: shownStrengths,
-      maxWeight,
-      nCells,
-      nEdges: edgeCount,
-      maxNeighbors,
-    };
+    selfWeights = null;
+    return made;
   }
 
-  return { add, finish, release };
+  return { add, triangle, release };
+}
+
+/**
+ * The drawn edges of a checked graph (`ConnectivityEdges`): each weight
+ * becomes its strength relative to the strongest, and the arrays are handed
+ * over (edges placed on other cells, `relabelledEdges`, let each go as soon
+ * as it is read). The triangle is emptied.
+ *
+ * @param {GraphTriangle} triangle
+ * @returns {Generator<void, ConnectivityEdges & {cellOffsets?: Uint32Array}, void>}
+ */
+function* strengthsOf(triangle) {
+  const { nCells, forwardOffsets, nEdges: edgeCount, maxWeight, maxNeighbors, cellOffsets } = triangle;
+  let { partners, weights } = triangle;
+  triangle.forwardOffsets = null;
+  triangle.partners = null;
+  triangle.weights = null;
+  triangle.cellOffsets = null;
+  // float32 weights become their strengths in place; float64 ones are
+  // read into a float32 array of their own, then let go.
+  const strengths = weights instanceof Float32Array ? weights : allocateTypedArray(Float32Array, edgeCount, 'Connectivity strengths');
+  for (let stepStart = 0; stepStart < edgeCount; stepStart += CONNECTIVITY_STEP_ENTRIES) {
+    const stepEnd = Math.min(edgeCount, stepStart + CONNECTIVITY_STEP_ENTRIES);
+    for (let edge = stepStart; edge < stepEnd; edge++) {
+      const relative = Math.fround(weights[edge] / maxWeight);
+      strengths[edge] = relative > 0 ? relative : FAINTEST_STRENGTH;
+    }
+    if (stepEnd < edgeCount) yield;
+  }
+  weights = null;
+  // A graph with at most half the edges its stored entries allowed (a
+  // subsample's induced subgraph, sized by the open cells' entries) is
+  // copied to its exact size: the copy is no larger than the part never
+  // written, which was never resident either.
+  let shownPartners = partners;
+  let shownStrengths = strengths;
+  if (2 * edgeCount <= partners.length && edgeCount < partners.length) {
+    yield;
+    shownPartners = copyTypedArray(Uint32Array, partners.subarray(0, edgeCount), 'Connectivity edge partners');
+    partners = null;
+    if (shownStrengths.length !== edgeCount) {
+      shownStrengths = copyTypedArray(Float32Array, strengths.subarray(0, edgeCount), 'Connectivity strengths');
+    }
+  }
+  return {
+    ...(cellOffsets === null ? {} : { cellOffsets }),
+    forwardOffsets,
+    partners: shownPartners,
+    strengths: shownStrengths,
+    maxWeight,
+    nCells,
+    nEdges: edgeCount,
+    maxNeighbors,
+  };
+}
+
+/** The drawn edges of a check whose every line arrived: its triangle (`createGraphCheck` `triangle`), then `strengthsOf`. */
+function* checkedEdges(check) {
+  return yield* strengthsOf(yield* check.triangle());
+}
+
+/** A row pointer of a graph handed to a computation is an int32. */
+const ROW_POINTER_MOST = 0x7fffffff;
+
+/** The smallest float32 above zero: what a weight too small for a float32 is handed over as, so an edge stays one. */
+const SMALLEST_FLOAT32 = 2 ** -149;
+
+/**
+ * One exact weight as the float32 a computation reads. A weight no float32
+ * holds is refused, never handed over as an infinity.
+ */
+function float32Weight(weight) {
+  const value = Math.fround(weight);
+  if (value === Infinity) {
+    throw new RangeError(`A neighbor graph's weight ${weight} is more than a float32 holds: a computation reads float32 weights`);
+  }
+  return value;
+}
+
+/** The first `count` exact weights of an edge as float32, above zero each: float32 ones as they are, float64 ones in an array of their own. */
+function* edgeWeightsAsFloat32(weights, count) {
+  if (weights instanceof Float32Array) return weights;
+  const converted = allocateTypedArray(Float32Array, count, 'Connectivity weights');
+  for (let stepStart = 0; stepStart < count; stepStart += CONNECTIVITY_STEP_ENTRIES) {
+    const stepEnd = Math.min(count, stepStart + CONNECTIVITY_STEP_ENTRIES);
+    for (let edge = stepStart; edge < stepEnd; edge++) {
+      const value = float32Weight(weights[edge]);
+      converted[edge] = value > 0 ? value : SMALLEST_FLOAT32;
+    }
+    if (stepEnd < count) yield;
+  }
+  return converted;
+}
+
+/**
+ * Rows `[state.cell, …)` of a symmetric graph, merged from its upper
+ * triangle (`forwardOffsets`, `partners` ascending within a cell, `values`)
+ * into `outIndices`/`outData` from `state.used` on, each row's end into
+ * `outPointers` (as an entry count from the graph's first, `state.base`
+ * being the piece's): a row is its lower entries (the earlier cells joined
+ * to it, ascending), then its upper ones. The earlier cells are found
+ * without the lower triangle: each cell with an edge still due stands in
+ * the list (`head`, `link`) of the partner that edge names (`cursor`), so
+ * a row takes the cells in its list, each moved on to the list of its next
+ * partner. Stops once the piece cannot take another row of `mostEntries`,
+ * the pointers are full, or about `CONNECTIVITY_STEP_ENTRIES` entries were
+ * merged. A loop of its own (typed by its arguments).
+ */
+function mergeRows(forwardOffsets, partners, values, head, link, cursor, outIndices, outData, outPointers, state, nCells, mostEntries) {
+  let { cell, used, pointers } = state;
+  const stop = used + CONNECTIVITY_STEP_ENTRIES;
+  const room = outIndices.length - mostEntries;
+  while (cell < nCells && used <= room && pointers < outPointers.length && used < stop) {
+    let at = used;
+    for (let lower = head[cell]; lower !== -1;) {
+      const edge = cursor[lower];
+      outIndices[at] = lower;
+      outData[at++] = values[edge];
+      const after = link[lower];
+      cursor[lower] = edge + 1;
+      if (edge + 1 < forwardOffsets[lower + 1]) {
+        const partner = partners[edge + 1];
+        link[lower] = head[partner];
+        head[partner] = lower;
+      }
+      lower = after;
+    }
+    // The list holds the earlier cells in the order their edges came due.
+    if (at - used > 1) sortEdges(outIndices, outData, used, at);
+    const first = forwardOffsets[cell];
+    const end = forwardOffsets[cell + 1];
+    for (let edge = first; edge < end; edge++) {
+      outIndices[at] = partners[edge];
+      outData[at++] = values[edge];
+    }
+    if (end > first) {
+      cursor[cell] = first;
+      const partner = partners[first];
+      link[cell] = head[partner];
+      head[partner] = cell;
+    }
+    used = at;
+    outPointers[pointers++] = state.base + used;
+    cell++;
+  }
+  state.cell = cell;
+  state.used = used;
+  state.pointers = pointers;
+}
+
+/**
+ * What a graph in rows is written through: each array a piece at a time, in
+ * ascending order (`offset`: the piece's first element; `values`: read
+ * during the call only).
+ *
+ * @typedef {(offset: number, values: Int32Array|Float32Array) => (void|Promise<void>)} PieceWriter
+ */
+
+/**
+ * A checked symmetric graph in rows, for a computation: `indptr` (one more
+ * than the cells, int32), `indices` (int32, ascending in a row) and `data`
+ * (float32: each exact weight rounded, an entry and its mirror the same;
+ * one too small for a float32 the smallest above zero), both directions of
+ * every edge, no row holding itself, no weight 0. With `write.diagonal`,
+ * each cell's weight to itself apart (0 where it stores none).
+ *
+ * The rows are written in ascending order, a piece of `pieceElements` at a
+ * time, merged from the triangle (`mergeRows`): what is held beside it is
+ * three cursors a cell and the pieces. Lines in another order than the
+ * cells' (`relabel`) are placed on the cells first, as drawn edges are
+ * (`relabelledEdges`). `pause()` is awaited between steps of about
+ * `CONNECTIVITY_STEP_ENTRIES` entries. The triangle is emptied.
+ *
+ * @param {GraphTriangle} triangle
+ * @param {{indptr: PieceWriter, indices: PieceWriter, data: PieceWriter, diagonal?: PieceWriter|null}} write
+ * @param {{relabel?: {positions: Uint32Array, nCells: number, wholeBuildBytes?: number}|null, entriesMost: number,
+ *   pieceElements: number, pause?: () => Promise<void>, part?: string}} options - `entriesMost`: the entries
+ *   `indices` and `data` have room for
+ * @returns {Promise<{nnz: number, diagonal: number, maxWeight: number}>} The entries written, the cells
+ *   that store a weight to themselves, and the largest weight written
+ */
+async function symmetricCsrInto(triangle, write, { relabel = null, entriesMost, pieceElements, pause = yieldToMacrotask, part = GRAPH_BUILD_PART }) {
+  const { nEdges, maxNeighbors, selfCount } = triangle;
+  const nCells = relabel?.nCells ?? triangle.nCells;
+  const nnz = 2 * nEdges;
+  if (nnz > ROW_POINTER_MOST) {
+    throw new RangeError(`The neighbor graph's ${formatCountOf(nnz, 'entry', 'entries')} are more than the int32 row pointers of a computation count`);
+  }
+  if (nnz > entriesMost) {
+    throw new RangeError(`The neighbor graph holds ${formatCountOf(nnz, 'entry', 'entries')}, and the computation has room for ${formatCountOf(entriesMost, 'entry', 'entries')}`);
+  }
+  const maxWeight = triangle.maxWeight === 0 ? 0 : Math.max(float32Weight(triangle.maxWeight), SMALLEST_FLOAT32);
+  let values = await drain(edgeWeightsAsFloat32(triangle.weights, nEdges), pause);
+  let { forwardOffsets, partners, selfWeights } = triangle;
+  const cellOffsets = triangle.cellOffsets;
+  triangle.forwardOffsets = null;
+  triangle.partners = null;
+  triangle.weights = null;
+  triangle.cellOffsets = null;
+  triangle.selfWeights = null;
+  if (write.diagonal != null) {
+    if (selfWeights === null) throw new Error('The self-weights of a graph are written from a check that kept them');
+    // Each cell's own weight, on the cells the lines are placed on.
+    const own = allocateTypedArray(Float32Array, nCells, 'Connectivity self-weights');
+    const positions = relabel?.positions ?? null;
+    for (let line = 0; line < triangle.nCells; line++) {
+      const weight = selfWeights[line];
+      if (weight !== 0) own[positions === null ? line : positions[line]] = Math.max(float32Weight(weight), SMALLEST_FLOAT32);
+    }
+    selfWeights = null;
+    for (let offset = 0; offset < nCells; offset += pieceElements) {
+      await write.diagonal(offset, own.subarray(offset, Math.min(nCells, offset + pieceElements)));
+      await pause();
+    }
+  }
+  selfWeights = null;
+  if (relabel !== null) {
+    const held = { edges: { forwardOffsets, partners, strengths: /** @type {Float32Array} */ (values), maxWeight, nCells: triangle.nCells, nEdges, maxNeighbors, cellOffsets } };
+    forwardOffsets = null;
+    partners = null;
+    values = null;
+    ({ forwardOffsets, partners, strengths: values } = await drain(relabelledEdges(/** @type {any} */ (held), relabel.positions, nCells, relabel.wholeBuildBytes ?? 0, part), pause));
+  }
+  // Each cell with an edge still due: the list it stands in, and the edge due.
+  const head = allocateTypedArray(Int32Array, nCells, 'Connectivity row merge').fill(-1);
+  const link = allocateTypedArray(Int32Array, nCells, 'Connectivity row merge');
+  const cursor = allocateTypedArray(Uint32Array, nCells, 'Connectivity row merge');
+  const pieceEntries = Math.max(pieceElements, maxNeighbors);
+  const outIndices = allocateTypedArray(Int32Array, pieceEntries, 'Connectivity rows');
+  const outData = allocateTypedArray(Float32Array, pieceEntries, 'Connectivity rows');
+  const outPointers = allocateTypedArray(Int32Array, pieceElements, 'Connectivity row pointers');
+  // The first pointer is 0 (the piece is zero as made).
+  const state = { cell: 0, used: 0, pointers: 1, base: 0 };
+  let pointersWritten = 0;
+  while (state.cell < nCells) {
+    mergeRows(forwardOffsets, partners, values, head, link, cursor, outIndices, outData, outPointers, state, nCells, maxNeighbors);
+    const done = state.cell === nCells;
+    if (done || state.used > pieceEntries - maxNeighbors) {
+      if (state.used > 0) {
+        await Promise.all([
+          write.indices(state.base, outIndices.subarray(0, state.used)),
+          write.data(state.base, outData.subarray(0, state.used)),
+        ]);
+      }
+      state.base += state.used;
+      state.used = 0;
+    }
+    if (done || state.pointers === outPointers.length) {
+      await write.indptr(pointersWritten, outPointers.subarray(0, state.pointers));
+      pointersWritten += state.pointers;
+      state.pointers = 0;
+    }
+    if (!done) await pause();
+  }
+  return { nnz, diagonal: selfCount, maxWeight };
+}
+
+/**
+ * A graph read line by line (`ConnectivityLines`), checked and handed to a
+ * computation in rows (`createGraphCheck`, `symmetricCsrInto`): what the
+ * reader worker fills a computation's graph with. As for the drawn edges
+ * (`connectivityEdgesFromLines`), one slab of the stored graph is held at a
+ * time beside the triangle. `pause()` is awaited between steps; the build
+ * is counted in the working set under `part`.
+ *
+ * @param {ConnectivityLines} lines
+ * @param {number} nCells
+ * @param {{indptr: PieceWriter, indices: PieceWriter, data: PieceWriter, diagonal?: PieceWriter|null}} write
+ * @param {{entriesMost: number, pieceElements: number, pause?: () => Promise<void>, part?: string}} options
+ * @returns {Promise<{nnz: number, diagonal: number, maxWeight: number}>}
+ */
+export async function symmetricCsrFromLines(lines, nCells, write, { entriesMost, pieceElements, pause = yieldToMacrotask, part = GRAPH_BUILD_PART }) {
+  const relabel = lines.relabel ?? null;
+  if (relabel !== null && relabel.nCells !== nCells) throw new Error('Connectivity lines are relabeled onto another count of cells');
+  const nLines = relabel === null ? nCells : relabel.positions.length;
+  const keepDiagonal = write.diagonal != null;
+  const plan = symmetricCsrPlan({ nCells: nLines, nnz: lines.nnz, float32: lines.float32, relabelCells: relabel?.nCells ?? null, pieceElements, diagonal: keepDiagonal });
+  const check = createGraphCheck(nLines, lines.nnz, lines.float32, { relabel, keepDiagonal, plan, part });
+  try {
+    for await (const slab of lines.slabs) await drain(check.add(slab), pause);
+    return await symmetricCsrInto(await drain(check.triangle(), pause), write, { relabel, entriesMost, pieceElements, pause, part });
+  } finally {
+    check.release();
+  }
+}
+
+/**
+ * A graph handed to a computation in rows as it is stored, without the
+ * symmetry (`obsp['distances']`: a cell's row is its own neighbors): every
+ * stored entry between two of the cells, zeros and a cell's own entry
+ * included, each row ascending, float32 values. Every entry passes the
+ * refusals of the one check (`requireEntry`: bounds, no duplicate
+ * coordinate, finite non-negative values).
+ *
+ * The rows are assembled where `into` says, in place: lines that are the
+ * cells' own, in order, in one pass; lines in another order (`relabel`)
+ * once each cell's entries are counted (the row pointers), each line put at
+ * its row, so no line is held past its slab. The count is the lines' own
+ * where they say it (`pointers`); else it takes a pass over the lines of
+ * its own, and `linesOf` is called again for the second. `pause()` is
+ * awaited between steps.
+ *
+ * @param {() => Promise<ConnectivityLines>|ConnectivityLines} linesOf - The graph's lines from the first, each time
+ * @param {number} nCells
+ * @param {{indptr: Int32Array, indices: Int32Array, data: Float32Array}} into - `indptr`: one more than
+ *   the cells; `indices` and `data`: the entries there is room for
+ * @param {{pause?: () => Promise<void>}} [options]
+ * @returns {Promise<{nnz: number, diagonal: number, maxWeight: number}>} The entries written, how many
+ *   are a cell's own, and the largest value
+ */
+export async function rowsCsrInto(linesOf, nCells, into, { pause = yieldToMacrotask } = {}) {
+  if (!Number.isSafeInteger(nCells) || nCells <= 0) {
+    throw new Error('Connectivity cell count must be a positive safe integer');
+  }
+  const { indptr, indices: outIndices, data: outData } = into;
+  const room = Math.min(outIndices.length, outData.length, ROW_POINTER_MOST);
+  const tooMany = count => new RangeError(`The neighbor graph holds ${formatCountOf(count, 'entry', 'entries')}, and the computation has room for ${formatCountOf(room, 'entry', 'entries')}`);
+  let lines = await linesOf();
+  const relabel = lines.relabel ?? null;
+  if (relabel !== null && relabel.nCells !== nCells) throw new Error('Connectivity lines are relabeled onto another count of cells');
+  const positions = relabel?.positions ?? null;
+  const nLines = positions === null ? nCells : positions.length;
+  indptr.fill(0, 0, nCells + 1);
+  if (positions !== null) {
+    // Each line's entries counted at its cell; a cell no line names has none.
+    const known = lines.pointers ?? null;
+    if (known !== null) {
+      // The lines say each line's count themselves: no pass over their entries is needed for it.
+      if (known.length !== nLines + 1) throw new Error('Sparse connectivity matrix must be square and cell-aligned');
+      for (let line = 0; line < nLines; line++) {
+        const entries = known[line + 1] - known[line];
+        if (!(entries >= 0)) throw new Error('Connectivity pointers must be monotonic safe integers within the sparse entry bounds');
+        if (entries > room) throw tooMany(entries);
+        indptr[positions[line] + 1] = entries;
+      }
+    } else {
+      let next = 0;
+      for await (const slab of lines.slabs) {
+        requireSlab(slab, next, nLines);
+        for (let line = slab.start; line < slab.end; line++) {
+          const from = slab.pointers[line - slab.start];
+          const to = slab.pointers[line - slab.start + 1];
+          requireLine(from, to, slab.indices.length);
+          if (to - from > room) throw tooMany(to - from);
+          indptr[positions[line] + 1] = to - from;
+        }
+        next = slab.end;
+        await pause();
+      }
+      if (next !== nLines) throw new Error('Sparse connectivity matrix must be square and cell-aligned');
+      lines = await linesOf();
+    }
+    let total = 0;
+    for (let cell = 0; cell < nCells; cell++) {
+      total += indptr[cell + 1];
+      if (total > room) throw tooMany(total);
+      indptr[cell + 1] = total;
+    }
+  }
+  const label = 'Sparse connectivity matrix';
+  const sort = lineSorter();
+  const tally = { next: 0, at: 0, diagonal: 0, maxWeight: 0 };
+  /** Each column of a slab on the cell its line is placed on, grown as slabs need. */
+  let placedColumns = new Int32Array(0);
+
+  /** One slab of lines put at their rows, in steps. */
+  function* place(slab) {
+    requireSlab(slab, tally.next, nLines);
+    const { start, end, pointers, data } = slab;
+    let { indices } = slab;
+    if (positions !== null) {
+      if (placedColumns.length < indices.length) placedColumns = allocateTypedArray(Int32Array, indices.length, 'Connectivity neighbors');
+      for (let entry = 0; entry < indices.length; entry++) {
+        const column = Number(indices[entry]);
+        if (!(column >= 0 && column < nLines) || !Number.isInteger(column)) throw new Error(`Connectivity index ${column} is outside cell bounds`);
+        placedColumns[entry] = positions[column];
+      }
+      indices = placedColumns;
+    }
+    const typed = typedEntries(indices, data);
+    let stepStart = 0;
+    for (let major = start; major < end; major++) {
+      let from = pointers[major - start];
+      let to = pointers[major - start + 1];
+      requireLine(from, to, data.length);
+      if (to - stepStart >= CONNECTIVITY_STEP_ENTRIES) {
+        stepStart = to;
+        yield;
+      }
+      const cell = positions === null ? major : positions[major];
+      let write = positions === null ? tally.at : indptr[cell];
+      if (write + (to - from) > room) throw tooMany(write + (to - from));
+      // A line of another length than the one counted for its row belongs to another graph.
+      if (positions !== null && to - from !== indptr[cell + 1] - write) throw new Error('Connectivity lines must arrive once each, in order');
+      let lineIndices = indices;
+      let lineData = data;
+      let fast = typed;
+      if (!ascends(indices, from, to)) {
+        ({ indices: lineIndices, data: lineData } = sort(indices, data, from, to));
+        to -= from;
+        from = 0;
+        fast = false;
+      }
+      let previous = -1;
+      for (let j = from; j < to; j++) {
+        const minor = lineIndices[j];
+        const weight = lineData[j];
+        if (!(fast && minor > previous && minor < nCells && weight >= 0 && weight !== Infinity)) requireEntry(minor, previous, weight, nCells, label);
+        previous = minor;
+        if (minor === cell) tally.diagonal++;
+        const value = float32Weight(weight);
+        if (value > tally.maxWeight) tally.maxWeight = value;
+        outIndices[write] = minor;
+        outData[write++] = value;
+      }
+      if (positions === null) {
+        tally.at = write;
+        indptr[major + 1] = write;
+      }
+    }
+    tally.next = end;
+  }
+
+  for await (const slab of lines.slabs) await drain(place(slab), pause);
+  if (tally.next !== nLines) throw new Error('Sparse connectivity matrix must be square and cell-aligned');
+  return { nnz: indptr[nCells], diagonal: tally.diagonal, maxWeight: tally.maxWeight };
 }
 
 /**
@@ -823,19 +1346,23 @@ function createEdgeBuilder(nCells, nnz, float32, { relabel = null } = {}) {
  * @returns {ConnectivityEdges}
  */
 export function extractConnectivityEdges(sparse, nCells) {
-  const steps = connectivityEdgeSteps(sparse, nCells);
+  const walk = connectivityEdgeSteps(sparse, nCells);
   for (;;) {
-    const step = steps.next();
+    const step = walk.next();
     if (step.done) return step.value;
   }
 }
 
 /**
- * The extraction of `extractConnectivityEdges` as steps: it yields between
- * runs of `CONNECTIVITY_STEP_ENTRIES` stored entries and returns the edges.
- * A matrix held whole is one slab of lines (`createEdgeBuilder`).
+ * A matrix held whole (`{format, shape, indptr, indices, data}`, or a dense
+ * one) as the one slab of lines it is, its storage checked: what
+ * `createGraphCheck` then walks.
+ *
+ * @param {Object} sparse - Dense, CSR, or CSC connectivity matrix
+ * @param {number} nCells
+ * @returns {{slab: {start: number, end: number, pointers: ArrayLike<number>, indices: ArrayLike<number>, data: ArrayLike<number>}, float32: boolean}}
  */
-function* connectivityEdgeSteps(sparse, nCells) {
+function heldGraphSlab(sparse, nCells) {
   if (!Number.isSafeInteger(nCells) || nCells <= 0) {
     throw new Error('Connectivity cell count must be a positive safe integer');
   }
@@ -845,7 +1372,7 @@ function* connectivityEdgeSteps(sparse, nCells) {
       throw new Error('Dense connectivity matrix must be square and cell-aligned');
     }
     const slab = denseConnectivitySlab(data, 0, nCells, nCells);
-    return yield* builtFrom(createEdgeBuilder(nCells, slab.indices.length, slab.data instanceof Float32Array), slab);
+    return { slab, float32: slab.data instanceof Float32Array };
   }
   const { indptr, indices, data, shape } = sparse ?? {};
   const format = sparse?.format;
@@ -890,18 +1417,22 @@ function* connectivityEdgeSteps(sparse, nCells) {
       indptr[indptr.length - 1] !== indices.length) {
     throw new Error('Connectivity pointers must span every sparse entry');
   }
-  return yield* builtFrom(
-    createEdgeBuilder(nCells, indices.length, data instanceof Float32Array),
-    { start: 0, end: nCells, pointers: indptr, indices, data },
-  );
+  return { slab: { start: 0, end: nCells, pointers: indptr, indices, data }, float32: data instanceof Float32Array };
 }
 
-/** The edges of one slab of every line, the builder released however it ends. */
-function* builtFrom(builder, slab) {
+/**
+ * The extraction of `extractConnectivityEdges` as steps: it yields between
+ * runs of `CONNECTIVITY_STEP_ENTRIES` stored entries and returns the edges.
+ * A matrix held whole is one slab of lines (`heldGraphSlab`).
+ */
+function* connectivityEdgeSteps(sparse, nCells) {
+  const { slab, float32 } = heldGraphSlab(sparse, nCells);
+  const nnz = slab.indices.length;
+  const check = createGraphCheck(nCells, nnz, float32, { plan: edgeBuildPlan({ nCells, nnz, float32 }) });
   try {
-    yield* builder.add(slab);
-    return yield* builder.finish();
+    yield* check.add(slab);
+    return yield* checkedEdges(check);
   } finally {
-    builder.release();
+    check.release();
   }
 }

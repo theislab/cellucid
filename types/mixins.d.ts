@@ -30,6 +30,7 @@ import type { FieldCategoryOpsMethods } from '../assets/js/app/state/managers/fi
 import type { FieldLoadingMethods } from '../assets/js/app/state/managers/field/loading.js';
 import type { FieldSummaryMethods } from '../assets/js/app/state/managers/field/summary.js';
 import type { FieldGeneSampleMethods } from '../assets/js/app/state/managers/field/gene-sample.js';
+import type { FieldDatasetListMethods } from '../assets/js/app/state/managers/field/dataset-fields.js';
 import type { AnnDataReaderStoredOutlierMethods } from '../assets/js/data/anndata/reader/stored-outliers.js';
 import type { AnnDataReaderNameMethods } from '../assets/js/data/anndata/reader/names.js';
 import type { AnnDataReaderObsmMethods } from '../assets/js/data/anndata/reader/obsm.js';
@@ -44,6 +45,7 @@ import type { AnnDataReaderKeptIndexMethods } from '../assets/js/data/anndata/re
 import type { AnnDataReaderRowPointerMethods } from '../assets/js/data/anndata/reader/row-pointers.js';
 import type { AnnDataReaderMatrixMethods } from '../assets/js/data/anndata/reader/matrices.js';
 import type { AnnDataReaderGeneSegmentMethods } from '../assets/js/data/anndata/reader/gene-segments.js';
+import type { AnnDataReaderMountedMethods } from '../assets/js/data/anndata/reader/mounted.js';
 
 type HighlightStateMethods = typeof highlightStateMethods;
 type HighlightAccessorMethods = typeof highlightAccessorMethods;
@@ -62,7 +64,7 @@ declare module '../assets/js/app/state/core/data-state.js' {
 // `field-manager.js`: the field groups of `field/`.
 declare module '../assets/js/app/state/managers/field-manager.js' {
   interface DataStateFieldMethods extends FieldOverlayInternalMethods, FieldOverlayPublicMethods, FieldCategoryOpsMethods,
-    FieldLoadingMethods, FieldSummaryMethods, FieldGeneSampleMethods {}
+    FieldLoadingMethods, FieldSummaryMethods, FieldGeneSampleMethods, FieldDatasetListMethods {}
 }
 
 // `view-manager.js` and `color-manager.js`: the bags assigned onto their groups.
@@ -79,5 +81,5 @@ declare module '../assets/js/data/anndata/reader.js' {
     AnnDataReaderObsmMethods, AnnDataReaderFieldMethods, AnnDataReaderGraphMethods, AnnDataReaderMappingProbeMethods,
     AnnDataReaderMatrixRowMethods, AnnDataReaderGeneColumnMethods, AnnDataReaderCellSubsetMethods,
     AnnDataReaderGeneSampleMethods, AnnDataReaderKeptIndexMethods, AnnDataReaderRowPointerMethods,
-    AnnDataReaderMatrixMethods, AnnDataReaderGeneSegmentMethods {}
+    AnnDataReaderMatrixMethods, AnnDataReaderGeneSegmentMethods, AnnDataReaderMountedMethods {}
 }

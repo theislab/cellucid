@@ -13,8 +13,9 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
-import { getWorkerPool } from '../assets/js/app/analysis/compute/worker-pool.js';
+import { getWorkerPool } from '../assets/js/app/worker-pool/worker-pool.js';
 import { MultiVariableAnalysis } from '../assets/js/app/analysis/stats/multi-variable-analysis.js';
+import { createWorkerTasks } from '../assets/js/app/analysis/operations/worker-tasks.js';
 
 async function withPatchedWorkerPool(overrides, callback) {
   const pool = getWorkerPool();
@@ -96,9 +97,22 @@ test('a UCell run that fails releases the contexts it set', async () => {
 });
 
 test('the worker answers UCELL_CLEAR and MARKERS_CLEAR_CONTEXT by dropping its context', () => {
-  const source = readFileSync(new URL('../assets/js/app/analysis/compute/data-worker.js', import.meta.url), 'utf8');
-  assert.match(source, /case 'UCELL_CLEAR': \{\s*const released = ucellContext !== null;\s*ucellContext = null;/);
-  assert.match(source, /case 'MARKERS_CLEAR_CONTEXT': \{\s*const released = markerContext !== null;\s*markerContext = null;/);
+  const { runTask } = createWorkerTasks();
+  assert.deepEqual(runTask('UCELL_CLEAR', {}), { released: false }, 'nothing held yet');
+  runTask('UCELL_SET_CONTEXT', { cellCount: 3, setGeneCount: 2, geneCount: 5, sets: [[0, 1]], maxRank: 5 });
+  assert.deepEqual(runTask('UCELL_CLEAR', {}), { released: true });
+  assert.deepEqual(runTask('UCELL_CLEAR', {}), { released: false }, 'dropped');
+  assert.throws(() => runTask('UCELL_FINISH', {}), /no UCell context is held/);
+
+  assert.deepEqual(runTask('MARKERS_CLEAR_CONTEXT', {}), { released: false });
+  runTask('MARKERS_SET_CONTEXT', { codes: new Uint8Array([0, 1, 1, 0]), codeToGroupIndex: new Int32Array([0, 1]), groupCount: 2, tested: new Uint8Array([1, 1]), reference: -1 });
+  assert.deepEqual(runTask('MARKERS_CLEAR_CONTEXT', {}), { released: true });
+  assert.deepEqual(runTask('MARKERS_CLEAR_CONTEXT', {}), { released: false });
+  assert.throws(() => runTask('MARKERS_COMPUTE_GENES', { columns: [new Float32Array(4)] }), /marker context not set/);
+  // Each worker has its own: another worker's contexts are not this one's.
+  const other = createWorkerTasks();
+  runTask('MARKERS_SET_CONTEXT', { codes: new Uint8Array([0, 1]), codeToGroupIndex: new Int32Array([0, 1]), groupCount: 2, tested: new Uint8Array([1, 1]), reference: -1 });
+  assert.deepEqual(other.runTask('MARKERS_CLEAR_CONTEXT', {}), { released: false });
 });
 
 test('every context broadcast is sent inside the try whose finally clears it', () => {

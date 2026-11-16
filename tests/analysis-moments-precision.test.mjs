@@ -15,8 +15,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { centredMoments, mean } from '../assets/js/app/analysis/compute/math-utils.js';
-import { columnMoments, geneSampleOf, twoSampleDifferential } from '../assets/js/app/analysis/compute/gene-statistics.js';
+import { centredMoments, mean } from '../assets/js/app/analysis/operations/math-utils.js';
+import { columnMoments, geneSampleOf, twoSampleDifferential } from '../assets/js/app/analysis/operations/gene-statistics.js';
 import { oneWayANOVA, tTest } from '../assets/js/app/analysis/stats/statistical-tests.js';
 import { momentsMean, momentsStd } from '../assets/js/app/analysis/shared/gene-moments-cache.js';
 
@@ -74,8 +74,8 @@ test('a constant gene has no spread, exactly, and a constant group its value as 
 });
 
 test("markers' one-vs-rest Welch merges the rest from the other groups: a dominant group, a tight rest", async () => {
-  const { createGroupingContext, groupMarkers } = await import('../assets/js/app/analysis/compute/gene-statistics.js');
-  const { welchTTest } = await import('../assets/js/app/analysis/compute/math-utils.js');
+  const { createGroupingContext, groupMarkers } = await import('../assets/js/app/analysis/operations/gene-statistics.js');
+  const { welchTTest } = await import('../assets/js/app/analysis/operations/math-utils.js');
   // 200,000 cells: group 0 wide around 6, groups 1 and 2 (60 cells) tight around 5.
   let seed = 7;
   const random = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);

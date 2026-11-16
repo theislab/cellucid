@@ -13,6 +13,37 @@
  * - **Ordering.** Two actions whose domains overlap run one after the other,
  *   in dispatch order; actions on disjoint domains run side by side. A
  *   `supersede` action cancels the unfinished one of its type first.
+ * - **Required actions.** An implementation may say what must be done first
+ *   (`provide(type, handler, {requires})`: `requires(params, ctx)` answers
+ *   `[{type, params}]`, read from one state as a plan is). Each is dispatched
+ *   in order as an action of its own, with its own step, for the same origin,
+ *   agent and turn, under the go-ahead the outer action was given (it is not
+ *   asked about again). Their meta and the outer action's name the chain
+ *   they are one run of (`meta.chain`: `{id, of}`, `of` the outer action's
+ *   type), which only this dispatcher sets. One that fails or is refused
+ *   ends the outer action (`ActionRefused`, code `requirement-failed`); the
+ *   required steps already recorded stay, each a valid step of its own. A
+ *   cancellation passes as itself.
+ * - **Long work that changes no state** (a definition with `prepares`,
+ *   `provide(type, handler, {plan, prepare})`). After its go-ahead and what
+ *   it requires, the action is applied in three stages. **Plan**, short and
+ *   in order: behind the gate and the actions on the domains it reads or
+ *   touches, the recorder takes a reading of its declared inputs
+ *   (`recorder.reading`), and `plan(params, ctx)` resolves every name against
+ *   that one state (a history move restores domain by domain, so a read
+ *   outside the order could see the cells of no state); a refusal here has
+ *   cost nothing. What it answers may narrow the reading to the inputs it
+ *   read (`reads`). **Prepare**, long and outside every order:
+ *   `prepare(planned, {signal, meta, heavy})` holds no domain, so the
+ *   person's actions, every move of the history and `whenApplied` pass it,
+ *   and `idle` does too (it waits for work that holds no state, as one
+ *   waiting for the person does); `preparing()` lists such work and
+ *   `whenPrepared()` waits for it. **Land**: the gate again, then the action
+ *   is applied as any other, its handler given `ctx.planned` and
+ *   `ctx.prepared`; the step it records holds the reading (the inputs as they
+ *   were planned on, and the time since), so an input changed meanwhile makes
+ *   it stale. A failure or a Stop at any stage releases the reading; before
+ *   landing nothing was changed, so nothing is put back.
  * - **Recording.** A recorder (the history) is told before and after; it
  *   captures the touched domains and keeps one step when something changed.
  *   A handler that fails after changing something is rolled back to the
@@ -59,7 +90,9 @@
  *   `stop(match)` stops the dispatches whose meta matches (the person's
  *   Stop), from the moment they are dispatched: one waiting for its
  *   estimate, for the person's answer or at the gate never runs; one
- *   running ends as a cancellation, and a change is rolled back. The
+ *   running ends as a cancellation, and a change is rolled back; one
+ *   preparing ends at once (its implementation hears the signal and gives
+ *   back what it took). The
  *   confirmer is given the dispatch's own `signal`, which aborts with either
  *   (its question goes).
  * - **Observed changes.** Settings controls and camera gestures change their
@@ -78,7 +111,7 @@
 import { withDefaults } from './schema.js';
 import { MARKED_QUOTE, plainSentence } from './targets/names.js';
 import { isSteplessEffect } from './catalog.js';
-import { awaitWithSignal, cancel, cancelled, onAbort, throwIfAborted } from '../../utils/abort.js';
+import { awaitWithSignal, cancel, cancelled, isCancellation, onAbort, throwIfAborted } from '../../utils/abort.js';
 import { createListenerSet } from '../../utils/listener-set.js';
 import { promiseWithResolvers } from '../../utils/promise-resolvers.js';
 
@@ -140,7 +173,13 @@ function requireConnection(connection) {
   });
 }
 
-function requireMeta(meta) {
+/**
+ * A dispatch's meta, checked. `chained`: set by the dispatcher alone, for an
+ * action another one requires (`{record, heavy}`: the chain it is one run
+ * of, and the outer action's `ctx.heavy`); whatever `meta.chain` a caller
+ * passes is never read.
+ */
+function requireMeta(meta, chained = null) {
   const origin = meta?.origin ?? 'user';
   if (!ACTION_ORIGINS.includes(origin)) {
     throw new TypeError(`Action origin must be one of ${ACTION_ORIGINS.join(', ')}`);
@@ -178,8 +217,12 @@ function requireMeta(meta) {
     replayOf: meta?.internal === true ? (meta?.replayOf ?? null) : null,
     // Heavy work an internal dispatch finds is its outer action's (a replay, a load that replays):
     // the outer action's `heavy`, which asks its agent or names the work on its load's progress line.
-    heavy: meta?.internal === true && typeof meta?.heavy === 'function' ? meta.heavy : null,
+    // A required action's is the action's that requires it, whose go-ahead covered the whole run.
+    heavy: chained !== null ? chained.heavy : meta?.internal === true && typeof meta?.heavy === 'function' ? meta.heavy : null,
     internal: meta?.internal === true,
+    // The run of required actions this dispatch is part of (`{id, of}`), or null: a required
+    // action's from its start, the outer action's once it is known to require one.
+    chain: chained?.record ?? null,
   };
 }
 
@@ -193,22 +236,43 @@ function optionalText(value, label) {
  * @param {{catalog: ReturnType<typeof import('./catalog.js').createActionCatalog>}} options
  */
 export function createActionDispatcher({ catalog }) {
-  const handlers = new Map();
+  /** type → its implementation (`provide`): {handler, requires, plan, prepare}, the last three null when not given. */
+  const implementations = new Map();
   /**
    * In-flight dispatches: {definition, domains:Set, done:Promise, controller,
-   * applying}; `applying` once its before-values are kept and its handler runs.
+   * applying}; `applying` once its before-values are kept and its handler
+   * runs. An action that prepares is in flight while what it requires is
+   * read and while it plans (over the domains it reads or touches), and again
+   * while it lands; never while it prepares.
    */
   const inFlight = new Set();
   /**
    * Every dispatch from the moment it is made until it ends, reads included:
-   * {meta, controller, asking}; what `stop` reaches and `idle` waits
-   * for. `asking`: how many of the person's answers it waits for now (asked
-   * at its start, by its implementation, or about heavy work an internal
-   * dispatch it runs finds: `askConfirmer`).
+   * {definition, meta, controller, asking, preparing, requiring, planned};
+   * what `stop` reaches and `idle` waits for. `asking`: how many of the
+   * person's answers it waits for now (asked at its start, by its
+   * implementation, or about heavy work an internal dispatch it runs finds:
+   * `askConfirmer`). `preparing`: its long work runs now, holding no state.
+   * `requiring`: the dispatch of the action it requires that it waits for
+   * now, or null. `planned`: for an action that prepares, from its plan
+   * until it lands, the recorder that took its reading (`{recorder}`), else
+   * null.
    */
   const running = new Set();
-  /** Wakes each `idle` waiting now: a dispatch ended, or the person was asked or answered. */
+  /** How many chains of required actions this dispatcher has named (`meta.chain.id`). */
+  let chains = 0;
+  /** Wakes each `idle` and `whenPrepared` waiting now: a dispatch ended, the person was asked or answered, long work began or ended. */
   const idleWaiters = new Set();
+  /**
+   * Whether a dispatch is under way with work that holds or may hold state:
+   * not one waiting for the person, nor one whose long work runs
+   * (`preparing`), nor one waiting for a required action that is in either
+   * (`idle`).
+   */
+  function busy(work) {
+    if (work.asking > 0 || work.preparing) return false;
+    return work.requiring === null || busy(work.requiring);
+  }
   function runningChanged() {
     const waiters = [...idleWaiters];
     idleWaiters.clear();
@@ -443,13 +507,22 @@ export function createActionDispatcher({ catalog }) {
    *   `agent/bridge/mcp-content.js` `UNRECORDED_NOTES` tells an agent), null when it made one or is no change (a read, a
    *   move of the history, a dataset opened, an act outside the state)
    */
-  async function dispatch(type, params = {}, meta = {}) {
+  function dispatch(type, params = {}, meta = {}) {
+    return run(type, params, meta, null);
+  }
+
+  /**
+   * One dispatch: a caller's (`chained` null), or that of an action another
+   * one requires (`requireFirst`: `{record, heavy, work}`, the chain it is
+   * one run of, the outer action's `ctx.heavy` and its dispatch).
+   */
+  async function run(type, params, meta, chained) {
     if (retired !== null) throw retired;
     const definition = catalog.check(type, params);
-    const exactMeta = requireMeta(meta);
+    const exactMeta = requireMeta(meta, chained);
     const exactParams = withDefaults(definition.params, params);
-    const handler = handlers.get(type);
-    if (handler === undefined) {
+    const implementation = implementations.get(type);
+    if (implementation === undefined) {
       throw new ActionRefused(`"${definition.title}" is not available on this page yet`, {
         code: 'unavailable', type,
       });
@@ -459,16 +532,19 @@ export function createActionDispatcher({ catalog }) {
     // waits at the gate, as while it runs; so does its caller's signal.
     const controller = new AbortController();
     const { signal } = controller;
-    const work = { meta: exactMeta, controller, asking: 0 };
+    const work = { definition, meta: exactMeta, controller, asking: 0, preparing: false, requiring: null, planned: null };
     running.add(work);
+    if (chained !== null) chained.work.requiring = work;
     const removeOuter = onAbort(exactMeta.signal, () => controller.abort(exactMeta.signal.reason));
     const confirm = askerFor(definition, exactParams, exactMeta, signal, work);
     const confirmLink = linkAskerFor(definition, exactParams, exactMeta, signal, work);
     const confirmReplacing = replaceAskerFor(definition, exactParams, exactMeta, signal, work);
     let started = null;
     const heavy = heavyAskerFor(definition, exactParams, exactMeta, signal, () => started, work);
+    const ctx = { signal, meta: exactMeta, confirm, confirmLink, confirmReplacing, heavy, ongoing: ongoingFor(exactMeta) };
     try {
-      started = await awaitWithSignal(confirmIfNeeded(definition, exactParams, exactMeta, { signal, work }), signal);
+      // An action another one requires runs under that one's go-ahead, which was asked with the whole run's estimate.
+      if (chained === null) started = await awaitWithSignal(confirmIfNeeded(definition, exactParams, exactMeta, { signal, work }), signal);
       if (isSteplessEffect(definition.effect)) {
         // A read, a move of the history (undo, redo, a jump), another
         // dataset opened or an act outside the state (a file written, a
@@ -483,8 +559,8 @@ export function createActionDispatcher({ catalog }) {
           // changes nothing, so nothing waits for it); a move of the history,
           // an opening, an act outside the state and a control end when their
           // implementation does, with what they did.
-          const running = handler(exactParams, { signal, meta: exactMeta, confirm, confirmLink, confirmReplacing, heavy, ongoing: ongoingFor(exactMeta) });
-          const outcome = await (definition.effect === 'read' ? awaitWithSignal(running, signal) : running);
+          const answering = implementation.handler(exactParams, ctx);
+          const outcome = await (definition.effect === 'read' ? awaitWithSignal(answering, signal) : answering);
           emit({ kind: 'done', type, params: exactParams, meta: exactMeta, step: null, outcome });
           return { outcome: outcome ?? null, step: null, unrecorded: null };
         } catch (error) {
@@ -492,18 +568,171 @@ export function createActionDispatcher({ catalog }) {
           throw error;
         }
       }
+      if (implementation.requires !== null) await requireFirst(definition, exactParams, exactMeta, implementation, controller, work, heavy);
+      if (definition.prepares) return await applyPrepared(definition, exactParams, exactMeta, implementation, controller, work, ctx);
       if (!exactMeta.internal) await awaitWithSignal(gate(), signal);
       throwIfAborted(signal);
-      return await apply(definition, exactParams, exactMeta, handler, controller, { confirm, confirmLink, confirmReplacing, heavy });
+      return await apply(definition, exactParams, exactMeta, implementation.handler, controller, ctx);
     } finally {
       removeOuter();
+      if (chained !== null && chained.work.requiring === work) chained.work.requiring = null;
       running.delete(work);
       runningChanged();
     }
   }
 
-  /** Apply a change (after its go-ahead and the gate): in order with the others on its domains, recorded as a step. */
-  async function apply(definition, exactParams, exactMeta, handler, controller, { confirm, confirmLink, confirmReplacing, heavy }) {
+  /**
+   * Run `task` in order with the actions on the domains `definition` reads
+   * or touches, behind the gate (an internal dispatch runs inside the
+   * history's own operation, which holds it): what an action reads of the
+   * state before its long work, taken from one state. A move of the history
+   * waits for it as for any action in flight, and it for a move. `announce`
+   * is called once it is in flight.
+   */
+  async function ordered(definition, exactMeta, controller, task, announce = null) {
+    const { signal } = controller;
+    if (!exactMeta.internal) await awaitWithSignal(gate(), signal);
+    throwIfAborted(signal);
+    const domains = new Set([...definition.touches, ...definition.reads.filter(input => input !== 'history')]);
+    const waits = overlapping(domains);
+    const { promise: done, resolve: settle } = promiseWithResolvers();
+    const entry = { definition, domains, controller, applying: false, done };
+    inFlight.add(entry);
+    try {
+      announce?.();
+      await Promise.all(waits);
+      throwIfAborted(signal);
+      const result = await task();
+      // Stopped while it read, by a task that went on to its end: it ends as its cancellation all the same.
+      throwIfAborted(signal);
+      return result;
+    } finally {
+      inFlight.delete(entry);
+      settle();
+    }
+  }
+
+  /**
+   * Do first what `definition` requires (its implementation's `requires`,
+   * read in order): each action as a dispatch of its own, one after the
+   * other, for the same origin, agent and turn and under this dispatch's
+   * signal, never asked about again and never a replayed step (a replay that
+   * meets a requirement its source did not have records a step of its own).
+   * This dispatch and theirs name the chain from here on (`meta.chain`). A
+   * requirement is a change the history can undo (it records a step and asks
+   * about nothing), or the go-ahead given for the outer action would cover
+   * what it cannot take back.
+   */
+  async function requireFirst(definition, exactParams, exactMeta, implementation, controller, work, heavy) {
+    const { signal } = controller;
+    const needed = await ordered(definition, exactMeta, controller, () => implementation.requires(exactParams, { signal, meta: exactMeta }));
+    if (!Array.isArray(needed)) throw new TypeError(`What "${definition.type}" requires is a list of actions, each {type, params}`);
+    if (needed.length === 0) return;
+    const requirements = needed.map(each => {
+      if (each === null || typeof each !== 'object' || typeof each.type !== 'string' || !catalog.has(each.type)) {
+        throw new TypeError(`"${definition.type}" requires ${JSON.stringify(each?.type ?? each)}, which is no action`);
+      }
+      const required = catalog.get(each.type);
+      if (isSteplessEffect(required.effect) || required.confirm !== null) {
+        throw new TypeError(`"${definition.type}" requires "${required.type}", which is not a change the history can undo: a required action records a step and asks about nothing`);
+      }
+      return { required, params: each.params ?? {} };
+    });
+    // A step applied again in place (a deleted step's dependant) is written into its own record:
+    // an action it would need first has no place before it, so it no longer applies there.
+    if (exactMeta.rewrite !== null) {
+      throw new ActionRefused(`${definition.title} needs ${requirements[0].required.title} first, and a step applied again in its place cannot add a step before it`, {
+        code: 'requirement-missing', type: definition.type,
+      });
+    }
+    const record = exactMeta.chain ?? Object.freeze({ id: `chain-${++chains}`, of: definition.type });
+    exactMeta.chain = record;
+    // From its first required action on it is planned work of this recorder's history, between two of them too:
+    // a dataset or a history replaced then ends the whole of it (`setRecorder`, `closePlanned`).
+    work.planned = { recorder };
+    for (const { required, params } of requirements) {
+      throwIfAborted(signal);
+      try {
+        await run(required.type, params, { ...exactMeta, signal, replayOf: null }, { record, heavy, work });
+      } catch (error) {
+        if (isCancellation(error)) throw error;
+        const reason = error instanceof ActionRefused ? error.marked : (error?.message || String(error));
+        const refusal = new ActionRefused(`${definition.title} needs ${required.title} first, which was not done: ${reason}`, {
+          code: 'requirement-failed', type: definition.type, missing: error instanceof ActionRefused ? error.missing : null,
+        });
+        refusal.cause = error;
+        throw refusal;
+      }
+    }
+    // What it required is done: its own stages say from here whether it is planned work (an action that
+    // prepares is, from its plan, which follows at once; one that applies at once never is).
+    work.planned = null;
+  }
+
+  /**
+   * Apply an action that prepares (after its go-ahead and what it
+   * requires): plan in order, prepare outside every order, then land as any
+   * change is applied. The recorder that took the reading is the one the
+   * landing is recorded by: when another dataset's history takes its place
+   * meanwhile, the result belongs to a dataset no longer shown, and the
+   * action ends as a cancellation there and then (`setRecorder`), its work
+   * stopped, having changed nothing.
+   */
+  async function applyPrepared(definition, exactParams, exactMeta, implementation, controller, work, ctx) {
+    const { type } = definition;
+    const { signal } = controller;
+    const recording = recorder;
+    let reading = null;
+    let announced = false;
+    work.planned = { recorder: recording };
+    try {
+      let planned;
+      let prepared;
+      try {
+        planned = await ordered(definition, exactMeta, controller, async () => {
+          reading = recording === null ? null : await recording.reading({ definition, params: exactParams, meta: exactMeta });
+          const answer = await implementation.plan(exactParams, ctx);
+          if (reading !== null && answer?.reads !== undefined) reading.narrow(answer.reads);
+          return answer;
+        }, () => {
+          announced = true;
+          emit({ kind: 'start', type, params: exactParams, meta: exactMeta });
+        });
+        work.preparing = true;
+        runningChanged();
+        try {
+          // Stopped, it ends at once wherever its implementation is: it holds no state, so nothing waits for it.
+          prepared = await awaitWithSignal(Promise.resolve().then(() => implementation.prepare(planned, { signal, meta: exactMeta, heavy: ctx.heavy })), signal);
+        } finally {
+          work.preparing = false;
+          runningChanged();
+        }
+        if (!exactMeta.internal) await awaitWithSignal(gate(), signal);
+        throwIfAborted(signal);
+        if (retired !== null) throw retired;
+        if (recorder !== recording) throw cancelled('closed', 'The dataset this was started on is no longer the one shown.');
+      } catch (error) {
+        const reason = retired ?? error;
+        if (announced) emit({ kind: 'failed', type, params: exactParams, meta: exactMeta, error: reason });
+        throw reason;
+      }
+      // From here it is a change being applied: the recorder that began recording it is told how it ended.
+      work.planned = null;
+      return await apply(definition, exactParams, exactMeta, implementation.handler, controller, { ...ctx, planned, prepared }, { reading, recording, announced: true });
+    } finally {
+      work.planned = null;
+      // Recorded in its step, or never used: either way the history no longer holds its inputs for it.
+      if (reading !== null) recording.release(reading);
+    }
+  }
+
+  /**
+   * Apply a change (after its go-ahead and the gate): in order with the
+   * others on its domains, recorded as a step. `landing`, for an action that
+   * prepared: the reading its plan took (its step's inputs), the recorder
+   * that took it, and that its start was told already.
+   */
+  async function apply(definition, exactParams, exactMeta, handler, controller, ctx, { reading = null, recording: readingRecorder = null, announced = false } = {}) {
     const { type } = definition;
     if (definition.supersede) {
       for (const entry of inFlight) {
@@ -515,19 +744,19 @@ export function createActionDispatcher({ catalog }) {
     const { promise: done, resolve: settle } = promiseWithResolvers();
     const entry = { definition, domains, controller, applying: false, done };
     inFlight.add(entry);
-    emit({ kind: 'start', type, params: exactParams, meta: exactMeta });
+    if (!announced) emit({ kind: 'start', type, params: exactParams, meta: exactMeta });
     try {
       await Promise.all(waits);
       throwIfAborted(controller.signal);
       // The history that began recording it is the one told how it ended: another dataset opened
       // meanwhile has a history of its own, which never puts back or records the replaced one's
       // change (that history, retired, keeps nothing to put back: its dataset is gone).
-      const recording = recorder;
-      const token = recording === null ? null : await recording.before({ definition, params: exactParams, meta: exactMeta });
+      const recording = reading === null ? recorder : readingRecorder;
+      const token = recording === null ? null : await recording.before({ definition, params: exactParams, meta: exactMeta, reading });
       entry.applying = true;
       let outcome;
       try {
-        outcome = await handler(exactParams, { signal: controller.signal, meta: exactMeta, confirm, confirmLink, confirmReplacing, heavy, ongoing: ongoingFor(exactMeta) });
+        outcome = await handler(exactParams, ctx);
         // Stopped (the person's Stop, the page closing) while it ran, by a
         // handler that went on to its end: it ends as a cancellation all the
         // same and what it changed is put back, so "stopped" never leaves a
@@ -572,7 +801,9 @@ export function createActionDispatcher({ catalog }) {
    * Stop the dispatches whose meta `match` names (every key given must
    * equal: `origin`, `agent`, `turn`): the person's Stop of an agent. Each is
    * aborted with `reason` (a cancellation, `utils/abort.js`) wherever it is:
-   * its estimate, a question to the person, the gate (it never runs), or
+   * its estimate, a question to the person, the gate (it never runs),
+   * what it requires (the required action under way ends with it), its plan
+   * or its long work (it ends at once, nothing changed), or
    * running (a read ends and a change is rolled back, but for one that
    * keeps what it did when stopped, `keepsWhenStopped`). Returns how many
    * were stopped.
@@ -659,22 +890,48 @@ export function createActionDispatcher({ catalog }) {
      * @param {string} type
      * @param {(params: object, ctx: {signal: AbortSignal, meta: object, confirm: (detail: string|null) => Promise<void>,
      *   confirmLink: (address: string) => Promise<void>,
-     *   heavy: (estimate: {ms: number|null, bytes: number|null, what: string}|null) => Promise<void>}) => unknown} handler
+     *   heavy: (estimate: {ms: number|null, bytes: number|null, what: string}|null) => Promise<void>,
+     *   planned?: unknown, prepared?: unknown}) => unknown} handler
      *   `ctx.confirm`: for a `confirmAt: 'handler'` action, ask the person now
      *   (an agent's action only; refused: `ActionRefused` code `declined`);
      *   `ctx.confirmLink`: for an `opensLinks` action, ask before requesting
      *   an address the person has not seen in this tab (an agent's only);
      *   `ctx.heavy`: work found once it runs, asked as heavy work is (an
-     *   agent's action only, unless its start was judged heavy already)
+     *   agent's action only, unless its start was judged heavy already);
+     *   `ctx.planned`, `ctx.prepared`: for an action that prepares, what its
+     *   `plan` and its `prepare` answered
+     * @param {{
+     *   requires?: ((params: object, ctx: {signal: AbortSignal, meta: object}) => (Array<{type: string, params?: object}>|Promise<Array<{type: string, params?: object}>>))|null,
+     *   plan?: ((params: object, ctx: object) => unknown)|null,
+     *   prepare?: ((planned: unknown, ctx: {signal: AbortSignal, meta: object, heavy: Function}) => unknown)|null,
+     * }} [stages] `requires`: the actions to apply first, in order, none when the state has what it
+     *   needs (only for an action that records a step). `plan` and `prepare`: exactly for a
+     *   definition with `prepares`. `plan` takes the handler's `ctx` and reads the state, changing
+     *   nothing; what it answers is handed to `prepare` and the handler as it is, and its `reads`,
+     *   when it has one, names the declared inputs it read (the step records those alone).
+     *   `prepare` does the long work with no state held, and stops when its signal aborts.
      */
-    provide(type, handler) {
-      catalog.get(type);
+    provide(type, handler, { requires = null, plan = null, prepare = null } = {}) {
+      const definition = catalog.get(type);
       if (typeof handler !== 'function') throw new TypeError(`Action "${type}" handler must be a function`);
-      if (handlers.has(type)) throw new Error(`Action "${type}" already has an implementation`);
-      handlers.set(type, handler);
-      return () => { if (handlers.get(type) === handler) handlers.delete(type); };
+      for (const [name, stage] of Object.entries({ requires, plan, prepare })) {
+        if (stage !== null && typeof stage !== 'function') throw new TypeError(`Action "${type}" ${name} must be a function`);
+      }
+      if (!definition.prepares && (plan !== null || prepare !== null)) {
+        throw new TypeError(`Action "${type}" does not prepare its result (its definition has no prepares), so it has no plan or prepare`);
+      }
+      if (definition.prepares && (plan === null || prepare === null)) {
+        throw new TypeError(`Action "${type}" prepares its result, so its implementation gives both plan and prepare`);
+      }
+      if (requires !== null && isSteplessEffect(definition.effect)) {
+        throw new TypeError(`Action "${type}" records no step, so no action is required first (requires)`);
+      }
+      if (implementations.has(type)) throw new Error(`Action "${type}" already has an implementation`);
+      const implementation = Object.freeze({ handler, requires, plan, prepare });
+      implementations.set(type, implementation);
+      return () => { if (implementations.get(type) === implementation) implementations.delete(type); };
     },
-    provided: type => handlers.has(type),
+    provided: type => implementations.has(type),
     /**
      * What an action of `type` would do, estimated by the owner of its
      * state from what this page measured (`{ms, bytes, what}`: the time it
@@ -693,7 +950,7 @@ export function createActionDispatcher({ catalog }) {
       estimators.set(type, estimator);
       return () => { if (estimators.get(type) === estimator) estimators.delete(type); };
     },
-    unprovided: () => catalog.list().map(d => d.type).filter(type => !handlers.has(type)),
+    unprovided: () => catalog.list().map(d => d.type).filter(type => !implementations.has(type)),
     /**
      * Register how a gesture recorded only once it settles (a camera drag,
      * recorded at its settle) is ended now: `settle()` records its change at
@@ -714,7 +971,35 @@ export function createActionDispatcher({ catalog }) {
     },
     /** The changes running now, oldest first (what a move waits for: "Waiting for …"). */
     running: () => [...inFlight].map(entry => ({ type: entry.definition.type, title: entry.definition.title, applying: entry.applying })),
-    setRecorder(next) { recorder = next; },
+    /** The actions whose long work runs now, holding no state (their `prepare`), oldest first. */
+    preparing: () => [...running].filter(work => work.preparing).map(work => ({ type: work.definition.type, title: work.definition.title })),
+    /**
+     * The history that records from now on (null: none). Work planned under
+     * another recorder and not yet landed belongs to a dataset no longer
+     * shown: it is stopped now (a cancellation of kind `closed`), not left to
+     * run to an end that lands nothing.
+     */
+    setRecorder(next) {
+      recorder = next;
+      for (const work of [...running]) {
+        if (work.planned !== null && work.planned.recorder !== next) cancel(work.controller, 'closed', 'The dataset this was started on is no longer the one shown.');
+      }
+    },
+    /**
+     * End the work planned and not yet landing (an action that prepares,
+     * from its plan, or from the first action it required, until its
+     * result begins to land): what it was planned in is gone. A history
+     * replaced whole calls it (`history.js` `load`): a result planned in
+     * the history before must not land as a step of the one loaded, on a
+     * state it never read. A cancellation of kind `closed`, said by nobody.
+     *
+     * @param {string} words - what went away, as the cancellation says it
+     */
+    closePlanned(words) {
+      for (const work of [...running]) {
+        if (work.planned !== null) cancel(work.controller, 'closed', words);
+      }
+    },
     setConfirmer(next) { confirmer = next; },
     /** @param {() => (Promise<void>|void)} next */
     setGate(next) { gate = next; },
@@ -745,13 +1030,28 @@ export function createActionDispatcher({ catalog }) {
      * is too. One waiting for the person's go-ahead (at its start, from its
      * implementation, for heavy work a dispatch it runs finds) is not, from
      * the moment it waits until the person answers: it waits for a person,
-     * not for work. Judged again whenever a dispatch ends or begins or stops
-     * waiting for the person. What a control's caller waits for (a test, a
-     * host); never awaited inside a dispatch, which would wait for itself
-     * (that waits for `whenApplied`).
+     * not for work. Nor is one whose long work runs (`prepare`), or that
+     * waits for such a required action: that work holds no state, and what
+     * awaits `idle` in the page (the history's `idle`, a step revealed)
+     * would wait minutes for it; `whenPrepared` waits for it. Judged again
+     * whenever a dispatch ends, or begins or stops waiting for the person or
+     * preparing. What a control's caller waits for (a test, a host); never
+     * awaited inside a dispatch, which would wait for itself (that waits for
+     * `whenApplied`).
      */
     async idle() {
-      while ([...running].some(work => work.asking === 0)) {
+      while ([...running].some(busy)) {
+        await new Promise(resolve => idleWaiters.add(resolve));
+      }
+    },
+    /**
+     * Resolves once no dispatch of an action that prepares, and none that
+     * waits for an action it requires, is under way, those made meanwhile
+     * included: every such result has landed or its action has ended. What
+     * a test or a host waits for where `idle` passes long work.
+     */
+    async whenPrepared() {
+      while ([...running].some(work => work.definition.prepares || work.requiring !== null)) {
         await new Promise(resolve => idleWaiters.add(resolve));
       }
     },
