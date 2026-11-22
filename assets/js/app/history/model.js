@@ -54,6 +54,12 @@
  *   a squash, …) with the exact records it replaced (`before`) and made
  *   (`after`), so it can be undone; `purged` once Recently deleted is emptied
  *   of it.
+ * - `StaleStep` (a session file's `stale`): a step whose result no longer
+ *   matches what it read at its tracker's head, with each input that changed
+ *   (`StaleInput`: its cause and the sentence). Staleness is derived from the
+ *   steps' records and the owners' parts (`provenance.js`); a file carries the
+ *   reading the history that wrote it made, for a reader that cannot compare
+ *   values by part (Python, R), and the web app derives it again.
  *
  * **Branch membership is stored.** Each step records the branch it was made
  * on, and the steps of a branch form one chain from its fork step to its tip.
@@ -82,9 +88,10 @@ import { isPlainRecord } from '../../utils/exact-record.js';
 import { formatCountOf } from '../../utils/format-units.js';
 import { plainSentence, quoteName } from '../actions/targets/names.js';
 import { lowerFirst } from '../../utils/text-case.js';
+import { ELEMENT_SLOT_NAMES } from '../../data/anndata/element-slots.js';
 
 /** The version of the description (`historyModelDocument`); bumped with any change to it. */
-export const HISTORY_MODEL_VERSION = 2;
+const HISTORY_MODEL_VERSION = 4;
 
 /** Id forms. A tracker id is `t-` and a lower-case UUID (`createOpaqueId`). */
 export const HISTORY_ID_PATTERNS = Object.freeze({
@@ -105,7 +112,7 @@ export const FIRST_BRANCH_ID = 'b0';
 export const FIRST_BRANCH_NAME = 'Main';
 
 /** A value's content hash (`value-pool.js`): SHA-256, lower-case hex. */
-export const VALUE_HASH_PATTERN = /^[0-9a-f]{64}$/;
+const VALUE_HASH_PATTERN = /^[0-9a-f]{64}$/;
 
 /** The type of the step the history keeps for a change made outside an action. */
 export const OUTSIDE_CHANGE_TYPE = 'history.outside-change';
@@ -147,7 +154,7 @@ export const STEP_STATUSES = Object.freeze(['applied', 'unapplicable']);
 export const TRACKER_START_KINDS = Object.freeze(['opened', 'shown', 'replay', 'import']);
 
 /** The root step's label for each start. */
-export const ROOT_LABELS = Object.freeze({
+const ROOT_LABELS = Object.freeze({
   opened: 'Opened',
   shown: 'Started from the state shown',
   replay: 'Started a replay',
@@ -200,7 +207,7 @@ export const SHARE_CONTENTS = Object.freeze(['history', 'state', 'steps']);
 export const SHARE_RESULTS = Object.freeze(['include', 'recompute']);
 export const SHARE_INTERMEDIATES = Object.freeze(['recompute', 'include']);
 /** What an element of a computed result is to the person: asked for (`final`), or made on the way (`intermediate`). */
-export const COMPUTED_ELEMENT_ROLES = Object.freeze(['final', 'intermediate']);
+const COMPUTED_ELEMENT_ROLES = Object.freeze(['final', 'intermediate']);
 export const SHARE_TIMES = Object.freeze(['exact', 'dates', 'none']);
 export const SHARE_SOURCES = Object.freeze(['full', 'name']);
 
@@ -210,13 +217,18 @@ export const SHARE_SOURCES = Object.freeze(['full', 'name']);
  * graph, an `uns` record), written as its structure says.
  * `column-colors`: a dataset column the session recolored, written with the
  * colors it is shown in (`uns['<column>_colors']`).
+ * `analysis-result`: one analysis result written as scanpy keeps it (a
+ * Marker genes result as `uns['rank_genes_groups']`), recorded in
+ * `uns['cellucid']['analyses']` (`AppliedAnalysis`).
  */
 export const APPLY_ROW_KINDS = Object.freeze([
   'computed', 'user-field', 'highlight', 'column-renamed', 'categories-renamed', 'categories-merged', 'field-deleted',
-  'gene-set', 'column-colors', 'presentation',
+  'gene-set', 'column-colors', 'analysis-result', 'presentation',
 ]);
+/** The analysis results an apply or a copy writes as scanpy keeps them (`AppliedAnalysis.kind`): Marker genes, as `rank_genes_groups`. */
+const APPLIED_ANALYSIS_KINDS = Object.freeze(['markers']);
 export const APPLY_ROW_STATUSES = Object.freeze(['write', 'replace', 'unchanged', 'not-applied']);
-export const APPLY_PACKAGES = Object.freeze(['python', 'r', 'web']);
+const APPLY_PACKAGES = Object.freeze(['python', 'r', 'web']);
 
 export class HistoryModelError extends TypeError {
   constructor(message) {
@@ -256,7 +268,7 @@ export function laneOf(branchId) {
  * inside becomes one space. The same set as JavaScript's `\s`, spelled out so
  * Python and R match it exactly.
  */
-export const NAME_WHITE_SPACE = Object.freeze([
+const NAME_WHITE_SPACE = Object.freeze([
   0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x20, 0xa0, 0x1680, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005,
   0x2006, 0x2007, 0x2008, 0x2009, 0x200a, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000, 0xfeff,
 ]);
@@ -362,7 +374,6 @@ export const HISTORY_SENTENCES = Object.freeze({
   moved: ({ name }) => `The person is now on branch ${quoteName(name)}. Ask before continuing there, or call history_branch_switch.`,
   notAuthor: () => 'Notes are edited by their author; add a reply note instead.',
   notRevertible: ({ domains }) => `Later steps also change ${domains.join(', ')}; use Branch without this step.`,
-  restoreConflict: ({ label }) => `${quoteName(label)} was changed since; it is restored as new objects instead.`,
   noBranch: ({ ref, names }) => `There is no branch ${quoteName(ref)}; the branches are ${quotedList(names)}.`,
   noTracker: ({ ref, names }) => `There is no tracker ${quoteName(ref)}; the trackers are ${quotedList(names)}.`,
   // Said to agents and to a notebook's viewer actions (history_get, viewer.history_get(),
@@ -651,17 +662,17 @@ const RECORDS = {
     },
   },
   CellOrderEmbedding: {
-    description: 'The embedding a cell-order digest is over.',
+    description: 'The stored embedding a cell-order digest is over.',
     fields: {
       key: about(T.text, 'Its obsm key.'),
       columns: about(list(integer(0)), 'Its 0-based columns.'),
     },
   },
   CellOrder: {
-    description: 'The cell-order digest of a dataset (session-context.js).',
+    description: 'The cell-order digest of a dataset (session-context.js): over an embedding the file stores, or, when the data mapping enables none, over the cells\' obs names.',
     fields: {
-      embedding: about(record('CellOrderEmbedding'), 'The embedding it is over.'),
-      dimension: about(integer(1, 3), 'Its dimension.'),
+      embedding: about(nullable(record('CellOrderEmbedding')), 'The embedding it is over; null: over the obs names.'),
+      dimension: about(nullable(integer(1, 3)), 'Its dimension; null: over the obs names.'),
       digest: about(Object.freeze({ type: 'string', pattern: /^[0-9a-f]{16}$/ }), '16 lower-case hex digits.'),
     },
   },
@@ -820,11 +831,11 @@ const RECORDS = {
     fields: { obs: about(list(T.text), 'obs fields.'), var: about(list(T.text), 'Genes.') },
   },
   ComputedElement: {
-    description: 'One element of a computed result a session file names, with its values when the file carries them: on the rows of the result\'s scope (the cells it was computed on, in ascending original position).',
+    description: 'One element of a computed result a session file names, with its values when the file carries them: on the rows of the result\'s scope (the cells it was computed on, in ascending original position); an element of a gene axis on every gene of that axis.',
     fields: {
-      slot: about(oneOf(['obs', 'var', 'obsm', 'varm', 'obsp', 'uns']), 'Where it is in an AnnData.'),
+      slot: about(oneOf(ELEMENT_SLOT_NAMES), 'Where it is in an AnnData (raw.var and raw.varm: the genes of raw.X).'),
       key: about(T.text, 'Its key there.'),
-      modality: about(nullable(T.text), 'The modality a var or varm element is of; null otherwise.'),
+      modality: about(nullable(T.text), 'The modality the element is of (an obs, var, obsm, varm or uns element of one modality\'s computation, under mod/<modality>/); null otherwise.'),
       role: about(oneOf(COMPUTED_ELEMENT_ROLES), 'final: a person asked for it; intermediate: computed on the way.'),
       literals: about(nullable(T.object), 'What it is beside its arrays: its form (column, array, sparse or value) and what that form names (a column\'s kind, categories and order; an array\'s shape; a sparse matrix\'s format and shape; an uns record\'s JSON, an array inside it named {$part, shape} and a sparse matrix {$sparse, format, shape}). Null when the file does not carry its values.'),
       arrays: about(nullable(T.object), 'Its arrays by part (codes, values, mask, indptr, indices, data, or the path of one inside an uns record), each the digest of an array chunk of the file. Null when the file does not carry its values.'),
@@ -845,6 +856,24 @@ const RECORDS = {
       scopes: about(T.object, 'The cells of every scope a recipe of the file names: the scope\'s digest to the digest of an array chunk (a Uint32Array of ascending original positions).'),
     },
   },
+  StaleInput: {
+    description: 'One input a stale step read that changed, as the history that wrote the file told it.',
+    fields: {
+      input: about(oneOf(ACTION_READ_INPUTS), 'The input: a state domain, or history (the branch a kept view of a branch shows).'),
+      cause: about(nullable(id('step')), 'The step since which it is not what the step read (before the step when it changed while the step\'s result was computed); null for history, and when that step is no longer in the history.'),
+      during: about(T.boolean, 'It changed while the step\'s result was computed: its cause comes before the step.'),
+      reason: about(T.text, 'Why, in a sentence, as the web app says it ("Filters changed at step 23 (…).").'),
+    },
+  },
+  StaleStep: {
+    description: 'A step whose result no longer matches what it read, at its tracker\'s head in the file: what the web app\'s history computed when it wrote the file (each input compared by the part its domain\'s owner names), which a reader takes as it is.',
+    fields: {
+      tracker: about(id('tracker'), 'Its tracker.'),
+      step: about(id('step'), 'The step, on the path from the root to the tracker\'s head.'),
+      cause: about(nullable(id('step')), 'The step it is stale from: the earliest of its inputs\' causes; null when none of them is in the history.'),
+      inputs: about(list(record('StaleInput')), 'The inputs that changed, in the order of x-readInputs.'),
+    },
+  },
   Session: {
     description: 'A session file as read: its header and every tracker it holds.',
     fields: {
@@ -860,6 +889,7 @@ const RECORDS = {
       computed: about(record('ComputedCarried'), 'The computed results its values name, with the values it carries of them.'),
       activeTracker: about(id('tracker'), 'The tracker shown.'),
       trackers: about(list(record('Tracker')), 'Its trackers.'),
+      stale: about(list(record('StaleStep')), 'Every step stale at its tracker\'s head, tracker by tracker in the order of trackers, then in path order: the web app\'s reading, written with the file (a reader that cannot compare values by part takes it as it is).'),
     },
   },
   ApplyPlanRow: {
@@ -867,12 +897,12 @@ const RECORDS = {
     fields: {
       kind: about(oneOf(APPLY_ROW_KINDS), 'What it is.'),
       domain: about(oneOf(DOMAIN_IDS), 'The state domain it comes from.'),
-      name: about(T.text, 'The column, gene set or domain it writes or reports; a computed element as slot/key (obsm/X_umap).'),
+      name: about(T.text, 'The column, gene set or domain it writes or reports; a computed element as slot/key (obsm/X_umap), <modality>:slot/key for a modality\'s; an analysis result as uns/<key> (uns/rank_genes_groups).'),
       column: about(nullable(T.text), 'The column a category row is in.'),
       from: about(list(T.text), 'The earlier names (renames, merges).'),
-      cells: about(nullable(integer(0)), 'The cells it marks or labels (a computed element: the cells it was computed on).'),
+      cells: about(nullable(integer(0)), 'The cells it marks or labels; a computed element on an axis (cells or genes): the cells it was computed on; an analysis result: the cells it was computed on.'),
       status: about(oneOf(APPLY_ROW_STATUSES), 'write, replace (an earlier apply\'s column, with overwrite), unchanged (already applied) or not-applied.'),
-      note: about(nullable(T.text), 'Why, when not applied or replaced.'),
+      note: about(nullable(T.text), 'Why, when not applied or replaced; for a computed element or an analysis result written, the cells it was computed on when they are not every cell.'),
     },
   },
   ApplyPlan: {
@@ -902,8 +932,17 @@ const RECORDS = {
   ExpressionValues: {
     description: 'The expression values the genes were shown and analyzed in at a step (its `expression` value: the Data mapping\'s Expression values): the transform asked, which never changes the values an object stores.',
     fields: {
-      normalize: about(T.boolean, 'Each cell scaled to 10,000 total counts (scanpy\'s normalize_total(target_sum=1e4)).'),
+      normalize: about(T.boolean, 'Each cell scaled to the target total (scanpy\'s normalize_total(target_sum=<target>)).'),
       log1p: about(T.boolean, 'Then ln(1 + x) (scanpy\'s log1p); both false: the values as stored.'),
+      target: about(record('ExpressionTarget'), 'The total each cell is scaled to, held while normalize is off.'),
+    },
+  },
+  ExpressionTarget: {
+    description: 'The total normalized values scale each cell to: fixed, 10,000; or the median of the cells\' totals, a number taken when chosen and kept (a state put back onto another subsample keeps it).',
+    fields: {
+      rule: about(oneOf(['fixed', 'median']), 'fixed (10,000) or median.'),
+      sum: about(number(0), 'The total: exactly 10,000 for fixed; for median the median of the cells\' totals above 0, above 0.'),
+      cells: about(nullable(integer(1)), 'The cells a median was taken over (their totals above 0); null for fixed.'),
     },
   },
   Provenance: {
@@ -929,7 +968,23 @@ const RECORDS = {
       id: about(T.hash, 'The SHA-256 of its recipe.'),
       method: about(T.text, 'The method that made it.'),
       recipe: about(T.object, 'Everything its values depend on: the method, its parameters, its inputs, the cells, the seed and the keys.'),
-      keys: about(list(T.text), 'The elements of it the object holds, each as slot/key (obs/leiden, obsm/X_umap).'),
+      keys: about(list(T.text), 'The elements of it the object holds, each as slot/key (obs/leiden, obsm/X_umap, raw.var/highly_variable), <modality>:slot/key for a modality\'s (rna:obsm/X_pca).'),
+    },
+  },
+  AnalysisProvenance: {
+    description: 'The cells an analysis result written into an object was computed on.',
+    fields: {
+      cells: about(integer(0), 'How many cells.'),
+      scope: about(nullable(T.text), 'The digest of the open cells it was computed among (cell-identity.js digest); null when every cell was open.'),
+      gene_sample: about(T.boolean, 'Computed on the cells genes were read for (a cell-major file\'s gene sample).'),
+    },
+  },
+  AppliedAnalysis: {
+    description: 'One analysis result an apply or a copy wrote into an object as scanpy keeps it, recorded in uns[\'cellucid\'][\'analyses\'] (JSON text: a list of these; misc / metadata in R).',
+    fields: {
+      kind: about(oneOf(APPLIED_ANALYSIS_KINDS), 'markers: a Marker genes result, written as scanpy\'s rank_genes_groups.'),
+      key: about(T.text, 'Its key in uns (rank_genes_groups, rank_genes_groups_2, ...).'),
+      provenance: about(record('AnalysisProvenance'), 'The cells it was computed on.'),
     },
   },
   ApplyReport: {
@@ -943,9 +998,6 @@ const RECORDS = {
 };
 for (const definition of Object.values(RECORDS)) Object.freeze(definition.fields);
 Object.freeze(RECORDS);
-
-/** The record names, as the document lists them. */
-export const HISTORY_RECORDS = Object.freeze(Object.keys(RECORDS));
 
 /** A record's field names, in order (what a reader exposes). */
 export function recordFields(name) {
@@ -1017,6 +1069,18 @@ function checkValue(spec, value, path) {
 
 function checkRecord(name, value, path) {
   const { fields } = RECORDS[name];
+  checkFields(name, fields, value, path);
+  NESTED_RULES[name]?.(value, path);
+}
+
+/** The rules of a record kept wherever it is nested, beyond its fields' types. */
+const NESTED_RULES = Object.freeze({
+  CellOrder: (order, path) => {
+    if ((order.embedding === null) !== (order.dimension === null)) fail(`${path} names an embedding and its dimension, or neither (a digest over the obs names)`);
+  },
+});
+
+function checkFields(name, fields, value, path) {
   if (!isPlainRecord(value)) fail(`${path} must be a ${name} record`);
   for (const key of Object.keys(value)) {
     if (!Object.hasOwn(fields, key)) fail(`${path} has an unknown field "${key}"`);
@@ -1555,8 +1619,9 @@ export function validateHistory(history) {
 }
 
 /**
- * Check a session file as read: its header records and every tracker, and
- * that its scope names exactly the trackers it holds.
+ * Check a session file as read: its header records and every tracker, that
+ * its scope names exactly the trackers it holds, and that the stale steps it
+ * names hold on those trackers (`checkStale`).
  *
  * `unreadable` (a reader's list): given, a tracker whose own records
  * or rules this version refuses (`validateTracker`: one another version of
@@ -1620,7 +1685,66 @@ export function validateSession(session, { unreadable = null } = {}) {
   }
   checkScopeHolds(session.scope, trackers);
   validateCarried(session.computed, session.scope);
+  checkStale(session.stale, held, trackers, left);
   return session;
+}
+
+/**
+ * Check the stale steps a file names (`Session.stale`, `StaleStep`) against
+ * its trackers: grouped by tracker in the file's order, each step once and in
+ * path order, applied and on the path to its tracker's head; each input one
+ * the step read, once, in `ACTION_READ_INPUTS` order, with its cause on that
+ * path (before the step exactly when it changed while the step's result was
+ * computed); the step's cause the earliest of them. A tracker this version
+ * left out (`left`) is not checked.
+ *
+ * @param {object[]} stale
+ * @param {string[]} order - the file's tracker ids, in order
+ * @param {object[]} trackers - the trackers read
+ * @param {Set<string>} left - ids of the trackers left out
+ */
+function checkStale(stale, order, trackers, left) {
+  const byId = new Map(trackers.map(tracker => [tracker.id, tracker]));
+  let last = { tracker: -1, depth: -1 };
+  stale.forEach((entry, index) => {
+    const where = `session.stale[${index}]`;
+    const at = order.indexOf(entry.tracker);
+    if (at < 0) fail(`${where} names a tracker the file does not hold ("${entry.tracker}")`);
+    if (at < last.tracker) fail('session.stale lists its trackers in another order than the file holds them');
+    if (left.has(entry.tracker)) {
+      last = { tracker: at, depth: -1 };
+      return;
+    }
+    const tracker = byId.get(entry.tracker);
+    const steps = new Map(tracker.steps.map(step => [step.id, step]));
+    const path = [];
+    for (let step = steps.get(tracker.headId); step !== undefined; step = step.parent === null ? undefined : steps.get(step.parent)) path.unshift(step);
+    const depth = new Map(path.map((step, position) => [step.id, position]));
+    const own = depth.get(entry.step);
+    if (own === undefined) fail(`${where} names step ${entry.step}, which is not on the path to the head of "${tracker.id}"`);
+    if (at === last.tracker && own <= last.depth) fail(`session.stale lists the steps of "${tracker.id}" more than once or out of path order`);
+    last = { tracker: at, depth: own };
+    const step = path[own];
+    if (step.status !== 'applied') fail(`${where} names step ${step.id}, which no longer applies`);
+    if (entry.inputs.length === 0) fail(`${where} names no input that changed`);
+    const ranks = entry.inputs.map(input => ACTION_READ_INPUTS.indexOf(input.input));
+    if (ranks.some((rank, i) => i > 0 && rank <= ranks[i - 1])) fail(`${where} lists its inputs more than once or out of order`);
+    let first = null;
+    for (const input of entry.inputs) {
+      if (!Object.hasOwn(step.reads, input.input)) fail(`${where} names ${input.input}, which step ${step.id} did not read`);
+      if (input.cause === null) {
+        if (input.during) fail(`${where}: ${input.input} changed while the step was computed, so its cause is a step`);
+        continue;
+      }
+      const position = depth.get(input.cause);
+      if (input.input === 'history' || position === undefined || position === own) {
+        fail(`${where}: the cause of ${input.input} is not another step on the path to the head`);
+      }
+      if ((position < own) !== input.during) fail(`${where}: ${input.input}'s cause comes ${input.during ? 'after' : 'before'} the step`);
+      if (first === null || position < depth.get(first)) first = input.cause;
+    }
+    if (entry.cause !== first) fail(`${where}'s cause must be the earliest of its inputs' causes`);
+  });
 }
 
 /**
@@ -1692,7 +1816,7 @@ function checkScopeHolds(scope, trackers) {
 }
 
 /**
- * Check one record of the model by its name (`HISTORY_RECORDS`), with its
+ * Check one record of the model by its name (a name of the document's `$defs`), with its
  * own rules where it has them (a step's, a turn's, a note's, a journal
  * entry's; a tracker's whole tree with `validateTracker`).
  * @param {string} name
@@ -1889,6 +2013,7 @@ const INVARIANTS = Object.freeze({
     'carried is empty but for cause steps.',
   ],
   Pause: ['by is not empty and names each author once.'],
+  CellOrder: ['embedding and dimension are both set (a digest over a stored embedding) or both null (over the obs names).'],
   Patch: ['memberships run from an earlier step to a later one, one per group.'],
   JournalEntry: [
     'before and after are set exactly until it is purged, and replace the same tracker fields.',
@@ -1939,6 +2064,13 @@ const INVARIANTS = Object.freeze({
     'What scope leaves out is not held: no conversation without chats, no journal without journal, no note or bookmark without notes.',
     'scope.content steps has results recompute.',
     'scope.content state holds one tracker of one branch: the root and one squashed step (cause share), shown, with no turn, group, note, journal or conversation, and names nobody (every by the person or the opening).',
+    'stale names steps of its trackers, tracker by tracker in their order, each once, in path order.',
+  ],
+  StaleStep: [
+    'step is an applied step on the path from its tracker\'s root to its head.',
+    'inputs is not empty; each is an input the step read (a key of its reads), once, in the order of x-readInputs.',
+    'Each input\'s cause is null or a step on that path other than the step: before it exactly when during, else after it; history\'s is null and never during.',
+    'cause is the input cause that comes first on the path, or null when every input\'s is.',
   ],
 });
 

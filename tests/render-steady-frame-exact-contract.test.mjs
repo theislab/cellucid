@@ -1,20 +1,52 @@
+/**
+ * A frame that draws the same scene again does only what changed: an
+ * unchanged pane renormalizes no frustum and collects no leaves, the viewer
+ * asks the renderer for no stats record, a grid scissors once a frame, the
+ * page's titles and labels are written only when what they show moved, every
+ * pane of a frame pulses its highlights to one clock, and a kept view's
+ * centroids go up once. Driven on the real viewer (`helpers/viewer-in-node.mjs`).
+ * That a frame makes no array is `render-hot-path-allocation-contract`'s.
+ */
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 
 import {
   HighPerfRenderer,
 } from '../assets/js/rendering/high-perf-renderer.js';
+import { HighlightTools } from '../assets/js/rendering/highlight-renderer.js';
 import {
   centroidSnapshotBufferOwnsData,
 } from '../assets/js/rendering/viewer.js';
+import { viewerInNode } from './helpers/viewer-in-node.mjs';
+import { WEBGL2_CONSTANTS as GL } from './helpers/fake-webgl2.mjs';
 
-function extractSourceRange(source, startMarker, endMarker) {
-  const start = source.indexOf(startMarker);
-  const end = source.indexOf(endMarker, start + startMarker.length);
-  assert.notEqual(start, -1, `missing source marker: ${startMarker}`);
-  assert.notEqual(end, -1, `missing source marker: ${endMarker}`);
-  return source.slice(start, end);
+/** Count the calls of a prototype's method for the rest of the test. */
+function counting(t, prototype, method) {
+  const own = prototype[method];
+  assert.equal(typeof own, 'function', `${method} is a method`);
+  const counted = { calls: 0, results: [], args: [] };
+  prototype[method] = function (...args) {
+    counted.calls += 1;
+    counted.args.push(args);
+    const result = Reflect.apply(own, this, args);
+    counted.results.push(result);
+    return result;
+  };
+  t.after(() => { prototype[method] = own; });
+  return counted;
+}
+
+/** Run frames until the loop asks for none. */
+function settle(harness) {
+  for (let frame = 0; frame < 100 && harness.frame() > 0; frame++);
+  assert.equal(harness.frames.size, 0, 'the loop settles');
+}
+
+/** Turn the orbit camera of the focused view by `radians`. */
+function turn(viewer, radians) {
+  const state = viewer.getCameraState();
+  state.orbit.theta += radians;
+  viewer.setCameraState(state);
 }
 
 function identityMatrix() {
@@ -156,269 +188,217 @@ test('failed frustum extraction cannot publish cache keys', () => {
   );
 });
 
-test('live and snapshot passes hand the caller-owned frustum transition to the draw seam', async () => {
-  const source = await readFile(
-    new URL(
-      '../assets/js/rendering/high-perf-renderer.js',
-      import.meta.url,
-    ),
-    'utf8',
-  );
-  const liveRender = extractSourceRange(source, '  render(params', '  _validateSpatialOwnerOnce(');
-  const snapshotRender = extractSourceRange(source, '  renderWithSnapshot(', '\n  }\n');
-  for (const pass of [liveRender, snapshotRender]) {
-    // The pass computes the transition once and the draw consumes it.
-    assert.match(pass, /frustumChanged = this\._prepareFrustumCache\(/);
-    assert.match(pass, /this\._drawPoints\(\{[\s\S]*?\bfrustumChanged,[\s\S]*?\}\)/);
+
+test('a pane redrawn with its camera unchanged renormalizes no frustum and collects no leaves, live or kept', async t => {
+  const extracted = counting(t, HighPerfRenderer.prototype, 'extractFrustumPlanes');
+  const collected = counting(t, HighPerfRenderer.prototype, '_collectVisibleLeafRuns');
+  const harness = await viewerInNode(t);
+  const { viewer } = harness;
+  harness.publishCells(20_000, 3);
+  viewer.setFrustumCulling(true);
+  harness.keepView();
+  viewer.setViewLayout('grid', 'live');
+  viewer.start();
+  settle(harness);
+  assert.ok(collected.calls > 0, 'the culled panes collected their leaves');
+  const frames = extracted.calls;
+  const leaves = collected.calls;
+  // Both panes draw again (a new point size), their cameras as they were.
+  for (const size of [3, 4, 5]) {
+    viewer.setPointSize(size);
+    harness.frame();
   }
-  // Leaf runs are re-collected only on that transition (or a new tree);
-  // a steady frame reuses the accepted runs and ranges.
-  const draw = HighPerfRenderer.prototype._drawPoints.toString();
-  assert.match(draw, /if \(draw\.frustumChanged \|\| treeChanged\)/);
+  assert.equal(extracted.calls, frames, 'no frustum is renormalized for an unchanged camera');
+  assert.equal(collected.calls, leaves, 'no leaf is collected again');
+  // The cameras are linked: a turn moves both panes, and each collects once.
+  assert.equal(viewer.getCamerasLocked(), true);
+  turn(viewer, 0.2);
+  harness.frame();
+  assert.equal(collected.calls, leaves + 2);
+  assert.equal(extracted.calls, frames + 2);
+  // Unlinked, the focused pane's camera alone turns: it alone collects again.
+  viewer.setCamerasLocked(false);
+  settle(harness);
+  const unlinkedLeaves = collected.calls;
+  const unlinkedFrames = extracted.calls;
+  turn(viewer, 0.2);
+  harness.frame();
+  assert.equal(collected.calls, unlinkedLeaves + 1);
+  assert.equal(extracted.calls, unlinkedFrames + 1);
 });
 
-test('viewer opts out of detached stats records and hot render branches publish scalar stats', async () => {
-  const [viewerSource, rendererSource] = await Promise.all([
-    readFile(
-      new URL('../assets/js/rendering/viewer.js', import.meta.url),
-      'utf8',
-    ),
-    readFile(
-      new URL(
-        '../assets/js/rendering/high-perf-renderer.js',
-        import.meta.url,
-      ),
-      'utf8',
-    ),
-  ]);
-  const singleView = extractSourceRange(
-    viewerSource,
-    'function renderSingleView(',
-    'function setBackground(',
-  );
-  const liveRender = extractSourceRange(
-    rendererSource,
-    '  render(params',
-    '  _validateSpatialOwnerOnce(',
-  );
-  const snapshotRender = extractSourceRange(
-    rendererSource,
-    '  renderWithSnapshot(',
-    '\n  }\n',
-  );
-
-  assert.match(singleView, /hpRenderer\.render\(renderParams,\s*false\)/);
-  assert.match(
-    singleView,
-    /hpRenderer\.renderWithSnapshot\(snapshotBufferId,\s*renderParams,\s*false\)/,
-  );
-  assert.match(liveRender, /returnStats\s*=\s*true/);
-  assert.match(snapshotRender, /returnStats\s*=\s*true/);
-  assert.doesNotMatch(
-    liveRender,
-    /return\s+this\.getStats\(viewId\)/,
-    'viewer-disabled stats must not allocate a detached record',
-  );
-  assert.doesNotMatch(
-    snapshotRender,
-    /return\s+this\.getStats\(viewId\)/,
-    'snapshot panes must honor the same stats opt-out',
-  );
-  assert.doesNotMatch(
-    rendererSource,
-    /this\._updateStats\(viewState,\s*\{/,
-    'draw paths must publish scalar stats without temporary records',
-  );
+test('the viewer asks the renderer for no stats record while it draws its panes', async t => {
+  const stats = counting(t, HighPerfRenderer.prototype, 'getStats');
+  const live = counting(t, HighPerfRenderer.prototype, 'render');
+  const kept = counting(t, HighPerfRenderer.prototype, 'renderWithSnapshot');
+  const harness = await viewerInNode(t);
+  const { viewer } = harness;
+  harness.publishCells(2000, 3);
+  harness.keepView();
+  viewer.setViewLayout('grid', 'live');
+  viewer.start();
+  for (const size of [2, 3, 4]) {
+    viewer.setPointSize(size);
+    harness.frame();
+  }
+  assert.ok(live.calls > 0 && kept.calls > 0, 'both kinds of pane were drawn');
+  assert.equal(stats.calls, 0, 'no detached stats record is made');
+  assert.deepEqual(new Set([...live.results, ...kept.results]), new Set([undefined]));
 });
 
-test('viewer steady-frame shell reuses viewport, flags, titles, axes, and scissor ownership', async () => {
-  const source = await readFile(
-    new URL('../assets/js/rendering/viewer.js', import.meta.url),
-    'utf8',
-  );
-  const renderSource = extractSourceRange(
-    source,
-    'function render(timestamp)',
-    'function renderSingleView(',
-  );
-  const singleView = extractSourceRange(
-    source,
-    'function renderSingleView(',
-    'function setBackground(',
-  );
-  const titleSource = extractSourceRange(
-    source,
-    'function updateViewTitles(',
-    'function repositionViewTitles(',
-  );
-  const axesSource = extractSourceRange(
-    source,
-    'function getFreeflyAxes()',
-    '// Extract camera position and axes',
-  );
-
-  assert.doesNotMatch(
-    renderSource,
-    /\{\s*x:\s*(?:0|col\s*\/\s*cols),\s*y:/,
-    'viewport geometry must be passed as scalars or a stable owner',
-  );
-  assert.doesNotMatch(
-    singleView,
-    /\bgetViewFlags\(/,
-    'internal point/label decisions must not allocate public flag records',
-  );
-  assert.doesNotMatch(
-    titleSource,
-    /\.map\([^)]*=>[^)]*\)\.join\(/s,
-    'static grid frames must not allocate a title-key array/string',
-  );
-  assert.doesNotMatch(
-    axesSource,
-    /return\s*\{\s*forward:/,
-    'free-flight axes must reuse one generation-owned record',
-  );
-
-  const gridLoop = extractSourceRange(
-    renderSource,
-    '// Grid mode: render multiple viewports',
-    '// Aggregate label layer visibility once per frame',
-  );
-  assert.equal(
-    (gridLoop.match(/gl\.enable\(gl\.SCISSOR_TEST\)/g) || []).length,
-    1,
-  );
-  assert.equal(
-    (gridLoop.match(/gl\.disable\(gl\.SCISSOR_TEST\)/g) || []).length,
-    1,
-  );
+test('a grid frame turns the scissor test on once and off once, whatever its panes', async t => {
+  const harness = await viewerInNode(t);
+  const { viewer, context } = harness;
+  harness.publishCells(2000, 3);
+  harness.keepView();
+  harness.keepView('Second');
+  viewer.setViewLayout('grid', 'live');
+  viewer.start();
+  harness.frame();
+  for (const size of [2, 3]) {
+    viewer.setPointSize(size);
+    const from = context.calls.length;
+    const drawsFrom = context.draws.length;
+    harness.frame();
+    const frame = context.calls.slice(from);
+    const scissor = name => frame.filter(([call, capability]) => call === name && capability === GL.SCISSOR_TEST).length;
+    assert.equal(scissor('enable'), 1);
+    assert.equal(scissor('disable'), 1);
+    // Every pane's draws are scissored to their own pane: three of them.
+    const panes = new Set(context.draws.slice(drawsFrom).map(draw => draw.scissor?.join(',')));
+    assert.equal(panes.has(undefined), false, 'nothing a grid draws is outside its pane');
+    assert.equal(panes.size, 3);
+  }
 });
 
-test('unchanged titles and centroid labels skip redundant CSSOM publication', async () => {
-  const source = await readFile(
-    new URL('../assets/js/rendering/viewer.js', import.meta.url),
-    'utf8',
-  );
-  const titleVisibility = extractSourceRange(
-    source,
-    'function hideViewTitles()',
-    'function updateViewTitleActiveState()',
-  );
-  const layerVisibility = extractSourceRange(
-    source,
-    'function updateLabelLayerVisibility()',
-    '/**\n   * Update view title chips',
-  );
-  const labelPositions = extractSourceRange(
-    source,
-    'function updateCentroidLabelPositions(',
-    'function render(timestamp)',
-  );
-
-  assert.match(
-    titleVisibility,
-    /if\s*\([^)]*style\.display\s*!==/s,
-  );
-  assert.match(
-    layerVisibility,
-    /if\s*\([^)]*style\.display\s*!==/s,
-  );
-  assert.match(
-    labelPositions,
-    /centroidLabelPresentation/,
-    'label visibility and coordinates need a per-element presentation cache',
-  );
-  assert.match(
-    labelPositions,
-    /previous\.(?:x|screenX)\s*!==\s*screenX/,
-  );
-  assert.match(
-    labelPositions,
-    /previous\.(?:y|screenY)\s*!==\s*screenY/,
-  );
+test('titles and centroid labels are written to the page only when what they show moved', async t => {
+  const harness = await viewerInNode(t);
+  const { viewer, styleWrites, viewTitleLayer } = harness;
+  harness.publishCells(2000, 3);
+  harness.keepView();
+  viewer.setViewLayout('grid', 'live');
+  const labels = [0.1, -0.2, 0.3].map(x => ({ el: document.createElement('div'), position: [x, 0.05, 0] }));
+  viewer.setCentroidLabels(labels, 'live');
+  viewer.setShowCentroidLabels(true, 'live');
+  viewer.start();
+  settle(harness);
+  // What was written since `from`, named by the element it went to.
+  const written = from => styleWrites.slice(from).map(([element, property, value]) => {
+    const label = labels.findIndex(candidate => candidate.el === element);
+    const owner = label >= 0 ? `label ${label}` : viewTitleLayer.contains(element) ? 'a title' : element.tagName;
+    return `${owner} ${property}=${value}`;
+  });
+  assert.ok(labels.some(label => label.el.style.display === 'block'), 'a label is shown');
+  assert.ok(viewTitleLayer.children.length > 0, 'the grid titles its panes');
+  // The scene draws again with nothing a title or a label shows moved.
+  const before = styleWrites.length;
+  for (const size of [2, 3, 4]) {
+    viewer.setPointSize(size);
+    harness.frame();
+  }
+  assert.deepEqual(written(before), [], 'an unchanged frame writes nothing to the page');
+  // The camera turns: the labels shown move, and nothing else is written.
+  const turned = styleWrites.length;
+  turn(viewer, 0.3);
+  harness.frame();
+  const moved = written(turned);
+  assert.ok(moved.length > 0);
+  for (const write of moved) assert.match(write, /^label \d (left|top|display)=/);
+  // Turned back and drawn twice at rest: written once, then not again.
+  turn(viewer, -0.3);
+  harness.frame();
+  const rest = styleWrites.length;
+  viewer.setPointSize(5);
+  harness.frame();
+  assert.deepEqual(written(rest), []);
 });
 
-test('all panes share one frame phase and highlight success does not allocate failure storage', async () => {
-  const [viewerSource, highlightSource] = await Promise.all([
-    readFile(
-      new URL('../assets/js/rendering/viewer.js', import.meta.url),
-      'utf8',
-    ),
-    readFile(
-      new URL(
-        '../assets/js/rendering/highlight-renderer.js',
-        import.meta.url,
-      ),
-      'utf8',
-    ),
-  ]);
-  const singleView = extractSourceRange(
-    viewerSource,
-    'function renderSingleView(',
-    'function setBackground(',
-  );
-  const drawSource = extractSourceRange(
-    highlightSource,
-    'draw({',
-    '// ============================================================================\n// 2D OVERLAY & HIGHLIGHT TOOLS',
-  );
-
-  assert.match(
-    singleView,
-    /const highlightTime = pinnedHighlightTime \?\? timeSeconds;[\s\S]*highlightTools\.drawHighlights\(renderParams,\s*highlightTime\)/,
-    'the viewer-owned frame timestamp must be shared by every pane',
-  );
-  assert.doesNotMatch(
-    drawSource,
-    /performance\.now\(\)/,
-    'highlight panes must not sample independent clocks',
-  );
-  assert.doesNotMatch(
-    drawSource,
-    /const\s+restorationFailures\s*=\s*\[\]/,
-    'the successful highlight path must not allocate failure-only storage',
-  );
+test('every pane of a frame pulses its highlights to the one frame clock', async t => {
+  const drawn = counting(t, HighlightTools.prototype, 'drawHighlights');
+  // The clock moves on every read, as it does while a frame runs.
+  const harness = await viewerInNode(t, { tick: 0.25 });
+  const { viewer, context } = harness;
+  harness.publishCells(2000, 3);
+  harness.highlightEvery(9);
+  harness.keepView();
+  harness.keepView('Second');
+  viewer.setViewLayout('grid', 'live');
+  viewer.start();
+  harness.frame();
+  for (let frame = 0; frame < 3; frame++) {
+    const from = drawn.calls;
+    const callsFrom = context.calls.length;
+    viewer.setPointSize(2 + frame);
+    harness.frame();
+    const times = drawn.args.slice(from).map(([, time]) => time);
+    assert.equal(times.length, 3, 'each of the three panes draws its highlights');
+    assert.equal(new Set(times).size, 1, 'one time for every pane of the frame');
+    // What reaches the GPU is that one time's pulse phase, in every pane.
+    const phases = context.calls.slice(callsFrom)
+      .filter(([name, location]) => name === 'uniform1f' && location?.name === 'u_time')
+      .map(([, , value]) => value);
+    assert.equal(phases.length, 3);
+    assert.equal(new Set(phases).size, 1);
+    assert.notEqual(phases[0], 0, 'the rings pulse');
+  }
+  // A pinned pulse phase is the time of every pane.
+  viewer.setHighlightAnimationTime(12.5);
+  const from = drawn.calls;
+  viewer.setPointSize(9);
+  harness.frame();
+  assert.deepEqual(drawn.args.slice(from).map(([, time]) => time), [12.5, 12.5, 12.5]);
 });
 
-test('multiview lookup and connectivity draws avoid pane-cadence callbacks and records', async () => {
-  const source = await readFile(
-    new URL('../assets/js/rendering/viewer.js', import.meta.url),
-    'utf8',
-  );
-  const renderSource = extractSourceRange(
-    source,
-    'function render(timestamp)',
-    'function renderSingleView(',
-  );
-  const singleView = extractSourceRange(
-    source,
-    'function renderSingleView(',
-    'function setBackground(',
-  );
-  const edgeDraw = extractSourceRange(
-    source,
-    'function drawConnectivityLines(',
-    'function drawCentroids(',
-  );
-
-  assert.doesNotMatch(renderSource, /_renderAllViews\.find\(/);
-  assert.doesNotMatch(singleView, /snapshotViews\.find\(/);
-  // One reused frame record carries the edge pass's uniforms for every pane.
-  assert.match(source, /const\s+edgeFrame\s*=\s*\{/);
-  assert.match(edgeDraw, /edgeLayer\.draw\(viewId, edgeFrame\)/);
-  assert.doesNotMatch(edgeDraw, /=>|\{\s*mvpMatrix:/, 'no closure or record per pane');
+test('a kept view\'s centroids go up once, and again only when their positions or colors are replaced', async t => {
+  const harness = await viewerInNode(t);
+  const { viewer, context } = harness;
+  harness.publishCells(500, 3);
+  const centroidPositions = new Float32Array([0, 0, 0, 0.5, 0.5, 0.5]);
+  const centroidColors = new Uint8Array(8).fill(180);
+  const colors = new Uint8Array(viewer.getColors());
+  const { id } = viewer.createSnapshotView({
+    cameraState: viewer.getViewCameraState('live'),
+    centroidColors,
+    centroidPositions,
+    colors,
+    dimensionLevel: 3,
+    fieldKey: 'cluster',
+    fieldKind: 'category',
+    label: 'Kept',
+    meta: { filtersText: [] },
+    sourceViewId: 'live',
+    transparency: new Uint8Array(500).fill(1),
+  });
+  viewer.setShowCentroidPoints(true, id);
+  viewer.setViewLayout('grid', 'live');
+  viewer.start();
+  harness.frame();
+  // A frame that changes nothing but the point size uploads nothing at all.
+  const uploads = from => context.calls.slice(from).filter(([name]) => name === 'bufferData' || name === 'bufferSubData').length;
+  const steady = context.calls.length;
+  for (const size of [2, 3, 4]) {
+    viewer.setPointSize(size);
+    harness.frame();
+  }
+  assert.equal(uploads(steady), 0, 'an unchanged kept view uploads no centroid');
+  // Colors of the same values, replaced (with the same positions): another
+  // publication, uploaded once.
+  const replaced = context.calls.length;
+  viewer.updateSnapshotAttributes(id, { centroidPositions, centroidColors: new Uint8Array(centroidColors) });
+  for (const size of [5, 6, 7]) {
+    viewer.setPointSize(size);
+    harness.frame();
+  }
+  assert.ok(uploads(replaced) > 0, 'the replaced colors go up');
+  const after = context.calls.length;
+  for (const size of [8, 9]) {
+    viewer.setPointSize(size);
+    harness.frame();
+  }
+  assert.equal(uploads(after), 0, 'and only once');
 });
 
-
-test('centroid snapshot readiness uses exact position and color owners without hot fingerprints', async () => {
-  const source = await readFile(
-    new URL('../assets/js/rendering/viewer.js', import.meta.url),
-    'utf8',
-  );
-  const readinessSource = extractSourceRange(
-    source,
-    'function centroidBufferNeedsUpdate(',
-    'function drawCentroidsWithSnapshot(',
-  );
+test('a kept centroid buffer is the one published: replaced positions or colors are another publication', () => {
   const positions = new Float32Array(6);
   const colors = new Uint8Array(8);
   const accepted = {
@@ -452,14 +432,5 @@ test('centroid snapshot readiness uses exact position and color owners without h
     ),
     false,
     'color-only replacement must invalidate the VAO certificate',
-  );
-  assert.doesNotMatch(
-    readinessSource,
-    /fingerprint|toFixed|`/,
-    'unchanged snapshot panes must not sample or stringify centroids',
-  );
-  assert.match(
-    readinessSource,
-    /centroidSnapshotBufferOwnsData/,
   );
 });

@@ -19,7 +19,7 @@
 import { defineAction } from '../catalog.js';
 import { formatCountOf } from '../../../utils/format-units.js';
 import { PLAIN_QUOTE, categoryLabel } from '../targets/names.js';
-import { CATEGORY_LABEL, CELLS, COLOR, FIELD, PAGE, TRIMMED_NAME, VISIBLE_CELLS_READS, categoriesWords } from './params.js';
+import { CATEGORY_LABEL, CELLS, COLOR, FIELD, PAGE, TRIMMED_NAME, VISIBLE_CELLS_READS, arraysOfVisibleCells, categoriesWords } from './params.js';
 
 const GROUP = 'Highlights';
 const TOUCHES = Object.freeze(['highlights']);
@@ -278,6 +278,8 @@ export const highlightActions = Object.freeze([
     },
     touches: TOUCHES,
     reads: VISIBLE_CELLS_READS,
+    // The cells the view shows, and what they are read through.
+    names: (params, before) => arraysOfVisibleCells(before),
     rerun: true,
     effect: 'state',
     describe: (params, outcome, quote = PLAIN_QUOTE) => {
@@ -313,6 +315,8 @@ export const highlightActions = Object.freeze([
     },
     touches: TOUCHES,
     reads: VISIBLE_CELLS_READS,
+    // The cells the view shows, and what they are read through.
+    names: (params, before) => arraysOfVisibleCells(before),
     rerun: true,
     effect: 'state',
     describe: (params, outcome, quote = PLAIN_QUOTE) => (

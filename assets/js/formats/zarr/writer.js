@@ -167,7 +167,7 @@ export function encodeV2Chunk(values, { filters, compressor }) {
 }
 
 /** The key of the chunk at `coords` under its array (`0` for a scalar). */
-export function chunkKeyV2(coords) {
+function chunkKeyV2(coords) {
   return coords.length === 0 ? '0' : coords.join('.');
 }
 

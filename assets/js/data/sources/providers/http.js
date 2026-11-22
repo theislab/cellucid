@@ -14,7 +14,7 @@
 import { DataSourceError, DataSourceErrorCode } from '../../data-source.js';
 import { describeRemoteFile } from '../remote-file.js';
 import { folderFormatOfName, storeFolderOfPath, titleOfName } from '../../input-formats.js';
-import { linkIdentity, publicLink } from '../link-credentials.js';
+import { linkIdentity, publicLink } from '../../../formats/io/link-credentials.js';
 
 /**
  * The HTTPS address of a cloud storage URI (`s3://bucket/key`,

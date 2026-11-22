@@ -26,9 +26,9 @@ test('browser CI shards every engine with bounded process generations', async ()
   assert.match(workflow, /schedule:\n\s+- cron: "[^"]+"\n\s+workflow_dispatch:/);
   assert.match(
     workflow,
-    /os: \$\{\{ fromJSON\(\(github\.event_name == 'schedule' \|\| github\.event_name == 'workflow_dispatch'\) && '\["ubuntu-latest", "macos-latest", "windows-latest"\]' \|\| '\["ubuntu-latest"\]'\) \}\}\n\s+browser: \[chromium, firefox, webkit\]\n\s+shard: \["1\/8", "2\/8", "3\/8", "4\/8", "5\/8", "6\/8", "7\/8", "8\/8"\]/,
+    /os: \$\{\{ fromJSON\(\(github\.event_name == 'schedule' \|\| github\.event_name == 'workflow_dispatch'\) && '\["ubuntu-latest", "macos-latest", "windows-latest"\]' \|\| '\["ubuntu-latest"\]'\) \}\}\n\s+browser: \[chromium, firefox, webkit\]\n\s+shard: \["1\/9", "2\/9", "3\/9", "4\/9", "5\/9", "6\/9", "7\/9", "8\/9", "9\/9"\]/,
   );
-  for (const shard of ['1/8', '2/8', '3/8', '4/8', '5/8', '6/8', '7/8', '8/8']) {
+  for (const shard of ['1/9', '2/9', '3/9', '4/9', '5/9', '6/9', '7/9', '8/9', '9/9']) {
     assert.ok(
       workflow.includes(
         `- os: macos-latest\n            browser: webkit\n            shard: "${shard}"`,
@@ -82,11 +82,11 @@ test('browser CI shards every engine with bounded process generations', async ()
   // implementation the cell ran on), not once per shard.
   assert.match(
     workflow,
-    /if: matrix\.browser == 'firefox' && runner\.os == 'Linux' && matrix\.shard == '1\/8'\n\s+run: >-\n\s+xvfb-run --auto-servernum --\n\s+npm run test:browser --\n\s+--project=firefox\n\s+--headed\n\s+tests\/browser\/webgl2-runtime\.spec\.mjs/,
+    /if: matrix\.browser == 'firefox' && runner\.os == 'Linux' && matrix\.shard == '1\/9'\n\s+run: >-\n\s+xvfb-run --auto-servernum --\n\s+npm run test:browser --\n\s+--project=firefox\n\s+--headed\n\s+tests\/browser\/webgl2-runtime\.spec\.mjs/,
   );
   assert.match(
     workflow,
-    /if: \(matrix\.browser != 'firefox' \|\| runner\.os != 'Linux'\) && matrix\.shard == '1\/8'\n\s+run: >-\n\s+npm run test:browser --\n\s+--project=\$\{\{ matrix\.browser \}\}\n\s+tests\/browser\/webgl2-runtime\.spec\.mjs/,
+    /if: \(matrix\.browser != 'firefox' \|\| runner\.os != 'Linux'\) && matrix\.shard == '1\/9'\n\s+run: >-\n\s+npm run test:browser --\n\s+--project=\$\{\{ matrix\.browser \}\}\n\s+tests\/browser\/webgl2-runtime\.spec\.mjs/,
   );
   // A red job keeps the host's picture beside Playwright's: the kernel log
   // on Linux, sockets and memory on Windows, memory and graphics on macOS.
@@ -165,7 +165,7 @@ test('the control walk runs in a job of its own, a share a job, and not in the b
 });
 
 test('the walk\'s shares hold every part exactly once, and are filled by weight', async () => {
-  const { LEFT_OUT, PARTS, WALK_TESTS, readWalkWeights, walkShares } = await import('./browser/helpers/control-walk-parts.mjs');
+  const { LEFT_OUT, PARTS, PART_TESTS, PIECES, WALK_TESTS, readWalkWeights, walkShares } = await import('./browser/helpers/control-walk-parts.mjs');
   const [page, walkFiles] = await Promise.all([
     readFile(new URL('../index.html', import.meta.url), 'utf8'),
     readdir(new URL('./browser/', import.meta.url)),
@@ -179,7 +179,30 @@ test('the walk\'s shares hold every part exactly once, and are filled by weight'
     const leftOut = LEFT_OUT.some(item => item.place === section && item.namePrefix === undefined && item.why);
     assert.ok(PARTS.includes(section) !== leftOut, `${section} is a part of the walk, or is left out whole with a reason`);
   }
-  for (const part of PARTS) assert.ok(WALK_TESTS.includes(part), `${part} is a test of the walk`);
+  // Every part is a test, or is walked in pieces, a test each: each piece
+  // but the last walks the part's controls inside the elements it names,
+  // and the last every control of the part those leave, so each control of
+  // the part is in exactly one piece.
+  for (const part of Object.keys(PIECES)) assert.ok(PARTS.includes(part), `${part}, walked in pieces, is a part of the walk`);
+  for (const part of PARTS) {
+    const tests = PART_TESTS.filter(item => item.part === part);
+    for (const item of tests) assert.ok(WALK_TESTS.includes(item.name), `${item.name} is a test of the walk`);
+    if (PIECES[part] === undefined) {
+      assert.deepEqual(tests.map(item => [item.name, item.within, item.without]), [[part, null, null]], `${part} is one test`);
+      continue;
+    }
+    assert.ok(tests.length > 1, `${part} is walked in more than one piece`);
+    const named = tests.slice(0, -1);
+    const rest = tests.at(-1);
+    for (const item of named) {
+      assert.ok(item.within.length > 0 && item.without === null, `${item.name} walks the controls inside the elements it names`);
+    }
+    const selectors = named.flatMap(item => item.within);
+    assert.equal(new Set(selectors).size, selectors.length, `no element is named by two pieces of ${part}`);
+    assert.equal(rest.within, null, `the last piece of ${part} names no element`);
+    assert.deepEqual(rest.without, selectors, `the last piece of ${part} walks every control of it the other pieces leave`);
+  }
+  assert.equal(new Set(WALK_TESTS).size, WALK_TESTS.length, 'every test of the walk has a name of its own');
 
   /**
    * Each name is in exactly one share, and the shares hold as many tests as

@@ -21,7 +21,7 @@
  * @module ui/modules/community-annotation/consensus-column
  */
 
-import { annotationCategories, annotationKeyable, annotationFieldKey, fieldByAnnotationKey } from '../../../community-annotations/field-names.js';
+import { annotationFieldKey, fieldByAnnotationKey, keyFieldCategories } from '../../../community-annotations/field-names.js';
 import { categoryLabel } from '../../../actions/targets/names.js';
 import { exactLabelForCompare } from '../../../community-annotations/wire-contract.js';
 import { failureDetails, joinFailure, sayFailure } from '../../../../utils/errors.js';
@@ -105,10 +105,9 @@ export function consensusColumnStatus(state, session) {
       out.push({ key: column.key, fieldKey: operation.fieldKey, of: source?.field.key ?? null, stale: false, missing: source === null, changed: 0 });
       continue;
     }
-    const categories = annotationCategories(source.field);
-    // Categories the repository cannot key (`annotationKeyable`): nothing it holds is of them.
-    if (!annotationKeyable(categories)) continue;
-    session.setFieldCategories(operation.fieldKey, categories);
+    // Categories the repository cannot key (`keyFieldCategories`): nothing it holds is of them.
+    const categories = keyFieldCategories(session, source.field, operation.fieldKey);
+    if (categories === null) continue;
     const now = outcomesNow(session, operation.fieldKey, categories, operation.settings);
     const built = new Map(operation.outcomes.map(entry => [entry.category, entry]));
     let changed = 0;
@@ -127,7 +126,7 @@ export function consensusColumnStatus(state, session) {
  * @param {object} deps
  * @param {object} deps.state Visualization state manager.
  * @param {object} deps.session Community annotation session singleton.
- * @param {object} deps.notifications Notification center.
+ * @param {import('../../../../utils/notices.js').NoticeCards} deps.notifications Where its notices are published
  * @param {{dispatch: Function}|null} deps.actions The action dispatcher the column is built through
  *   (the controls' own, injected); null for controls that are not the page's own (they build none).
  * @returns {(readSettings: () => {sourceFieldKey: string|null, columnKey: string, minAnnotators: number, threshold: number}) => Promise<void>}
@@ -180,8 +179,9 @@ export function createConsensusColumnApplier({ state, session, notifications, ac
     const shown = Array.isArray(field?.categories) ? field.categories : [];
     if (!shown.length) return;
     const fieldKey = annotationFieldKey(field);
-    const originalCategories = annotationCategories(field);
-    session.setFieldCategories(fieldKey, originalCategories);
+    // A field the repository cannot key holds no votes to build from.
+    const originalCategories = keyFieldCategories(session, field, fieldKey);
+    if (originalCategories === null) return;
 
     // Read after the column is loaded: the rule in force at that moment.
     const { minAnnotators, threshold } = readSettings();

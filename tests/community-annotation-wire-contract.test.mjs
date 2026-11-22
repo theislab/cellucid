@@ -191,7 +191,7 @@ test('community annotation state preserves every legal prototype-named field and
   }
 
   const settingsOut = session.getAnnotatableConsensusSettingsMap();
-  const datasetsOut = session.getDatasetAccessMap();
+  const datasetsOut = session.getStateSnapshot().datasets;
   assert.equal(Object.getPrototypeOf(settingsOut), Object.prototype);
   assert.equal(Object.getPrototypeOf(datasetsOut), Object.prototype);
   assert.equal(Object.getPrototypeOf(session._categoriesByFieldKey), null);
@@ -813,11 +813,6 @@ test('local suggestion references reject colons before compound vote-key mutatio
       catIdx: 0,
       fromSuggestionId: 'B:C',
     }),
-    () => session.detachLastModerationMerge({
-      fieldKey: 'cell_type',
-      catIdx: 0,
-      intoSuggestionId: 'B:C',
-    }),
   ]) {
     assert.throws(
       mutate,
@@ -892,11 +887,6 @@ test('every session field-key boundary rejects the reserved raw alias atomically
       fieldKey: reserved,
       catIdx: 'Alpha',
       fromSuggestionId: 'from',
-    }),
-    () => session.detachLastModerationMerge({
-      fieldKey: reserved,
-      catIdx: 'Alpha',
-      intoSuggestionId: 'into',
     }),
     () => session.computeConsensus(reserved, 'Alpha'),
   ]) {
@@ -2025,7 +2015,7 @@ test('OAuth callback proves Worker capabilities before exposing its candidate to
   }
 });
 
-test('restored GitHub sessions prove Worker capabilities before token-bearing refresh', async () => {
+test('a restored GitHub session proves the Worker\'s capabilities before its first token-bearing request', async () => {
   const values = new Map([[
     'cellucid:github-app-auth:session',
     '{"expiresAt":4102444800000,"token":"restored-token","user":{"id":42,"login":"researcher"}}',
@@ -2065,16 +2055,16 @@ test('restored GitHub sessions prove Worker capabilities before token-bearing re
       }), { status: 200 });
     }
     return new Response(
-      '{"id":42,"login":"researcher"}',
+      '{"items":[],"nextPage":null}',
       { status: 200 }
     );
   };
   try {
     const auth = new GitHubAuthSession();
-    await auth.fetchUser();
+    await auth.listInstallations();
     assert.deepEqual(requests, [
       { path: '/', authorization: null },
-      { path: '/auth/user', authorization: 'Bearer restored-token' },
+      { path: '/auth/installations', authorization: 'Bearer restored-token' },
     ]);
   } finally {
     globalThis.fetch = previousFetch;
@@ -2359,16 +2349,16 @@ test('GitHub auth generations fence overlapping token adoption and sign-out', as
 
     const changed = [];
     auth.on('changed', (event) => changed.push(event));
-    const refresh = auth.fetchUser();
+    const refresh = auth.listInstallations();
     const refreshRequest = requests.get('token-d');
     auth.signOut();
     assert.equal(
       refreshRequest.signal.aborted,
       true,
-      'sign-out must cancel the current profile transport'
+      'sign-out must cancel the current token-bearing transport'
     );
     refreshRequest.resolve(
-      new Response('{"id":404,"login":"user-d"}', { status: 200 })
+      new Response('{"items":[],"nextPage":null}', { status: 200 })
     );
     await assert.rejects(refresh, {
       code: 'GITHUB_AUTH_SUPERSEDED',
@@ -2427,13 +2417,9 @@ test('candidate authentication exclusively owns its transition generation', asyn
     const auth = new GitHubAuthSession();
     auth._verifiedWorkerOrigin = auth.getWorkerOrigin();
     const adoption = auth._acceptToken('token-b', 28_800);
-    const refresh = auth.fetchUser();
     const discovery = auth.listInstallations();
     const candidateRequest = requests.find(
       (request) => request.path === '/auth/user' && request.token === 'token-b'
-    );
-    const refreshRequest = requests.find(
-      (request) => request.path === '/auth/user' && request.token === 'token-a'
     );
     const discoveryRequest = requests.find(
       (request) =>
@@ -2446,25 +2432,14 @@ test('candidate authentication exclusively owns its transition generation', asyn
     );
     await adoption;
     assert.equal(
-      refreshRequest.signal.aborted,
-      true,
-      'candidate publication must retire prior-account profile work'
-    );
-    assert.equal(
       discoveryRequest.signal.aborted,
       true,
       'candidate publication must retire prior-account discovery work'
     );
 
-    refreshRequest.resolve(
-      new Response('{"id":101,"login":"user-a"}', { status: 200 })
-    );
     discoveryRequest.resolve(
       new Response('{"installations":[]}', { status: 200 })
     );
-    await assert.rejects(refresh, {
-      code: 'GITHUB_AUTH_SUPERSEDED',
-    });
     await assert.rejects(discovery, {
       code: 'GITHUB_AUTH_SUPERSEDED',
     });
@@ -2680,7 +2655,7 @@ test('GitHub auth observes caller cancellation at the final publication boundary
               return {
                 done: false,
                 value: new TextEncoder().encode(
-                  '{"id":101,"login":"renamed-user-a"}'
+                  '{"items":[],"nextPage":null}'
                 ),
               };
             }
@@ -2695,7 +2670,7 @@ test('GitHub auth observes caller cancellation at the final publication boundary
     const auth = new GitHubAuthSession();
     auth._verifiedWorkerOrigin = auth.getWorkerOrigin();
     await assert.rejects(
-      () => auth.fetchUser({ signal: controller.signal }),
+      () => auth.listInstallations({ signal: controller.signal }),
       { name: 'AbortError' }
     );
     assert.equal(auth.getToken(), 'token-a');
@@ -3149,8 +3124,9 @@ test('scope lock keeps one pagehide release listener across scope switches', () 
   };
   const lock = new CommunityAnnotationScopeLock();
   try {
+    let scopeKey = null;
     for (const datasetId of ['first', 'second', 'third', 'first']) {
-      const scopeKey = toCacheScopeKey({
+      scopeKey = toCacheScopeKey({
         datasetId,
         repoRef: 'owner/repo@main',
         userId: 42,
@@ -3158,9 +3134,10 @@ test('scope lock keeps one pagehide release listener across scope switches', () 
       assert.equal(lock.setScopeKey(scopeKey).ok, true);
       assert.equal(listeners.get('pagehide')?.size, 1);
     }
+    assert.equal(lock.isHolding(scopeKey), true);
     const [onPagehide] = listeners.get('pagehide');
     onPagehide();
-    assert.equal(lock.getScopeKey(), null);
+    assert.equal(lock.isHolding(scopeKey), false);
     assert.equal(listeners.get('pagehide').size, 0);
     assert.equal(
       [...localValues.keys()].some(key => key.includes(':lock:')),
@@ -3836,7 +3813,9 @@ test('counts and exported keys have no fixed limit; the 1 MB file bounds them', 
   assert.doesNotThrow(() => assertMergesDocument(merges));
 });
 
-test('GitHub sign-in lasts as long as its token: an expired one is forgotten, and Sign out revokes it at GitHub', async () => {
+test('GitHub sign-in lasts as long as its token: an expired one is forgotten, and Sign out revokes it at GitHub', async t => {
+  // The token's end is the subject: the page's clock and timers are the test's.
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_000_000 });
   const values = new Map();
   const storage = {
     getItem: (key) => values.has(key) ? values.get(key) : null,
@@ -3861,8 +3840,9 @@ test('GitHub sign-in lasts as long as its token: an expired one is forgotten, an
     // A token that reaches its end while the page is open is forgotten then.
     values.set(key, `{"expiresAt":${Date.now() + 40},"token":"short","user":{"id":7,"login":"r"}}`);
     const expiring = new GitHubAuthSession();
-    assert.equal(expiring.getToken(), 'short');
-    await new Promise(resolve => setTimeout(resolve, 80));
+    t.mock.timers.tick(39);
+    assert.equal(expiring.getToken(), 'short', 'kept until its end');
+    t.mock.timers.tick(1);
     assert.equal(expiring.getToken(), null);
     assert.equal(values.has(key), false);
     assert.equal(asked.length, 0, 'an expired token needs no revocation');

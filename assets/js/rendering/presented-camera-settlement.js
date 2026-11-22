@@ -2,12 +2,6 @@ const DEFAULT_SETTLE_MILLISECONDS = 120;
 const MINIMUM_UNCHANGED_FRAMES = 2;
 const MAXIMUM_UNCHANGED_FRAMES = 12;
 
-export const PRESENTED_CAMERA_SETTLEMENT_CONTRACT = Object.freeze({
-  maximumUnchangedFrames: MAXIMUM_UNCHANGED_FRAMES,
-  minimumUnchangedFrames: MINIMUM_UNCHANGED_FRAMES,
-  settleMilliseconds: DEFAULT_SETTLE_MILLISECONDS,
-});
-
 /**
  * Own the changing/settled boundary for camera frames.
  *

@@ -22,7 +22,6 @@
  */
 
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 
 import * as pointSpriteModule from '../assets/js/rendering/point-sprite.js';
@@ -39,27 +38,18 @@ import * as highPerfShaders from '../assets/js/rendering/shaders/high-perf-shade
 import * as centroidShaders from '../assets/js/rendering/shaders/centroid-shaders.js';
 import { drawnPointRadiusCss } from '../assets/js/rendering/picking.js';
 import { createViewportPointDiameter } from '../assets/js/app/ui/modules/figure-export/utils/point-size.js';
+import { rasterizePointsWebgl } from '../assets/js/app/ui/modules/figure-export/utils/webgl-point-rasterizer.js';
+import { drawUniforms } from './helpers/fake-webgl2.mjs';
+import { glslFloatFunction } from './helpers/glsl-scalar.mjs';
+import { rasterContexts } from './helpers/raster-in-node.mjs';
 
 const { HP_VS_FULL, HP_VS_HIGHLIGHT, HP_VS_LIGHT } = highPerfShaders;
 const { CENTROID_VS } = centroidShaders;
 
 const SPRITE_SHADERS = Object.freeze({ HP_VS_FULL, HP_VS_LIGHT, HP_VS_HIGHLIGHT, CENTROID_VS });
 
-/** A function of POINT_SPRITE_GLSL as a JavaScript function of eyeDepth and the uniforms. */
-function glslFunction(name) {
-  const body = POINT_SPRITE_GLSL.match(new RegExp(`float ${name}\\(float eyeDepth\\) \\{([\\s\\S]*?)\\n\\}`))[1];
-  const js = body.replaceAll(/\bfloat\s+/g, 'let ');
-  // GLSL's built-ins the body uses.
-  const prelude = `
-    const max = Math.max;
-    const clamp = (x, lo, hi) => Math.min(Math.max(x, lo), hi);
-    const mix = (a, b, t) => a * (1 - t) + b * t;`;
-  // eslint-disable-next-line no-new-func
-  return new Function(
-    'eyeDepth', 'u_pointSize', 'u_pointScale', 'u_sizeAttenuation', 'u_pointSizeMax',
-    `${prelude}\n${js}`,
-  );
-}
+/** `pointSpriteSize` of POINT_SPRITE_GLSL, run on eyeDepth and the uniforms. */
+const glslSpriteSize = glslFloatFunction(POINT_SPRITE_GLSL, 'pointSpriteSize', ['u_pointSize', 'u_pointScale', 'u_sizeAttenuation', 'u_pointSizeMax']);
 
 test('every point vertex shader sizes its sprite with the one shared function', () => {
   for (const [name, source] of Object.entries(SPRITE_SHADERS)) {
@@ -79,7 +69,7 @@ test('every point vertex shader sizes its sprite with the one shared function', 
 });
 
 test('the shaders and the CPU readers size a sprite exactly alike', () => {
-  const glsl = glslFunction('pointSpriteSize');
+  const glsl = glslSpriteSize;
   const pointScale = pointScaleFor(900, Math.PI / 4);
   let compared = 0;
   for (const pointSizeMax of [64, POINT_SPRITE_MAX_PX]) {
@@ -167,12 +157,40 @@ test('no near fade: nothing hides, thins or dithers a cell by its distance from 
   }
 });
 
-test('the figure export raises the cap by its raster scale, every pass that sizes a point sets it', async () => {
-  const source = await readFile(new URL('../assets/js/app/ui/modules/figure-export/utils/webgl-point-rasterizer.js', import.meta.url), 'utf8');
-  assert.match(source, /const scaled = viewerCap \* Math\.max\(1, rasterScale\);/);
-  assert.match(source, /exportPointSizeMax\(gl, renderState\.pointSizeMax, s\)/);
-  const sizeSetters = source.match(/u\('u_pointSize'\)|hu\('u_pointSize'\)/g) ?? [];
-  const capSetters = source.match(/u\('u_pointSizeMax'\)|hu\('u_pointSizeMax'\)/g) ?? [];
-  assert.equal(capSetters.length, sizeSetters.length, `${sizeSetters.length} passes set a point size, ${capSetters.length} the cap`);
-  assert.match(source, /hu\('u_gpuPointSizeMax'\)/);
+test('the figure export raises the cap by its raster scale, and every pass that sizes a point sets it', () => {
+  const identity = Float32Array.from([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+  const renderState = {
+    antialias: false, cameraPosition: [0, 0, 3], fogColor: [0, 0, 0], fogDensity: 0, fogFar: 3.5, fogNear: 2.5,
+    fov: 1, lightDir: [0, 0, 1], lightingStrength: 0, modelMatrix: identity, mvpMatrix: identity, pointSize: 4,
+    pointSizeMax: POINT_SPRITE_MAX_PX, projectionMatrix: identity, shaderQuality: 'full', sizeAttenuation: 1,
+    viewMatrix: identity, viewportHeight: 100, viewportWidth: 100,
+  };
+  const cells = 6;
+  const positions = Float32Array.from({ length: cells * 3 }, (_value, index) => (index % 3 === 2 ? 0 : (index % 5) / 10 - 0.2));
+  // The fake GPU draws points up to 1,024 px (`ALIASED_POINT_SIZE_RANGE`).
+  for (const [outputPx, cap] of [[100, 160], [200, 320], [1000, 1024]]) {
+    const from = rasterContexts.at(-1)?.calls.length ?? 0;
+    const frame = rasterizePointsWebgl({
+      positions,
+      dimension: 3,
+      colors: new Uint8Array(cells * 4).fill(200),
+      highlightArray: Uint8Array.from([255, 0, 0, 255, 0, 0]),
+      renderState,
+      outputWidthPx: outputPx,
+      outputHeightPx: outputPx,
+      viewRect01: { x: 0, y: 0, width: 1, height: 1 },
+      pointSizePx: 4,
+    });
+    frame.close();
+    const draws = drawUniforms(rasterContexts.at(-1), from);
+    const sized = draws.filter(draw => draw.values.has('u_pointSize'));
+    assert.ok(sized.length >= 2, `${outputPx} px: the cells and the highlight are drawn`);
+    for (const draw of sized) {
+      assert.deepEqual(draw.values.get('u_pointSizeMax'), [cap], `${outputPx} px: a pass that sizes a point sets the cap`);
+    }
+    // The highlight ring is bounded by the GPU alone.
+    const ring = sized.filter(draw => draw.values.has('u_gpuPointSizeMax'));
+    assert.equal(ring.length, 1, `${outputPx} px: one highlight pass`);
+    assert.deepEqual(ring[0].values.get('u_gpuPointSizeMax'), [1024]);
+  }
 });

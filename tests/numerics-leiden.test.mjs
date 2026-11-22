@@ -28,7 +28,7 @@ import { exampleGraph } from '../assets/js/numerics/programs/graph-input.js';
 import { LEIDEN } from '../assets/js/numerics/programs/leiden.js';
 import { NEIGHBOR_EXACT } from '../assets/js/numerics/programs/neighbor-exact.js';
 import { makeStream } from '../assets/js/numerics/rng.js';
-import { twin } from '../assets/js/numerics/wasm/neighbors-twin.js';
+import { twin } from './helpers/neighbors-twin.mjs';
 import { adjustedRand, graphOfEdges, inducedGraph, modularityOf } from './helpers/cluster-quality.mjs';
 import { assertCostsRise, costOf, graphReference, unpacked } from './helpers/numerics-fixtures.mjs';
 

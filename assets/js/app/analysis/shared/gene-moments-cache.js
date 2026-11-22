@@ -56,14 +56,16 @@ export function geneMomentsFor(generation, matrix = 'mapped') {
 /**
  * The key moments are kept under for the mapped matrix's values a run reads:
  * as stored, or in the expression transform (`data/expression-transform.js`
- * `valuesRecord`: normalized by the cells' totals from one source, log1p).
+ * `valuesRecord`: normalized by the cells' totals from one source to its
+ * target's total, log1p), so the moments of two targets never mix.
  *
- * @param {{normalize: boolean, log1p: boolean, totals: string|null}|null} values
+ * @param {import('../../../data/expression-transform.js').ValuesRecord|null} values
  * @returns {string}
  */
 export function momentsMatrixOf(values) {
   if (values === null) return 'mapped';
-  return `mapped${values.normalize ? ` normalized by ${values.totals}` : ''}${values.log1p ? ' log1p' : ''}`;
+  const normalized = values.normalize ? ` normalized by ${values.totals} to ${String(values.target?.sum)}` : '';
+  return `mapped${normalized}${values.log1p ? ' log1p' : ''}`;
 }
 
 /** Mean of a gene's finite values over every cell. */

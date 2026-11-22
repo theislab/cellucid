@@ -15,7 +15,18 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { createSelectField } from '../assets/js/app/analysis/shared/dom-utils.js';
+import { createField, createSelect } from '../assets/js/app/ui/components/controls.js';
+import { createDomId } from '../assets/js/app/utils/dom-id.js';
+
+/** A labeled select as an analysis form builds one from the kit: its id unique per call, an (i) when `tip` names one. */
+function createSelectField({ label, name, options, tip, className }) {
+  const select = createSelect({
+    name,
+    id: createDomId(`form-select-${name}`),
+    options: options.map(option => ({ value: String(option.value), label: option.label, selected: option.selected === true })),
+  });
+  return { root: createField({ label, control: select, tip, className }), select };
+}
 
 // =============================================================================
 // Minimal DOM

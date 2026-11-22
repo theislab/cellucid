@@ -186,7 +186,6 @@ async function checkInvariants({ page, history }, label) {
   }
   const tracker = history.active;
   const head = valuesAt(tracker, tracker.headId);
-  assert.deepEqual(history.headHashes(), head, `${label}: the head's values kept equal the plain reading`);
   for (const each of history.allTrackers()) {
     for (const hash of referencedHashes(each)) assert.ok(history.pool.has(hash), `${label}: the pool holds ${hash.slice(0, 8)}`);
     // Every step's before-values are its parent's values (what every move relies on): one walk, values carried down.
@@ -201,7 +200,7 @@ async function checkInvariants({ page, history }, label) {
   }
   // §3.5: the pool holds no value nothing refers to (a merged gesture, an action that changed nothing or a
   // paused change keeps none).
-  const referenced = new Set([...Object.values(history.shownHashes()), ...Object.values(history.headHashes())]);
+  const referenced = new Set([...Object.values(history.shownHashes()), ...Object.values(head)]);
   for (const each of history.allTrackers()) referencedHashes(each, referenced);
   const loose = history.pool.hashes().filter(hash => !referenced.has(hash));
   assert.deepEqual(loose, [], `${label}: the pool keeps only values something refers to`);

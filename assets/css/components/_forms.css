@@ -115,6 +115,21 @@
    per axis, Add columns -- opens under the row from its dimension button.
    An unchecked row is "not offered", not deleted, so its name is not struck
    through. */
+/* Expression values: the target under Normalize, and a median's line with its Retake. */
+.expression-values-target {
+  align-self: flex-start;
+}
+
+.expression-values-median-row {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+}
+
+.expression-values-median-row > .expression-values-retake[hidden] {
+  display: none;
+}
+
 .data-mapping-row {
   flex-direction: column;
   align-items: stretch;

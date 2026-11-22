@@ -5,7 +5,7 @@
  * (`data/expression-transform.js`) where the task enters a thread, before
  * its kernel sees them.
  *
- * A run that normalizes holds its per-cell factors (`10⁴ / t`, one Float32
+ * A run that normalizes holds its per-cell factors (`sum / t`, one Float32
  * a position of the genes it sends: every open cell, or a cell subset's
  * positions) in every thread by id (`withCellScale`, `setCellScale`); a
  * task whose genes are delivered names the run's values (`payload.transform`:
@@ -19,19 +19,21 @@
  * @module analysis/operations/task-values
  */
 
-import { isRawValues, transformBlock, transformColumn } from '../../../data/expression-transform.js';
+import { factorsOfCells, isRawValues, transformBlock, transformColumn } from '../../../data/expression-transform.js';
 import { OperationType } from './operations.js';
 
 /**
  * The values a run computes from (`DataLayer.runValues`): the expression
- * transform, the cells' totals when it normalizes (null otherwise), its
- * `key` (`transformKey`) and what a result keeps of them (`record`, null for
+ * transform, the cells' totals and each open cell's factor when it
+ * normalizes (null otherwise; `data/library-sizes.js` `factorsOf`, by the
+ * transform's target), its `key` (`transformKey`, which tells two targets
+ * apart) and what a result keeps of them (`record`, null for
  * the values as stored). Defined here, beside the threads' use of them, so
  * the analysis worker's modules name no module of the page.
  *
  * @typedef {Readonly<{transform: import('../../../data/expression-transform.js').ExpressionTransform,
- *   sizes: import('../../../data/library-sizes.js').LibrarySizes|null, key: string,
- *   record: {normalize: boolean, log1p: boolean, totals: string|null}|null}>} RunValues
+ *   sizes: import('../../../data/library-sizes.js').LibrarySizes|null, factors: Float32Array|null, key: string,
+ *   record: import('../../../data/expression-transform.js').ValuesRecord|null}>} RunValues
  */
 
 /** @type {Map<string, Float32Array>} */
@@ -152,10 +154,7 @@ export async function withCellScale(computeManager, { scale, backend, signal = n
  * @returns {Float32Array|null}
  */
 export function runScale(values, cells = null) {
-  const factors = values?.sizes?.factors ?? null;
+  const factors = values?.factors ?? null;
   if (factors === null || values.transform.normalize !== true) return null;
-  if (cells === null) return factors;
-  const out = new Float32Array(cells.length);
-  for (let p = 0; p < cells.length; p++) out[p] = factors[cells[p]];
-  return out;
+  return cells === null ? factors : factorsOfCells(factors, cells);
 }

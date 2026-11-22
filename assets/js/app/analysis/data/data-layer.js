@@ -36,7 +36,7 @@
 
 import { isContinuousValues } from '../../../data/continuous-values.js';
 import { LRUCache } from '../shared/lru-cache.js';
-import { getNotificationCenter } from '../../notification-center.js';
+import { notices } from '../../../utils/notices.js';
 import { abortReason, throwIfAborted, SharedWork, cancel, onAbort, requireSignalOrNull } from '../../../utils/abort.js';
 import {
   isRestOfPageId,
@@ -60,16 +60,16 @@ import {
 } from '../shared/concurrency-utils.js';
 import { formatDuration, formatCountOf, formatPercent } from '../../../utils/format-units.js';
 import { cellsSteady } from '../../../data/open-cells-work.js';
-import { isCellList } from '../../utils/cell-set.js';
+import { isCellList } from '../../../data/cell-set.js';
 import { registerResidentHolder, residencyBudgetBytes } from '../../../data/memory-budget.js';
 import { failureDetails, joinFailure, sayFailure } from '../../../utils/errors.js';
 import { dispatchFromControl } from '../../actions/control-dispatch.js';
-import { cellLibrarySizes, totalsOfObsField } from '../../../data/library-sizes.js';
+import { cellLibrarySizes, factorsOf, totalsFieldsOf, totalsOfObsField } from '../../../data/library-sizes.js';
 import { expressionMatrixName } from '../../../data/data-mapping.js';
 import {
-  RAW_VALUES, effectiveTransform, factorsOfCells, isRawValues, transformBlock, transformColumn, transformKey, valuesRecord,
+  RAW_VALUES, effectiveTransform, factorsOfCells, isRawValues, transformBlock, transformColumn,
+  transformKey, valuesRecord,
 } from '../../../data/expression-transform.js';
-import { librarySizeFields } from '../../utils/field-roles.js';
 
 // =============================================================================
 // PARALLEL LOADING
@@ -98,12 +98,12 @@ function matrixName(matrix, counts = false) {
 /** @typedef {import('../operations/task-values.js').RunValues} RunValues */
 
 /** The values as stored, as a run's values. */
-export const RAW_RUN_VALUES = Object.freeze({ transform: RAW_VALUES, sizes: null, key: transformKey(RAW_VALUES), record: null });
+const RAW_RUN_VALUES = Object.freeze({ transform: RAW_VALUES, sizes: null, factors: null, key: transformKey(RAW_VALUES), record: null });
 
 /** A gene read from the source in a run's values (null: as stored). */
 function transformedBy(column, values) {
   if (values === null || isRawValues(values.transform)) return column;
-  return transformColumn(column, values.sizes?.factors ?? null, values.transform.log1p);
+  return transformColumn(column, values.factors, values.transform.log1p);
 }
 
 /** Whether the expression menu says `matrix` holds counts. */
@@ -237,7 +237,7 @@ export function excludeMissingCategoricalValues(pageData) {
  * @param {number} cursor - Where the entries were left (`0` to start)
  * @returns {number} Where the entries are left, for the next slice
  */
-export function gatherSparseColumn(column, cellIndices, out, from, to, cursor) {
+function gatherSparseColumn(column, cellIndices, out, from, to, cursor) {
   const { indices, values } = column;
   const entries = indices.length;
   let previous = from > 0 ? cellIndices[from - 1] : -1;
@@ -876,7 +876,7 @@ export class DataLayer {
     this._pageMemberships = new Map();
 
     // Notification center reference
-    this._notifications = enableNotifications ? getNotificationCenter() : null;
+    this._notifications = enableNotifications ? notices : null;
 
     // The memory model counts the page values and page cell lists kept
     // (the `analysisPages` share) and trims them, oldest first, when the
@@ -1792,10 +1792,10 @@ export class DataLayer {
 
   /**
    * The values a run of one "Expression matrix" computes from, fixed for the
-   * run: its transform (`expressionTransformOf`), the cells' totals when it
-   * normalizes (read before any gene: an obs total, else one pass over the
-   * matrix's genes, kept and shared by every run and by the coloring), and
-   * what its result keeps of them (`record`, `valuesRecord`).
+   * run: its transform (`expressionTransformOf`), the cells' totals and
+   * factors when it normalizes (read before any gene: an obs total, else one
+   * pass over the matrix's genes, kept and shared by every run and by the
+   * coloring), and what its result keeps of them (`record`, `valuesRecord`).
    *
    * @param {string} [matrix='mapped']
    * @param {{readTo?: number|null, signal?: AbortSignal|null, owner?: string|null}} [options] -
@@ -1807,7 +1807,13 @@ export class DataLayer {
     const transform = this.expressionTransformOf(matrix);
     if (isRawValues(transform)) return RAW_RUN_VALUES;
     const sizes = transform.normalize ? await this.librarySizes(matrix, { readTo, signal, owner }) : null;
-    return Object.freeze({ transform, sizes, key: transformKey(transform), record: valuesRecord(transform, sizes) });
+    return Object.freeze({
+      transform,
+      sizes,
+      factors: sizes === null ? null : factorsOf(sizes, transform.target.sum),
+      key: transformKey(transform),
+      record: valuesRecord(transform, sizes),
+    });
   }
 
   /** Whether `values` are those a loaded gene of the mapped matrix holds (the transform shown). @private */
@@ -1818,10 +1824,12 @@ export class DataLayer {
 
   /**
    * Each open cell's library size of one "Expression matrix"
-   * (`data/library-sizes.js`): an obs total when the file records one (the
-   * field `uns['cellucid']['totalCounts']` names first), else one pass over
-   * the matrix's genes; computed once per matrix and the cells read, shared
-   * by every run that asks (the mapped matrix's with its shown values,
+   * (`data/library-sizes.js`): for the mapped matrix an obs total when the
+   * file records one (the field `uns['cellucid']['totalCounts']` names
+   * first), else one pass over the matrix's genes; another matrix's always
+   * the pass (`totalsFieldsOf`: no obs field says it is over that matrix);
+   * computed once per matrix and the cells read, shared by every run that
+   * asks (the mapped matrix's with its shown values,
    * `DataState.mappedLibrarySizes`).
    *
    * @param {string} [matrix='mapped']
@@ -1841,15 +1849,16 @@ export class DataLayer {
       const { handle } = await this._openMatrix(expression);
       this._requireCurrentDatasetGeneration(datasetGeneration);
       const cells = readTo ?? (await this.geneCellsOf(matrix))?.cells ?? this.state.pointCount;
-      const obs = this._continuousObs();
+      const { positions, candidates } = this.state.libraryTotalCandidates();
       sizes = await cellLibrarySizes({
         holder: handle,
+        mapped: false,
         pointCount: this.state.pointCount,
         readTo: cells,
         matrixLabel: expressionMatrixName(expression),
         stored: null,
-        candidates: librarySizeFields([...obs.keys()].map(key => ({ key }))),
-        readObs: (key, readSignal) => this._readObsValues(obs, key, readSignal),
+        candidates,
+        readObs: (key, readSignal) => this._readObsValues(positions, key, readSignal),
         geneCount: handle.fields.length,
         readGene: (gene, readSignal) => this.state.readMatrixSparseColumn(handle, gene, { signal: readSignal, priority: 'bulk', owner }),
         readGenesInCells: typeof this.state.readMatrixCellSubset === 'function'
@@ -1863,37 +1872,32 @@ export class DataLayer {
   }
 
   /**
-   * Each open cell's stored total count, from the obs field the file names
-   * (`uns['cellucid']['totalCounts']`) or one named like a total, never from
+   * Each open cell's stored total count of one "Expression matrix", from the
+   * obs field the file names (`uns['cellucid']['totalCounts']`) or one named
+   * like a total (`totalsFieldsOf`: the mapped matrix's only), never from
    * the genes: what pseudobulk takes its samples' library sizes from
-   * (`stats/pseudobulk.js`, `cellTotals`). Null when the file stores none.
+   * (`stats/pseudobulk.js`, `cellTotals`). Null when the file stores none
+   * for it.
    *
-   * @param {{signal?: AbortSignal|null}} [options]
+   * @param {{matrix?: string, signal?: AbortSignal|null}} [options]
    * @returns {Promise<{field: string, totals: Float64Array}|null>}
    */
-  async storedCellTotals({ signal = null } = {}) {
-    const obs = this._continuousObs();
-    const stored = this.state.storedCellTotals?.() ?? null;
-    const fields = [...(stored === null ? [] : [stored.field]), ...librarySizeFields([...obs.keys()].map(key => ({ key })))];
-    for (const field of new Set(fields)) {
-      const totals = totalsOfObsField(await this._readObsValues(obs, field, signal), this.state.pointCount);
-      if (totals !== null) return { field, totals };
+  async storedCellTotals({ matrix = 'mapped', signal = null } = {}) {
+    const { positions, candidates } = this.state.libraryTotalCandidates();
+    const fields = totalsFieldsOf({ mapped: this.resolveExpressionMatrix(matrix).read === null }, {
+      stored: this.state.storedCellTotals?.() ?? null,
+      candidates,
+    });
+    for (const { key } of fields) {
+      const totals = totalsOfObsField(await this._readObsValues(positions, key, signal), this.state.pointCount);
+      if (totals !== null) return { field: key, totals };
     }
     return null;
   }
 
-  /** The continuous obs fields by the key the file gives them, to their position. @private */
-  _continuousObs() {
-    const keys = new Map();
-    (this.state.obsData?.fields ?? []).forEach((field, index) => {
-      if (field?.kind === 'continuous' && field._isUserDefined !== true) keys.set(field._originalKey ?? field.key, index);
-    });
-    return keys;
-  }
-
-  /** One continuous obs field's values on every open cell, or null when it is not one. @private */
-  async _readObsValues(obs, key, signal) {
-    const index = obs.get(key);
+  /** One obs field's values on every open cell (`positions`: `DataState.libraryTotalCandidates`), or null when it is not one. @private */
+  async _readObsValues(positions, key, signal) {
+    const index = positions.get(key);
     if (index === undefined) return null;
     return (await this.state.ensureFieldLoaded(index, { silent: true, signal }))?.values ?? null;
   }
@@ -2033,7 +2037,7 @@ export class DataLayer {
       : options.values;
     const block = await this._readGeneCellSubset(geneKeys, cellIndices, options);
     if (block === null || values === null || isRawValues(values.transform)) return block;
-    return transformBlock(block, values.sizes === null ? null : factorsOfCells(values.sizes.factors, cellIndices), values.transform.log1p);
+    return transformBlock(block, values.factors === null ? null : factorsOfCells(values.factors, cellIndices), values.transform.log1p);
   }
 
   /** `readGeneCellSubset` as stored. @private */
@@ -3182,18 +3186,6 @@ export class DataLayer {
   }
 
   /**
-   * Check if a page's data has changed since the last cache
-   * @param {string} pageId - Page ID
-   * @returns {boolean} True if page has changed
-   */
-  hasPageChanged(pageId) {
-    if (!this._pageVersions) return false;
-    const currentHash = this._computePageHash(pageId);
-    const cachedHash = this._pageVersions.get(pageId);
-    return currentHash !== cachedHash;
-  }
-
-  /**
    * Refresh version tracking for pages that may have changed
    *
    * @param {string[]} [pageIds] - Page IDs to refresh (null for all)
@@ -3687,36 +3679,6 @@ export class DataLayer {
       },
       pendingRequests: this._pendingRequests ? this._pendingRequests.size : 0,
       prefetchQueue: this._prefetchQueue.length
-    };
-  }
-
-  /**
-   * Estimate memory usage of caches
-   * @returns {{bytes: number, megabytes: string}} Memory estimate
-   */
-  estimateMemoryUsage() {
-    let totalBytes = 0;
-
-    // Data cache
-    if (this._dataCache) {
-      for (const [key, value] of this._dataCache.entries()) {
-        totalBytes += key.length * 2;
-        if (Array.isArray(value)) {
-          for (const pageData of value) {
-            if (pageData.values) {
-              totalBytes += arrayLikeBytes(pageData.values);
-            }
-            if (pageData.cellIndices) {
-              totalBytes += pageData.cellIndices.length * 4;
-            }
-          }
-        }
-      }
-    }
-
-    return {
-      bytes: totalBytes,
-      megabytes: (totalBytes / (1024 * 1024)).toFixed(2)
     };
   }
 

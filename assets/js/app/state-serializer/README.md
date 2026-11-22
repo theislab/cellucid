@@ -6,7 +6,7 @@ domain holds it. The session file is `app/session/` (`README.md` there); what ea
 holds is `app/state/domains/README.md`.
 
 **Entry points:** `createUiControlSerializer({sidebar, domains})` (`collectUIControls`,
-`restoreUIControls`, `validateUIControls`, `embeddingDependentControlIds`, and for settings
+`restoreUIControls`, `validateUIControls`, and for settings
 `listSettings`, `readSetting`, `setSetting`, `settingKeyOf`); `controlDomainOf(key, type)`;
 `SETTING_CONTROL_DOMAINS`; `isApplyingControls()`.
 
@@ -50,8 +50,7 @@ is one such control: `capturePageChrome()` gives `{pressed: {[groupId]: buttonId
 `planPageChrome(chrome)` checks the record whole (each id by `utils/stable-id.js`, the rule the
 session reader checks too), leaves out a group or a button the page lacks and says so (`notes`), and
 its `apply()` clicks each button as a person would (its owner's listener tells the viewer); a load
-takes the plan before the history is replaced and applies it once the head is shown
-(`applyPageChrome` does both at once). The session file's manifest and each saved state carry it as `chrome`; a load or Continue
+takes the plan before the history is replaced and applies it once the head is shown. The session file's manifest and each saved state carry it as `chrome`; a load or Continue
 applies it after the head is shown. Select mode, like the phone sheet open or closed, is not kept at all. A button group is never in the settings inventory: a control that is
 state is an `input`, a `select` or a section.
 
@@ -83,7 +82,7 @@ follow the embedding the active view shows (the vector-field block, where a fiel
 embedding): their records are checked for shape with every other control, but their values are
 checked and applied only by the returned function, after the embeddings and the active view are
 back. The `views` domain is restored before `settings` (domain order), so a settings restore
-applies them in the same call. `embeddingDependentControlIds()` lists them. The returned function
+applies them in the same call. The returned function
 restores selects before checkboxes (the choice, then the switch that shows it): `Show overlay`
 switched on before `Vector field` holds its choice would show the field the page had.
 
@@ -102,7 +101,7 @@ restore, as for every other control.
   owner keeps in `localStorage` (with a third state, `auto`, no checkbox can express;
   `ui/core/antialias-preference.js`). A restore that set it made a shared state the last writer of
   a preference that describes the machine.
-- Any control whose id was minted on the page by `createDomId` (`ui/components/dom-id.js`,
+- Any control whose id was minted on the page by `createDomId` (`app/utils/dom-id.js`,
   `isGeneratedDomId`: the id holds `--`, the separator only a minted id, or one made from it, holds),
   never a hand-written id: such an id names nothing on another page; what the control shows is held by
   the state that renders it (the continuous legend's range sliders: the `filters` and `colors`

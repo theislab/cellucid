@@ -3,13 +3,14 @@
  * carries a local `makeKDE` patch (see the header of
  * assets/external/plotly.min.js and tests/plotly-violin-kde-contract.test.mjs).
  * The patch skips values whose kernel is exactly 0 — 39 or more bandwidths away
- * — which relies on each engine's `Math.exp` underflowing to 0 there. A large
- * page's density is summed by the analysis workers instead and read back by
+ * — which relies on each engine's `Math.exp` underflowing to 0 there. Every
+ * page's density is summed before the draw instead (by the analysis workers
+ * for a large page, on the page's thread in slices otherwise) and read back by
  * the patched `makeKDE` (plotly-violin-density.js). This spec renders the
  * application's violin definition in the real engine and checks every drawn
  * density value against the upstream per-value sum, with `Object.is`, for
- * quantized expression and for continuous values with far tails, and that a
- * large page's drawn density is the worker-summed one, read point by point.
+ * quantized expression and for continuous values with far tails, and that
+ * every page's drawn density is the precomputed one, read point by point.
  */
 import { expect, test } from './helpers/test.mjs';
 import { openPlotHarness } from './helpers/plot-harness.mjs';
@@ -57,8 +58,8 @@ test('violin densities are the upstream per-value kernel sums, bit for bit', asy
       null,
     );
     const kernel = t => 1 / Math.sqrt(2 * Math.PI) * Math.exp(-0.5 * t * t);
-    // Draw each worker-summed trace again with its table instrumented, and
-    // count the grid points Plotly read from it rather than summed.
+    // Draw each trace again with its table instrumented, and count the grid
+    // points Plotly read from it rather than summed.
     const readBack = [];
     for (const trace of host.data) {
       const table = trace._precomputedKDE;
@@ -84,9 +85,9 @@ test('violin densities are the upstream per-value kernel sums, bit for bit', asy
     }
     const traces = host.calcdata.map(trace => {
       const box = trace[0];
-      // A worker-planned page carries its values as an array instead of a
-      // point record per value (the precomputed violin calc).
-      const values = box._vals ?? box.pts.map(point => point.v);
+      // Every page carries its values as an array instead of a point record
+      // per value (the precomputed box calc).
+      const values = box._vals;
       const bandwidth = box.bandwidth;
       const scale = 1 / (values.length * bandwidth);
       let mismatches = 0;
@@ -105,11 +106,14 @@ test('violin densities are the upstream per-value kernel sums, bit for bit', asy
     return { traces, readBack };
   });
 
-  expect(report.readBack[2], 'the large page carries a worker-summed density').not.toBeNull();
-  // Every grid point is read back each time Plotly runs the violin calc.
-  const { reads, drawn } = report.readBack[2];
-  expect(drawn).toBeGreaterThan(10);
-  expect(reads > 0 && reads % drawn === 0, `${reads} reads of ${drawn} grid points`).toBe(true);
+  expect(report.readBack).toHaveLength(3);
+  for (const [index, readBack] of report.readBack.entries()) {
+    expect(readBack, `page ${index} carries its precomputed density`).not.toBeNull();
+    // Every grid point is read back each time Plotly runs the violin calc.
+    const { reads, drawn } = readBack;
+    expect(drawn).toBeGreaterThan(10);
+    expect(reads > 0 && reads % drawn === 0, `${reads} reads of ${drawn} grid points`).toBe(true);
+  }
   report = report.traces;
   expect(report).toHaveLength(3);
   for (const trace of report) {

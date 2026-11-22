@@ -19,6 +19,7 @@ import {
 } from '../assets/js/data/data-source-manager.js';
 import { LocalDemoDataSource } from '../assets/js/data/local-demo-source.js';
 import { serveFixtureHost } from './helpers/fixture-web-host.mjs';
+import { settle } from './helpers/virtual-time.mjs';
 
 const BASE = 'https://catalog.cellucid.test/anndata/';
 const FIXTURES = new URL('./fixtures/cellucid-ready/', import.meta.url);
@@ -110,7 +111,8 @@ test('the listing waits for startup\'s dataset: it reads no file before, and tak
     return datasets;
   });
   const storeReads = () => host.requests.filter(request => /ready\.zarr\//.test(request.url)).length;
-  await new Promise(resolve => setTimeout(resolve, 20));
+  // Idle: a listing that did not wait would have read and answered by now.
+  await settle();
   assert.equal(listed, null, 'the listing waits');
   assert.equal(storeReads(), 0, 'no sample file is read before startup\'s dataset');
   // Startup opens its dataset, then settles: the listing takes the opening's description.
@@ -402,7 +404,7 @@ test(
       'the rejected catalog must be republished from cache, never re-fetched'
     );
     assert.equal(invalidIdentityRequests, 1);
-    assert.equal(failingCatalogManager.hasActiveDataset(), false);
+    assert.equal(failingCatalogManager.getCurrentDatasetId(), null);
 
     const localMetadata = identity('local-user', 'Local H5AD', 2);
     const zarrMetadata = identity(
@@ -466,7 +468,7 @@ test(
     const localSource = createLocalCandidate();
     manager.registerSource('local-user', localSource);
     await manager.initialize();
-    assert.equal(manager.hasActiveDataset(), false);
+    assert.equal(manager.getCurrentDatasetId(), null);
 
     // A rejected sample catalog is that catalog's failure. Enumerating sources
     // still succeeds, so every explicit local loader below stays reachable.
@@ -491,7 +493,6 @@ test(
       ).error,
       rejectedCatalogError
     );
-    assert.equal(manager.hasActiveDataset(), false);
     assert.equal(manager.getCurrentDatasetId(), null);
     assert.equal(manager.getCurrentSourceType(), null);
     assert.ok(manager.getSource('local-demo'));

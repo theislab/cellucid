@@ -10,7 +10,7 @@
  * @module data/anndata/reader/kept-indexes
  */
 
-import { allocateTypedArray, copyTypedArray } from '../../sparse-column-index.js';
+import { allocateTypedArray, copyTypedArray } from '../../../utils/large-arrays.js';
 import { isGroup } from '../../../formats/store.js';
 import { child } from '../elements.js';
 import { openOrderSpecOf } from '../subsample-plan.js';
@@ -180,22 +180,12 @@ export class AnnDataReaderKeptIndexMethods {
         environment: kept.environment,
         tab: kept.tab,
         onStore: kept.onStore,
-        yieldControl: () => this._yieldToForeground(false),
+        yieldControl: () => this._backgroundTurn(),
         replaces: this._keptRunDirectories.get(slot) ?? null,
       });
       if (directory !== null) this._keptRunDirectories.set(slot, directory);
     })().catch(() => {});
     this._keeping.add(job);
     void job.finally(() => this._keeping.delete(job));
-  }
-
-  /**
-   * Resolves once every run of a built index this reader is keeping in this
-   * browser is kept (or given up): a measurement, or a test, that opens the
-   * same cells next.
-   * @this {import('../reader.js').AnnDataReader}
-   */
-  async whenIndexesKept() {
-    while (this._keeping.size > 0) await Promise.all([...this._keeping]);
   }
 }

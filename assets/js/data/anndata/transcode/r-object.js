@@ -12,8 +12,9 @@
  * - A `save()` file with several single-cell objects keeps every one of
  *   them in the same pass; the person then picks one (`context.choose`),
  *   and a later choice in the same tab opens from what was kept.
- * - A Seurat v2 object, an object with no cell embedding, or one whose
- *   matrices live outside the file are refused with what to do; an `.rds`
+ * - An object with no cell embedding opens with an empty `obsm` (nothing
+ *   drawn until one is computed). A Seurat v2 object, or one whose
+ *   matrices live outside the file, is refused with what to do; an `.rds`
  *   holding no S4 object (a data frame, a matrix) from its first bytes.
  *
  * @module data/anndata/transcode/r-object
@@ -24,7 +25,7 @@ import { hasClass, classesOf, namedItems } from './r-values.js';
 import { isDroppedSeuratLayer, SEURAT_DROPPED_SLOTS, isSeurat, isSeuratV2, seuratModel } from './seurat.js';
 import { isSingleCellExperiment, isSummarizedExperiment, sceModel } from './sce.js';
 import { writeModel } from './anndata-model.js';
-import { RObjectRefusal, noEmbeddingRefusal } from './refusals.js';
+import { RObjectRefusal } from './refusals.js';
 import { transcodeOnce } from './session.js';
 import { keptAbout } from './kept-format.js';
 import { formatBytes, formatCountOf } from '../../../utils/format-units.js';
@@ -72,16 +73,13 @@ export function rObjectPlan(fileName) {
   });
 }
 
-/** The plan of a file whose name is not known to the caller. */
-export const R_OBJECT_PLAN = rObjectPlan('This file');
-
 /**
  * What an object is, from its first word alone (`itemFlagsOf`): its class,
  * if it has one, comes after its payload.
  *
  * @param {import('../../../formats/rds/parse.js').RdsItemFlags} item
  */
-export function describeItem(item) {
+function describeItem(item) {
   const vectors = { integer: 'integer', double: 'numeric', logical: 'logical', complex: 'complex', raw: 'raw' };
   const classed = item.classed ? ' with a class' : '';
   if (item.type === 'list') return item.classed ? 'an R list with a class (a data frame, for one)' : 'an R list';
@@ -100,15 +98,14 @@ function notSingleCellRefusal(fileName, others, { reason = 'not-single-cell', ea
     `${fileName} holds ${others.join(', ')}, not a Seurat object or a SingleCellExperiment it can show. ` +
     'Cellucid opens Seurat (v3 and later), SingleCellExperiment and SummarizedExperiment objects saved with saveRDS() or save()' +
     (early ? ', each an S4 object, which this one is not: told from its first bytes, nothing more of it was read.' : '.') +
-    ' A count matrix opens once it is part of one with a cell embedding (in R: Seurat::CreateSeuratObject(counts), ' +
-    'NormalizeData(), FindVariableFeatures(), ScaleData(), RunPCA(), RunUMAP(), then saveRDS() or cellucid::cellucid_prepare()).',
+    ' A count matrix opens once it is part of one (in R: seu <- Seurat::CreateSeuratObject(counts), then saveRDS(seu, file)).',
     { reason }
   );
 }
 
 /**
  * The parts of an object the pass dropped that held something
- * (`R_OBJECT_PLAN`: `scale.data`, `commands`, feature loadings, …),
+ * (`rObjectPlan`: `scale.data`, `commands`, feature loadings, …),
  * one note each, named by their R path and the bytes they took in the file.
  * An empty slot (an empty matrix or list) is not mentioned.
  *
@@ -157,7 +154,7 @@ function describeOther(node) {
   return `an R ${node?.kind ?? 'value'}`;
 }
 
-/** The model of one single-cell object, refused when Cellucid cannot show it. */
+/** The model of one single-cell object (an empty `obsm` when it holds no reduction), refused when Cellucid cannot read it. */
 async function modelOf(node, kind, context) {
   if (kind === 'Seurat v2') {
     throw new RObjectRefusal(
@@ -165,9 +162,7 @@ async function modelOf(node, kind, context) {
       { reason: 'old-version' }
     );
   }
-  const model = kind === 'Seurat' ? await seuratModel(node, context) : await sceModel(node, context);
-  if (model.obsm.length === 0) throw noEmbeddingRefusal(`This ${model.kind === 'Seurat' ? 'Seurat object' : model.kind}`);
-  return model;
+  return kind === 'Seurat' ? seuratModel(node, context) : sceModel(node, context);
 }
 
 /** The source file as a blob of the store (an uncompressed file's regions). */

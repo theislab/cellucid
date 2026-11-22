@@ -1,6 +1,6 @@
 /**
  * The parts of remote files kept in this browser across visits
- * (`assets/js/formats/io/kept-parts.js`), as an opening reads them: through
+ * (`assets/js/data/kept/kept-parts.js`), as an opening reads them: through
  * `openDatasetStore` (`data/anndata/open.js`) and the byte reader
  * (`formats/io/byte-reader.js`), over a faked host, with the origin-private
  * file system on disk (`helpers/opfs-on-disk.mjs`).
@@ -42,7 +42,7 @@ import { readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 // The plans asserted here weigh this machine's speed: held at rest (`helpers/machine-at-rest.mjs`).
-import './helpers/machine-at-rest.mjs';
+import { holdMachineAtRest } from './helpers/machine-at-rest.mjs';
 import { fileURLToPath } from 'node:url';
 
 import { opfsOnDisk, createLocks } from './helpers/opfs-on-disk.mjs';
@@ -62,10 +62,10 @@ import { keptCatalog } from '../assets/js/data/kept/catalog.js';
 import { makeRoom } from '../assets/js/data/kept/room.js';
 import { KEPT_CODE_FINGERPRINTS } from '../assets/js/data/anndata/transcode/kept-code-fingerprints.js';
 import { parseKeptJournal } from '../assets/js/data/anndata/transcode/kept-journal.js';
-import { writeVersion } from '../assets/js/data/sources/identity.js';
+import { writeVersion } from '../assets/js/formats/io/identity.js';
 import { createByteReader } from '../assets/js/formats/io/byte-reader.js';
 import { bytesByteSource, httpByteSource } from '../assets/js/formats/io/byte-source.js';
-import { flushKeptParts, keptPartsOf, withKeptParts } from '../assets/js/formats/io/kept-parts.js';
+import { flushKeptParts, keptPartsOf, keptWriteBytesPerMs, withKeptParts } from '../assets/js/data/kept/kept-parts.js';
 import { until } from './helpers/until.mjs';
 import { zippedStoreEntries } from './helpers/zarr-corpus.mjs';
 
@@ -206,6 +206,12 @@ for (const [label, version] of [
     assert.ok(kept.length > 0, 'its parts are kept');
     const keptBytes = kept.reduce((sum, { folder }) => sum + journalRanges(folder).reduce((total, range) => total + range.length, 0), 0);
     assert.ok(keptBytes >= log.bytes, `every fetched byte is kept (${keptBytes} of ${log.bytes})`);
+    // What writing them took is measured, and a pass's price reads it; held, it is the held rate.
+    holdMachineAtRest({ keptWriteBytesPerMs: undefined });
+    t.after(() => holdMachineAtRest());
+    assert.ok(keptWriteBytesPerMs() > 0, `writing through is measured (${keptWriteBytesPerMs()} bytes a millisecond)`);
+    holdMachineAtRest({ keptWriteBytesPerMs: 5 });
+    assert.equal(keptWriteBytesPerMs(), 5);
 
     // Something is kept at the file's address (any version): its probe asks only the version.
     assert.equal(await keptAtAddress({ kind: 'remote', key: 'url:lung' }, disk.environment), true);
@@ -560,7 +566,8 @@ test('a Zarr folder whose content no version names keeps nothing across visits',
   const log = await folderHost(t);
   const first = await folderVisit(disk, { version: null });
   assert.equal(first.opened.identity.kind, 'url', 'known for this opening only');
-  await new Promise(resolve => setTimeout(resolve, 1200));
+  // Every write asked for is made (or let go), then the disk is looked at.
+  await flushKeptParts();
   assert.deepEqual(partsOf(disk), [], 'nothing kept');
   const before = log.requests.length;
   await folderVisit(disk, { version: null });

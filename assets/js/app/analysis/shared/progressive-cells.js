@@ -206,11 +206,14 @@ export function createCellSample(dataLayer, n, m) {
 
 /**
  * What a result says about the cells it used: a first pass's sample, or
- * every cell. When genes are read for a sample of the open cells (`genes`,
- * `shared/gene-sample-cells.js` `geneSampleUse`), that is said by the line
- * linked to Genes read for (`open-cell-choice.js` `describeGeneSampleUse`),
- * not here: a result on every cell genes are read for says nothing more
- * (null), and a first pass refines on the cells genes are read for.
+ * every cell, as the result line says it (`text`: a few words of a known
+ * length, which fit the narrowest panel) and its detail (the sentence with
+ * the share and the counts, behind the line's (i)). When genes are read for a
+ * sample of the open cells (`genes`, `shared/gene-sample-cells.js`
+ * `geneSampleUse`), that is said by the gene sample's words
+ * (`open-cell-choice.js` `describeGeneSampleUse`), not here: a result on every cell genes are read
+ * for says nothing more (null), and a first pass refines on the cells genes
+ * are read for.
  *
  * @param {{m: number, n: number}|null} sample - The first pass's sample; null for all cells
  * @param {number} n - Open cells
@@ -218,16 +221,19 @@ export function createCellSample(dataLayer, n, m) {
  * @param {{cells: number, of: number}|null} [genes]
  *   The gene sample the result read genes for; null when it read every open
  *   cell's genes, or none
- * @returns {string|null}
+ * @returns {{text: string, detail: string}|null}
  */
 export function describeCellsUsed(sample, n, state = null, genes = null) {
   const geneSample = genes ?? null;
-  if (sample === null) return geneSample === null ? `Every cell: computed on all cells of its groups (${formatCountOf(n, 'open cell')}).` : null;
-  const lead = `First pass: each group's cells in a uniform sample of ${formatShare(sample.m, n)} of the open cells (about ${formatCount(sample.m)} of ${formatCount(n)})`;
+  if (sample === null) {
+    return geneSample === null ? { text: 'Every open cell', detail: `Computed on all cells of its groups (${formatCountOf(n, 'open cell')}).` } : null;
+  }
+  const share = formatShare(sample.m, n);
+  const lead = `First pass: each group's cells in a uniform sample of ${share} of the open cells (about ${formatCount(sample.m)} of ${formatCount(n)})`;
   const every = geneSample === null ? 'every cell' : 'the cells genes are read for';
-  if (state === 'refining') return `${lead} · refining on ${every}…`;
-  if (state === 'stopped') return `${lead}. Stopped before ${every}; run again for all of them.`;
-  return `${lead}.`;
+  if (state === 'refining') return { text: `First pass: ${share} · refining…`, detail: `${lead}; refining on ${every}.` };
+  if (state === 'stopped') return { text: `First pass: ${share} · stopped`, detail: `${lead}. Stopped before ${every}; run again for all of them.` };
+  return { text: `First pass: ${share}`, detail: `${lead}.` };
 }
 
 /**

@@ -12,7 +12,6 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { highlightStateMethods } from '../assets/js/app/state/managers/highlight-manager.js';
-import { highlightAccessorMethods } from '../assets/js/app/state/managers/highlight-accessors.js';
 
 function createHighlightState({ pointCount, pages, activePageId }) {
   const publications = [];
@@ -390,18 +389,6 @@ test('a preview replaces the previous preview instead of accumulating it', () =>
   // Retiring the preview leaves exactly the page's own highlights.
   state.clearPreviewHighlight();
   assert.deepEqual(publications.at(-1).painted, [0]);
-});
-
-test('highlight accessors expose no second definition of page membership', () => {
-  assert.equal(
-    Object.hasOwn(highlightAccessorMethods, 'getAllHighlightedCellIndices'),
-    false,
-    'a page-membership reader that ignored disabled groups has been removed'
-  );
-  assert.deepEqual(
-    Object.keys(highlightAccessorMethods).sort(),
-    ['getCellAtScreenPosition']
-  );
 });
 
 /**

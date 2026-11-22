@@ -17,11 +17,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { goldenSession } from '../scripts/generate-history-golden.mjs';
-import { SAVE_DEFAULTS, SHARE_DEFAULTS, STATE_DEFAULTS, TIMELESS_CREATED_AT, analysisWithoutResults, shareHistory, withoutCells } from '../assets/js/app/session/share-scope.js';
+import { SAVE_DEFAULTS, SHARE_DEFAULTS, STATE_DEFAULTS, TIMELESS_CREATED_AT, analysisWithoutResults, shareHistory, sharedStale, withoutCells } from '../assets/js/app/session/share-scope.js';
 import { readHistoryFile, valuesAtStep, writeHistoryFile } from '../assets/js/app/session/history-file.js';
 import { actionStamps } from '../assets/js/app/session/app-stamp.js';
 import { hashValue } from '../assets/js/app/history/value-pool.js';
-import { isLeftOutResult } from '../assets/js/app/analysis/shared/analysis-result-session.js';
+import { isLeftOutResult, readResultEnvelope } from '../assets/js/app/analysis/shared/analysis-result-session.js';
 
 const NEW_TRACKER = 't-77777777-7777-4777-8777-777777777777';
 const NOW = Date.UTC(2026, 10, 4, 15, 30);
@@ -40,7 +40,8 @@ async function share(choice, { shown = null } = {}) {
   ]);
   const blob = await writeHistoryFile({
     header: { ...session.header, createdAt: shared.createdAt(session.header.createdAt), source: shared.keepSource ? session.header.source : null },
-    app: session.app, actions: await actionStamps(steps, session.catalog), scope: shared.scope, history: shared.history, valueOf: shared.valueOf,
+    app: session.app, actions: await actionStamps(steps, session.catalog), scope: shared.scope, history: shared.history,
+    stale: sharedStale(shared, session.staleAt), valueOf: shared.valueOf,
   });
   return { session, shared, read: await readHistoryFile(blob), bytes: blob.size, blob };
 }
@@ -145,13 +146,24 @@ test('Current state only: the dataset as opened and one squashed step to what is
   const shownNow = valuesAtStep(tracker.steps, tracker.headId);
   const shownThen = valuesAtStep(source.steps, source.headId);
   assert.deepEqual(Object.keys(shownNow).sort(), Object.keys(shownThen).sort());
+  // An analysis result's time is in its encoded payload (`analysis-result-codec.js`): compared once decoded.
+  const docked = value => {
+    const { result, ...mode } = value.docked.modes.markers;
+    return { value: { ...value, docked: { ...value.docked, modes: { markers: mode } } }, result: { ...result, payload: readResultEnvelope(result, 'markers') } };
+  };
   for (const [domain, hash] of Object.entries(shownThen)) {
     const then = session.values.get(hash);
+    if (domain === 'analysis') {
+      const [now, before] = [docked(read.values.get(shownNow[domain])), docked(then)];
+      assert.deepEqual(now, { ...before, result: { ...before.result, payload: { ...before.result.payload, stats: { ...before.result.payload.stats, computedAt: null } } } }, domain);
+      continue;
+    }
     const expected = domain === 'field-overlays'
       ? { ...then, userFields: then.userFields.map(item => ({ ...item, createdAt: item.createdAt === null ? null : null })) } : then;
     assert.deepEqual(read.values.get(shownNow[domain]), expected, domain);
   }
   assert.ok(session.values.get(shownThen['field-overlays']).userFields.some(item => item.createdAt !== null), 'the golden has a time to leave out');
+  assert.ok(Number.isFinite(docked(session.values.get(shownThen.analysis)).result.payload.stats.computedAt), 'the golden\'s Marker genes result has a time to leave out');
   const full = await share(SAVE_DEFAULTS);
   assert.ok(bytes < full.bytes, `the state alone (${bytes} B) is smaller than the history (${full.bytes} B)`);
 });

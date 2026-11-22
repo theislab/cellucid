@@ -151,9 +151,9 @@ test('analysis.open names the accordion\'s rows: the analyses, then a row a meth
   // The one list the page draws from (`app/compute/rows.js`) is the one the action names.
   assert.deepEqual(open.params.properties.analysis.enum, rowsOf(ACCORDION_SECTIONS).map(row => row.name));
   assert.deepEqual(open.params.properties.analysis.enum, [...ANALYSIS_MODES.map(mode => mode.name), ...familiesWithMethods().map(family => family.id), 'computed']);
-  // The rows it gained are a second version of its parameters; a step recorded with the first names an analysis still.
-  assert.equal(open.version, 2);
-  assert.deepEqual(upgradeParams(open, 1, { analysis: 'markers', window: false }), { analysis: 'markers', window: false });
+  // Each row it gained is a version of its parameters (Compute's rows, then Prepare's); a step recorded with an earlier one names a row still.
+  assert.equal(open.version, 3);
+  for (const version of [1, 2]) assert.deepEqual(upgradeParams(open, version, { analysis: 'markers', window: false }), { analysis: 'markers', window: false });
 });
 
 test('a row that is not an analysis opens and closes through analysis.open and analysis.close, by an action and by a person', async () => {

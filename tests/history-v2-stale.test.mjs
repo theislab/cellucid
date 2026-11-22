@@ -48,6 +48,10 @@ async function page() {
     defineAction({ type: 'snapshot.save', title: 's', summary: 'x', group: 'T', params: NONE, touches: ['colors'], reads: ['filters'], captures: ['filters'], effect: 'view', describe: () => 'save the filters', code: () => 's()' }),
     // As a computation: the cells the filters leave, read at its plan; the cell set lands after long work.
     defineAction({ type: 'highlight.computed', title: 'hc', summary: 'x', group: 'T', params: NONE, touches: ['highlights'], reads: ['filters'], effect: 'state', prepares: true, describe: () => 'highlight the visible cells, computed', code: () => 'hc()' }),
+    // As an analysis run: it declares the filters, and takes them only when the colors say so (its settings).
+    defineAction({ type: 'highlight.some', title: 'hs', summary: 'x', group: 'T', params: NONE, touches: ['highlights'], reads: ['filters', 'field-overlays'], reading: (params, before) => (before('colors') === 1 ? ['filters', 'field-overlays'] : ['field-overlays']), effect: 'state', describe: () => 'highlight some', code: () => 'hs()' }),
+    // One that says it took an input it does not declare.
+    defineAction({ type: 'highlight.wrong', title: 'hw', summary: 'x', group: 'T', params: NONE, touches: ['highlights'], reads: ['filters'], reading: () => ['colors'], effect: 'state', describe: () => 'highlight wrong', code: () => 'hw()' }),
     // A result that replaces part of what it was computed from: it reads the colors and changes them.
     defineAction({ type: 'color.computed', title: 'cc', summary: 'x', group: 'T', params: NONE, touches: ['colors'], reads: ['colors'], effect: 'view', prepares: true, describe: () => 'colors, computed', code: () => 'cc()' }),
     // Results of one keyed domain: each made under its key from the results under other keys.
@@ -58,6 +62,8 @@ async function page() {
   dispatcher.provide('field.rename', ({ v }) => { state.names = v; });
   dispatcher.provide('highlight.visible', () => { state.h = Array.from({ length: 10 - state.filters }, (_, i) => i); });
   dispatcher.provide('color.set', ({ v }) => { state.colors = v; });
+  dispatcher.provide('highlight.some', () => { state.h = [...state.h, state.h.length]; });
+  dispatcher.provide('highlight.wrong', () => { state.h = [...state.h, state.h.length]; });
   dispatcher.provide('snapshot.save', () => { state.colors = 100 + state.filters; });
   const prepare = async planned => {
     working.resolve();
@@ -120,6 +126,20 @@ test('a step that captures its input (a camera path keyframe) is never stale whe
   assert.ok(Object.hasOwn(history.active.steps.get(saved.id).reads, 'filters'), 'replay still knows what it read');
   await step('filter.set', { v: 5 });
   assert.deepEqual(await stale(), []);
+});
+
+test('a step records the inputs it took of those its action declares (its reading), and is stale by those alone', async () => {
+  const { history, step, stale } = await page();
+  const without = await step('highlight.some');
+  assert.deepEqual(Object.keys(history.active.steps.get(without.id).reads), ['field-overlays']);
+  await step('filter.set', { v: 4 });
+  assert.deepEqual(await stale(), [], 'it took no filters');
+  await step('color.set', { v: 1 });
+  const taking = await step('highlight.some');
+  assert.deepEqual(Object.keys(history.active.steps.get(taking.id).reads).sort(), ['field-overlays', 'filters']);
+  const cause = await step('filter.set', { v: 5 });
+  assert.deepEqual((await stale()).map(entry => [entry.step, entry.cause.step]), [[taking.id, cause.id]]);
+  await assert.rejects(step('highlight.wrong'), /takes inputs it declares \(filters\)/);
 });
 
 test('an action captures only inputs it reads', () => {

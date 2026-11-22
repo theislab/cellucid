@@ -155,22 +155,24 @@ test('form-based analysis requires concrete result rendering and propagates exec
   assert.equal(errors[0][1], primaryError);
 });
 
-test('form-based modal exports fail when no exact modal plot exists', async () => {
+test('form-based modal exports fail when no plot is drawn', async () => {
   const previousHTMLElement = globalThis.HTMLElement;
   globalThis.HTMLElement = class HTMLElement {};
   const ui = Object.create(FormBasedAnalysisUI.prototype);
   ui._modal = null;
   ui._lastResult = null;
   ui._resultInputs = null;
+  ui._notifications = { error() {}, success() {} };
+  ui._plotPanel = ui._createPlotPanel();
 
   try {
     await assert.rejects(
-      () => ui._exportModalPNG(),
-      /PNG export requires an open analysis modal plot/,
+      () => ui._plotPanel.exportPNG(),
+      /PNG export requires a drawn plot/,
     );
     await assert.rejects(
-      () => ui._exportModalSVG(),
-      /SVG export requires an open analysis modal plot/,
+      () => ui._plotPanel.exportSVG(),
+      /SVG export requires a drawn plot/,
     );
     assert.throws(
       () => ui.tableFile(),

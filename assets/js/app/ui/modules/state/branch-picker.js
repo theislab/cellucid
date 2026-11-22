@@ -14,9 +14,8 @@
  * @module ui/modules/state/branch-picker
  */
 
-import { formatAgo } from './model.js';
 import { idNumber } from '../../../history/model.js';
-import { formatCountOf } from '../../../../utils/format-units.js';
+import { formatCountOf, formatAgo } from '../../../../utils/format-units.js';
 import { ICONS, createIconButton } from '../../components/controls.js';
 
 /** Branches past which the picker offers a search. */

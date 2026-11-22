@@ -5,18 +5,37 @@
  * in one run, and Leiden clusters of the graph that run made, then both
  * once more under another option, each priced from what the first runs
  * measured on the workers it runs on -- on a page that shares memory with
- * its workers and on one that hands buffers over.
+ * its workers and on one that hands buffers over. And Prepare from Suo's
+ * matrix (5,103 genes, stored by genes): QC metrics, QC flags per sample,
+ * gene selection by its default (the binomial deviance) and by seurat_v3,
+ * PCA of 50 components on the deviance's genes, then neighbors on `X_pca`
+ * at its 50 columns, whose recall is reported; no result holds a cells ×
+ * genes array (PCA's stored bytes are its scores, its loadings and its
+ * record); and PCA's memory is given back when it ends, so neighbors,
+ * planned the moment PCA has ended, are planned in the memory the browser
+ * holds.
  *
  * Only an engine can show this: the time of each step on its workers, the
- * longest frame of the page while they run, the memory of the browser's
- * processes, and that the same recipe gives the same bytes on both
- * transports and in every engine.
+ * longest frame of the page while they run, what the workers hold of the
+ * memory the model counted for the step (Chromium alone says what each
+ * thread holds: `helpers/thread-memory.mjs`), and that the same recipe gives
+ * the same bytes on both transports and in every engine.
  *
- * It is held to the budgets of this machine (an M1 Pro with 10 cores and
- * 16 GB; developer doc 40 has the table and what was measured), so it is
- * no part of the smoke specs or of a hosted runner's suite: it runs at the
- * end of a wave, one engine a run, with nothing else heavy beside it, and
- * skips where the datasets repository is not beside the checkout
+ * Memory is held to the model's count: what it counts for each step stays
+ * within this machine's bar, and what the gang's workers hold stays within
+ * what it counts. The browser's resident memory is recorded beside it, not
+ * held to a bar: the system keeps pages a process gave back resident until
+ * it needs them (on macOS, `footprint`'s "reclaimable"), so the resident
+ * peak follows how busy the rest of the machine is, not what the page holds
+ * (developer doc 40 has the measurement).
+ *
+ * It is held to the budgets of the machine they were measured on
+ * (developer doc 40 has the machine, the table and what was measured), so
+ * its tests declare `BROWSER_ALONE_TAG` and are no part of the smoke specs, of
+ * a plain run or of a hosted runner's suite: they run in
+ * `CELLUCID_BROWSER_SET=alone` (`scripts/test-suites.mjs`) at the end of a
+ * wave, one engine a run, with nothing else heavy beside them, and
+ * skip where the datasets repository is not beside the checkout
  * (`CELLUCID_DATASETS_ROOT`). What holds on any machine is asserted too:
  * the price said before a run is the run's time and memory within a factor
  * of two, and one result under one recipe.
@@ -37,28 +56,47 @@
  * compared with this run's results, element by element.
  */
 
-import { execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 
 import { expect, test } from './helpers/test.mjs';
+import { MEMORY_SAMPLE_MS, runMeasured } from './helpers/compute-run-measure.mjs';
 import { DATASETS, serveDatasets } from './helpers/datasets-host.mjs';
 import { serveIsolated } from './helpers/isolation.mjs';
 import { DEPLOYED_APP_ORIGIN } from './helpers/origins.mjs';
+import { bytesOfKind, watchThreads } from './helpers/thread-memory.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
 import { KERNEL_NS_STORAGE_KEY } from '../../assets/js/app/worker-pool/kernel-run.js';
+import { BROWSER_ALONE_TAG } from '../../scripts/test-suites.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const RECORDS = path.resolve(HERE, '../../test-results/compute-scale');
 const CELLS = 561_947;
 const FRAME_BUDGET_MS = 50;
 const GIB = 2 ** 30;
+const execFileAsync = promisify(execFile);
 
 /**
  * The budgets of this machine, in seconds: what a step may take in each
- * engine on each transport, and the chain of the three.
+ * engine on each transport, and the chain of the three; and Prepare's steps
+ * and its chain (QC metrics through PCA). A budget is 1.6 times what a
+ * person waits for the step on this machine, from Run to its result landed
+ * (storing included), the median of runs alone, rounded up (developer doc 40
+ * has the table); null where no run in that engine has measured it yet,
+ * which fails and says so. Firefox's and WebKit's are timed through the
+ * driver, which costs those engines more with every request a page has made
+ * (Playwright's Firefox keeps every response's body, WebKit's inspector a
+ * record of every request): their budgets of a step that reads the matrix
+ * again on every traversal (PCA on handed-over buffers, where the page
+ * plans from the memory those engines do not report) hold that cost too,
+ * and developer doc 40 says how much of each it is. And on each transport
+ * the most the memory model may count for one step's computations
+ * (`countedBytes`).
  */
 const BUDGETS = {
   shared: {
@@ -66,16 +104,34 @@ const BUDGETS = {
     umap: { chromium: 55, firefox: 65, webkit: 40 },
     leiden: { chromium: 20, firefox: 13, webkit: 12 },
     chain: { chromium: 75, firefox: 85, webkit: 55 },
-    peakBytes: 3 * GIB,
+    qc: { chromium: 5, firefox: 8, webkit: 9 },
+    flags: { chromium: 1, firefox: 1, webkit: 1 },
+    hvg: { chromium: 9, firefox: 15, webkit: 18 },
+    hvgV3: { chromium: 5, firefox: 9, webkit: 9 },
+    pca: { chromium: 47, firefox: 59, webkit: 45 },
+    prepareChain: { chromium: 65, firefox: 90, webkit: 80 },
+    countedBytes: 3 * GIB,
   },
   handed: {
     neighbors: { chromium: 8, firefox: 14, webkit: 14 },
     umap: { chromium: 85, firefox: 110, webkit: 60 },
     leiden: { chromium: 20, firefox: 13, webkit: 12 },
     chain: { chromium: 115, firefox: 135, webkit: 85 },
-    peakBytes: 5 * GIB,
+    qc: { chromium: 5, firefox: 8, webkit: 8 },
+    flags: { chromium: 1, firefox: 1, webkit: 1 },
+    hvg: { chromium: 9, firefox: 15, webkit: 17 },
+    hvgV3: { chromium: 5, firefox: 9, webkit: 9 },
+    pca: { chromium: 46, firefox: 542, webkit: 283 },
+    prepareChain: { chromium: 64, firefox: 572, webkit: 314 },
+    countedBytes: 5 * GIB,
   },
 };
+
+/** The components PCA takes, the columns neighbors then compare cells in. */
+const COMPONENTS = 50;
+
+/** What a result's record may take beside its arrays: PCA's is its parameters and three vectors of its components. */
+const RECORD_BYTES = 64 * 1024;
 
 // The machine as it is: its cores, and what its runs teach the engine. And a window whose origin has a file system,
 // as a browser's ordinary window does: a computed result is kept in a file there and read back from it (WebKit gives
@@ -83,9 +139,10 @@ const BUDGETS = {
 test.use({ device: { hardwareConcurrency: os.cpus().length, gangWorkers: 'measured', kernelNs: 'measured' }, persistentStorage: true });
 test.skip(!existsSync(path.join(DATASETS, 'suo.zarr')), `the datasets repository is not at ${DATASETS}`);
 
-/** The resident memory of this run's browser, in bytes: the processes it started, and for WebKit its services, which the system starts. */
-function browserBytes(browserName) {
-  const rows = execFileSync('ps', ['-axo', 'pid=,ppid=,rss=,command='], { encoding: 'utf8', maxBuffer: 2 ** 26 }).split('\n')
+/** This run's browser's processes: the processes it started, and for WebKit its services, which the system starts. */
+async function browserProcesses(browserName) {
+  const { stdout } = await execFileAsync('ps', ['-axo', 'pid=,ppid=,rss=,command='], { encoding: 'utf8', maxBuffer: 2 ** 26 });
+  const rows = stdout.split('\n')
     .map(line => /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(.*)$/.exec(line)).filter(Boolean)
     .map(([, pid, ppid, rss, command]) => ({ pid: Number(pid), ppid: Number(ppid), rss: Number(rss) * 1024, command }));
   const mine = new Set([process.pid]);
@@ -99,22 +156,107 @@ function browserBytes(browserName) {
     }
   }
   mine.delete(process.pid);
-  let bytes = 0;
-  for (const row of rows) {
-    const own = mine.has(row.pid) && !/\bnode\b|playwright\/cli|serve-browser-tests/.test(row.command);
-    const service = browserName === 'webkit' && /ms-playwright\/webkit-.*com\.apple\.WebKit\./.test(row.command);
-    if (own || service) bytes += row.rss;
+  return rows.filter(row => (mine.has(row.pid) && !/\bnode\b|playwright\/cli|serve-browser-tests/.test(row.command))
+    || (browserName === 'webkit' && /ms-playwright\/webkit-.*com\.apple\.WebKit\./.test(row.command)));
+}
+
+/**
+ * The resident memory of this run's browser, in bytes. Asked of the system
+ * without waiting for it (a `ps` takes tens of milliseconds): the datasets'
+ * host answers on this thread meanwhile.
+ */
+async function browserBytes(browserName) {
+  return (await browserProcesses(browserName)).reduce((sum, row) => sum + row.rss, 0);
+}
+
+/**
+ * What the system counts of the browser's processes (macOS `footprint`):
+ * what they hold (`phys_footprint`) and what of their resident pages they
+ * gave back, which the system takes when it needs them (reclaimable); null
+ * where the system has no such count.
+ */
+async function browserFootprint(browserName) {
+  const units = { B: 1, KB: 2 ** 10, MB: 2 ** 20, GB: 2 ** 30 };
+  const bytesOf = (value, unit) => Math.round(Number(value) * units[unit]);
+  let held = 0;
+  let reclaimable = 0;
+  for (const { pid } of await browserProcesses(browserName)) {
+    let text;
+    try {
+      ({ stdout: text } = await execFileAsync('footprint', ['-p', String(pid)], { encoding: 'utf8', maxBuffer: 2 ** 26 }));
+    } catch (error) {
+      if (error.code === 'ENOENT') return null;
+      continue; // The process ended meanwhile.
+    }
+    const phys = /phys_footprint:\s+([\d.]+)\s+(B|KB|MB|GB)/.exec(text);
+    const total = /^\s*[\d.]+\s+(?:B|KB|MB|GB)\s+[\d.]+\s+(?:B|KB|MB|GB)\s+([\d.]+)\s+(B|KB|MB|GB)\s+\d+\s+TOTAL$/m.exec(text);
+    if (phys !== null) held += bytesOf(phys[1], phys[2]);
+    if (total !== null) reclaimable += bytesOf(total[1], total[2]);
   }
-  return bytes;
+  return { heldBytes: held, reclaimableBytes: reclaimable };
+}
+
+/**
+ * What the system counts the browser to hold once its allocators have given
+ * back what they were given back (`browserFootprint`, read again until a
+ * reading is no lower than the one before). An engine's allocator keeps
+ * pages freed for a while before it returns them to the system, and reuses
+ * them for the next allocation meanwhile (WebKit's: a buffer of an arena's
+ * size made at once after a gang's workers end takes the pages theirs left,
+ * and the system counts them a while longer: developer doc 40, the
+ * gang's garbage). Null where macOS's `footprint` is not there.
+ */
+async function settledFootprint(browserName) {
+  let last = await browserFootprint(browserName);
+  for (;;) {
+    if (last === null) return null;
+    const next = await browserFootprint(browserName);
+    if (next === null || next.heldBytes >= last.heldBytes) return next;
+    last = next;
+  }
 }
 
 /** Sample the browser's memory until stopped: the most it held. */
 function watchMemory(browserName) {
-  let peak = browserBytes(browserName);
-  const timer = setInterval(() => { peak = Math.max(peak, browserBytes(browserName)); }, 500);
-  return () => {
+  let peak = 0;
+  let sampling = Promise.resolve();
+  const sample = () => {
+    sampling = sampling.then(() => browserBytes(browserName)).then(bytes => { peak = Math.max(peak, bytes); });
+  };
+  sample();
+  const timer = setInterval(sample, 500);
+  return async () => {
     clearInterval(timer);
-    return Math.max(peak, browserBytes(browserName));
+    sample();
+    await sampling;
+    return peak;
+  };
+}
+
+/**
+ * Sample what the analysis pool's workers hold of array buffers until
+ * stopped (`helpers/thread-memory.mjs`): the most above what they held when
+ * it started; null where the engine does not say.
+ */
+async function watchGang(threads) {
+  if (threads === null) return async () => null;
+  const start = bytesOfKind(await threads.sample(), 'pool-worker');
+  let most = 0;
+  /** At the most: what each of the pool's workers that answered held. */
+  let atMost = null;
+  let sampling = Promise.resolve();
+  const timer = setInterval(() => {
+    sampling = sampling.then(() => threads.sample()).then(rows => {
+      const bytes = bytesOfKind(rows, 'pool-worker');
+      if (bytes <= most) return;
+      most = bytes;
+      atMost = rows.filter(row => row.kind === 'pool-worker').map(row => row.bytes);
+    });
+  }, MEMORY_SAMPLE_MS);
+  return async () => {
+    clearInterval(timer);
+    await sampling;
+    return { bytes: Math.max(0, most - start), startBytes: start, workers: atMost };
   };
 }
 
@@ -124,91 +266,115 @@ const whenActionsDone = page => page.evaluate(() => window._cellucidActions.idle
 /** Dispatch one action in the page and wait for it. */
 const act = (page, type, params) => page.evaluate(async ([actionType, actionParams]) => { await window._cellucidActions.dispatch(actionType, actionParams); }, [type, params]);
 
-/** Dispatch one Compute action in the page, with its price before, the time of each step of its run and the page's longest frame meanwhile. */
-function runMeasured(page, type, params) {
-  return page.evaluate(async ([actionType, actionParams]) => {
-    const compute = window._cellucidCompute;
-    // The run before has left the queue: its last events are no part of this one.
-    await compute.queue.whenIdle();
-    const price = await compute.priceRun(actionType, actionParams);
-    const steps = new Map();
-    let doing = 'before the run';
-    const off = compute.queue.subscribe(event => {
-      const now = performance.now();
-      if (event.run.step !== null) doing = event.run.steps[event.run.step].method;
-      else if (event.kind === 'ended') doing = 'after the run';
-      else if (!doing.startsWith('landing') && doing !== 'before the run') doing = `landing ${doing}`;
-      for (const [at, step] of event.run.steps.entries()) {
-        const seen = steps.get(at) ?? { method: step.method, startedAt: null, endedAt: null, reused: false };
-        if (step.state === 'running' && seen.startedAt === null) seen.startedAt = now;
-        if ((step.state === 'done' || step.state === 'reused') && seen.endedAt === null) {
-          seen.endedAt = now;
-          seen.reused = step.state === 'reused';
-        }
-        steps.set(at, seen);
-      }
-    });
-    // The page's longest frame, by what the run was doing, and the most the memory model counted for the run.
-    const frames = {};
-    let counted = 0;
-    let last = performance.now();
-    let watching = true;
-    const frame = now => {
-      frames[doing] = Math.max(frames[doing] ?? 0, now - last);
-      last = now;
-      let bytes = 0;
-      for (const [part, held] of Object.entries(window._cellucidMemory().workingSet)) if (part.startsWith('compute')) bytes += held;
-      counted = Math.max(counted, bytes);
-      if (watching) requestAnimationFrame(frame);
-    };
-    requestAnimationFrame(frame);
-    const startedAt = performance.now();
-    const { outcome } = await window._cellucidActions.dispatch(actionType, actionParams);
-    const ms = performance.now() - startedAt;
-    watching = false;
-    await compute.queue.whenIdle();
-    off();
-    const [longestWhile, longest] = Object.entries(frames).sort((a, b) => b[1] - a[1])[0];
-    return {
-      price: { ms: price.ms, peakBytes: price.peakBytes, workers: price.workers, transport: price.transport, estimated: price.estimated, words: price.words, steps: price.steps },
-      ms, longestFrameMs: longest, longestFrameWhile: longestWhile, frames, countedBytes: counted, outcome,
-      steps: [...steps.values()].map(step => ({ method: step.method, reused: step.reused, ms: step.startedAt === null || step.endedAt === null ? null : step.endedAt - step.startedAt })),
-    };
-  }, [type, params]);
-}
-
 /** Every computed element of the page with the digest of its values. */
 const digests = page => page.evaluate(() => Object.fromEntries(window._cellucidComputed.value().results.flatMap(result => result.elements.map(element => [`${element.slot}/${element.key}`, element.digest]))));
 
 const loadNow = () => os.loadavg().map(load => Number(load.toFixed(1)));
 
-for (const transport of ['shared', 'handed']) {
-  test(`Suo, ${transport}: neighbors and a UMAP in one run, then Leiden clusters, within this machine's budgets`, async ({ page, context, browserName }, testInfo) => {
-    test.setTimeout(15 * 60_000);
-    const server = await serveDatasets();
-    const stopMemory = [];
-    try {
-      await serveIsolated(context, transport === 'shared');
-      const catalog = `http://127.0.0.1:${server.address().port}/`;
-      await page.goto(`${DEPLOYED_APP_ORIGIN}/?sampleCatalog=${encodeURIComponent(catalog)}&dataset=suo`, { waitUntil: 'domcontentloaded' });
-      await dismissWelcome(page);
-      await expect.poll(() => page.evaluate(() => window._cellucidState?.pointCount ?? 0), { timeout: 240_000 }).toBeGreaterThan(0);
-      await whenActionsDone(page);
-      // Every cell of the file: a share the device was opened on is raised to all of them.
-      if (await page.evaluate(() => window._cellucidState.pointCount) !== CELLS) await act(page, 'cells.open', { mode: 'all' });
-      await expect.poll(() => page.evaluate(() => window._cellucidState.pointCount), { timeout: 240_000 }).toBe(CELLS);
-      await whenActionsDone(page);
-      expect(await page.evaluate(() => globalThis.crossOriginIsolated)).toBe(transport === 'shared');
+/** Open Suo in the page from the datasets' host, every cell of it, on a page that shares memory with its workers or hands buffers over. */
+async function openSuo(page, context, server, transport) {
+  await serveIsolated(context, transport === 'shared');
+  const catalog = `http://127.0.0.1:${server.address().port}/`;
+  await page.goto(`${DEPLOYED_APP_ORIGIN}/?sampleCatalog=${encodeURIComponent(catalog)}&dataset=suo`, { waitUntil: 'domcontentloaded' });
+  await dismissWelcome(page);
+  await expect.poll(() => page.evaluate(() => window._cellucidState?.pointCount ?? 0), { timeout: 240_000 }).toBeGreaterThan(0);
+  await whenActionsDone(page);
+  // Every cell of the file: a share the device was opened on is raised to all of them.
+  if (await page.evaluate(() => window._cellucidState.pointCount) !== CELLS) await act(page, 'cells.open', { mode: 'all' });
+  await expect.poll(() => page.evaluate(() => window._cellucidState.pointCount), { timeout: 240_000 }).toBe(CELLS);
+  await whenActionsDone(page);
+  expect(await page.evaluate(() => globalThis.crossOriginIsolated)).toBe(transport === 'shared');
+}
 
+/**
+ * A run measured with the most the browser's processes held while it ran
+ * (`stops` collects each watch, to end it if the test ends first), the most
+ * the pool's workers held above what they held before it (`heldBytes`), and
+ * what the run asked of the datasets' host: its requests, and how long this
+ * thread, which answers them, was held up by anything else.
+ */
+const peakMeasure = (browserName, stops, server, threads) => async run => {
+  const beforeBytes = await browserBytes(browserName);
+  const stop = watchMemory(browserName);
+  const stopGang = await watchGang(threads);
+  stops.push(stop, stopGang);
+  const loop = monitorEventLoopDelay({ resolution: 10 });
+  loop.enable();
+  const from = performance.now();
+  const measured = await run();
+  const to = performance.now();
+  loop.disable();
+  const host = { ...server.servedBetween(from, to), loopDelayMs: { p99: Number((loop.percentile(99) / 1e6).toFixed(1)), most: Number((loop.max / 1e6).toFixed(1)) } };
+  const gang = await stopGang();
+  return { ...measured, beforeBytes, peakBytes: await stop(), heldBytes: gang?.bytes ?? null, gangHeld: gang, host };
+};
+
+/**
+ * What the run measured against its price and the memory model: within a
+ * factor of two in time and in the memory the model counted, no frame over
+ * the bar, the model's count within this machine's bar, and on handed-over
+ * buffers no more held by the gang's workers than the model counted for the
+ * gang (on shared memory each worker's count holds the one arena: there is
+ * nothing to add up).
+ */
+function expectPriced(record, budget) {
+  for (const [name, run] of Object.entries(record.runs)) {
+    expect.soft(run.price.ms, `${name}: priced ${run.price.ms} ms, took ${run.ms} ms`).toBeGreaterThan(run.ms / 2);
+    expect.soft(run.price.ms, `${name}: priced ${run.price.ms} ms, took ${run.ms} ms`).toBeLessThan(run.ms * 2);
+    expect.soft(run.price.peakBytes, `${name}: priced ${run.price.peakBytes} bytes at its peak, the memory model counted ${run.countedBytes}`).toBeLessThan(Math.max(run.countedBytes, 1) * 2);
+    expect.soft(run.price.peakBytes, `${name}: priced ${run.price.peakBytes} bytes at its peak, the memory model counted ${run.countedBytes}`).toBeGreaterThan(run.countedBytes / 2);
+    expect.soft(run.longestFrameMs, `${name}: the page's longest frame while it ran (${JSON.stringify(run.frames)})`).toBeLessThanOrEqual(FRAME_BUDGET_MS);
+    expect.soft(run.countedBytes, `${name}: the most the memory model counted for its computations`).toBeLessThanOrEqual(budget.countedBytes);
+    if (record.transport === 'handed' && run.heldBytes !== null) {
+      expect.soft(run.heldBytes, `${name}: what the gang's workers held, against what the model counted for the gang (${run.countedParts.compute ?? 0} bytes)`).toBeLessThanOrEqual(run.countedParts.compute ?? 0);
+    }
+  }
+}
+
+/** `seconds` within this machine's budget `row` in `engine`; a budget not yet measured in that engine fails and says so. */
+function expectWithin(seconds, row, engine, what) {
+  const limit = row[engine];
+  expect.soft(limit, `${what}: no budget in ${engine} yet; it took ${seconds.toFixed(1)} s here, and its budget is 1.6 times what a run alone measures`).not.toBeNull();
+  if (limit !== null) expect.soft(seconds, `${what}, budget ${limit} s`).toBeLessThanOrEqual(limit);
+}
+
+/** One line of what the runs measured, for the log. */
+function measuredLines(record, idleBytes) {
+  const inSeconds = ms => (ms / 1000).toFixed(1);
+  const inGiB = bytes => (bytes / GIB).toFixed(2);
+  const runs = Object.entries(record.runs);
+  return [
+    `steps: ${runs.flatMap(([name, run]) => run.steps.filter(step => !step.reused).map(step => `${name} ${step.method} ${inSeconds(step.ms)} s`)).join(', ')}`,
+    `price against time: ${runs.map(([name, run]) => `${name} priced ${inSeconds(run.price.ms)} s${run.price.estimated ? ' (estimated)' : ''} on ${run.price.workers} workers, took ${inSeconds(run.ms)} s`).join('; ')}`,
+    `longest frame: ${runs.map(([name, run]) => `${name} ${run.longestFrameMs.toFixed(0)} ms (${run.longestFrameWhile})`).join('; ')}`,
+    `frames by what the run did: ${runs.map(([name, run]) => `${name} ${JSON.stringify(Object.fromEntries(Object.entries(run.frames).map(([doing, ms]) => [doing, Math.round(ms)])))}`).join(' ')}`,
+    `memory counted: ${runs.map(([name, run]) => `${name} priced ${inGiB(run.price.peakBytes)} GiB, counted ${inGiB(run.countedBytes)} GiB (the gang ${inGiB(run.countedParts.compute ?? 0)} GiB${run.heldBytes === null ? '' : `, its workers held ${inGiB(run.heldBytes)} GiB`})`).join('; ')}`,
+    `the browser resident (recorded, no bar): peak ${inGiB(Math.max(...runs.map(([, run]) => run.peakBytes)))} GiB, idle ${inGiB(idleBytes)} GiB; ${runs.map(([name, run]) => `${name} from ${inGiB(run.beforeBytes)} to ${inGiB(run.peakBytes)} GiB`).join('; ')}`,
+    `the host: ${runs.map(([name, run]) => `${name} ${run.host.requests} requests, answer ${run.host.answerMs.median}/${run.host.answerMs.p90} ms, ${run.host.meanInFlight} at once, next request ${run.host.nextRequestMs.median} ms, this thread held up ${run.host.loopDelayMs.p99}/${run.host.loopDelayMs.most} ms`).join('; ')}`,
+  ];
+}
+
+/** The same recipe gives the same bytes: on the other transport, and in the other engines, where one has run this build (the records of the same runs, `kind`). */
+function expectSameDigests(record) {
+  for (const file of readdirSync(RECORDS).filter(each => each.endsWith('.json'))) {
+    const other = JSON.parse(readFileSync(path.join(RECORDS, file), 'utf8'));
+    if (other.build !== record.build || other.cells !== CELLS || other.kind !== record.kind) continue;
+    expect.soft(other.digests, `the results of ${other.engine} on ${other.transport} memory`).toEqual(record.digests);
+  }
+}
+
+for (const transport of ['shared', 'handed']) {
+  test(`Suo, ${transport}: neighbors and a UMAP in one run, then Leiden clusters, within this machine's budgets`, { tag: BROWSER_ALONE_TAG }, async ({ page, context, browserName }, testInfo) => {
+    test.setTimeout(15 * 60_000);
+    const server = await serveDatasets({ held: ['suo.zarr'] });
+    const stopMemory = [];
+    let threads = null;
+    try {
+      await openSuo(page, context, server, transport);
+      threads = await watchThreads(page, browserName);
       const before = loadNow();
-      const idleBytes = browserBytes(browserName);
-      const peakOf = async run => {
-        const beforeBytes = browserBytes(browserName);
-        const stop = watchMemory(browserName);
-        stopMemory.push(stop);
-        const measured = await run();
-        return { ...measured, beforeBytes, peakBytes: stop() };
-      };
+      const idleBytes = await browserBytes(browserName);
+      const peakOf = peakMeasure(browserName, stopMemory, server, threads);
       // The file stores a graph: with none mapped, a UMAP computes neighbors first, in the same run.
       await act(page, 'mapping.set', { knn: null });
       const first = await peakOf(() => runMeasured(page, 'compute.umap', {}));
@@ -218,7 +384,7 @@ for (const transport of ['shared', 'handed']) {
       const third = await peakOf(() => runMeasured(page, 'compute.umap', { random_state: 1 }));
       const fourth = await peakOf(() => runMeasured(page, 'compute.leiden', { resolution: 1.1 }));
       const record = {
-        engine: browserName, version: testInfo.project.use.channel ?? null, transport, cells: CELLS,
+        kind: 'graph', engine: browserName, version: testInfo.project.use.channel ?? null, transport, cells: CELLS,
         build: await page.evaluate(() => document.querySelector('meta[name="cellucid-web-build-id"]')?.content ?? null),
         load: { before, after: loadNow() }, idleBytes,
         runs: { umap: first, leiden: second, umapAgain: third, leidenAgain: fourth },
@@ -230,16 +396,7 @@ for (const transport of ['shared', 'handed']) {
       };
       mkdirSync(RECORDS, { recursive: true });
       writeFileSync(path.join(RECORDS, `${browserName}-${transport}.json`), `${JSON.stringify(record, null, 2)}\n`);
-      const inSeconds = ms => (ms / 1000).toFixed(1);
-      const runs = Object.entries(record.runs);
-      console.log([
-        `[compute-scale] ${browserName} ${transport} load ${before.join(' ')} -> ${record.load.after.join(' ')}`,
-        `steps: ${runs.flatMap(([name, run]) => run.steps.filter(step => !step.reused).map(step => `${name} ${step.method} ${inSeconds(step.ms)} s`)).join(', ')}`,
-        `price against time: ${runs.map(([name, run]) => `${name} priced ${inSeconds(run.price.ms)} s${run.price.estimated ? ' (estimated)' : ''} on ${run.price.workers} workers, took ${inSeconds(run.ms)} s`).join('; ')}`,
-        `longest frame: ${runs.map(([name, run]) => `${name} ${run.longestFrameMs.toFixed(0)} ms (${run.longestFrameWhile})`).join('; ')}`,
-        `frames by what the run did: ${runs.map(([name, run]) => `${name} ${JSON.stringify(Object.fromEntries(Object.entries(run.frames).map(([doing, ms]) => [doing, Math.round(ms)])))}`).join(' ')}`,
-        `memory: peak ${(Math.max(...runs.map(([, run]) => run.peakBytes)) / GIB).toFixed(2)} GB (idle ${(idleBytes / GIB).toFixed(2)} GB); ${runs.map(([name, run]) => `${name} priced ${(run.price.peakBytes / GIB).toFixed(2)} GB, counted ${(run.countedBytes / GIB).toFixed(2)} GB, the browser grew ${((run.peakBytes - run.beforeBytes) / GIB).toFixed(2)} GB`).join('; ')}`,
-      ].join('\n  '));
+      console.log([`[compute-scale] ${browserName} ${transport} load ${before.join(' ')} -> ${record.load.after.join(' ')}`, ...measuredLines(record, idleBytes)].join('\n  '));
 
       // What the runs made: every cell placed and clustered, the graph the clusters read the one the first run made.
       expect(first.steps.map(step => step.method)).toEqual(['neighbors', 'umap']);
@@ -249,36 +406,147 @@ for (const transport of ['shared', 'handed']) {
       expect(second.price.steps.map(step => step.method)).toEqual(['leiden']);
 
       // The same recipe gives the same bytes: on the other transport, and in the other engines, where one has run this build.
-      for (const file of readdirSync(RECORDS).filter(name => name.endsWith('.json'))) {
-        const other = JSON.parse(readFileSync(path.join(RECORDS, file), 'utf8'));
-        if (other.build !== record.build || other.cells !== CELLS) continue;
-        expect.soft(other.digests, `the results of ${other.engine} on ${other.transport} memory`).toEqual(record.digests);
-      }
+      expectSameDigests(record);
 
       // The price said before each run, against what it took and held: within a factor of two.
       const budget = BUDGETS[transport];
-      for (const [name, run] of Object.entries(record.runs)) {
-        expect.soft(run.price.ms, `${name}: priced ${run.price.ms} ms, took ${run.ms} ms`).toBeGreaterThan(run.ms / 2);
-        expect.soft(run.price.ms, `${name}: priced ${run.price.ms} ms, took ${run.ms} ms`).toBeLessThan(run.ms * 2);
-        // The memory the model counted for the run at its peak is what the price said, within a factor of two. (What the
-        // browser's processes grew by is recorded beside it: it also holds what the page shows of the results.)
-        expect.soft(run.price.peakBytes, `${name}: priced ${run.price.peakBytes} bytes at its peak, the memory model counted ${run.countedBytes}`).toBeLessThan(Math.max(run.countedBytes, 1) * 2);
-        expect.soft(run.price.peakBytes, `${name}: priced ${run.price.peakBytes} bytes at its peak, the memory model counted ${run.countedBytes}`).toBeGreaterThan(run.countedBytes / 2);
-        expect.soft(run.longestFrameMs, `${name}: the page's longest frame while it ran (${JSON.stringify(run.frames)})`).toBeLessThanOrEqual(FRAME_BUDGET_MS);
-        expect.soft(run.peakBytes, `${name}: the browser's processes at their peak`).toBeLessThanOrEqual(budget.peakBytes);
-      }
+      expectPriced(record, budget);
       // A run on workers an earlier run was on is priced from that run's own times, and says so.
       expect.soft(third.steps.filter(step => !step.reused).map(step => step.method), 'the second UMAP computes nothing first').toEqual(['umap']);
       expect.soft(third.price.estimated, `the second UMAP, priced on ${third.price.workers} workers after a run on ${first.price.workers}`).toBe(third.price.workers !== first.price.workers);
       expect.soft(fourth.price.estimated, 'the second Leiden, priced from the first one\'s times').toBe(false);
       // This machine's budgets, a step and the chain.
       const seconds = Object.fromEntries([...first.steps, ...second.steps].map(step => [step.method, step.ms / 1000]));
-      for (const method of ['neighbors', 'umap', 'leiden']) {
-        expect.soft(seconds[method], `${method} on ${transport} memory, budget ${budget[method][browserName]} s`).toBeLessThanOrEqual(budget[method][browserName]);
-      }
-      expect.soft((first.ms + second.ms) / 1000, `the chain on ${transport} memory, budget ${budget.chain[browserName]} s`).toBeLessThanOrEqual(budget.chain[browserName]);
+      for (const method of ['neighbors', 'umap', 'leiden']) expectWithin(seconds[method], budget[method], browserName, `${method} on ${transport} memory`);
+      expectWithin((first.ms + second.ms) / 1000, budget.chain, browserName, `the chain on ${transport} memory`);
     } finally {
-      for (const stop of stopMemory) stop();
+      await Promise.all(stopMemory.map(stop => stop()));
+      await threads?.close();
+      server.closeAllConnections();
+      await new Promise(resolve => server.close(resolve));
+    }
+  });
+}
+
+/**
+ * What the memory model counts now: the working set (the room a run is
+ * planned in is the allowance less it), its computations' part on the page
+ * (a chain's gang), the computations' parts of the workers (a pass's reads,
+ * `<worker>: compute …`), and every holder.
+ */
+const counted = page => page.evaluate(() => {
+  const report = window._cellucidMemory();
+  let computeBytes = 0;
+  /** @type {Record<string, number>} */
+  const workerParts = {};
+  for (const [part, bytes] of Object.entries(report.workingSet)) {
+    if (part === 'compute' || part.startsWith('compute ')) computeBytes += bytes;
+    else if (/^worker-\d+: compute( |$)/.test(part)) workerParts[part] = bytes;
+  }
+  return { workingSetBytes: report.workingSetBytes, heldBytes: report.heldBytes, computeBytes, workerParts, allowanceBytes: report.allowanceBytes };
+});
+
+/** What the elements of the result written under `key` in `slot` take as stored, in bytes, and their slots and keys. */
+const storedBytesOf = (page, slot, key) => page.evaluate(([wantedSlot, wantedKey]) => {
+  const computed = window._cellucidComputed;
+  const result = computed.value().results.find(each => each.elements.some(element => element.slot === wantedSlot && element.key === wantedKey));
+  return result === undefined ? null : { bytes: computed.statusOf(result.id)?.bytes ?? null, elements: result.elements.map(element => `${element.slot}/${element.key}`) };
+}, [slot, key]);
+
+for (const transport of ['shared', 'handed']) {
+  test(`Suo, ${transport}: Prepare from its matrix (QC metrics, QC flags per sample, gene selection twice, PCA, neighbors on its scores) within this machine's budgets`, { tag: BROWSER_ALONE_TAG }, async ({ page, context, browserName }, testInfo) => {
+    test.setTimeout(15 * 60_000);
+    const server = await serveDatasets({ held: ['suo.zarr'] });
+    const stopMemory = [];
+    let threads = null;
+    try {
+      await openSuo(page, context, server, transport);
+      threads = await watchThreads(page, browserName);
+      const before = loadNow();
+      const idleBytes = await browserBytes(browserName);
+      // What the system counts the browser to hold, and to have given back, when Prepare starts and when PCA does.
+      const footprints = { idle: await browserFootprint(browserName), beforePca: null, afterPcaAtOnce: null, afterPca: null };
+      const peakOf = peakMeasure(browserName, stopMemory, server, threads);
+      const qc = await peakOf(() => runMeasured(page, 'compute.qc-metrics', {}));
+      // Per sample, the sample field by its name (Automatic).
+      const flags = await peakOf(() => runMeasured(page, 'compute.qc-flags', {}));
+      // Best Practices' default (the binomial deviance on counts), then seurat_v3 under a name of its own, so PCA reads the first.
+      const hvg = await peakOf(() => runMeasured(page, 'compute.highly-variable-genes', {}));
+      const hvgV3 = await peakOf(() => runMeasured(page, 'compute.highly-variable-genes', { flavor: 'seurat_v3', key_added: 'v3' }));
+      const beforePca = await counted(page);
+      footprints.beforePca = await settledFootprint(browserName);
+      const pca = await peakOf(() => runMeasured(page, 'compute.pca', { n_comps: COMPONENTS, mask_var: 'highly_variable' }));
+      // The moment PCA's run has left the queue (its runs wait for that), what the browser holds and what the model
+      // counts, as the next run is planned; what the system counts once the allocators have given back what the run let
+      // go (`settledFootprint`), and what it counted at once.
+      const afterPca = { model: await counted(page), browserBytes: await browserBytes(browserName) };
+      footprints.afterPcaAtOnce = await browserFootprint(browserName);
+      footprints.afterPca = await settledFootprint(browserName);
+      // The scores PCA wrote: the file stores an X_pca of its own, so they are under a key beside it.
+      const scores = pca.outcome.arrays.find(array => array.slot === 'obsm').key;
+      const neighbors = await peakOf(() => runMeasured(page, 'compute.neighbors', { use_rep: scores, key_added: 'pca' }));
+      const prepare = { qc, flags, hvg, hvgV3, pca };
+      const record = {
+        kind: 'prepare', engine: browserName, version: testInfo.project.use.channel ?? null, transport, cells: CELLS,
+        build: await page.evaluate(() => document.querySelector('meta[name="cellucid-web-build-id"]')?.content ?? null),
+        load: { before, after: loadNow() }, idleBytes, footprints,
+        runs: { ...prepare, neighbors },
+        pcaStored: await storedBytesOf(page, 'obsm', scores),
+        digests: await digests(page),
+        kernelNs: await page.evaluate(key => JSON.parse(localStorage.getItem(key) ?? 'null')?.rates ?? null, KERNEL_NS_STORAGE_KEY),
+      };
+      mkdirSync(RECORDS, { recursive: true });
+      writeFileSync(path.join(RECORDS, `${browserName}-${transport}-prepare.json`), `${JSON.stringify(record, null, 2)}\n`);
+      const recall = neighbors.outcome.recall_mean;
+      console.log([
+        `[compute-scale] Prepare, ${browserName} ${transport} load ${before.join(' ')} -> ${record.load.after.join(' ')}`,
+        ...measuredLines(record, idleBytes),
+        `neighbors on ${scores} at ${COMPONENTS} columns: recall ${recall} (mean; first percentile ${neighbors.outcome.recall_p01 ?? 'not said'})`,
+        `PCA stored ${record.pcaStored?.bytes} bytes (${record.pcaStored?.elements.join(', ')})`,
+        `PCA's memory: the browser held ${(pca.beforeBytes / GIB).toFixed(2)} GiB before it and ${(afterPca.browserBytes / GIB).toFixed(2)} GiB when neighbors were planned; the model counted ${((beforePca.workingSetBytes + beforePca.heldBytes) / GIB).toFixed(2)} GiB and ${((afterPca.model.workingSetBytes + afterPca.model.heldBytes) / GIB).toFixed(2)} GiB (computations ${(afterPca.model.computeBytes / GIB).toFixed(2)} GiB; the workers' ${JSON.stringify(afterPca.model.workerParts)})`,
+      ].join('\n  '));
+
+      // Each step computed only what it was asked: nothing of a step before it again.
+      const computedSteps = run => run.steps.filter(step => !step.reused).map(step => step.method);
+      expect(computedSteps(qc)).toEqual(['qc-metrics']);
+      expect(computedSteps(flags)).toEqual(['qc-flags']);
+      expect(computedSteps(hvg)).toEqual(['highly-variable-genes']);
+      expect(computedSteps(hvgV3)).toEqual(['highly-variable-genes']);
+      expect(computedSteps(pca)).toEqual(['pca']);
+      expect(computedSteps(neighbors)).toEqual(['neighbors']);
+      for (const run of Object.values(record.runs)) expect(run.outcome.cells).toBe(CELLS);
+      expect(typeof recall).toBe('number');
+
+      // Each bar from here on is held softly, so one that fails hides none of those after it.
+      // No result holds a cells × genes array: PCA's are its scores (cells × components), its loadings (genes ×
+      // components), both float32, and its record.
+      expect.soft(record.pcaStored?.bytes, 'the bytes PCA\'s result keeps').toEqual(expect.any(Number));
+      expect.soft(record.pcaStored?.bytes, 'the bytes PCA\'s result keeps, against its scores, its loadings and its record').toBeLessThanOrEqual(4 * CELLS * COMPONENTS + 4 * qc.outcome.genes * COMPONENTS + RECORD_BYTES);
+
+      // PCA's memory is given back when it ends: the model counts nothing of it when neighbors are planned, and the
+      // browser holds no more than the model says was added. A copy of PCA's arena left in any thread would hold every
+      // byte of it (its price's peak, shared out among its workers on handed-over buffers); what else the browser holds
+      // beyond the model (the garbage of the run's messages, what the page shows of the results) is far less than half
+      // of that.
+      expect.soft(afterPca.model.computeBytes, 'nothing of a computation is counted once it ended').toBe(0);
+      const modelAdded = (afterPca.model.workingSetBytes + afterPca.model.heldBytes) - (beforePca.workingSetBytes + beforePca.heldBytes);
+      const arena = pca.price.peakBytes / (transport === 'shared' ? 1 : pca.price.workers);
+      // What the browser holds, where the system says it (macOS footprint): its resident memory also counts the pages
+      // the allocator gave back, which the system keeps until it needs memory, so a run that asks the system for less
+      // leaves more of them resident (developer doc 40, the handed gang's memory).
+      const browserHeld = footprints.afterPca === null || footprints.beforePca === null
+        ? { before: pca.beforeBytes, after: afterPca.browserBytes }
+        : { before: footprints.beforePca.heldBytes, after: footprints.afterPca.heldBytes };
+      expect.soft(browserHeld.after - browserHeld.before - modelAdded, `held beyond what the model counts when the next run is planned (an arena: ${(arena / GIB).toFixed(2)} GiB)`).toBeLessThan(arena / 2);
+
+      expectSameDigests(record);
+      const budget = BUDGETS[transport];
+      expectPriced(record, budget);
+      for (const [name, run] of Object.entries(prepare)) expectWithin(run.ms / 1000, budget[name], browserName, `${name} on ${transport} memory`);
+      expectWithin(Object.values(prepare).reduce((sum, run) => sum + run.ms, 0) / 1000, budget.prepareChain, browserName, `Prepare's chain on ${transport} memory`);
+    } finally {
+      await Promise.all(stopMemory.map(stop => stop()));
+      await threads?.close();
       server.closeAllConnections();
       await new Promise(resolve => server.close(resolve));
     }

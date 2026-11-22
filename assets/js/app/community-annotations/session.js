@@ -1528,10 +1528,6 @@ export class CommunityAnnotationSession extends EventEmitter {
     this.emit('context:changed', { datasetId: this._datasetId, repoRef: this._repoRef, userId: this._cacheUserId });
   }
 
-  setDatasetId(datasetId) {
-    this.setCacheContext({ datasetId });
-  }
-
   clearLocalCache({ keepVotingMode = true } = {}) {
     const kept = webStorage('localStorage');
     if (kept === null) {
@@ -1565,10 +1561,6 @@ export class CommunityAnnotationSession extends EventEmitter {
 
   getCacheUserId() {
     return this._cacheUserId;
-  }
-
-  getDatasetAccessMap() {
-    return toPlainOwnRecord(cloneDatasetAccessMap(this._state.datasets));
   }
 
   recordDatasetAccess({ datasetId, fieldsToAnnotate = [] } = {}) {
@@ -2778,42 +2770,6 @@ export class CommunityAnnotationSession extends EventEmitter {
     this._state.moderationMerges = next;
     this._touch();
     return true;
-  }
-
-  detachLastModerationMerge({ fieldKey, catIdx, intoSuggestionId = null } = {}) {
-    const f = assertSessionFieldKey(fieldKey);
-    const catKey = this._resolveCategoryKey(f, catIdx);
-    if (!catKey) {
-      throw new Error('[CommunityAnnotationSession] category required');
-    }
-    const bucket = bucketKey(f, catKey);
-    const exactIntoSuggestionId =
-      intoSuggestionId === null
-        ? null
-        : assertSessionSuggestionId(
-          intoSuggestionId,
-          'intoSuggestionId'
-        );
-    const merges = Array.isArray(this._state.moderationMerges) ? this._state.moderationMerges : [];
-    if (!merges.length) return false;
-
-    const map = this._mergeMapFor(bucket);
-    const target =
-      exactIntoSuggestionId === null
-        ? null
-        : (resolveMergeTarget(exactIntoSuggestionId, map) || exactIntoSuggestionId);
-
-    // The latest merge (by instant; among equal instants the later in the list).
-    let best = null;
-    for (const m of merges) {
-      if (m.bucket !== bucket) continue;
-      const resolved = resolveMergeTarget(m.fromSuggestionId, map) || m.fromSuggestionId;
-      if (target && resolved !== target) continue;
-      const at = instantOf(m.at);
-      if (best === null || at >= best.at) best = { fromId: m.fromSuggestionId, at };
-    }
-    if (best === null) return false;
-    return this.detachModerationMerge({ fieldKey: f, catIdx: catKey, fromSuggestionId: best.fromId });
   }
 
   buildModerationMergesDocument() {

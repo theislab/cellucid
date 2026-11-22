@@ -33,6 +33,8 @@ import {
   resolveEmbeddingRefLayout,
   UNCHANGEABLE_GROUP_CLAUSE,
 } from '../../data/dataset-mapping.js';
+import { pageKey } from '../compute/computed-value.js';
+import { mappedGeneSlot } from '../actions/param-names.js';
 import { sameJson } from '../utils/same-json.js';
 import { requireExactKeys, requirePlainRecord } from '../../utils/exact-record.js';
 import { formatCountOf, countNoun } from '../../utils/format-units.js';
@@ -143,10 +145,11 @@ export function describeMissingRequiredFields(state, requires) {
  * The dataset a session belongs to, whatever it was opened from: its identity
  * id (the id its file states in `uns['cellucid']['id']`, else the one its
  * source gives it), its
- * counts, the digest of its cells' coordinates, and its data mapping. The
- * cell-order digest is what proves two copies hold the same cells at the
- * same coordinates, so a session saved on one host applies to the same
- * dataset opened from another.
+ * counts, the digest of its cells' coordinates (or, when the data mapping
+ * enables no embedding the file stores, of their obs names), and its data
+ * mapping. The cell-order digest is what proves two copies hold the same
+ * cells in the same places, so a session saved on one host applies to the
+ * same dataset opened from another.
  */
 const DATASET_FINGERPRINT_KEYS = Object.freeze([
   'datasetId',
@@ -157,19 +160,30 @@ const DATASET_FINGERPRINT_KEYS = Object.freeze([
   'dataMapping'
 ]);
 
+/**
+ * A `cellOrder` record: its digest over an embedding the file stores
+ * (`embedding` and its `dimension`), or over the cells' obs names (both
+ * null; `data/cell-order-digest.js`).
+ */
 function assertCellOrder(value, context) {
   requireExactKeys(value, ['embedding', 'dimension', 'digest'], context);
-  const dimension = assertSafeInteger(
-    value.dimension,
-    `${context} dimension`,
-    { minimum: 1, maximum: 3 }
-  );
   const digest = assertNonEmptyString(value.digest, `${context} digest`);
   if (!/^[0-9a-f]{16}$/.test(digest)) {
     throw new TypeError(
       `${context} digest must be 16 lowercase hexadecimal characters.`
     );
   }
+  if ((value.embedding === null) !== (value.dimension === null)) {
+    throw new TypeError(
+      `${context} names an embedding and its dimension, or neither (a digest over the obs names).`
+    );
+  }
+  if (value.embedding === null) return value;
+  const dimension = assertSafeInteger(
+    value.dimension,
+    `${context} dimension`,
+    { minimum: 1, maximum: 3 }
+  );
   try {
     validateEmbeddingRef(value.embedding, {
       dimension,
@@ -275,48 +289,51 @@ function currentFingerprintScalars(ctx) {
 }
 
 /**
- * The current dataset fingerprint without its cell-order digest, and the
- * layout the digest is taken over, which `cellOrder.embedding` names under
- * the dataset's data mapping: an embedding the file stores, the one the
- * live view shows when it is one, else the first enabled one that is (the
- * mapping's own order). The digest identifies the dataset, and an embedding
- * a computation made is not part of it: a session that carries only its
- * recipe has no values of it to digest when it opens. @private
+ * The current dataset fingerprint without its cell-order digest, and what
+ * the digest is taken over, which `cellOrder.embedding` names under the
+ * dataset's data mapping: an embedding the file stores, the one the live
+ * view shows when it is one, else the first enabled one that is (the
+ * mapping's own order); when the mapping enables none the file stores, the
+ * cells' obs names (`embedding`, `dimension` and `layoutKey` null). The
+ * digest identifies the dataset, and an embedding a computation made is not
+ * part of it: a session that carries only its recipe has no values of it to
+ * digest when it opens. @private
  */
 function describeCurrentFingerprint(ctx) {
   const scalars = currentFingerprintScalars(ctx);
   const state = ctx.state;
   const dataMapping = requireCurrentDataMapping(state);
-  const positions = state.positionsArray;
-  const liveDimension = assertSafeInteger(
-    requireMethod(
-      state,
-      'getViewDimensionLevel',
-      'Dataset fingerprint DataState'
-    ).call(state, 'live'),
-    'Dataset fingerprint live dimension',
-    { minimum: 1, maximum: 3 }
-  );
-  if (
-    !(positions instanceof Float32Array)
-    || positions.length !== scalars.cellCount * liveDimension
-  ) {
-    throw new TypeError(
-      'Dataset fingerprint requires the exact live dataset positions in the live view dimension.'
-    );
-  }
   const liveKey = requireMethod(
     state,
     'getViewLayoutKey',
     'Dataset fingerprint DataState'
   ).call(state, 'live');
-  const live = layoutEmbeddingRef(state.dimensionManager, liveKey);
   const computed = ref => typeof state.isComputedArray === 'function' && state.isComputedArray('obsm', ref.key);
-  if (!computed(live)) return { scalars, dataMapping, embedding: live, dimension: liveDimension, layoutKey: liveKey };
-  const stored = dataMapping.embeddings.enabled.find(ref => !computed(ref));
-  if (stored === undefined) {
-    throw new RangeError('Every embedding this dataset is shown with was computed: a session needs one the file stores to tell its cells by. Turn one on in the data mapping.');
+  // A live view with no layout (a dataset shown with no embedding) holds no positions to check.
+  if (liveKey !== null) {
+    const positions = state.positionsArray;
+    const liveDimension = assertSafeInteger(
+      requireMethod(
+        state,
+        'getViewDimensionLevel',
+        'Dataset fingerprint DataState'
+      ).call(state, 'live'),
+      'Dataset fingerprint live dimension',
+      { minimum: 1, maximum: 3 }
+    );
+    if (
+      !(positions instanceof Float32Array)
+      || positions.length !== scalars.cellCount * liveDimension
+    ) {
+      throw new TypeError(
+        'Dataset fingerprint requires the exact live dataset positions in the live view dimension.'
+      );
+    }
+    const live = layoutEmbeddingRef(state.dimensionManager, liveKey);
+    if (!computed(live)) return { scalars, dataMapping, embedding: live, dimension: liveDimension, layoutKey: liveKey };
   }
+  const stored = dataMapping.embeddings.enabled.find(ref => !computed(ref));
+  if (stored === undefined) return { scalars, dataMapping, embedding: null, dimension: null, layoutKey: null };
   const layoutKey = state.dimensionManager.resolveRepresentation(stored);
   return { scalars, dataMapping, embedding: { key: stored.key, columns: [...stored.columns] }, dimension: stored.columns.length, layoutKey };
 }
@@ -330,15 +347,17 @@ function describeCurrentFingerprint(ctx) {
  * live view shows when it is one, else the first enabled one that is), each
  * open cell named by its original position (`data/cell-order-digest.js`),
  * and `cellOrder.embedding` names that embedding under the dataset's data
- * mapping. The reader worker summed the values as it read them, so this
- * folds nothing on the page.
+ * mapping. When the mapping enables no embedding the file stores, it is
+ * taken over the open cells' obs names as stored, and `cellOrder.embedding`
+ * and `cellOrder.dimension` are null. The reader worker summed the values,
+ * or read and summed the names, so this folds nothing on the page.
  *
  * @param {object} ctx
  * @returns {Promise<{
  *   datasetId: string|null,
  *   cellCount: number,
  *   varCount: number,
- *   cellOrder: { embedding: {key: string, columns: number[]}, dimension: number, digest: string },
+ *   cellOrder: { embedding: {key: string, columns: number[]}|null, dimension: number|null, digest: string },
  *   dataMapping: object
  * }>}
  */
@@ -353,7 +372,7 @@ export async function getDatasetFingerprint(ctx) {
   return {
     ...scalars,
     cellOrder: Object.freeze({
-      embedding: Object.freeze(embedding),
+      embedding: embedding === null ? null : Object.freeze(embedding),
       dimension,
       digest
     }),
@@ -544,7 +563,8 @@ function describeDatasetIdentityMismatch(saved, current) {
 }
 
 /**
- * The refusal shown when a session's cell-order digest does not match.
+ * The refusal shown when a session's cell-order digest over an embedding
+ * does not match.
  *
  * `cellOrder.digest` is a one-way hash of the embedding's stored values,
  * each cell named by its original position (`data/cell-order-digest.js`).
@@ -565,13 +585,30 @@ const CELL_ORDER_MISMATCH_MESSAGE =
   + 'selections on this one.';
 
 /**
+ * The refusal shown when a session's cell-order digest over the obs names
+ * does not match (a session saved while the data mapping enabled no
+ * embedding the file stores). The names, each by its original position,
+ * are all the digest is over, so they are what differs: either the cells
+ * are listed in another order, or they carry other names.
+ */
+const CELL_NAMES_MISMATCH_MESSAGE =
+  'This dataset is not the one this session was saved on. It has the same '
+  + 'name and the same number of cells and genes, but the cell names differ '
+  + 'from the ones the session was saved against, so Cellucid cannot confirm '
+  + 'that a saved selection still marks the same cells. Either the cells are '
+  + 'listed in a different order, or they were renamed. The session was not '
+  + 'opened. Load the version of the dataset the session was saved on, or '
+  + 're-create the selections on this one.';
+
+/**
  * Verify a saved session fingerprint against the open dataset, without
  * changing anything the user sees.
  *
  * In order: the dataset's counts and identity, its data mapping, then the
  * cell-order digest of the very embedding the session names, over the open
  * cells, whichever layout the live view shows now (the reader worker's sums,
- * `DimensionManager.getCellOrderDigest`: no layout is loaded for it).
+ * `DimensionManager.getCellOrderDigest`: no layout is loaded for it), or of
+ * the open cells' obs names when it names none.
  * Nothing is applied before all of them pass.
  *
  * A session names the cells it was saved on, which are opened before it is
@@ -591,27 +628,32 @@ const CELL_ORDER_MISMATCH_MESSAGE =
  * A session carries the elements its computations made (`computed`: its
  * results, each with the elements it presents). A key of its data mapping
  * found there (an embedding, the neighbor graph, the latent space, a vector
- * field) is the session's own, mounted when it is restored: it is not asked
- * of the dataset.
+ * field, the highly variable genes) is the session's own, mounted when it
+ * is restored: it is not asked of the dataset. Each element is found by the
+ * name the page gives it (`computed-value.js` `pageKey`: a modality's own
+ * embedding as `<modality>:<key>`, the name a mapping uses), and a gene
+ * column only on the gene axis and modality of the matrix the saved
+ * mapping reads.
  *
  * @param {object} ctx
  * @param {any} saved - A validated `manifest.datasetFingerprint`.
  * @param {{profile?: 'published-default'|null,
- *   computed?: {results: ReadonlyArray<{elements: ReadonlyArray<{slot: string, key: string}>}>}|null}} [options]
+ *   computed?: {results: ReadonlyArray<{elements: ReadonlyArray<{slot: string, key: string, modality?: string|null}>}>}|null}} [options]
  * @returns {Promise<string|null>} The refusal to show, or null when it matches.
  */
 export async function verifySessionFingerprint(ctx, saved, { profile = null, computed = null } = {}) {
   assertDatasetFingerprint(saved, 'Saved dataset fingerprint');
-  const carried = { obsm: new Set(), obsp: new Set() };
-  for (const result of computed?.results ?? []) {
-    for (const element of result.elements) if (Object.hasOwn(carried, element.slot)) carried[element.slot].add(element.key);
-  }
+  const carried = new Set();
+  for (const result of computed?.results ?? []) for (const element of result.elements) carried.add(pageKey(element));
+  const carries = (slot, key, modality = null) => carried.has(pageKey({ slot, key, modality }));
+  const geneSlot = mappedGeneSlot(saved.dataMapping);
   // What a mapping group names that the session does not carry: the part the dataset is asked for (null: nothing).
   const askedOf = (group, value) => {
-    if (group === 'knn') return carried.obsp.has(value) ? null : value;
-    if (group === 'latent') return carried.obsm.has(value) ? null : value;
+    if (group === 'knn') return carries('obsp', value) ? null : value;
+    if (group === 'latent') return carries('obsm', value) ? null : value;
+    if (group === 'highlyVariable') return geneSlot !== null && carries(geneSlot, value, saved.dataMapping.modality ?? null) ? null : value;
     if (group !== 'vectorFields' || !Array.isArray(value)) return value;
-    const asked = value.filter(binding => !carried.obsm.has(binding.key) && !carried.obsm.has(binding.embedding.key));
+    const asked = value.filter(binding => !carries('obsm', binding.key) && !carries('obsm', binding.embedding.key));
     return asked.length === value.length ? value : asked.length === 0 ? null : asked;
   };
   const opened = currentFingerprintScalars(ctx);
@@ -645,7 +687,7 @@ export async function verifySessionFingerprint(ctx, saved, { profile = null, com
       saved.dataMapping,
       current.dataMapping,
       {
-        describeEmbeddingRefusal: ref => (carried.obsm.has(ref.key) ? null : requireMethod(
+        describeEmbeddingRefusal: ref => (carries('obsm', ref.key) ? null : requireMethod(
           ctx.state,
           'describeEmbeddingRefusal',
           'Session restore DataState'
@@ -667,6 +709,15 @@ export async function verifySessionFingerprint(ctx, saved, { profile = null, com
 
   if (ontoSubsample) return null;
   const dimensionManager = ctx.state.dimensionManager;
+  const digestOf = requireMethod(
+    dimensionManager,
+    'getCellOrderDigest',
+    'Session restore DimensionManager'
+  );
+  if (saved.cellOrder.embedding === null) {
+    const digest = await digestOf.call(dimensionManager, null);
+    return digest === saved.cellOrder.digest ? null : CELL_NAMES_MISMATCH_MESSAGE;
+  }
   const layoutKey = resolveEmbeddingRefLayout(
     dimensionManager,
     saved.cellOrder.embedding,
@@ -681,10 +732,6 @@ export async function verifySessionFingerprint(ctx, saved, { profile = null, com
       + ' Open the dataset version the session was saved on, then load the session again.'
     );
   }
-  const digest = await requireMethod(
-    dimensionManager,
-    'getCellOrderDigest',
-    'Session restore DimensionManager'
-  ).call(dimensionManager, layoutKey);
+  const digest = await digestOf.call(dimensionManager, layoutKey);
   return digest === saved.cellOrder.digest ? null : CELL_ORDER_MISMATCH_MESSAGE;
 }

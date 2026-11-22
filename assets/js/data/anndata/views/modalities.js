@@ -34,7 +34,7 @@ import { AnnDataFormatError, NULLABLE_ENCODINGS, attributeValue, encodingType } 
 import { computedArray, encodingAttrs, joinPath, viewGroup } from './view-nodes.js';
 import { formatCountOf } from '../../../utils/format-units.js';
 import { sharedOnce } from '../../../utils/abort.js';
-import { allocateTypedArray } from '../../sparse-column-index.js';
+import { allocateTypedArray } from '../../../utils/large-arrays.js';
 import { sparseGraphLines } from '../graph-lines.js';
 
 /**

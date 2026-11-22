@@ -16,6 +16,7 @@ import test from 'node:test';
 import { DataState } from '../assets/js/app/state/core/data-state.js';
 import { createInMemoryDimensionManager } from '../assets/js/data/dimension-manager.js';
 import { describeOutlierStatus } from '../assets/js/app/ui/modules/outlier-filter-control.js';
+import { sceneOf } from './helpers/scene.mjs';
 
 const N = 6;
 
@@ -240,7 +241,7 @@ test('another dataset stops the outlier read, and nothing of it reaches the new 
   const filtering = state.setOutlierThresholdForActive(0.9);
   await settle();
   assert.equal(reads.length, 1);
-  state.initScene(new Float32Array(N * 3), { fields: [] });
+  state.initScene(sceneOf(state, new Float32Array(N * 3)), { fields: [] });
   assert.equal(signals[0].aborted, true, 'the latent read stops');
   await filtering.catch(() => {});
   await settle();

@@ -92,8 +92,8 @@ test('a replaced registry is read again in full', () => {
   assert.equal(genes[1].key, 'one');
 
   // A session restore replaces both registries: every gene is shown anew.
-  renames.fromJSON({ fields: { 'var:G2': 'two' }, categories: {} });
-  deletions.fromJSON({ deleted: ['var:G3'], purged: [] });
+  renames.fromEntries({ fields: [{ source: FieldSource.VAR, key: 'G2', name: 'two' }], categories: [] });
+  deletions.fromEntries([{ source: FieldSource.VAR, key: 'G3', purged: false }]);
   owner._applyOverlaysToFields(genes, FieldSource.VAR);
   assert.equal(genes[1].key, 'G1');
   assert.equal(genes[2].key, 'two');

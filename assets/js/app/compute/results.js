@@ -3,9 +3,11 @@
  * person and an agent read: each result by its name, with the state it is
  * in and why.
  *
- * A result is **named** by an element it presents, `slot/key`
- * (`obs/leiden`); its row's own name is the element that lands (a neighbors
- * result is its connectivities, the neighbor graph). Its **state** is one
+ * A result is **named** by an element it presents, as the page calls it
+ * (`computed-value.js` `pageKey`: `obs/leiden`, a modality's
+ * `obs/rna:total_counts` or `rna:var/highly_variable`); its row's own name
+ * is the element that lands (a neighbors result is its connectivities, the
+ * neighbor graph). Its **state** is one
  * word:
  *
  * - `not-made`: its values are not in this browser (never computed here,
@@ -30,7 +32,7 @@
 import { ActionRefused } from '../actions/dispatcher.js';
 import { listNames, quoteName } from '../actions/targets/names.js';
 import { staleReasons } from '../history/provenance.js';
-import { dependantsOf, elementKey, indexOf } from './computed-value.js';
+import { dependantsOf, elementKey, indexOf, pageKey } from './computed-value.js';
 import { resultMethodOf } from './methods/index.js';
 import { STRUCTURES, namingElement } from './structures.js';
 
@@ -38,11 +40,11 @@ import { STRUCTURES, namingElement } from './structures.js';
 export const STATES = Object.freeze({ ready: 'ready', notMade: 'not-made', outOfDate: 'out-of-date', valuesChanged: 'values-changed', inputChanged: 'input-changed' });
 
 /**
- * The name of a result: the element it is named by (`structures.js` `namingElement`), as `slot/key`.
+ * The name of a result: the element it is named by (`structures.js` `namingElement`), as the page calls it.
  *
- * @param {{elements: ReadonlyArray<{slot: string, key: string, structure: string}>}} result
+ * @param {{elements: ReadonlyArray<{slot: string, key: string, modality?: string|null, structure: string}>}} result
  */
-export const resultName = result => elementKey(namingElement(result.elements));
+export const resultName = result => pageKey(namingElement(result.elements));
 
 /**
  * @param {{
@@ -51,13 +53,16 @@ export const resultName = result => elementKey(namingElement(result.elements));
  * }} owners - `getHistory()`: the history of the dataset shown, or null before one records
  */
 export function createResultReads({ computed, getHistory }) {
-  /** The stale entries of the history by the result each step made. */
-  function staleByResult() {
+  /**
+   * The stale entries of the history by the result each step made; `withheld`: for an agent while the dataset is set
+   * to names and summaries only, the steps they quote as the data guard lets them out (`history.js` `stale`).
+   */
+  function staleByResult(withheld) {
     const history = getHistory();
     /** @type {Map<string, string[]>} */
     const out = new Map();
     if (history === null || typeof history.stale !== 'function') return out;
-    for (const entry of history.stale()) {
+    for (const entry of history.stale(null, { withheld })) {
       const id = entry.step?.outcome?.result;
       if (typeof id === 'string') out.set(id, staleReasons(entry));
     }
@@ -74,10 +79,10 @@ export function createResultReads({ computed, getHistory }) {
     });
   }
 
-  /** The state of every mounted result, by id, with the reasons of the stale ones. */
-  function states() {
+  /** The state of every mounted result, by id, with the reasons of the stale ones (`withheld`: `staleByResult`). */
+  function states(withheld = false) {
     const value = computed.value();
-    const stale = staleByResult();
+    const stale = staleByResult(withheld);
     /** @type {Map<string, {state: string, reasons: string[]}>} */
     const out = new Map();
     for (const result of value.results) {
@@ -105,7 +110,7 @@ export function createResultReads({ computed, getHistory }) {
       method: method.id,
       title: method.title,
       family: method.family,
-      keys: result.elements.map(elementKey),
+      keys: result.elements.map(pageKey),
       cells: result.recipe.scope.n,
       state: held.state,
       stale: held.state !== STATES.ready && held.state !== STATES.notMade,
@@ -114,13 +119,13 @@ export function createResultReads({ computed, getHistory }) {
       asked: method.kernel === null ? null : { type: result.asked.type, params: result.asked.params },
       dependants: dependantsOf(value, [result.id]).map(id => resultName(indexOf(value).byId.get(id))),
       elements: result.elements.map(element => ({
-        slot: element.slot, key: element.key, structure: element.structure,
+        slot: element.slot, key: element.key, modality: element.modality ?? null, structure: element.structure,
         final: element.role === 'final', lands: STRUCTURES[element.structure]?.lands ?? null,
       })),
     };
   }
 
-  /** The mounted result an element name (`slot/key`) is of. */
+  /** The mounted result an element name (`slot/key`, as the page calls it) is of. */
   function named(name) {
     const value = computed.value();
     const held = indexOf(value).byKey.get(name);
@@ -135,16 +140,19 @@ export function createResultReads({ computed, getHistory }) {
   }
 
   return Object.freeze({
-    /** Every mounted result as a row, in mount order. */
-    rows() {
+    /**
+     * Every mounted result as a row, in mount order; `withheld`: its reasons for an agent while the dataset is set to
+     * names and summaries only (`staleByResult`).
+     */
+    rows({ withheld = false } = {}) {
       const value = computed.value();
-      const held = states();
+      const held = states(withheld);
       return value.results.map(result => rowOf(result, value, held.get(result.id)));
     },
-    /** The row of the result an element name is of; refused when there is none. */
-    row(name) {
+    /** The row of the result an element name is of; refused when there is none (`withheld`: as `rows`). */
+    row(name, { withheld = false } = {}) {
       const result = named(name);
-      return rowOf(result, computed.value(), states().get(result.id));
+      return rowOf(result, computed.value(), states(withheld).get(result.id));
     },
     named,
     /** The state of the mounted result `id`, or null when it is not mounted. */

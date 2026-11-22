@@ -25,13 +25,14 @@
  * @module ui/modules/camera-controls
  */
 
-import { getNotificationCenter } from '../../notification-center.js';
+import { notices } from '../../../utils/notices.js';
 import { viewerNeedsUiRetirement } from '../core/viewer-lifecycle.js';
 import { wireNavigationSettings } from './navigation-settings.js';
 import { getActions } from '../../actions/index.js';
 import { ActionRefused } from '../../actions/dispatcher.js';
 import { dispatchFromControl } from '../../actions/control-dispatch.js';
 import { resolveViewName, viewLabelOf, viewNameOf, withViewLabel } from '../../actions/targets/views.js';
+import { positionsOf, positionsRefusal } from '../../dataset/positions-availability.js';
 import {
   assertNavigationMode,
   createDefaultCameraPose,
@@ -110,7 +111,7 @@ export function initCameraControls({ viewer, dom, callbacks }) {
       'Navigation controls require onViewBadgesMaybeChanged().'
     );
   }
-  const notifications = getNotificationCenter();
+  const notifications = notices;
   const lifecycleController = new AbortController();
   let destroyed = false;
   let operationGeneration = 0;
@@ -272,6 +273,10 @@ export function initCameraControls({ viewer, dom, callbacks }) {
     actions.provide('camera.reset', ({ view }) => {
       requireLiveControls();
       const viewId = resolveViewName(viewer, view);
+      // A view that places no cell has nothing to frame: its camera keeps
+      // the default pose until its first layout sets it.
+      const refusal = positionsRefusal(positionsOf({ cells: viewer.getPointCount() > 0, layout: viewer.hasLayout(viewId) }), 'reset the camera');
+      if (refusal !== null) throw new ActionRefused(refusal, { code: 'unavailable' });
       resetViewCamera(viewId);
       return withViewLabel(viewLabelOf(viewer, viewId), { view });
     }),

@@ -17,10 +17,14 @@ import test from 'node:test';
 
 import { absentSibling, pythonDocsRoot } from '../scripts/shared-files.mjs';
 import { getCategoryColor } from '../assets/js/data/palettes.js';
-import {
-  applyColorblindSimulationToImageData,
-  simulateColorVision,
-} from '../assets/js/app/ui/modules/figure-export/utils/colorblindness.js';
+import { applyColorblindSimulationToImageData } from '../assets/js/app/exports/figure/colorblindness.js';
+
+/** One sRGB color as a reader with `mode` sees it, as the figure export simulates a picture: one pixel. */
+function simulateColorVision(rgb, mode) {
+  const image = { data: new Uint8ClampedArray([...rgb, 255]) };
+  applyColorblindSimulationToImageData(image, mode);
+  return [...image.data.subarray(0, 3)];
+}
 
 const read = relative => readFile(new URL(relative, import.meta.url), 'utf8');
 
@@ -109,11 +113,11 @@ test('the preview simulates Machado et al. (2009) in linear light: the palette\'
       assert.ok(Math.abs(r - gray) <= 1 && Math.abs(g - gray) <= 1 && Math.abs(b - gray) <= 1, `${mode} keeps ${gray}`);
     }
   }
-  // 'none' changes nothing; the image path and the one-color path agree.
+  // 'none' changes nothing, and alpha is never changed.
   assert.deepEqual(simulateColorVision([12, 34, 56], 'none'), [12, 34, 56]);
   const image = { data: new Uint8ClampedArray([...cerulean, 255, ...irisPurple, 128]) };
   applyColorblindSimulationToImageData(image, 'protanopia');
-  assert.deepEqual([...image.data], [...simulateColorVision(cerulean, 'protanopia'), 255, ...simulateColorVision(irisPurple, 'protanopia'), 128]);
+  assert.deepEqual([image.data[3], image.data[7]], [255, 128]);
 });
 
 test('no page claims the category colors are colorblind-safe beyond what they measure', async () => {

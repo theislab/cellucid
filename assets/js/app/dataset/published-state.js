@@ -31,7 +31,7 @@ const SAMPLE_VIEW_NOT_YET = 'This dataset\u2019s starting view isn\u2019t availa
  * @param {{
  *   dataSourceManager: Object,
  *   sessionSerializer: Object,
- *   notifications: Object,
+ *   notifications: import('../../utils/notices.js').NoticeCards,
  *   getUi: () => Object,
  *   getPublicationRevision: () => number,
  * }} options - `getUi`: the interface (made after this owner); `getPublicationRevision`:
@@ -51,10 +51,19 @@ export function createPublishedDatasetState({
   let activePublishedStateController = null;
   let activePublishedStateTask = null;
 
-  async function cancelPublishedDatasetStateAndWait() {
+  /**
+   * Stop the restore under way, if one is, and wait until the serializer has
+   * let go of it: `{task}`, the task it was (null when none was).
+   */
+  async function stopRestore() {
     const task = activePublishedStateTask;
     cancel(activePublishedStateController, 'superseded', 'The published dataset state was superseded.');
     await sessionSerializer.cancelRestoreAndWait();
+    return { task };
+  }
+
+  async function cancelPublishedDatasetStateAndWait() {
+    const { task } = await stopRestore();
     if (task !== null) {
       await task;
     }
@@ -67,10 +76,14 @@ export function createPublishedDatasetState({
         'Published dataset state requires one request step runner.'
       );
     }
-    if (activePublishedStateTask !== null) {
-      throw new Error(
-        'Published dataset state replacement must await its prior owner.'
-      );
+    // One restore at a time. The next dataset change stops the one under way
+    // before it publishes, but the dataset it replaces may begin its own
+    // after that (its opening still finishing its interface when the choice
+    // was made): that one is stopped by the new publication, and is waited
+    // for here until it has let go. Its outcome is its own caller's.
+    while (activePublishedStateTask !== null) {
+      const { task: prior } = await stopRestore();
+      await prior?.catch(() => {});
     }
 
     const controller = new AbortController();

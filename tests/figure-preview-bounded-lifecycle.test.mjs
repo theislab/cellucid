@@ -1,5 +1,11 @@
+/**
+ * The figure preview's sampling: bounded at any cell count, exact at its
+ * boundaries, fenced by epoch and certificate, and its crop mapping. What the
+ * preview's interface does with it (reads the viewer's arrays in place, rests
+ * while the camera moves, a frame moved by one pointer, its teardown) is
+ * walked in `browser/figure-export.spec.mjs`.
+ */
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 
 import {
@@ -414,90 +420,4 @@ test('empty and fully cropped reductions publish deterministic empty owners', ()
   assert.equal(cropped.candidateSourceCount, 1);
   assert.equal(cropped.viewportWidth, 40);
   assert.equal(cropped.viewportHeight, 40);
-});
-
-test('preview UI borrows N-sized data and fences every retained lifecycle owner', async () => {
-  const source = await readFile(
-    new URL(
-      '../assets/js/app/ui/modules/figure-export/figure-export-ui.js',
-      import.meta.url
-    ),
-    'utf8'
-  );
-  assert.match(source, /viewer\.withBorrowedViewData\(/);
-  assert.match(source, /viewer\.getPresentedViewState\(/);
-  assert.match(
-    source,
-    /typeof viewer\.onPresentedViewStateChanged !== 'function'/
-  );
-  assert.doesNotMatch(
-    source,
-    /viewer\.getView(?:Positions|Colors|Transparency)\(/
-  );
-  assert.doesNotMatch(source, /sample\.positions/);
-  assert.doesNotMatch(source, /reduced\.sourcePositions|computeApprox\w*BoundsFromSample/);
-  assert.doesNotMatch(
-    source,
-    /const fastSample = !force|maxScanPoints\s*=\s*null/
-  );
-  assert.match(
-    source,
-    /event\?\.reason === 'camera-changing'[\s\S]*invalidatePreviewSamples\(\{ rebuild: false \}\)/
-  );
-  assert.match(
-    source,
-    /releasePreviewSamples\(\);\n\s*rebuildPreviewSoon\.cancel\(\);/
-  );
-  assert.match(source, /runPreviewUiAction\('Preview toggle'/);
-  assert.match(source, /runPreviewUiAction\('Preview refresh'/);
-  assert.match(source, /runPreviewUiAction\('Preview framing'/);
-  assert.match(
-    source,
-    /candidate\.reduced\.scannedSourceCount\s*<\s*candidate\.reduced\.candidateSourceCount/
-  );
-  assert.match(
-    source,
-    /catch \(error\) \{[\s\S]*if \(!abortController\.signal\.aborted\)[\s\S]*reportFigureExportFailure\(error\);/i
-  );
-  assert.match(source, /isPreviewSampleCurrent\(sample\)/);
-  assert.match(source, /previewEpochFence\.accepts\(/);
-  assert.match(source, /previewEpochFence\.close\(\)/);
-  assert.match(source, /cancelPendingPreviewFrame\(\)/);
-  assert.match(source, /drawPreviewSoon\.cancel\(\);\n\s*rebuildPreviewSoon\.cancel\(\);\n\s*syncAutoTitleSoon\.cancel\(\);/);
-  assert.match(source, /endCropDrag\(\)/);
-  assert.match(source, /releasePreviewSamples\(\)/);
-  assert.match(
-    source,
-    /cropDrag !== null[\s\S]*evt\.isPrimary === false[\s\S]*evt\.pointerType === 'mouse'/
-  );
-  assert.match(
-    source,
-    /cropDrag !== null[\s\S]*evt\.pointerId !== cropDrag\.pointerId/
-  );
-  assert.match(source, /listen\(previewCanvas, 'lostpointercapture'/);
-  assert.equal(
-    source.match(/\.addEventListener\(/g)?.length,
-    1,
-    'Every figure-export DOM listener must use the shared lifecycle owner'
-  );
-  assert.match(
-    source,
-    /if \(cleanupComplete\) return;\s*if \(exportInFlight\) \{[\s\S]*?cancel\(activeExportAbortController, 'user'[\s\S]*setBusy\(true\);[\s\S]*await exportFigureFromUi\(abortController\.signal, \{ forAction \}\)/
-  );
-  assert.match(
-    source,
-    /confirmExportFidelityWarnings\(\{[\s\S]*warnings,[\s\S]*signal,/
-  );
-  assert.match(
-    source,
-    /engine\.exportFigure\(\{[\s\S]*signal,[\s\S]*format: jobs\[0\]\.format/
-  );
-  assert.match(
-    source,
-    /engine\.exportFigures\(\{[\s\S]*signal,[\s\S]*jobs/
-  );
-  assert.doesNotMatch(
-    source,
-    /Figure preview axes require at least one visible point/
-  );
 });

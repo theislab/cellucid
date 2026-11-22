@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { computeDifferential } from '../assets/js/app/analysis/operations/operation-handlers.js';
+import { exp, expm1, log, log1p, log2 } from '../assets/js/numerics/det-math.js';
+import { inThreadPoolWorker } from './helpers/in-thread-pool-worker.mjs';
 
 const ramp = (start, length = 20, step = 0.01) =>
   Float32Array.from({ length }, (_, index) => start + index * step);
@@ -16,7 +18,7 @@ test('DE fold change keeps the published formula for non-negative expression', (
   const groupAValues = ramp(2);
   const groupBValues = ramp(0.5);
   const result = computeDifferential({ groupAValues, groupBValues, method: 'wilcox' });
-  const expected = Math.log2((result.meanA + 0.01) / (result.meanB + 0.01));
+  const expected = log2((result.meanA + 0.01) / (result.meanB + 0.01));
   assert.equal(result.log2FoldChange, expected);
 });
 
@@ -45,7 +47,7 @@ for (const [label, startA, startB] of [
       assert.ok(
         Math.abs(
           result.log2FoldChange -
-          Math.log2((result.meanA - shift + 0.01) / (result.meanB - shift + 0.01))
+          log2((result.meanA - shift + 0.01) / (result.meanB - shift + 0.01))
         ) < 1e-12,
       );
     }
@@ -53,30 +55,21 @@ for (const [label, startA, startB] of [
 }
 
 test('marker worker fold change on scaled data matches DE and keeps its sign', async () => {
-  const messages = [];
-  globalThis.self = { postMessage: message => messages.push(message) };
   try {
-    await import('../assets/js/app/worker-pool/pool-worker.js?scaled-fold-change');
-    const runWorker = (type, payload, requestId) => {
-      globalThis.self.onmessage({ data: { type, payload, requestId } });
-      const message = messages.at(-1);
-      assert.equal(message.requestId, requestId);
-      assert.equal(message.success, true, message.error);
-      return message.result;
-    };
+    const { run: runWorker } = await inThreadPoolWorker('scaled-fold-change');
 
     const groupA = ramp(-2, 10, 0.02);
     const groupB = ramp(-0.5, 10, 0.02);
     const groupC = ramp(0.3, 10, 0.02);
     const values = Float32Array.from([...groupA, ...groupB, ...groupC]);
-    runWorker('MARKERS_SET_CONTEXT', {
+    await runWorker('MARKERS_SET_CONTEXT', {
       codes: Uint16Array.from(values, (_, index) => Math.floor(index / 10)),
       codeToGroupIndex: Int32Array.from([0, 1, 2]),
       groupCount: 3,
       tested: Uint8Array.of(1, 1, 1),
       reference: -1,
     }, 'scaled-context');
-    const result = runWorker('MARKERS_COMPUTE_GENES', {
+    const result = await runWorker('MARKERS_COMPUTE_GENES', {
       columns: [values],
       method: 'wilcox',
       minCells: 2,
@@ -132,9 +125,9 @@ const perMillion = (count, low, high, zeroEvery) => Float32Array.from(
   { length: count },
   (_, index) => (zeroEvery > 0 && index % zeroEvery === 0 ? 0 : low + ((index * 37) % 101) * (high - low) / 100),
 );
-const logTerm = mean => (Math.expm1(mean) < Infinity
-  ? Math.log(Math.expm1(mean) + 1e-9)
-  : mean + Math.log1p((1e-9 - 1) * Math.exp(-mean)));
+const logTerm = mean => (expm1(mean) < Infinity
+  ? log(expm1(mean) + 1e-9)
+  : mean + log1p((1e-9 - 1) * exp(-mean)));
 
 test('log1p fold change of means past expm1 overflow is the formula\'s finite value (E-ANND-5 shape)', () => {
   for (const [label, groupAValues, groupBValues] of [
@@ -157,7 +150,7 @@ test('log1p fold change below overflow keeps scanpy\'s formula exactly, and the 
   for (const [a, b] of [[2.5, 0.1], [0, 0], [300, 1], [709, 0.5], [0.3, 709.7]]) {
     assert.equal(
       foldChangeOfMeans(a, b, 0, LOG1P),
-      Math.log2((Math.expm1(a) + 1e-9) / (Math.expm1(b) + 1e-9)),
+      log2((expm1(a) + 1e-9) / (expm1(b) + 1e-9)),
     );
   }
   // Either side of the overflow (709.78 natural log units) the value is continuous.
@@ -199,5 +192,5 @@ test('markers and pseudobulk take the same finite log1p fold change past overflo
   });
   const log2FoldChange = genes.log2FoldChange[0];
   assert.ok(Number.isFinite(log2FoldChange), String(log2FoldChange));
-  assert.ok(Math.abs(log2FoldChange - (850 - Math.log(Math.expm1(325) + 1e-9)) / Math.LN2) < 1e-9);
+  assert.ok(Math.abs(log2FoldChange - (850 - log(expm1(325) + 1e-9)) / Math.LN2) < 1e-9);
 });

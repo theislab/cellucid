@@ -19,6 +19,8 @@
  * re-deriving it.
  */
 
+// A case allocates more than the machine can hold, which throws a RangeError as in a browser only in a process.
+import './helpers/process-of-its-own.mjs';
 import './helpers/anndata-reader-in-process.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -26,7 +28,6 @@ import test from 'node:test';
 import {
   DataSourceError,
   DataSourceErrorCode,
-  ERROR_MESSAGES,
   allocatePayloadBytes,
   fetchJson,
   readBoundedBody,
@@ -70,11 +71,6 @@ function hitLongestString(t) {
 
 test('the layer that owns the byte ceiling names the cause it refused for', async () => {
   assert.equal(DataSourceErrorCode.TOO_LARGE, 'TOO_LARGE');
-  assert.match(
-    ERROR_MESSAGES[DataSourceErrorCode.TOO_LARGE],
-    /\S/,
-    'every code must carry a user-facing fallback message'
-  );
 
   // A declared length the browser cannot hold, at its allocation.
   const declared = () => allocatePayloadBytes(

@@ -326,7 +326,7 @@ test('the categorical preview is exactly what releasing commits', () => {
     // Both tools start from the same one-step selection of category A.
     for (const tool of [previewTool, commitTool]) {
       tool.run(() => {
-        tool.annotation.handleAnnotationStep(
+        tool.viewer.stepCallback(
           stepEvent({ cellIndex: 0, mode: 'intersect' })
         );
       });
@@ -341,7 +341,7 @@ test('the categorical preview is exactly what releasing commits', () => {
       );
     });
     commitTool.run(() => {
-      commitTool.annotation.handleAnnotationStep(
+      commitTool.viewer.stepCallback(
         stepEvent({ cellIndex: 2, mode })
       );
     });
@@ -365,7 +365,7 @@ test('a continuous preview under the drag threshold matches the click it commits
     previewTool.viewer.previewCallback(previewEvent({ cellIndex: 3, dragDeltaY }));
   });
   commitTool.run(() => {
-    commitTool.annotation.handleAnnotationStep(
+    commitTool.viewer.stepCallback(
       stepEvent({ cellIndex: 3, dragDeltaY })
     );
   });
@@ -388,7 +388,7 @@ test('a continuous preview past the drag threshold matches the range it commits'
     previewTool.viewer.previewCallback(previewEvent({ cellIndex: 1, dragDeltaY }));
   });
   commitTool.run(() => {
-    commitTool.annotation.handleAnnotationStep(
+    commitTool.viewer.stepCallback(
       stepEvent({ type: 'range', cellIndex: 1, dragDeltaY })
     );
   });
@@ -411,7 +411,7 @@ test('a gesture in a panel colored by no field previews and commits nothing', ()
     new Map([['snapshot_1', null]])
   );
   tool.run(() => {
-    tool.annotation.handleAnnotationStep(stepEvent({ cellIndex: 0 }));
+    tool.viewer.stepCallback(stepEvent({ cellIndex: 0 }));
   });
   tool.previews.length = 0;
 
@@ -419,7 +419,7 @@ test('a gesture in a panel colored by no field previews and commits nothing', ()
     tool.viewer.previewCallback(
       previewEvent({ cellIndex: 2, viewId: 'snapshot_1' })
     );
-    tool.annotation.handleAnnotationStep(
+    tool.viewer.stepCallback(
       stepEvent({ cellIndex: 2, viewId: 'snapshot_1' })
     );
   });
@@ -449,7 +449,7 @@ test('a gesture in an unfocused pane reads that pane\'s field and visibility', (
     categoricalPane.viewer.previewCallback(
       previewEvent({ cellIndex: 2, viewId: 'snapshot_1' })
     );
-    categoricalPane.annotation.handleAnnotationStep(
+    categoricalPane.viewer.stepCallback(
       stepEvent({ cellIndex: 2, viewId: 'snapshot_1' })
     );
   });
@@ -484,7 +484,7 @@ test('a gesture in an unfocused pane reads that pane\'s field and visibility', (
     continuousPane.viewer.previewCallback(
       previewEvent({ cellIndex: 1, dragDeltaY, viewId: 'snapshot_1' })
     );
-    continuousPane.annotation.handleAnnotationStep(
+    continuousPane.viewer.stepCallback(
       stepEvent({ type: 'range', cellIndex: 1, dragDeltaY, viewId: 'snapshot_1' })
     );
   });
@@ -659,7 +659,7 @@ test('cancelling or confirming an annotation retracts it from the renderer', asy
     const tool = buildAnnotationTool(CATEGORY_FIELD);
     const removeActions = provideStubHighlightActions(tool.state);
     tool.run(() => {
-      tool.annotation.handleAnnotationStep(
+      tool.viewer.stepCallback(
         stepEvent({ cellIndex: 0, mode: 'intersect' })
       );
     });
@@ -672,7 +672,7 @@ test('cancelling or confirming an annotation retracts it from the renderer', asy
     tool.run(() => {
       if (finish === 'cancel') {
         // What viewer.cancelAnnotationSelection() delivers back to the tool.
-        tool.annotation.handleAnnotationStep({
+        tool.viewer.stepCallback({
           cancelled: true,
           step: 0,
           candidateCount: 0

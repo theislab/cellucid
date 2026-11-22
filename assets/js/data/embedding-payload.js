@@ -56,8 +56,7 @@
  */
 
 import { EmbeddingLoadError, MappingLoadError, everyRowMissing } from './data-mapping-candidates.js';
-import { allocateTypedArray } from './sparse-column-index.js';
-import { ArrayAssembly } from '../utils/large-arrays.js';
+import { ArrayAssembly, allocateTypedArray } from '../utils/large-arrays.js';
 import { CELL_ORDER_BLOCK_ROWS, CellOrderSums } from './cell-order-digest.js';
 import { GROWTH_READ_REASON } from './read-activity-log.js';
 import { isCancellation, cancel } from '../utils/abort.js';
@@ -86,7 +85,7 @@ const CELL_ORDER_SLICE_ROWS = 64 * CELL_ORDER_BLOCK_ROWS;
  */
 
 /** @type {PieceSinks} The pieces assembled here into one array. */
-export function assembledPieces(ArrayType, length) {
+function assembledPieces(ArrayType, length) {
   const assembly = new ArrayAssembly(ArrayType, length);
   return {
     put: (offset, values) => assembly.put(offset, values),
@@ -317,30 +316,13 @@ function embeddingTransformOf(pieces, width, normalize) {
  *   (at most `UNPLACED_CELLS_NAMED`), in open-cell order
  */
 
-/**
- * An embedding's display coordinates (`EmbeddingPayload`), or the defect
- * that refuses it.
- *
- * @param {Float32Array|Float64Array} values - The selected columns, row-major
- * @param {number} width
- * @param {boolean} normalize
- * @returns {{defect: string}|(EmbeddingPayload & {defect: null, vectorTransform: EmbeddingTransform})}
- */
-export function embeddingPayloadOf(values, width, normalize) {
-  const pieces = [{ first: 0, values }];
-  const { defect, transform, stored } = embeddingTransformOf(pieces, width, normalize);
-  if (defect !== null) return { defect };
-  const { positions, bounds, unplaced } = coordinatesOfPieces(pieces, width, transform, normalize, assembledPieces, stored);
-  return { defect: null, positions, bounds, ...unplacedFields(unplaced), transform: transform.display, vectorTransform: transform };
-}
-
 /** The payload fields of counted unplaced cells. */
 function unplacedFields(unplaced) {
   return { unplacedCount: unplaced.count, firstUnplaced: unplaced.first };
 }
 
 /**
- * The first value of some cells of an embedding that `embeddingPayloadOf`
+ * The first value of some cells of an embedding that `EmbeddingPayloads`
  * would refuse (a placed cell's value that is not representable as
  * float32), named as it names it (`firstCell` numbers the first cell), or
  * null.

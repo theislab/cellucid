@@ -23,19 +23,27 @@ import { createActionDispatcher } from '../assets/js/app/actions/dispatcher.js';
 import { copyFileName, copyFileNamed, provideAnnDataCopyAction } from '../assets/js/app/history/anndata-copy-save.js';
 import { isCancellation } from '../assets/js/utils/abort.js';
 import { liveTracker, valuesAt } from '../assets/js/app/history/tree.js';
+import { ELEMENT_SLOTS } from '../assets/js/data/anndata/element-slots.js';
 
 const expected = JSON.parse(readFileSync(HISTORY_GOLDEN_EXPECTED_PATH, 'utf8'));
 
-/** The page around the action: the golden history shown, a dataset as stored, and every outside call recorded. */
-async function page({ copy = async (changes, { sink }) => { await sink.write(new Blob(['PK'])); return copied(); }, geneSets = null } = {}) {
+/**
+ * The page around the action: the golden history shown, a dataset as stored, and every outside call recorded.
+ * `geneSets`, `mapping`: the head's values read as others; `genes`: the gene list the page opened (the golden's
+ * var names); `stored`: keys the dataset stores, by slot, beside the golden's.
+ */
+async function page({
+  copy = async (changes, { sink }) => { await sink.write(new Blob(['PK'])); return copied(); }, geneSets = null, mapping = null,
+  genes = expected.dataset.var_names, stored: storedMore = {},
+} = {}) {
   const session = await goldenSession();
   const calls = [];
   const values = new Map(session.values);
-  if (geneSets !== null) {
-    // The head's gene sets read as others: a name a file cannot hold.
-    const tracker = session.trackers.find(each => each.id === session.activeTracker);
-    values.set(valuesAt(liveTracker(tracker), tracker.headId)['gene-sets'], { sets: geneSets });
-  }
+  const tracker = session.trackers.find(each => each.id === session.activeTracker);
+  const head = valuesAt(liveTracker(tracker), tracker.headId);
+  // The head's gene sets read as others: a name a file cannot hold.
+  if (geneSets !== null) values.set(head['gene-sets'], { sets: geneSets });
+  if (mapping !== null) values.set(head.mapping, mapping(values.get(head.mapping)));
   const history = {
     active: { id: session.activeTracker },
     snapshot: () => ({ trackers: session.trackers, activeTracker: session.activeTracker }),
@@ -55,13 +63,17 @@ async function page({ copy = async (changes, { sink }) => { await sink.write(new
       const columns = Object.fromEntries(names.map(name => [name, {
         kind: 'categorical', categories: [...expected.dataset.obs[name].categories], codes: Int8Array.from(expected.dataset.obs[name].codes), ordered: false,
       }]));
+      // The keys the golden dataset stores in each slot, by modality (`copy-target.js` `readCopyTarget`): it has none.
+      const stored = { obs: Object.keys(expected.dataset.obs), var: Object.keys(expected.dataset.var), obsm: Object.keys(expected.dataset.obsm), ...storedMore };
       return {
-        nObs: expected.dataset.n_obs, obsColumns: ['cell_type', 'leiden'], modalityColumns: [], varColumns: [], columns, unsKeys: [], colors: {}, cellucid: null,
-        elements: { obsm: ['X_umap'], obsp: [], var: { '': [] }, varm: { '': [] } },
+        nObs: expected.dataset.n_obs, obsColumns: Object.keys(expected.dataset.obs), modalityColumns: [], columns, unsKeys: [], colors: {}, cellucid: null,
+        elements: Object.fromEntries(Object.keys(ELEMENT_SLOTS).map(slot => [slot, { '': stored[slot] ?? [] }])),
+        analyses: {},
       };
     },
     async writeAnnDataCopy(changes, options) {
       calls.push(['writeAnnDataCopy', changes.obs.map(change => change.name)]);
+      calls.push(['geneSetColumns', changes.varAxis, changes.var.map(change => [change.name, [...change.column.values]])]);
       return copy(changes, options);
     },
   };
@@ -70,7 +82,7 @@ async function page({ copy = async (changes, { sink }) => { await sink.write(new
     dispatcher,
     histories: { current: () => history },
     serializer: { writeShare: async () => ({ blob: new Blob(['a state file']) }) },
-    state: { cellIdentity: null, varData: { fields: expected.dataset.var_names.map((key, i) => ({ key, path: `var/X/${i}` })) } },
+    state: { cellIdentity: null, varData: { fields: genes.map((key, i) => ({ key, path: `var/X/${i}` })) } },
     adapter: () => adapter,
     datasetFacts: () => ({ name: 'History golden' }),
     sourceHandle: async () => 'source-handle',
@@ -122,7 +134,10 @@ test('without a dialog (an agent, or a browser without one): a spool, downloaded
   ]);
   assert.deepEqual(calls.find(([kind]) => kind === 'writeAnnDataCopy'),
     ['writeAnnDataCopy', ['cell_type', 'score', 'cell_type (merged)', 'cellucid_highlight__QC__Doublets']]);
-  assert.match(notices.at(-1)[1], /^Saved History golden with this state\.zarr\.zip \(2 B\): 5 changes applied, 3 items left out \(see Details\)\.$/);
+  // Each row of the head the copy writes: its labels, fields, gene set and highlight, and its Marker genes result as scanpy keeps it.
+  const written = expected.apply.sequence[0].rows.filter(row => row.status === 'write').length;
+  assert.equal(written, 6);
+  assert.match(notices.at(-1)[1], new RegExp(`^Saved History golden with this state\\.zarr\\.zip \\(2 B\\): ${written} changes applied, 3 items left out \\(see Details\\)\\.$`));
   stop();
 });
 
@@ -210,6 +225,29 @@ test('a gene set whose name a file cannot hold is refused in one sentence, befor
   assert.deepEqual(calls.filter(([kind]) => kind.startsWith('spool')), [['spool'], ['spool.discard']]);
   assert.equal(notices.length, 1);
   stop();
+});
+
+test('the gene sets\' columns go to the frame of the gene axis the data mapping reads: var for X, raw.var for raw.X, marked by the gene list the page opened', async () => {
+  const marks = (names, set) => names.map(gene => (set.includes(gene) ? 1 : 0));
+  const onVar = await page();
+  await onVar.dispatcher.dispatch('history.anndata.save', {}, { origin: 'host', host: 'python' });
+  assert.deepEqual(onVar.calls.find(([kind]) => kind === 'geneSetColumns'),
+    ['geneSetColumns', 'var', [['cellucid_gene_set__T_cell_markers', marks(expected.dataset.var_names, ['CD3E', 'NKG7'])]]]);
+  onVar.stop();
+  // The mapping reads raw.X: the page lists raw's genes, and the column is on raw.var.
+  const rawGenes = expected.dataset.raw.var_names;
+  const onRaw = await page({ mapping: value => ({ ...value, expression: 'raw' }), genes: rawGenes });
+  const { outcome } = await onRaw.dispatcher.dispatch('history.anndata.save', {}, { origin: 'host', host: 'python' });
+  assert.deepEqual(onRaw.calls.find(([kind]) => kind === 'geneSetColumns'),
+    ['geneSetColumns', 'raw', [['cellucid_gene_set__T_cell_markers', marks(rawGenes, ['CD3E', 'NKG7'])]]]);
+  assert.ok(!outcome.left_out.some(line => line.includes('gene_sets')));
+  onRaw.stop();
+  // A raw.var column of that name the dataset stores beside no set an apply wrote is its own; var's never counts there.
+  const own = await page({ mapping: value => ({ ...value, expression: 'raw' }), genes: rawGenes, stored: { 'raw.var': ['cellucid_gene_set__T_cell_markers'] } });
+  const kept = await own.dispatcher.dispatch('history.anndata.save', {}, { origin: 'host', host: 'python' });
+  assert.deepEqual(own.calls.find(([kind]) => kind === 'geneSetColumns'), ['geneSetColumns', 'raw', []]);
+  assert.ok(kept.outcome.left_out.includes('The gene set "T cell markers" has no raw.var column: the raw.var column "cellucid_gene_set__T_cell_markers" is the dataset\'s own.'));
+  own.stop();
 });
 
 test('the file\'s name: the dataset\'s, ending .zarr.zip, nothing a file name cannot hold', () => {

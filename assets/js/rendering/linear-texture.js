@@ -121,13 +121,6 @@ export function planLinearTextureFor(gl, itemCount) {
   );
 }
 
-/** The texel of item `index` under `plan`, as `[x, y, layer]` (for tests and CPU readers). */
-export function linearTexelOf(plan, index) {
-  const row = Math.floor(index / plan.width);
-  const layer = Math.floor(row / plan.rowsPerLayer);
-  return [index - row * plan.width, row - layer * plan.rowsPerLayer, layer];
-}
-
 /**
  * Allocate immutable storage for `plan` on the `TEXTURE_2D_ARRAY` bound to
  * the active unit, with nearest filtering and edge clamping.

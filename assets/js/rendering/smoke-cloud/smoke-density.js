@@ -767,7 +767,7 @@ export function buildDensityTextureGPU(gl, positions, options = {}) {
     );
   }
   // Positions hold exactly as many components per cell as the embedding has
-  // (rendering/position-layout.js); the splat attribute reads that many and
+  // (data/position-layout.js); the splat attribute reads that many and
   // the shader's vec3 input receives zero for the rest.
   if (!Object.hasOwn(options, 'dimension')) {
     throw new TypeError(

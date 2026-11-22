@@ -485,7 +485,6 @@ test('manual viewer host visibility composes with current filters', () => {
       _updateActiveCategoryCounts: () => false,
       _pushTransparencyToViewer() {},
       _syncActiveContext() {},
-      updateFilteredCount() {},
       updateFilterSummary() {},
       _notifyVisibilityChange() {},
     },

@@ -11,7 +11,7 @@ import './helpers/machine-at-rest.mjs';
 
 import { openDatasetStore } from '../assets/js/data/anndata/open.js';
 import { until } from './helpers/until.mjs';
-import { settle } from './helpers/virtual-time.mjs';
+import { settle, virtualTime } from './helpers/virtual-time.mjs';
 
 const CACHE_BYTES = 8 * 1024 * 1024;
 const text = rows => new TextEncoder().encode(rows.map(row => row.join('\t')).join('\n') + '\n');
@@ -537,11 +537,12 @@ function rStream() {
   return writer;
 }
 
-/** A byte reader over `bytes` that answers slowly and records every request, whether it was cancelled and whether it ended. */
-function countingReader(bytes, name) {
+/** A byte reader over `bytes` that answers 5 ms late on `time` (a virtual clock) and records every request, whether it was cancelled and whether it ended. */
+function countingReader(bytes, name, time = virtualTime()) {
   const requests = [];
   return {
     requests,
+    time,
     name,
     size: bytes.length,
     identity: null,
@@ -550,12 +551,12 @@ function countingReader(bytes, name) {
       const request = { offset, length, aborted: false, ended: false };
       requests.push(request);
       return new Promise((resolve, reject) => {
-        const timer = setTimeout(() => {
+        const cancel = time.after(5, () => {
           request.ended = true;
           resolve(bytes.slice(offset, offset + length));
-        }, 5);
+        });
         signal?.addEventListener('abort', () => {
-          clearTimeout(timer);
+          cancel();
           request.aborted = true;
           request.ended = true;
           reject(signal.reason);
@@ -633,9 +634,10 @@ test('a stream read for its start only asks a few small parts of the file and ca
   assert.ok(gzipped.length > 1_500_000);
   assert.ok(asked <= 192 * 1024, `asked ${asked} bytes for a size line`);
   assert.ok(file.requests.every(request => request.length <= 512 * 1024));
-  // Nothing is left that could read on: a while later, still nothing has.
+  // Nothing is left that could read on: past several answers' time on the
+  // file's clock, still nothing has.
   const settled = file.requests.length;
-  await new Promise(resolve => setTimeout(resolve, 30));
+  await file.time.sleep(30);
   assert.equal(file.requests.length, settled, 'nothing reads on once the reader left');
 });
 
@@ -666,7 +668,9 @@ test('a GEO matrix named by any last word is paired with its lists, so it opens 
   assert.equal(isMatrixMarketMatrix('cells_x_genes.mtx'), false, 'kb-python names its lists after it: the transcoder pairs it');
 });
 
-test('a MatrixMarket folder none of whose tables names an embedding is refused from their first lines, before its lists, tables or matrix are read', async () => {
+test('a MatrixMarket folder none of whose tables names an embedding opens its map: the lists and tables, and of a matrix larger than them only its size line', async () => {
+  // GEO GSE158055: 5.8 MB of barcodes, a 9 MB table of cell types only, an
+  // 8.2 GB matrix. Opening reads the map; the matrix's share is read after it.
   const read = new Map();
   class CountedFile extends File {
     slice(start = 0, end = this.size, type) {
@@ -675,28 +679,36 @@ test('a MatrixMarket folder none of whose tables names an embedding is refused f
     }
   }
   const nCells = 60_000;
+  const nGenes = 8;
   const barcodes = Array.from({ length: nCells }, (_, i) => `CELL${i}-1`);
-  const entries = ['%%MatrixMarket matrix coordinate integer general', `2 ${nCells} ${nCells}`];
-  for (let c = 0; c < nCells; c++) entries.push(`${1 + (c % 2)} ${c + 1} ${1 + (c % 7)}`);
+  const entries = ['%%MatrixMarket matrix coordinate integer general', `${nGenes} ${nCells} ${nCells * nGenes}`];
+  for (let c = 0; c < nCells; c++) {
+    for (let g = 0; g < nGenes; g++) entries.push(`${g + 1} ${c + 1} ${1 + ((c + g) % 7)}`);
+  }
   const annotation = ['cellName,sampleID,celltype,majorType', ...barcodes.map((cell, i) => `${cell},S${i % 40},type${i % 25},major${i % 5}`)];
   const encode = lines => new TextEncoder().encode(lines.join('\n') + '\n');
+  const genes = Array.from({ length: nGenes }, (_, g) => `G${g}\tG${g}`);
   const files = new Map([
     ['g/GSE1_covid19_counts.mtx', new CountedFile([encode(entries)], 'GSE1_covid19_counts.mtx')],
-    ['g/GSE1_covid19_features.tsv', new CountedFile([encode(['G1\tG1', 'G2\tG2'])], 'GSE1_covid19_features.tsv')],
+    ['g/GSE1_covid19_features.tsv', new CountedFile([encode(genes)], 'GSE1_covid19_features.tsv')],
     ['g/GSE1_covid19_barcodes.tsv', new CountedFile([encode(barcodes)], 'GSE1_covid19_barcodes.tsv')],
     ['g/GSE1_cell_annotation.csv', new CountedFile([encode(annotation)], 'GSE1_cell_annotation.csv')],
   ]);
-  await assert.rejects(
-    openDatasetStore({ source: { files, rootName: 'g' } }, { decodedChunkCacheBytes: CACHE_BYTES, transcoding: { memory: true } }),
-    error => {
-      assert.match(error.message, /This MatrixMarket matrix \(g\/GSE1_covid19_counts\.mtx\) has no cell embedding.*\(it does not compute them\)/);
-      return true;
-    }
-  );
-  assert.ok((read.get('GSE1_cell_annotation.csv') ?? 0) <= 192 * 1024, `table: ${read.get('GSE1_cell_annotation.csv')} bytes`);
-  assert.equal(read.get('GSE1_covid19_barcodes.tsv') ?? 0, 0, 'its lists are not read');
-  assert.ok((read.get('GSE1_covid19_counts.mtx') ?? 0) <= 192 * 1024, 'its matrix: the size line only');
-  assert.ok(files.get('g/GSE1_cell_annotation.csv').size > 1_000_000);
+  const mapBytes = ['g/GSE1_covid19_features.tsv', 'g/GSE1_covid19_barcodes.tsv', 'g/GSE1_cell_annotation.csv'].reduce((sum, path) => sum + files.get(path).size, 0);
+  assert.ok(files.get('g/GSE1_covid19_counts.mtx').size > mapBytes, 'a matrix larger than its map');
+  const opened = await openDatasetStore({ source: { files, rootName: 'g' } }, { decodedChunkCacheBytes: CACHE_BYTES, transcoding: { memory: true } });
+  try {
+    assert.equal(opened.format, 'mtx');
+    assert.equal(opened.root.get('obs/_index').shape[0], nCells, 'every cell');
+    assert.ok(opened.root.get('obs/celltype') !== null, 'the table\'s columns');
+    assert.deepEqual(opened.root.get('obsm').keys(), [], 'nothing to draw');
+    assert.ok(opened.matrixStream !== null && opened.matrixStream.held === 0, 'the matrix is read after its map');
+  } finally {
+    opened.root.close?.();
+  }
+  assert.ok((read.get('GSE1_covid19_counts.mtx') ?? 0) <= 192 * 1024, `its matrix: the size line only (${read.get('GSE1_covid19_counts.mtx')} bytes)`);
+  assert.ok((read.get('GSE1_cell_annotation.csv') ?? 0) >= files.get('g/GSE1_cell_annotation.csv').size, 'its table, whole');
+  assert.ok((read.get('GSE1_covid19_barcodes.tsv') ?? 0) >= files.get('g/GSE1_covid19_barcodes.tsv').size, 'its cells, whole');
 });
 
 // ---------------------------------------------------------------------------

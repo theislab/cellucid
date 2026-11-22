@@ -9,6 +9,7 @@ import {
 import {
   getNotificationCenter,
 } from '../assets/js/app/notification-center.js';
+import { spawnTableOf } from './helpers/velocity-overlay.mjs';
 
 const TIMED_OUT_DEADLINE = Object.freeze({
   didTimeout: true,
@@ -191,8 +192,7 @@ test('incremental velocity spawn sampling is multi-slice and bit-identical to th
     admissionMembership(admissionLevels, 0, { dimensionLevel: 2, indices: lodIndices }),
     prefixMembership(cellCount, 90_000, { dimensionLevel: 2 }),
   ]) {
-    const expected = overlay._buildSpawnTable(
-      transparency,
+    const expected = spawnTableOf(overlay, transparency,
       cellCount,
       candidates
     );
@@ -222,12 +222,11 @@ test('velocity spawns exactly from the cells whose transparency is 1', () => {
   const transparency = new Uint8Array([0, 1, 0, 1, 1]);
 
   assert.deepEqual(
-    overlay._buildSpawnTable(transparency, transparency.length, null),
+    spawnTableOf(overlay, transparency, transparency.length, null),
     new Uint32Array([1, 3, 4])
   );
   assert.throws(
-    () => overlay._buildSpawnTable(
-      new Float32Array([0, 1, 0, 1, 1]),
+    () => spawnTableOf(overlay, new Float32Array([0, 1, 0, 1, 1]),
       5,
       null
     ),

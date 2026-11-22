@@ -23,8 +23,8 @@ import {
   createStatusLine,
   ICONS,
 } from '../../components/controls.js';
-import { setControlAvailability } from '../../core/control-availability.js';
-import { openADatasetTo } from '../../no-dataset.js';
+import { setControlAvailability } from '../../../utils/control-availability.js';
+import { openADatasetTo } from '../../../../words/no-dataset.js';
 
 const AXES = Object.freeze(['x', 'y', 'z']);
 

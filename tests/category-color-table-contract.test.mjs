@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { DataStateColorMethods } from '../assets/js/app/state/managers/color-manager.js';
-import { requireCategoryCodesInInventory } from '../assets/js/app/state/managers/category-codes.js';
-import { NEUTRAL_GRAY_UINT8 } from '../assets/js/app/state/core/constants.js';
+import { requireCategoryCodesInInventory } from '../assets/js/data/category-codes.js';
+import { NEUTRAL_GRAY_UINT8 } from '../assets/js/rendering/neutral-gray.js';
 import { colorsOf, visibleOf } from './helpers/category-state.mjs';
 
 test('category codes are proven per array and category count', () => {

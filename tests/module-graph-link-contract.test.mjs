@@ -5,20 +5,24 @@
  * named …"), whatever module it is in, so every module is linked, not only
  * the ones a test happens to import.
  */
+// It links the modules in a child process.
+import './helpers/process-of-its-own.mjs';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import { runChild } from './helpers/sync-child.mjs';
+
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const CHECK = path.join(HERE, 'helpers', 'module-graph-link.mjs');
 
 function link(folder) {
-  const output = execFileSync(process.execPath, [CHECK, folder], { encoding: 'utf8', timeout: 120_000 });
-  return JSON.parse(output.trim().split('\n').at(-1));
+  const run = runChild(process.execPath, [CHECK, folder], { encoding: 'utf8' });
+  assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`);
+  return JSON.parse(run.stdout.trim().split('\n').at(-1));
 }
 
 test('the check reports an import of a name that is not exported', t => {

@@ -38,12 +38,12 @@ import {
   pieceElements,
   placeArrays,
   wideMemoryAvailable,
+  allocateTypedArray,
 } from '../assets/js/utils/large-arrays.js';
 import { COORDINATE_PIECE_CELLS, EmbeddingPayloads } from '../assets/js/data/embedding-payload.js';
-import { allocateTypedArray } from '../assets/js/data/sparse-column-index.js';
 import { buildSpatialTreeJob } from '../assets/js/rendering/high-perf/spatial-tree-job.js';
 import { cellOrderDigest } from '../assets/js/data/cell-order-digest.js';
-import { readPositionBounds } from '../assets/js/rendering/position-layout.js';
+import { readPositionBounds } from '../assets/js/data/position-layout.js';
 
 /** A Float32Array type whose engine refuses more than `cap` elements, as an engine refuses past what it grants one ArrayBuffer. */
 function cappedType(Base, cap) {

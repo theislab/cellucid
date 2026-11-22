@@ -38,7 +38,7 @@ import { zstdDecompress } from './zstd.js';
 import { bunzip2 } from '../../rds/bzip2.js';
 import { unxz } from '../../rds/xz.js';
 import { formatCountOf } from '../../../utils/format-units.js';
-import { allocateTypedArray } from '../../../data/sparse-column-index.js';
+import { allocateTypedArray } from '../../../utils/large-arrays.js';
 
 /**
  * @typedef {Object} BytesDecoder

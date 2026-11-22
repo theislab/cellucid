@@ -26,7 +26,8 @@ import { FieldSource, OverlapStrategy } from '../../utils/field-constants.js';
 import { categoricalStorageForCodes, categoricalStorageForCount } from '../../../data/categorical-storage-contract.js';
 import { NOTEBOOK_PUSH_OPERATION } from '../../viewer-host/results.js';
 import { formatCountOf } from '../../../utils/format-units.js';
-import { transformWords } from '../../../data/expression-transform.js';
+import { FIXED_TARGET } from '../../../data/expression-transform.js';
+import { transformOutcome } from '../domains/expression.js';
 import { throwIfAborted, onAbort } from '../../../utils/abort.js';
 import { categoryCellLimitAt } from '../managers/category-cell-sample.js';
 import { consensusColumnOf } from '../../community-annotations/consensus-codes.js';
@@ -39,7 +40,7 @@ import { resolvePage } from '../../actions/targets/pages.js';
 import { intersectionKey } from '../../utils/page-membership.js';
 import { makeUniqueLabel } from '../../utils/label-utils.js';
 import { hexOfRgb01, rgb01OfHex } from '../../../utils/hex-color.js';
-import { NO_DATASET_OPEN } from '../../ui/no-dataset.js';
+import { NO_DATASET_OPEN } from '../../../words/no-dataset.js';
 
 /**
  * Refuse a column of another dataset by its cell count. The count cannot
@@ -400,6 +401,10 @@ export function installFieldActions({ state, fieldLock = () => null, actions = g
     },
     'color.continuous.log': ({ field: ref, enabled }) => {
       const target = resolveShownField(state, ref, { kind: 'continuous' });
+      // A log scale colors the values above 0: a field with none has nothing to color by it.
+      if (enabled && state.getLegendModel(target.field).positiveStats === null) {
+        throw new ActionRefused(`${target.field.key} has no value above 0, so a log color scale has nothing to color.`, { code: 'unusable', type: 'color.continuous.log' });
+      }
       state.setContinuousLogScale(continuousIndex(target), enabled);
       return { enabled };
     },
@@ -530,21 +535,32 @@ export function installFieldActions({ state, fieldLock = () => null, actions = g
     },
     // ---- Expression values ---------------------------------------------------
     'expression.transform.set': async (params, { signal, heavy }) => {
-      if (!Object.hasOwn(params, 'normalize') && !Object.hasOwn(params, 'log1p')) {
-        throw new ActionRefused('Name `normalize`, `log1p` or both: the expression values to show the genes in.', { code: 'refused' });
+      if (!['normalize', 'log1p', 'target'].some(key => Object.hasOwn(params, key))) {
+        throw new ActionRefused('Name `normalize`, `log1p`, `target` or several: the expression values to show the genes in.', { code: 'refused' });
       }
       if (state.getDataMapping() === null) throw new ActionRefused('No dataset is open, so it has no expression values.', { code: 'no-dataset' });
-      const asked = { ...state.getExpressionTransform(), ...params };
+      const current = state.getExpressionTransform();
       let outcome;
       try {
+        // The median is taken now, over the cells whose totals are known, and frozen in the value the step
+        // records; a replay dispatches the action again and takes its own dataset's.
+        let target = current.target;
+        if (params.target === 'fixed') target = FIXED_TARGET;
+        if (params.target === 'median') {
+          const offer = state.expressionTransformOffer();
+          if (!offer.offered) throw new RangeError(offer.reason);
+          target = await state.medianTarget({ signal, heavy });
+        }
+        const asked = { normalize: params.normalize ?? current.normalize, log1p: params.log1p ?? current.log1p, target };
         outcome = await state.setExpressionTransform(asked, { signal, requireOffered: true, heavy });
       } catch (error) {
         if (error instanceof RangeError) throw new ActionRefused(error.message, { code: 'refused' });
         throw error;
       }
       if (!outcome.changed) return null;
+      // The value set, which the step's label says (with the median it froze), and what the matrix shows of it.
       return {
-        shown: transformWords(outcome.shown).toLowerCase(),
+        ...transformOutcome(state.getExpressionTransform(), outcome.shown),
         ...(outcome.dropped.length === 0 ? {} : { dropped: outcome.dropped.join(', ') }),
       };
     },
@@ -571,7 +587,7 @@ export function installFieldActions({ state, fieldLock = () => null, actions = g
   // What normalizing would read, priced at the link as measured now: an
   // agent is asked before a pass over every gene (heavy work).
   removers.push(actions.provideEstimate('expression.transform.set', async params => {
-    const cost = await state.expressionTransformCost({ ...state.getExpressionTransform(), ...params }).catch(() => null);
+    const cost = await state.expressionTransformCost(params).catch(() => null);
     return cost === null ? null : { ms: cost.ms, bytes: cost.bytes, what: cost.what };
   }));
   // The same for a mapping onto another counts matrix while the values are

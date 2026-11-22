@@ -26,6 +26,8 @@ import {
 } from '../../../../rendering/select-mode.js';
 import { requireExactKeys } from '../../../../utils/exact-record.js';
 import { isPageKey } from '../../../../utils/key-ownership.js';
+import { setControlAvailability } from '../../../utils/control-availability.js';
+import { positionsUnavailableReason } from '../../../dataset/positions-availability.js';
 
 const MODE_HANDLER_NAMES = Object.freeze({
   annotation: 'restoreAnnotationSelection',
@@ -367,6 +369,25 @@ export function initHighlightModeUI(options) {
       setSelectMode({ enabled: !selectMode.enabled, combine: selectMode.combine });
     });
   }
+
+  /**
+   * Follow the live view's positions (`ui-coordinator.js`
+   * `publishPositions`): without a dataset, or without a layout, no cell is
+   * on the plot to draw around, pick or drag from, so Select mode is left and
+   * its switches say why (highlights by category, filter or range still
+   * work).
+   *
+   * @param {import('../../../dataset/positions-availability.js').Positions} positions
+   */
+  function setPositions(positions) {
+    const reason = positionsUnavailableReason(positions, 'select cells on the plot');
+    if (destroyed) return;
+    if (reason !== null) {
+      cancelActiveSelection();
+      leaveSelectMode();
+    }
+    for (const control of dom.selectModeSwitches) setControlAvailability(control, reason);
+  }
   // The selection bar's Undo, Cancel and Confirm press the panel's buttons for
   // the tool whose controls they mirror (step-controls.js), so each action
   // keeps one handler, and a disabled panel button stays inert from the bar.
@@ -419,10 +440,9 @@ export function initHighlightModeUI(options) {
   }
 
   return {
-    setHighlightModeUI,
-    getActiveMode: () => activeHighlightMode,
     setSelectMode,
     getSelectMode: () => selectMode,
+    setPositions,
     destroy
   };
 }

@@ -12,7 +12,7 @@
  * @module data/anndata/reader/row-pointers
  */
 
-import { allocateTypedArray } from '../../sparse-column-index.js';
+import { allocateTypedArray } from '../../../utils/large-arrays.js';
 import { isGroup } from '../../../formats/store.js';
 import { AnnDataFormatError, child, encodingType } from '../elements.js';
 import { readIntegers } from '../values.js';

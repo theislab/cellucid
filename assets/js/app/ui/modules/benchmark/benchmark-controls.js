@@ -28,7 +28,7 @@ import { countNoun, formatDuration, formatCompactCount as formatNumber } from '.
 import { loadAppCode } from '../../../app-code.js';
 import { settlePublishedDatasetUi } from '../../../dataset-reload-outcome.js';
 import { copyText } from '../../../utils/clipboard.js';
-import { PLACES } from '../../place-names.js';
+import { PLACES } from '../../../../words/place-names.js';
 import { syntheticRepresentations } from './representations.js';
 
 
@@ -66,7 +66,7 @@ function formatBenchmarkGpuMemory(rendererStats, pointCount) {
  *
  * @param {{
  *   state: Object, viewer: Object, canvas: HTMLCanvasElement, renderModeSelect: HTMLElement|null,
- *   notifications: Object, ui: Object, datasetReloadCoordinator: Object,
+ *   notifications: import('../../../../utils/notices.js').NoticeCards, ui: Object, datasetReloadCoordinator: Object,
  *   confirmDatasetReplacement: (transaction: Object, change: Object) => Promise<void>,
  *   cancelPublishedDatasetStateAndWait: () => Promise<void>,
  *   isApplicationRetired: () => boolean, getDimensionManager: () => Object,
@@ -818,6 +818,7 @@ export function initBenchmarkControls({
     // The exact DataState generation is now live. Publish the matching app
     // runtime and retire every previous dataset-count owner synchronously.
     const synchronizationOutcome = await settlePublishedDatasetUi({
+      isCurrent: () => syntheticPublication.isCurrent(),
       synchronize: async () => {
         assertCurrentDatasetPublication(syntheticPublication);
         try {

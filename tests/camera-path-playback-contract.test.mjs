@@ -326,7 +326,6 @@ test('pointer activity keeps the transport alive without re-deriving the path', 
   const harness = createFrameHarness();
   const counter = createKeyCounter();
   const originalDocument = globalThis.document;
-  const originalMutationObserver = globalThis.MutationObserver;
   const documentListeners = new Map();
 
   function createElement() {
@@ -367,16 +366,13 @@ test('pointer activity keeps the transport alive without re-deriving the path', 
     return element;
   }
 
-  globalThis.MutationObserver = class {
-    observe() {}
-    disconnect() {}
-  };
   globalThis.document = {
     activeElement: null,
+    documentElement: { dataset: {} },
     body: { appendChild() {} },
     createElement,
-    getElementById(id) {
-      return id === 'sidebar' ? createElement() : null;
+    getElementById() {
+      return null;
     },
     addEventListener(type, listener) {
       if (!documentListeners.has(type)) documentListeners.set(type, []);
@@ -408,8 +404,8 @@ test('pointer activity keeps the transport alive without re-deriving the path', 
     });
 
     transport.updateVisibility({ reveal: true });
-    assert.equal(transport.isMounted(), true);
 
+    // The bar is mounted: it follows the pointer.
     const onMouseMove = documentListeners.get('mousemove');
     assert.equal(onMouseMove.length, 1);
 
@@ -434,11 +430,6 @@ test('pointer activity keeps the transport alive without re-deriving the path', 
       delete globalThis.document;
     } else {
       globalThis.document = originalDocument;
-    }
-    if (originalMutationObserver === undefined) {
-      delete globalThis.MutationObserver;
-    } else {
-      globalThis.MutationObserver = originalMutationObserver;
     }
     harness.restore();
   }

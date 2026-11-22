@@ -1,25 +1,74 @@
 /**
  * The reader's names: the obs names of the open cells (all, a range, or
- * listed cells, each read by its own rows), the gene names of each var axis
- * and a var column's flags. Opening checks the indexes and reads no name;
- * these read them when asked. A modality's gene positions are split by
- * `_splitModality`, which stays with the reader (the matrices use it too).
+ * listed cells, each read by its own rows), the cell-order digest over them,
+ * the gene names of each var axis, and a var column's flags or values. Opening checks
+ * the indexes and reads no name; these read them when asked. A modality's
+ * gene positions are split by `_splitModality`, which stays with the reader
+ * (the matrices use it too).
  *
  * A method group of `AnnDataReader` (`reader.js`), mixed onto its
- * prototype: `this` is the reader. It writes the `obs_names` and
- * `var_names:` entries of `_cache` (an opening of the same store carries the
- * `var_names:` ones, `open`).
+ * prototype: `this` is the reader. It writes the `obs_names`,
+ * `obs_names:digest` and `var_names:` entries of `_cache` (an opening of the
+ * same store carries the `var_names:` ones, `open`).
  *
  * @module data/anndata/reader/names
  */
 
 import { isGroup } from '../../../formats/store.js';
-import { attributeValue, child, shapeFromAttribute, shapeOf, validateDataFrame } from '../elements.js';
-import { readBooleanColumn, readDataFrameIndex, readGeneNameColumn } from '../dataframe.js';
-import { readStored } from '../values.js';
+import { attributeValue, child, encodingType, shapeFromAttribute, shapeOf, validateDataFrame, validateOneDimensional, valueKind } from '../elements.js';
+import { nullableContract, readBooleanColumn, readBooleanMask, readDataFrameIndex, readGeneNameColumn } from '../dataframe.js';
+import { readNumbers, readStored } from '../values.js';
 import { gatheredArray, runsOfPositions } from '../views/cell-subset.js';
 import { formatCount, formatCountOf } from '../../../utils/format-units.js';
 import { requirePositions } from '../positions.js';
+import { CELL_ORDER_BLOCK_ROWS, addCellOrderNameSums, cellOrderDigestOf } from '../../cell-order-digest.js';
+import { setWorkingSet } from '../../memory-budget.js';
+
+/**
+ * Obs names one step of the names digest reads and folds: whole blocks of
+ * the digest's rows, so the strings held at once stay a few megabytes
+ * whatever the cell count.
+ */
+const NAME_DIGEST_ROWS = 64 * CELL_ORDER_BLOCK_ROWS;
+
+/** The bytes a block of names holds in this realm: each one's UTF-16 units, its string header and its slot. */
+function namesBytes(names) {
+  let bytes = 0;
+  for (const name of names) bytes += 2 * name.length + 24;
+  return bytes;
+}
+
+/**
+ * One dataframe column of numbers or of true/false values, whole, in the
+ * form a computed element's column takes (`../../kept/computed-format.js`
+ * `ElementSpec`): numbers as stored (`readNumbers`: 64-bit integers as
+ * their nearest doubles), true/false one byte a row, and anndata's nullable
+ * integers and booleans with their mask, 1 at a row with no value. A
+ * column of text or of categories holds no numbers and is refused.
+ *
+ * @returns {Promise<{kind: 'numbers'|'booleans', values: ArrayLike<number>}
+ *   |{kind: 'nullable-integer'|'nullable-boolean', values: ArrayLike<number>, mask: Uint8Array}>}
+ */
+async function readValueColumn(frame, key, format, label, nRows, options) {
+  const item = frame.get(key);
+  if (isGroup(item)) {
+    const declared = encodingType(item);
+    if (declared !== 'nullable-integer' && declared !== 'nullable-boolean') throw new Error(`${label} holds no numbers: it is ${declared ?? 'a group'}`);
+    const contract = nullableContract(item, key, declared, format, nRows);
+    const [mask, values] = await Promise.all([
+      readBooleanMask(contract.maskArray, contract.valuesLength, `Nullable mask for '${key}'`, options),
+      declared === 'nullable-boolean'
+        ? readBooleanMask(contract.valuesArray, contract.valuesLength, label, options)
+        : readNumbers(contract.valuesArray, 0, contract.valuesLength, label, options),
+    ]);
+    return { kind: declared, values, mask };
+  }
+  const length = validateOneDimensional(item, format, label, nRows);
+  const kind = valueKind(item);
+  if (kind === 'bool') return { kind: 'booleans', values: await readBooleanMask(item, length, label, options) };
+  if (kind !== 'float' && kind !== 'int' && kind !== 'uint') throw new Error(`${label} holds no numbers: its values are ${kind}`);
+  return { kind: 'numbers', values: await readNumbers(item, 0, length, label, options) };
+}
 
 export class AnnDataReaderNameMethods {
   /**
@@ -62,6 +111,35 @@ export class AnnDataReaderNameMethods {
   }
 
   /**
+   * One column of numbers or true/false values of a var axis (named as
+   * `readVarFlags` names it), whole, one value a gene, in the form a
+   * computed column of the genes takes (`readValueColumn`):
+   * what a plot of a gene selection the file stores draws, as it draws a
+   * computed one's from the computed store. Read when asked for, never at
+   * open; a column of text or categories is refused.
+   *
+   * @this {import('../reader.js').AnnDataReader}
+   * @param {string} axis
+   * @param {string} column
+   * @returns {Promise<{kind: string, values: ArrayLike<number>, mask?: Uint8Array}>}
+   */
+  async readVarColumn(axis, column) {
+    this._ensureOpen();
+    const label = `${this._varAxis(axis).label}['${column}']`;
+    return this._track('names', label, async readOptions => {
+      const generation = this._generation;
+      const { index } = await this.readVarNames(axis, null);
+      const frame = this._varAxis(axis).frame;
+      const { columnOrder } = validateDataFrame(frame, this._format, label);
+      if (!columnOrder.includes(column)) throw new Error(`${label} does not exist`);
+      await frame.load([column], readOptions);
+      const read = await readValueColumn(frame, column, this._format, label, index.length, readOptions);
+      this._assertGeneration(generation, `reading ${label}`);
+      return read;
+    });
+  }
+
+  /**
    * The obs names of the open cells, in their order: the obs index (a CSV or
    * `.h5ad` export names its cells by them). Listed `cells` read their own
    * rows of the index alone, in stored order; `rows` reads that range of the
@@ -87,11 +165,7 @@ export class AnnDataReaderNameMethods {
       if (held !== undefined) return Array.from(listed, cell => held[cell]);
       if (listed.length === 0) return [];
       return this._track('names', `obs names of ${formatCountOf(listed.length, 'cell')}`, async readOptions => {
-        const obs = this._root.get('obs');
-        const { indexKey } = validateDataFrame(obs, this._format, `${this._format.file} obs`);
-        const node = obs.get(indexKey);
-        await readDataFrameIndex(node, this._format, 'Observation index', this._nObs, false, readOptions);
-        const values = isGroup(node) ? node.get('values') : node;
+        const values = await this._obsIndexValues(readOptions);
         const gathered = gatheredArray(values, runsOfPositions(listed), { mergeGapBytes: () => this._mergeGapBytes(), chunks: this._decodedChunks });
         const raw = await readStored(gathered, 0, listed.length, 'Observation index', readOptions);
         return Array.from(raw, String);
@@ -105,12 +179,7 @@ export class AnnDataReaderNameMethods {
       // Rows `[start, end)` of the open cells (an export of a few cells),
       // read as that range of the index; only a whole read is kept.
       return this._track('names', `obs names, open cells ${formatCount(range.start)}–${formatCount(range.end)}`, async readOptions => {
-        const obs = this._root.get('obs');
-        const { indexKey } = validateDataFrame(obs, this._format, `${this._format.file} obs`);
-        const node = obs.get(indexKey);
-        // Checked as a whole read checks it (encoding, length, no missing name).
-        await readDataFrameIndex(node, this._format, 'Observation index', this._nObs, false, readOptions);
-        const raw = await readStored(isGroup(node) ? node.get('values') : node, range.start, range.end, 'Observation index', readOptions);
+        const raw = await readStored(await this._obsIndexValues(readOptions), range.start, range.end, 'Observation index', readOptions);
         return Array.from(raw, String);
       });
     }
@@ -122,6 +191,71 @@ export class AnnDataReaderNameMethods {
       this._cache.set(cacheKey, names);
       return names;
     });
+  }
+
+  /**
+   * The stored values of the obs index, checked as a whole read checks it
+   * (encoding, length, no missing name) without reading them.
+   * @this {import('../reader.js').AnnDataReader}
+   * @private
+   */
+  async _obsIndexValues(readOptions) {
+    const obs = this._root.get('obs');
+    const { indexKey } = validateDataFrame(obs, this._format, `${this._format.file} obs`);
+    const node = obs.get(indexKey);
+    await readDataFrameIndex(node, this._format, 'Observation index', this._nObs, false, readOptions);
+    return isGroup(node) ? node.get('values') : node;
+  }
+
+  /**
+   * The cell-order digest of the open cells over their obs names
+   * (`cell-order-digest.js`, the names basis): what binds a session to its
+   * cells when the data mapping enables no embedding the file stores. Each
+   * name is the obs index as stored (nothing is made unique), each cell
+   * named by its original position, so the same cells digest alike however
+   * they were opened. The names are read in blocks and folded as they
+   * arrive; only the digest is kept, for this opening's cells (a growth or a
+   * cut reads them again). A held whole index is folded without a read.
+   *
+   * @this {import('../reader.js').AnnDataReader}
+   * @param {{signal?: AbortSignal|null}} [options]
+   * @returns {Promise<string>} 16 lowercase hexadecimal characters
+   */
+  async readCellOrderNameDigest({ signal = null } = {}) {
+    this._ensureOpen();
+    const cacheKey = 'obs_names:digest';
+    const known = this._cache.get(cacheKey);
+    if (known !== undefined) return known;
+    return this._track('names', 'the cell-order digest of the obs names', async readOptions => {
+      const generation = this._generation;
+      const cells = this._nObs;
+      // The original position of each open cell (`cell-identity.js` `originalAt`).
+      const originals = this._cellSubset?.openOrder ?? this._cellSubset?.kept ?? null;
+      const sums = { low: 0, high: 0 };
+      const held = this._cache.get('obs_names');
+      if (held !== undefined) {
+        addCellOrderNameSums(sums, held, originals === null ? row => row : row => originals[row]);
+      } else {
+        const values = await this._obsIndexValues(readOptions);
+        // The block of names held while it is folded is in the working set.
+        const part = 'cell-order digest of the obs names';
+        try {
+          for (let start = 0; start < cells; start += NAME_DIGEST_ROWS) {
+            const end = Math.min(cells, start + NAME_DIGEST_ROWS);
+            const names = Array.from(await readStored(values, start, end, 'Observation index', readOptions), String);
+            setWorkingSet(part, namesBytes(names));
+            this._assertGeneration(generation, 'digesting the obs names');
+            addCellOrderNameSums(sums, names, originals === null ? row => start + row : row => originals[start + row]);
+          }
+        } finally {
+          setWorkingSet(part, 0);
+        }
+      }
+      this._assertGeneration(generation, 'digesting the obs names');
+      const digest = cellOrderDigestOf(sums, cells);
+      this._cache.set(cacheKey, digest);
+      return digest;
+    }, signal);
   }
 
   /**

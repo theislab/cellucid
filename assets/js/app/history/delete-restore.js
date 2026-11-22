@@ -20,6 +20,7 @@ import { branchOf, branchSteps, setStepNotes, stepOf, trackerRecord, valuesAt } 
 import { bookmarked, setMainBranch, stepNamed, takeOut } from './branches.js';
 import { beginEdit, commitEdit, entryOf, exactRestorable, membershipStepIds, restoreExactly, restoreNameClash, rollbackEdit } from './journal.js';
 import { ActionRefused } from '../actions/dispatcher.js';
+import { sameValue } from '../state/domains/same-value.js';
 import { quoteName } from '../actions/targets/names.js';
 
 const refuse = (message, code, type = null) => new ActionRefused(message, { code, type });
@@ -33,7 +34,7 @@ const RENAME_OPS = Object.freeze(['branch.rename', 'group.rename', 'tracker.rena
  */
 export function createDeleteRestore(h) {
   const {
-    byOf, canonicalValue, catalog, dispatcher, journaled, liveTrackers, notify, notifyEdit, now, off, parts, pausedDraftAt, replayAsBranch, replayableParams, requireExclusive, withParams, restoreTo, sameCanonical, settleBeforeMove, show, withoutOff,
+    byOf, canonicalIds, canonicalValue, catalog, dispatcher, foreignOf, journaled, liveTrackers, notify, notifyEdit, now, off, parts, pausedDraftAt, replayAsBranch, replayableParams, requireExclusive, withParams, restoreTo, sameCanonical, settleBeforeMove, show, withoutOff,
   } = h;
 
   // -------------------------------------------------------------------------
@@ -46,38 +47,44 @@ export function createDeleteRestore(h) {
   }
 
   /**
-   * The domains a recorded step's action reads: its result inputs and the
-   * state its parameters' names resolve in (`reads` and `context`, the
-   * catalog's, else what it recorded). An action that prepares declares
-   * every input any of its parameters could make it read and records the
-   * ones its plan read (`history.js`, the reading): its result inputs are
-   * the step's own, or a change of an input it never read would run its long
-   * work again for the same result.
+   * The domains a recorded step's action reads: the result inputs it took,
+   * as its record holds them, and the state its parameters' names resolve in
+   * (the catalog's `context`). An action declares every input any of its
+   * parameters could make it read; the step records the ones it took
+   * (`history.js`: its action's `reading`, or its plan's for one that
+   * prepares), so a change of an input it never read applies nothing again
+   * for the same result.
    */
   function inputsOf(step) {
     const recorded = Object.keys(step.reads).filter(key => key !== 'history');
     if (step.type === null || !catalog.has(step.type)) return new Set(recorded);
-    const definition = catalog.get(step.type);
-    const declared = definition.prepares ? [] : definition.reads ?? [];
-    return new Set([...declared, ...(definition.context ?? []), ...recorded].filter(input => input !== 'history'));
+    return new Set([...recorded, ...(catalog.get(step.type).context ?? [])].filter(input => input !== 'history'));
   }
 
   /**
    * Whether the part of `domain` a recorded step read (its owner's
    * `partRead`, `parts.js`) is the same in two states (`{values, views}`:
    * domain → hash, and the `views` hash the step runs with there), values
-   * compared in their canonical form. False when the owner names no part
-   * (the whole value is what it read), when the domain is the step's name
-   * context, not a result input, or when the two states make it read another
-   * part (another view in focus).
+   * compared in their canonical form. The part names a user field by the id
+   * it had where the step read it, which the canonical form renames by its
+   * place in each state's `field-overlays` (`canonicalIds`); a part told in
+   * the names of its state (`parts.named`) is compared with each state's
+   * names, in the same form. False when the owner names no part (the whole
+   * value is what it read), when the domain is the step's name context, not
+   * a result input, or when the two states make it read another part
+   * (another view in focus).
    */
   function readSamePart(step, domain, was, now) {
     if (!Object.hasOwn(step.reads, domain)) return false;
     const before = parts.which('read', domain, step, was.views);
     const after = parts.which('read', domain, step, now.views);
     if (before === undefined || after === undefined || before.key !== after.key) return false;
-    return parts.sameIn(domain, canonicalValue(domain, was.values[domain], was.values['field-overlays']),
-      canonicalValue(domain, now.values[domain], now.values['field-overlays']), before);
+    const partIn = ({ values }) => {
+      const overlays = values['field-overlays'];
+      const names = parts.named(domain) ? canonicalValue('field-overlays', overlays) : undefined;
+      return parts.partIn(domain, canonicalValue(domain, values[domain], overlays), canonicalIds(before.part, overlays), names);
+    };
+    return sameValue(partIn(was), partIn(now));
   }
 
   /**
@@ -187,8 +194,10 @@ export function createDeleteRestore(h) {
               || [...inputsOf(each)].some(domain => changedInputs.has(domain)
                 && !readSamePart(each, domain, { values: oldParent, views: oldParent.views }, { values: newParent, views: newParent.views })))) {
             edit.step(id);
-            // Its record names its parameters' arrays: the action takes them whole.
-            const prepared = replayableParams(await withParams(each), null);
+            // Recorded with an action this catalogue cannot replay as recorded (a file's stamps said it): flagged.
+            // Else its record names its parameters' arrays: the action takes them whole.
+            const recorded = foreignOf(tracker.id, id);
+            const prepared = recorded === null ? replayableParams(await withParams(each), null) : { reason: recorded };
             let failure = prepared.reason ?? null;
             if (failure === null) {
               await restoreTo(newParent, { signal });
@@ -472,5 +481,5 @@ export function createDeleteRestore(h) {
     return { entry: entry.id, restored: 'as-new', journal: note.id, branch: first, report };
   }
 
-  return { touchesOf, inputsOf, dependantsOf, deleteStepNow, removeSteps, restoreEntry, validRestore };
+  return { dependantsOf, deleteStepNow, removeSteps, restoreEntry };
 }

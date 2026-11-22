@@ -88,7 +88,7 @@ const POINT_SIZE_REFERENCE_SIZE = 1.5;
  * more is affected by this bound at all — it only stops the toy end running
  * away.
  */
-export const MAXIMUM_AUTOMATIC_POINT_SIZE = 8;
+const MAXIMUM_AUTOMATIC_POINT_SIZE = 8;
 
 const POINT_SIZE_SPAN = MAXIMUM_POINT_SIZE / POINT_SIZE_AT_SLIDER_ZERO;
 

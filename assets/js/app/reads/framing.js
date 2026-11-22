@@ -30,7 +30,7 @@ import { categoryDisplayName, listNames, quoteName } from '../actions/targets/na
 import { resolveCategory, resolveField } from '../actions/targets/fields.js';
 import { resolveViewName, viewNameOf } from '../actions/targets/views.js';
 import { cameraStateForOrbitPose } from '../../rendering/camera-state-contract.js';
-import { NO_DATASET_OPEN } from '../ui/no-dataset.js';
+import { positionsOf, positionsRefusal } from '../dataset/positions-availability.js';
 
 /**
  * Standard deviations either side of a group's center that the frame holds:
@@ -172,8 +172,12 @@ export function createFramingReads({ state, viewer }) {
   }
 
   async function framing({ view, field: ref, categories, azimuth, elevation, fill }, { signal }) {
-    if (!(state.pointCount > 0)) throw new ActionRefused(NO_DATASET_OPEN, { code: 'unavailable' });
-    const viewId = view === undefined ? state.getActiveViewId() : resolveViewName(viewer, view);
+    // No cells, or a view that places none, frames none. Without cells the
+    // live view stands for the view named, which is resolved only with cells.
+    const cells = state.pointCount > 0;
+    const viewId = cells && view !== undefined ? resolveViewName(viewer, view) : state.getActiveViewId();
+    const refusal = positionsRefusal(positionsOf({ cells, layout: viewer.hasLayout(viewId) }), 'frame cells');
+    if (refusal !== null) throw new ActionRefused(refusal, { code: 'unavailable' });
     if (categories !== undefined && ref === undefined) {
       throw new ActionRefused('Categories are named with the field they belong to: give field too.', { code: 'refused' });
     }

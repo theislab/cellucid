@@ -320,8 +320,8 @@ export async function anndataLoadPoints(
 
 /**
  * The cell-order digest of one embedding of an AnnData source over the open
- * cells, by its route below the dataset (`obsm/{obsm}/{cols}`,
- * `getCellOrderDigest`).
+ * cells, by its route below the dataset (`obsm/{obsm}/{cols}`, or
+ * `obs_names` for the names basis: `getCellOrderDigest`).
  *
  * @param {string} url - Explicit direct AnnData URL
  * @param {{signal?: AbortSignal|null}} [options] - Cancels what is read for it
@@ -576,15 +576,6 @@ export function anndataGeneSample(url) {
 }
 
 /**
- * The link the AnnData file behind `url` is read over, as its reader last
- * measured it (`AnnDataReaderClient.linkMeasurement()`:
- * `{latencyMs, bytesPerMs, backgroundConcurrency, protocol}`), or null when
- * no dataset is open there or nothing has been measured yet.
- *
- * @param {string} url
- * @returns {Readonly<Object>|null}
- */
-/**
  * The obs fields the AnnData file behind `url` names as its cells' totals
  * (`uns['cellucid']['totalCounts']`: by modality, null for a file of one),
  * or null when it names none or is not open.
@@ -600,6 +591,15 @@ export function anndataStoredTotals(url) {
   }
 }
 
+/**
+ * The link the AnnData file behind `url` is read over, as its reader last
+ * measured it (`AnnDataReaderClient.linkMeasurement()`:
+ * `{latencyMs, bytesPerMs, backgroundConcurrency, protocol}`), or null when
+ * no dataset is open there or nothing has been measured yet.
+ *
+ * @param {string} url
+ * @returns {Readonly<Object>|null}
+ */
 export function anndataLinkMeasurement(url) {
   let binding;
   try {

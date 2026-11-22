@@ -20,7 +20,9 @@ import {
 import { executeOperation } from '../assets/js/app/analysis/operations/operation-handlers.js';
 import { OperationType } from '../assets/js/app/analysis/operations/operations.js';
 import { runStatisticalTests } from '../assets/js/app/analysis/stats/statistical-tests.js';
-import { plotlyBoxSummary } from '../assets/js/app/analysis/plots/plotly-box-statistics.js';
+import { plotlyBoxCalc } from '../assets/js/app/analysis/plots/plotly-box-statistics.js';
+import { plotlyViolinDensitySteps, plotlyViolinSteps } from '../assets/js/app/analysis/plots/plotly-violin-density.js';
+import { finishSteps } from '../assets/js/app/analysis/shared/concurrency-utils.js';
 import { histogramSamples } from '../assets/js/app/analysis/plots/plotly-histogram-bins.js';
 import { densityCurveOrPlan } from '../assets/js/app/analysis/plots/density-curve.js';
 import { selectSorted } from '../assets/js/app/analysis/operations/math-utils.js';
@@ -107,8 +109,27 @@ test('worker operations return what the calling thread computes', () => {
     executeOperation(OperationType.COMPUTE_STATISTICAL_TESTS, { pages, dataType: 'gene_expression' }).results,
     runStatisticalTests(pages, 'gene_expression')
   );
-  const { summary } = executeOperation(OperationType.COMPUTE_BOX_STATISTICS, { values: b, points: 'outliers' });
-  assert.deepEqual(summary, plotlyBoxSummary(finiteNumbers(b), 'outliers'));
+  const box = executeOperation(OperationType.COMPUTE_BOX_STATISTICS, { values: b });
+  assert.deepEqual(box.calc, plotlyBoxCalc(finiteNumbers(b)));
+  assert.equal(box.finiteCount, finiteNumbers(b).length);
+  // A violin planned by one worker and its grid summed in slices by others
+  // is the plan and density this thread computes.
+  const violin = executeOperation(OperationType.COMPUTE_VIOLIN_PLAN, { values: b });
+  const here = finishSteps(plotlyViolinSteps(finiteNumbers(b)));
+  assert.deepEqual(violin.plan, here);
+  const { kernel, grid } = violin.plan;
+  const whole = finishSteps(plotlyViolinDensitySteps(here.kernel, here.grid, 0, here.grid.count));
+  const joined = new Float64Array(grid.count);
+  for (let from = 0; from < grid.count; from += 17) {
+    const { v } = executeOperation(OperationType.COMPUTE_VIOLIN_DENSITY, { kernel, grid, from, to: from + 17 });
+    joined.set(v, from);
+  }
+  assert.ok(whole.v.every((density, k) => Object.is(density, joined[k])));
+  for (const [empty, answer] of [[OperationType.COMPUTE_BOX_STATISTICS, 'calc'], [OperationType.COMPUTE_VIOLIN_PLAN, 'plan']]) {
+    const none = executeOperation(empty, { values: new Float32Array([NaN, Infinity]) });
+    assert.equal(none[answer], null, `${empty} of a page with no finite value`);
+    assert.equal(none.finiteCount, 0);
+  }
   const { finite, ...samples } = executeOperation(OperationType.COMPUTE_HISTOGRAM_SAMPLES, { pages: [a, b], nbins: 30 });
   assert.deepEqual(samples, histogramSamples([a, b], 30));
   assert.equal(finite.length, 2);

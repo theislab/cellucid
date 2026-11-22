@@ -36,12 +36,13 @@
  * @module data/distinct-colors
  */
 
+import { cbrt, pow } from '../numerics/det-math.js';
 import { getCategoryColor, getCategoryColorSeedCount } from './palettes.js';
 
 /** OKLab distance below which two colors are taken for one. */
 export const MIN_DISTINCT_COLOR_DISTANCE = 0.08;
 
-const toLinear = channel => (channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4);
+const toLinear = channel => (channel <= 0.04045 ? channel / 12.92 : pow((channel + 0.055) / 1.055, 2.4));
 
 /**
  * An sRGB color (channels from 0 to 1) in OKLab.
@@ -53,9 +54,9 @@ function oklabOf(rgb) {
   const r = toLinear(rgb[0]);
   const g = toLinear(rgb[1]);
   const b = toLinear(rgb[2]);
-  const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
-  const m = Math.cbrt(0.2119034982 * r + 0.6806995289 * g + 0.1073969729 * b);
-  const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+  const l = cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+  const m = cbrt(0.2119034982 * r + 0.6806995289 * g + 0.1073969729 * b);
+  const s = cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
   return [
     0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
     1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
@@ -74,7 +75,12 @@ function oklabOf(rgb) {
 export function colorDistance(first, second) {
   const a = oklabOf(first);
   const b = oklabOf(second);
-  return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+  // Colour differences are bounded, so the sum of squares neither
+  // overflows nor underflows where hypot would rescale.
+  const dl = a[0] - b[0];
+  const da = a[1] - b[1];
+  const db = a[2] - b[2];
+  return Math.sqrt(dl * dl + da * da + db * db);
 }
 
 function nearest(color, taken) {

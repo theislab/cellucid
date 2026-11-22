@@ -36,7 +36,7 @@ function createControl({ checked = false, value = '' } = {}) {
   };
 }
 
-test('legend destroy retires permanent slider and centroid event owners', () => {
+test('legend destroy retires permanent slider, centroid and color-edit event owners', () => {
   class FakeHTMLElement {}
   class FakeHTMLButtonElement extends FakeHTMLElement {}
   const viewListeners = new Map();
@@ -58,6 +58,10 @@ test('legend destroy retires permanent slider and centroid event owners', () => 
   legendEl.ownerDocument = { defaultView: view };
   legendEl.querySelectorAll = () => [];
   legendEl.replaceChildren = () => {};
+  // The legend's own listeners (which color input is being picked) are on its element.
+  const legendEvents = createControl();
+  legendEl.addEventListener = legendEvents.addEventListener.bind(legendEvents);
+  legendEl.removeEventListener = legendEvents.removeEventListener.bind(legendEvents);
 
   const mutations = [];
   const state = new Proxy({
@@ -129,6 +133,7 @@ test('legend destroy retires permanent slider and centroid event owners', () => 
   assert.equal(outlierInput.listeners('input').length, 0);
   assert.equal(centroidPoints.listeners('change').length, 0);
   assert.equal(centroidLabels.listeners('change').length, 0);
+  for (const type of ['input', 'change', 'focusout']) assert.equal(legendEvents.listeners(type).length, 0, `the legend's ${type} listener`);
   retainedOutlier();
   retainedPoints();
   retainedLabels();

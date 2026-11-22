@@ -19,6 +19,10 @@ import { createMappingLayoutProvider } from '../assets/js/app/state/managers/map
 import { installDataMappingMethods } from './helpers/data-mapping-state.mjs';
 import { mappingProbes } from './helpers/anndata-mapping-mocks.mjs';
 import { getDataSourceManager } from '../assets/js/data/data-source-manager.js';
+import { matrixRead } from '../assets/js/app/compute/candidates.js';
+import { methodOf } from '../assets/js/app/compute/methods/index.js';
+import { cancellationKind, cancelled } from '../assets/js/utils/abort.js';
+import { outcomeOf, staysPending } from './helpers/settles.mjs';
 
 const N_OBS = 4;
 const DATASET_ID = 'served';
@@ -369,6 +373,93 @@ function makeVectorState({ failCommit = false } = {}) {
   });
   return { state, created, published, resets: () => resets };
 }
+
+test('whether a matrix holds counts is not known until the catalog has read its values: nothing is ruled out or said for it meanwhile', () => {
+  const { state } = makeState();
+  const catalog = counts => {
+    const probes = mappingProbes({ nObs: N_OBS, obsm: { X_umap: 2, X_tsne: 2 }, hasX: true });
+    probes.X = { ...probes.X, counts };
+    return assembleAnnDataCandidates(describeAnnDataProbes(probes), { slots: { '1d': null, '2d': UMAP, '3d': null }, guessed: [] });
+  };
+  const choiceX = () => state.getMappingGroupChoices('expression').find(choice => choice.value === 'X');
+  // A computation's form against the matrix a record reads (`matrixRead`, what the run's plan reads): the
+  // deviance models counts.
+  const hvg = methodOf('highly-variable-genes');
+  const ruledOut = () => hvg.options.refuse('flavor', 'deviance', { ...hvg.options.defaults(), flavor: 'deviance' }, { matrixRead: named => matrixRead(state, named) });
+  const seen = () => ({
+    choice: choiceX().counts,
+    mapped: state.mappingMatrixHoldsCounts(state.dataMapping),
+    offered: state.expressionTransformOffer().offered,
+    read: matrixRead(state, null),
+    ruledOut: ruledOut() !== null,
+  });
+  // The opening's catalog has read no matrix value.
+  const unknown = { label: choiceX().label, offer: state.expressionTransformOffer() };
+  assert.deepEqual(seen(), { choice: null, mapped: null, offered: false, read: { key: 'X', counts: null }, ruledOut: false });
+  state.adoptMappingCandidates(catalog(true));
+  assert.deepEqual(seen(), { choice: true, mapped: true, offered: true, read: { key: 'X', counts: true }, ruledOut: false });
+  const counted = choiceX().label;
+  state.adoptMappingCandidates(catalog(false));
+  assert.deepEqual(seen(), { choice: false, mapped: false, offered: false, read: { key: 'X', counts: false }, ruledOut: true });
+  // The menu says counts only where they are known, and not known is said apart from no counts.
+  assert.equal(unknown.label, choiceX().label);
+  assert.notEqual(counted, choiceX().label);
+  assert.notEqual(unknown.offer.reason, state.expressionTransformOffer().reason);
+});
+
+test('a completion of the catalog is waited for until it settles, either way: adopted, failed (not known, and why), taken over by a newer one, or ended by another dataset; a wait stops with its signal', async () => {
+  const { state } = makeState();
+  const catalog = counts => {
+    const probes = mappingProbes({ nObs: N_OBS, obsm: { X_umap: 2, X_tsne: 2 }, hasX: true });
+    probes.X = { ...probes.X, counts };
+    return assembleAnnDataCandidates(describeAnnDataProbes(probes), { slots: { '1d': null, '2d': UMAP, '3d': null }, guessed: [] });
+  };
+  const counts = () => matrixRead(state, null).counts;
+  // None under way: nothing to wait for.
+  assert.deepEqual(await outcomeOf(state.whenMappingCompleted()), { value: undefined });
+
+  // Adopted: the wait ends with the completed catalog in place.
+  const adopted = state.beginMappingCompletion();
+  const first = state.whenMappingCompleted();
+  assert.ok(await staysPending(first), 'it waits while the completion is under way');
+  adopted.adopt(catalog(true));
+  await first;
+  assert.equal(counts(), true);
+  assert.equal(state.mappingCompletionFailure(), null);
+
+  // Failed: the wait ends, the catalog is as it was, and why is kept until the next completion starts.
+  state.adoptMappingCandidates(catalog(undefined));
+  const failing = state.beginMappingCompletion();
+  const second = state.whenMappingCompleted();
+  const error = new Error('unreadable');
+  failing.fail(error);
+  await second;
+  assert.equal(counts(), null);
+  assert.equal(state.mappingCompletionFailure().error, error);
+
+  // Taken over by a newer completion: the wait goes on to the newer one; the older one's answer adopts nothing.
+  const older = state.beginMappingCompletion();
+  assert.equal(state.mappingCompletionFailure(), null, 'a completion started forgets the one before\'s failure');
+  const third = state.whenMappingCompleted();
+  const newer = state.beginMappingCompletion();
+  older.adopt(catalog(false));
+  assert.ok(await staysPending(third));
+  assert.equal(counts(), null);
+  newer.adopt(catalog(true));
+  await third;
+  assert.equal(counts(), true);
+
+  // Stopped by its signal; ended by another dataset, refused as closed.
+  const stopping = new AbortController();
+  state.beginMappingCompletion();
+  const stopped = outcomeOf(state.whenMappingCompleted(stopping.signal));
+  stopping.abort(cancelled('user', 'Stopped.'));
+  assert.equal(cancellationKind((await stopped).error), 'user');
+  const closed = outcomeOf(state.whenMappingCompleted());
+  state.publishDatasetMapping({ mapping: null, candidates: null, origin: null });
+  assert.equal(cancellationKind((await closed).error), 'closed');
+  assert.deepEqual(await outcomeOf(state.whenMappingCompleted()), { value: undefined });
+});
 
 test('vector fields: each embedding lists the arrays that fit it, the ones named for it first', () => {
   const { state } = makeVectorState();

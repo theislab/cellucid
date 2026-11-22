@@ -24,7 +24,14 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 
-import { applyPageChrome, capturePageChrome, createUiControlSerializer } from '../assets/js/app/state-serializer/ui-controls.js';
+import { capturePageChrome, createUiControlSerializer, planPageChrome } from '../assets/js/app/state-serializer/ui-controls.js';
+
+/** Put page chrome back at once, as the page does once a session's head is shown (`planPageChrome`, then its `apply`): what was left out, said. */
+function applyPageChrome(chrome, root) {
+  const plan = planPageChrome(chrome, root);
+  plan.apply();
+  return plan.notes;
+}
 import { initHighlightModeUI } from '../assets/js/app/ui/modules/highlight/mode-ui.js';
 import { createHighlightSelectionState } from '../assets/js/app/ui/modules/highlight/selection-state.js';
 import { createActionCatalog, defineAction } from '../assets/js/app/actions/catalog.js';
@@ -205,7 +212,9 @@ function makeModeOwner(buttons) {
       restoreLassoSelection() {},
     },
   });
-  return { viewer, viewerCalls, selectionState, modeUi };
+  /** A person presses the tool's button. */
+  const press = mode => buttons.find(button => button.dataset.mode === mode).dispatchEvent(new Event('click'));
+  return { viewer, viewerCalls, selectionState, modeUi, press };
 }
 
 test('the highlight toolbelt is declared a pressed group of page chrome, with stable ids and one pressed button', () => {
@@ -275,14 +284,13 @@ test('a tool put back reaches the highlight owner and the viewer', () => {
   const fixture = installDocument(new FakePage([group]));
   try {
     const owner = makeModeOwner(buttons);
-    owner.modeUi.setHighlightModeUI('lasso');
+    owner.press('lasso');
     const saved = capturePageChrome(fixture.page);
     assert.deepEqual(saved, { pressed: { 'highlight-mode': 'highlight-mode-lasso' } });
-    owner.modeUi.setHighlightModeUI('annotation');
+    owner.press('annotation');
     owner.viewerCalls.length = 0;
     applyPageChrome(saved, fixture.page);
     assert.equal(owner.selectionState.activeMode, 'lasso');
-    assert.equal(owner.modeUi.getActiveMode(), 'lasso');
     assert.deepEqual(buttons.map(button => button.getAttribute('aria-pressed')), ['false', 'false', 'false', 'true']);
     assert.deepEqual(owner.viewerCalls.filter(call => call.includes(':')), ['lasso:true', 'proximity:false', 'knn:false']);
     // The tool already live: nothing is published again.
@@ -330,7 +338,7 @@ test('switching the tool makes no history step, and undo and a jump leave it alo
     });
     await history.startTracker();
     const s1 = (await dispatcher.dispatch('a.set', { v: 1 })).step;
-    owner.modeUi.setHighlightModeUI('lasso');
+    owner.press('lasso');
     await history.reconcile();
     assert.equal(history.active.steps.size, 2, 'the switch is no step, not even one made outside the history');
     await history.undo();

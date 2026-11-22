@@ -26,7 +26,7 @@ import { createViewerHostPointerDelivery } from './pointer-delivery.js';
  *   viewerHostSource: import('../../data/viewer-host-source.js').ViewerHostDataSource,
  *   viewer: Object,
  *   canvas: HTMLCanvasElement,
- *   notifications: Object,
+ *   notifications: import('../../utils/notices.js').NoticeCards,
  *   destroyApplication: () => Promise<void>,
  *   applicationSignal: AbortSignal,
  * }} options - `applicationSignal` ends the canvas's listeners with the application.
@@ -194,7 +194,8 @@ export function installViewerHostView({
     );
   }
 
-  let lastHoverAt = 0;
+  // No hover sampled yet: the first one is never held back by the throttle.
+  let lastHoverAt = -Infinity;
   const HOVER_THROTTLE_MS = 50;
   const reportViewerHostPointerError = (error, channel) => {
     reportViewerHostConsoleError(

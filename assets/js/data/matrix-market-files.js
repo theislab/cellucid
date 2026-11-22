@@ -38,8 +38,8 @@
 const COMPRESSIONS = Object.freeze(['.gz', '', '.bz2', '.xz']);
 
 /** Feature and barcode list names after the prefix, in order of preference. */
-export const FEATURE_LISTS = Object.freeze(['features.tsv', 'genes.tsv', 'features.txt', 'genes.txt', 'all_genes.csv', 'gene.tsv']);
-export const CELL_LISTS = Object.freeze(['barcodes.tsv', 'barcodes.txt', 'cell_metadata.csv', 'cell.tsv']);
+const FEATURE_LISTS = Object.freeze(['features.tsv', 'genes.tsv', 'features.txt', 'genes.txt', 'all_genes.csv', 'gene.tsv']);
+const CELL_LISTS = Object.freeze(['barcodes.tsv', 'barcodes.txt', 'cell_metadata.csv', 'cell.tsv']);
 
 /**
  * A matrix's name: its prefix, then its word (the known words first, so

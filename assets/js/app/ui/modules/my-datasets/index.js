@@ -46,11 +46,11 @@ import { getSavedHistories, subscribeCurrentHistory } from '../../../history/cur
 import { keptStoragePlace, listKeptStores } from '../../../../data/anndata/transcode/space.js';
 import { onKeptChange } from '../../../../data/kept/catalog.js';
 import { setNextCellSubsetRequest, withdrawNextCellSubsetRequest } from '../../../../data/cell-subset-policy.js';
-import { getNotificationCenter } from '../../../notification-center.js';
+import { notices } from '../../../../utils/notices.js';
 import { initMyDatasetsMenu } from './menu.js';
 import { createMyDatasetsDialog } from './dialog.js';
 import { datasetKind, reopenWay } from './model.js';
-import { PLACES } from '../../place-names.js';
+import { PLACES } from '../../../../words/place-names.js';
 import { resolveMyDataset } from '../../../actions/targets/datasets.js';
 
 /**
@@ -92,7 +92,7 @@ export function importLibraryFile(file) {
     pageImport(file);
     return;
   }
-  getNotificationCenter().error(`${file.name} could not be imported: this page shows no ${PLACES.myDatasets.name}.`, { category: 'data' });
+  notices.error(`${file.name} could not be imported: this page shows no ${PLACES.myDatasets.name}.`, { category: 'data' });
 }
 
 /** What the status line says of a list kept for this page only, or until the window closes. */
@@ -137,7 +137,7 @@ export function initMyDatasets(dom, {
 
   function failed(entry, error) {
     console.error(`[My datasets] Opening ${entry.name} failed:`, error);
-    getNotificationCenter().error(`${entry.name} could not be opened from My datasets.`, {
+    notices.error(`${entry.name} could not be opened from My datasets.`, {
       category: 'data',
       details: error instanceof Error ? error.message : String(error),
     });
@@ -146,7 +146,7 @@ export function initMyDatasets(dom, {
   /** Choose a file or folder again with Open…'s own pickers, inside the click, saying which. */
   function chooseAgain(entry) {
     (datasetKind(entry) === 'folder' ? dom.folderItem : dom.fileItem).click();
-    getNotificationCenter().info(
+    notices.info(
       `Choose "${entry.source.name}" to open it again: this browser does not let a page reopen a file by itself.`,
       { category: 'data' }
     );
@@ -214,6 +214,15 @@ export function initMyDatasets(dom, {
     }
   }
 
+  /**
+   * What the list and All… last drew. Their entries are read from storage,
+   * which takes a while; the dataset open now is known at once, so a change
+   * of it is drawn in its own task from what was read (`markCurrent`): the
+   * dataset that just opened is never offered as one to open, nor the one
+   * it replaced refused, while the read goes on.
+   */
+  let drawn = null;
+
   async function refresh() {
     if (destroyed) return;
     const mine = ++generation;
@@ -230,8 +239,18 @@ export function initMyDatasets(dom, {
     const note = !library.lasting ? KEPT_FOR_THIS_PAGE : lastingHere ? '' : KEPT_UNTIL_WINDOW_CLOSES;
     const at = now();
     const id = currentId();
-    menu.render({ entries, currentId: id, now: at, way, note });
-    if (dialog.isOpen) dialog.render({ entries, saved, kept, currentId: id, way, now: at });
+    drawn = { menu: { entries, currentId: id, now: at, way, note }, dialog: all ? { entries, saved, kept, currentId: id, way, now: at } : null };
+    menu.render(drawn.menu);
+    if (drawn.dialog !== null && dialog.isOpen) dialog.render(drawn.dialog);
+  }
+
+  /** Draw again what was read, with the dataset open now marked. */
+  function markCurrent() {
+    const id = currentId();
+    if (destroyed || drawn === null || drawn.menu.currentId === id) return;
+    drawn = { menu: { ...drawn.menu, currentId: id }, dialog: drawn.dialog === null ? null : { ...drawn.dialog, currentId: id } };
+    menu.render(drawn.menu);
+    if (drawn.dialog !== null && dialog.isOpen) dialog.render(drawn.dialog);
   }
 
   function openAll(opener = null) {
@@ -249,7 +268,10 @@ export function initMyDatasets(dom, {
   const stops = [
     onMyDatasetsChange(() => void refresh(), library),
     onLocalFilesChange(() => void refresh()),
-    onDatasetChange(() => void refresh()),
+    onDatasetChange(() => {
+      markCurrent();
+      void refresh();
+    }),
     onSavedStatesChange(whileAllOpen),
     subscribeCurrentHistory(whileAllOpen),
     onKeptChange(whileAllOpen),

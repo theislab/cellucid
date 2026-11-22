@@ -43,7 +43,7 @@
 
 import { formatCountOf } from '../../utils/format-units.js';
 import { exp, log } from '../det-math.js';
-import { defineProgram } from '../program.js';
+import { AGAIN, defineProgram } from '../program.js';
 import { exampleLatent } from './neighbor-exact.js';
 
 /**
@@ -71,12 +71,8 @@ function refuse(words) {
   throw new RangeError(`Program 'fuzzy-graph': ${words}`);
 }
 
-/**
- * The rows `[from, to)` of range `u` of `parts` over `n` rows.
- *
- * @returns {[number, number]}
- */
-export const rangeOf = (n, parts, u) => [Math.floor((u * n) / parts), Math.floor(((u + 1) * n) / parts)];
+/** The first row of range `u` of `parts` over `n` rows; range `u + 1`'s is past its last. */
+const rangeFirst = (n, parts, u) => Math.floor((u * n) / parts);
 
 /**
  * Where each unit's entries begin, from each unit's count: `units + 1`
@@ -86,7 +82,7 @@ export const rangeOf = (n, parts, u) => [Math.floor((u * n) / parts), Math.floor
  * @param {number} units
  * @returns {number[]}
  */
-export function boundsOf(counts, units) {
+function boundsOf(counts, units) {
   const bounds = [0];
   for (let u = 0; u < units; u++) bounds.push(bounds[u] + counts[u]);
   return bounds;
@@ -162,14 +158,16 @@ function unionRow(i, k, v, write, out) {
   return out;
 }
 
-/** What a phase over row ranges that writes row pointers and entries declares: the last range also writes the closing pointer. */
-function rowWrites(pointers, entries) {
-  return (S, a, u) => {
-    const [from, to] = rangeOf(S.n, ROW_RANGES, u);
-    return [
-      [pointers, from, u === ROW_RANGES - 1 ? S.n + 1 : to],
-      ...entries.map(name => /** @type {[string, number, number]} */ ([name, a[u], a[u + 1]])),
-    ];
+/**
+ * What a phase over row ranges that writes row pointers and entries
+ * declares: the range's pointers (the last range also the closing one) and
+ * its entries of `indices` and `data`, from the call's argument of its unit.
+ */
+function rowWrites(pointers, indices, data) {
+  return (S, a, u, P, into) => {
+    into.write(pointers, rangeFirst(S.n, ROW_RANGES, u), u === ROW_RANGES - 1 ? S.n + 1 : rangeFirst(S.n, ROW_RANGES, u + 1));
+    into.write(indices, a[u], a[u + 1]);
+    into.write(data, a[u], a[u + 1]);
   };
 }
 
@@ -183,7 +181,7 @@ function rowWrites(pointers, entries) {
  * @param {{n: number, d: number, k: number, duplicates?: number, fewer?: number, empty?: number}} of
  * @returns {{knnIndices: Int32Array, knnDistances: Float32Array}}
  */
-export function exampleLists(rng, { n, d, k, duplicates = 0, fewer = 0, empty = 0 }) {
+function exampleLists(rng, { n, d, k, duplicates = 0, fewer = 0, empty = 0 }) {
   const latent = exampleLatent(rng, n, d);
   // Copies of the first cell: neighbours at distance 0.
   for (let copy = 1; copy <= duplicates && copy < n; copy++) latent.copyWithin(copy * d, 0, d);
@@ -275,17 +273,17 @@ export const FUZZY_GRAPH = defineProgram({
     // Each row's rho and sigma, and from them the strength of each of its entries.
     sigma: {
       units: () => ROW_RANGES,
-      writes: (S, a, u) => {
-        const [from, to] = rangeOf(S.n, ROW_RANGES, u);
-        return [['strength', from * S.k, to * S.k]];
-      },
+      scratch: ['distance'],
+      sends: (S, b) => b.strength,
+      writes: (S, a, u, P, into) => into.write('strength', rangeFirst(S.n, ROW_RANGES, u) * S.k, rangeFirst(S.n, ROW_RANGES, u + 1) * S.k),
       partial: 3,
       merged: ROW_RANGES + 2,
       merge: countsThenSums(3),
       run(c, u) {
         const { n, k } = c.S;
         const { knnIndices, knnDistances, strength, distance } = c.v;
-        const [from, to] = rangeOf(n, ROW_RANGES, u);
+        const from = rangeFirst(n, ROW_RANGES, u);
+        const to = rangeFirst(n, ROW_RANGES, u + 1);
         const target = log(k + 1) / LN2;
         let entries = 0;
         let steps = 0;
@@ -347,74 +345,83 @@ export const FUZZY_GRAPH = defineProgram({
     // How many entries list each cell of a range of cells, left at inStart[cell + 1].
     inCount: {
       units: () => TARGET_RANGES,
-      writes: (S, a, u) => {
-        const [from, to] = rangeOf(S.n, TARGET_RANGES, u);
-        return [['inStart', from + 1, to + 1]];
-      },
+      scratch: ['cursor'],
+      sends: (S, b) => b.inStart,
+      writes: (S, a, u, P, into) => into.write('inStart', rangeFirst(S.n, TARGET_RANGES, u) + 1, rangeFirst(S.n, TARGET_RANGES, u + 1) + 1),
       partial: 1,
       merged: TARGET_RANGES,
       merge: countsThenSums(1),
-      *run(c, u) {
+      // `SCAN_ENTRIES` of the lists a step, and the range's counts after the last.
+      run(c, u) {
         const { n, k } = c.S;
         const { knnIndices, inStart, cursor } = c.v;
-        const [from, to] = rangeOf(n, TARGET_RANGES, u);
-        cursor.fill(0, 0, to - from);
+        const from = rangeFirst(n, TARGET_RANGES, u);
+        const to = rangeFirst(n, TARGET_RANGES, u + 1);
+        if (c.step === 0) cursor.fill(0, 0, to - from);
         const entries = n * k;
-        for (let start = 0; start < entries; start += SCAN_ENTRIES) {
-          const end = Math.min(entries, start + SCAN_ENTRIES);
-          for (let entry = start; entry < end; entry++) {
-            const j = knnIndices[entry];
-            if (j >= from && j < to) cursor[j - from]++;
-          }
-          yield;
+        const start = c.step * SCAN_ENTRIES;
+        const end = Math.min(entries, start + SCAN_ENTRIES);
+        for (let entry = start; entry < end; entry++) {
+          const j = knnIndices[entry];
+          if (j >= from && j < to) cursor[j - from]++;
         }
+        if (end < entries) return AGAIN;
         let total = 0;
         for (let j = from; j < to; j++) {
           inStart[j + 1] = cursor[j - from];
           total += cursor[j - from];
         }
         c.part[0] = total;
+        return undefined;
       },
     },
 
     // The entries themselves, by the cell they list; a range's begin at the call's argument of its unit.
     inFill: {
       units: () => TARGET_RANGES,
-      writes: (S, a, u) => {
-        const [from, to] = rangeOf(S.n, TARGET_RANGES, u);
-        return [['inStart', from + 1, to + 1], ['inEntry', a[u], a[u + 1]]];
+      scratch: ['cursor'],
+      sends: (S, b) => b.inStart + b.inEntry,
+      writes: (S, a, u, P, into) => {
+        into.write('inStart', rangeFirst(S.n, TARGET_RANGES, u) + 1, rangeFirst(S.n, TARGET_RANGES, u + 1) + 1);
+        into.write('inEntry', a[u], a[u + 1]);
       },
-      *run(c, u, a) {
+      // The range's starts, then `SCAN_ENTRIES` of the lists a step.
+      run(c, u, a) {
         const { n, k } = c.S;
         const { knnIndices, inStart, inEntry, cursor } = c.v;
-        const [from, to] = rangeOf(n, TARGET_RANGES, u);
-        let running = a[u];
-        for (let j = from; j < to; j++) {
-          cursor[j - from] = running;
-          running += inStart[j + 1];
-          inStart[j + 1] = running;
+        const from = rangeFirst(n, TARGET_RANGES, u);
+        const to = rangeFirst(n, TARGET_RANGES, u + 1);
+        if (c.step === 0) {
+          let running = a[u];
+          for (let j = from; j < to; j++) {
+            cursor[j - from] = running;
+            running += inStart[j + 1];
+            inStart[j + 1] = running;
+          }
         }
         const entries = n * k;
-        for (let start = 0; start < entries; start += SCAN_ENTRIES) {
-          const end = Math.min(entries, start + SCAN_ENTRIES);
-          for (let entry = start; entry < end; entry++) {
-            const j = knnIndices[entry];
-            if (j >= from && j < to) inEntry[cursor[j - from]++] = entry;
-          }
-          yield;
+        const start = c.step * SCAN_ENTRIES;
+        const end = Math.min(entries, start + SCAN_ENTRIES);
+        for (let entry = start; entry < end; entry++) {
+          const j = knnIndices[entry];
+          if (j >= from && j < to) inEntry[cursor[j - from]++] = entry;
         }
+        return end < entries ? AGAIN : undefined;
       },
     },
 
     // How many entries the union rows of a range of rows hold.
     degree: {
       units: () => ROW_RANGES,
-      writes: () => [],
+      scratch: ['ownIndex', 'ownValue'],
+      sends: () => 0,
+      writes: () => {},
       partial: 1,
       merged: ROW_RANGES,
       merge: countsThenSums(1),
       run(c, u) {
-        const [from, to] = rangeOf(c.S.n, ROW_RANGES, u);
+        const from = rangeFirst(c.S.n, ROW_RANGES, u);
+        const to = rangeFirst(c.S.n, ROW_RANGES, u + 1);
         let entries = 0;
         for (let i = from; i < to; i++) entries = unionRow(i, c.S.k, c.v, false, entries);
         c.part[0] = entries;
@@ -424,11 +431,14 @@ export const FUZZY_GRAPH = defineProgram({
     // The union rows, each range from the call's argument of its unit.
     fill: {
       units: () => ROW_RANGES,
-      writes: rowWrites('indptr', ['indices', 'data']),
+      scratch: ['ownIndex', 'ownValue'],
+      sends: (S, b) => b.indptr + b.indices + b.data,
+      writes: rowWrites('indptr', 'indices', 'data'),
       run(c, u, a) {
         const { n, k } = c.S;
         const { indptr } = c.v;
-        const [from, to] = rangeOf(n, ROW_RANGES, u);
+        const from = rangeFirst(n, ROW_RANGES, u);
+        const to = rangeFirst(n, ROW_RANGES, u + 1);
         let out = a[u];
         for (let i = from; i < to; i++) {
           indptr[i] = out;
@@ -441,11 +451,14 @@ export const FUZZY_GRAPH = defineProgram({
     // The lists as a matrix of distances, each range from the call's argument of its unit.
     distances: {
       units: () => ROW_RANGES,
-      writes: rowWrites('distancesIndptr', ['distancesIndices', 'distancesData']),
+      scratch: [],
+      sends: (S, b) => b.distancesIndptr + b.distancesIndices + b.distancesData,
+      writes: rowWrites('distancesIndptr', 'distancesIndices', 'distancesData'),
       run(c, u, a) {
         const { n, k } = c.S;
         const { knnIndices, knnDistances, distancesIndptr, distancesIndices, distancesData } = c.v;
-        const [from, to] = rangeOf(n, ROW_RANGES, u);
+        const from = rangeFirst(n, ROW_RANGES, u);
+        const to = rangeFirst(n, ROW_RANGES, u + 1);
         let out = a[u];
         for (let i = from; i < to; i++) {
           distancesIndptr[i] = out;
@@ -462,6 +475,8 @@ export const FUZZY_GRAPH = defineProgram({
   *plan(S) {
     const sigma = yield ['sigma'];
     const listed = boundsOf(sigma, ROW_RANGES);
+    // A call's answer is the plan's until its next call: what the summary keeps of it is read now.
+    const [sigmaSteps, cellsAtStepLimit] = [sigma[ROW_RANGES], sigma[ROW_RANGES + 1]];
     yield ['inFill', ...boundsOf(yield ['inCount'], TARGET_RANGES)];
     const union = boundsOf(yield ['degree'], ROW_RANGES);
     yield ['fill', ...union];
@@ -470,7 +485,7 @@ export const FUZZY_GRAPH = defineProgram({
     const entries = union[ROW_RANGES];
     const distances = listed[ROW_RANGES];
     return {
-      summary: { cells: S.n, entries, distances, sigmaSteps: sigma[ROW_RANGES], cellsAtStepLimit: sigma[ROW_RANGES + 1] },
+      summary: { cells: S.n, entries, distances, sigmaSteps, cellsAtStepLimit },
       lengths: { indices: entries, data: entries, distancesIndices: distances, distancesData: distances },
     };
   },
@@ -488,12 +503,14 @@ export const FUZZY_GRAPH = defineProgram({
     ];
   },
 
-  // One worker's nanoseconds for one count of each phase's work, by how a run's arrays cross threads, for a price
-  // before this machine has run the program: the middle of the three engines (measured: developer doc 40). The
-  // first run's own rates take their place.
+  // One worker's nanoseconds for one count of each phase's work, as one of a gang of every worker the pool runs takes
+  // it (the gang's time a count, times its workers), for a price before this machine has run the program: the
+  // geometric mean of what Suo and the PBMC, the datasets of workflow 1 at either end of its sizes, measured in
+  // Chromium, so the first price of either is off by the same factor at most; a phase only one of them reaches, its
+  // own (developer doc 40). The first run's own rates take their place.
   rates: {
-    shared: { sigma: 740, inCount: 6.9, inFill: 6.7, degree: 76, fill: 120, distances: 17 },
-    handed: { sigma: 940, inCount: 8.7, inFill: 8.5, degree: 96, fill: 150, distances: 22 },
+    shared: { sigma: 810, inCount: 6.5, inFill: 4.2, degree: 95, fill: 100, distances: 23 },
+    handed: { sigma: 920, inCount: 7.9, inFill: 7.7, degree: 100, fill: 200, distances: 30 },
   },
 
   examples: [

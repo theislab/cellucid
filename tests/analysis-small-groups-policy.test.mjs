@@ -201,7 +201,7 @@ test('a marker run on a gene sample records each group\'s cells among it of its 
   assert.deepEqual(metadata.geneSample.groups, [{ name: 'T', used: 10, of: 10 }, { name: 'B', used: 2, of: 8 }]);
   assert.deepEqual(metadata.skippedGroups, [{ name: 'B', cells: 2 }]);
   assert.equal(describeSkippedGroups(metadata, 3).text, '1 skipped: too few sampled cells');
-  assert.match(describeSkippedGroups(metadata, 3).title, /B \(2 of 8\)/);
+  assert.match(describeSkippedGroups(metadata, 3).title, /B \(2 of 8 cells\)/);
 });
 
 test('a skipped group is said to be skipped for too few sampled cells when every open cell would test it', () => {
@@ -212,12 +212,23 @@ test('a skipped group is said to be skipped for too few sampled cells when every
   ] };
   const both = describeSkippedGroups({ skippedGroups: [{ name: 'ionocyte', cells: 3 }, { name: 'brush cell', cells: 1 }], geneSample }, 10);
   assert.equal(both.text, '2 skipped (1 for too few sampled cells)');
-  assert.equal(both.title, 'Fewer than 10 cells among the 6,320 of 584,944 open cells that genes are read for, not tested (kept in the rest): '
-    + 'ionocyte (3 of 1,523), brush cell (1 of 6). Read genes for more cells (Session › Subsampling: Genes read for), then run again to test them on more cells.');
+  // What the result line's (i) says: each group with its cells among the sample of its cells, the minimum it is
+  // under, that its cells stay in the rest, and where more genes are read.
+  for (const said of ['ionocyte (3 of 1,523 cells)', 'brush cell (1 of 6 cells)', 'at least 10 cells', '6,320 of 584,944 open cells', 'stay in the rest', 'Genes read for']) {
+    assert.ok(both.title.includes(said), `${said} in: ${both.title}`);
+  }
   assert.equal(describeSkippedGroups({ skippedGroups: [{ name: 'ionocyte', cells: 3 }], geneSample }, 10).text, '1 skipped: too few sampled cells');
-  // Every open cell's genes read: as before.
+  // Every open cell's genes read: the minimum it is under, and the settings that would test it.
   const whole = describeSkippedGroups({ skippedGroups: [{ name: 'NK cell', cells: 4 }], geneSample: null }, 10);
-  assert.deepEqual(whole, { text: '1 skipped', title: 'Fewer than 10 cells, not tested (kept in the rest): NK cell (4)' });
+  assert.equal(whole.text, '1 skipped');
+  for (const said of ['NK cell (4 cells)', 'at least 10 cells', 'Min cells per group', 'Pool into one group', 'Test anyway, flagged']) {
+    assert.ok(whole.title.includes(said), `${said} in: ${whole.title}`);
+  }
+  assert.ok(!whole.title.includes('Genes read for'), 'no gene sample to read more of');
+  // Small groups tested anyway: a group skipped for having one cell is under the 2 cells a test needs, not under
+  // Min cells per group.
+  const tested = describeSkippedGroups({ skippedGroups: [{ name: 'Plasma', cells: 1 }], geneSample: null }, 2, 10);
+  assert.ok(tested.title.includes('a test needs at least 2 cells') && !tested.title.includes('Min cells per group'), tested.title);
   assert.equal(describeSkippedGroups({ skippedGroups: [], geneSample }, 10), null);
 });
 

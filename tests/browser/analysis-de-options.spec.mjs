@@ -8,6 +8,8 @@ import { expect, test } from './helpers/test.mjs';
 import { anndataZarrZip, fulfillFile } from './helpers/anndata-zarr-zip.mjs';
 import { appUrl } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
+import { waitForDatasetReady, whenStartupCodeLoaded } from './helpers/dataset-ready.mjs';
+import { resultFacts, resultLine } from './helpers/result-line.mjs';
 
 const DATASET = 'analysis-de';
 const ROOT = appUrl('/tests/browser/fixtures/generated-analysis-de/');
@@ -74,7 +76,9 @@ async function openDE(page) {
   await serve(page);
   await page.goto(`/?sampleCatalog=${encodeURIComponent(ROOT)}&dataset=${DATASET}`, { waitUntil: 'domcontentloaded' });
   await dismissWelcome(page);
-  await page.waitForFunction(count => window._comparisonModule?.state?.pointCount === count, CELLS);
+  // The opening over (a step taken before the history begins is not recorded) and the analyses loaded.
+  await waitForDatasetReady(page, CELLS);
+  await whenStartupCodeLoaded(page);
   await page.evaluate(() => { document.getElementById('page-analysis-section').open = true; });
   const header = page.locator('#analysis-header-differential');
   await header.scrollIntoViewIfNeeded();
@@ -144,7 +148,7 @@ test('differential expression options: categories and swap, overlapping and smal
     expect(result.g0p).toBeLessThan(1e-6);
 
     await panel.getByRole('button', { name: 'Swap A and B' }).click();
-    await expect(panel.locator('.analysis-stale-chip')).toBeVisible();
+    await expect(resultLine(panel)).toHaveText('Out of date');
     await run(panel);
     result = await summary(page);
     expect(result.groupASize).toBe(180);
@@ -155,7 +159,7 @@ test('differential expression options: categories and swap, overlapping and smal
     await setOptions(page, { maxAdjP: 0.37 });
     await expect.poll(async () => (await summary(page)).threshold).toBe(0.37);
     expect(await page.evaluate(() => window._comparisonModule.getUI('differential')._lastResult.full === window.__deResults)).toBe(true);
-    await expect(panel.locator('.analysis-stale-chip')).toHaveCount(0);
+    await expect(resultLine(panel)).toHaveText('180 vs 120 cells');
     expect(errors).toEqual([]);
   });
 
@@ -171,7 +175,12 @@ test('differential expression options: categories and swap, overlapping and smal
     const result = await summary(page);
     expect(result.groupASize).toBe(4);
     expect(result.lowN).toEqual(['tiny']);
-    await expect(panel.locator('.analysis-chip', { hasText: 'low n' })).toBeVisible();
+    // One line, amber; its (i) names the small group and what it means.
+    await expect(resultLine(panel)).toHaveText('4 vs 120 cells');
+    await expect(resultLine(panel)).toHaveAttribute('data-tone', 'warning');
+    const said = await resultFacts(page, panel);
+    expect(said.facts['Low n']).toContain('tiny');
+    await said.close();
     expect(errors).toEqual([]);
   });
 

@@ -17,8 +17,9 @@
  *   not fit its declared size, and fflate's inflater gives the platform
  *   stream's bytes and refusals.
  */
+// A case runs the build's check as a child process.
+import './helpers/process-of-its-own.mjs';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -34,6 +35,7 @@ import { codecsWasm } from '../assets/workers/scripts.js';
 import { WasmCodecError, wasmCodecs, zstdStream } from '../assets/js/formats/io/wasm-codecs.js';
 import { DECODE_WORKER_BYTES } from '../assets/js/formats/io/decode-pool.js';
 import { inflate } from '../assets/js/formats/io/inflate.js';
+import { runChild } from './helpers/sync-child.mjs';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -41,7 +43,7 @@ const read = relative => readFileSync(path.join(ROOT, ...relative.split('/')));
 
 /** Every shipped file of the vendored decoders, by its SHA-256. */
 const PINNED = {
-  'assets/wasm/codecs.wasm': 'e19ba7156cb8950ac8fb20452d963b7b7598d34c247fed356137ed71cae1427f',
+  'assets/wasm/codecs.wasm': '86e4d83f8d06b9242d39b772e11328b3c59f7e79cc173f612fa31cfbbf8f703a',
   'assets/wasm/LICENSES/zstd.txt': '7055266497633c9025b777c78eb7235af13922117480ed5c674677adc381c9d8',
   'assets/wasm/LICENSES/lz4.txt': '8b58c446121a109ccf32edc094bba3010a3d85e4ee3702950db55e4d3e87736c',
   'assets/wasm/LICENSES/c-blosc.txt': '22623131a9b9f6a86a4dc6b9bccbb1d2aeb390df86bca00fc727af24735c2fae',
@@ -99,7 +101,7 @@ test('the module imports nothing and is found at the version of its bytes', asyn
   const module = new WebAssembly.Module(bytes);
   assert.deepEqual(WebAssembly.Module.imports(module), []);
   assert.deepEqual(WebAssembly.Module.exports(module).map(entry => entry.name).sort(), [
-    'codecs_bitshuffle_chunk', 'codecs_bitshuffle_untranspose', 'codecs_blosc', 'codecs_blosc_unshuffle',
+    'codecs_bitshuffle_chunk', 'codecs_blosc', 'codecs_blosc_unshuffle',
     'codecs_blosc_zlib_record', 'codecs_blosc_zlib_streams', 'codecs_buffers', 'codecs_lz4_block', 'codecs_output',
     'codecs_zstd', 'codecs_zstd_content_size', 'codecs_zstd_stream_begin', 'codecs_zstd_stream_consumed',
     'codecs_zstd_stream_ended', 'codecs_zstd_stream_input', 'codecs_zstd_stream_input_size', 'codecs_zstd_stream_output',
@@ -120,7 +122,7 @@ test('the module is what the pinned zig and sources build (where the build cache
     t.skip('zig 0.13.0 and the source tarballs are not in node_modules/.cache/wasm-codecs (node scripts/build-wasm-codecs.mjs fetches them)');
     return;
   }
-  const run = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'build-wasm-codecs.mjs'), '--check', '--offline'], { encoding: 'utf8' });
+  const run = runChild(process.execPath, [path.join(ROOT, 'scripts', 'build-wasm-codecs.mjs'), '--check', '--offline'], { encoding: 'utf8' });
   assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`);
   assert.match(run.stdout, /as built/);
 });
@@ -169,15 +171,17 @@ function bitTranspose(input, count, typesize) {
   return out;
 }
 
-test('bitshuffle\'s inverse transpose (the HDF5 bitshuffle filter\'s) undoes the transpose', async () => {
+test('the HDF5 bitshuffle filter\'s uncompressed blocks are bit transposes, undone', async () => {
   const codecs = await wasmCodecs();
   for (const typesize of [1, 2, 4, 8, 3]) {
     for (const count of [8, 64, 1000, 4096]) {
       const data = values(Math.ceil((count * typesize) / 4) + 1, count + typesize).subarray(0, count * typesize);
-      assert.deepEqual(codecs.bitshuffleUntranspose(bitTranspose(data, count, typesize), count, typesize), data, `${count} x ${typesize}`);
+      // One block of every element (`compression` 0: the blocks stored as they are).
+      assert.deepEqual(codecs.bitshuffleChunk(bitTranspose(data, count, typesize), data.length, typesize, count, 0), data, `${count} x ${typesize}`);
     }
   }
-  assert.throws(() => codecs.bitshuffleUntranspose(new Uint8Array(12), 3, 4), WasmCodecError);
+  // A block of elements that is not a multiple of 8 is no bitshuffle block.
+  assert.throws(() => codecs.bitshuffleChunk(new Uint8Array(12), 12, 4, 3, 0), WasmCodecError);
 });
 
 const DEFLATE_FORMATS = [['deflate', deflateSync], ['gzip', gzipSync], ['deflate-raw', deflateRawSync]];

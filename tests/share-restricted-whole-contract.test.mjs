@@ -25,6 +25,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { PassRates, restrictedAccess, wholeIsCheaper } from '../assets/js/data/anndata/prefix-column-index.js';
+import { indexesKept } from './helpers/kept-indexes.mjs';
 
 /** A CSR atlas whose rows a uniform share keeps throughout the store, as a Zarr tree. */
 async function spreadAtlas() {
@@ -78,7 +79,7 @@ async function geneWork(tree, cellSubset, { keptIndexes = null, genes = [5, 9, 1
   for (const gene of genes) columns.push(await reader.getMatrixColumn('X', gene));
   const sparse = await reader.getMatrixColumnsSparse('X', genes);
   const fetched = counting.fetched.slice(before).filter(key => /^X\/(indices|data)\//.test(key));
-  await reader.whenIndexesKept();
+  await indexesKept(reader);
   const work = {
     names,
     columns,

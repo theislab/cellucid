@@ -7,7 +7,7 @@
  * datasets require an explicit enabled-selector choice.
  */
 
-import { setControlAvailability } from '../core/control-availability.js';
+import { setControlAvailability } from '../../utils/control-availability.js';
 import {
   PASSING_HOST_FAULTS,
   describeHostFault,
@@ -25,9 +25,10 @@ import { importLibraryFile } from './my-datasets/index.js';
 import { openSessionFile } from './session-controls.js';
 import { routeAddress } from './address-routing.js';
 import { initOpenDataMenu } from './open-data-menu.js';
-import { getNotificationCenter } from '../../notification-center.js';
+import { notices } from '../../../utils/notices.js';
 import { beginOpening, getOpeningProgress } from '../../../data/opening-progress.js';
 import { DATA_LOAD_METHODS } from '../../data-load-methods.js';
+import { isChangeStop, unaskedStopFailure } from '../../dataset-reload-outcome.js';
 import { analytics } from '../../optional-analytics.js';
 import { debug } from '../../../utils/debug.js';
 import { initDatasetDrop, localFileLayout } from './dataset-drop.js';
@@ -123,7 +124,7 @@ function requireSource(source, sourceType, label) {
     throw new TypeError(`${label} must own source type "${sourceType}".`);
   }
   // The address bar holds a link as it is read, with any access key it
-  // carries (`data/sources/link-credentials.js`); everything else the link's
+  // carries (`formats/io/link-credentials.js`); everything else the link's
   // public form.
   if (sourceType === 'link') requireMethod(source, 'getAddressLocator', label);
   return source;
@@ -339,7 +340,7 @@ function failureReason(error) {
     return `: “${unlisted}” could not be listed${failureReason(error.details.cause)}`;
   }
   // A failure written for the person (a link naming several files, a file
-  // with nothing to plot) already says what is wrong and what to do.
+  // with no cells) already says what is wrong and what to do.
   if (isExplainedFailure(error)) return `: ${explainedMessage(error)}`;
   // A host's answer says whose problem it is (`describeHostFault`).
   const fault = describeHostFault(error);
@@ -438,7 +439,7 @@ function explainedMessage(error) {
  * @param {unknown} cause
  * @returns {Error}
  */
-export function saidFailure(sentence, cause) {
+function saidFailure(sentence, cause) {
   return explainedFailure(
     sentence,
     typeof cause?.code === 'string' ? cause.code : null,
@@ -456,7 +457,7 @@ export function saidFailure(sentence, cause) {
  * @param {string} value
  * @returns {string|null}
  */
-export function describeRemoteAddressProblem(value) {
+function describeRemoteAddressProblem(value) {
   try {
     validateRemoteServerUrl(value);
     return null;
@@ -474,7 +475,7 @@ export function describeRemoteAddressProblem(value) {
  * @param {string} value
  * @returns {string|null}
  */
-export function describeDataLinkProblem(value) {
+function describeDataLinkProblem(value) {
   try {
     getProviderRegistry().resolve(value);
     return null;
@@ -676,7 +677,7 @@ export function initDatasetConnections(options) {
     );
   }
 
-  const notifications = getNotificationCenter();
+  const notifications = notices;
   const datasetSelect = dom.select;
   if (
     datasetSelect === null ||
@@ -935,12 +936,22 @@ export function initDatasetConnections(options) {
     // Listing a folder of many files takes a while: Cancel and a newer
     // choice stop it where it is, as they stop the read after it.
     const listing = new AbortController();
+    // Whether the person stopped this choice (its opening's Cancel).
+    let cancelledByPerson = false;
     const localOpening = beginShownOpening(label, {
       cancel: () => {
+        cancelledByPerson = true;
         listing.abort();
         userSource.disconnect();
       }
     });
+    /**
+     * Whether this choice was stopped: by the person, by a newer choice, or
+     * with the page. Only then does a cancellation end it in silence
+     * (`isChangeStop`); any other reached it from under it.
+     */
+    const choiceStopped = () =>
+      destroyed || cancelledByPerson || intent.transaction.signal.aborted || !datasetIntents.owns(intent);
     // A newer dataset choice cancels the read itself, not only its result:
     // the candidate's disconnect retires a parsed file instead of adopting
     // it, and the read's progress
@@ -1023,7 +1034,7 @@ export function initDatasetConnections(options) {
         if (!candidatePublished && !adopted) userSource.disconnect();
         return false;
       }
-      if (isCancellation(error)) {
+      if (isChangeStop(error, choiceStopped())) {
         dataLoad.cancel();
         // A candidate the activation already registered is the live
         // dataset's source until the newer choice replaces it, which retires
@@ -1034,10 +1045,11 @@ export function initDatasetConnections(options) {
         dismissShownOpening(localOpening);
         return false;
       }
-      dataLoad.fail(error);
+      const failure = isCancellation(error) ? unaskedStopFailure(error) : error;
+      dataLoad.fail(failure);
       if (!candidatePublished) userSource.disconnect();
-      debug.error(`[UI] Failed to load user data: ${failureDetailsText(error)}`, error);
-      settleShownOpening('fail', localOpening, error);
+      debug.error(`[UI] Failed to load user data: ${failureDetailsText(failure)}`, failure);
+      settleShownOpening('fail', localOpening, failure);
       return false;
     }
   }
@@ -1680,21 +1692,23 @@ export function initDatasetConnections(options) {
         }
         const cleanupError = disconnectCandidateOnce();
         if (cleanupError !== null) failureErrors.push(cleanupError);
-        if (
-          isCancellation(error) &&
-          failureErrors.length === 1
-        ) {
+        // Stopped (Cancel, a newer connection or choice): it ends in silence.
+        // A cancellation while it was not stopped reached it from under it,
+        // and the connection failed (`unaskedStopFailure`).
+        const ownStop = isChangeStop(error, revision !== operationRevision);
+        if (ownStop && failureErrors.length === 1) {
           dataLoad.cancel();
           dismissShownOpening(connectOpening);
           return;
         }
+        if (isCancellation(error) && !ownStop) failureErrors[0] = unaskedStopFailure(error);
         try {
           updateConnectionUI(sourceConnected(source));
         } catch (uiError) {
           failureErrors.push(uiError);
         }
         const exactError = failureErrors.length === 1
-          ? error
+          ? failureErrors[0]
           : new AggregateError(
               failureErrors,
               `${inputLabel} connection recovery failed.`

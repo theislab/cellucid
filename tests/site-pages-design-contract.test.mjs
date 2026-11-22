@@ -26,7 +26,7 @@ const READING_PAGES = ['privacy.html', 'terms.html', 'accessibility.html'];
 test('the standalone pages are the brand card on the shared page stylesheet', async () => {
   for (const name of PAGES) {
     const html = await read(name);
-    assert.match(html, /<html lang="en" data-theme="light" data-viewer-background="studio">/, name);
+    assert.match(html, /<html lang="en" class="page" data-theme="light" data-viewer-background="studio">/, name);
     assert.match(html, /<script src="\/assets\/js\/app\/ui\/core\/theme-init\.js\?v=[0-9a-f]{12}"><\/script>/, name);
     // At the URL naming its bytes (CELLUCID_MODULE_VERSIONS in index.html).
     assert.deepEqual(
@@ -34,7 +34,6 @@ test('the standalone pages are the brand card on the shared page stylesheet', as
       ['/assets/css/page.css'],
       `${name} loads only the page stylesheet`
     );
-    assert.match(html, /<body class="page">/, name);
     assert.match(html, /<main class="page-screen" aria-labelledby="([^"]+)">/, name);
     assert.match(html, /class="welcome-content(?: welcome-content-wide)?"/, name);
     assert.match(html, /<img src="\/assets\/img\/cellucid-logo\.svg" alt="Cellucid" class="welcome-logo"/, name);

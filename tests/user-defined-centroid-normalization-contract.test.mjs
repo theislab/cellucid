@@ -18,7 +18,7 @@ import test from 'node:test';
 
 import { createDataState } from '../assets/js/app/state/core/data-state.js';
 import { createDimensionManager } from '../assets/js/data/dimension-manager.js';
-import { normalizePositions } from '../assets/js/rendering/gl-utils.js';
+import { normalizePositions } from '../assets/js/data/position-layout.js';
 import { UserDefinedFieldsRegistry } from '../assets/js/app/registries/user-defined-fields.js';
 import {
   computeCentroidsForDimension,
@@ -28,6 +28,7 @@ import {
   createFieldOverlaysDomain,
 } from '../assets/js/app/state/domains/field-overlays.js';
 import { loadsAsReader } from './helpers/dimension-loads.mjs';
+import { sceneOf } from './helpers/scene.mjs';
 
 /** The embedding id of each dimension: one v3 `embeddings.items` entry each. */
 const LAYOUT_OF = { 1: 'X_umap_1d', 2: 'X_umap_2d', 3: 'X_umap_3d' };
@@ -145,7 +146,7 @@ async function createScene({ resident = ['X_umap_2d'], dimensions = [1, 2, 3] } 
   state.initVarData({ fields: [] });
   const live = await manager.getPositions('X_umap_2d');
   manager.setViewLayout('live', 'X_umap_2d');
-  state.initScene(live, { fields: [] });
+  state.initScene(sceneOf(state, live), { fields: [] });
   return { centroidPublications, manager, state, viewer };
 }
 
@@ -345,7 +346,7 @@ test('a built-in categorical edited into a derived field gets normalized centroi
   const state = createDataState({ viewer, labelLayer: null });
   state.setDimensionManager(manager);
   manager.setViewLayout('live', 'X_umap_2d');
-  state.initScene(manager.getResidentPositions('X_umap_2d'), {
+  state.initScene(sceneOf(state, manager.getResidentPositions('X_umap_2d')), {
     fields: [{
       key: 'cell_type',
       kind: 'category',

@@ -41,6 +41,38 @@ function attachSecondaryFailure(primaryError, secondaryError) {
 }
 
 /**
+ * Whether `error`, which ended a dataset change, is that change's own stop,
+ * which ends it in silence: a cancellation while the change was stopped
+ * (`stopped`: a newer choice, its opening's Cancel, the page closing), or
+ * the person's own (kind `user`: a sign-in they dismissed). Any other
+ * cancellation reached the change from under it (`unaskedStopFailure`).
+ *
+ * @param {unknown} error
+ * @param {boolean} stopped - Whether the change itself was stopped
+ * @returns {boolean}
+ */
+export function isChangeStop(error, stopped) {
+  return isCancellation(error) && (stopped || /** @type {{kind?: string}} */ (error).kind === 'user');
+}
+
+/**
+ * A cancellation that reached a dataset change the change itself did not
+ * stop (`isChangeStop` false): its transaction still the newest and
+ * current, its opening not cancelled, so something under it stopped (a
+ * reader closed, a worker ended) and the change failed. Made a failure,
+ * said as one, and never taken for the change's own stop on the way out
+ * (`isCancellation` is false of it): its words are the cancellation's, and
+ * the cancellation is its cause. A choice that ended in silence would leave
+ * the person not knowing why the dataset shown is still the old one.
+ *
+ * @param {Error} error - The cancellation
+ * @returns {Error}
+ */
+export function unaskedStopFailure(error) {
+  return new Error(error.message, { cause: error });
+}
+
+/**
  * Report a required dataset reload failure, then preserve that same rejection
  * for callers that own the final ready/failed notification.
  *
@@ -72,7 +104,7 @@ const RELOAD_SUPERSEDED_MESSAGE =
 /**
  * Validate one advertised embedding payload against the canonical cell axis:
  * exactly `n_cells * dimension` coordinates, the layout every later owner
- * holds (`rendering/position-layout.js`).
+ * holds (`data/position-layout.js`).
  *
  * Finiteness is not re-checked here: every coordinate is refused at the one
  * decode boundary it enters through (the AnnData adapter for a dataset, the
@@ -131,16 +163,18 @@ export function validateDatasetPositionPayload(options) {
 
 /**
  * Load and validate a generation's default raw embedding before producing its
- * normalized three-coordinate render buffer. Nothing in DataState or Viewer is
- * published by this staging operation.
+ * normalized render buffer. A dataset whose mapping enables no embedding
+ * opens on no layout: nothing is read, and the stage holds no positions
+ * (`defaultDimension` and `positions` null). Nothing in DataState or Viewer
+ * is published by this staging operation.
  *
  * @param {object} options
  * @param {object} options.generation
  * @param {object} options.dimensionManager
  * @param {AbortSignal} options.signal
  * @returns {Promise<Readonly<{
- *   defaultDimension: number,
- *   positions: Float32Array
+ *   defaultDimension: number|null,
+ *   positions: Float32Array|null
  * }>>}
  */
 export async function stageDatasetPositionPayload(options) {
@@ -177,7 +211,7 @@ export async function stageDatasetPositionPayload(options) {
   try {
     const defaultLayoutKey = dimensionManager.getDefaultLayoutKey();
     if (defaultLayoutKey === null) {
-      throw new Error('The dataset names no opening representation to stage.');
+      return Object.freeze({ defaultDimension: null, positions: null });
     }
     const defaultDimension = dimensionManager.getLayout(defaultLayoutKey).dimension;
     const rawPositions = await dimensionManager.loadLayout(defaultLayoutKey);
@@ -347,7 +381,6 @@ function reloadIdentitiesMatch(left, right) {
  * }>}
  *
  * @typedef {Readonly<{
- *   adoptCurrentIdentity: () => void,
  *   generation: number,
  *   isLatest: () => boolean,
  *   isCurrent: () => boolean,
@@ -386,7 +419,7 @@ export function createLatestDatasetReloadCoordinator(captureIdentity) {
         'The application was closed; no dataset change can begin.'
       );
     }
-    let identity = captureReloadIdentity(captureIdentity);
+    const identity = captureReloadIdentity(captureIdentity);
     if (latestGeneration >= Number.MAX_SAFE_INTEGER) {
       throw new RangeError('Dataset change generation is exhausted.');
     }
@@ -409,27 +442,8 @@ export function createLatestDatasetReloadCoordinator(captureIdentity) {
       cancel(previous.controller, 'superseded', RELOAD_SUPERSEDED_MESSAGE);
       settle(previous);
     }
-    let publicationIdentityAdopted = false;
-
     return Object.freeze({
       generation,
-      adoptCurrentIdentity() {
-        if (
-          controller.signal.aborted
-          || generation !== latestGeneration
-        ) {
-          throw cancelled('superseded',
-            RELOAD_SUPERSEDED_MESSAGE
-          );
-        }
-        if (publicationIdentityAdopted) {
-          throw new Error(
-            'Dataset reload publication identity was already adopted.'
-          );
-        }
-        identity = captureReloadIdentity(captureIdentity);
-        publicationIdentityAdopted = true;
-      },
       signal: controller.signal,
       isLatest() {
         return generation === latestGeneration;
@@ -627,7 +641,9 @@ export function createLatestDatasetPublicationContinuationOwner() {
 /**
  * Own the failure boundary for an in-place reload. Superseded work publishes
  * its exact cancellation outcome; only a still-current reload may publish
- * failure UI/analytics.
+ * failure UI/analytics. A cancellation is passed on as one: the caller
+ * makes one that stopped something under a current change a failure first
+ * (`unaskedStopFailure`).
  *
  * @param {object} options
  * @param {unknown} options.error
@@ -786,12 +802,14 @@ export async function settlePublishedDatasetStateOutcome(options) {
  * published. Resource finalization runs exactly once after synchronization,
  * including when synchronization throws. Either error is reported as a ready
  * dataset with impaired controls, never relabeled as a failed scientific
- * reload.
+ * reload. A cancellation is the publication superseded only while it is no
+ * longer current (`isCurrent`); otherwise it is one of those errors.
  *
  * @param {object} options
  * @param {() => Promise<void>|void} options.synchronize
  * @param {() => Promise<void>|void} options.finalize
  * @param {(error: unknown) => Promise<void>|void} options.reportFailure
+ * @param {() => boolean} options.isCurrent - Whether the publication is still the one shown
  * @returns {Promise<
  *   {status: 'ready'} |
  *   {status: 'superseded', finalizationError?: unknown} |
@@ -801,14 +819,15 @@ export async function settlePublishedDatasetStateOutcome(options) {
 export async function settlePublishedDatasetUi(options) {
   requireExactObjectKeys(
     options,
-    ['synchronize', 'finalize', 'reportFailure'],
+    ['synchronize', 'finalize', 'reportFailure', 'isCurrent'],
     'published dataset UI synchronization'
   );
-  const { finalize, synchronize, reportFailure } = options;
+  const { finalize, synchronize, reportFailure, isCurrent } = options;
   if (
     typeof synchronize !== 'function' ||
     typeof finalize !== 'function' ||
-    typeof reportFailure !== 'function'
+    typeof reportFailure !== 'function' ||
+    typeof isCurrent !== 'function'
   ) {
     throw new TypeError(
       'Published dataset UI synchronization handlers must be functions.'
@@ -826,7 +845,9 @@ export async function settlePublishedDatasetUi(options) {
     errors.push(error);
   }
   if (errors.length === 0) return { status: 'ready' };
-  const supersessionError = errors.find(isCancellation);
+  // Superseded only when a newer publication replaced this one; a
+  // cancellation while it is still current stopped something under it.
+  const supersessionError = errors.find(error => isChangeStop(error, isCurrent() !== true));
   if (supersessionError !== undefined) {
     const finalizationError = errors.find(
       error => error !== supersessionError
@@ -835,10 +856,11 @@ export async function settlePublishedDatasetUi(options) {
       ? { status: 'superseded' }
       : { status: 'superseded', finalizationError };
   }
-  const error = errors.length === 1
-    ? errors[0]
+  const failures = errors.map(error => (isCancellation(error) ? unaskedStopFailure(error) : error));
+  const error = failures.length === 1
+    ? failures[0]
     : new AggregateError(
-        errors,
+        failures,
         'Dataset UI synchronization and resource retirement failed.'
       );
   try {

@@ -61,7 +61,7 @@ turn steps aside when the person (or a notebook) takes a step. A surface that sh
 connection})` (what holds for a connection, told to its agent after its results; given to the Connect
 panel's relay client and the local agent calls);
 `bindPermissionsLine({summary, change})` (the one-line settings in the chat settings and the
-Agents panel); `openPermissions(opener)`; `forgetGrants()`; `questionFor(signal)` (the card's question about the agent call whose
+Agents panel); `openPermissions(opener)`; `questionFor(signal)` (the card's question about the agent call whose
 signal this is, in one sentence); `answer(signal, allowed)` (the person answered that question
 in the agent's own app, an MCP elicitation: Allow once or Deny, as if clicked).
 

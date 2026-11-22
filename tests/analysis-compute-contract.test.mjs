@@ -13,8 +13,8 @@ import {
   WORKER_CAPABLE_OPERATIONS
 } from '../assets/js/app/analysis/operations/operations.js';
 import { WorkerPool } from '../assets/js/app/worker-pool/worker-pool.js';
-import { toCSV } from '../assets/js/app/analysis/shared/analysis-utils.js';
 import { undoLater } from './helpers/teardown.mjs';
+import { settle } from './helpers/virtual-time.mjs';
 
 const COMPUTE_ROOT = new URL('../assets/js/app/analysis/operations/', import.meta.url);
 
@@ -46,44 +46,6 @@ function withoutComputeMetadata(result) {
   const { _compute, ...scientificResult } = result;
   return scientificResult;
 }
-
-test('CSV conversion requires own headers and row cells for prototype-named columns', () => {
-  const columns = Object.getOwnPropertyNames(Object.prototype);
-  const row = Object.fromEntries(
-    columns.map((column, index) => [column, `value-${index}`]),
-  );
-
-  assert.equal(
-    toCSV([row], { columns }),
-    [
-      columns.join(','),
-      columns.map((_, index) => `value-${index}`).join(','),
-    ].join('\n'),
-  );
-  assert.equal(
-    toCSV([{}], { columns }),
-    [
-      columns.join(','),
-      columns.map(() => '').join(','),
-    ].join('\n'),
-  );
-
-  assert.equal(
-    toCSV(
-      [Object.fromEntries([['constructor', 'value']])],
-      {
-        columns: ['constructor', 'toString', 'valueOf', '__proto__'],
-        headers: Object.fromEntries([
-          ['constructor', ''],
-          ['toString', 0],
-          ['valueOf', false],
-          ['__proto__', null],
-        ]),
-      },
-    ),
-    ',0,false,\nvalue,,,',
-  );
-});
 
 test('ComputeManager executes exactly one preselected backend and propagates its error', async t => {
   const manager = createInitializedManager();
@@ -461,7 +423,9 @@ test('ComputeManager retires a terminal worker pool and discovers a fresh one fo
   assert.equal(workers.length, firstPool.poolSize);
 
   // A task that runs long is waited for: no deadline turns it into a
-  // failure of the pool, of this task or of any other window's.
+  // failure of the pool, of this task or of any other window's. A day
+  // passes on the timers' virtual clock while its worker stays silent.
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'] });
   const slow = manager.execute(
     OperationType.COMPUTE_CORRELATION,
     {
@@ -472,7 +436,9 @@ test('ComputeManager retires a terminal worker pool and discovers a fresh one fo
   );
   let slowOutcome = 'pending';
   slow.then(() => { slowOutcome = 'done'; }, () => { slowOutcome = 'failed'; });
-  await new Promise(resolve => setTimeout(resolve, 50));
+  t.mock.timers.tick(24 * 60 * 60 * 1000);
+  await settle();
+  t.mock.timers.reset();
   assert.equal(slowOutcome, 'pending', 'a silent worker is still being waited for');
   assert.equal(firstPool.isTerminal(), false);
   await assert.rejects(

@@ -32,6 +32,7 @@ import { sparseContract } from './sparse.js';
 import { readStored } from './values.js';
 import { currentLayoutView, isOlderAnnDataLayout } from './older-layouts.js';
 import { readUnsCellucid, readUnsTitle } from './uns.js';
+import { expm1, log } from '../../numerics/det-math.js';
 
 /**
  * What a dataset catalog lists about one AnnData store, read from its
@@ -159,9 +160,12 @@ const FLOAT_DTYPE_MAX = Object.freeze({ float16: 65504, float32: 3.4028234663852
  *   holds it, before a subsample's view (a sparse matrix's stored values are
  *   read there: a view reads a CSR matrix's values only by its kept rows);
  *   `log1pBase`: undefined when the file records no log1p
+ * @param {{signal?: AbortSignal|null, activity?: Object|null}} [readOptions] - What
+ *   the read this makes stops on and is counted under (a `read` given is its
+ *   own caller's)
  * @returns {Promise<{counts: boolean, notLog1p: {value: number, dtype: string, total: number|null}|null}|null>}
  */
-export async function storedValueFacts(node, { read = region => node.read(region), stored = node, log1pBase = undefined } = {}) {
+export async function storedValueFacts(node, { read = region => node.read(region, readOptions), stored = node, log1pBase = undefined } = {}, readOptions = {}) {
   const values = isGroup(node) ? child(stored, 'data') : node;
   if (values?.kind !== 'array') return null;
   const kind = values.dtype?.kind;
@@ -178,7 +182,7 @@ export async function storedValueFacts(node, { read = region => node.read(region
     const length = values.shape[0];
     const nColumns = attributeValue(node, 'shape')?.[1] ?? length;
     const first = Array.isArray(values.chunks) && values.partialChunks !== true ? values.chunks[0] : Math.max(1, Number(nColumns));
-    sample = await readStored(values, 0, Math.min(length, first), 'Matrix values');
+    sample = await readStored(values, 0, Math.min(length, first), 'Matrix values', readOptions);
     rowLength = 1;
   } else {
     const [nRows, nColumns] = values.shape;
@@ -197,7 +201,7 @@ export async function storedValueFacts(node, { read = region => node.read(region
   let notLog1p = null;
   const ceiling = FLOAT_DTYPE_MAX[numpyDtypeName(values)];
   if (log1pBase !== undefined && ceiling !== undefined) {
-    const scale = log1pBase === null ? 1 : Math.log(log1pBase);
+    const scale = log1pBase === null ? 1 : log(log1pBase);
     let largest = -Infinity;
     let refuting = -Infinity;
     for (let start = 0; start < sample.length; start += rowLength) {
@@ -206,7 +210,7 @@ export async function storedValueFacts(node, { read = region => node.read(region
       for (let i = start; i < Math.min(sample.length, start + rowLength); i++) {
         const value = sample[i];
         if (!(value > 0)) continue;
-        total += Math.expm1(value * scale);
+        total += expm1(value * scale);
         if (value > rowLargest) rowLargest = value;
       }
       if (rowLargest > largest) largest = rowLargest;

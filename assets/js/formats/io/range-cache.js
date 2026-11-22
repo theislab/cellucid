@@ -14,7 +14,7 @@
  *
  * A file is kept under a key that names its bytes exactly (`rangeCacheKey`:
  * its identity's key and version, or its link's identity with its size and
- * strong `ETag`, `data/sources/identity.js`); a file known by no version is
+ * strong `ETag`, `formats/io/identity.js`); a file known by no version is
  * not kept, so bytes of two versions are never mixed. Its address (`rangeCacheAddress`) names it whatever its version:
  * a reader opening a version tells the page to drop the others
  * (`forgetOtherVersionsInMemory`), and one whose file changed on its host
@@ -37,10 +37,10 @@
  */
 
 import { SharedWork, onAbort, throwIfAborted } from '../../utils/abort.js';
-import { allocateTypedArray } from '../../data/sparse-column-index.js';
+import { allocateTypedArray } from '../../utils/large-arrays.js';
 import { planMergeGap } from './byte-reader.js';
-import { linkIdentity } from '../../data/sources/link-credentials.js';
-import { persistsAcrossVisits, strongEtag } from '../../data/sources/identity.js';
+import { linkIdentity } from './link-credentials.js';
+import { persistsAcrossVisits, strongEtag } from './identity.js';
 
 /** @type {{port: MessagePort, next: number, waiting: Map<number, (pieces: Array<{start: number, bytes: Uint8Array}>) => void>}|null} */
 let channel = null;

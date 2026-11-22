@@ -3,8 +3,9 @@
  * assets/external/plotly.min.js): box and violin points, and a scatter
  * trace's markers, are handed to the layer instead of becoming SVG paths;
  * hover reads the positions the layer lays out (point-layout.js mirrors
- * Plotly's point loop); a box or violin of every value keeps its sorted values
- * as one array. The bundle must carry each patched spot
+ * Plotly's point loop), and a scatter whose layer drew its markers from their
+ * values asks the layer for the hovered marker; a box or violin of every value
+ * keeps its sorted values as one array. The bundle must carry each patched spot
  * exactly once and none of the upstream text it replaced.
  * tests/browser/analysis-point-layer-identity.spec.mjs compares the positions
  * and the hover with Plotly's SVG points in the real engine.
@@ -29,15 +30,15 @@ test('every point-layer patch is present once and the upstream text it replaced 
   once('l=-1===g[1]?(o=u[g[0]])._cellucidHover:(o=u[g[0]]).pts[g[1]];', 'the hovered point');
   once('o._input&&o._input._cellucidPointLayer&&o._input._cellucidPointLayer.restyle(this,o)', 'the box restyle');
   once('r._input&&r._input._cellucidPointLayer&&r._input._cellucidPointLayer.restyle(this,r)', 'the violin restyle');
-  once('function cellucidSortedPoints(e,U,r){', 'the box typed points');
-  once('L=[],!(E._cellucidVals=cellucidSortedPoints(e,U,r))&&U&&o.isArrayOrTypedArray(U[r]))', 'the box calc guard');
-  once('E._cellucidVals=e._input._cellucidPointLayer&&"all"===(e.boxpoints||e.points)&&0===P.pts.length?P.sorted:void 0,', 'the violin typed points');
+  once('E._cellucidVals=e._input._cellucidPointLayer&&"all"===(e.boxpoints||e.points)&&0===P.pts.length?P.sorted:void 0,', 'the typed points of a precomputed box or violin');
+  once('var z={v:V[k],i:k,mrc:M};', 'the hovered typed point, at its position in the values');
   assert.equal(BUNDLE.includes('o=u[y];for(var m=0;m<(o.pts||[]).length;m++)'), false);
-  assert.equal(BUNDLE.includes('L=[],U&&o.isArrayOrTypedArray(U[r]))for('), false);
-  assert.equal(BUNDLE.includes('if(E.pts=L.sort(f),P=(C=E[x]=L.map(h)).length,'), false);
   once('if(!Array.isArray(l)&&l&&"object"==typeof l&&!a(l))for(r=0;r<i.length;r++)o.clean(i[r])', 'Color.clean skips typed arrays');
   once('f&&c._input&&c._input._cellucidPointLayer&&(c._input._cellucidPointLayer.drawScatter(e.node(),{points:d(a),trace:c,xa:b,ya:_,fns:l.makePointStyleFns(c)}),d=rt);', 'the scatter point layer');
   once('r._input&&r._input._cellucidPointLayer&&r._input._cellucidPointLayer.restyleScatter(this,r,i.makePointStyleFns(r))', 'the scatter restyle');
+  once('function cellucidClosest(f,d,v,u,t){var q=f._cellucidNearest(d,v,t.distance,u);', 'the scatter hover of markers drawn from values');
+  once('if(f._cellucidNearest?cellucidClosest(f,d,v,u,t):i.getClosest(c,w,t),!1!==t.index){var T=f._cellucidNearest?t._cellucidPoint:c[t.index],', 'the scatter hover branch');
+  assert.equal(BUNDLE.includes('if(i.getClosest(c,w,t),!1!==t.index){var T=c[t.index],'), false);
   assert.equal(BUNDLE.includes('if(!Array.isArray(l)&&l&&"object"==typeof l)for(r=0;r<i.length;r++)o.clean(i[r])'), false);
 });
 

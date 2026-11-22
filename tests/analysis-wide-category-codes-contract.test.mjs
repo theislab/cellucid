@@ -16,6 +16,7 @@ import { categoryCounts, pageValueAt } from '../assets/js/app/analysis/shared/ca
 import { DataLayer } from '../assets/js/app/analysis/data/data-layer.js';
 import { GenesPanelController } from '../assets/js/app/analysis/genes-panel/genes-panel-controller.js';
 import { QuickInsights } from '../assets/js/app/analysis/ui/analysis-types/quick-insights-ui.js';
+import { inThreadPoolWorker } from './helpers/in-thread-pool-worker.mjs';
 
 const CATEGORY_COUNT = 70_000;
 const UINT32_MISSING = 4_294_967_295;
@@ -111,19 +112,11 @@ test('marker groups from a uint32 field carry the exact codes and cell counts', 
 });
 
 test('the marker worker counts each cell in its group past 32,767 groups', async () => {
-  const messages = [];
-  globalThis.self = { postMessage: message => messages.push(message) };
   try {
-    await import('../assets/js/app/worker-pool/pool-worker.js?wide-category-codes');
-    const run = (type, payload) => {
-      globalThis.self.onmessage({ data: { type, payload, requestId: type } });
-      const message = messages.at(-1);
-      assert.equal(message.success, true, message.error);
-      return message.result;
-    };
+    const { run } = await inThreadPoolWorker('wide-category-codes');
     // Every one of the 70,000 categories is a group, so group indices run
     // past what an Int16Array holds.
-    run('MARKERS_SET_CONTEXT', {
+    await run('MARKERS_SET_CONTEXT', {
       codes: codes.slice(),
       codeToGroupIndex: Int32Array.from({ length: CATEGORY_COUNT }, (_, code) => code),
       groupCount: CATEGORY_COUNT,
@@ -131,7 +124,7 @@ test('the marker worker counts each cell in its group past 32,767 groups', async
       reference: -1,
     });
     const values = Float32Array.from(CELL_CODES, (_, cell) => cell + 1);
-    const result = run('MARKERS_COMPUTE_GENES', {
+    const result = await run('MARKERS_COMPUTE_GENES', {
       columns: [values],
       method: 'ttest',
       minCells: 1,

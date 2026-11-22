@@ -314,7 +314,10 @@ function createOrbitHarness({
   };
 }
 
-test('projectile disable pauses simulation and hides every draw until exact re-enable', async () => {
+test('projectile disable pauses simulation and hides every draw until exact re-enable', async t => {
+  // The page's clock is the test's, stopped at the page's time origin: the
+  // first shot is taken there, since no earlier shot holds it back.
+  t.mock.method(performance, 'now', () => 0);
   const {
     calls,
     drawParams,
@@ -331,7 +334,6 @@ test('projectile disable pauses simulation and hides every draw until exact re-e
   );
 
   system.setEnabled(true);
-  await new Promise(resolve => setTimeout(resolve, 60));
   system.spawn({
     navigationMode: 'free',
     pointerLockActive: true,

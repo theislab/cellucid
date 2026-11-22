@@ -24,12 +24,9 @@
  * for value, with the record of each result, and nothing is computed for
  * the copy.
  */
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { readFileSync } from 'node:fs';
-import os from 'node:os';
+import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { inflateRawSync } from 'node:zlib';
 import { expect, test } from './helpers/test.mjs';
 import { expectDownloadNamed } from './helpers/downloads.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
@@ -37,13 +34,13 @@ import { dismissWelcome } from './helpers/welcome.mjs';
 import { openPhoneSheet, openCollapsedPanels } from './helpers/panels.mjs';
 import { takeSteps, waitForHistory } from './helpers/state-history.mjs';
 import { chooseFiles } from './helpers/file-input.mjs';
+import { removeUnpacked, unpackedCorpus } from './helpers/formats-corpus.mjs';
 import { waitForPageAtRest, whenActionsDone } from './helpers/dataset-ready.mjs';
 import { installComputed } from './helpers/computed.mjs';
 import { copyElements, saveAnnDataCopy } from './helpers/anndata-copy-file.mjs';
 import { SKIP as PYTHON_SKIP, python } from '../helpers/anndata-copy-python.mjs';
 
 const DATASET_URL = `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=history-anndata-copy`;
-const CORPUS = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'fixtures');
 
 function observeProductErrors(page) {
   const errors = [];
@@ -246,34 +243,6 @@ print(json.dumps({
   expect(errors).toEqual([]);
 });
 
-/** Unpack one fixture of the formats corpus (`tests/fixtures/<folder>/<writer>.zip`) for the page. */
-async function unpacked(folder, writer, inside, made) {
-  const directory = await mkdtemp(path.join(os.tmpdir(), 'cellucid-copy-'));
-  made.push(directory);
-  const archive = readFileSync(path.join(CORPUS, folder, `${writer}.zip`));
-  // A stored or deflated ZIP, read entry by entry from the central directory.
-  const end = archive.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
-  let at = archive.readUInt32LE(end + 16);
-  const count = archive.readUInt16LE(end + 10);
-  for (let i = 0; i < count; i++) {
-    const method = archive.readUInt16LE(at + 10);
-    const size = archive.readUInt32LE(at + 20);
-    const nameLength = archive.readUInt16LE(at + 28);
-    const extra = archive.readUInt16LE(at + 30);
-    const comment = archive.readUInt16LE(at + 32);
-    const local = archive.readUInt32LE(at + 42);
-    const name = archive.subarray(at + 46, at + 46 + nameLength).toString('utf8');
-    at += 46 + nameLength + extra + comment;
-    if (name.endsWith('/') || (name !== inside && !name.startsWith(`${inside}/`))) continue;
-    const start = local + 30 + archive.readUInt16LE(local + 26) + archive.readUInt16LE(local + 28);
-    const raw = archive.subarray(start, start + size);
-    const target = path.join(directory, name);
-    await mkdir(path.dirname(target), { recursive: true });
-    await writeFile(target, method === 8 ? inflateRawSync(raw) : raw);
-  }
-  return path.join(directory, inside);
-}
-
 test('a MuData dataset is saved as a Cellucid-ready MuData, the highlight on its global obs', async ({ page, browserName }) => {
   const errors = observeProductErrors(page);
   const made = [];
@@ -281,7 +250,7 @@ test('a MuData dataset is saved as a Cellucid-ready MuData, the highlight on its
     await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
     await dismissWelcome(page);
     await openCollapsedPanels(page);
-    await chooseFiles(page.locator('#user-data-file-input'), await unpacked('mudata', 'mudata-0.4.1', 'citeseq-subset.h5mu', made));
+    await chooseFiles(page.locator('#user-data-file-input'), await unpackedCorpus('mudata', 'mudata-0.4.1', 'citeseq-subset.h5mu', made));
     await expect(page.locator('#dataset-name')).toHaveText(/citeseq/i);
     // The MuData's own history (the sample's is retired once it is shown).
     await page.waitForFunction(() => /citeseq/i.test(window._cellucidHistories?.current()?.snapshot?.().dataset?.name ?? '')
@@ -327,7 +296,7 @@ test('a MuData dataset is saved as a Cellucid-ready MuData, the highlight on its
     expect(copy.applied).toEqual(['web']);
     expect(errors).toEqual([]);
   } finally {
-    for (const directory of made) await rm(directory, { recursive: true, force: true });
+    await removeUnpacked(made);
   }
 });
 
@@ -338,7 +307,7 @@ test('what Compute made is in the copy under its keys, with the record of each r
   await openCollapsedPanels(page);
   // A file a person picks (300 cells; it stores a neighbor graph, `connectivities`).
   await chooseFiles(page.locator('#user-data-file-input'), path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'data-mapping-full.h5ad'));
-  await page.waitForFunction(() => window._cellucidHistories?.current()?.dataset?.name === 'data-mapping-full' && window._cellucidHistories.current().active != null);
+  await waitForHistory(page, { dataset: 'data-mapping-full' });
   await whenActionsDone(page);
   await waitForPageAtRest(page);
   await installComputed(page);

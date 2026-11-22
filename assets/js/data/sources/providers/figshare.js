@@ -134,7 +134,7 @@ function isChallenge(response) {
 function challengeRefusal(name) {
   return refusal(
     `Figshare's file host refused this browser with a bot check, so ${name} cannot be read here. ` +
-    `Try again in a minute, or open it in another browser. ${nextStepWithoutTheHost(name, fileFormatOfName(name))}`,
+    `Try again in a minute, or open it in another browser. ${nextStepWithoutTheHost(fileFormatOfName(name))}`,
     DataSourceErrorCode.NETWORK_ERROR,
     { reason: 'bot-check' }
   );

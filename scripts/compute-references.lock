@@ -1,0 +1,66 @@
+# The one environment every offline reference generator of Compute runs in
+# (scripts/generate-counts-fixtures.py and the generators that name this file
+# in their header). It is never used at test time. No GPL package is in it.
+#
+# Built by .environments/bootstrap.sh compute-references with CPython 3.12.13:
+#   python -m pip install --no-deps --requirement scripts/compute-references.lock
+#
+# Resolved once from this request, then frozen here whole, because the
+# fixtures compare numpy's percentile, median and linspace exactly:
+#   scanpy==1.11.5 anndata==0.12.19 scikit-misc==0.5.2 scipy==1.16.3
+#   scikit-learn==1.9.0 statsmodels==0.14.6 pandas==2.3.3
+#   numpy h5py mudata networkx umap-learn
+# To move a version: change the request, install it into a fresh venv,
+# replace the list below with its `pip freeze`, rebuild, and regenerate every
+# fixture whose generator runs here.
+anndata==0.12.19
+annotated-types==0.8.0
+array-api-compat==1.16.0
+cloudpickle==3.1.2
+contourpy==1.4.0
+cycler==0.12.1
+donfig==0.8.1.post1
+fonttools==4.68.0
+google-crc32c==1.9.0
+h5py==3.16.0
+joblib==1.6.0
+kiwisolver==1.5.1
+legacy-api-wrap==1.5
+llvmlite==0.50.0
+matplotlib==3.11.2
+msgspec==0.22.0
+mudata==0.4.1
+narwhals==2.28.0
+natsort==8.4.0
+networkx==3.7
+numba==0.68.1
+numcodecs==0.17.1
+numpy==2.5.5
+packaging==26.3
+pandas==2.3.3
+patsy==1.0.3
+pillow==13.0.0
+pydantic==2.14.3
+pydantic-settings==2.16.3
+pydantic_core==2.50.4
+pynndescent==0.7.0
+pyparsing==3.3.3
+python-dateutil==4.0.0
+python-dotenv==1.2.4
+pytz==2026.6
+PyYAML==6.0.3
+scanpy==1.11.5
+scikit-learn==1.9.0
+scikit-misc==0.5.2
+scipy==1.16.3
+scverse-misc==0.1.8
+seaborn==0.13.2
+session-info2==0.4.2
+statsmodels==0.14.6
+threadpoolctl==3.8.0
+tqdm==4.70.1
+typing-inspection==0.4.5
+typing_extensions==4.16.0
+tzdata==2026.6
+umap-learn==0.6.0
+zarr==3.4.2

@@ -26,8 +26,8 @@
  * @module ui/modules/view-controls
  */
 
-import { setControlAvailability } from '../core/control-availability.js';
-import { getNotificationCenter } from '../../notification-center.js';
+import { setControlAvailability } from '../../utils/control-availability.js';
+import { notices } from '../../../utils/notices.js';
 import { failureDetails, sayFailure } from '../../../utils/errors.js';
 import { getActions, getStateDomains } from '../../actions/index.js';
 import { PER_VIEW_DOMAINS } from '../../actions/domains.js';
@@ -46,13 +46,15 @@ import {
 } from '../../actions/targets/views.js';
 import {
   clearPublishedSnapshotViews,
+  keptViewConfigOf,
   publishSnapshotView,
   retireSnapshotView,
 } from '../../view-snapshot-publication.js';
 import { viewerNeedsUiRetirement } from '../core/viewer-lifecycle.js';
 import { visitingViews } from '../../state/domains/view-list.js';
 import { formatCountOf, countNoun } from '../../../utils/format-units.js';
-import { NO_DATASET_LABEL, noDatasetOpenTo, openADatasetTo } from '../no-dataset.js';
+import { NO_DATASET_LABEL, noDatasetOpenTo } from '../../../words/no-dataset.js';
+import { positionsRefusal, positionsUnavailableReason, requirePositions } from '../../dataset/positions-availability.js';
 
 const LIVE_VIEW_ID = 'live';
 const VIEW_LAYOUT_MODES = new Set(['grid', 'single']);
@@ -370,9 +372,11 @@ export function initViewControls({ state, viewer, dom, renderDom, callbacks }) {
   const navigationTarget = dom.navigationTarget;
   const navigationTargetBadge = dom.navigationTargetBadge;
   const renderModeSelect = renderDom.renderModeSelect;
-  // Whether the runtime has cells to keep. The coordinator publishes it on
-  // every runtime publication (`ui-coordinator.js` `publishCellPresence`).
-  let cellsPresent = false;
+  // Where the live view's positions stand: a view of no cells, or of cells
+  // no layout places, cannot be kept. The coordinator publishes it
+  // (`ui-coordinator.js` `publishPositions`); until then there are no cells.
+  /** @type {import('../../dataset/positions-availability.js').Positions} */
+  let livePositions = 'no-dataset';
 
   /**
    * The three pieces of view state this module draws are read from their
@@ -412,7 +416,7 @@ export function initViewControls({ state, viewer, dom, renderDom, callbacks }) {
   let destructionPromise = null;
 
   function reportUiFailure(action, error) {
-    getNotificationCenter().error(
+    notices.error(
       `${action}: ${sayFailure(error)}`,
       { category: 'render', duration: 10000, ...failureDetails(error) }
     );
@@ -1183,28 +1187,26 @@ export function initViewControls({ state, viewer, dom, renderDom, callbacks }) {
       );
     }
     viewLayoutModeSelect.value = effectiveLayoutMode();
-    splitKeepViewBtn.disabled = !modeIsPoints || !cellsPresent;
-    splitKeepViewBtn.title = !cellsPresent
-      ? openADatasetTo('keep views')
-      : modeIsPoints
-        ? 'Freeze the current view as a panel'
-        : 'Switch to “Points” mode to keep views';
+    const positionsReason = positionsUnavailableReason(livePositions, 'keep views');
+    splitKeepViewBtn.disabled = !modeIsPoints || positionsReason !== null;
+    splitKeepViewBtn.title = positionsReason ?? (modeIsPoints
+      ? 'Freeze the current view as a panel'
+      : 'Switch to “Points” mode to keep views');
     setControlAvailability(viewLayoutModeSelect, modeIsPoints
       ? null
       : 'volumetric smoke draws one view; switch Render mode to Points to lay out views');
   }
 
   /**
-   * A view of no cells cannot be kept, so Keep view follows the runtime.
+   * A view that places no cell cannot be kept, so Keep view follows the live
+   * view's positions (`ui-coordinator.js` `publishPositions`).
    *
-   * @param {boolean} present
+   * @param {import('../../dataset/positions-availability.js').Positions} next
    */
-  function setCellsPresent(present) {
-    if (typeof present !== 'boolean') {
-      throw new TypeError('View-control cell presence must be one boolean.');
-    }
+  function setPositions(next) {
+    requirePositions(next);
     if (destroyed) return;
-    cellsPresent = present;
+    livePositions = next;
     syncRenderModeState(requireRenderMode(renderModeSelect.value), false);
   }
 
@@ -1265,32 +1267,17 @@ export function initViewControls({ state, viewer, dom, renderDom, callbacks }) {
     if (requireRenderMode(renderModeSelect.value) !== 'points') {
       throw new ActionRefused('Views can be kept in the Points render mode only; switch Render mode to Points first.');
     }
-    if (!cellsPresent) {
-      throw new ActionRefused(noDatasetOpenTo('keep a view'));
-    }
+    const refusal = positionsRefusal(livePositions, 'keep a view');
+    if (refusal !== null) throw new ActionRefused(refusal, { code: 'unavailable' });
     const sourceViewId = currentActiveViewId();
     const sourceLayoutMode = currentLayoutMode();
     const payload = requireSnapshotPayload(state.getSnapshotPayload());
     let createdId = null;
     try {
-      const snapshotConfig = {
-        label: payload.label,
-        fieldKey: payload.fieldKey,
-        fieldKind: payload.fieldKind,
-        colors: payload.colors,
-        transparency: payload.transparency,
-        centroidPositions: payload.centroidPositions,
-        centroidColors: payload.centroidColors,
-        dimensionLevel: payload.dimensionLevel,
-        sourceViewId,
-        meta: { filtersText: [...payload.filtersText] },
-        cameraState: viewer.getViewCameraState(sourceViewId),
-      };
-
       const created = publishSnapshotView({
         state,
         viewer,
-        config: snapshotConfig,
+        config: keptViewConfigOf(payload, { sourceViewId, cameraState: viewer.getViewCameraState(sourceViewId) }),
       });
       createdId = requireViewId(created.id, 'Created snapshot id');
       activateView(createdId);
@@ -1628,7 +1615,7 @@ export function initViewControls({ state, viewer, dom, renderDom, callbacks }) {
   return {
     renderSplitViewBadges,
     describeViewPosition,
-    setCellsPresent,
+    setPositions,
     syncRenderModeUI,
     updateSplitViewUI,
     syncFromStateAndViewer,

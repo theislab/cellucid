@@ -18,7 +18,7 @@
  * - `null`: a notebook, or no dataset.
  *
  * A link is recorded in its public form (`getConnectionInfo().locator`,
- * `data/sources/link-credentials.js`): whatever the opened link carried to
+ * `formats/io/link-credentials.js`): whatever the opened link carried to
  * grant access (a Dropbox share key, a Drive resource key, a signature, a
  * token) is never part of a session. A session of such a link opens its
  * dataset for whoever has access to it; anyone else opens the link first,

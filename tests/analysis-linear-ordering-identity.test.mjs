@@ -1,7 +1,8 @@
 /**
  * Every sorted copy, order statistic and rank in the analysis layer comes from
- * the linear-time ordering kernels in operations/math-utils.js (radix sorting and
- * radix selection over order-preserving keys) instead of a comparison sort.
+ * the linear-time ordering kernels in operations/math-utils.js (radix sorting over
+ * order-preserving keys, the native sort below its measured lengths, and
+ * positions read from a tabulation or a sorted copy) instead of a comparison sort.
  * They must order exactly as the native numeric sort does — ascending, -0
  * before +0, NaN last — so every result built on them is the same number it
  * was. `Object.is` is the comparison throughout.
@@ -9,13 +10,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { ascendingOrder, sortedAscending } from '../assets/js/numerics/numeric-order.js';
 import {
-  ascendingOrder,
   computeRanks,
   computeRanksWithTies,
   mannWhitneyU,
-  selectSorted,
-  sortedAscending
+  selectSorted
 } from '../assets/js/app/analysis/operations/math-utils.js';
 import { kruskalWallis } from '../assets/js/app/analysis/stats/statistical-tests.js';
 
@@ -29,11 +29,11 @@ function mulberry32(seed) {
   };
 }
 
-/** Samples on every path: below and above both radix thresholds, float32 and not. */
+/** Samples on every path: on each side of both radix lengths (512 for float32 keys, 12,288 for 64-bit), float32 and not. */
 function samples(seed) {
   const random = mulberry32(seed);
   const out = [];
-  for (const n of [1, 7, 900, 1024, 5000, 140000]) {
+  for (const n of [1, 7, 511, 512, 900, 5000, 12287, 12288, 140000]) {
     const f32 = new Float32Array(n);
     for (let i = 0; i < n; i++) f32[i] = Math.fround((random() - 0.5) * 2e3);
     const special = [-0, 0, -Infinity, Infinity, 1e-45, -1e-45, 3.4e38, -3.4e38];

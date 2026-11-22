@@ -94,8 +94,9 @@ export function initMyDatasetsMenu(dom, { onChoose, onAll }) {
           onAll(dom.button);
           return;
         }
+        // The dataset open now is listed `aria-disabled`, and the menu does not choose it (`open-data-menu.js`).
         const entry = shown.get(chosen.dataset.datasetId);
-        if (entry === undefined || chosen.getAttribute('aria-disabled') === 'true') return;
+        if (entry === undefined) return;
         onChoose(entry);
       },
     });

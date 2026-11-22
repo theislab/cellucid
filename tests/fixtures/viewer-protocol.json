@@ -844,6 +844,12 @@
         "dimensions": 2
       },
       {
+        "type": "ready",
+        "n_cells": 2700,
+        "n_obs": 2700,
+        "dimensions": null
+      },
+      {
         "type": "pong",
         "requestId": "r1",
         "t": 1761300000000

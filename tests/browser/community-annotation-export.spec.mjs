@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 
 import { SAMPLE_CATALOG_URL as FIXTURE_ROOT } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
+import { notificationsMark, notificationsShown } from './helpers/what-pages-said.mjs';
 
 test('consensus snapshot downloads once and reports the exact success', async ({
   page,
@@ -46,26 +47,15 @@ test('consensus snapshot downloads once and reports the exact success', async ({
 
   // The product retires this success toast after 2.2 s. The proof is the
   // notification the product posted, recorded the moment it enters the
-  // page, not whether a poll paced by screenshots and a download's disk I/O
-  // on a slow host happens to look while a 2.2 s card is on screen.
-  await page.evaluate(() => {
-    window.__noticeTexts = [];
-    const record = node => {
-      if (!(node instanceof Element)) return;
-      const messages = node.matches('.notification-message')
-        ? [node]
-        : node.querySelectorAll('.notification-message');
-      for (const element of messages) window.__noticeTexts.push(element.textContent.trim());
-    };
-    new MutationObserver(records => {
-      for (const mutation of records) mutation.addedNodes.forEach(record);
-    }).observe(document.body, { childList: true, subtree: true });
-  });
+  // page (`helpers/what-pages-said.mjs`), not whether a poll paced by
+  // screenshots and a download's disk I/O on a slow host happens to look
+  // while a 2.2 s card is on screen.
+  const since = await notificationsMark(page);
   const [download] = await Promise.all([
     page.waitForEvent('download'),
     page.getByRole('button', { name: 'Download', exact: true }).click(),
   ]);
-  await expect.poll(() => page.evaluate(() => window.__noticeTexts)).toContain(
+  await expect.poll(async () => (await notificationsShown(page, { since })).map(notice => notice.message)).toContain(
     'Downloaded cellucid-consensus.json',
   );
   await expectDownloadNamed(download, 'cellucid-consensus.json');

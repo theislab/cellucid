@@ -7,80 +7,191 @@
  */
 
 import { PlotFactory, PlotRegistry } from '../plot-factory.js';
-import { adoptFiniteNumbers } from '../../shared/number-utils.js';
+import { adoptFiniteNumbers, finiteNumbers } from '../../shared/number-utils.js';
+import { finishEachInSlices, finishSteps } from '../../shared/concurrency-utils.js';
+import { plotlyViolinDensitySteps, plotlyViolinSteps } from '../plotly-violin-density.js';
 import { getComputeManager } from '../../operations/compute-manager.js';
 import { OperationType } from '../../operations/operations.js';
 
 /**
- * Finite values from which a page's violin density is summed by the analysis
- * workers. Below this Plotly's own violin calc stays within one short task.
+ * Finite values from which a page's violin is planned (its box calc, grid and
+ * kernel, `plotlyViolinSteps`) by an analysis worker. Below it the page's
+ * thread plans it in slices, which hold the thread no longer than a slice and
+ * one step whatever the page's size, so the bound decides only where the work
+ * runs: under it the page's plan takes about as long as handing the page to a
+ * worker and back (measured: 37_decisions_analysis.md).
  */
-const WORKER_MIN_VALUES = 20_000;
+export const WORKER_MIN_VALUES = 100_000;
 
 /**
- * Violin inputs already computed, per page-values array: the values in the
- * order Plotly's box calc sorts them, the calcdata entry that calc builds
- * from them (`plotlyViolinBox`), and the density Plotly's violin calc would
- * sum at its grid (null for a single-value violin, which has none). All three
- * depend on the values alone — the violin options change how it is drawn, not
- * what it is. Page-data arrays are never edited once published, and the map
- * holds them weakly.
- * @type {WeakMap<ArrayLike<number>, {sorted: Float64Array, box: import('../plotly-box-statistics.js').PlotlyViolinBox, kde: {bandwidth: number, count: number, t: Float64Array, v: Float64Array}|null}>}
+ * Kernel terms (grid points times the values or runs summed at each) from
+ * which a violin's grid is summed by the analysis workers, split by grid
+ * point. Below it the page's thread sums it in slices, one grid point a step:
+ * from about this many terms the workers finish first (measured:
+ * 37_decisions_analysis.md).
+ */
+const PARALLEL_MIN_KERNEL_TERMS = 100_000;
+
+/**
+ * @typedef {Object} ViolinInput
+ * @property {import('../plotly-box-statistics.js').PlotlyBoxCalc} calc - The
+ *   values in Plotly's order and its box calc's entry
+ * @property {{bandwidth: number, count: number, t: Float64Array, v: Float64Array}|null} kde -
+ *   The density Plotly's violin calc would sum at its grid (null for a violin
+ *   of one value, which has none), with the bandwidth and sample size it is for
+ */
+
+/**
+ * Violin inputs already computed, per page-values array. They depend on the
+ * values alone — the violin options change how it is drawn, not what it is.
+ * Page-data arrays are never edited once published, and the map holds them
+ * weakly.
+ * @type {WeakMap<ArrayLike<number>, ViolinInput>}
  */
 const violinInputCache = new WeakMap();
 
+/** Keep a page's violin input, unless a run beside this one kept it first. */
+function keepViolinInput(pageValues, input) {
+  if (!violinInputCache.has(pageValues)) violinInputCache.set(pageValues, input);
+}
+
 /**
- * Sum every large page's violin density on the analysis workers before the
- * plot is drawn, in slices of the evaluation grid. Each slice is the same
- * arithmetic Plotly's violin calc performs, so the density Plotly reads back
- * is the one it would have summed itself (plotly-violin-density.js), and
- * handing Plotly the values already in its own sort order turns its per-value
- * sort into one linear pass.
+ * A violin's input from its plan and the density summed over its grid.
+ * @param {import('../plotly-violin-density.js').ViolinPlan} plan
+ * @param {{t: Float64Array, v: Float64Array}|null} density
+ * @returns {ViolinInput}
+ */
+function violinInputOf({ calc, grid }, density) {
+  return {
+    calc,
+    kde: density === null ? null : { bandwidth: grid.bandwidth, count: calc.sorted.length, t: density.t, v: density.v }
+  };
+}
+
+/**
+ * A page's violin plan as steps: its finite values (one pass, one step), then
+ * their plan; null for a page with no finite value.
+ * @param {ArrayLike<number>} pageValues
+ * @returns {import('../../shared/concurrency-utils.js').Steps<import('../plotly-violin-density.js').ViolinPlan|null>}
+ */
+function* pageViolinPlanSteps(pageValues) {
+  const finite = finiteNumbers(pageValues);
+  yield;
+  return finite.length === 0 ? null : yield* plotlyViolinSteps(finite);
+}
+
+/**
+ * A plan's whole grid summed, as steps (one grid point a step).
+ * @param {import('../plotly-violin-density.js').ViolinPlan} plan - With a kernel
+ */
+function gridSteps({ kernel, grid }) {
+  return plotlyViolinDensitySteps(kernel, grid, 0, grid.count);
+}
+
+/** The kernel terms summing a plan's grid takes. */
+function kernelTermsOf({ kernel, grid }) {
+  return grid.count * kernel.support.length;
+}
+
+/**
+ * A page's violin input, computed on this thread unless `ensureViolinInputs`
+ * already computed it.
+ * @param {ArrayLike<number>} pageValues - A page's `values`, as published,
+ *   holding a finite value
+ * @returns {ViolinInput}
+ */
+function violinInputFor(pageValues) {
+  let input = violinInputCache.get(pageValues);
+  if (input === undefined) {
+    const plan = finishSteps(pageViolinPlanSteps(pageValues));
+    if (plan === null) throw new RangeError('A violin needs a finite value');
+    input = violinInputOf(plan, plan.kernel === null ? null : finishSteps(gridSteps(plan)));
+    violinInputCache.set(pageValues, input);
+  }
+  return input;
+}
+
+/**
+ * A plan's grid summed by the analysis workers, split by grid point: each
+ * point is the same arithmetic Plotly's violin calc performs, so the density
+ * Plotly reads back is the one it would have summed itself.
+ *
+ * @param {import('../plotly-violin-density.js').ViolinPlan} plan - With a kernel
+ * @param {ReturnType<typeof getComputeManager>} manager
+ * @param {AbortSignal|null} signal
+ * @returns {Promise<{t: Float64Array, v: Float64Array}>}
+ */
+async function gridOnWorkers({ kernel, grid }, manager, signal) {
+  const workers = manager.getStatus().worker.stats?.poolSize ?? 1;
+  const slices = Math.max(1, Math.min(workers, grid.count));
+  const size = Math.ceil(grid.count / slices);
+  const parts = await Promise.all(Array.from({ length: slices }, (_, index) => manager.execute(
+    OperationType.COMPUTE_VIOLIN_DENSITY,
+    { kernel, grid, from: index * size, to: Math.min(grid.count, (index + 1) * size) },
+    { transfer: false, signal }
+  )));
+  const density = { t: new Float64Array(grid.count), v: new Float64Array(grid.count) };
+  parts.forEach((part, index) => {
+    density.t.set(part.t, index * size);
+    density.v.set(part.v, index * size);
+  });
+  return density;
+}
+
+/**
+ * Compute every page's violin before the plot is drawn, in two parts that
+ * each run where they are cheaper: the plan (a large page's on an analysis
+ * worker, which hands back the page's finite values too, so this thread never
+ * scans it; the rest here), then the grid's sum (a large one on the workers,
+ * split by grid point; the rest here). This thread's share runs in slices of
+ * one series a part, the thread handed back before the first slice (the task
+ * that asked for the plot may have run long already) and before the draw.
  *
  * @param {Object[]} pageData
- * @param {AbortSignal|null} [signal] - Cancels the worker tasks
+ * @param {AbortSignal|null} [signal] - Cancels the worker tasks and the slices
  */
 async function ensureViolinInputs(pageData, signal = null) {
-  const work = [];
-  for (const pd of pageData) {
-    if (violinInputCache.has(pd.values) || pd.values.length < WORKER_MIN_VALUES) continue;
-    const values = ArrayBuffer.isView(pd.values) ? pd.values : Float64Array.from(pd.values);
-    work.push({ key: pd.values, values });
+  const pending = pageData.filter(pd => !violinInputCache.has(pd.values));
+  if (pending.length === 0) return;
+  const small = pending.filter(pd => pd.values.length < WORKER_MIN_VALUES);
+  const large = pending.filter(pd => pd.values.length >= WORKER_MIN_VALUES);
+  const isDone = pd => violinInputCache.has(pd.values);
+  const planApart = async pd => {
+    const manager = getComputeManager();
+    await manager.init();
+    const { plan, finiteCount, finite } = await manager.execute(
+      OperationType.COMPUTE_VIOLIN_PLAN,
+      { values: ArrayBuffer.isView(pd.values) ? pd.values : Float64Array.from(pd.values) },
+      { transfer: !ArrayBuffer.isView(pd.values), signal }
+    );
+    adoptFiniteNumbers(pd.values, finiteCount, finite);
+    return { pd, plan };
+  };
+  // The workers plan the large pages while this thread plans the rest.
+  const [pagePlans, plannedApart] = await Promise.all([
+    finishEachInSlices(small, pd => pageViolinPlanSteps(pd.values), { isDone, signal }),
+    Promise.all(large.map(planApart))
+  ]);
+  const planned = [...small.map((pd, index) => ({ pd, plan: pagePlans[index] ?? null })), ...plannedApart];
+  const withGrid = [];
+  for (const { pd, plan } of planned) {
+    if (plan === null) continue;
+    if (plan.kernel === null) keepViolinInput(pd.values, violinInputOf(plan, null));
+    else withGrid.push({ pd, plan });
   }
-  if (work.length === 0) return;
+  const summedHere = withGrid.filter(({ plan }) => kernelTermsOf(plan) < PARALLEL_MIN_KERNEL_TERMS);
+  const summedApart = withGrid.filter(({ plan }) => kernelTermsOf(plan) >= PARALLEL_MIN_KERNEL_TERMS);
   const manager = getComputeManager();
-  await manager.init();
-  const workers = manager.getStatus().worker.stats?.poolSize ?? 1;
-  const slice = (values, from, to, includeSorted) => manager.execute(
-    OperationType.COMPUTE_VIOLIN_DENSITY,
-    { values, from, to, includeSorted },
-    { transfer: false, signal }
-  );
-  await Promise.all(work.map(async ({ key, values }) => {
-    // The first call plans the violin and hands back the page's finite values
-    // and their sorted order, so this thread never scans the page.
-    const plan = await slice(values, 0, 0, true);
-    if (plan.empty === true) return;
-    adoptFiniteNumbers(key, plan.finiteCount, plan.finite);
-    let kde = null;
-    if (plan.count > 0) {
-      const slices = Math.max(1, Math.min(workers, plan.count));
-      const size = Math.ceil(plan.count / slices);
-      const parts = await Promise.all(Array.from({ length: slices }, (_, index) => (
-        slice(values, index * size, Math.min(plan.count, (index + 1) * size), false)
-      )));
-      const t = new Float64Array(plan.count);
-      const v = new Float64Array(plan.count);
-      parts.forEach((part, index) => {
-        t.set(part.t, index * size);
-        v.set(part.v, index * size);
-      });
-      kde = { bandwidth: plan.bandwidth, count: plan.sorted.length, t, v };
-    }
-    if (!violinInputCache.has(key)) {
-      violinInputCache.set(key, { sorted: plan.sorted, box: plan.box, kde });
-    }
-  }));
+  if (summedApart.length > 0) await manager.init();
+  await Promise.all([
+    finishEachInSlices(summedHere, ({ plan }) => gridSteps(plan), { isDone: ({ pd }) => isDone(pd), signal })
+      .then(densities => summedHere.forEach(({ pd, plan }, index) => {
+        if (densities[index] !== undefined) keepViolinInput(pd.values, violinInputOf(plan, densities[index]));
+      })),
+    ...summedApart.map(async ({ pd, plan }) => {
+      keepViolinInput(pd.values, violinInputOf(plan, await gridOnWorkers(plan, manager, signal)));
+    })
+  ]);
 }
 
 const violinplotDefinition = {
@@ -157,14 +268,10 @@ const violinplotDefinition = {
       layoutEngine,
       filterNumeric: true,
       minValues: 2, // Need at least 2 points for violin
-      traceBuilder: (pd, color, i, opts) =>
-        PlotFactory.buildDistributionTrace({
-          type: 'violin',
-          pd,
-          color,
-          options: opts,
-          violinInput: violinInputCache.get(pageData[i].values) ?? null
-        })
+      traceBuilder: (pd, color, i, opts) => {
+        const { calc, kde } = violinInputFor(pageData[i].values);
+        return PlotFactory.buildDistributionTrace({ type: 'violin', pd, color, options: opts, boxCalc: calc, kde });
+      }
     });
   },
 
@@ -178,8 +285,8 @@ const violinplotDefinition = {
   },
 
   /**
-   * `run.signal` (the detailed analysis's job) cancels the worker tasks the
-   * plot computes its statistics with; nothing partial is kept.
+   * `run.signal` (the detailed analysis's job) cancels the worker tasks and
+   * the slices the plot computes its statistics with; nothing partial is kept.
    */
   async render(pageData, options, container, layoutEngine, run = {}) {
     await ensureViolinInputs(pageData, run.signal ?? null);

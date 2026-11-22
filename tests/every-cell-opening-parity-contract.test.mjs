@@ -17,8 +17,9 @@ import test from 'node:test';
 
 import { CellRows, noteRunsOf, runsOfPositions } from '../assets/js/data/anndata/views/cell-subset.js';
 import { blockOrderRuns } from '../assets/js/data/anndata/subsample-plan.js';
-import { blocksPriorityOrder } from '../assets/js/data/subsample.js';
-import { EmbeddingPayloads, embeddingPayloadOf } from '../assets/js/data/embedding-payload.js';
+import { createSubsampleCache } from '../assets/js/data/subsample.js';
+import { EmbeddingPayloads } from '../assets/js/data/embedding-payload.js';
+import { embeddingPayload } from './helpers/embedding-payload.mjs';
 import { cellOrderDigest } from '../assets/js/data/cell-order-digest.js';
 import { createMulberry32 } from '../assets/js/app/utils/random-utils.js';
 
@@ -46,7 +47,7 @@ function plain(runs) {
 
 test('every cell in a blocks order: its runs found a block at a time, exactly the walk\'s', () => {
   for (const [nObs, blockSize, seed] of [[100_000, 4096, 0], [100_003, 4096, 7], [65_536, 65_536, 0], [10, 3, 1], [1, 4, 0], [50_000, 1, 0]]) {
-    const order = blocksPriorityOrder(nObs, seed, blockSize);
+    const order = createSubsampleCache().blocksPriorityOrder(nObs, seed, blockSize);
     const { proxy, reads } = counted(order);
     const runs = blockOrderRuns(proxy, nObs, blockSize);
     assert.deepEqual(plain(runs), plain(runsOfPositions(order)), `${nObs} cells in blocks of ${blockSize}`);
@@ -56,7 +57,7 @@ test('every cell in a blocks order: its runs found a block at a time, exactly th
 
 test('the open cells\' rows take the runs noted with their list: no position walked', () => {
   const nObs = 50_000;
-  const order = blocksPriorityOrder(nObs, 0, 1024);
+  const order = createSubsampleCache().blocksPriorityOrder(nObs, 0, 1024);
   const { proxy, reads } = counted(order);
   noteRunsOf(proxy, blockOrderRuns(order, nObs, 1024));
   const rows = new CellRows(proxy, nObs);
@@ -86,14 +87,14 @@ function scannedBounds(positions, width) {
   return { min, max };
 }
 
-test('an embedding whose every cell is placed: its bounds are the transform of the stored ones, bit for bit', () => {
+test('an embedding whose every cell is placed: its bounds are the transform of the stored ones, bit for bit', async () => {
   const random = createMulberry32(11);
   for (const Type of [Float32Array, Float64Array]) {
     for (const width of [1, 2, 3]) {
       for (const normalize of [true, false]) {
         for (const spread of [1e-3, 1, 7919.5, 3e6]) {
           const values = Type.from({ length: 997 * width }, () => (random() - 0.37) * spread);
-          const payload = embeddingPayloadOf(values, width, normalize);
+          const payload = await embeddingPayload(values, width, normalize);
           assert.equal(payload.defect, null);
           assert.equal(payload.unplacedCount, 0);
           assert.deepEqual(payload.bounds, scannedBounds(payload.positions, width), `${Type.name} ${width}-D normalize ${normalize} spread ${spread}`);
@@ -103,7 +104,7 @@ test('an embedding whose every cell is placed: its bounds are the transform of t
   }
   // A cell not placed: its bounds are still found over the placed cells.
   const holed = Float32Array.from([0, 0, Number.NaN, 5, 2, 3, -4, 1]);
-  const payload = embeddingPayloadOf(holed, 2, true);
+  const payload = await embeddingPayload(holed, 2, true);
   assert.equal(payload.unplacedCount, 1);
   const placed = payload.positions.filter((_, i) => i !== 2 && i !== 3);
   assert.deepEqual(payload.bounds, scannedBounds(placed, 2));
@@ -185,13 +186,13 @@ test('the gene sample\'s fit reads only the cells of each count it prices, in se
 
 test('a share\'s estimated chunk share at opening: a few looks a chunk, the walk\'s share exactly', async () => {
   const { estimatedChunkShare, keptChunkShare } = await import('../assets/js/data/anndata/views/cell-subset.js');
-  const { subsampleUniform, subsampleBlocks } = await import('../assets/js/data/subsample.js');
+  const { createSubsampleCache, subsampleUniform } = await import('../assets/js/data/subsample.js');
   for (const nRows of [1000, 77_777]) {
     for (const perRow of [1, 1.3, 7.9, 100]) {
       for (const chunkElements of [7, 64, 1000, 65_536]) {
         for (const share of [0.001, 0.3, 0.9]) {
           const k = Math.max(1, Math.floor(nRows * share));
-          for (const rows of [subsampleUniform(nRows, k, 3), subsampleBlocks(nRows, k, 3, 50)]) {
+          for (const rows of [subsampleUniform(nRows, k, 3), createSubsampleCache().blocks(nRows, k, 3, 50)]) {
             const nnz = Math.round(nRows * perRow);
             const at = row => Math.min(nnz, Math.round(row * (nnz / nRows)));
             assert.equal(estimatedChunkShare(rows, nRows, nnz, chunkElements), keptChunkShare({ at }, rows, chunkElements, nnz), `${nRows} rows, ${perRow} a row, chunks of ${chunkElements}, ${share}`);
@@ -211,7 +212,7 @@ test('a share\'s estimated chunk share at opening: a few looks a chunk, the walk
 });
 
 test('the page takes the worker\'s count of unplaced cells: no pass over the positions for it', async () => {
-  const { publishUnplacedCount, unplacedCountOf } = await import('../assets/js/rendering/unplaced-positions.js');
+  const { publishUnplacedCount, unplacedCountOf } = await import('../assets/js/data/unplaced-cells.js');
   const positions = Float32Array.from([0, 0, Number.NaN, Number.NaN, 1, 1]);
   const { proxy, reads } = counted(positions);
   publishUnplacedCount(proxy, 1);

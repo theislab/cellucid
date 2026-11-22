@@ -9,17 +9,61 @@
  *
  * - `guard`: after every unit, any byte changed outside what the unit
  *   declared (`writes`) fails the run, naming the buffer and the element;
- *   so do two units of one call that declare the same bytes.
+ *   so do two units of one call that declare the same bytes, and a unit
+ *   that touches a scratch buffer its phase does not name (`scratch`). A unit of a
+ *   call that reads a stream by share (its phase says what its units read,
+ *   `reads`) is handed only what it says it reads of the block, cut as a
+ *   member on handed-over buffers is delivered it (`share.js`), and fails
+ *   the run if it changes any of it: a unit that reads more gives other
+ *   bytes than a gang whose members hold more of the block. A unit of a
+ *   call that overwrites its block (`overwrites`) is handed the block in
+ *   its slot, and may change the entries it declares of the parts it
+ *   overwrites, and nothing else of it.
  * - `order: 'reverse'`: each call's units run last to first. A unit that
  *   read what another unit of its call wrote gives other bytes than forward.
+ *   A fold's tiles run last to first, and each tile's units in their order
+ *   (`../program.js` `Fold`): a unit that read another tile gives other bytes.
+ *
+ * A call's answer is a view of memory the run holds for its calls
+ * (`CallBuffers`), the plan's until its next call. Guarded, each answer is
+ * an array of its own, filled with NaN once the plan has taken its next
+ * step: a plan that kept an answer past it reads NaN here and what a later
+ * call answered on a gang, and the comparison shows the difference.
+ *
+ * Guarded, a plan that makes an exchange of owned state its work does not
+ * state (or more often) fails too: a price counts an exchange from that
+ * statement (`exchangesOf`). Guarded or not, a call whose units declare
+ * more bytes that cross to other workers than its phase says it sends
+ * fails the run (`../program.js` `requireSent`): a gang's memory is
+ * counted from that.
+ *
+ * A stream is handed as a block source (`handoff.js` `BlockSource`): before
+ * the first call that names a block, the block is copied into its slot, as
+ * the reader fills it for a gang; a resident stream's later traversals read
+ * the blocks its first left in their slots (`../program.js` `isResident`).
+ * A `gather` moves nothing in one thread.
  *
  * @module numerics/engine/inline
  */
 
 import { formatCountOf } from '../../utils/format-units.js';
-import { buffersOf, mergeParts, outputLengths, shapeOf, startPlan, unitsOf } from '../program.js';
+import {
+  FoldTile, UnitRead, buffersOf, bytesOfBuffers, callWidthsOf, checkedStreams, exchangesOf, foldTileOf, heldBlockOf, isResident, mergeParts,
+  outputLengths, requireCounters, requireSent, shapeOf, startPlan, streamHeadOf, streamPlansOf, tilesOf, unitReadOf, unitStep, unitsOf,
+} from '../program.js';
 import { wideMemoryAvailable } from '../../utils/large-arrays.js';
-import { joinedRanges, layoutOf, makeArena, scratchSlotsOf, unitWrites, viewsOf } from './layout.js';
+import { checkStreamBlock } from './handoff.js';
+import { RangeList, WrittenRanges, joinedRanges, layoutOf, makeArena, slotViewsOf, tileBytes, unitWrites, unitWritesInto, viewsOf } from './layout.js';
+import { ScratchHeld, scratchSlotsOf } from './scratch.js';
+import { shareBlock } from './share.js';
+
+/**
+ * Blocks of a stream a run holds at once unless its plan holds a whole
+ * traversal (a scheduling choice: one being read, one being filled; a third
+ * measured no faster in any engine: Compute's decision record). No float
+ * depends on it.
+ */
+export const STREAM_SLOTS = 2;
 
 /**
  * The kernels a WebAssembly program's units call, for an arena: the binary
@@ -31,7 +75,7 @@ import { joinedRanges, layoutOf, makeArena, scratchSlotsOf, unitWrites, viewsOf 
  * @param {import('./layout.js').Arena} arena
  * @returns {Record<string, Function>|null}
  */
-export function kernelsOn(program, kernels, arena) {
+function kernelsOn(program, kernels, arena) {
   if (!program.wasm) return null;
   if (typeof kernels === 'function') return kernels(arena.buffer);
   if (kernels instanceof WebAssembly.Module) {
@@ -48,7 +92,7 @@ export function kernelsOn(program, kernels, arena) {
  * @param {Record<string, any>} v - The buffers (`viewsOf`)
  * @param {Record<string, ArrayBufferView>} inputs
  */
-export function placeInputs(program, specs, v, inputs) {
+function placeInputs(program, specs, v, inputs) {
   for (const spec of Object.values(specs)) {
     if (spec.role !== 'input') continue;
     const given = inputs[spec.name];
@@ -68,18 +112,141 @@ export function inputLengthsOf(inputs) {
 }
 
 /**
- * Run one unit to its end: its `run`, and every step of the iterator it
- * answers (a checkpoint ends each step; in one thread nothing waits at one).
+ * A run's given inputs split into its arrays and its streams' block
+ * sources (by the program's stream names), with each stream's cut.
  *
+ * @param {Readonly<import('../program.js').Program>} program
+ * @param {Record<string, any>} inputs
+ * @returns {{arrays: Record<string, ArrayBufferView>, sources: Record<string, import('./handoff.js').BlockSource>, streams: Readonly<Record<string, Readonly<import('../program.js').StreamRun>>>}}
+ */
+export function splitInputs(program, inputs) {
+  /** @type {Record<string, any>} */
+  const arrays = {};
+  /** @type {Record<string, any>} */
+  const sources = {};
+  for (const [name, given] of Object.entries(inputs)) {
+    if (!Object.hasOwn(program.streams, name)) arrays[name] = given;
+    else if (given?.stream !== true || typeof given.block !== 'function') throw new TypeError(`Program '${program.id}': stream '${name}' is given as a block source.`);
+    else sources[name] = given;
+  }
+  const streams = checkedStreams(program, Object.fromEntries(Object.entries(sources).map(([name, source]) => [name, { integers: source.integers, plan: source.plan }])));
+  return { arrays, sources, streams };
+}
+
+/**
+ * Each stream's slot views with the run's other buffers, ready to be a
+ * call's `c.v` and `c.at`: by stream, one a slot.
+ *
+ * @param {Record<string, any>} v
+ * @param {Record<string, any>} at
+ * @param {Record<string, Array<{v: Record<string, any>, at: Record<string, any>}>>} slots - `slotViewsOf`
+ * @returns {Record<string, Array<{v: Record<string, any>, at: Record<string, any>}>>}
+ */
+export function callViewsOf(v, at, slots) {
+  return Object.fromEntries(Object.entries(slots).map(([name, views]) => [name, views.map(slot => ({ v: { ...v, ...slot.v }, at: { ...at, ...slot.at } }))]));
+}
+
+/**
+ * What an executor holds once a run for its calls' partials and answers,
+ * sized for the program's largest phase (`../program.js` `callWidthsOf`),
+ * and the views of it each phase's calls are handed, made once a phase: a
+ * unit's partial (`part`), every unit's in unit order (`parts`), and what
+ * the call answers (`merged`). A call's answer is the plan's until its next
+ * call, which writes the same memory.
+ */
+export class CallBuffers {
+  /**
+   * @param {Readonly<import('../program.js').Program>} program
+   * @param {Readonly<Record<string, number>>} S
+   * @param {{parts?: boolean}} [options] - `parts`: it holds every unit's partials too (one thread; a gang's member has
+   *   them in its control block or its mesh)
+   */
+  constructor(program, S, { parts: withParts = true } = {}) {
+    const { parts, partial, merged } = callWidthsOf(program, S);
+    this.program = program;
+    this.S = S;
+    this.parts = new Float64Array(withParts ? parts : 0);
+    this.part = new Float64Array(partial);
+    this.merged = new Float64Array(merged);
+    /** @type {Map<string, {part: Float64Array, parts: Float64Array, merged: Float64Array}>} */
+    this.byPhase = new Map();
+  }
+
+  /**
+   * The views a call of phase `name` is handed.
+   *
+   * @param {string} name
+   * @returns {{part: Float64Array, parts: Float64Array, merged: Float64Array}}
+   */
+  of(name) {
+    let views = this.byPhase.get(name);
+    if (views === undefined) {
+      const phase = this.program.phases[name];
+      views = {
+        part: this.part.subarray(0, phase.partial),
+        parts: this.parts.subarray(0, Math.min(this.parts.length, unitsOf(this.program, name, this.S) * phase.partial)),
+        merged: this.merged.subarray(0, phase.merged),
+      };
+      this.byPhase.set(name, views);
+    }
+    return views;
+  }
+
+  /** The bytes of its arrays. */
+  get bytes() {
+    return this.parts.byteLength + this.part.byteLength + this.merged.byteLength;
+  }
+}
+
+/**
+ * Run one unit to its end: every step it asks for (`../program.js` `AGAIN`;
+ * a checkpoint lies between two steps, and in one thread nothing waits at
+ * one).
+ *
+ * @param {Readonly<import('../program.js').Program>} program
  * @param {import('../program.js').PhaseCall} call
  * @param {import('../program.js').UnitContext} c
  * @param {number} u
+ * @param {number} [t] - A fold's tile
  */
-function runUnit(call, c, u) {
+function runUnit(program, call, c, u, t) {
   c.part.fill(0);
-  const steps = /** @type {any} */ (call.phase.run(c, u, call.a));
-  if (steps === undefined || steps === null || typeof steps.next !== 'function') return;
-  while (!steps.next().done);
+  for (c.step = 0; unitStep(program, call, c, u, t); c.step++);
+}
+
+/**
+ * A call names block `block` of a resident stream, which its slot holds
+ * from the first traversal: the slot's head says the traversal the call
+ * reads, as a block filled for it would (`[first major, end major, entries,
+ * traversal]`). The units of the call read the slot only after this.
+ *
+ * @param {Record<string, any>} slot - The slot's parts (`slotViewsOf`)
+ * @param {string} head - The name of the stream's head part
+ * @param {number} block
+ * @param {number} perTraversal - Blocks of one traversal
+ */
+export function nameHeldTraversal(slot, head, block, perTraversal) {
+  slot[head][3] = Math.floor(block / perTraversal);
+}
+
+/**
+ * Copy block `block` of a stream (traversal `block / perTraversal`) from its
+ * source into a slot's parts, checked against them.
+ *
+ * @param {Readonly<Record<string, Readonly<import('../program.js').BufferSpec>>>} specs
+ * @param {string} stream
+ * @param {Record<string, any>} slot - The slot's parts (`slotViewsOf`)
+ * @param {import('./handoff.js').BlockSource} source
+ * @param {number} block
+ * @param {number} perTraversal
+ */
+function placeBlock(specs, stream, slot, source, block, perTraversal) {
+  const head = streamHeadOf(specs, stream);
+  const parts = Object.fromEntries(Object.values(specs).filter(spec => spec.stream === stream).map(spec => [spec.name, { type: spec.type, length: spec.length }]));
+  const given = source.block(block % perTraversal);
+  checkStreamBlock({ name: stream, head, parts }, block, given);
+  for (const part of Object.keys(parts)) slot[part].set(given[part]);
+  slot[head][3] = Math.floor(block / perTraversal);
 }
 
 /** Which buffer holds arena byte `at`, and which of its elements: for the guard's message. */
@@ -87,10 +254,36 @@ function byteOwner(specs, layout, at) {
   const owners = [];
   for (const spec of Object.values(specs)) {
     if (spec.role === 'scratch') continue;
+    if (spec.role === 'stream') {
+      const slots = layout.streams[spec.stream].at[spec.name];
+      const slot = slots.findIndex(start => at >= start && at < start + spec.bytes);
+      if (slot >= 0) owners.push(`element ${Math.floor((at - slots[slot]) / spec.Type.BYTES_PER_ELEMENT)} of '${spec.name}' (a part of stream '${spec.stream}', slot ${slot})`);
+      continue;
+    }
     const start = layout.at[spec.name];
     if (at >= start && at < start + spec.bytes) owners.push(`element ${Math.floor((at - start) / spec.Type.BYTES_PER_ELEMENT)} of '${spec.name}'`);
   }
   return owners.length > 0 ? owners.join(' (also ') + (owners.length > 1 ? ')' : '') : `arena byte ${at}, outside every buffer`;
+}
+
+// The guard's two scans. Each counts from 0 over a subarray, so its index is a small integer even where the bounds
+// were computed as doubles (an index held as a double makes the scan several times slower once it is inlined), and
+// each sees one element type only.
+
+/** The first byte of `[from, to)` where `now` differs from `was`, or -1. */
+function firstByteDifference(now, was, from, to) {
+  const a = now.subarray(from, to);
+  const b = was.subarray(from, to);
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return from + i;
+  return -1;
+}
+
+/** The first word of `[from, to)` where `now` differs from `was`, or -1. */
+function firstWordDifference(now, was, from, to) {
+  const a = now.subarray(from, to);
+  const b = was.subarray(from, to);
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return from + i;
+  return -1;
 }
 
 /**
@@ -105,14 +298,30 @@ class WriteGuard {
     this.layout = layout;
     this.bytes = bytes;
     this.before = bytes.slice();
+    // The same bytes four at a time: the guard reads the whole arena after every unit, so it compares words and looks
+    // at the bytes of a word only where the word differs or a range starts or ends inside it.
+    this.words = new Int32Array(bytes.buffer, bytes.byteOffset, Math.floor(bytes.byteLength / 4));
+    this.wordsBefore = new Int32Array(this.before.buffer, 0, Math.floor(this.before.byteLength / 4));
+  }
+
+  /** The first byte of `[from, to)` that differs from the copy, or -1: the words wholly inside it, its edges by byte. */
+  firstChange(from, to) {
+    const { bytes, before, words, wordsBefore } = this;
+    const firstWord = Math.ceil(from / 4);
+    const endWord = Math.max(firstWord, Math.floor(to / 4));
+    const head = firstByteDifference(bytes, before, from, Math.min(to, firstWord * 4));
+    if (head >= 0) return head;
+    const word = firstWordDifference(words, wordsBefore, firstWord, endWord);
+    if (word >= 0) return firstByteDifference(bytes, before, word * 4, word * 4 + 4);
+    return firstByteDifference(bytes, before, Math.max(from, endWord * 4), to);
   }
 
   /** The call's units must declare bytes no other unit of the call declares (an output's scattered elements aside). */
-  checkCall(call, S, units) {
+  checkCall(call, S, units, P, slot) {
     const claimed = [];
     for (let u = 0; u < units; u++) {
-      const writes = unitWrites(this.program, this.specs, this.layout, call, S, u);
-      for (const range of writes.state) claimed.push([...range, u]);
+      const writes = unitWrites(this.program, this.specs, this.layout, call, S, u, P, slot);
+      for (const range of [...writes.state, ...writes.owned, ...writes.made]) claimed.push([...range, u]);
       if (!writes.scattered) for (const range of writes.output) claimed.push([...range, u]);
     }
     claimed.sort((left, right) => left[0] - right[0]);
@@ -123,22 +332,116 @@ class WriteGuard {
     }
   }
 
-  /** After unit `u`: nothing changed outside `writes`; what it wrote becomes the state to compare the next with. */
-  checkUnit(call, u, writes) {
-    const allowed = joinedRanges([...writes.state, ...writes.output]);
+  /**
+   * A fold's tiles lie apart (`../program.js` `Fold`): each is one sum through the call's units, and two that shared a
+   * byte would add one unit's terms twice.
+   */
+  checkTiles(call, S, P) {
+    const spec = this.specs[call.phase.folds];
+    const claimed = [];
+    const tiles = tilesOf(this.program, call.name, S);
+    const tile = new FoldTile();
+    for (let t = 0; t < tiles; t++) {
+      if (foldTileOf(this.program, call.name, S, call.a, t, P, spec.length, tile)) claimed.push([...tileBytes(spec, this.layout, tile.from, tile.to), t]);
+    }
+    claimed.sort((left, right) => left[0] - right[0]);
+    for (let i = 1; i < claimed.length; i++) {
+      if (claimed[i][0] < claimed[i - 1][1]) {
+        throw new Error(`Program '${this.program.id}', phase '${call.name}': tiles ${claimed[i - 1][2]} and ${claimed[i][2]} both hold ${byteOwner(this.specs, this.layout, claimed[i][0])}.`);
+      }
+    }
+  }
+
+  /** The arena as it is now is what the next unit is compared with: a block was put into its slot. */
+  refresh() {
+    this.before.set(this.bytes);
+  }
+
+  /**
+   * After unit `u` (of a fold, over tile `t`): nothing changed outside `writes` (a unit's, gathered by
+   * `unitWritesInto`, or a tile's byte range); what it wrote becomes the state to compare the next with.
+   *
+   * @param {import('../program.js').PhaseCall} call
+   * @param {number} u
+   * @param {WrittenRanges|Array<[number, number]>} writes
+   * @param {number} [t]
+   */
+  checkUnit(call, u, writes, t = -1) {
+    const allowed = joinedRanges(Array.isArray(writes) ? writes : [...writes.state.joined(), ...writes.owned.joined(), ...writes.output.joined(), ...writes.made.joined()]);
     const { bytes, before } = this;
     for (const [first, last] of this.layout.guarded) {
       let at = first;
       for (const [from, to] of [...allowed, [last, last]]) {
-        for (const end = Math.min(from, last); at < end; at++) {
-          if (bytes[at] !== before[at]) {
-            throw new Error(`Program '${this.program.id}', phase '${call.name}', unit ${u} wrote ${byteOwner(this.specs, this.layout, at)}, which its writes do not declare.`);
-          }
+        const changed = at < Math.min(from, last) ? this.firstChange(at, Math.min(from, last)) : -1;
+        if (changed >= 0) {
+          throw new Error(`Program '${this.program.id}', phase '${call.name}', unit ${u}${t >= 0 ? ` over tile ${t}` : ''} wrote ${byteOwner(this.specs, this.layout, changed)}, which ${t >= 0 ? 'is outside its tile' : 'its writes do not declare'}.`);
         }
         at = Math.max(at, to);
       }
     }
     for (const [from, to] of allowed) before.set(bytes.subarray(from, to), from);
+  }
+}
+
+/**
+ * Guarded, what a unit that reads `read` of a stream's block is handed of
+ * it: the block cut to that read alone (none of it for a unit that reads
+ * nothing), and whether the unit left it as it was.
+ *
+ * @param {Readonly<Record<string, Readonly<import('../program.js').BufferSpec>>>} specs
+ * @param {string} stream
+ * @param {Record<string, any>} slot - The slot's parts, the block in them
+ * @param {UnitRead|null} read - What the unit reads (`unitReadOf`), or null: nothing
+ * @returns {{seen: Record<string, any>, unchanged: () => boolean}}
+ */
+function readOnly(specs, stream, slot, read) {
+  const rects = read === null ? new Int32Array(0) : Int32Array.of(read.axis, read.from, read.to);
+  const seen = shareBlock(specs, stream, slot, rects);
+  const kept = shareBlock(specs, stream, slot, rects);
+  const bytes = view => new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
+  return { seen, unchanged: () => Object.keys(seen).every(part => bytes(seen[part]).every((byte, i) => byte === bytes(kept[part])[i])) };
+}
+
+/**
+ * Guarded, what a unit of a call is handed: its views, where touching a
+ * scratch buffer its phase does not name (`Phase.scratch`) fails the run,
+ * naming the phase and the buffer. A worker hands a unit the scratch its
+ * phase names and no other, and counts a scratch buffer only where such a
+ * phase runs (`scratch.js`).
+ *
+ * @param {Readonly<import('../program.js').Program>} program
+ * @param {import('../program.js').PhaseCall} call
+ * @param {ReadonlySet<string>} scratchNames - The run's scratch buffers
+ * @param {Record<string, any>} views - `c.v` or `c.at`
+ * @returns {Record<string, any>}
+ */
+function namedScratchOnly(program, call, scratchNames, views) {
+  return new Proxy(views, {
+    get(target, key, receiver) {
+      if (typeof key === 'string' && scratchNames.has(key) && !call.phase.scratch.includes(key)) {
+        throw new Error(`Program '${program.id}', phase '${call.name}' uses scratch '${key}', which its scratch does not name.`);
+      }
+      return Reflect.get(target, key, receiver);
+    },
+  });
+}
+
+/**
+ * A guarded run's exchanges (`exchanged`, by `<exchange>:<buffer>`) are
+ * among those the program's work states, each no more often: a price
+ * counts what an exchange moves on handed-over buffers from that statement
+ * (`exchangesOf`), so one left out would be time no price counts.
+ *
+ * @param {Readonly<import('../program.js').Program>} program
+ * @param {Readonly<Record<string, number>>} S
+ * @param {Object} params
+ * @param {Map<string, number>} exchanged
+ */
+function requireStatedExchanges(program, S, params, exchanged) {
+  const stated = new Map(exchangesOf(program, S, params).map(({ exchange, buffer, count }) => [`${exchange}:${buffer}`, count]));
+  for (const [name, made] of exchanged) {
+    const most = stated.get(name) ?? 0;
+    if (made > most) throw new RangeError(`Program '${program.id}': its plan makes the exchange '${name}' ${formatCountOf(made, 'time')}, more than the ${most} its work states.`);
   }
 }
 
@@ -154,41 +457,161 @@ class WriteGuard {
  * @param {'forward'|'reverse'} [run.order] - The order each call's units run in
  * @param {boolean} [run.guard] - Fail a unit that writes outside its `writes`
  * @param {boolean} [run.wide] - Lay the run out in a 64-bit memory (`kernels`: the kernels' 64-bit module)
+ * @param {number} [run.slots] - Blocks of each stream the arena holds at once (as many as a traversal has, or more:
+ *   the stream is resident, `isResident`)
  * @returns {{outputs: Record<string, any>, summary: Record<string, number>}} Each output at the length the run made
  */
-export function runInline(program, { params, inputs, kernels, order = 'forward', guard = false, wide = false }) {
+export function runInline(program, { params, inputs, kernels, order = 'forward', guard = false, wide = false, slots = STREAM_SLOTS }) {
   if (order !== 'forward' && order !== 'reverse') throw new TypeError(`Units run 'forward' or 'reverse', not '${String(order)}'.`);
-  const S = shapeOf(program, params, inputLengthsOf(inputs));
+  const { arrays, sources, streams } = splitInputs(program, inputs);
+  const streamSlots = Object.fromEntries(Object.keys(streams).map(name => [name, slots]));
+  const S = shapeOf(program, params, inputLengthsOf(arrays), streams, streamSlots);
   const specs = buffersOf(program, S);
-  const layout = layoutOf(specs, scratchSlotsOf(program, 1));
+  const bytes = bytesOfBuffers(specs);
+  const layout = layoutOf(specs, scratchSlotsOf(program, S, specs, 1), streamSlots);
   if (wide && !wideMemoryAvailable()) throw new Error('This engine makes no 64-bit WebAssembly memory.');
   const arena = makeArena(layout.bytes, { shared: false, memory: wide || (program.wasm && typeof kernels !== 'function'), wide });
-  const { v, at } = viewsOf(specs, layout, arena, 0);
-  placeInputs(program, specs, v, inputs);
+  const { v, at, scratch: scratchInArena } = viewsOf(specs, layout, arena, 0);
+  const scratch = new ScratchHeld(program, specs, scratchInArena.v, scratchInArena.at);
+  const plain = { v, at };
+  const scratchNames = new Set(Object.values(specs).filter(spec => spec.role === 'scratch').map(spec => spec.name));
+  /** A call's views with its phase's scratch, made only where a unit of it runs. */
+  const withScratch = (base, call) => (unitsOf(program, call.name, S) > 0 ? scratch.with(base, call.phase) : base);
+  placeInputs(program, specs, v, arrays);
+  const P = streamPlansOf(streams);
+  const slotViews = slotViewsOf(specs, layout, arena);
+  const callViews = callViewsOf(v, at, slotViews);
+  const calls = new CallBuffers(program, S);
+  // What each unit declares, told into these (`../program.js` `Declared`), kept for the run so a unit's declarations
+  // make nothing here either. Guarded, every kind is kept whole for the check; else, as a gang's member does, only what
+  // crosses is gathered, and a full list is counted and emptied (a member sends it on) rather than grown.
+  let stateFlushed = 0;
+  let outputFlushed = 0;
+  const written = guard
+    ? new WrittenRanges()
+    : new WrittenRanges({
+      state: new RangeList(list => {
+        stateFlushed += list.covered();
+        list.clear();
+      }),
+      output: new RangeList(list => {
+        outputFlushed += list.covered();
+        list.clear();
+      }),
+      owned: null,
+      made: null,
+    });
+  const read = new UnitRead();
+  const tile = new FoldTile();
   /** @type {import('../program.js').UnitContext} */
-  const c = { S, params, a: [], v, x: kernelsOn(program, kernels, arena), at, part: new Float64Array(0), member: 0 };
+  const c = { S, params, a: [], v, x: kernelsOn(program, kernels, arena), at, part: calls.part.subarray(0, 0), streams: P, member: 0, step: 0 };
   const watch = guard ? new WriteGuard(program, specs, layout, new Uint8Array(arena.buffer)) : null;
+  /** By resident stream: the blocks of its first traversal in their slots. @type {Record<string, Set<number>>} */
+  const held = Object.fromEntries(Object.keys(streams).filter(name => isResident(streams[name], slots)).map(name => [name, new Set()]));
 
-  const steps = startPlan(program, S, params);
+  /** Guarded, the exchanges the plan made, by `<exchange>:<buffer>`: none its work does not state (`exchangesOf`). @type {Map<string, number>} */
+  const exchanged = new Map();
+  const steps = startPlan(program, S, params, streams);
   let step = steps.next();
   while (step.call !== undefined) {
     const { call } = step;
+    if (call.exchange !== undefined) {
+      // One thread holds every part already.
+      if (guard) exchanged.set(`${call.exchange}:${call.buffer}`, (exchanged.get(`${call.exchange}:${call.buffer}`) ?? 0) + 1);
+      step = steps.next(new Float64Array(0));
+      continue;
+    }
+    /** The slot of its stream the call reads, or -1. */
+    let slot = -1;
+    if (call.stream !== undefined) {
+      const perTraversal = streams[call.stream].integers.blocks;
+      const block = heldBlockOf(streams[call.stream], slots, call.block);
+      slot = block % slots;
+      if (call.fresh) {
+        const view = slotViews[call.stream][slot].v;
+        if (held[call.stream]?.has(block)) {
+          nameHeldTraversal(view, streamHeadOf(specs, call.stream), call.block, perTraversal);
+        } else {
+          placeBlock(specs, call.stream, view, sources[call.stream], call.block, perTraversal);
+          held[call.stream]?.add(block);
+        }
+        watch?.refresh();
+      }
+      ({ v: c.v, at: c.at } = withScratch(callViews[call.stream][slot], call));
+    } else {
+      ({ v: c.v, at: c.at } = withScratch(plain, call));
+    }
+    if (guard) {
+      c.v = namedScratchOnly(program, call, scratchNames, c.v);
+      c.at = namedScratchOnly(program, call, scratchNames, c.at);
+    }
     const units = unitsOf(program, call.name, S);
     const width = call.phase.partial;
-    const parts = new Float64Array(units * width);
+    const { part, parts, merged: answer } = calls.of(call.name);
     c.a = call.a;
-    c.part = new Float64Array(width);
-    watch?.checkCall(call, S, units);
-    for (let i = 0; i < units; i++) {
-      const u = order === 'forward' ? i : units - 1 - i;
-      runUnit(call, c, u);
-      parts.set(c.part, u * width);
-      watch?.checkUnit(call, u, unitWrites(program, specs, layout, call, S, u));
+    c.part = part;
+    /**
+     * Guarded, by share: the block of the call, whose cut each unit is handed (`readOnly`). A call that overwrites its
+     * block reads the entries it makes, of whatever block or share it is handed: the block in its slot, guarded whole.
+     */
+    const block = guard && call.stream !== undefined && program.streams[call.stream].byShare && call.phase.overwrites.length === 0 ? c.v : null;
+    /** Unit `u` (of a fold, over tile `t`) run with what it reads of the block, guarded, as a member holds it. */
+    const runChecked = (u, t) => {
+      const cut = block === null ? null : readOnly(specs, /** @type {string} */ (call.stream), block, unitReadOf(program, call.name, S, call.a, u, P, read) ? read : null);
+      if (cut !== null) c.v = namedScratchOnly(program, call, scratchNames, { ...block, ...cut.seen });
+      runUnit(program, call, c, u, t);
+      if (cut !== null && !cut.unchanged()) throw new Error(`Program '${program.id}', phase '${call.name}', unit ${u} wrote a part of stream '${call.stream}', which no unit writes.`);
+    };
+    /** What the call's units declare that crosses to other workers (`../program.js` `sendsOf`). */
+    let sent = 0;
+    if (call.phase.folds !== null) {
+      // Each tile is one sum through the units in their order; the tiles, apart, in any order.
+      watch?.checkTiles(call, S, P);
+      const spec = specs[call.phase.folds];
+      const tiles = tilesOf(program, call.name, S);
+      for (let i = 0; i < tiles; i++) {
+        const t = order === 'forward' ? i : tiles - 1 - i;
+        if (!foldTileOf(program, call.name, S, call.a, t, P, spec.length, tile)) continue;
+        const bytesOfTile = (tile.to - tile.from) * spec.Type.BYTES_PER_ELEMENT;
+        const guarded = watch === null ? null : [tileBytes(spec, layout, tile.from, tile.to)];
+        for (let u = 0; u < units; u++) {
+          runChecked(u, t);
+          if (guarded !== null) watch?.checkUnit(call, u, guarded, t);
+        }
+        // Down the members, then round from the last (`../program.js` `sendsOf`).
+        sent += 2 * bytesOfTile;
+      }
+    } else {
+      watch?.checkCall(call, S, units, P, slot);
+      for (let i = 0; i < units; i++) {
+        const u = order === 'forward' ? i : units - 1 - i;
+        runChecked(u);
+        requireCounters(program, call, c.part);
+        parts.set(c.part, u * width);
+        // Every unit's declared writes are checked, as a worker checks them (`member.js`): a range past a buffer or
+        // turned around fails here too. Guarded, what it wrote is held to them as well. What crosses is its state
+        // ranges (a consumed input's among them), and its outputs' unless they are scattered.
+        written.clear();
+        stateFlushed = 0;
+        outputFlushed = 0;
+        const scattered = unitWritesInto(program, specs, layout, call, S, u, P, slot, written);
+        watch?.checkUnit(call, u, written);
+        const state = /** @type {RangeList} */ (written.state);
+        const output = /** @type {RangeList} */ (written.output);
+        sent += stateFlushed + state.covered() + (scattered ? 0 : outputFlushed + output.covered());
+      }
     }
-    const merged = new Float64Array(call.phase.merged);
+    requireSent(program, call.name, S, bytes, sent);
+    if (block !== null) c.v = block;
+    // Guarded, the answer is an array of its own, poisoned once the plan has stepped past it (module overview).
+    const merged = guard ? new Float64Array(answer.length) : answer;
     mergeParts(call.phase, parts, units, merged);
     step = steps.next(merged);
+    if (guard) merged.fill(NaN);
   }
+  scratch.release();
+  written.release();
+  if (guard) requireStatedExchanges(program, S, params, exchanged);
   const outputs = {};
   for (const [name, length] of Object.entries(outputLengths(program, specs, step.done.lengths))) {
     outputs[name] = v[name].slice(0, length);

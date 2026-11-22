@@ -12,7 +12,7 @@ import { openCollapsedPanels } from './helpers/panels.mjs';
  * waits for a sign-in leaves Cellucid starting, and its section headers do
  * not open until it is ready. Nothing here uses them.
  */
-const openPanels = page => openCollapsedPanels(page, { sessionSections: false });
+const openPanels = page => openCollapsedPanels(page, { opening: 'waits-on-person' });
 
 // Google Drive and OneDrive against fake hosts (Figshare is held by the
 // provider contract tests): Google's Drive API, Identity Services and Picker (small stubs in

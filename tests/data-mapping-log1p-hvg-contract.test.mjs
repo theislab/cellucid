@@ -173,7 +173,7 @@ function scanpyLikeTree({ log1p, highlyVariable }) {
   return tree;
 }
 
-test('the reader probes uns[\'log1p\'] and reads a boolean var column only when asked', async () => {
+test('the reader probes uns[\'log1p\'] and reads a boolean var column, or one of numbers, only when asked', async () => {
   const flags = array(new Uint8Array([1, 0, 0, 1]), { dtype: '|b1' });
   const recorded = await openReader(scanpyLikeTree({
     log1p: mapping({ base: dense(new Float64Array([2]), []) }),
@@ -195,6 +195,19 @@ test('the reader probes uns[\'log1p\'] and reads a boolean var column only when 
   const plain = await openReader(scanpyLikeTree({ highlyVariable: dense(new Float32Array([1, 0, 0, 1]), [4]) }));
   assert.equal((await plain.reader.probeMapping()).log1p, null);
   await assert.rejects(plain.reader.readVarFlags('X', 'highly_variable'), /not a true\/false column/);
+
+  // A column of numbers or flags read whole, as a computed column of the genes is held: numbers as stored, flags a
+  // byte a gene, a nullable column with its mask (1 at a gene with no value); text holds no numbers.
+  assert.deepEqual(await recorded.reader.readVarColumn('X', 'highly_variable'), { kind: 'booleans', values: Uint8Array.of(1, 0, 0, 1) });
+  assert.deepEqual(await natural.reader.readVarColumn('X', 'highly_variable'), { kind: 'nullable-boolean', values: Uint8Array.of(1, 1, 0, 0), mask: Uint8Array.of(0, 1, 0, 0) });
+  assert.deepEqual(await plain.reader.readVarColumn('X', 'highly_variable'), { kind: 'numbers', values: Float32Array.of(1, 0, 0, 1) });
+  const means = await openReader(scanpyLikeTree({ highlyVariable: nullable('nullable-integer', [3, 0, 7, 2], [false, false, true, false]) }));
+  const counted = await means.reader.readVarColumn('X', 'highly_variable');
+  assert.deepEqual([counted.kind, Array.from(counted.mask)], ['nullable-integer', [0, 0, 1, 0]]);
+  assert.deepEqual([counted.values[0], counted.values[1], counted.values[3]], [3, 0, 2]);
+  await assert.rejects(plain.reader.readVarColumn('X', 'absent'), /does not exist/);
+  const named = await openReader(scanpyLikeTree({ highlyVariable: array(['a', 'b', 'c', 'd'], { dtype: '|O', attrs: { 'encoding-type': 'string-array', 'encoding-version': '0.2.0' } }) }));
+  await assert.rejects(named.reader.readVarColumn('X', 'highly_variable'), /holds no numbers/);
 });
 
 test('the gene loader answers log1p from the mapping and reads the highly variable genes once', async () => {

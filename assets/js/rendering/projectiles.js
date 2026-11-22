@@ -14,10 +14,10 @@ import {
   readPositionBounds,
   readPositionXYZ,
   requirePositionArray,
-} from './position-layout.js';
+} from '../data/position-layout.js';
 
 /** Seconds a press must be held before a shot starts building charge. */
-export const PROJECTILE_MIN_CHARGE_SECONDS = 0.08;
+const PROJECTILE_MIN_CHARGE_SECONDS = 0.08;
 
 export function createProjectileSystem({
   gl,
@@ -77,7 +77,8 @@ export function createProjectileSystem({
       ? current
       : Math.max(required, Math.ceil(current * 1.5));
   }
-  let lastShotTime = 0;
+  // No shot yet: the first one is never held back by the cooldown.
+  let lastShotTime = -Infinity;
   let pointBounds = {
     min: [-1, -1, -1],
     max: [1, 1, 1],

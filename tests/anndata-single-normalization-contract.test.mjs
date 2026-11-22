@@ -30,7 +30,7 @@ import { getDataSourceManager } from '../assets/js/data/data-source-manager.js';
 import { createDimensionManager } from '../assets/js/data/dimension-manager.js';
 import { AnnDataFileSource } from '../assets/js/data/anndata-file-source.js';
 import { createVectorFieldManager } from '../assets/js/data/vector-field-manager.js';
-import { normalizePositions } from '../assets/js/rendering/gl-utils.js';
+import { normalizePositions } from '../assets/js/data/position-layout.js';
 import { storedObsm } from './helpers/stored-obsm.mjs';
 import { loaderMetadata, obsmColumnReader, withObsmPayloads } from './helpers/anndata-mapping-mocks.mjs';
 

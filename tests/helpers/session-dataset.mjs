@@ -14,6 +14,7 @@ import { highlightStateMethods } from '../../assets/js/app/state/managers/highli
 import { getDatasetFingerprint } from '../../assets/js/app/session/session-context.js';
 import { SessionSerializer } from '../../assets/js/app/session/session-serializer.js';
 import { DimensionManager } from '../../assets/js/data/dimension-manager.js';
+import { cellOrderNameDigest } from '../../assets/js/data/cell-order-digest.js';
 import { validateDataMapping } from '../../assets/js/data/data-mapping.js';
 import { createActionCatalog } from '../../assets/js/app/actions/catalog.js';
 import { createActionDispatcher } from '../../assets/js/app/actions/dispatcher.js';
@@ -157,10 +158,17 @@ export function positionsForCellOrder(cellOrder, dimension = 3, scale = 1) {
   return positions;
 }
 
+/** The obs name of each cell, by its cell id: what the names basis of the cell-order digest is over. */
+export const cellName = cellId => `cell-${cellId}`;
+
 /**
  * A real DimensionManager holding the given layouts. Only the live layout's
  * positions are resident; every other layout is "fetched" by `getPositions`
  * the first time it is asked for, which the manager records in `log`.
+ * `liveLayoutKey` null: the live view shows no layout. The names basis of
+ * the cell-order digest (`getCellOrderDigest(null)`, which the reader
+ * worker answers in the app) is over the obs name stored at each row
+ * (`names(cellId)`), each row its original position, and is logged.
  */
 export function makeDimensionManager({
   cellOrder,
@@ -169,6 +177,7 @@ export function makeDimensionManager({
   liveLayoutKey,
   positionsOverride = null,
   deferLoads = false,
+  names = cellName,
 }) {
   const manager = new DimensionManager();
   manager.registerLayouts(layouts.map(layout => ({
@@ -204,7 +213,7 @@ export function makeDimensionManager({
     positionsOverride?.[layout.layoutKey]
       ?? positionsForCellOrder(cellOrder, layout.dimension, layout.scale),
   ]));
-  manager.normalizedPositionCache.set(liveLayoutKey, stored.get(liveLayoutKey));
+  if (liveLayoutKey !== null) manager.normalizedPositionCache.set(liveLayoutKey, stored.get(liveLayoutKey));
   manager.viewLayouts.set('live', liveLayoutKey);
 
   const log = [];
@@ -231,6 +240,12 @@ export function makeDimensionManager({
     }
     return prototypeGet.call(manager, layoutKey);
   };
+  const prototypeDigest = DimensionManager.prototype.getCellOrderDigest;
+  manager.getCellOrderDigest = async layoutKey => {
+    if (layoutKey !== null) return prototypeDigest.call(manager, layoutKey);
+    log.push(['getCellOrderDigest', null]);
+    return cellOrderNameDigest(cellOrder.map(names));
+  };
   return { manager, log, pendingLoads, stored };
 }
 
@@ -244,6 +259,7 @@ export function makeDatasetState({
   liveLayoutKey = 'X_umap_3d',
   positionsOverride = null,
   deferLoads = false,
+  names = cellName,
 }) {
   const { manager, log, pendingLoads } = makeDimensionManager({
     cellOrder,
@@ -252,13 +268,14 @@ export function makeDatasetState({
     liveLayoutKey,
     positionsOverride,
     deferLoads,
+    names,
   });
   const state = Object.create(highlightStateMethods);
   state.getDatasetGeneration = () => 0;
   state.obsData = { fields: [] };
   state.pointCount = cellOrder.length;
   state.dimensionManager = manager;
-  state.positionsArray = manager.normalizedPositionCache.get(liveLayoutKey);
+  state.positionsArray = liveLayoutKey === null ? null : manager.normalizedPositionCache.get(liveLayoutKey);
   state.varData = { fields: Array.from({ length: VAR_COUNT }, () => ({})) };
   installDataMappingMethods(state, { mapping });
   // The embedding transaction itself is DataState's (mapping-manager tests);

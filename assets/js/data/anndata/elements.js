@@ -188,7 +188,7 @@ export function elementBytes(array) {
   return Number.isSafeInteger(bytes) && bytes > 0 ? bytes : 8;
 }
 
-export function requireArray(node, format, label) {
+function requireArray(node, format, label) {
   if (!isArrayNode(node)) throw new AnnDataFormatError(`${label} must be a ${format.storage} array`);
   return node;
 }

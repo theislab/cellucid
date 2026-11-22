@@ -46,7 +46,7 @@ const item = overrides => ({
 });
 
 test('a kept item says what it is, its size, when last used, whether a tab uses it and what it spares', () => {
-  // When, in the words of every list of the app (`state/model.js` `formatAgo`, one implementation).
+  // When, in the words of every list of the app (`utils/format-units.js` `formatAgo`, one implementation).
   assert.deepEqual(describeKeptItem(item({}), NOW), {
     name: 'Converted copy',
     size: '3.0 MB',

@@ -15,6 +15,7 @@ import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
 import { openPhoneSheet } from './helpers/panels.mjs';
 import { takeSteps, turnedCamera, waitForHistory } from './helpers/state-history.mjs';
+import { waitForPageAtRest, whenActionsDone } from './helpers/dataset-ready.mjs';
 
 const DATASET_URL = `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=history-panel`;
 const CELL_TYPE = Object.freeze({ source: 'obs', key: 'cell_type' });
@@ -113,27 +114,35 @@ test('steps, undo and redo, a branch made by acting after going back, a group, t
     const items = menu.getByRole('menuitem');
     const count = await items.count();
     expect(count).toBeGreaterThan(3);
-    for (let index = 0; index < count; index++) {
-      const item = items.nth(index);
-      if (!await item.isVisible()) continue;
-      // What a press at the item's center reaches is the item: nothing clips or covers it.
-      const reached = await item.evaluate(element => {
-        const box = element.getBoundingClientRect();
-        const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
-        return element.contains(hit) && box.bottom <= window.innerHeight && box.top >= 0;
-      });
-      expect(reached, `${await item.textContent()} is shown whole`).toBe(true);
-    }
+    const expectEveryItemShownWhole = async () => {
+      for (let index = 0; index < count; index++) {
+        const item = items.nth(index);
+        if (!await item.isVisible()) continue;
+        // What a press at the item's center reaches is the item: nothing clips or covers it.
+        const reached = await item.evaluate(element => {
+          const box = element.getBoundingClientRect();
+          const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+          return element.contains(hit) && box.bottom <= window.innerHeight && box.top >= 0;
+        });
+        expect(reached, `${await item.textContent()} is shown whole`).toBe(true);
+      }
+    };
+    await expectEveryItemShownWhole();
     await page.keyboard.press('Escape');
     await expect(menu).toBeHidden();
     await expect(button).toBeFocused();
     expect(await menu.evaluate(element => element.parentElement?.classList.contains('history-menu')), 'back in place').toBe(true);
     // Opened from the keyboard: a scroll event that did not move the button (as
     // the one of focusing it, told a frame later) leaves it open; a scroll that
-    // moves the button closes it.
+    // moves the button closes it. The button in the middle of the sidebar, the
+    // mouse away from it: the person is at the button alone.
+    await button.evaluate(element => element.scrollIntoView({ block: 'center' }));
+    const sidebar = await page.locator('#sidebar').boundingBox();
+    const viewport = page.viewportSize();
+    await page.mouse.move(sidebar.x > viewport.width / 2 ? 20 : viewport.width - 20, viewport.height / 2);
     await page.keyboard.press('Enter');
     await expect(menu).toBeVisible();
-    // The sidebar's scroller: the nearest box holding the button that scrolls (its section is at the bottom).
+    // The sidebar's scroller: the nearest box holding the button that scrolls.
     const scroller = await button.evaluateHandle(element => {
       for (let node = element.parentElement; node !== null; node = node.parentElement) {
         const style = getComputedStyle(node);
@@ -144,9 +153,201 @@ test('steps, undo and redo, a branch made by acting after going back, a group, t
     expect(await scroller.evaluate(node => node !== null), 'the sidebar is scrolled').toBe(true);
     await scroller.evaluate(node => node.dispatchEvent(new Event('scroll')));
     await expect(menu).toBeVisible();
+    // The page above the button moves it with no scroll, and only then is the
+    // scroll of focusing the button told (here in one task, before the
+    // sidebar takes the move back; where nothing keeps the button in place, at
+    // the next rendering update): nothing was scrolled since the menu opened,
+    // and it stays open.
+    await scroller.evaluate((node, section) => {
+      const before = node.scrollTop;
+      const filling = document.createElement('div');
+      filling.className = 'spec-filling';
+      filling.style.height = '40px';
+      section.prepend(filling);
+      if (node.scrollTop !== before) throw new Error('the page under the button scrolled');
+      node.dispatchEvent(new Event('scroll'));
+    }, await page.locator('#session-section').elementHandle());
+    await expect(menu).toBeVisible();
+    // The panel above the button fills in while its menu is open: the sidebar
+    // keeps the button, and so its menu, where they are
+    // (`ui/core/sidebar-anchor.js`; the focus is in the menu, above the page).
+    const buttonTop = () => button.evaluate(element => element.getBoundingClientRect().top);
+    const top = await buttonTop();
+    await page.evaluate(() => {
+      const filling = document.createElement('div');
+      filling.className = 'spec-filling';
+      filling.style.height = '40px';
+      document.getElementById('history-block').before(filling);
+    });
+    expect(await buttonTop()).toBe(top);
+    await expect(menu).toBeVisible();
+    // A filling of a fractional height (a panel's line at a fractional line
+    // height): a scroll offset is a whole pixel, so the sidebar scrolls to the
+    // nearest one and carries the half pixel left into the next move. The
+    // menu follows its button through that scroll, which is the sidebar's
+    // own (placed again for the button's new place, measured in
+    // `tests/sidebar-anchor.test.mjs`), and stays open, every item shown
+    // whole; a second such filling puts the button back exactly where it was.
+    for (const [filled, expected] of [[1, top - 0.5], [2, top]]) {
+      await page.evaluate(async () => {
+        const filling = document.createElement('div');
+        filling.className = 'spec-filling';
+        filling.style.height = '40.5px';
+        document.getElementById('history-block').before(filling);
+        // The sidebar's scroll is told at the next rendering update.
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      });
+      expect(await buttonTop(), `the button after ${filled} fractional filling(s)`).toBe(expected);
+      await expect(menu).toBeVisible();
+      await expectEveryItemShownWhole();
+    }
     await scroller.evaluate(node => { node.scrollTop -= 40; });
     await expect(menu).toBeHidden();
+    await page.evaluate(() => {
+      for (const filling of document.querySelectorAll('.spec-filling')) filling.remove();
+    });
   });
+  expect(errors).toEqual([]);
+});
+
+test('the History ⋯ menu by the keyboard: an item that cannot be used is reached and says why, and the menu opened right after a step with its button out of view stays open', async ({ page }) => {
+  const errors = observeProductErrors(page);
+  await open(page);
+  await expect(page.locator('#history-status')).toContainText('Every change you make appears here');
+  const button = page.locator('#history-menu-btn');
+  const menu = page.locator('#history-menu');
+  await expect(button).toBeEnabled();
+  const focusedLabel = () => page.evaluate(() => document.activeElement?.closest('[role="menuitem"]')?.querySelector('.open-menu-item-label')?.textContent ?? null);
+
+  // A history with no steps: Enter opens the menu on its first item that can be used.
+  await button.focus();
+  await page.keyboard.press('Enter');
+  await expect(menu).toBeVisible();
+  await expect.poll(focusedLabel).toBe('Branch map…');
+  const tour = menu.getByRole('menuitem', { name: 'Play as a tour' });
+  await expect(tour).toHaveAttribute('aria-disabled', 'true');
+  await expect(tour).toHaveAttribute('title', 'The history has no steps yet.');
+  // The arrows reach every item listed, those that cannot be used too, and wrap.
+  const listed = await menu.locator('[role="menuitem"]:visible .open-menu-item-label').allTextContents();
+  expect(listed.length).toBeGreaterThan(5);
+  const reached = [];
+  for (let at = 0; at < listed.length; at++) {
+    reached.push(await focusedLabel());
+    await page.keyboard.press('ArrowDown');
+  }
+  const start = listed.indexOf('Branch map…');
+  expect(reached, 'each listed item in turn').toEqual([...listed.slice(start), ...listed.slice(0, start)]);
+  // Choosing an item that cannot be used does nothing: the menu stays open, on it.
+  await tour.focus();
+  await page.keyboard.press('Enter');
+  await expect(menu).toBeVisible();
+  await expect.poll(focusedLabel).toBe('Play as a tour');
+  await page.keyboard.press('Escape');
+  await expect(menu).toBeHidden();
+  await expect(button).toBeFocused();
+
+  // The first step taken and the menu opened in the same task, before the panel's next frame (a key pressed
+  // while the page is busy): the menu and the buttons say the history as it is, not as it was drawn.
+  const sameTask = await page.evaluate(async step => {
+    const { getActions } = await import('/assets/js/app/actions/index.js');
+    await getActions().dispatch(...step);
+    const undo = document.getElementById('history-undo-btn');
+    const undoNow = { disabled: undo.disabled, label: undo.getAttribute('aria-label') };
+    const more = document.getElementById('history-menu-btn');
+    more.focus();
+    more.click();
+    const item = document.querySelector('#history-menu [data-history-command="tour"]');
+    return {
+      steps: window._cellucidHistories.current().active.steps.size,
+      undo: undoNow,
+      tour: { disabled: item.getAttribute('aria-disabled'), title: item.title },
+      focused: document.activeElement?.closest('[role="menuitem"]')?.dataset.historyCommand ?? document.activeElement?.id ?? null,
+    };
+  }, hide(['beta']));
+  expect(sameTask.steps, 'the opening and the step').toBe(2);
+  expect(sameTask.undo.disabled, 'Undo can undo the step').toBe(false);
+  expect(sameTask.undo.label).toMatch(/^Undo “.+” \(/);
+  expect(sameTask.tour.disabled, `the tour item can be used (${sameTask.tour.title})`).toBeNull();
+  expect(sameTask.focused, 'the menu opens on its first item that can be used').toBe('tour');
+  await expect(menu).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(menu).toBeHidden();
+
+  // A step taken, the sidebar scrolled so the button is out of view, then the button focused and Enter at once
+  // (the browser reveals the focused button; WebKit after the layout the step left): the menu opens and stays.
+  await takeSteps(page, [hide(['alpha'])]);
+  // The button 100 px under the sidebar's lower edge: its nearest box that scrolls, scrolled.
+  const outOfView = await button.evaluate(element => {
+    for (let node = element.parentElement; node !== null; node = node.parentElement) {
+      if (/(auto|scroll)/.test(getComputedStyle(node).overflowY) && node.scrollHeight > node.clientHeight) {
+        node.scrollTop += element.getBoundingClientRect().top - (node.getBoundingClientRect().bottom + 100);
+        break;
+      }
+    }
+    return element.getBoundingClientRect().top > window.innerHeight;
+  });
+  expect(outOfView, 'the button is out of view').toBe(true);
+  await button.focus();
+  await page.keyboard.press('Enter');
+  await expect(menu).toBeVisible();
+  // Past the rendering updates in which a scroll is told (before the frame's callbacks).
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await expect(menu).toBeVisible();
+  await expect.poll(focusedLabel).toBe('Play as a tour');
+  const shown = await button.evaluate(element => {
+    const box = element.getBoundingClientRect();
+    return box.top >= 0 && box.bottom <= window.innerHeight;
+  });
+  expect(shown, 'the button is in view, its menu under it').toBe(true);
+  await page.keyboard.press('Escape');
+  await expect(menu).toBeHidden();
+  expect(errors).toEqual([]);
+});
+
+test('choosing the field the view is colored by again keeps its legend: no element is built again or detached', async ({ page }) => {
+  const errors = observeProductErrors(page);
+  await open(page);
+  await expect(page.locator('#categorical-field option:checked')).toHaveText('cell_type');
+  await expect(page.locator('#legend .legend-item')).toHaveCount(3);
+  await waitForPageAtRest(page);
+  /**
+   * Choose `label` in `select` again, the field the view is colored by: every
+   * element of the legend is marked first, and every one it lets go of is
+   * counted until the page is at rest.
+   */
+  const chooseAgain = async (select, label) => {
+    await page.evaluate(() => {
+      const legend = document.getElementById('legend');
+      for (const element of legend.querySelectorAll('*')) element.dataset.specKept = 'true';
+      window.__specLegendLetGo = 0;
+      window.__specCountLetGo = records => {
+        for (const record of records) window.__specLegendLetGo += [...record.removedNodes].filter(node => node.nodeType === 1).length;
+      };
+      window.__specLegendWatch = new MutationObserver(records => window.__specCountLetGo(records));
+      window.__specLegendWatch.observe(legend, { childList: true, subtree: true });
+    });
+    await page.locator(select).selectOption({ label });
+    await whenActionsDone(page);
+    await waitForPageAtRest(page);
+    return page.evaluate(() => {
+      window.__specCountLetGo(window.__specLegendWatch.takeRecords());
+      window.__specLegendWatch.disconnect();
+      const elements = [...document.querySelectorAll('#legend *')];
+      return { elements: elements.length > 0, unmarked: elements.filter(element => element.dataset.specKept !== 'true').length, letGo: window.__specLegendLetGo };
+    });
+  };
+  expect(await chooseAgain('#categorical-field', 'cell_type'), 'the categorical legend: the same elements, none let go')
+    .toEqual({ elements: true, unmarked: 0, letGo: 0 });
+  // A continuous field, chosen again: its color scale, switches and range stay too.
+  await takeSteps(page, [['color.by', { field: SCORE }]]);
+  await expect(page.locator('#legend .colorbar-gradient')).toBeVisible();
+  await waitForPageAtRest(page);
+  expect(await chooseAgain('#continuous-field', 'score'), 'the continuous legend: the same elements, none let go')
+    .toEqual({ elements: true, unmarked: 0, letGo: 0 });
+  // Another field, then this one again: its legend is built for it.
+  await takeSteps(page, [['color.by', { field: CELL_TYPE }]]);
+  await expect(page.locator('#legend .legend-item')).toHaveCount(3);
+  expect(await page.evaluate(() => document.querySelectorAll('#legend [data-spec-kept]').length), 'built anew after another field').toBe(0);
   expect(errors).toEqual([]);
 });
 

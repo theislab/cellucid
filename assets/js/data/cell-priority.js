@@ -46,7 +46,7 @@
 import { fmix32 } from './cell-identity.js';
 import { DEFAULT_SUBSAMPLE_SEED, seedKey } from './subsample.js';
 import { formatCountOf } from '../utils/format-units.js';
-import { allocateTypedArray } from './sparse-column-index.js';
+import { allocateTypedArray } from '../utils/large-arrays.js';
 
 /** The open cells are in priority order. */
 export const OPEN_ORDER_PRIORITY = Object.freeze({ seed: null, originals: null });

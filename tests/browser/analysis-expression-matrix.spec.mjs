@@ -118,6 +118,21 @@ async function openPanel(page, modeId) {
   return panel;
 }
 
+/**
+ * What the shown result's table in the Expand view says on the row `label`
+ * (the matrix a run read, its method: what the result's one line leaves out).
+ */
+async function tableRow(page, panel, label) {
+  await panel.getByRole('button', { name: /Expand/ }).click();
+  const modal = page.locator('.analysis-modal.open');
+  const row = modal.locator('.analysis-stats-table tr').filter({ has: page.locator('td', { hasText: new RegExp(`^${label}$`) }) });
+  await expect(row).toHaveCount(1);
+  const text = await row.locator('td').nth(1).textContent();
+  await page.keyboard.press('Escape');
+  await expect(modal).toHaveCount(0);
+  return text;
+}
+
 /** Set an analysis's options as its form would, then press Run. */
 async function run(page, panel, modeId, options, runLabel) {
   await page.evaluate(({ modeId, options }) => {
@@ -173,7 +188,7 @@ test('a file with several matrices: each analysis reads the one chosen for it, s
       return { genes: stats.genes, matrix: metadata.matrix, label: metadata.matrixLabel };
     });
     expect(markerRun).toEqual({ genes: GENES, matrix: 'X', label: 'X' });
-    await expect(markers.locator('.analysis-result-line')).toContainText('X');
+    expect(await tableRow(page, markers, 'Expression matrix')).toBe('X');
 
     // DE on the counts layer: its means are the layer's (ten times X's).
     const de = await openPanel(page, 'differential');
@@ -265,7 +280,7 @@ test('a file with several matrices: each analysis reads the one chosen for it, s
     expect(Math.sign(result.row.score)).toBe(Math.sign(mean(a) - mean(b)));
     expect(result.row.pValue).toBeGreaterThanOrEqual(0);
     expect(result.row.pValue).toBeLessThanOrEqual(1);
-    await expect(de.locator('.analysis-result-line')).toContainText('Pseudobulk limma');
+    expect(await tableRow(page, de, 'Method')).toMatch(/^Pseudobulk limma/);
     expect(errors).toEqual([]);
   });
 

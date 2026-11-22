@@ -5,11 +5,12 @@
 // which answers a stopped signal at once; this pins the rule and the helper.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { getEventListeners } from 'node:events';
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { abortListenerCount, abortWaiterCount, awaitWithSignal, onAbort } from '../assets/js/utils/abort.js';
+import { awaitWithSignal, onAbort } from '../assets/js/utils/abort.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const scripts = path.join(root, 'assets', 'js');
@@ -77,7 +78,6 @@ test('onAbort on a signal that has already aborted calls back at once, once, and
   stop();
   assert.deepEqual(calls, ['called'], 'the remover never calls back');
   assert.equal(listeners.size, 0, 'no listener is added to a stopped signal');
-  assert.equal(abortWaiterCount(signal), 0);
   signal.dispatchEvent(new Event('abort'));
   assert.deepEqual(calls, ['called'], 'once');
 });
@@ -93,7 +93,7 @@ test('onAbort on a signal aborted later calls back once, in registration order',
   assert.deepEqual(calls, [1, 2]);
   signal.dispatchEvent(new Event('abort'));
   assert.deepEqual(calls, [1, 2], 'once');
-  assert.equal(abortWaiterCount(signal), 0);
+  assert.equal(getEventListeners(signal, 'abort').length, 0, 'the listener goes with the abort');
 });
 
 test('onAbort removed before the abort never calls back, and leaves no listener', () => {
@@ -103,7 +103,6 @@ test('onAbort removed before the abort never calls back, and leaves no listener'
   assert.equal(listeners.size, 1);
   stop();
   assert.equal(listeners.size, 0);
-  assert.equal(abortListenerCount(signal), 0);
   controller.abort();
   assert.deepEqual(calls, []);
 });
@@ -115,17 +114,15 @@ test('onAbort keeps no callback of settled work on a long-lived signal', () => {
     const stop = onAbort(signal, () => assert.fail('a settled request is never called back'));
     stop();
   }
-  assert.equal(abortWaiterCount(signal), 0);
   assert.equal(listeners.size, 0);
   // Some still waiting: one listener, and each is called back.
   let called = 0;
   const waiting = Array.from({ length: 100 }, () => onAbort(signal, () => called++));
   assert.equal(listeners.size, 1);
-  assert.equal(abortWaiterCount(signal), 100);
   waiting.slice(0, 50).forEach(stop => stop());
   controller.abort();
   assert.equal(called, 50);
-  assert.equal(abortWaiterCount(signal), 0);
+  assert.equal(getEventListeners(signal, 'abort').length, 0);
 });
 
 test('a callback registered while the signal\'s abort is being dispatched is called at once', () => {

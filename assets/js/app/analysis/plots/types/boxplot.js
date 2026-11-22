@@ -6,76 +6,100 @@
  */
 
 import { PlotFactory, PlotRegistry } from '../plot-factory.js';
-import { adoptFiniteNumbers } from '../../shared/number-utils.js';
+import { adoptFiniteNumbers, finiteNumbers } from '../../shared/number-utils.js';
+import { finishEachInSlices } from '../../shared/concurrency-utils.js';
+import { plotlyBoxCalc, plotlyBoxCalcSteps } from '../plotly-box-statistics.js';
 import { getComputeManager } from '../../operations/compute-manager.js';
 import { OperationType } from '../../operations/operations.js';
 
 /**
- * Finite values from which a page's box statistics are computed by an
- * analysis worker. They need every value in ascending order — a linear-time
- * sort, still main-thread work that grows with the page (measured:
- * 37_decisions_analysis.md); below this the hand-off costs more than it
- * saves.
+ * Finite values from which a page's box is computed by an analysis worker.
+ * Below it the page's thread computes it in slices (`plotlyBoxCalcSteps`),
+ * which hold the thread no longer than a slice and one step whatever the
+ * page's size, so the bound decides only where the work runs: under it the
+ * page's share takes about as long as handing the page to a worker and back
+ * (measured: 37_decisions_analysis.md).
  */
-const WORKER_MIN_VALUES = 100_000;
+export const WORKER_MIN_VALUES = 100_000;
 
 /**
- * Box statistics and drawn points already computed, per page-values array and
- * points mode. They depend on nothing else, while the plot is redrawn for every
- * option change. Page-data arrays are never edited once published, and the
- * map holds them weakly.
- * @type {WeakMap<ArrayLike<number>, Map<string, import('../plotly-box-statistics.js').PlotlyBoxSummary>>}
+ * Box calcs already computed, per page-values array: the values in Plotly's
+ * order and the entry its box calc builds from them (`plotlyBoxCalc`). They
+ * depend on the values alone (the points drawn, the notches and the mean are
+ * read from the same entry), while the plot is redrawn for every option
+ * change. Page-data arrays are never edited once published, and the map holds
+ * them weakly.
+ * @type {WeakMap<ArrayLike<number>, import('../plotly-box-statistics.js').PlotlyBoxCalc>}
  */
-const boxSummaryCache = new WeakMap();
+const boxCalcCache = new WeakMap();
 
-/** @returns {Map<string, import('../plotly-box-statistics.js').PlotlyBoxSummary>} */
-function summariesFor(pageValues) {
-  let summaries = boxSummaryCache.get(pageValues);
-  if (summaries === undefined) {
-    summaries = new Map();
-    boxSummaryCache.set(pageValues, summaries);
+/** Keep a page's box calc, unless a run beside this one kept it first. */
+function keepBoxCalc(pageValues, calc) {
+  if (!boxCalcCache.has(pageValues)) boxCalcCache.set(pageValues, calc);
+}
+
+/**
+ * The box calc of a page's finite values, computed on this thread unless
+ * `ensureBoxCalcs` already computed it.
+ * @param {ArrayLike<number>} pageValues - A page's `values`, as published
+ * @returns {import('../plotly-box-statistics.js').PlotlyBoxCalc}
+ */
+function boxCalcOf(pageValues) {
+  let calc = boxCalcCache.get(pageValues);
+  if (calc === undefined) {
+    calc = plotlyBoxCalc(finiteNumbers(pageValues));
+    boxCalcCache.set(pageValues, calc);
   }
-  return summaries;
-}
-
-/** The points mode a box hands Plotly precomputed, or null for a raw box. */
-function precomputedPointsMode(options) {
-  if (options.notched || options.showPoints === 'none') return null;
-  return options.showPoints === 'all' ? 'all' : 'outliers';
+  return calc;
 }
 
 /**
- * Compute the box statistics of every large page on the analysis workers
- * before the plot is drawn. Each is the same `plotlyBoxSummary` wherever it
- * runs, so the drawn box is identical to one computed on this thread.
+ * A page's box calc as steps: its finite values (one pass, one step), then
+ * their calc; null for a page with no finite value.
+ * @param {ArrayLike<number>} pageValues
+ * @returns {import('../../shared/concurrency-utils.js').Steps<import('../plotly-box-statistics.js').PlotlyBoxCalc|null>}
+ */
+function* pageBoxCalcSteps(pageValues) {
+  const finite = finiteNumbers(pageValues);
+  yield;
+  return finite.length === 0 ? null : yield* plotlyBoxCalcSteps(finite);
+}
+
+/**
+ * Compute every page's box before the plot is drawn: a large page's on the
+ * analysis workers, the rest here in slices of one series, the page's thread
+ * handed back before the first slice (the task that asked for the plot may
+ * have run long already) and before the draw. Each is the same
+ * `plotlyBoxCalcSteps` wherever it runs.
  *
  * @param {Object[]} pageData
- * @param {Object} options
- * @param {AbortSignal|null} [signal] - Cancels the worker tasks
+ * @param {AbortSignal|null} [signal] - Cancels the worker tasks and the slices
  */
-async function ensureBoxSummaries(pageData, options, signal = null) {
-  const mode = precomputedPointsMode(options);
-  if (mode === null) return;
-  const work = [];
-  for (const pd of pageData) {
-    const summaries = summariesFor(pd.values);
-    if (summaries.has(mode) || pd.values.length < WORKER_MIN_VALUES) continue;
-    work.push({ pd, summaries });
-  }
-  if (work.length === 0) return;
-  const manager = getComputeManager();
-  await manager.init();
-  await Promise.all(work.map(async ({ pd, summaries }) => {
+async function ensureBoxCalcs(pageData, signal = null) {
+  const pending = pageData.filter(pd => !boxCalcCache.has(pd.values));
+  const small = pending.filter(pd => pd.values.length < WORKER_MIN_VALUES);
+  const large = pending.filter(pd => pd.values.length >= WORKER_MIN_VALUES);
+  const calcApart = async pd => {
+    const manager = getComputeManager();
+    await manager.init();
     // The worker filters the page too and hands back its finite values, so
     // this thread never scans it.
-    const { summary, finiteCount, finite } = await manager.execute(
+    const { calc, finiteCount, finite } = await manager.execute(
       OperationType.COMPUTE_BOX_STATISTICS,
-      { values: ArrayBuffer.isView(pd.values) ? pd.values : Float64Array.from(pd.values), points: mode },
+      { values: ArrayBuffer.isView(pd.values) ? pd.values : Float64Array.from(pd.values) },
       { transfer: !ArrayBuffer.isView(pd.values), signal }
     );
     adoptFiniteNumbers(pd.values, finiteCount, finite);
-    if (summary !== null && !summaries.has(mode)) summaries.set(mode, summary);
-  }));
+    if (calc !== null) keepBoxCalc(pd.values, calc);
+  };
+  // The workers compute the large pages while this thread computes the rest.
+  await Promise.all([
+    finishEachInSlices(small, pd => pageBoxCalcSteps(pd.values), { isDone: pd => boxCalcCache.has(pd.values), signal })
+      .then(calcs => small.forEach((pd, index) => {
+        if (calcs[index] != null) keepBoxCalc(pd.values, calcs[index]);
+      })),
+    ...large.map(calcApart)
+  ]);
 }
 
 const boxplotDefinition = {
@@ -151,13 +175,13 @@ const boxplotDefinition = {
       layoutEngine,
       filterNumeric: true,
       minValues: 1,
-      traceBuilder: (pd, color, i, opts) => {
-        const mode = precomputedPointsMode(opts);
-        const boxSummary = mode === null
-          ? null
-          : boxSummaryCache.get(pageData[i].values)?.get(mode) ?? null;
-        return PlotFactory.buildDistributionTrace({ type: 'box', pd, color, options: opts, boxSummary });
-      }
+      traceBuilder: (pd, color, i, opts) => PlotFactory.buildDistributionTrace({
+        type: 'box',
+        pd,
+        color,
+        options: opts,
+        boxCalc: boxCalcOf(pageData[i].values)
+      })
     });
   },
 
@@ -169,16 +193,16 @@ const boxplotDefinition = {
   },
 
   /**
-   * `run.signal` (the detailed analysis's job) cancels the worker tasks the
-   * plot computes its statistics with; nothing partial is kept.
+   * `run.signal` (the detailed analysis's job) cancels the worker tasks and
+   * the slices the plot computes its statistics with; nothing partial is kept.
    */
   async render(pageData, options, container, layoutEngine, run = {}) {
-    await ensureBoxSummaries(pageData, options, run.signal ?? null);
+    await ensureBoxCalcs(pageData, run.signal ?? null);
     return PlotFactory.render({ definition: this, pageData, options, container, layoutEngine });
   },
 
   async update(figure, pageData, options, layoutEngine) {
-    await ensureBoxSummaries(pageData, options);
+    await ensureBoxCalcs(pageData);
     return PlotFactory.update({ definition: this, figure, pageData, options, layoutEngine });
   },
 

@@ -33,6 +33,7 @@ import { createRunTunerFor, runGeneStream, taskGenes } from '../shared/gene-stre
 import { runScale, taskTransform } from '../operations/task-values.js';
 import { isCategoricalCodes, missingCategoryCode } from '../../../data/categorical-storage-contract.js';
 import { P_CONVENTIONS, TEST_METHODS } from '../operations/gene-statistics.js';
+import { SCANPY_CORRECTIONS } from '../shared/rank-genes-groups.js';
 import { formatCount, formatCountOf } from '../../../utils/format-units.js';
 import { abortReason, onAbort, throwIfAborted } from '../../../utils/abort.js';
 
@@ -109,7 +110,6 @@ async function acquireMarkerContextLease(signal) {
   return release;
 }
 
-const CORRECTIONS = Object.freeze(['bh', 'bonferroni']);
 /**
  * The id of a marker run's cell factors in the workers (its values
  * normalized, `operations/task-values.js`): one marker run holds the workers at
@@ -218,8 +218,8 @@ export class MarkerDiscoveryEngine {
     if (!P_CONVENTIONS.includes(pConvention)) {
       throw new RangeError(`[MarkerDiscoveryEngine] pConvention must be one of ${P_CONVENTIONS.join(', ')}`);
     }
-    if (!CORRECTIONS.includes(correction)) {
-      throw new RangeError('[MarkerDiscoveryEngine] correction must be bh or bonferroni');
+    if (typeof correction !== 'string' || !Object.hasOwn(SCANPY_CORRECTIONS, correction)) {
+      throw new RangeError(`[MarkerDiscoveryEngine] correction must be one of ${Object.keys(SCANPY_CORRECTIONS).join(', ')}`);
     }
     if (foldChange === null || typeof foldChange !== 'object' || !['stored', 'log1p'].includes(foldChange.mode)) {
       throw new TypeError('[MarkerDiscoveryEngine] foldChange must name a mode, stored or log1p');

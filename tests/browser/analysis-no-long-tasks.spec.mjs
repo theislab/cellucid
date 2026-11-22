@@ -1,13 +1,30 @@
 /**
  * The analysis engine keeps the page responsive: a marker genes run and a
  * differential expression over every gene of a 20 000-cell dataset never
- * block the main thread, the dataset's first gene read included. Chromium
- * reports long tasks (over 50 ms) directly. Firefox and WebKit have no long
- * task API and are held to the same bound by probes, each a main-thread task
- * of its own kind: a zero-delay timer re-armed from itself, the animation
- * frames, and the messages of a worker that posts every 4 ms. A task that
- * holds the main thread holds every probe, so the longest time in which no
- * probe ran at all is never less than the longest task.
+ * block the main thread, the dataset's first gene read included; nor does the
+ * density plot of a continuous field at the most it leaves to the page's
+ * thread, which sums it in slices: a kernel sum one point under
+ * `PARALLEL_MIN_KERNEL_TERMS`, drawn alone and then over four pages at once,
+ * and a page one value under `WORKER_MIN_VALUES` holding as many distinct
+ * values as the support tabulates; nor do the box and the violin plots at
+ * their bounds (a page one value under each one's `WORKER_MIN_VALUES`, which
+ * the page's thread computes in slices, and one at it, which the workers
+ * compute; a violin's grid summed by the workers, and one of a few dozen runs
+ * of equal values summed on the page's thread), with a notched box and one
+ * without points among them, and a box without points of a million values. Every box and violin is
+ * drawn from statistics computed before the draw (Plotly's own calc never
+ * runs over the values: its calcdata carries the values as one array). The
+ * sizes are read from the modules, so the run follows the bounds wherever
+ * they are set. Every engine is held to the bound
+ * (50 ms) by probes, each a main-thread task of its own kind: a zero-delay
+ * timer re-armed from itself, the animation frames, and the messages of a
+ * worker that posts every 4 ms. A task that holds the main thread holds every
+ * probe, so the longest time in which no probe ran at all is never less than
+ * the longest task. Chromium also reports long tasks directly, and none is
+ * allowed either; but its long task API does not report every hold: work
+ * that runs on from a frame callback (a run's first steps may, as its last
+ * probe to start is often the frame) is in no task the API reports, while
+ * the probes see it.
  *
  * Not one probe alone. A frame also waits for the compositor, which is not
  * the main thread: Linux WebKit composites in software, and there frames
@@ -30,11 +47,13 @@
  * (measured: 38_decisions_testing_and_hosted_runners.md).
  *
  * The run starts once the scene is quiet (`sceneQuietness`, and the same
- * test in `unattached.html`), and draws no frame of its own. On Linux WebKit
- * a frame holds the main thread about as long as the frame gap above, so a
- * run started while the viewer still owed the frames of the dataset's
- * opening (its studio fade and settle frames) would measure one of them,
- * while the run itself draws nothing and changes no DOM.
+ * test in `unattached.html`), and the viewer draws no frame during it. On
+ * Linux WebKit a frame holds the main thread about as long as the frame gap
+ * above, so a run started while the viewer still owed the frames of the
+ * dataset's opening (its studio fade and settle frames) would measure one of
+ * them, while the run itself draws nothing in the viewer: the marker and
+ * differential runs change no DOM, and the density run draws its plot in a
+ * host off the screen.
  */
 import { writeFileSync } from 'node:fs';
 
@@ -45,11 +64,66 @@ import { dismissWelcome } from './helpers/welcome.mjs';
 import { waitForDatasetReady } from './helpers/dataset-ready.mjs';
 import { QUIET_WINDOW_MS, sceneQuietness } from './helpers/frame-scheduling.mjs';
 import { reportFromUnattachedWebKit } from './helpers/unattached-webkit.mjs';
+import { PARALLEL_MIN_KERNEL_TERMS, WORKER_MIN_VALUES } from '../../assets/js/app/analysis/plots/types/densityplot.js';
+import { DENSITY_CURVE_POINTS } from '../../assets/js/app/analysis/plots/density-curve.js';
+import { MAX_TABULATED_DISTINCT_VALUES } from '../../assets/js/app/analysis/operations/math-utils.js';
+import { WORKER_MIN_VALUES as BOX_WORKER_MIN_VALUES } from '../../assets/js/app/analysis/plots/types/boxplot.js';
+import { WORKER_MIN_VALUES as VIOLIN_WORKER_MIN_VALUES } from '../../assets/js/app/analysis/plots/types/violinplot.js';
 
 const DATASET = 'analysis-responsive';
 const CELLS = 20_000;
 const GROUPS = Array.from({ length: 8 }, (_, group) => `cluster ${group}`);
 const GENES = Array.from({ length: 200 }, (_, gene) => `GENE${gene}`);
+/**
+ * The density's dataset: one value of `score` a cell, every one distinct, so
+ * the plot sums the kernel over every value: at the curve's points, one
+ * point's worth of terms under `PARALLEL_MIN_KERNEL_TERMS`.
+ */
+const DENSITY_DATASET = 'analysis-density';
+const DENSITY_CELLS = Math.ceil(PARALLEL_MIN_KERNEL_TERMS / DENSITY_CURVE_POINTS) - 1;
+/**
+ * The page the plot plans on the page's thread at its largest: one value
+ * under `WORKER_MIN_VALUES`, holding as many distinct values as the support
+ * tabulates (its kernel sum then over those).
+ */
+const PLANNED_VALUES = WORKER_MIN_VALUES - 1;
+const PLANNED_DISTINCT = MAX_TABULATED_DISTINCT_VALUES;
+/** Where each flow runs. */
+const FLOW_DATASETS = {
+  markers: { dataset: DATASET, cells: CELLS },
+  differential: { dataset: DATASET, cells: CELLS },
+  density: { dataset: DENSITY_DATASET, cells: DENSITY_CELLS },
+  box: { dataset: DENSITY_DATASET, cells: DENSITY_CELLS },
+  violin: { dataset: DENSITY_DATASET, cells: DENSITY_CELLS },
+};
+/** The values of the box without points that the workers compute at the largest the flow draws. */
+const MILLION_VALUES = 1_000_000;
+/** Distinct values of the violin page whose grid the page's thread sums: its kernel terms stay far under the workers' bound. */
+const VIOLIN_PAGE_SUMMED_DISTINCT = 64;
+/**
+ * What each flow draws, read from the modules above: the density's planned
+ * page, and each distribution plot's pages (its values, how many distinct
+ * values they cycle through if not every one is distinct, its options, and
+ * whether the workers take part).
+ */
+const FLOW_SIZES = Object.freeze({
+  density: { plannedValues: PLANNED_VALUES, plannedDistinct: PLANNED_DISTINCT },
+  box: [
+    { values: BOX_WORKER_MIN_VALUES - 1, options: {}, workers: false },
+    { values: BOX_WORKER_MIN_VALUES - 1, options: { notched: true }, workers: false },
+    { values: BOX_WORKER_MIN_VALUES - 1, options: { showPoints: 'none' }, workers: false },
+    { values: BOX_WORKER_MIN_VALUES, options: { showPoints: 'all' }, workers: true },
+    { values: MILLION_VALUES, options: { showPoints: 'none' }, workers: true },
+  ],
+  violin: [
+    // Planned on the page's thread; its grid over every value, summed by the workers.
+    { values: VIOLIN_WORKER_MIN_VALUES - 1, options: {}, workers: true },
+    // Planned and summed on the page's thread.
+    { values: VIOLIN_WORKER_MIN_VALUES - 1, distinct: VIOLIN_PAGE_SUMMED_DISTINCT, options: { showPoints: 'outliers' }, workers: false },
+    // Planned and summed by the workers.
+    { values: VIOLIN_WORKER_MIN_VALUES, options: {}, workers: true },
+  ],
+});
 /** A long task, as the Long Tasks API counts one. */
 const MAIN_THREAD_BUDGET_MS = 50;
 /** How long each step of opening the dataset may take (Playwright's waits use the same). */
@@ -82,13 +156,40 @@ function fixture() {
   });
 }
 
+/**
+ * A continuous field of distinct values (an obs column, as a QC metric or a
+ * score is) over `DENSITY_CELLS` cells, spread so that most kernel terms take
+ * the exponential's full reduction rather than underflowing to 0.
+ */
+function densityFixture() {
+  // Cell i holds (7919 i mod n) / 100: every value distinct, as 7919 is prime and no factor of n.
+  if (DENSITY_CELLS % 7919 === 0) throw new RangeError(`the density fixture's ${DENSITY_CELLS} cells repeat a value`);
+  const score = Float32Array.from({ length: DENSITY_CELLS }, (_, cell) => ((cell * 7919) % DENSITY_CELLS) / 100);
+  return anndataZarrZip({
+    cells: DENSITY_CELLS,
+    genes: ['GENE0'],
+    X: new Float32Array(DENSITY_CELLS),
+    obs: { score },
+    obsm: {
+      X_umap: { data: Float32Array.from({ length: DENSITY_CELLS * 2 }, (_, i) => Math.sin(i * 0.37) * 4), columns: 2 },
+    },
+    uns: { cellucid: { schema: 1, id: DENSITY_DATASET, name: 'Density responsiveness fixture' } },
+  });
+}
+
 let served = null;
 
 test.beforeAll(() => {
   const file = `${DATASET}.zarr.zip`;
+  const densityFile = `${DENSITY_DATASET}.zarr.zip`;
   served = writeServedFixture(DATASET, {
-    'datasets.json': JSON.stringify({ schema: 2, default: DATASET, datasets: [{ id: DATASET, path: file }] }),
+    'datasets.json': JSON.stringify({
+      schema: 2,
+      default: DATASET,
+      datasets: [{ id: DATASET, path: file }, { id: DENSITY_DATASET, path: densityFile }],
+    }),
     [file]: fixture(),
+    [densityFile]: densityFixture(),
     'unattached.html': unattachedPage(),
     'measure.js': `window.runFlowMeasured = ${runFlowMeasured.toString()};\n`,
   });
@@ -202,8 +303,67 @@ async function holdEvidence(result, network = { requests: [], workers: [] }) {
  * The page's side of a measured run: `flowName` run in the app's window,
  * with the probes beside it. Self-contained, so it runs as its source too.
  */
-async function runFlowMeasured({ flowName, budget, reportedGap }) {
+async function runFlowMeasured({ flowName, budget, reportedGap, sizes }) {
+  const densitySizes = sizes.density;
   const cm = window._comparisonModule;
+  // What the density flow needs before it is measured: a host to draw in,
+  // off the screen so the viewer's layout does not change, and the plotting
+  // library with its first plot drawn. The first plot a person draws loads
+  // the library and sets it up once, whatever it draws; that is the
+  // library's cost, not the density's.
+  let host = null;
+  // The spec's own work (its synthetic pages, removing a drawn plot) runs
+  // before the run or in a task of its own, never in one of the app's.
+  const ownTask = () => new Promise(resolve => setTimeout(resolve, 0));
+  let plannedValues = null;
+  if (flowName === 'density') {
+    const { loadPlotly } = await import('/assets/js/app/analysis/plots/plotly-loader.js');
+    const { default: density } = await import('/assets/js/app/analysis/plots/types/densityplot.js');
+    await loadPlotly();
+    host = document.createElement('div');
+    host.style.cssText = 'position: fixed; left: -10000px; top: 0; width: 640px; height: 420px;';
+    document.body.append(host);
+    const values = Float32Array.from({ length: 64 }, (_, index) => index);
+    const first = { pageId: 'first', pageName: 'First', values, cellCount: values.length, variableInfo: { key: 'first', name: 'First', kind: 'continuous' } };
+    await density.render([first], { ...density.defaultOptions }, host, null);
+    window.Plotly.purge(host);
+    // The largest page planned on the page's thread: its values cycle
+    // through the distinct values the support tabulates.
+    plannedValues = Float32Array.from({ length: densitySizes.plannedValues }, (_, cell) => (cell % densitySizes.plannedDistinct) / 64);
+  }
+  // A distribution plot's pages, each its own array (a plot keeps what it
+  // computed per values array): continuous values with tails on both sides,
+  // so each box has outliers.
+  let distribution = null;
+  if (flowName === 'box' || flowName === 'violin') {
+    const { loadPlotly } = await import('/assets/js/app/analysis/plots/plotly-loader.js');
+    const { default: plot } = await import(`/assets/js/app/analysis/plots/types/${flowName}plot.js`);
+    await loadPlotly();
+    host = document.createElement('div');
+    host.style.cssText = 'position: fixed; left: -10000px; top: 0; width: 640px; height: 420px;';
+    document.body.append(host);
+    let seed = 2026;
+    const random = () => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    const valuesOf = (count, distinct = null) => Float32Array.from({ length: count }, (_, cell) => {
+      if (distinct !== null) return (cell % distinct) / 8;
+      const normal = Math.sqrt(-2 * Math.log(Math.max(random(), 1e-12))) * Math.cos(2 * Math.PI * random());
+      return Math.fround(normal * (random() < 0.02 ? 6 : 1) + 3);
+    });
+    const variableInfo = { key: 'score', name: 'score', kind: 'continuous' };
+    const first = valuesOf(64);
+    await plot.render([{ pageId: 'first', pageName: 'First', values: first, cellCount: first.length, variableInfo }], { ...plot.defaultOptions }, host, null);
+    window.Plotly.purge(host);
+    distribution = {
+      plot,
+      pages: sizes[flowName].map(({ values, distinct, options, workers }, index) => {
+        const pageValues = valuesOf(values, distinct ?? null);
+        return { page: { pageId: `p${index}`, pageName: `Page ${index + 1}`, values: pageValues, cellCount: values, variableInfo }, options, workers };
+      }),
+    };
+  }
   const longTaskEntries = [];
   let observer = null;
   if (PerformanceObserver.supportedEntryTypes?.includes('longtask')) {
@@ -214,13 +374,17 @@ async function runFlowMeasured({ flowName, budget, reportedGap }) {
   }
   let running = true;
   let startedAt = performance.now();
-  // The viewer's draw calls during the run: a run draws no frame.
+  // The viewer's draw calls during the run, the context's and `WEBGL_multi_draw`'s as `helpers/frame-scheduling.mjs` counts them: a run draws no frame.
   const gl = window._cellucidViewer.getGLContext();
   let draws = 0;
-  const drawNames = ['drawArrays', 'drawElements', 'drawArraysInstanced', 'drawElementsInstanced'];
-  for (const name of drawNames) {
-    const original = gl[name];
-    gl[name] = function countedDraw(...args) {
+  const multiDraw = gl.getExtension('WEBGL_multi_draw');
+  const countedDraws = [
+    ...['drawArrays', 'drawElements', 'drawArraysInstanced', 'drawElementsInstanced'].map(name => [gl, name]),
+    ...(multiDraw === null ? [] : ['multiDrawArraysWEBGL', 'multiDrawElementsWEBGL', 'multiDrawArraysInstancedWEBGL', 'multiDrawElementsInstancedWEBGL'].map(name => [multiDraw, name])),
+  ];
+  for (const [owner, name] of countedDraws) {
+    const original = owner[name];
+    owner[name] = function countedDraw(...args) {
       draws += 1;
       return Reflect.apply(original, this, args);
     };
@@ -308,7 +472,8 @@ async function runFlowMeasured({ flowName, budget, reportedGap }) {
   draws = 0;
   longTaskEntries.length = 0;
 
-  let genes = 0;
+  // What the run covered, as the test checks it.
+  let covered = {};
   try {
     if (flowName === 'markers') {
       const { GenesPanelController } = await import('/assets/js/app/analysis/genes-panel/genes-panel-controller.js');
@@ -317,9 +482,98 @@ async function runFlowMeasured({ flowName, budget, reportedGap }) {
       try {
         const options = MARKER_OPTIONS.withDefaults({ groupBy: 'cluster' }, { categoricalFields: [{ key: 'cluster' }] });
         const run = await controller.runAnalysis({ options });
-        genes = run.metadata.geneCount;
+        covered = { genes: run.metadata.geneCount };
       } finally {
         controller.close();
+      }
+    } else if (distribution !== null) {
+      // Each page drawn alone, as the detailed analysis draws one, with the
+      // workers' tasks counted: each part of a page's work under its bound
+      // runs on the page's thread, at it or over it on the workers.
+      const { getComputeManager } = await import('/assets/js/app/analysis/operations/compute-manager.js');
+      const manager = getComputeManager();
+      const execute = manager.execute;
+      let workerTasks = 0;
+      manager.execute = function countedExecute(operation, ...rest) {
+        workerTasks += 1;
+        return Reflect.apply(execute, this, [operation, ...rest]);
+      };
+      const drawn = [];
+      try {
+        for (const { page, options, workers } of distribution.pages) {
+          const before = workerTasks;
+          await distribution.plot.render([page], { ...distribution.plot.defaultOptions, ...options }, host, null);
+          // Drawn from statistics computed before the draw: Plotly's calc
+          // took the entry it was handed, which carries the values as one
+          // array, instead of a point record per value.
+          const precomputed = host.calcdata.length === 1 && host.calcdata[0][0]._vals?.length === page.values.length;
+          drawn.push({ values: page.values.length, workers, workerTasks: workerTasks - before, precomputed });
+          await ownTask();
+          window.Plotly.purge(host);
+          await ownTask();
+        }
+      } finally {
+        delete manager.execute;
+      }
+      covered = { drawn };
+    } else if (flowName === 'density') {
+      // As the detailed analysis draws it: the page's values read through the
+      // data layer, drawn by the density plot. Every cell is the rest of the
+      // dataset's first page, which holds none.
+      const { createRestOfPageId } = await import('/assets/js/app/analysis/shared/page-derivation-utils.js');
+      const densityPlot = await import('/assets/js/app/analysis/plots/types/densityplot.js');
+      const { getComputeManager } = await import('/assets/js/app/analysis/operations/compute-manager.js');
+      const manager = getComputeManager();
+      const execute = manager.execute;
+      let workerTasks = 0;
+      manager.execute = function countedExecute(operation, ...rest) {
+        if (operation === 'COMPUTE_KERNEL_DENSITY' || operation === 'COMPUTE_DENSITY_PLAN') workerTasks += 1;
+        return Reflect.apply(execute, this, [operation, ...rest]);
+      };
+      try {
+        const [first] = cm.dataLayer.getPages();
+        const [page] = await cm.dataLayer.getDataForPages({
+          type: 'continuous_obs',
+          variableKey: 'score',
+          pageIds: [createRestOfPageId(first.id)],
+          silent: true,
+        });
+        const options = { ...densityPlot.default.defaultOptions };
+        await densityPlot.default.render([page], options, host, null);
+        const points = host.data[0].x.length;
+        await ownTask();
+        window.Plotly.purge(host);
+        await ownTask();
+        // Four pages over one another, each its own array: none has a curve yet.
+        const overlay = Array.from({ length: 4 }, (_, index) => ({
+          ...page,
+          pageId: `${page.pageId}-${index}`,
+          pageName: `Page ${index + 1}`,
+          values: page.values.slice(),
+        }));
+        await ownTask();
+        await densityPlot.default.render(overlay, options, host, null);
+        const traces = host.data.length;
+        await ownTask();
+        window.Plotly.purge(host);
+        await ownTask();
+        const planned = { ...page, pageId: `${page.pageId}-planned`, pageName: 'Planned', values: plannedValues, cellCount: plannedValues.length };
+        await densityPlot.default.render([planned], options, host, null);
+        const plannedPoints = host.data[0].x.length;
+        await ownTask();
+        window.Plotly.purge(host);
+        covered = {
+          values: page.values.length,
+          points,
+          traces,
+          plannedValues: plannedValues.length,
+          plannedPoints,
+          bound: densityPlot.PARALLEL_MIN_KERNEL_TERMS,
+          workerBound: densityPlot.WORKER_MIN_VALUES,
+          workerTasks,
+        };
+      } finally {
+        delete manager.execute;
       }
     } else {
       const codes = (await cm.dataLayer.ensureObsFieldLoaded('cluster', { silent: true })).codes;
@@ -329,17 +583,18 @@ async function runFlowMeasured({ flowName, budget, reportedGap }) {
         groupB: { name: 'cluster 1', cells: cellsOf(1) },
         method: 'wilcox',
       });
-      genes = result.summary.genesTested;
+      covered = { genes: result.summary.genesTested };
     }
     // A hold that ends the run has no probe after it: the run's end is one.
     for (const kind of Object.keys(probes)) probeRan(kind);
   } finally {
     running = false;
+    host?.remove();
     window.Worker = PageWorker;
     for (const name of consoleNames) console[name] = consoleMethods[name];
     pinger.terminate();
     observer?.disconnect();
-    for (const name of drawNames) delete gl[name];
+    for (const [owner, name] of countedDraws) delete owner[name];
   }
   const runMs = performance.now() - startedAt;
   // Every time in which no probe ran for longer than `reportedGap`, when
@@ -357,7 +612,7 @@ async function runFlowMeasured({ flowName, budget, reportedGap }) {
     if (gap > reportedGap) holds.push({ atMs: fromStart(ran[index - 1]), ms: Math.round(gap), endedBy: ranKinds[index] });
   }
   const summary = {
-    genes,
+    ...covered,
     longTasks: longTaskEntries.map(entry => Math.round(entry.ms)),
     measuredLongTasks: observer !== null,
     heldMs: Math.round(heldMs),
@@ -392,17 +647,17 @@ async function runFlowMeasured({ flowName, budget, reportedGap }) {
 /** Run `flow` in the page while measuring how long the main thread was held. */
 async function measure(page, flow) {
   const nodeBefore = Date.now();
-  const result = await page.evaluate(runFlowMeasured, { flowName: flow, budget: MAIN_THREAD_BUDGET_MS, reportedGap: REPORTED_GAP_MS });
+  const result = await page.evaluate(runFlowMeasured, { flowName: flow, budget: MAIN_THREAD_BUDGET_MS, reportedGap: REPORTED_GAP_MS, sizes: FLOW_SIZES });
   result.clock.nodeBeforeMs = nodeBefore;
   return result;
 }
 
-/** Open the served dataset and wait until its scene is quiet. */
-async function openDataset(page) {
-  await page.goto(`/?sampleCatalog=${encodeURIComponent(served.root)}&dataset=${DATASET}`, { waitUntil: 'domcontentloaded' });
+/** Open one of the served datasets and wait until its scene is quiet. */
+async function openDataset(page, { dataset, cells }) {
+  await page.goto(`/?sampleCatalog=${encodeURIComponent(served.root)}&dataset=${dataset}`, { waitUntil: 'domcontentloaded' });
   await dismissWelcome(page);
   // The runs name genes through the data layer: once they are read.
-  await waitForDatasetReady(page, CELLS, { timeout: OPENING_TIMEOUT_MS });
+  await waitForDatasetReady(page, cells, { timeout: OPENING_TIMEOUT_MS });
   // The frames the opening owes are drawn before the run, not during it.
   await expect.poll(() => sceneQuietness(page), { timeout: OPENING_TIMEOUT_MS }).toBe('quiet');
 }
@@ -434,22 +689,26 @@ async function until(check, what) {
 /** The viewer's draw calls over the quiet window, as sceneQuietness counts them. */
 async function drawsDuringQuietWindow(app) {
   const gl = app._cellucidViewer.getGLContext();
-  const names = ['drawArrays', 'drawElements', 'drawArraysInstanced', 'drawElementsInstanced'];
+  const multiDraw = gl.getExtension('WEBGL_multi_draw');
+  const counted = [
+    ...['drawArrays', 'drawElements', 'drawArraysInstanced', 'drawElementsInstanced'].map(name => [gl, name]),
+    ...(multiDraw === null ? [] : ['multiDrawArraysWEBGL', 'multiDrawElementsWEBGL', 'multiDrawArraysInstancedWEBGL', 'multiDrawElementsInstancedWEBGL'].map(name => [multiDraw, name])),
+  ];
   let draws = 0;
-  for (const name of names) {
-    const original = gl[name];
-    gl[name] = function countedDraw(...args) {
+  for (const [owner, name] of counted) {
+    const original = owner[name];
+    owner[name] = function countedDraw(...args) {
       draws += 1;
       return Reflect.apply(original, this, args);
     };
   }
   await sleep(${QUIET_WINDOW_MS});
-  for (const name of names) delete gl[name];
+  for (const [owner, name] of counted) delete owner[name];
   return draws;
 }
 async function measured() {
   const frame = document.createElement('iframe');
-  frame.src = '/?sampleCatalog=' + encodeURIComponent(new URL('./', location.href).href) + '&dataset=${DATASET}';
+  frame.src = '/?sampleCatalog=' + encodeURIComponent(new URL('./', location.href).href) + '&dataset=' + encodeURIComponent(query.get('dataset'));
   document.body.append(frame);
   const app = await until(() => frame.contentWindow?.document.getElementById('welcome-modal') && frame.contentWindow, 'the app did not start');
   const modal = app.document.getElementById('welcome-modal');
@@ -459,7 +718,7 @@ async function measured() {
   // only on the browser's own).
   app.document.getElementById('welcome-start-btn').click();
   await until(() => !welcomeShown(), 'Start exploring did not close the welcome');
-  await until(() => app._comparisonModule?.state?.pointCount === ${CELLS}, 'the dataset did not open');
+  await until(() => app._comparisonModule?.state?.pointCount === Number(query.get('cells')), 'the dataset did not open');
   // The runs name genes through the data layer: once they are read.
   await app._comparisonModule.state.whenGenesListed();
   // The frames the opening owes are drawn before the run, not during it.
@@ -472,7 +731,7 @@ async function measured() {
   script.src = new URL('measure.js', location.href).href;
   app.document.head.append(script);
   const runFlowMeasured = await until(() => app.runFlowMeasured, 'measure.js did not load');
-  return runFlowMeasured({ flowName: query.get('flow'), budget: ${MAIN_THREAD_BUDGET_MS}, reportedGap: ${REPORTED_GAP_MS} });
+  return runFlowMeasured({ flowName: query.get('flow'), budget: ${MAIN_THREAD_BUDGET_MS}, reportedGap: ${REPORTED_GAP_MS}, sizes: ${JSON.stringify(FLOW_SIZES)} });
 }
 measured().then(
   result => ({ result }),
@@ -489,6 +748,8 @@ measured().then(
 async function measureUnattached(flow) {
   const page = new URL('unattached.html', served.root);
   page.searchParams.set('flow', flow);
+  page.searchParams.set('dataset', FLOW_DATASETS[flow].dataset);
+  page.searchParams.set('cells', String(FLOW_DATASETS[flow].cells));
   const { result, browserOutput } = await reportFromUnattachedWebKit(report => {
     page.searchParams.set('report', report);
     return page.href;
@@ -499,8 +760,53 @@ async function measureUnattached(flow) {
   return reported.result;
 }
 
-for (const flow of ['markers', 'differential']) {
-  test(`a ${flow} run over every gene never holds the main thread`, async ({ page, browserName }, testInfo) => {
+/**
+ * Whether a distribution plot drew every page it was given, each from
+ * precomputed statistics, and the workers took part exactly where the page's
+ * sizes say.
+ */
+function coveredDistribution(flow, summary) {
+  const pages = FLOW_SIZES[flow];
+  return Array.isArray(summary.drawn) && summary.drawn.length === pages.length && summary.drawn.every((drawn, index) => (
+    drawn.values === pages[index].values
+    && drawn.precomputed === true
+    && (drawn.workerTasks > 0) === pages[index].workers
+  ));
+}
+
+/**
+ * What each flow must have covered: every gene, the density's pages at the
+ * bounds the page's own module holds, summed on the page's thread (no worker
+ * task) and drawn: the kernel's alone and as four pages, then the planned
+ * one; or each distribution plot's pages (`coveredDistribution`).
+ */
+const COVERED = {
+  box: summary => coveredDistribution('box', summary),
+  violin: summary => coveredDistribution('violin', summary),
+  markers: summary => summary.genes === GENES.length,
+  differential: summary => summary.genes === GENES.length,
+  density: summary => (
+    summary.values === DENSITY_CELLS
+    && summary.workerTasks === 0
+    && summary.traces === 4
+    && summary.bound === PARALLEL_MIN_KERNEL_TERMS
+    && summary.workerBound === WORKER_MIN_VALUES
+    && summary.points === DENSITY_CURVE_POINTS
+    && summary.plannedPoints === DENSITY_CURVE_POINTS
+    && summary.plannedValues === PLANNED_VALUES
+  ),
+};
+
+const TITLES = {
+  markers: 'a markers run over every gene never holds the main thread',
+  differential: 'a differential run over every gene never holds the main thread',
+  density: 'the density of a continuous field at the most the page\'s thread sums never holds the main thread',
+  box: 'box plots at their bound, notched, without points, and of a million values never hold the main thread',
+  violin: 'violin plots at their bound never hold the main thread',
+};
+
+for (const flow of ['markers', 'differential', 'density', 'box', 'violin']) {
+  test(TITLES[flow], async ({ page, browserName }, testInfo) => {
     test.setTimeout(OPENING_TIMEOUT_MS * 4);
     let result;
     let network;
@@ -508,27 +814,26 @@ for (const flow of ['markers', 'differential']) {
       result = await measureUnattached(flow);
     } else {
       network = recordNetwork(page);
-      await openDataset(page);
+      await openDataset(page, FLOW_DATASETS[flow]);
       result = await measure(page, flow);
     }
     const summary = result.summary;
-    const held = summary.measuredLongTasks ? summary.longTasks.length > 0 : summary.heldMs > MAIN_THREAD_BUDGET_MS;
-    if (held || summary.draws !== 0 || summary.genes !== GENES.length) {
+    const held = summary.heldMs > MAIN_THREAD_BUDGET_MS || (summary.measuredLongTasks && summary.longTasks.length > 0);
+    if (held || summary.draws !== 0 || !COVERED[flow](summary)) {
       const evidence = await holdEvidence(result, network);
       const file = testInfo.outputPath(`main-thread-holds-${flow}.json`);
       writeFileSync(file, `${JSON.stringify(evidence, null, 1)}\n`);
       await testInfo.attach(`main-thread-holds-${flow}.json`, { path: file, contentType: 'application/json' });
     }
-    expect(summary.genes).toBe(GENES.length);
+    expect(COVERED[flow](summary), `what the ${flow} run covered: ${JSON.stringify(summary)}`).toBe(true);
     expect(summary.draws, `draw calls during the ${flow} run: ${JSON.stringify(summary)}`).toBe(0);
     if (summary.measuredLongTasks) {
       expect(summary.longTasks, `long tasks during the ${flow} run (ms): ${JSON.stringify(result.longTaskEntries)}`).toEqual([]);
-    } else {
-      expect(
-        summary.heldMs,
-        `longest the main thread was held during the ${flow} run (ms): ${JSON.stringify(summary)}; ` +
-          `holds: ${JSON.stringify(result.holds)}`,
-      ).toBeLessThanOrEqual(MAIN_THREAD_BUDGET_MS);
     }
+    expect(
+      summary.heldMs,
+      `longest the main thread was held during the ${flow} run (ms): ${JSON.stringify(summary)}; ` +
+        `holds: ${JSON.stringify(result.holds)}`,
+    ).toBeLessThanOrEqual(MAIN_THREAD_BUDGET_MS);
   });
 }

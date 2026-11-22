@@ -4,9 +4,11 @@
  * would run after the viewer's and show every slider step a frame late.
  */
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
+import { coalesceToFrame } from '../assets/js/app/ui/components/controls.js';
+import { createPlaybackController } from '../assets/js/app/ui/modules/cinematic-camera/playback-controller.js';
+import { createKeyframeStore } from '../assets/js/app/ui/modules/cinematic-camera/keyframe-store.js';
 import {
   drainAfterFramePhase,
   drainBeforeFramePhase,
@@ -14,6 +16,20 @@ import {
   runBeforeNextFrame,
   setFramePhaseDriver,
 } from '../assets/js/rendering/frame-phases.js';
+import { viewerInNode } from './helpers/viewer-in-node.mjs';
+import { WEBGL2_CONSTANTS as GL } from './helpers/fake-webgl2.mjs';
+
+const DRAWS = new Set(['drawArrays', 'drawElements', 'drawArraysInstanced', 'drawElementsInstanced', 'multiDrawArraysWEBGL']);
+/** The index in `calls` of each mark and each draw from `from` on. */
+function sequence(calls, from, names) {
+  const seen = [];
+  for (let index = from; index < calls.length; index++) {
+    const [name] = calls[index];
+    if (DRAWS.has(name)) seen.push('draw');
+    else if (names.has(name)) seen.push(name);
+  }
+  return seen;
+}
 
 function withFrames(t) {
   const frames = new Map();
@@ -102,78 +118,270 @@ test('without a running viewer each callback runs from a frame of its own, and a
   assert.deepEqual(ran, ['undriven', 'queued', 'queued after']);
 });
 
-test('the viewer drains the phases around every frame, drawn or not', () => {
-  const viewer = readFileSync(new URL('../assets/js/rendering/viewer.js', import.meta.url), 'utf8');
-  const render = viewer.slice(viewer.indexOf('  function render(timestamp) {'), viewer.indexOf('  function renderSceneFrame() {'));
-  assert.match(render, /if \(isWebGLContextLostForAsyncCommit\(\)\) return;\n\s*ambientFramePacer\.frameStarted\(timestamp, timedFromLastFrame\);\n(\s*\/\/.*\n)*\s*drainBeforeFramePhase\(\);[\s\S]*nextFrameCause\(frameSize\)/);
-  assert.match(render, /settleWindowElapsed\(\)\) \{[\s\S]*?drainAfterFramePhase\(\);\n\s*return;/);
-  // Between them only the full-detail frame measurement (full-detail-frame-cost.js).
-  // and the fence the ambient pacer reads (ambient-frame-pacing.js).
-  assert.match(render, /sceneMsaaTarget\.endFrameUnchanged\(\);\n\s*\}\n(\s*\/\/.*\n)*\s*if \(!sceneDrawn\) fullDetailFrameCost\.frameEnded\(false\);\n\s*\}\n(\s*\/\/.*\n)*\s*if \(sceneDrawn\) fenceDrawnFrame\(\);\n\s*if \(sceneDrawn && fullDetailFrameCost\.isArmed\(\)\) \{\n[^}]*\}\n(\s*\/\/.*\n)*\s*drainAfterFramePhase\(\);/);
-  // The measured frame opens before its first command (the GPU timer's query).
-  assert.match(render, /if \(fullDetailFrameCost\.isArmed\(\)\) fullDetailFrameCost\.frameStarted\(frameStartedAt\);\n\s*let sceneDrawn = false;\n\s*try \{\n\s*renderSceneFrame\(\);/);
-  for (const site of ['start()', 'pause()', 'resume()']) {
-    const body = viewer.slice(viewer.indexOf(`    ${site} {`), viewer.indexOf('\n    },', viewer.indexOf(`    ${site} {`)));
-    assert.match(body, /reconcileFramePhases\(\);/, site);
+test('the viewer runs queued input at the top of each of its frames and readouts after, drawn or not', async t => {
+  const harness = await viewerInNode(t);
+  const { viewer, context } = harness;
+  harness.publishCells(500, 3);
+  viewer.start();
+  const order = [];
+  const draws = () => context.draws.length;
+  // A drawn frame: input before its first draw, the readout after its last.
+  harness.frame();
+  viewer.setPointSize(3);
+  const before = draws();
+  runBeforeNextFrame(() => order.push(['input', draws() - before]));
+  runAfterNextFrame(() => order.push(['readout', draws() - before]));
+  assert.equal(harness.frames.size, 1, 'nothing asks for a frame of its own while the viewer runs');
+  harness.frame();
+  const drawn = draws() - before;
+  assert.ok(drawn > 0);
+  assert.deepEqual(order, [['input', 0], ['readout', drawn]]);
+  // The frames the loop runs after it, drawn or not, run what is queued too.
+  for (let frame = 0; frame < 6 && harness.frames.size > 0; frame++) {
+    order.length = 0;
+    const at = draws();
+    runBeforeNextFrame(() => order.push('input'));
+    runAfterNextFrame(() => order.push('readout'));
+    harness.frame();
+    assert.deepEqual(order, ['input', 'readout'], `frame ${frame}, ${draws() - at} draws`);
   }
-  const controls = readFileSync(new URL('../assets/js/app/ui/components/controls.js', import.meta.url), 'utf8');
-  assert.match(controls, /runBeforeNextFrame\(run\)/);
-  const playback = readFileSync(new URL('../assets/js/app/ui/modules/cinematic-camera/playback-controller.js', import.meta.url), 'utf8');
-  assert.doesNotMatch(playback, /requestAnimationFrame\(tick\)/);
 });
 
-test('a gesture in another pane moves the camera focus at once and the sidebar when it ends', () => {
-  const viewer = readFileSync(new URL('../assets/js/rendering/viewer.js', import.meta.url), 'utf8');
-  const focus = viewer.slice(viewer.indexOf('  function focusViewAtScreenPosition('), viewer.indexOf('  /** Start one camera drag at a screen point. */'));
-  assert.match(focus, /transferViewFocus\(clickedViewId, \{ saveOutgoing: true \}\);[\s\S]*deferSidebarFocus\(commit\);/);
-  assert.doesNotMatch(focus.slice(0, focus.indexOf('let sidebarFocusPending')), /viewFocusHandler\(/);
-  // Ends: the release of a press or of the last finger, or a resting wheel.
-  assert.match(viewer, /const handleMouseUp = \(e\) => \{\n[^\n]*\n\s*if \(sidebarFocusPending && !commitAtWheelRest\.pending\) commitSidebarFocus\(\);/);
-  assert.match(viewer, /touchGesture = 'idle';\n\s*if \(sidebarFocusPending && !commitAtWheelRest\.pending\) commitSidebarFocus\(\);/);
-  assert.match(viewer, /focusViewAtScreenPosition\(e\.clientX, e\.clientY, 'wheel'\)/);
-  // A wheel that moves nothing draws nothing.
-  assert.match(viewer, /if \(targetRadius === oldRadius\) return;\n\s*invalidateCameraFrame\(\);/);
+test('a coalesced control value is drawn in the frame it runs in, not a frame late', async t => {
+  const harness = await viewerInNode(t);
+  const { viewer, context } = harness;
+  harness.publishCells(500, 3);
+  viewer.start();
+  harness.frame();
+  const setSize = coalesceToFrame(size => viewer.setPointSize(size));
+  for (const size of [2, 3, 4, 7]) setSize(size);
+  const from = context.calls.length;
+  harness.frame();
+  const sizes = context.calls.slice(from)
+    .filter(([name, location]) => name === 'uniform1f' && location?.name === 'u_pointSize')
+    .map(([, , value]) => value);
+  assert.ok(sizes.length > 0, 'the frame drew the points');
+  assert.ok(sizes.every(size => size === sizes[0]));
+  viewer.setPointSize(7);
+  const direct = context.calls.length;
+  viewer.setPointSize(8);
+  viewer.setPointSize(7);
+  harness.frame();
+  const expected = context.calls.slice(direct).find(([name, location]) => name === 'uniform1f' && location?.name === 'u_pointSize');
+  assert.equal(sizes[0], expected[2], 'the last value set by the control is the one drawn');
 });
 
-test('a camera press captures the mouse; a selection press does not', () => {
-  const viewer = readFileSync(new URL('../assets/js/rendering/viewer.js', import.meta.url), 'utf8');
-  const press = viewer.slice(viewer.indexOf("addEventListenerWithCleanup(canvas, 'mousedown'"));
-  assert.match(press, /^addEventListenerWithCleanup\(canvas, 'mousedown', \(e\) => \{\n\s*if \(highlightTools && highlightTools\.handlePointerDown\(e\)\) \{\n\s*return;\n\s*\}\n\s*captureCameraPointer\(\);/);
-  assert.match(viewer, /canvas\.setPointerCapture\(lastMousePointerId\)/);
+test('a camera path sets each frame\'s camera before that frame draws', async t => {
+  const harness = await viewerInNode(t);
+  const { viewer, context } = harness;
+  harness.publishCells(500, 3);
+  viewer.start();
+  harness.frame();
+  const keyframeStore = createKeyframeStore();
+  keyframeStore.add(viewer.getCameraState(), undefined, null);
+  const turned = viewer.getCameraState();
+  turned.orbit.theta += 1;
+  keyframeStore.add(turned, undefined, null);
+  const marks = [];
+  const traced = new Proxy(viewer, {
+    get(target, property) {
+      if (property !== 'setCameraState') return Reflect.get(target, property);
+      return state => {
+        marks.push(['camera', context.draws.length]);
+        return target.setCameraState(state);
+      };
+    },
+  });
+  const playback = createPlaybackController({
+    viewer: traced,
+    keyframeStore,
+    getInterpolationOptions: () => ({ autoPaceSpeed: 1, easing: 'linear', loop: false, positionMethod: 'linear', rotationMethod: 'linear' }),
+  });
+  t.after(() => playback.destroy?.());
+  playback.play();
+  for (let frame = 0; frame < 5; frame++) {
+    const drawsBefore = context.draws.length;
+    const marksBefore = marks.length;
+    harness.frame();
+    const set = marks.slice(marksBefore);
+    assert.equal(set.length, 1, 'one camera a frame');
+    assert.equal(set[0][1], drawsBefore, 'set before the frame draws');
+    assert.ok(context.draws.length > drawsBefore, 'and that frame draws it');
+  }
 });
 
-test('a frame that changed no pixel skips the resolve', () => {
-  const viewer = readFileSync(new URL('../assets/js/rendering/viewer.js', import.meta.url), 'utf8');
-  assert.match(viewer, /if \(sceneTargetChangedThisFrame\) \{\n\s*sceneMsaaTarget\.resolveFrame\(frameSize\.width, frameSize\.height\);\n\s*\} else \{\n\s*sceneMsaaTarget\.endFrameUnchanged\(\);/);
-  assert.match(viewer, /sceneTargetChangedThisFrame = false;\n\s*return;/);
-  assert.match(viewer, /if \(panesDrawn === 0\) sceneTargetChangedThisFrame = false;/);
+test('a measured frame opens its timer before its first command, and closes and fences it after its last', async t => {
+  const harness = await viewerInNode(t, { extensions: ['EXT_disjoint_timer_query_webgl2'] });
+  const { viewer, context } = harness;
+  viewer.start();
+  harness.frame();
+  // A publication of cells arms the measurement and asks for its frame.
+  harness.publishCells(500, 3);
+  assert.equal(harness.frames.size, 1);
+  const from = context.calls.length;
+  let readoutAt = null;
+  runAfterNextFrame(() => { readoutAt = context.calls.length; });
+  harness.frame();
+  // Every clear, upload and draw of the frame, and the timer's and fence's calls.
+  const frame = sequence(context.calls, from, new Set(['beginQuery', 'endQuery', 'fenceSync', 'clear', 'bufferData', 'bufferSubData', 'texSubImage2D']));
+  assert.equal(frame[0], 'beginQuery', 'the timer opens before the first command');
+  assert.ok(frame.includes('draw'));
+  const lastDraw = frame.lastIndexOf('draw');
+  assert.ok(frame.indexOf('endQuery') > lastDraw, 'and closes after the last draw');
+  assert.ok(frame.indexOf('fenceSync') > lastDraw, 'the drawn frame is fenced for the pacer');
+  assert.equal(readoutAt, context.calls.length, 'readouts run once the frame is closed and fenced');
+  assert.equal(viewer.getFrameScheduleState().frameCostPhase, 'full');
 });
 
-test('a frame an ambient animation alone asks for waits for the ambient pacer', () => {
-  const viewer = readFileSync(new URL('../assets/js/rendering/viewer.js', import.meta.url), 'utf8');
-  const render = viewer.slice(viewer.indexOf('  function render(timestamp) {'), viewer.indexOf('  /** The frame-phase driver'));
-  // Every frame of the loop is timed from the one before, if that one armed it.
-  assert.match(render, /^  function render\(timestamp\) \{\n(\s*\/\/.*\n)*\s*const timedFromLastFrame = animationHandle !== null && animationHandle === frameArmedByLastFrame;\n\s*frameArmedByLastFrame = null;\n\s*animationHandle = null;/);
-  assert.match(render, /if \(isWebGLContextLostForAsyncCommit\(\)\) return;\n\s*ambientFramePacer\.frameStarted\(timestamp, timedFromLastFrame\);/);
-  // Not yet due: no draw. Held by the GPU rule alone, the next animation
-  // frame runs undrawn and is timed; otherwise no animation frame, and the
-  // pacer's timer re-arms.
-  assert.match(render, /const ambientFrame = AMBIENT_FRAME_CAUSES\.has\(frameCause\);\n\s*if \(ambientFrame && !ambientFramePacer\.isDue\(now\)\) \{\n\s*if \(ambientFramePacer\.watchesNextFrame\(now\)\) \{\n(\s*\/\/.*\n)*\s*ensureFrameScheduled\(\);\n\s*frameArmedByLastFrame = animationHandle;\n\s*\} else \{\n(\s*\/\/.*\n)*\s*ambientFramePacer\.wakeWhenDue\(ensureFrameScheduled\);\n\s*\}\n\s*drainAfterFramePhase\(\);\n\s*return;/);
-  // Every drawn frame is measured, and says whether it was an ambient one.
-  assert.match(render, /ambientFramePacer\.frameDrawn\(frameStartedAt, ambientFrame\);\n(\s*\/\/.*\n)*\s*if \(fullDetailFrameCost\.isArmed\(\)\) fullDetailFrameCost\.frameStarted\(frameStartedAt\);\n\s*let sceneDrawn = false;\n\s*try \{\n\s*renderSceneFrame\(\);/);
-  // The animations that never end are the last causes named, so one of them
-  // means nothing else asks; an overlay's frames that converge come first.
-  const causes = viewer.slice(viewer.indexOf('  function sceneAnimationCause() {'), viewer.indexOf('  function nextFrameCause('));
-  assert.match(causes, /if \(overlayManager\?\.needsOwedFrames\(\) === true\) return 'overlay';\n\s*if \(projectileSystem\.isAnimating\(\)\) return 'projectile';\n\s*if \(presentedCameraSettlement\.isPending\(\)\) return 'camera-settlement';\n\s*if \(lodConvergingInLastFrame\) return 'lod';\n(\s*\/\/.*\n)*\s*const backdropMotionCause = backdropLooks\.motionCause\(\);\n\s*if \(backdropMotionCause !== null\) return backdropMotionCause;\n\s*if \(renderMode === 'smoke' && smokeRenderer\.needsContinuousFrames\(\)\) return 'smoke';\n\s*if \(overlayManager\?\.needsContinuousFrames\(\) === true\) return 'overlay-flow';\n\s*if \(highlightTools !== null && highlightTools\.isHighlightAnimating\(\)\) return 'highlight';\n\s*return null;\n\s*\}/);
-  assert.match(viewer, /^const AMBIENT_FRAME_CAUSES = Object\.freeze\(new Set\(\[\n  'backdrop-motion',\n  'smoke',\n  'overlay-flow',\n  'highlight',\n\]\)\);$/m);
-  // The pacer reads the GPU through the fence after the last drawn frame.
-  assert.match(viewer, /createAmbientFramePacer\(\{ gpuBusy: drawnFrameOnGpu \}\)/);
+test('a stopped viewer hands its queued phase work to frames of their own, and takes it back when it runs', async t => {
+  const harness = await viewerInNode(t);
+  const { viewer, context } = harness;
+  harness.publishCells(500, 3);
+  viewer.start();
+  harness.frame();
+  const ran = [];
+  runBeforeNextFrame(() => ran.push('queued while running'));
+  viewer.pause();
+  const draws = context.draws.length;
+  runBeforeNextFrame(() => ran.push('queued while paused'));
+  harness.frame();
+  assert.deepEqual(ran, ['queued while running', 'queued while paused'], 'paused, the work still runs');
+  assert.equal(context.draws.length, draws, 'and nothing is drawn');
+  viewer.resume();
+  runBeforeNextFrame(() => ran.push('resumed'));
+  harness.frame();
+  assert.equal(ran.at(-1), 'resumed');
+  assert.ok(context.draws.length > draws, 'in the viewer\'s own frame');
 });
 
-test('a level-of-detail step neither restarts the camera burst nor rebuilds the export preview mid-motion', () => {
-  const viewer = readFileSync(new URL('../assets/js/rendering/viewer.js', import.meta.url), 'utf8');
-  assert.match(viewer, /publishPresentedViewStateChange\('lod', exactViewId, false\);/);
-  const ui = readFileSync(new URL('../assets/js/app/ui/modules/figure-export/figure-export-ui.js', import.meta.url), 'utf8');
-  assert.match(ui, /onLodChanged\(\(\) => \{\n\s*if \(previewDisposed\) return;\n(\s*\/\/.*\n)*\s*if \(viewer\.isCameraInMotion\(\)\) invalidatePreviewSamples\(\{ rebuild: false \}\);/);
-  assert.match(ui, /event\?\.reason === 'lod' && viewer\.isCameraInMotion\(\)/);
+test('a frame an ambient animation alone asks for waits for the pacer; one a zoom asks for draws at once', async t => {
+  // A frame costs the page time: the clock moves as the frame reads it.
+  const harness = await viewerInNode(t, { tick: 0.5 });
+  const { viewer, context } = harness;
+  harness.publishCells(2000, 3);
+  harness.highlightEvery(5);
+  viewer.start();
+  let held = 0;
+  for (let frame = 0; frame < 20; frame++) {
+    const drawsBefore = context.draws.length;
+    assert.equal(harness.frame(), 1);
+    await harness.tasks();
+    const state = viewer.getFrameScheduleState();
+    if (context.draws.length === drawsBefore) {
+      held += 1;
+      assert.equal(state.animationCause, 'highlight', 'only the pulse asked for the frames held');
+      // A wheel zoom during a held run draws in the next frame.
+      if (held === 2) {
+        harness.canvas.dispatchEvent({ type: 'wheel', clientX: 200, clientY: 150, deltaY: 60, deltaMode: 0, preventDefault() {} });
+        assert.equal(viewer.getFrameScheduleState().animationCause, 'zoom-easing', 'a converging cause comes before the pulse');
+        const before = context.draws.length;
+        harness.frame();
+        assert.ok(context.draws.length > before, 'the zoom\'s frame is not held');
+      }
+    }
+  }
+  assert.ok(held >= 2, 'the pacer held frames the pulse alone asked for');
+});
+
+test('a gesture in another pane moves the camera focus at once and the sidebar when it ends', async t => {
+  const harness = await viewerInNode(t);
+  const { viewer, canvas } = harness;
+  harness.publishCells(500, 3);
+  const kept = harness.keepView();
+  viewer.setViewLayout('grid', 'live');
+  const told = [];
+  viewer.setViewFocusHandler(id => told.push(id));
+  viewer.start();
+  harness.frame();
+  const event = (type, x, extra = {}) => ({
+    type, clientX: x, clientY: 150, button: 0, buttons: 1, pointerId: 1, pointerType: 'mouse',
+    deltaY: 0, deltaMode: 0, preventDefault() {}, stopPropagation() {}, ...extra,
+  });
+  // A press in the kept view's pane (the right half).
+  canvas.dispatchEvent(event('pointerdown', 300));
+  canvas.dispatchEvent(event('mousedown', 300));
+  assert.equal(viewer.getFocusedViewId(), kept, 'the camera follows the pane at once');
+  assert.deepEqual(told, [], 'the sidebar waits for the gesture to end');
+  harness.windowEvent('mouseup', event('mouseup', 300, { buttons: 0 }));
+  assert.deepEqual(told, [kept], 'the release tells the sidebar');
+  // A wheel in the live pane: the sidebar follows once the wheel rests.
+  canvas.dispatchEvent(event('wheel', 100, { deltaY: 40 }));
+  assert.equal(viewer.getFocusedViewId(), 'live');
+  assert.deepEqual(told, [kept]);
+  harness.advance(100);
+  canvas.dispatchEvent(event('wheel', 100, { deltaY: 40 }));
+  harness.advance(100);
+  assert.deepEqual(told, [kept], 'still wheeling');
+  harness.advance(200);
+  assert.deepEqual(told, [kept, 'live'], 'the resting wheel tells the sidebar');
+  // A wheel that moves nothing (in free-fly the wheel does not zoom) asks for no frame.
+  while (harness.frame() > 0);
+  viewer.setNavigationMode('free');
+  while (harness.frame() > 0);
+  canvas.dispatchEvent(event('wheel', 100, { deltaY: 40 }));
+  assert.equal(harness.frames.size, 0);
+});
+
+test('a camera press captures the mouse; a selection press does not', async t => {
+  const harness = await viewerInNode(t);
+  const { viewer, canvas } = harness;
+  harness.publishCells(500, 3);
+  viewer.start();
+  harness.frame();
+  const captured = [];
+  canvas.setPointerCapture = id => captured.push(id);
+  const event = (type, extra = {}) => ({
+    type, clientX: 200, clientY: 150, button: 0, buttons: 1, pointerId: 7, pointerType: 'mouse',
+    preventDefault() {}, stopPropagation() {}, ...extra,
+  });
+  canvas.dispatchEvent(event('pointerdown'));
+  canvas.dispatchEvent(event('mousedown'));
+  assert.deepEqual(captured, [7], 'a camera drag keeps the pointer');
+  harness.windowEvent('mouseup', event('mouseup', { buttons: 0 }));
+  // An Alt press is a lasso selection: where it is let go decides whether it commits.
+  viewer.setLassoEnabled(true);
+  canvas.dispatchEvent(event('pointerdown', { altKey: true }));
+  canvas.dispatchEvent(event('mousedown', { altKey: true }));
+  assert.deepEqual(captured, [7]);
+});
+
+test('a frame that changed no pixel resolves nothing onto the canvas', async t => {
+  const harness = await viewerInNode(t);
+  const { viewer, context } = harness;
+  harness.publishCells(500, 3);
+  viewer.setAntialiasing(true);
+  harness.keepView();
+  viewer.setViewLayout('grid', 'live');
+  viewer.setCamerasLocked(false);
+  viewer.start();
+  while (harness.frame() > 0);
+  const resolves = from => context.calls.slice(from).filter(([name]) => name === 'blitFramebuffer').length;
+  // A change that draws: resolved.
+  let from = context.calls.length;
+  viewer.setPointSize(3);
+  harness.frame();
+  assert.equal(resolves(from), 1);
+  // Frames in which every pane is unchanged (the settle window): none.
+  from = context.calls.length;
+  while (harness.frame() > 0);
+  assert.equal(resolves(from), 0);
+});
+
+test('a zoom that steps the levels of detail is one camera change: it starts once and settles once', async t => {
+  const harness = await viewerInNode(t);
+  const { viewer, canvas } = harness;
+  harness.publishCells(60_000, 3);
+  viewer.setAdaptiveLOD(true);
+  viewer.start();
+  const reasons = [];
+  viewer.onPresentedViewStateChanged(event => reasons.push(event.reason));
+  while (harness.frame() > 0);
+  reasons.length = 0;
+  for (let step = 0; step < 6; step++) {
+    canvas.dispatchEvent({ type: 'wheel', clientX: 200, clientY: 150, deltaY: -120, deltaMode: 0, preventDefault() {} });
+  }
+  for (let frame = 0; frame < 400 && harness.frame() > 0; frame++);
+  assert.ok(reasons.filter(reason => reason === 'lod').length > 1, 'the zoom stepped the levels of detail');
+  assert.deepEqual(reasons.filter(reason => reason !== 'lod'), ['camera-changing', 'camera-settled']);
+  assert.equal(reasons.at(-1), 'camera-settled');
 });

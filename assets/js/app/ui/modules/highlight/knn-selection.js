@@ -50,7 +50,7 @@ import { createSelectionConfirmer } from './highlight-actions.js';
  * @param {ReturnType<import('./selection-state.js').createHighlightSelectionState>} options.selectionState
  * @param {object} options.ui
  * @param {HTMLElement|null} options.ui.modeDescriptionEl
- * @returns {{ handleKnnStep: (stepEvent: any) => void }}
+ * @returns {{ restoreKnnSelection: Function, destroy: () => Promise<void> }}
  */
 export function initKnnSelection(options) {
   requireExactKeys(
@@ -437,7 +437,6 @@ export function initKnnSelection(options) {
   viewer.setKnnPreviewCallback(handleKnnPreview);
 
   return {
-    handleKnnStep,
     restoreKnnSelection,
     destroy() {
       if (destructionPromise !== null) return destructionPromise;

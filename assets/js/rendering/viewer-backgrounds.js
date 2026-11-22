@@ -6,7 +6,7 @@
  * (`viewer/viewer-contracts.js`), the sidebar control
  * (`app/ui/modules/render-controls.js`), the visualization reset
  * (`app/ui/modules/visualization-reset.js`) and figure export
- * (`app/ui/modules/figure-export/utils/viewer-background.js`) import it.
+ * (`app/exports/figure/viewer-background.js`) import it.
  * Three owners cannot import a module and restate it instead: the
  * `#background-select` options and the `<html data-viewer-background>`
  * default in `index.html`, the early bootstrap `app/ui/core/theme-init.js`
@@ -59,9 +59,6 @@ export function backgroundForTheme(background, theme) {
   return index === -1 ? background : to[index];
 }
 
-/** The background a first visit opens with (`<html data-viewer-background>`). */
-export const DEFAULT_VIEWER_BACKGROUND = 'studio';
-
 /** Reader-facing names: exactly the `#background-select` option text. */
 export const VIEWER_BACKGROUND_LABELS = Object.freeze({
   white: 'White',
@@ -93,9 +90,6 @@ export const LOOK_VIEWER_BACKGROUNDS = Object.freeze([
   'abyss-dark',
   'aurora-dark',
 ]);
-
-/** The backgrounds that draw the reference grid box. */
-export const GRID_VIEWER_BACKGROUNDS = Object.freeze(['grid', 'grid-dark']);
 
 /** The message every owner raises for a value outside the enum. */
 export const VIEWER_BACKGROUND_ERROR_MESSAGE =

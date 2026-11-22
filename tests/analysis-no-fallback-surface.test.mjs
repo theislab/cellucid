@@ -10,6 +10,7 @@ import {
   formatError,
 } from '../assets/js/app/analysis/genes-panel/constants.js';
 import { benjaminiHochbergAdjusted } from '../assets/js/app/analysis/stats/statistical-tests.js';
+import { PAGE_COLORS } from '../assets/js/app/analysis/core/plugin-contract.js';
 import { MarkerCache } from '../assets/js/app/analysis/genes-panel/marker-cache.js';
 import { ClusteringEngine } from '../assets/js/app/analysis/genes-panel/clustering-engine.js';
 import { BasePlot } from '../assets/js/app/analysis/plots/plot-base.js';
@@ -42,34 +43,27 @@ test('plot metadata and ranges require exact scientific ownership', () => {
   );
 });
 
-test('layout identities and color maps are exact instead of substituted', () => {
+test('page colors are exact instead of substituted', () => {
   const engine = new LayoutEngine({
     pageCount: 2,
     pageIds: ['page-a', 'page-b'],
-    pageNames: ['Page A', 'Page B'],
-    syncXAxis: true,
-    syncYAxis: true,
     colorScheme: ['#111111', '#222222'],
-    customColors: new Map(),
+    customColors: new Map([['page-b', '#abcdef']]),
   });
 
-  assert.throws(
-    () => engine.getSubplotGrid('unknown-layout'),
-    /unknown layout mode.*unknown-layout/i,
-  );
+  assert.equal(engine.getPageColor('page-a'), '#111111');
+  assert.equal(engine.getPageColor('page-b'), '#abcdef', 'a page selector\'s color wins over the palette');
+  // With no palette and no custom color given, the pages' palette by place.
+  const plain = new LayoutEngine({ pageCount: 2, pageIds: ['page-a', 'page-b'] });
+  assert.deepEqual([plain.getPageColor('page-a'), plain.getPageColor(1)], [PAGE_COLORS[0], PAGE_COLORS[1]]);
   assert.throws(
     () => engine.getPageColor('unknown-page'),
     /unknown page.*unknown-page/i,
   );
   assert.throws(
-    () => LayoutEngine.createColorScale('unknown-colormap'),
-    /unknown colormap.*unknown-colormap/i,
-  );
-  assert.throws(
     () => new LayoutEngine({
       pageCount: 2,
       pageIds: ['only-one-id'],
-      pageNames: ['Page A', 'Page B'],
     }),
     /pageIds.*pageCount/i,
   );

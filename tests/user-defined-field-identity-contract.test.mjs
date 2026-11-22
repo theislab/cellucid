@@ -81,7 +81,6 @@ function oneLayoutManager(residentPositions) {
     getResidentPositions: layoutKey => residentPositions.get(layoutKey) ?? null,
     getLayout: () => layout,
     getRegisteredLayouts: () => [layout],
-    getLayoutsForDimension: dimension => (dimension === 2 ? [layout] : []),
     getDefaultLayout: dimension => (dimension === 2 ? '2d' : null),
   };
 }
@@ -253,10 +252,10 @@ test('two fields whose keys and labels share the delimiter keep separate renames
 
   assert.equal(registry.getDisplayCategory('obs', 'a', 'b:c'), 'first');
   assert.equal(registry.getDisplayCategory('obs', 'a:b', 'c'), 'second');
-  assert.equal(registry.getCounts().categories, 2);
+  assert.equal(registry.toEntries().categories.length, 2);
 
   const round = new RenameRegistry();
-  round.fromJSON(structuredClone(registry.toJSON()));
+  round.fromEntries(structuredClone(registry.toEntries()));
   assert.equal(round.getDisplayCategory('obs', 'a', 'b:c'), 'first');
   assert.equal(round.getDisplayCategory('obs', 'a:b', 'c'), 'second');
 });
@@ -279,10 +278,10 @@ test('reverting a category rename removes only that category entry', () => {
   });
   state.renameCategory('obs', 0, 1, 'Monocyte');
   state.renameCategory('obs', 0, 2, 'Natural killer');
-  assert.equal(state._renameRegistry.getCounts().categories, 2);
+  assert.equal(state._renameRegistry.toEntries().categories.length, 2);
 
   state.renameCategory('obs', 0, 1, 'Mono');
-  assert.equal(state._renameRegistry.getCounts().categories, 1);
+  assert.equal(state._renameRegistry.toEntries().categories.length, 1);
   assert.deepEqual(
     state.obsData.fields[0].categories,
     ['B', 'Mono', 'Natural killer']

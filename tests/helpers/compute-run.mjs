@@ -1,10 +1,18 @@
 /**
  * A run of Compute's methods for a test: each method resolved for a scope
  * and a latent space as the page resolves it, then computed in this thread
- * (`compute-inline.mjs`).
+ * (`compute-inline.mjs`); and a method that reads the expression matrix
+ * as a stream (`TOTALS_SPEC`), run by the page's own run (`run.js`) as an
+ * action of its own (`passAction`).
  */
-import { keysOf } from '../../assets/js/app/compute/methods/define-method.js';
+import { defineAction } from '../../assets/js/app/actions/catalog.js';
+import { optionParamSchema } from '../../assets/js/app/actions/definitions/analysis.js';
+import { defineMethod, keysAt } from '../../assets/js/app/compute/methods/define-method.js';
 import { methodOf } from '../../assets/js/app/compute/methods/index.js';
+import { MATRIX_OPTION } from '../../assets/js/app/compute/methods/shared.js';
+import { createResolver } from '../../assets/js/app/compute/resolve.js';
+import { createComputeRun } from '../../assets/js/app/compute/run.js';
+import { MATRIX_TOTALS } from '../../assets/js/numerics/programs/matrix-totals.js';
 import { computeInline } from './compute-inline.mjs';
 
 export const LATENT_KEY = 'X_latent';
@@ -24,7 +32,7 @@ export function resolvedMethod(id, options, shape, { feeds = {}, arrays = {}, gr
   const resolved = method.kernel.resolve(params, shape);
   return {
     method, params, resolved, shape, feeds, arrays,
-    keys: keysOf(method, params, params.key_added ?? method.name.base(params)),
+    keys: keysAt(method, { params: { ...params, ...resolved.params } }).written,
     inputs: { rep: { key: LATENT_KEY, columns: resolved.columns.rep ?? null }, graph: { key: graph, columns: null } },
   };
 }
@@ -40,10 +48,12 @@ export function resolvedMethod(id, options, shape, { feeds = {}, arrays = {}, gr
  */
 export function runOnLatent(latent, width, then = [], neighbors = {}) {
   const cells = latent.length / width;
-  const first = resolvedMethod('neighbors', neighbors, { cells, width }, { arrays: { rep: { values: latent } } });
-  const used = first.resolved.params.dimensions;
-  // The neighbors searched the first columns: a later method starts from the same ones.
+  const resolved = resolvedMethod('neighbors', neighbors, { cells, width });
+  const used = resolved.resolved.params.dimensions;
+  // The neighbors search the first columns, which the reader hands over alone (`fillObsmRows` at the recipe's
+  // columns); a later method starts from the same ones.
   const start = used === width ? latent : Float32Array.from({ length: cells * used }, (_, at) => latent[Math.floor(at / used) * width + (at % used)]);
+  const first = { ...resolved, arrays: { rep: { values: start } } };
   const run = [first, ...then.map(([id, options]) => resolvedMethod(id, options, { cells, width: used }, {
     feeds: { graph: { method: 0, output: 'connectivities' } }, arrays: { rep: { values: start } }, graph: first.keys.connectivities,
   }))];
@@ -55,4 +65,97 @@ export function elementOf(made, slot, key) {
   const element = made.elements.find(candidate => candidate.slot === slot && candidate.key === key);
   if (element === undefined) throw new Error(`No element ${slot}['${key}'] was made (${made.elements.map(candidate => `${candidate.slot}['${candidate.key}']`).join(', ')}).`);
   return element;
+}
+
+/**
+ * A method that reads the expression matrix: the reference pass program
+ * (`matrix-totals`) over every gene, each cell's total its one output. It
+ * is no method of the app's: the contracts of a pass in a run stand on it
+ * before any method of the app reads the matrix.
+ */
+export const TOTALS_SPEC = Object.freeze({
+  id: 'pass-totals',
+  family: 'prepare',
+  scanpy: null,
+  reference: () => ({ package: 'scuttle', function: 'perCellQCMetrics' }),
+  title: 'pass totals',
+  does: 'each cell\'s total over the matrix',
+  writes: 'obs pass_total',
+  tip: 'Each cell\'s total over the matrix, for the contracts.',
+  options: [MATRIX_OPTION],
+  inputs: [{ role: 'matrix', kind: 'expression', option: 'matrix' }],
+  outputs: [{ role: 'total', structure: 'obs.numbers', final: true }],
+  name: { form: 'set', keys: { total: 'pass_total' } },
+  kernel: {
+    programs: [MATRIX_TOTALS],
+    resolve: () => ({ params: {}, seed: null, columns: {} }),
+    chain: () => ({
+      steps: [{ program: MATRIX_TOTALS, params: {}, inputLengths: { genes: 0 }, links: {}, streams: { X: { matrix: 'matrix', order: 'scopeRow' } } }],
+      takes: {},
+      gives: { total: { step: 0, parts: { values: 'total' } } },
+    }),
+    elements: ({ arrays }) => ({ total: { column: { kind: 'numbers', values: arrays.total.values } } }),
+    summary: ({ summaries, filled }) => ({ cells: summaries[0].cells, entries: summaries[0].entries, read: filled.matrix.matrix.entries }),
+  },
+  recorded: {},
+  summary: [
+    { key: 'cells', label: 'Cells', type: 'integer' },
+    { key: 'entries', label: 'Entries', type: 'integer' },
+    { key: 'read', label: 'Entries read', type: 'integer' },
+  ],
+  notes: () => [],
+  diagnostics: [],
+  describe: () => 'Summed the matrix',
+  code: () => 'adata.X.sum(axis=1)',
+  cite: [{ text: 'An example paper.', doi: '10.1000/example' }],
+  differsFromScanpy: ['It is a test of a pass.'],
+});
+
+/** `TOTALS_SPEC` as a method. */
+export const TOTALS_METHOD = defineMethod(TOTALS_SPEC);
+
+/**
+ * The action of a method the app's Compute does not install (its catalog
+ * entry, for a page's `extra`): it prepares, records a step and reads what
+ * a method's action does.
+ */
+export function passAction(method) {
+  return defineAction({
+    type: method.action, title: `Compute ${method.title}`, summary: `Compute ${method.title}.`, group: 'Compute',
+    params: {
+      type: 'object', additionalProperties: false,
+      properties: Object.fromEntries(method.options.entries.map(entry => [entry.key, { ...optionParamSchema(entry, { labelled: false }), default: entry.default }])),
+    },
+    touches: ['computed', 'mapping', 'views', 'active-field', 'filters', 'colors', 'highlights', 'camera'],
+    reads: ['cells', 'computed', 'mapping', 'field-overlays', 'filters', 'visibility', 'views', 'highlights', 'expression'],
+    effect: 'state', prepares: true, rerun: true,
+    describe: () => method.describe(), code: () => method.code(),
+  });
+}
+
+/**
+ * Install `method`'s action on a compute page (`compute-page.mjs`, whose
+ * `extra` holds `passAction(method)`): the page's own run (`run.js`), on
+ * the page's queue and reader, with a resolver of the page. Its step is
+ * dispatched with every option (`act(params)`).
+ *
+ * @returns {{act: (params?: Object, options?: Object) => Promise<Object>, run: ReturnType<typeof createComputeRun>}}
+ */
+export function installPassMethod(page, method, datasetKey) {
+  const resolver = createResolver({ state: page.state, computed: page.computed, getAdapter: () => page.adapter, datasetKey: () => datasetKey, stateOf: () => 'ready' });
+  const run = createComputeRun({
+    actions: page.dispatcher, computed: page.computed, queue: page.compute.queue, resolver, getAdapter: () => page.adapter, getHistory: () => page.history,
+    pushes: null, landing: { attention: () => null, undisturbed: () => true }, showLater: () => {}, activeLayout: () => null,
+  });
+  const { handler, ...stages } = run.implementationOf(method);
+  const remove = page.dispatcher.provide(method.action, (params, ctx) => handler(params, /** @type {any} */ (ctx)), stages);
+  return {
+    run,
+    resolver,
+    act: (params = {}, options = {}) => page.act(method.action, { ...method.options.defaults(), ...params }, options),
+    remove() {
+      remove();
+      run.close();
+    },
+  };
 }

@@ -12,22 +12,33 @@
  * 22_decisions_link_model_and_request_planning.md).
  *
  * **What is kept.** For each origin (`hostOf`: a remote source's scheme,
- * host and port; nothing for a file on this computer), the round trip,
- * the round trip under load (`formats/io/link.js` `loadedLatencyMs`: what
- * a read's time is priced at: a host answers a small request far more slowly
- * with many in flight than idle), the rate the reads sustained (bytes delivered over the time any request
+ * host and port; nothing for a file on this computer), the round trip and
+ * the rate the reads sustained (bytes delivered over the time any request
  * was in flight: `formats/io/link.js` `deliveredBytes`, `busyMs`; never the
- * fastest moment, which overstates what a long read gets) and the bytes it
- * rests on (`evidenceBytes`). A visit's
- * record is blended into the one kept, each weighed by the bytes it rests
- * on, the kept one at half its weight (`rememberHostLink`): older visits
- * fade, and a visit of a few requests barely moves a record of a long
- * read. A convenience across visits in `localStorage` (never required):
- * an origin (scheme, host and port: never a path, a dataset, a query or a
- * token) and five numbers (the round trip, the round trip under load, the
- * rate, the bytes they rest on, when it was last measured). At most `HOST_LINK_RECORDS` hosts are
- * kept, the least recently measured dropped first; `forgetHostLinks`
- * removes them all (the Session panel's Stored dialog).
+ * fastest moment, which overstates what a long read gets), which every
+ * visit measures, and two measures a visit may not make: the round trip
+ * under load (`formats/io/link.js` `loadedLatencyMs`: what a read's time is
+ * priced at: a host answers a small request far more slowly with many in
+ * flight than idle) and the time a request of a pass took the host
+ * (`passRequestMs`: what a matrix pass's requests are priced at, measured
+ * only once a pass kept the background concurrency under way). Each
+ * measure is kept with the bytes of the visits that measured it
+ * (`evidenceBytes` for the round trip and the rate, `loadedEvidenceBytes`,
+ * `passEvidenceBytes`). A visit's measures are blended into the record's by
+ * one rule (`blendedMeasure`): each weighed by the bytes it rests on, the
+ * kept one at half its weight, so older visits fade and a visit of a few
+ * requests barely moves a record of a long read; a visit that measured
+ * none of a measure leaves it, and its weight, as they are (its bytes say
+ * nothing of it, and counted they would hold the kept value against the
+ * next visit that measures it; nor does it fade it, having nothing to
+ * weigh it against). A convenience across visits in
+ * `localStorage` (never required): an origin (scheme, host and port: never
+ * a path, a dataset, a query or a token) and eight numbers (the round trip,
+ * the rate and the bytes they rest on, the round trip under load and the
+ * time a request of a pass with the bytes each rests on, when it was last
+ * measured). At most `HOST_LINK_RECORDS` hosts are kept, the least recently
+ * measured dropped first; `forgetHostLinks` removes them all (the Session
+ * panel's Stored dialog).
  *
  * **A host's pace** (`formats/io/hosts.js`: the time between two requests
  * a host that blocked this network is sent at) is kept here too, per
@@ -58,6 +69,17 @@
  * record's rate only until the visit's first reads that fill the link
  * measure it (a few requests: the link's window, `RECENT_REQUESTS`), and
  * from then on as the link is now, slower or faster than remembered.
+ * The time a request of a pass took the host on earlier visits prices the
+ * visit's passes until one of its own measures it (`rememberedPassPace`),
+ * whatever else the visit measured: the opening's reads cannot measure it
+ * (`formats/io/link.js` `passRequestMs`), so a revisit's first pass is
+ * priced at the host's pace, where a host never visited has none and its
+ * first pass is priced at its round trips (measured: 40_decisions_compute.md).
+ * It is kept as measured, never scaled by the round trips: it is a floor
+ * of what a request of a pass costs, and binds only where the host's own
+ * pace is slower than its round trips over the requests under way (a
+ * server answering one request at a time), which a shorter round trip
+ * does not change; where the round trips bind they price the pass.
  *
  * **A host on this machine** (`onThisMachine`: a loopback address --
  * `cellucid serve`, Python's and R's served stores, a web server run here)
@@ -75,7 +97,13 @@
  * it measure a round trip under load far above the usual. Priced at any of
  * these, genes would be read for only a sample of a file whose every cell
  * reads within the gene time (measured:
- * 22_decisions_link_model_and_request_planning.md). A tunnel to a remote server (`ssh -L`) is a loopback
+ * 22_decisions_link_model_and_request_planning.md). What a pass's requests
+ * took the host (`formats/io/link.js` `passRequestMs`, measured over the
+ * requests of background work alone) stays as measured: it is the host's own
+ * pace for such work (a server answering one request at a time, the reader
+ * thread taking each answer in), not a moment of the machine, and it holds
+ * from a pass's first block to its last (measured: 40_decisions_compute.md).
+ * A tunnel to a remote server (`ssh -L`) is a loopback
  * address too and is priced so: its first gene is read for every open cell
  * unless that is past the gene time even at a disk's rate. A notebook kernel's host (the widget's,
  * `host-fetch.js` `EMBEDDED_HOST_ORIGIN`) is not one: the kernel may run
@@ -146,27 +174,58 @@ export function onThisMachine(origin) {
   return typeof origin === 'string' && isLoopbackUrl(origin);
 }
 
+/** `value` as a record keeps it: a finite number above 0 (`orZero`: or 0), else null (not measured). */
+function keptNumber(value, orZero = false) {
+  return Number.isFinite(value) && (value > 0 || (orZero && value === 0)) ? value : null;
+}
+
 /**
- * A record as stored, when it is one: `{latencyMs, loadedLatencyMs,
- * bytesPerMs, evidenceBytes, at}` (`loadedLatencyMs` null when no visit
- * measured the round trip under load).
+ * A record as stored, when it is one: `{latencyMs, bytesPerMs,
+ * evidenceBytes, loadedLatencyMs, loadedEvidenceBytes, passRequestMs,
+ * passEvidenceBytes, at}` (module doc). `loadedLatencyMs` and
+ * `passRequestMs` are null, and the bytes they rest on 0, where no visit
+ * measured them; a time a request of a pass may be 0 (its requests' time
+ * was all their bytes' transfer).
  */
 function recordOf(value) {
   if (value === null || typeof value !== 'object') return null;
-  const { latencyMs, bytesPerMs, evidenceBytes } = value;
+  const latencyMs = keptNumber(value.latencyMs);
+  const bytesPerMs = keptNumber(value.bytesPerMs);
+  const evidenceBytes = keptNumber(value.evidenceBytes);
+  if (latencyMs === null || bytesPerMs === null || evidenceBytes === null) return null;
   const at = Number.isFinite(value.at) ? value.at : 0;
-  const loaded = value.loadedLatencyMs;
-  const loadedLatencyMs = loaded > 0 && Number.isFinite(loaded) ? Math.max(loaded, latencyMs) : null;
-  return latencyMs > 0 && Number.isFinite(latencyMs) && bytesPerMs > 0 && Number.isFinite(bytesPerMs) && evidenceBytes > 0 && Number.isFinite(evidenceBytes)
-    ? { latencyMs, loadedLatencyMs, bytesPerMs, evidenceBytes, at }
-    : null;
+  const loadedEvidenceBytes = keptNumber(value.loadedEvidenceBytes);
+  const loaded = loadedEvidenceBytes === null ? null : keptNumber(value.loadedLatencyMs);
+  const passEvidenceBytes = keptNumber(value.passEvidenceBytes);
+  const passRequestMs = passEvidenceBytes === null ? null : keptNumber(value.passRequestMs, true);
+  return {
+    latencyMs, bytesPerMs, evidenceBytes,
+    loadedLatencyMs: loaded === null ? null : Math.max(loaded, latencyMs),
+    loadedEvidenceBytes: loaded === null ? 0 : loadedEvidenceBytes,
+    passRequestMs,
+    passEvidenceBytes: passRequestMs === null ? 0 : passEvidenceBytes,
+    at,
+  };
 }
 
-/** Two values weighed by their bytes, either when the other is unknown (null). */
-function blended(a, aWeight, b, bWeight) {
-  if (a === null) return b;
-  if (b === null) return a;
-  return (a * aWeight + b * bWeight) / (aWeight + bWeight);
+/**
+ * A measure of a visit blended into the record's: the one rule every kept
+ * measure follows (module doc). `kept` rests on `keptBytes`, `visit` on
+ * `visitBytes`; each is weighed by its bytes, the kept one at `FADE` of its
+ * weight. A side that measured none (null) leaves the other as it is, with
+ * the bytes it rests on: there is nothing to weigh it against.
+ *
+ * @param {number|null} kept
+ * @param {number} keptBytes
+ * @param {number|null} visit
+ * @param {number} visitBytes
+ * @returns {{value: number|null, bytes: number}}
+ */
+function blendedMeasure(kept, keptBytes, visit, visitBytes) {
+  if (visit === null) return { value: kept, bytes: kept === null ? 0 : keptBytes };
+  if (kept === null) return { value: visit, bytes: visitBytes };
+  const before = keptBytes * FADE;
+  return { value: (kept * before + visit * visitBytes) / (before + visitBytes), bytes: before + visitBytes };
 }
 
 /** Only well-formed records of origins (`scheme://host[:port]`), the most recently measured `HOST_LINK_RECORDS`. */
@@ -197,7 +256,8 @@ function pageStorage() {
  *
  * @param {string|null} origin
  * @param {Storage|null} [storage]
- * @returns {{latencyMs: number, loadedLatencyMs: number|null, bytesPerMs: number, evidenceBytes: number}|null}
+ * @returns {{latencyMs: number, bytesPerMs: number, evidenceBytes: number, loadedLatencyMs: number|null, loadedEvidenceBytes: number,
+ *   passRequestMs: number|null, passEvidenceBytes: number, at: number}|null}
  */
 export function rememberedHostLink(origin, storage = pageStorage()) {
   if (typeof origin !== 'string') return null;
@@ -439,13 +499,16 @@ const baselines = new Map();
 
 /**
  * Keep what `origin` delivered in this visit (`measurement`, a link
- * measurement: `latencyMs`, `loadedLatencyMs`, `bytesPerMs`, `deliveredBytes`), blended into
- * the record as it was when the page first read it: called again as the
- * measurement grows, the record follows it without counting the visit
+ * measurement: `latencyMs`, `loadedLatencyMs`, `passRequestMs`,
+ * `deliveredBytes`, `busyMs`; `anndata-reader-worker.js`
+ * `linkMeasurementOf`), blended into the record as it was when the page
+ * first read it, measure by measure (`blendedMeasure`): called again as
+ * the measurement grows, the record follows it without counting the visit
  * twice. Never throws.
  *
  * @param {string|null} origin
- * @param {{latencyMs?: number|null, loadedLatencyMs?: number|null, bytesPerMs?: number|null, deliveredBytes?: number|null}|null} measurement
+ * @param {{latencyMs?: number|null, loadedLatencyMs?: number|null, passRequestMs?: number|null, deliveredBytes?: number|null,
+ *   busyMs?: number|null}|null} measurement
  * @param {Storage|null} [storage]
  */
 export function rememberHostLink(origin, measurement, storage = pageStorage()) {
@@ -456,20 +519,27 @@ export function rememberHostLink(origin, measurement, storage = pageStorage()) {
   // the fastest, a later opening's first gene would take several times its
   // target (measured: 22_decisions_link_model_and_request_planning.md).
   const sustained = measurement?.busyMs > 0 && measurement?.deliveredBytes > 0 ? measurement.deliveredBytes / measurement.busyMs : null;
-  const visit = recordOf({ latencyMs: measurement?.latencyMs, loadedLatencyMs: measurement?.loadedLatencyMs, bytesPerMs: sustained, evidenceBytes: measurement?.deliveredBytes, at: Date.now() });
+  const bytes = measurement?.deliveredBytes;
+  const visit = recordOf({
+    latencyMs: measurement?.latencyMs, bytesPerMs: sustained, evidenceBytes: bytes,
+    loadedLatencyMs: measurement?.loadedLatencyMs, loadedEvidenceBytes: bytes,
+    passRequestMs: measurement?.passRequestMs, passEvidenceBytes: bytes,
+    at: Date.now(),
+  });
   if (visit === null) return;
   const all = readAll(storage);
   if (!baselines.has(origin)) baselines.set(origin, recordOf(all[origin]));
   const before = baselines.get(origin);
   let record = visit;
   if (before !== null) {
-    const kept = before.evidenceBytes * FADE;
-    const total = kept + visit.evidenceBytes;
+    const latency = blendedMeasure(before.latencyMs, before.evidenceBytes, visit.latencyMs, visit.evidenceBytes);
+    const rate = blendedMeasure(before.bytesPerMs, before.evidenceBytes, visit.bytesPerMs, visit.evidenceBytes);
+    const loaded = blendedMeasure(before.loadedLatencyMs, before.loadedEvidenceBytes, visit.loadedLatencyMs, visit.loadedEvidenceBytes);
+    const pass = blendedMeasure(before.passRequestMs, before.passEvidenceBytes, visit.passRequestMs, visit.passEvidenceBytes);
     record = {
-      latencyMs: (before.latencyMs * kept + visit.latencyMs * visit.evidenceBytes) / total,
-      loadedLatencyMs: blended(before.loadedLatencyMs, kept, visit.loadedLatencyMs, visit.evidenceBytes),
-      bytesPerMs: (before.bytesPerMs * kept + visit.bytesPerMs * visit.evidenceBytes) / total,
-      evidenceBytes: total,
+      latencyMs: latency.value, bytesPerMs: rate.value, evidenceBytes: latency.bytes,
+      loadedLatencyMs: loaded.value, loadedEvidenceBytes: loaded.bytes,
+      passRequestMs: pass.value, passEvidenceBytes: pass.bytes,
       at: visit.at,
     };
   }
@@ -512,41 +582,44 @@ export function forgetHostLinks(storage = pageStorage()) {
 }
 
 /**
- * Forget every host's pace (`forgetHostPace` of each kept one): the Stored
- * dialog's Remove all. Resolves to how many were kept.
- *
- * @param {{storage?: Storage|null, hosts?: ReturnType<import('../formats/io/hosts.js').createHostBook>}} [where]
- * @returns {number}
- */
-export function forgetHostPaces({ storage = pageStorage(), hosts = realmHosts } = {}) {
-  const kept = rememberedHostPaces(storage);
-  for (const { origin } of kept) forgetHostPace(origin, { storage, hosts });
-  return kept.length;
-}
-
-/**
  * The link an opening's sizing prices reads at: `fresh` (a `LinkMeter`
  * snapshot) as measured, or, while it rests on fewer bytes than the
  * record `seed` carries (`hostLinkSeed`: `rememberedHostLink`'s fields), the
  * remembered rate scaled by the two round trips and never below the fresh
  * rate, and the remembered round trip under load likewise, never below the
- * fresh one (module doc). `remembered`: true when the record raised either.
+ * fresh one (module doc); and, while the visit has measured no time a
+ * request of a pass (`passRequestMs` null), the one the record keeps
+ * (`rememberedPassPace`). `remembered`: true when the record raised any.
  * A source on this machine -- a host (`seed.thisMachine`) or a local file
  * (`fresh.onThisMachine`, `LinkMeter.snapshot`) -- is priced as this
  * machine at rest, whatever its link measured (`thisMachinePricing`;
  * `thisMachine`: true when that changed a price). Only the primitives
- * (`latencyMs`, `bytesPerMs`, `loadedLatencyMs`, `requestCostMs`) are
- * lifted: what a `LinkMeter` derives from them (`mergeGapBytes`,
- * `roundTripBytes`, `maxRequestBytes`) stays the fresh link's.
+ * (`latencyMs`, `bytesPerMs`, `loadedLatencyMs`, `requestCostMs`,
+ * `passRequestMs`) are lifted: what a `LinkMeter` derives from them
+ * (`mergeGapBytes`, `roundTripBytes`, `maxRequestBytes`) stays the fresh
+ * link's.
  *
  * @param {Object|null} fresh
- * @param {{latencyMs?: number, bytesPerMs?: number, evidenceBytes?: number, thisMachine?: boolean}|null} seed
+ * @param {{latencyMs?: number, bytesPerMs?: number, evidenceBytes?: number, passRequestMs?: number|null, passEvidenceBytes?: number,
+ *   thisMachine?: boolean}|null} seed
  * @returns {Object|null}
  */
 export function pricingLink(fresh, seed) {
   if (fresh === null || fresh === undefined) return null;
-  const lifted = rememberedPricing(fresh, recordOf(seed));
+  const record = recordOf(seed);
+  const lifted = rememberedPassPace(rememberedPricing(fresh, record), record);
   return seed?.thisMachine === true || fresh.onThisMachine === true ? thisMachinePricing(lifted) : lifted;
+}
+
+/**
+ * `link` with the time a request of a pass the host took on earlier visits
+ * (`record.passRequestMs`) where this visit has measured none: what its
+ * passes are priced at until one of them measures the host again
+ * (`reader/matrix-pass.js` `passLinkOf`). Kept as measured (module doc).
+ */
+function rememberedPassPace(link, record) {
+  if (record === null || record.passRequestMs === null || (link.passRequestMs ?? null) !== null) return link;
+  return { ...link, passRequestMs: record.passRequestMs, remembered: true };
 }
 
 /**
@@ -557,7 +630,8 @@ export function pricingLink(fresh, seed) {
  * under load) -- measured or not: what this machine's reads measure past
  * its rest is its own load (another browser starting beside it: a rate far
  * below a disk's, or a round trip under load far above the usual), never a
- * network. Prices already as good are kept.
+ * network. What a pass's requests took the host (`passRequestMs`) stays, the
+ * host's own pace. Prices already as good are kept.
  */
 function thisMachinePricing(link) {
   const rate = !(link.bytesPerMs >= LOCAL_POLICY.bytesPerMs);

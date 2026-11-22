@@ -33,7 +33,7 @@
    "expected": "loompy-3.0.8/no-embedding.loom.expected.json",
    "layout": "file",
    "format": "loom",
-   "refusal": "no-embedding"
+   "refusal": null
   },
   {
    "path": "loompy-3.0.8/scope.loom",

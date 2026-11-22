@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 
 import { HighPerfRenderer } from '../assets/js/rendering/high-perf-renderer.js';
@@ -11,7 +10,8 @@ import {
   resolvePresentedLayout,
   runSynchronousBorrowedViewDataCallback,
   selectPresentedCameraState,
-} from '../assets/js/rendering/viewer.js';
+} from '../assets/js/rendering/viewer/presented-view-layout.js';
+import { viewerInNode } from './helpers/viewer-in-node.mjs';
 
 function cameraState(seed, navigationMode = 'orbit') {
   return {
@@ -29,14 +29,6 @@ function cameraState(seed, navigationMode = 'orbit') {
       pitch: seed + 0.4,
     },
   };
-}
-
-function extractSourceRange(source, startMarker, endMarker) {
-  const start = source.indexOf(startMarker);
-  const end = source.indexOf(endMarker, start + startMarker.length);
-  assert.notEqual(start, -1, `missing source marker: ${startMarker}`);
-  assert.notEqual(end, -1, `missing source marker: ${endMarker}`);
-  return source.slice(start, end);
 }
 
 test('borrowed view callbacks are synchronous and validate every exit path', async () => {
@@ -149,23 +141,28 @@ test('borrowed view callbacks are synchronous and validate every exit path', asy
     /generation changed/i,
   );
 
-  const viewerSource = await readFile(
-    new URL('../assets/js/rendering/viewer.js', import.meta.url),
-    'utf8',
-  );
-  const borrowSource = extractSourceRange(
-    viewerSource,
-    'withBorrowedViewData(viewId, callback)',
-    'updateHighlight(highlightData',
-  );
-  assert.match(
-    borrowSource,
-    /positions:\s*owner\.positions[\s\S]*colors:\s*owner\.colors[\s\S]*transparency:\s*owner\.transparency/,
-  );
-  assert.match(
-    borrowSource,
-    /runSynchronousBorrowedViewDataCallback/,
-  );
+});
+
+test('a borrowed view hands out the viewer\'s own arrays for one synchronous call, and refuses a publication made during it', async t => {
+  const harness = await viewerInNode(t);
+  const { viewer } = harness;
+  const published = harness.publishCells(300, 3);
+  const borrowed = viewer.withBorrowedViewData('live', data => {
+    assert.ok(Object.isFrozen(data));
+    return data;
+  });
+  // The arrays the viewer draws from, not copies.
+  assert.equal(borrowed.positions, published.positions);
+  assert.equal(borrowed.colors, published.colors);
+  assert.equal(borrowed.pointCount, 300);
+  assert.equal(borrowed.dimensionLevel, 3);
+  // What the viewer keeps of the transparency is its own copy, the one it draws with.
+  assert.deepEqual(borrowed.transparency, published.transparency);
+  assert.equal(viewer.withBorrowedViewData('live', data => data.transparency), borrowed.transparency);
+  // A callback that is not over when it returns would read arrays a later publication replaces.
+  assert.throws(() => viewer.withBorrowedViewData('live', async () => 1), /synchronous/i);
+  // A publication during the call: the borrowed generation changed under it.
+  assert.throws(() => viewer.withBorrowedViewData('live', () => { harness.publishCells(300, 3); }), /generation|changed|current/i);
 });
 
 test('presented layout mirrors exact odd-sized framebuffer grid arithmetic', () => {
@@ -528,126 +525,63 @@ test('a rank-order level is published by its count: O(1), nothing built per cell
   );
 });
 
-test('presented-state observers stay semantic and allocation-bounded at frame cadence', async () => {
-  const [source, settlementSource] = await Promise.all([
-    readFile(
-      new URL('../assets/js/rendering/viewer.js', import.meta.url),
-      'utf8',
-    ),
-    readFile(
-      new URL(
-        '../assets/js/rendering/presented-camera-settlement.js',
-        import.meta.url,
-      ),
-      'utf8',
-    ),
-  ]);
-  const trackerSource = extractSourceRange(
-    source,
-    'function trackPresentedFrameState(now, canvasWidth, canvasHeight)',
-    'function publishViewDataGeneration(viewId)',
-  );
-  assert.match(
-    settlementSource,
-    /const DEFAULT_SETTLE_MILLISECONDS = 120;/,
-  );
-  assert.match(
-    settlementSource,
-    /const MINIMUM_UNCHANGED_FRAMES = 2;/,
-  );
-  assert.match(
-    settlementSource,
-    /const MAXIMUM_UNCHANGED_FRAMES = 12;/,
-  );
-  assert.match(
-    settlementSource,
-    /this\._unchangedFrameCount < MINIMUM_UNCHANGED_FRAMES[\s\S]*now - this\._lastChangeTime < DEFAULT_SETTLE_MILLISECONDS[\s\S]*this\._unchangedFrameCount < MAXIMUM_UNCHANGED_FRAMES/,
-  );
-  assert.match(
-    trackerSource,
-    /presentedCameraSettlement\.observeFrame\(\s*true,\s*now,\s*wasInitialized\s*\)/,
-  );
-  assert.match(
-    trackerSource,
-    /presentedCameraSettlement\.observeFrame\(\s*false,\s*now,\s*true\s*\)/,
-  );
-  assert.match(trackerSource, /'camera-changing'/);
-  assert.match(trackerSource, /'camera-settled'/);
-  assert.doesNotMatch(
-    trackerSource,
-    /Object\.freeze|\bnew\s+|\[\s*\]|\{\s*\}/,
-    'frame tracking must compare generation-owned scalars without allocating',
-  );
+test('presented-state observers hear one change and one settling per camera motion, and only what changed', async t => {
+  const harness = await viewerInNode(t);
+  const { viewer } = harness;
+  const heard = [];
+  harness.publishCells(200, 3);
+  const unsubscribe = viewer.onPresentedViewStateChanged(event => heard.push(event));
+  viewer.start();
+  for (let frame = 0; frame < 30 && harness.frame() > 0; frame++);
+  heard.length = 0;
+  // A camera turned and then left still: changing, then settled.
+  const pose = viewer.getCameraState();
+  pose.orbit.theta += 0.3;
+  viewer.setCameraState(pose);
+  for (let frame = 0; frame < 40 && harness.frame(16) > 0; frame++);
+  const reasons = heard.map(event => event.reason);
+  assert.deepEqual(reasons.filter(reason => reason.startsWith('camera')), ['camera-changing', 'camera-settled']);
+  // Each event is a frozen record of a generation that only grows.
+  for (const event of heard) {
+    assert.ok(Object.isFrozen(event));
+    assert.deepEqual(Object.keys(event).sort(), ['generation', 'reason', 'viewId']);
+    assert.equal(event.viewId, 'live');
+  }
+  const generations = heard.map(event => event.generation);
+  assert.deepEqual(generations, [...generations].sort((a, b) => a - b));
+  assert.equal(new Set(generations).size, generations.length);
 
-  const renderSource = extractSourceRange(
-    source,
-    'function render(timestamp)',
-    'function renderSingleView(',
-  );
-  const guardedTracking = renderSource.match(
-    /if \(presentedViewStateListeners\.size !== 0\) \{\s*trackPresentedFrameState\(now, width, height\);\s*\}/,
-  );
-  assert.ok(
-    guardedTracking,
-    'unsubscribed frames must not call the presentation tracker',
-  );
-  assert.ok(
-    renderSource.indexOf(guardedTracking[0]) <
-      renderSource.indexOf('if (!pointCount)'),
-    'subscribed zero-point frames must still establish and settle camera state',
-  );
+  // Only what changed is published: the same flags, the same quality again, nothing.
+  heard.length = 0;
+  viewer.setShowCentroidPoints(true, 'live');
+  viewer.setShowCentroidPoints(true, 'live');
+  viewer.setShowCentroidLabels(true, 'live');
+  viewer.setShowCentroidLabels(true, 'live');
+  viewer.setShaderQuality('light');
+  viewer.setShaderQuality('light');
+  assert.deepEqual(heard.map(event => event.reason), ['overlay', 'overlay', 'style']);
 
-  const publisherSource = extractSourceRange(
-    source,
-    'function publishPresentedViewStateChange(',
-    'function trackPresentedFrameState(',
-  );
-  assert.ok(
-    publisherSource.indexOf(
-      'if (presentedViewStateListeners.size === 0) return;',
-    ) < publisherSource.indexOf('const event = Object.freeze({'),
-    'events must not be allocated when no observers exist',
-  );
-  assert.match(
-    publisherSource,
-    /const event = Object\.freeze\(\{\s*generation:\s*presentedViewStateGeneration,\s*reason,\s*viewId:\s*exactViewId\s*\}\);/,
-  );
+  // Gone once unsubscribed; unsubscribing again touches no other observer.
+  const other = [];
+  viewer.onPresentedViewStateChanged(event => other.push(event.reason));
+  unsubscribe();
+  unsubscribe();
+  viewer.setShaderQuality('full');
+  assert.equal(heard.length, 3);
+  assert.deepEqual(other, ['style']);
+});
 
-  const subscriptionSource = extractSourceRange(
-    source,
-    'onPresentedViewStateChanged(listener)',
-    'start()',
-  );
-  assert.match(
-    subscriptionSource,
-    /const unsubscribe = presentedViewStateListeners\.add\(exactListener\)/,
-  );
-  assert.match(subscriptionSource, /let subscribed = true;/);
-  assert.match(subscriptionSource, /if \(!subscribed\) return;/);
-  assert.match(subscriptionSource, /subscribed = false;\s*unsubscribe\(\);/);
-
-  const controlsSource = extractSourceRange(
-    source,
-    'setShowCentroidPoints(show, viewId)',
-    'setRenderMode(mode)',
-  );
-  assert.match(
-    controlsSource,
-    /if \(setViewFlags\(key, \{ points: exactShow \}\)\) \{\s*publishPresentedViewStateChange\('overlay', key\)/,
-  );
-  assert.match(
-    controlsSource,
-    /const changed = setViewFlags\(key, \{ labels: exactShow \}\)[\s\S]*if \(changed\) \{\s*publishPresentedViewStateChange\('overlay', key\)/,
-  );
-
-  const shaderSource = extractSourceRange(
-    source,
-    'setShaderQuality(quality)',
-    'setFrustumCulling(enabled)',
-  );
-  assert.match(shaderSource, /if \(quality === currentShaderQuality\) return;/);
-  assert.match(
-    shaderSource,
-    /currentShaderQuality = quality;[\s\S]*publishPresentedViewStateChange\(\s*'style'/,
-  );
+test('a camera with no cells to draw still settles for its observers', async t => {
+  const harness = await viewerInNode(t);
+  const { viewer } = harness;
+  const heard = [];
+  viewer.onPresentedViewStateChanged(event => heard.push(event.reason));
+  viewer.start();
+  for (let frame = 0; frame < 30 && harness.frame() > 0; frame++);
+  heard.length = 0;
+  const pose = viewer.getCameraState();
+  pose.orbit.theta += 0.3;
+  viewer.setCameraState(pose);
+  for (let frame = 0; frame < 40 && harness.frame(16) > 0; frame++);
+  assert.deepEqual(heard.filter(reason => reason.startsWith('camera')), ['camera-changing', 'camera-settled']);
 });

@@ -52,6 +52,7 @@ import {
 } from './history-source.js';
 import { initOpenDataMenu } from '../open-data-menu.js';
 import { createInfoTip } from '../../components/controls.js';
+import { watchEdits } from '../../components/edits.js';
 import { createVisibilityGatedRender } from '../../core/visibility-gate.js';
 import { getCurrentHistory, getSavedHistories, subscribeCurrentHistory } from '../../../history/current.js';
 import {
@@ -64,16 +65,20 @@ import { plainSentence } from '../../../actions/targets/names.js';
 const plainOrNull = text => (text === null ? null : plainSentence(text));
 import { domainName } from '../../../actions/domains.js';
 import { summarizeReplay } from '../../../history/replay.js';
-import { getNotificationCenter } from '../../../notification-center.js';
+import { notices } from '../../../../utils/notices.js';
 import { formatCountOf, formatDuration } from '../../../../utils/format-units.js';
 import { viewNameInValue } from '../../../actions/targets/views.js';
 import { cancelled, isCancellation } from '../../../../utils/abort.js';
 import { registerStepRevealer, revealTurn, subscribeTurns, undoAgentTurn } from '../../../agent/history-link.js';
+import { askHowToUndoTurn } from '../../../agent/undo-turn-question.js';
 import { ActionRefused } from '../../../actions/dispatcher.js';
 import { downloadBlob } from '../../../utils/download.js';
-import { HISTORY_WAITS_FOR_DATASET, openADatasetTo } from '../../no-dataset.js';
+import { HISTORY_WAITS_FOR_DATASET, openADatasetTo } from '../../../../words/no-dataset.js';
 import { copyText } from '../../../utils/clipboard.js';
 import { lowerFirst } from '../../../../utils/text-case.js';
+
+/** The History ⋯ menu's commands that act on its steps: none can be used on a history with no steps. */
+const STEPS_NEEDED_BY = new Set(['tour', 'diff', 'pseudocode', 'methods', 'report', 'clear', 'at-time']);
 
 const REQUIRED = [
   'section', 'shareButton', 'loadButton', 'searchButton', 'undoButton', 'redoButton', 'settingsButton', 'menuButton',
@@ -133,7 +138,7 @@ export function initStateSection({
   const { signal } = controller;
   const actions = createHistoryActions(dispatch);
   const ask = askHistory;
-  const notify = (text, tone = 'info') => getNotificationCenter()[tone === 'success' ? 'success' : tone === 'warning' ? 'warning' : 'info'](text, { category: 'session' });
+  const notify = (text, tone = 'info') => notices[tone === 'success' ? 'success' : tone === 'warning' ? 'warning' : 'info'](text, { category: 'session' });
   let history = null;
   let view = null;
   let unsubscribeHistory = () => {};
@@ -246,13 +251,15 @@ export function initStateSection({
   }
   buildSettings();
 
+  // A setting being typed shows what is typed until it is committed (`ui/components/edits.js`).
+  const settingEdits = watchEdits(dom.settings, { signal, onEnd: () => renderSettings() });
   function renderSettings() {
     const settings = historySettings();
     for (const row of dom.settings.querySelectorAll('[data-history-setting-row]')) {
       const key = row.dataset.historySettingRow;
       const control = row.querySelector('[data-history-setting]');
       if (control.getAttribute('role') === 'switch') control.setAttribute('aria-checked', String(settings[key] === true));
-      else if (ownerDocument.activeElement !== control) control.value = settings[key] ?? '';
+      else if (!settingEdits.editing(control)) control.value = settings[key] ?? '';
     }
   }
 
@@ -692,6 +699,7 @@ export function initStateSection({
       if (history?.active == null) return;
       if (!await goingBack()) return;
       await undoAgentTurn(history, turnId, {
+        ask: askHowToUndoTurn,
         run: task => run(task, 'Undoing the turn'),
         tell: (note, result) => {
           notify(note.text, note.tone);
@@ -773,7 +781,9 @@ export function initStateSection({
     const items = [];
     const range = selection.problem === null && selection.steps.length > 1 ? selection : null;
     if (row.kind === 'step') {
-      const step = row.step;
+      // The step as the history holds it now: the drawn row waits for the panel's next frame.
+      const step = view.step(row.step.id);
+      if (step === undefined) return;
       const root = step.parent === null;
       const revert = root ? 'The opening has nothing to revert.' : revertProblem(view, step.id, domainName);
       items.push(
@@ -1092,9 +1102,11 @@ export function initStateSection({
    * `history.report`: Print report's document, written as a file the person
    * receives (asked first of an agent, before any picture is drawn) or given
    * as text. A window opens only from the person's click, so an agent never
-   * gets one.
+   * gets one. Given as text to an agent while the dataset is set to names and
+   * summaries only (`summariesOnly`), it is said as the data guard lets each
+   * step out; a file goes to the person.
    */
-  async function reportAction({ as, pictures: choice, file }, confirm, signal) {
+  async function reportAction({ as, pictures: choice, file }, confirm, signal, summariesOnly) {
     const type = 'history.report';
     refuseWithoutHistory(type);
     if (as === 'text' && choice !== 'none') {
@@ -1102,7 +1114,7 @@ export function initStateSection({
     }
     const name = file ?? `${datasetFacts().name ?? 'Cellucid'} history report.html`;
     if (as === 'file') await confirm(`It writes the history report ${name} to this computer${choice === 'none' ? '' : ', showing each step chosen for a picture in turn'}.`);
-    const report = await sharing.report({ pictures: choice, signal });
+    const report = await sharing.report({ pictures: choice, signal, withheld: as === 'text' && summariesOnly });
     const covers = { tracker: report.tracker, branch: report.branch, to: report.to, steps: report.steps, pictures: report.pictures };
     if (as === 'text') {
       return { as, ...covers, file: null, bytes: new TextEncoder().encode(report.html).length, html: report.html };
@@ -1118,7 +1130,7 @@ export function initStateSection({
       const stopped = await tour.stop();
       return { stopped, head: getCurrentHistory()?.active?.headId ?? null };
     }),
-    provide('history.report', (params, { confirm, signal }) => reportAction(params, confirm, signal)),
+    provide('history.report', (params, { confirm, signal, meta }) => reportAction(params, confirm, signal, meta?.summariesOnly === true)),
   ];
 
   /**
@@ -1130,7 +1142,7 @@ export function initStateSection({
     if (history?.active == null || replaying !== null) return;
     const replay = new AbortController();
     replaying = replay;
-    const center = getNotificationCenter();
+    const center = notices;
     const progress = center.progress(`Replaying ${what} on this dataset…`, 0, {
       category: 'session',
       onCancel: () => replay.abort(cancelled('user', 'The replay was stopped.')),
@@ -1153,6 +1165,7 @@ export function initStateSection({
       }, `Replaying ${what}`);
     } finally {
       replaying = null;
+      render();
     }
     if (shownProgress()) center.dismiss(progress);
     if (result === undefined || result === null) return;
@@ -1227,11 +1240,14 @@ export function initStateSection({
   dom.loadButton.addEventListener('click', () => saved.open(dom.loadButton), { signal });
 
   const menuItems = [...dom.menu.querySelectorAll('[data-history-command]')];
+  /** Each item's own title, shown while it can be used. */
+  const menuTitles = new Map(menuItems.map(item => [item, item.title]));
   initOpenDataMenu({
     button: dom.menuButton,
     menu: dom.menu,
     items: menuItems,
     signal,
+    refreshItems: () => writeMenuItems(),
     onChoose: item => {
       if (history?.active == null) return;
       switch (item.dataset.historyCommand) {
@@ -1267,6 +1283,13 @@ export function initStateSection({
     }
   }
 
+  /**
+   * The buttons above the graph and the ⋯ menu's items, as the history is
+   * now: written in the task of every change (`render`), not in the panel's
+   * next frame, so a press or a key that comes before that frame (the page
+   * busy, a key held) meets what it acts on. Attributes and text only: it
+   * reads no layout.
+   */
   function renderHeader() {
     const idle = busy === 0 && !tour.playing && view !== null;
     const undoable = idle && canUndo(view);
@@ -1283,15 +1306,24 @@ export function initStateSection({
     dom.searchButton.disabled = view === null;
     dom.shareButton.disabled = view === null;
     dom.shareButton.title = view === null ? openADatasetTo('share a session') : 'Write a session file: the history, the current state only, or the steps only';
+    writeMenuItems();
+  }
+
+  /** The ⋯ menu's items: which are listed here, and why one cannot be used now (also asked as the menu opens). */
+  function writeMenuItems() {
     const jumpParams = catalog()?.has?.('history.jump') ? catalog().get('history.jump').params?.properties ?? {} : {};
     for (const item of menuItems) {
       const command = item.dataset.historyCommand;
-      const empty = view === null || view.stepCount === 0;
       item.hidden = (command === 'replay' && replaySessionFile === null && getSavedHistories() === null)
         || (command === 'at-time' && !Object.hasOwn(jumpParams, 'at'));
-      item.disabled = view === null
-        || (['tour', 'diff', 'pseudocode', 'methods', 'report', 'clear', 'at-time'].includes(command) && empty)
-        || (command === 'replay' && replaying !== null);
+      // An item that cannot be used now stays reachable and says why (`ui/components/menu.js`).
+      const reason = view === null ? openADatasetTo('use its history')
+        : STEPS_NEEDED_BY.has(command) && view.stepCount === 0 ? 'The history has no steps yet.'
+          : command === 'replay' && replaying !== null ? 'A saved history is being replayed.'
+            : null;
+      if (reason === null) item.removeAttribute('aria-disabled');
+      else item.setAttribute('aria-disabled', 'true');
+      item.title = reason ?? menuTitles.get(item);
     }
   }
 
@@ -1372,11 +1404,16 @@ export function initStateSection({
     render();
   }
 
-  /** Draw the panel: at most once a frame, and only while it can be seen. */
+  /**
+   * Draw the panel: its header at once (what a press acts on), the rest at
+   * most once a frame, and only while it can be seen.
+   */
   let frame = null;
   const gate = createVisibilityGatedRender(dom.graph, () => renderNow());
   function render() {
-    if (destroyed || frame !== null) return;
+    if (destroyed) return;
+    renderHeader();
+    if (frame !== null) return;
     frame = requestAnimationFrame(() => {
       frame = null;
       if (destroyed) return;
@@ -1400,7 +1437,6 @@ export function initStateSection({
     // The tour moves the history; the graph waits until it ends.
     dom.graph.inert = tour.playing;
     renderStatus(layout);
-    renderHeader();
     renderBusy();
     diff.refresh();
     map.refresh();

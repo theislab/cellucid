@@ -130,7 +130,7 @@ export function shapeOf(value) {
  * @param {(digest: string) => ArrayBufferView} arrayOf
  * @returns {unknown}
  */
-export function filledShape(shape, arrayOf) {
+function filledShape(shape, arrayOf) {
   const fill = node => {
     if (node === null || typeof node !== 'object' || ArrayBuffer.isView(node)) return node;
     const digest = arrayNamed(node);

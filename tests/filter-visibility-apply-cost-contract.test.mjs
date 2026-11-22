@@ -80,7 +80,6 @@ function continuousState({ mask, values, filter }) {
     _pushTransparencyToViewer() {},
     _pushCentroidsToViewer() {},
     _syncActiveContext() {},
-    updateFilteredCount() {},
     updateFilterSummary() {},
     _notifyVisibilityChange() {},
   });

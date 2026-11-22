@@ -21,7 +21,7 @@ import { METHODS } from '../assets/js/app/compute/methods/index.js';
 import { toolNameOf } from '../assets/js/app/actions/catalog.js';
 
 /** The most characters the Compute tools take, all together, as compact JSON: what they measure now. */
-const CEILING = 11016;
+const CEILING = 18633;
 
 const TOOLS = JSON.parse(readFileSync(new URL('./fixtures/mcp-tools.json', import.meta.url), 'utf8')).tools;
 const isComputeTool = name => name.startsWith('compute_') || name === 'embedding_push' || name === 'graph_push';

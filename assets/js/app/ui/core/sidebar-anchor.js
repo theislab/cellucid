@@ -21,6 +21,11 @@
  *   press and the release land on the same control;
  * - else the focused control while it is in view;
  * - else the first element in view.
+ * The focus in a menu or popup a control of the sidebar opened above the
+ * page (the control `aria-expanded`, naming it by `aria-controls`: the
+ * History ⋯ menu, a menu a menu button opens for the moment) is at that
+ * control: the person is using it, and its menu is shown under it, so it
+ * stays where it is while the panels above it fill in.
  * The anchor is chosen at once on a key press, before the key acts on the
  * focused control. A move of the mouse that does not change where it is
  * (the browser makes one up after a scroll or a layout) is not a move.
@@ -39,6 +44,21 @@
  * back by scrolling the sidebar as far, and the anchor is chosen again. A
  * scroll in the same moment (the page revealing a control) wins: nothing is
  * taken back, and the anchor is chosen again.
+ *
+ * A panel's height need not be a whole pixel, and the engines differ in
+ * what they make of a fractional scroll offset: WebKit floors one it is
+ * given, Chromium rounds it, and Firefox keeps it (in sixtieths of a pixel),
+ * so a person's or the page's scroll there leaves the sidebar between two
+ * pixels. So the sidebar scrolls by the whole pixels of the anchor's move,
+ * from where it is, never to a rounded offset: an anchor that did not move
+ * scrolls nothing in any engine, and a fractional offset stays as it is. The
+ * part of a move a whole-pixel scroll could not take back, under half a
+ * pixel, is carried into the next move of the same anchor, so moves of
+ * fractional heights never add up to a drift. A popup shown at a control
+ * of the sidebar (a menu under its button) is told that such a scroll is the
+ * sidebar's own (`scrolledToKeepPlace`): it follows its control through it
+ * (the control the anchor is moves by that rest at most), where a person's
+ * scroll closes it.
  *
  * No resize observer watches the panels: a panel holds content that other
  * resize observers draw (a plot sized to its box), and a panel that grows in
@@ -71,6 +91,26 @@ const MODIFIER_KEYS = new Set(['Shift', 'Control', 'Alt', 'AltGraph', 'Meta']);
 /** The overflow of a box a person scrolls: what is in it moves with its own scroll. */
 const SCROLLS = new Set(['auto', 'scroll']);
 
+/**
+ * The scroll offset each sidebar last scrolled itself to while keeping its
+ * place, until the scroll it reports next is another (`scrolledToKeepPlace`).
+ * @type {WeakMap<Element, number>}
+ */
+const keptOffsets = new WeakMap();
+
+/**
+ * Whether `box` is scrolled now where the sidebar scrolled it to keep what
+ * it shows in place, with no scroll by the person since: a popup shown at a
+ * control in it follows the control through that scroll instead of closing.
+ *
+ * @param {Element} box - A scrolled box, as a scroll event names it
+ * @returns {boolean}
+ */
+export function scrolledToKeepPlace(box) {
+  const kept = keptOffsets.get(box);
+  return kept !== undefined && kept === box.scrollTop;
+}
+
 /** How far apart the points are that find the first element in view, from the sidebar's top edge (px). */
 const FIRST_IN_VIEW_STEP = 8;
 const FIRST_IN_VIEW_REACH = 96;
@@ -88,8 +128,15 @@ export function keepSidebarInPlace(scroller) {
   let pointer = null;
   /** A key was pressed and the mouse has not moved or pressed since: the person is at the focused control. */
   let keyed = false;
-  /** @type {{element: Element, top: number, scroll: number}|null} */
+  /**
+   * The anchor, its top in the content where it is kept (where it is less
+   * the part of its last move a whole-pixel scroll could not take back), and
+   * the sidebar's scroll when that was read.
+   * @type {{element: Element, top: number, scroll: number}|null}
+   */
   let anchor = null;
+  /** The part of the anchor's last move not taken back, under half a pixel; 0 once another anchor is chosen or the person scrolls. */
+  let carried = 0;
   let frame = 0;
 
   /** An element's top in the sidebar's content: its place whatever the scroll. */
@@ -130,22 +177,52 @@ export function keepSidebarInPlace(scroller) {
     return box.height > 0 && box.bottom > view.top && box.top < view.bottom;
   };
 
+  /**
+   * The control the focus is at: the focused element, or the control of the
+   * sidebar that opened the menu or popup holding it (module doc).
+   */
+  function focusedControl() {
+    const active = doc.activeElement;
+    if (!(active instanceof win.Element) || scroller.contains(active)) return active;
+    for (let node = active; node !== null; node = node.parentElement) {
+      if (node.id === '') continue;
+      const opener = scroller.querySelector(`[aria-expanded="true"][aria-controls~="${win.CSS.escape(node.id)}"]`);
+      if (opener !== null) return opener;
+    }
+    return active;
+  }
+
   /** The anchor for the input in use (module doc). */
   function choose() {
-    let focused = standIn(doc.activeElement);
+    let focused = standIn(focusedControl());
     if (focused !== null && !inView(focused)) focused = null;
     let element = keyed ? focused : null;
     if (element === null && pointer !== null) element = standIn(doc.elementFromPoint(pointer.x, pointer.y));
     if (element === null) element = focused ?? firstInView();
-    anchor = element === null ? null : { element, top: contentTop(element), scroll: scroller.scrollTop };
+    if (element !== anchor?.element) carried = 0;
+    anchor = element === null ? null : { element, top: contentTop(element) - carried, scroll: scroller.scrollTop };
   }
 
-  /** Take back the anchor's move, then choose the anchor again. */
+  /**
+   * Take back the anchor's move by scrolling by its whole pixels from where
+   * the sidebar is (the module doc), then choose the anchor again.
+   */
   function settle() {
     if (anchor !== null && !paused() && anchor.element.isConnected && scroller.contains(anchor.element)
       && anchor.element.getClientRects().length > 0 && scroller.scrollTop === anchor.scroll) {
       const moved = contentTop(anchor.element) - anchor.top;
-      if (moved !== 0) scroller.scrollTop += moved;
+      const step = Math.round(moved);
+      const from = scroller.scrollTop;
+      if (step !== 0) {
+        scroller.scrollTop = from + step;
+        keptOffsets.set(scroller, scroller.scrollTop);
+      }
+      // What the scroll took back is read back: an engine holds an offset in
+      // its own unit (Firefox's sixtieth of a pixel). A scroll stopped at the
+      // sidebar's end leaves the rest where it is: a place the sidebar cannot
+      // scroll to is not carried into the next move.
+      const took = scroller.scrollTop - from;
+      carried = Math.abs(took - step) < 0.5 ? moved - took : 0;
     }
     choose();
   }
@@ -161,6 +238,12 @@ export function keepSidebarInPlace(scroller) {
   // A scroll the browser has reported is the sidebar's place from now on; one it has not reported yet (the page
   // scrolled in the same moment as it changed) wins over the anchor's move.
   const onScroll = () => {
+    if (!scrolledToKeepPlace(scroller)) {
+      // The person's scroll (or the page's, revealing a control): the place is theirs, with nothing carried.
+      keptOffsets.delete(scroller);
+      if (anchor !== null) anchor.top += carried;
+      carried = 0;
+    }
     if (anchor !== null) anchor.scroll = scroller.scrollTop;
     chooseSoon();
   };

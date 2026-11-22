@@ -13,9 +13,9 @@
 
 import { cloneCameraState } from '../camera-state-contract.js';
 import { requireExactKeys } from '../../utils/exact-record.js';
-import { isProvenFiniteFloat32Array, markProvenFiniteFloat32Array } from '../position-layout.js';
+import { isProvenFiniteFloat32Array, markProvenFiniteFloat32Array } from '../../data/position-layout.js';
 import { firstNonBinaryByte } from '../alpha-visibility.js';
-import { isProvenCellRows, requirePlacedOrUnplacedRows } from '../unplaced-positions.js';
+import { isProvenCellRows, requirePlacedOrUnplacedRows } from '../../data/unplaced-cells.js';
 import {
   VIEWER_BACKGROUND_ERROR_MESSAGE,
   isViewerBackground
@@ -169,7 +169,8 @@ function assertTransparencyArray(value, expectedLength, label) {
 
 /**
  * A view's layout key: the identity of the embedding its positions belong
- * to, or exact null for a view with no dataset.
+ * to, or exact null for a live view that shows no layout (no dataset, or
+ * cells with no embedding enabled).
  *
  * @param {unknown} layoutKey
  * @param {string} label
@@ -187,6 +188,25 @@ function assertViewLayoutKey(layoutKey, label) {
   return layoutKey;
 }
 
+/**
+ * The live cells a scene publishes (`setData`, `resizeLiveCells`):
+ * `pointCount` cells, each with its colors and transparency, and the
+ * positions of the layout the live view shows. A scene of cells with no
+ * layout (a file that stores no embedding, or one whose mapping enables
+ * none) publishes `positions`, `layoutKey` and `dimensionLevel` all null:
+ * its cells exist and are colored, filtered and highlighted, but nothing is
+ * drawn. The scene with no dataset is that scene with no cells.
+ *
+ * @param {unknown} payload
+ * @returns {{
+ *   positions: Float32Array|null,
+ *   colors: Uint8Array,
+ *   transparency: Uint8Array,
+ *   dimensionLevel: 1|2|3|null,
+ *   layoutKey: string|null,
+ *   pointCount: number
+ * }}
+ */
 function assertViewerDataPayload(payload) {
   const exact = requireExactKeys(
     payload,
@@ -195,35 +215,33 @@ function assertViewerDataPayload(payload) {
       'colors',
       'transparency',
       'dimensionLevel',
-      'layoutKey'
+      'layoutKey',
+      'pointCount'
     ],
     'Viewer data'
   );
-  const dimensionLevel = exact.dimensionLevel;
-  getDefaultNavigationMode(dimensionLevel);
+  const pointCount = exact.pointCount;
+  if (!Number.isSafeInteger(pointCount) || pointCount < 0) {
+    throw new TypeError('Viewer data pointCount must be a safe integer of at least 0.');
+  }
   const layoutKey = assertViewLayoutKey(exact.layoutKey, 'Viewer data');
-  if (layoutKey === null && exact.positions?.length !== 0) {
+  const dimensionLevel = exact.dimensionLevel;
+  if ((exact.positions === null) !== (layoutKey === null) || (dimensionLevel === null) !== (layoutKey === null)) {
     throw new TypeError(
-      'Viewer data with points must name the layout its positions belong to.'
+      'Viewer data names positions, their layout and their dimension together, or none of them.'
     );
   }
-  // Positions carry exactly the embedding's components per point, so the
-  // published dimension is also their stride (rendering/position-layout.js).
-  if (
-    !(exact.positions instanceof Float32Array) ||
-    exact.positions.length % dimensionLevel !== 0
-  ) {
-    throw new TypeError(
-      'Viewer positions must be a Float32Array with exactly dimensionLevel values per point.'
+  if (layoutKey !== null) {
+    getDefaultNavigationMode(dimensionLevel);
+    // Positions carry exactly the embedding's components per point, so the
+    // published dimension is also their stride (data/position-layout.js).
+    assertCellPositions(
+      exact.positions,
+      pointCount * dimensionLevel,
+      dimensionLevel,
+      'Viewer positions'
     );
   }
-  const pointCount = exact.positions.length / dimensionLevel;
-  assertCellPositions(
-    exact.positions,
-    pointCount * dimensionLevel,
-    dimensionLevel,
-    'Viewer positions'
-  );
   assertExactUint8Array(exact.colors, pointCount * 4, 'Viewer colors');
   assertTransparencyArray(
     exact.transparency,
@@ -464,7 +482,6 @@ export {
   assertCellPositions,
   assertCentroidPayload,
   assertExactBoolean,
-  assertExactFloat32Array,
   assertExactFunction,
   assertExactUint8Array,
   assertFiniteFloat32Array,

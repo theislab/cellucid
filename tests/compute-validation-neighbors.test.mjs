@@ -15,6 +15,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import { NEIGHBORS_KERNEL } from '../assets/js/app/compute/kernels/neighbors.js';
+import { KernelRefusal } from '../assets/js/app/compute/kernels/refusal.js';
 import { methodOf } from '../assets/js/app/compute/methods/index.js';
 import { recipeId, recipeOf } from '../assets/js/app/compute/recipe.js';
 import { exampleLatent } from '../assets/js/numerics/programs/neighbor-exact.js';
@@ -57,7 +58,7 @@ test('neighbors: its recipe records the search that runs, its rule\'s numbers, t
   assert.deepEqual(narrowed.columns, { rep: [0, 10] });
   assert.equal(narrowed.params.dimensions, 10);
   assert.deepEqual(resolve({ n_pcs: 50 }, { cells: 100, width: 50 }).columns, {}, 'every column is no narrowing');
-  assert.throws(() => resolve({ n_pcs: 51 }, { cells: 100, width: 50 }), /50 columns, fewer than the first 51/);
+  assert.throws(() => resolve({ n_pcs: 51 }, { cells: 100, width: 50 }), error => error instanceof KernelRefusal && error.code === 'too-few-columns' && error.facts.columns === 50 && error.facts.asked === 51);
 
   // One recipe under any seed where nothing is drawn; another seed is another result where the search draws.
   const idOf = (options, shape) => {
@@ -202,7 +203,7 @@ test('neighbors: its summary is what the result holds, counted here from the mat
   assert.ok(made.summary.recall_p01 <= made.summary.recall_mean && made.summary.recall_p01 > 0);
   assert.equal(made.summary.under_bar, made.summary.recall_mean < RECALL_BAR.mean || made.summary.recall_p01 < RECALL_BAR.firstPercentile);
   assert.equal(made.summary.under_bar, false, 'the rule\'s search of this latent is over its bar');
-  assert.deepEqual(METHOD.diagnostics(made.summary).length, 1, 'and says the cells it left out');
+  assert.deepEqual(METHOD.notes(made.summary).length, 1, 'and says the cells it left out');
 
   // An exact search answers a recall of 1 and counts the same way.
   const few = exampleLatent(makeStream(6), 300, width);

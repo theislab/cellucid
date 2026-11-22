@@ -8,14 +8,27 @@ rules every owner follows: cells by original position (`cell-positions.js`),
 fields by name (`fields.js`), views by position (`view-list.js`), value
 equality (`same-value.js`); and the line that says which saved settings a restore
 could not use (`unread-settings.js`, `reportUnreadSettings`). Each per-view owner
-(`filters`, `visibility`, `active-field`, `colors`, `camera`, `views`) gives `partRead` and
-`part` (`view-list.js` `viewPartRead`, `viewPart`): the entry of the view a step acted in,
-which staleness and a delete compare. `computed` gives all three (the result a step made, by
-its id with the digests of the elements it presents; the results it was computed from and the
-keys it was mounted under), `mapping` gives `partRead` and `part` (the mapping's keys a
-step says it followed, in its outcome's `followed`), and `analysis` gives `partMade` and
+(`filters`, `visibility`, `active-field`, `colors`, `camera`, `views`) gives `partRead`
+(`view-list.js` `viewPartRead`: the view a step acted in) and `part`: that view's entry
+(`viewPart`), which staleness and a delete compare, except for `views`, whose part is that
+the view is there (`views.js` `viewShownRead`): what a view shows decides none of the cells a
+step takes. `filters` gives its view's entry with each category named by what no rename
+changes, in the names of the value's own state (`filtersPart`, `named`). `computed` gives all three (the result a step made, by
+its id with the digests of the elements it presents; the results it was computed from, the
+keys it was mounted under and those of the stored arrays it names), `mapping` gives `partRead` and `part` (the mapping's keys a
+step says it followed, in its outcome's `followed`; for a step that says none and took the
+visible cells, what those and the genes it names follow), and `analysis` gives `partMade` and
 `part` (`analysis.js` `analysisPartMade`, `analysisPart`: the result of the analysis a run
-ran, where it ran it, by the keys of its payload that hold what it computed).
+ran, where it ran it, by the keys of its payload that hold what it computed). What decides
+the cells a step took is what it is compared by, never a name, a color or an order:
+`field-overlays` gives the fields a step's cells and values are read through, by their
+values and whether they are deleted (`fieldOverlaysPartRead`, `fieldOverlaysPart`);
+`highlights` the cells of the pages (`highlightsPart`); `expression` the target a
+computation normalizes to, the whole value where a gene's values decide what a step took,
+none for a highlight of the visible cells they do not decide; `cells` the open cells, and how
+many cells genes were read for only where the genes' values as shown decide what it took
+(`cellsPartRead`). The visible cells' rule is one: `actions/definitions/params.js`
+`visibleCellsFollow` (what they are read through) and `tookVisibleCells`.
 
 **The part of a value a step is about** (optional; `app/actions/domains.js`, the owner
 contract; `app/history/parts.js`). An owner whose value holds more than one thing a step can
@@ -24,11 +37,14 @@ make or read on its own says which, and gives that part of any value:
 ```js
 partRead(of)  -> which | undefined   // which part the step read; undefined: the whole value
 partMade(of)  -> which | undefined   // which part the step made; undefined: none that stands on its own
-part(value, which) -> part           // that part of `value`: plain data, compared by content; undefined when it has none
-// of = { type, params, outcome, views, before, after }
+part(value, which, names) -> part    // that part of `value`: plain data, compared by content; undefined when it has none
+named: true                          // optional: `part` is told in `names`, the `field-overlays` value of `value`'s state
+// of = { type, params, outcome, views, before, after, found, arrays, genes }
 //   type, params, outcome: the step's action, parameters and outcome as recorded
 //   views: the `views` value the step ran with (undefined when not known)
 //   before, after: this domain's value before and after the step (undefined when it did not change the domain)
+//   found(domain): any domain as the step read it, else as it was before it changed it
+//   arrays, genes: the stored arrays and the genes its parameters (and its action's `names`) name
 // which: small plain JSON (its text is the key a comparison is kept by): {view: 1}, {result: '<id>'}
 ```
 
@@ -50,10 +66,10 @@ the owners through the registry (`getStateDomains()` in `app/actions/index.js`).
 | `cells` | `cells.js` | `{open: null or the subsample's specification, genes: null or the cells genes were asked to be read for}` |
 | `computed` | `computed.js` | `{results: [{id, method, asked, recipe, elements: [{slot, key, modality, role, structure, digest, about}], summary}], inputs: {id: {method, recipe}}}` (`app/compute/computed-value.js`): the results of computations the dataset is shown with, in the order their keys joined, and the recipes of the results those were computed from that are mounted no more; no array of values, nothing a machine decides |
 | `mapping` | `mapping.js` | the canonical DataMapping, or null with no dataset |
-| `expression` | `expression.js` | `{normalize, log1p}`: the expression values asked (Data mapping › Expression values); both false by default and in a session without it |
-| `field-overlays` | `field-overlays.js` | `{renamedFields, renamedCategories, deletedFields, userFields}`; user fields' codes and values as columns by original position |
+| `expression` | `expression.js` | `{normalize, log1p, target}`: the expression values asked (Data mapping › Expression values) and the total normalizing scales to (`{rule: 'fixed', sum: 10000, cells: null}`, or a median `{rule: 'median', sum, cells}` frozen when taken); both switches false and the fixed target by default and in a session without it. A Compute step reads its `target` part only (`partRead`, `part`) |
+| `field-overlays` | `field-overlays.js` | `{renamedFields, renamedCategories, deletedFields, userFields}`; user fields' codes and values as columns by original position. A step reads the fields it names and those a filter it took the visible cells by hides cells by, by their values and deletion (`partRead`, `part`) |
 | `gene-sets` | `gene-sets.js` | `{sets: [{name, description, genes}]}` (the notebook's sets) |
-| `views` | `views.js` | `{layout, focus, liveHidden, camerasLinked, views: [{embedding, followsDefault, centroids}]}` |
+| `views` | `views.js` | `{layout, focus, liveHidden, camerasLinked, views: [{embedding, followsDefault, centroids}]}`; the live view's `embedding` is null while it shows no layout, and the mapping's restore moves it. A step's read part is that the view it acted in is there (`viewShownRead`), not the view's entry |
 | `active-field` | `active-field.js` | `{views: [field ref or null]}` |
 | `filters` | `filters.js` | `{views: [[{field, off?, hidden?, limits?, missingHidden?, outlier?, outlierOff?, range?}]]}` (`limits`: filter by cell count) |
 | `colors` | `colors.js` | `{views: [[{field, colors?, colormap?, range?, log?, rescale?, zeroGray?}]]}` |

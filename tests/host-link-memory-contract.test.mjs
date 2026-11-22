@@ -12,7 +12,6 @@ import {
   HOST_LINK_STORAGE_KEY,
   forgetHostLinks,
   forgetHostPace,
-  forgetHostPaces,
   hostLinkSeed,
   hostOf,
   keepHostPace,
@@ -180,17 +179,71 @@ test('a visit is kept at the rate its reads sustained, never at its fastest mome
   assert.equal(rememberedHostLink('https://other.test', storage), null);
 });
 
-test('visits are blended by the bytes they rest on, older ones fading; a visit is never counted twice', () => {
+test('visits are blended measure by measure by the bytes each rests on, older ones fading; a visit that measured none of a measure leaves it as it is; a visit is never counted twice', async () => {
   const storage = memoryStorage();
   const origin = 'https://slow.test';
   rememberHostLink(origin, { latencyMs: 200, bytesPerMs: 3000, deliveredBytes: 1e8, busyMs: 1e8 / 3000 }, storage);
   rememberHostLink(origin, { latencyMs: 200, bytesPerMs: 3000, deliveredBytes: 1e8, busyMs: 1e8 / 3000 }, storage);
   assert.equal(rememberedHostLink(origin, storage).evidenceBytes, 1e8, 'the same visit, measured again, replaces its own record');
-  // A short visit barely moves a long one's record (each weighed by its bytes).
   forgetHostLinks(storage);
-  rememberHostLink(origin, { latencyMs: 200, bytesPerMs: 3000, deliveredBytes: 1e8, busyMs: 1e8 / 3000 }, storage);
-  const later = rememberedHostLink(origin, storage);
-  assert.equal(later.bytesPerMs, 3000);
+  // Each visit is a page of its own: the module reads the record it blends into once a page.
+  let pages = 0;
+  const visit = async measurement => {
+    const page = await import(`../assets/js/data/host-link-memory.js?page=${++pages}`);
+    page.rememberHostLink(origin, measurement, storage);
+  };
+  // A first visit: a long read of a host that took 0.5 ms a request of a pass, 400 ms a round trip under load.
+  await visit({ latencyMs: 200, loadedLatencyMs: 400, passRequestMs: 0.5, bytesPerMs: 3000, deliveredBytes: 1e8, busyMs: 1e8 / 3000 });
+  // A second: a browse of 1 GB that measured neither the round trip under load nor a pass.
+  await visit({ latencyMs: 100, bytesPerMs: 6000, deliveredBytes: 1e9, busyMs: 1e9 / 6000 });
+  const browsed = rememberedHostLink(origin, storage);
+  assert.equal(browsed.latencyMs, (200 * 5e7 + 100 * 1e9) / (5e7 + 1e9), 'what every visit measures is blended, the record at half its weight');
+  assert.equal(browsed.bytesPerMs, (3000 * 5e7 + 6000 * 1e9) / (5e7 + 1e9));
+  assert.equal(browsed.evidenceBytes, 5e7 + 1e9);
+  assert.deepEqual(
+    [browsed.loadedLatencyMs, browsed.loadedEvidenceBytes, browsed.passRequestMs, browsed.passEvidenceBytes],
+    [400, 1e8, 0.5, 1e8],
+    'what the browse did not measure: as it was, on the bytes of the visit that measured it',
+  );
+  // A third measures both again: weighed against the visit that measured them, never against the browse's bytes.
+  await visit({ latencyMs: 200, loadedLatencyMs: 800, passRequestMs: 0.8, bytesPerMs: 3000, deliveredBytes: 1e8, busyMs: 1e8 / 3000 });
+  const third = rememberedHostLink(origin, storage);
+  assert.equal(third.loadedLatencyMs, (400 * 5e7 + 800 * 1e8) / (5e7 + 1e8));
+  assert.equal(third.passRequestMs, (0.5 * 5e7 + 0.8 * 1e8) / (5e7 + 1e8), 'a later pass\'s measurement moves the kept one by the rule of every kept measure');
+  assert.equal(third.passEvidenceBytes, 5e7 + 1e8);
+  // A pass whose requests' time was all their bytes' transfer took the host no time of its own: a measurement, kept.
+  forgetHostLinks(storage);
+  rememberHostLink(origin, { latencyMs: 2, passRequestMs: 0, bytesPerMs: 9e4, deliveredBytes: 7e7, busyMs: 900 }, storage);
+  assert.equal(rememberedHostLink(origin, storage).passRequestMs, 0);
+  // None of what a record holds is more than an origin and its numbers.
+  assert.deepEqual(Object.keys(JSON.parse(storage.raw())[origin]).sort(), ['at', 'bytesPerMs', 'evidenceBytes', 'latencyMs', 'loadedEvidenceBytes', 'loadedLatencyMs', 'passEvidenceBytes', 'passRequestMs']);
+});
+
+test('a revisit\'s passes are priced at the time a request of a pass the host took on earlier visits, until one of the visit\'s own measures it; a host never visited has none', async t => {
+  const { holdMachine } = await import('../assets/js/utils/machine.js');
+  const { plannedHostLink } = await import('../assets/js/data/host-link-memory.js');
+  t.after(() => holdMachine(null));
+  // A revisit's opening on a server of this machine: its reads measured the link, one kept it full, and its passes are
+  // still to come (measured: 40_decisions_compute.md).
+  const opening = { measured: true, latencyMs: 1.7, warmLatencyMs: 1.7, loadedLatencyMs: 2.5, bytesPerMs: 166_000, bandwidthMeasured: true, deliveredBytes: 6e6, busyMs: 100, requestCostMs: 0, passRequestMs: null };
+  for (const origin of ['http://127.0.0.1:8765', 'https://s3.test']) {
+    const storage = memoryStorage();
+    const seed = () => hostLinkSeed(origin, { storage, timeline: null, hosts: createHostBook() });
+    assert.equal(pricingLink(opening, seed()).passRequestMs, null, `${origin} never visited: no pace, its passes at its round trips`);
+    // The first visit's pass: 0.5 ms a request, over a path of a shorter round trip than the revisit's.
+    rememberHostLink(origin, { latencyMs: 1.4, loadedLatencyMs: 1.6, passRequestMs: 0.5, bytesPerMs: 59_000, deliveredBytes: 7.3e7, busyMs: 3100 }, storage);
+    const revisit = pricingLink(opening, seed());
+    assert.equal(revisit.passRequestMs, 0.5, `${origin}: the kept pace, as measured (never scaled by the round trips), whatever the opening measured`);
+    assert.equal(revisit.remembered, true);
+    // A host of this machine is priced at rest as ever (no time a request under load), its pass's pace kept.
+    assert.deepEqual([revisit.thisMachine, revisit.requestCostMs], onThisMachine(origin) ? [true, 0] : [undefined, 0]);
+    // A pass of this visit has measured the host: its own, slower, faster or none at all.
+    for (const own of [0.9, 0.2, 0]) assert.equal(pricingLink({ ...opening, passRequestMs: own }, seed()).passRequestMs, own);
+    // A held link plans on nothing measured, the kept pace neither.
+    holdMachine({ link: { latencyMs: 2, bytesPerMs: 32_000 } });
+    assert.equal(pricingLink(opening, plannedHostLink(seed())).passRequestMs, null);
+    holdMachine(null);
+  }
 });
 
 test('at most HOST_LINK_RECORDS hosts are kept, the least recently measured dropped; forgetting removes them all', () => {
@@ -266,7 +319,11 @@ test('a kept pace is where a visit starts and nothing more: written only on evid
   forgetHostLinks(storage);
   assert.deepEqual(rememberedHosts(storage), []);
   assert.equal(rememberedHostPace(origin, storage), 700);
-  assert.equal(forgetHostPaces({ storage, hosts: createHostBook() }), 1);
+  // Remove all forgets each pace kept, as the Stored dialog does.
+  const book = createHostBook();
+  const paces = rememberedHostPaces(storage);
+  assert.equal(paces.length, 1);
+  for (const pace of paces) forgetHostPace(pace.origin, { storage, hosts: book });
   assert.equal(rememberedHostPace(origin, storage), 0);
   // A host on this machine keeps none, whatever was written for it.
   keepHostPace('http://127.0.0.1:8765', { paceMs: 800, kept: true }, storage, 9);

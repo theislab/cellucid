@@ -17,7 +17,7 @@
  */
 
 import { inputFormat, isInputFormatId } from './input-formats.js';
-import { PLACES, placePath } from '../app/ui/place-names.js';
+import { PLACES, placePath } from '../words/place-names.js';
 import { formatBytes } from '../utils/format-units.js';
 import { upperFirst } from '../utils/text-case.js';
 

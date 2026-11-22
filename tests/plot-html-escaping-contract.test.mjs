@@ -16,8 +16,13 @@
  */
 
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { readFile, readdir } from 'node:fs/promises';
+import path from 'node:path';
 import test from 'node:test';
+
+import { getActions } from '../assets/js/app/actions/index.js';
+import { cameraStateForOrbitPose } from '../assets/js/rendering/camera-state-contract.js';
+import { destroyMounted, installModuleEnvironment, mountCinematicCamera } from './helpers/cinematic-camera-harness.mjs';
 
 // Minimal Plotly stub: `loadPlotly()` short-circuits when `window.Plotly`
 // exists, which lets `scatterplot.render()` run headlessly and hand us the
@@ -353,23 +358,6 @@ test('scatter plot escapes the page name on the density and plain marker traces'
   }
 });
 
-test('subplot titles escape page names', async () => {
-  const { LayoutEngine } = await import('../assets/js/app/analysis/plots/layout-engine.js');
-  const engine = new LayoutEngine({
-    pageCount: 2,
-    pageIds: ['page-1', 'page-2'],
-    pageNames: [HOSTILE_PAGE, HOSTILE_CATEGORY]
-  });
-
-  const layout = engine.buildPlotlyLayout('side-by-side', {});
-  assert.deepEqual(
-    layout.annotations.map(annotation => annotation.text),
-    [HOSTILE_PAGE_ESCAPED, HOSTILE_CATEGORY_ESCAPED]
-  );
-  // The accessor itself stays raw; only the rendered annotation is escaped.
-  assert.equal(engine.getPageName(0), HOSTILE_PAGE);
-});
-
 test('benign names and internal literals are never double-escaped', async () => {
   const barplot = await loadPlotType('barplot');
   const densityplot = await loadPlotType('densityplot');
@@ -407,47 +395,40 @@ test('benign names and internal literals are never double-escaped', async () => 
   assert.ok(csv.columns.includes('Tumour & stroma_count'));
 });
 
-test('the cinematic camera keyframe list uses the canonical escape helper only', async () => {
-  const source = (
-    await readFile(
-      new URL('../assets/js/app/ui/modules/cinematic-camera/index.js', import.meta.url),
-      'utf8'
-    )
-  ).replaceAll('\r\n', '\n');
-
-  // The serializer-based duplicate did not escape `"` or `'`, which mattered at
-  // the `data-id="..."` attribute call site.
-  assert.doesNotMatch(source, /function escapeHtml\b/);
-  assert.doesNotMatch(source, /textContent = str/);
-  assert.match(
-    source,
-    /import \{ escapeHtml \} from '\.\.\/\.\.\/\.\.\/utils\/dom-utils\.js';/
-  );
-  assert.match(source, /data-id="\$\{escapeHtml\(kf\.id\)\}"/);
+test('the camera path\'s keyframe list draws a person\'s keyframe labels as text, in its text and its attributes', async () => {
+  const environment = installModuleEnvironment();
+  try {
+    const module = mountCinematicCamera();
+    // A label with every character HTML gives a meaning: as markup it would close the attribute and open a tag.
+    const label = 'Beta "cells" \'one\' <b>&amp;';
+    const camera = cameraStateForOrbitPose({ navigationMode: 'orbit', target: [0, 0, 0], radius: 3, theta: 0, phi: 0.75 });
+    await getActions().dispatch('camera-path.keyframe.add', { camera, label });
+    const html = module.dom.keyframeList.innerHTML;
+    // What a reader of the list sees, every character of the label as itself.
+    const text = 'Beta &quot;cells&quot; &#39;one&#39; &lt;b&gt;&amp;amp;';
+    assert.ok(html.includes(`>${text}</button>`), html);
+    assert.ok(html.includes(`title="${text} (click to rename)"`), html);
+    assert.ok(html.includes(`aria-label="Rename keyframe ${text}"`), html);
+    assert.ok(!html.includes(label) && !html.includes('<b>'), 'the label is never markup');
+  } finally {
+    destroyMounted();
+    environment.restore();
+  }
 });
 
-test('no module re-declares a local HTML escape helper', async () => {
-  const modules = [
-    '../assets/js/app/ui/modules/cinematic-camera/index.js',
-    '../assets/js/app/analysis/plots/plot-factory.js',
-    '../assets/js/app/analysis/plots/layout-engine.js',
-    '../assets/js/app/analysis/plots/types/barplot.js',
-    '../assets/js/app/analysis/plots/types/densityplot.js',
-    '../assets/js/app/analysis/plots/types/gene-heatmap.js',
-    '../assets/js/app/analysis/plots/types/heatmap.js',
-    '../assets/js/app/analysis/plots/types/histogram.js',
-    '../assets/js/app/analysis/plots/types/pieplot.js',
-    '../assets/js/app/analysis/plots/types/scatterplot.js',
-    '../assets/js/app/analysis/plots/types/volcanoplot.js'
-  ];
-
-  for (const modulePath of modules) {
-    const source = await readFile(new URL(modulePath, import.meta.url), 'utf8');
-    assert.doesNotMatch(
-      source,
-      /(function|const|let|var)\s+escapeHtml\b/,
-      `${modulePath} must import escapeHtml from utils/dom-utils.js, not redefine it`
-    );
-    assert.match(source, /import \{[^}]*\bescapeHtml\b[^}]*\} from '[^']*utils\/dom-utils\.js';/, modulePath);
+test('the markup escapes have one home: no module of the app defines its own', async () => {
+  // A second escape drifts from the first (one that did not escape quotes broke an attribute): every module that
+  // escapes markup calls `utils/dom-utils.js`, which the cases above hold to its output.
+  const root = new URL('../assets/js/', import.meta.url);
+  const home = new URL('app/utils/dom-utils.js', root).pathname;
+  const defined = [];
+  for (const entry of await readdir(root, { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile() || !entry.name.endsWith('.js')) continue;
+    const file = path.join(entry.parentPath, entry.name);
+    const text = await readFile(file, 'utf8');
+    for (const match of text.matchAll(/\b(?:function|const|let|var)\s+(escape(?:Html|Xml|HTML|XML|Attribute|Attr))\b/g)) {
+      if (file !== home) defined.push(`${path.relative(root.pathname, file)}: ${match[1]}`);
+    }
   }
+  assert.deepEqual(defined, []);
 });

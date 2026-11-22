@@ -20,6 +20,7 @@ import { appUrl } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { waitForDatasetReady, waitForPageAtRest } from './helpers/dataset-ready.mjs';
+import { CORRECTION_LABELS, TEST_METHOD_LABELS } from '../../assets/js/app/analysis/options/marker-options.js';
 
 const DATASET = 'research-reads';
 const ROOT = appUrl('/tests/browser/fixtures/generated-research-reads/');
@@ -120,9 +121,10 @@ test('what an agent reads for research: how each analysis was tested, the compos
     let de = await act(page, 'analysis.result', { analysis: 'differential', top: 3 });
     expect(de.about).toMatchObject({
       group_a: 'T cell', cells_a: 32, group_b: 'B cell', cells_b: 32,
-      multiple_testing: 'Benjamini–Hochberg', genes_tested: GENES.length,
+      multiple_testing: CORRECTION_LABELS.bh, genes_tested: GENES.length,
     });
-    expect(de.about.test).toMatch(/^Wilcoxon, cells as observations/);
+    // The test and the correction in the words the form offers them in.
+    expect(de.about.test.startsWith(`${TEST_METHOD_LABELS.wilcox}, cells as observations`)).toBe(true);
     // The matrix, and the values it was read in (Data mapping › Expression values: as stored by default).
     expect(de.about.expression_matrix).toMatch(/counts/);
     expect(de.about.values).toBe('raw counts as stored, not normalized');
@@ -145,7 +147,8 @@ test('what an agent reads for research: how each analysis was tested, the compos
     await act(page, 'analysis.run', { analysis: 'markers' });
     const markers = await act(page, 'analysis.result', { analysis: 'markers', top: 2 });
     expect(markers.about.cells_per_group).toEqual(TYPES.map(name => ({ name, cells: 32 })));
-    expect(markers.about).toMatchObject({ group_by: 'cell_type', groups_tested: '3 of 3', genes_tested: GENES.length });
+    expect(markers.about).toMatchObject({ group_by: 'cell_type', groups_tested: '3 of 3', genes_tested: GENES.length, multiple_testing: CORRECTION_LABELS.bh });
+    expect(markers.about.test.startsWith(`${TEST_METHOD_LABELS.wilcox}, cells as observations`)).toBe(true);
     expect(markers.about.rows).toBe("each group's top 2 shown markers, best first (its filters and Rank by): top counts each group");
 
     // Gene signature on two pages: the tests between them.

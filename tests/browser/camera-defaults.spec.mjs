@@ -182,7 +182,8 @@ test('the viewer keeps its renderer whole: invalid calls and a failed GPU public
   );
 
   await test.step('public viewer controls reject invalid values before renderer mutation', async () => {
-    const result = await page.evaluate(() => {
+    const result = await page.evaluate(async () => {
+      const { viewerData } = await import('/tests/browser/helpers/viewer-payloads.mjs');
       const viewer = window._cellucidViewer;
       const gl = viewer.getGLContext();
       const originalCreateShader = gl.createShader.bind(gl);
@@ -195,6 +196,13 @@ test('the viewer keeps its renderer whole: invalid calls and a failed GPU public
       const liveColors = viewer.getColors();
       const liveTransparency = viewer.getViewTransparency('live');
       const liveDimension = viewer.getViewDimension('live');
+      const liveData = viewerData({
+        positions: livePositions,
+        colors: liveColors,
+        transparency: liveTransparency,
+        dimensionLevel: liveDimension,
+        layoutKey: viewer.getViewLayoutKey('live'),
+      });
       const before = {
         connectivityShown: viewer.getShowConnectivity(),
         connectivityLineWidth: viewer.getConnectivityLineWidth(),
@@ -326,24 +334,14 @@ test('the viewer keeps its renderer whole: invalid calls and a failed GPU public
           [Uint8Array.from(liveTransparency, (value, index) =>
             index === 0 ? 2 : value)],
         ],
+        // Each a whole payload but for the one thing wrong, so its refusal is that thing's.
         [
           'setData',
-          [{
-            positions: Array.from(livePositions),
-            colors: liveColors,
-            transparency: liveTransparency,
-            dimensionLevel: liveDimension,
-          }],
+          [{ ...liveData, positions: Array.from(livePositions) }],
         ],
         [
           'setData',
-          [{
-            positions: livePositions,
-            colors: liveColors,
-            transparency: liveTransparency,
-            dimensionLevel: liveDimension,
-            outlierQuantiles: new Float32Array(liveTransparency.length),
-          }],
+          [{ ...liveData, outlierQuantiles: new Float32Array(liveTransparency.length) }],
         ],
         [
           'setViewPositions',
@@ -427,7 +425,8 @@ test('the viewer keeps its renderer whole: invalid calls and a failed GPU public
   });
 
   await test.step('a failed GPU dataset publication preserves the complete live renderer', async () => {
-    const result = await page.evaluate(() => {
+    const result = await page.evaluate(async () => {
+      const { viewerData } = await import('/tests/browser/helpers/viewer-payloads.mjs');
       const viewer = window._cellucidViewer;
       const gl = viewer.getGLContext();
       const before = {
@@ -440,13 +439,13 @@ test('the viewer keeps its renderer whole: invalid calls and a failed GPU public
       };
       const replacementCount = before.pointCount + 1;
       // A 2D publication: two position components per point.
-      const replacement = {
+      const replacement = viewerData({
         positions: new Float32Array(replacementCount * 2),
         colors: new Uint8Array(replacementCount * 4).fill(127),
         transparency: new Uint8Array(replacementCount).fill(1),
         dimensionLevel: 2,
         layoutKey: '2d',
-      };
+      });
       const originalBufferData = gl.bufferData.bind(gl);
       let injected = false;
       gl.bufferData = (...args) => {
@@ -751,6 +750,7 @@ test('coarse LOD picking follows the rendered live and snapshot prefixes', async
     const { lodLadder } = await import(
       '/assets/js/rendering/high-perf/draw-order.js'
     );
+    const { keptViewConfig } = await import('/tests/browser/helpers/viewer-payloads.mjs');
     const pointCount = 24_000;
     const positions = new Float32Array(pointCount * 3);
     const colors = new Uint8Array(pointCount * 4);
@@ -846,20 +846,10 @@ test('coarse LOD picking follows the rendered live and snapshot prefixes', async
       singlePane.centerY,
     );
 
-    const payload = state.getSnapshotPayload();
-    const snapshot = ui.publishSnapshotView({
+    const snapshot = ui.publishSnapshotView(keptViewConfig(state.getSnapshotPayload(), viewer, {
       label: 'Coarse LOD picking snapshot',
-      fieldKey: payload.fieldKey,
-      fieldKind: payload.fieldKind,
-      colors: payload.colors,
-      transparency: payload.transparency,
-      centroidPositions: payload.centroidPositions,
-      centroidColors: payload.centroidColors,
-      dimensionLevel: payload.dimensionLevel,
-      sourceViewId: 'live',
-      meta: { filtersText: payload.filtersText },
       cameraState: viewer.getCameraState(),
-    });
+    }));
     viewer.setViewLayout('grid', snapshot.id);
     viewer.setAdaptiveLOD(true);
     viewer.setForceLOD(0);
@@ -1151,6 +1141,74 @@ test('responsive sidebar CSS remains live and republishes the target center', as
   await page.setViewportSize({ width: 1000, height: 720 });
   const finalWide = await waitForTargetVisualCenter(page, 420);
   expect(finalWide.camera).toEqual(compact.camera);
+  expect(productErrors).toEqual([]);
+});
+
+test('the resize handle shown after the window widens takes a drag and a width before the browser re-evaluates the media query lists it keeps', async ({
+  page,
+}) => {
+  const productErrors = observeProductErrors(page);
+  // A kept MediaQueryList changes its `matches` at the browser's rendering update, which WebKit holds back on a
+  // busy page while the layout already shows the wide window. The hold keeps every list made before it at the
+  // answer it had, as WebKit's are until that update; a list made during it is evaluated as it is made.
+  await page.addInitScript(() => {
+    const make = window.matchMedia.bind(window);
+    const live = Object.getOwnPropertyDescriptor(MediaQueryList.prototype, 'matches').get;
+    const lists = [];
+    const held = new Map();
+    window.matchMedia = query => {
+      const list = make(query);
+      lists.push(list);
+      Object.defineProperty(list, 'matches', { get: () => (held.has(list) ? held.get(list) : live.call(list)) });
+      return list;
+    };
+    window.__holdMediaLists = () => {
+      for (const list of lists) held.set(list, live.call(list));
+    };
+    window.__releaseMediaLists = () => held.clear();
+  });
+  await page.setViewportSize({ width: 800, height: 720 });
+  await installSynthetic3dFixture(page);
+  await page.goto(
+    `/?sampleCatalog=${encodeURIComponent(SYNTHETIC_3D_ROOT)}` +
+      `&dataset=${DATASET_ID}&acceptance=responsive-sidebar-held-media`,
+    { waitUntil: 'domcontentloaded' },
+  );
+  await dismissWelcome(page);
+  await openCollapsedPanels(page);
+  await expect(page.locator('#dataset-name')).toHaveText('Deterministic 3-D orbit fixture');
+  await waitForTargetVisualCenter(page, 260);
+  const resizeHandle = page.locator('#sidebar-resize-handle');
+  await expect(resizeHandle).toBeHidden();
+
+  await page.evaluate(() => window.__holdMediaLists());
+  await page.setViewportSize({ width: 1000, height: 720 });
+  await waitForTargetVisualCenter(page, 280);
+  await expect(resizeHandle).toBeVisible();
+  expect(await page.evaluate(() => window.matchMedia('(max-width: 900px)').matches), 'a list made now says the wide window').toBe(false);
+
+  // The person drags the handle the page shows.
+  const box = await resizeHandle.boundingBox();
+  expect(box).not.toBeNull();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2 + 120, box.y + 20);
+  await page.mouse.up();
+  await waitForTargetVisualCenter(page, 400);
+
+  // An action sets a width on the wide window too.
+  const outcome = await page.evaluate(async () => {
+    const { getActions } = await import('/assets/js/app/actions/index.js');
+    try {
+      await getActions().dispatch('layout.sidebar.width', { width: 360 });
+      return 'set';
+    } catch (error) {
+      return `refused: ${error.message}`;
+    }
+  });
+  expect(outcome).toBe('set');
+  await waitForTargetVisualCenter(page, 360);
+  await page.evaluate(() => window.__releaseMediaLists());
   expect(productErrors).toEqual([]);
 });
 

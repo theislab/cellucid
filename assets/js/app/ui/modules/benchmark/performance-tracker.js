@@ -9,8 +9,6 @@
  * @module app/ui/modules/benchmark/performance-tracker
  */
 
-import { formatPercent } from '../../../../utils/format-units.js';
-
 /**
  * Performance Statistics Tracker
  *
@@ -358,107 +356,5 @@ export class PerformanceTracker {
       // Trend data
       history: this._history.length > 0 ? this._history : null
     };
-  }
-
-  /**
-   * Get a formatted stats object with string values for display
-   * @returns {Object} Formatted statistics
-   */
-  getFormattedStats() {
-    const stats = this.getStats();
-    return {
-      fps: stats.fps,
-      avgFrameTime: stats.avgFrameTime.toFixed(2),
-      minFrameTime: stats.minFrameTime.toFixed(2),
-      maxFrameTime: stats.maxFrameTime.toFixed(2),
-      medianFrameTime: stats.medianFrameTime.toFixed(2),
-      p95FrameTime: stats.p95FrameTime.toFixed(2),
-      p99FrameTime: stats.p99FrameTime.toFixed(2),
-      stdDev: stats.stdDev.toFixed(2),
-      samples: stats.samples,
-      jankPercent: formatPercent(stats.jankPercent, 1),
-      overBudgetPercent: formatPercent(stats.overBudgetPercent, 1)
-    };
-  }
-
-  /**
-   * Get histogram data for frame time distribution
-   * @param {number} bucketCount - Number of buckets (default: 10)
-   * @returns {Array} Array of {min, max, count, percent}
-   */
-  getHistogram(bucketCount = 10) {
-    if (this._count === 0) return [];
-
-    const sorted = this._getSortedSamples();
-    const min = sorted[0];
-    const max = sorted[sorted.length - 1];
-    const range = max - min;
-
-    // Handle edge case where all samples are identical (or nearly identical)
-    if (range < 0.001) {
-      // All samples are essentially the same value - return single bucket
-      return [{
-        min: min - 0.5,
-        max: max + 0.5,
-        count: this._count,
-        percent: 100,
-        label: `${min.toFixed(2)}ms`
-      }];
-    }
-
-    // Use actual range for bucket size calculation
-    const bucketSize = range / bucketCount;
-
-    const buckets = Array.from({ length: bucketCount }, (_, i) => ({
-      min: min + i * bucketSize,
-      max: min + (i + 1) * bucketSize,
-      count: 0,
-      percent: 0,
-      label: `${(min + i * bucketSize).toFixed(1)}-${(min + (i + 1) * bucketSize).toFixed(1)}ms`
-    }));
-
-    for (const value of sorted) {
-      const bucketIdx = Math.min(
-        Math.floor((value - min) / bucketSize),
-        bucketCount - 1
-      );
-      buckets[bucketIdx].count++;
-    }
-
-    for (const bucket of buckets) {
-      bucket.percent = (bucket.count / this._count) * 100;
-    }
-
-    return buckets;
-  }
-
-  /**
-   * Detect performance trend (improving, stable, degrading)
-   * @returns {Object} Trend analysis
-   */
-  getTrend() {
-    if (this._history.length < 5) {
-      return { trend: 'insufficient_data', confidence: 0 };
-    }
-
-    const recent = this._history.slice(-5);
-    const older = this._history.slice(-10, -5);
-
-    if (older.length === 0) {
-      return { trend: 'insufficient_data', confidence: 0 };
-    }
-
-    const recentAvgFps = recent.reduce((s, h) => s + h.fps, 0) / recent.length;
-    const olderAvgFps = older.reduce((s, h) => s + h.fps, 0) / older.length;
-
-    const change = (recentAvgFps - olderAvgFps) / olderAvgFps;
-
-    if (Math.abs(change) < 0.05) {
-      return { trend: 'stable', change, confidence: 0.8 };
-    } else if (change > 0) {
-      return { trend: 'improving', change, confidence: Math.min(change * 10, 1) };
-    } else {
-      return { trend: 'degrading', change, confidence: Math.min(-change * 10, 1) };
-    }
   }
 }

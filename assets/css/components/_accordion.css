@@ -751,9 +751,12 @@ body.dock-dragging .accordion-panel:not(.accordion-floating) > .accordion-sectio
   transition: none !important;
 }
 
-/* A pointer on a header control is a pointer on the header. */
+/* A pointer on a header control is a pointer on the header. The rule reads
+   the controls' bar, which comes just before the panel's details: a `:has()`
+   on the panel would be checked again on each element added anywhere in it,
+   a plot's labels included (assets/css/README.md). */
 .accordion-section summary:hover,
-:where(.accordion-panel:has(> .accordion-panel-actions :hover)) > .accordion-section > summary {
+:where(.accordion-panel-actions:has(> :hover)) + .accordion-section > summary {
   background: var(--color-border-light);
   color: var(--color-text-primary);
 }

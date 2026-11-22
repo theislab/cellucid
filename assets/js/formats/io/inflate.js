@@ -14,7 +14,7 @@
  * whole chunk in one synchronous call, so it is a candidate only where the
  * decoded size is known (the output is allocated at it, one byte more to
  * catch a stream that runs past it) and the whole compressed chunk is in
- * hand (it cannot seek; `deflate-seek.js` reads into a stream). Its result
+ * hand (it cannot seek, and neither does the native stream). Its result
  * is checked as the native stream checks it: the zlib Adler-32 or the gzip
  * CRC-32 and size trailer. Either runs on the thread that calls it, so
  * chunks large enough are inflated on a decode worker (`decode-pool.js`),

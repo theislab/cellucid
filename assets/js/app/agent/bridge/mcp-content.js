@@ -53,7 +53,7 @@ import {
   RESULT_DATA_TAGS, RESULT_IMAGE_MAX_BYTES, RESULT_IMAGE_MAX_SIDE, RESULT_TEXT_CHARS, resultDataText,
 } from './relay-protocol.js';
 import { base64OfBytes, bytesOfBase64 } from '../../../utils/byte-text.js';
-import { pngSidesOf } from '../../ui/modules/figure-export/utils/png-metadata.js';
+import { pngSidesOf } from '../../exports/figure/png-metadata.js';
 import { lowerFirst } from '../../../utils/text-case.js';
 
 const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);

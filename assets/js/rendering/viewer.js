@@ -79,7 +79,7 @@ import {
   readPositionBounds,
   readPositionXYZ,
   requirePositionArray
-} from './position-layout.js';
+} from '../data/position-layout.js';
 import { createDefaultCameraPose } from './camera-state-contract.js';
 import { BASE_FIELD_OF_VIEW, fieldOfViewFor } from './viewer/field-of-view.js';
 import {
@@ -224,6 +224,11 @@ function isFrameReaderMethodName(methodName) {
  * edges off, clears the edge layer and drops the KNN tool's graph, whether
  * or not any of them shows anything: with no edge drawn and no KNN gesture
  * under way, nothing on screen changes.
+ *
+ * The view controls push the layout and the active view to the viewer on
+ * every refresh of the interface (a session loaded, a gene list replaced:
+ * a computed `var` column mounted publishes the gene list again), almost
+ * always the layout it already shows.
  */
 const SELF_INVALIDATING_VIEWER_METHODS = new Set([
   'clearEdgesV2',
@@ -232,6 +237,7 @@ const SELF_INVALIDATING_VIEWER_METHODS = new Set([
   'onPresentedViewStateChanged',
   'setLiveViewLabel',
   'setShowConnectivity',
+  'setViewLayout',
   'updateHighlight',
   'updateSnapshotAttributes'
 ]);
@@ -264,25 +270,8 @@ const TERMINAL_SAFE_VIEWER_METHODS = new Set([
   'start'
 ]);
 
-export { assertNavigationMode } from './camera-state-contract.js';
-
-export {
-  createViewerRendererFacade
-} from './viewer/renderer-facade.js';
-
-export {
-  getDefaultNavigationMode
-} from './viewer/viewer-contracts.js';
-
-export {
-  getPresentedGridColumns,
-  getPresentedPane,
-  getPresentedPaneAtCssPoint,
-  resolvePresentedLayout,
-  runSynchronousBorrowedViewDataCallback,
-  selectPresentedCameraState
-} from './viewer/presented-view-layout.js';
 import { copyLargeArray } from '../utils/large-arrays.js';
+import { DEFAULT_CELL_PRIORITY, requireCellPriority } from '../data/cell-priority.js';
 import { cellLayerColors } from './read-cell-layer.js';
 import { StyleManager } from '../utils/style-manager.js';
 import { onReducedMotionChange, prefersReducedMotion } from '../utils/reduced-motion.js';
@@ -1031,6 +1020,30 @@ export function createViewer({
 
   // === Scene Variables ===
   let pointCount = 0;
+  // The renderer's stores while the live view shows no layout: no point,
+  // laid out as the scene with no dataset has always been (3 components).
+  const NO_LAYOUT_POSITIONS = new Float32Array(0);
+  const NO_LAYOUT_BYTES = new Uint8Array(0);
+  const NO_LAYOUT_STORE_DIMENSION = 3;
+  // What the live cells were last published with while the renderer may not
+  // hold them (`liveShowsLayout`): their priority and their highlight, given
+  // to the renderer again with the first layout of these cells.
+  let liveCellPriority = DEFAULT_CELL_PRIORITY;
+  let liveHighlight = null;
+  /**
+   * Whether the live view shows a layout. Without one (no dataset, or cells
+   * whose data mapping enables no embedding) the renderer, its spatial
+   * trees, its levels of detail and its GPU stores hold no point: the cells'
+   * colors, visibility, priority and highlight are kept here and published
+   * to the renderer with their first layout (`updatePositions`).
+   */
+  function liveShowsLayout() {
+    return (viewLayoutKeys.get(LIVE_VIEW_ID) ?? null) !== null;
+  }
+  /** Nothing to draw: no cells, or cells with no layout. */
+  function drawsNoCells() {
+    return pointCount === 0 || !liveShowsLayout();
+  }
   let centroidCount = 0;
   // The live centroids last published (`setCentroids`).
   let liveCentroidPayload = null;
@@ -1169,7 +1182,9 @@ export function createViewer({
   // built smoke volume is a function of both, so its owner must rebuild it.
   let smokeSourceChangeHandler = null;
   function publishSmokeSourceChange() {
-    if (smokeSourceChangeHandler === null) return;
+    // With no layout the live cells have no position to build a volume
+    // from; their first layout tells the owner (`publishFirstLiveLayout`).
+    if (smokeSourceChangeHandler === null || (pointCount > 0 && !liveShowsLayout())) return;
     try {
       smokeSourceChangeHandler();
     } catch (observerError) {
@@ -1242,14 +1257,14 @@ export function createViewer({
 	    [LIVE_VIEW_ID, INITIAL_DIMENSION_LEVEL]
 	  ]);  // viewId -> exact published dimension level
 	  // viewId -> layout key of the embedding the view's positions belong to
-	  // (null while the view shows no dataset). The layout, not the dimension,
+	  // (null while the live view shows no layout: `liveShowsLayout`). The layout, not the dimension,
 	  // is the identity of a view's geometry: per-view LOD, picking and vector
 	  // state is invalidated whenever it changes.
 	  const viewLayoutKeys = new Map([
 	    [LIVE_VIEW_ID, null]
 	  ]);
 	  // viewId -> { positions, dimension }: each view's published positions and
-	  // their components per point (rendering/position-layout.js).
+	  // their components per point (data/position-layout.js).
 	  const viewPositionsCache = new Map();
 	  // Per-view render params (avoid per-frame allocations in multiview render loop)
 	  const renderParamsByView = new Map();   // viewId -> mutable params object passed to HighPerfRenderer
@@ -5015,6 +5030,8 @@ export function createViewer({
   const pickMvpScratch = mat4.create();
 
   function pickCellRecordWith(screenX, screenY, buildIndex) {
+    // No cell is drawn, so none is under the pointer.
+    if (drawsNoCells()) return null;
     const viewport = getViewportInfoAtScreen(screenX, screenY);
     if (viewport === -1) return null;
     // Only what the pane presents can be picked: nothing under the sidebar,
@@ -6156,7 +6173,7 @@ export function createViewer({
    * still to decide.
    */
   function presentedAtFullDetail() {
-    if (pointCount === 0 || presentedLayout === null) return false;
+    if (drawsNoCells() || presentedLayout === null) return false;
     if (hpRenderer.useAdaptiveLOD) return false;
     for (const pane of presentedLayout.panes) {
       if (hpRenderer.getCurrentLODLevel(pane.viewId) !== -1) return false;
@@ -6172,7 +6189,7 @@ export function createViewer({
    */
   function sampleFullDetailFrameCost() {
     const measuringFull = fullDetailFrameCost.phase() === 'full';
-    if (measuringFull && pointCount === 0) {
+    if (measuringFull && drawsNoCells()) {
       // No cells: nothing to measure, and nothing left armed (a scene is not
       // settled while it is).
       fullDetailFrameCost.disarm();
@@ -6298,7 +6315,11 @@ export function createViewer({
       trackPresentedFrameState(now, width, height);
     }
 
-    if (!pointCount) {
+    if (drawsNoCells()) {
+      // What stands over the plot (the selection bar, the empty view's line)
+      // is placed from the presented layout: resolved here too, so it follows
+      // the sidebar and the window while no cell is drawn.
+      getPresentedLayout();
       retainedLayoutKey = '';
       _renderVelocityViewIds.length = 0;
       prepareVelocityFrame(_renderVelocityViewIds);
@@ -7934,7 +7955,8 @@ export function createViewer({
    * unchanged and where they were (`app/open-cells-resize.js`): the camera
    * and navigation stay; a new dataset starts from its dimension's default
    * framing. `capacity`: the cells a growth under way reaches
-   * (`HighPerfRenderer#resizeLiveCells`).
+   * (`HighPerfRenderer#resizeLiveCells`). Cells with no layout load the
+   * renderer with no point (`liveShowsLayout`).
    */
   function publishLiveData(payload, { keepView, capacity = null }) {
     const {
@@ -7945,14 +7967,25 @@ export function createViewer({
       layoutKey,
       pointCount: nextPointCount
     } = assertViewerDataPayload(payload);
-    if (keepView && dimensionLevel !== getPublishedDimensionLevel(LIVE_VIEW_ID)) {
-      throw new RangeError('Cells added or removed in place keep the dimension the live view shows.');
+    const drawn = layoutKey !== null;
+    if (
+      keepView &&
+      (drawn !== liveShowsLayout() ||
+        (drawn && dimensionLevel !== getPublishedDimensionLevel(LIVE_VIEW_ID)))
+    ) {
+      throw new RangeError('Cells added or removed in place keep the layout and the dimension the live view shows.');
     }
     // Load data into HP renderer (alpha is packed in colors as RGBA uint8)
     // Pass dimension level so the renderer can build the appropriate spatial index (BinaryTree/Quadtree/Octree).
     // Cells added or removed in place keep the stores of the cells kept
     // (`HighPerfRenderer#resizeLiveCells`): only added cells go up.
-    if (keepView) {
+    liveHighlight = null;
+    if (!drawn) {
+      hpRenderer.loadData(NO_LAYOUT_POSITIONS, NO_LAYOUT_BYTES, {
+        alphaValues: NO_LAYOUT_BYTES,
+        dimensionLevel: NO_LAYOUT_STORE_DIMENSION
+      });
+    } else if (keepView) {
       hpRenderer.resizeLiveCells(positions, colors, {
         alphaValues: transparency,
         dimensionLevel,
@@ -7981,11 +8014,22 @@ export function createViewer({
     positionsArray = positions;
     colorsArray = colors;
     transparencyArray = new Uint8Array(transparency);
-    hpRenderer._adoptCurrentAlphasOwner(transparencyArray);
-    computePointBoundsFromPositions(positions, dimensionLevel);
-    viewDimensionLevels.set(LIVE_VIEW_ID, dimensionLevel);
+    // A new dataset's cells are ranked under the default seed until
+    // `setCellPriority` says how they are ordered, as the renderer's are.
+    if (!keepView) liveCellPriority = DEFAULT_CELL_PRIORITY;
+    const storeDimension = drawn ? dimensionLevel : NO_LAYOUT_STORE_DIMENSION;
+    if (drawn) {
+      hpRenderer._adoptCurrentAlphasOwner(transparencyArray);
+      computePointBoundsFromPositions(positions, dimensionLevel);
+    } else {
+      // The renderer holds no cell: the highlight it draws is empty too, and
+      // the cells' own highlight is kept for their first layout.
+      highlightTools.updateHighlight(NO_LAYOUT_BYTES, []);
+      computePointBoundsFromPositions(NO_LAYOUT_POSITIONS, NO_LAYOUT_STORE_DIMENSION);
+    }
+    viewDimensionLevels.set(LIVE_VIEW_ID, storeDimension);
     viewLayoutKeys.set(LIVE_VIEW_ID, layoutKey);
-    publishViewPositions(LIVE_VIEW_ID, positions, dimensionLevel);
+    publishViewPositions(LIVE_VIEW_ID, drawn ? positions : NO_LAYOUT_POSITIONS, storeDimension);
     publishViewDataGeneration(LIVE_VIEW_ID);
     // A pose belongs to the cells it framed. The outgoing dataset's camera
     // (its own preset's close-up, say) says nothing about the incoming
@@ -7997,8 +8041,8 @@ export function createViewer({
     // Cells added or removed in place keep the pose: the cells shown
     // before are where they were.
     if (!keepView) {
-      resetViewCameraForDimension(LIVE_VIEW_ID, dimensionLevel);
-      applyDimensionNavigationDefault(LIVE_VIEW_ID, dimensionLevel);
+      resetViewCameraForDimension(LIVE_VIEW_ID, storeDimension);
+      applyDimensionNavigationDefault(LIVE_VIEW_ID, storeDimension);
     }
     vectorFieldOverlay?.markGeometryDirty?.(LIVE_VIEW_ID);
     // The smoke volume is the replaced dataset's: its 3D textures and the
@@ -8010,6 +8054,37 @@ export function createViewer({
     // A new opening, or its cells grown or cut: measured afresh, once
     // published. A publication that failed changed nothing, the automatic
     // choice and its measurement included.
+    armFullDetailFrameCost();
+  }
+
+  /**
+   * The first layout of the live cells (`updatePositions` from no layout):
+   * the renderer is loaded with them, and their priority, visibility and
+   * highlight are given to it again; the camera starts from the default
+   * framing of the dimension, as a new dataset's does.
+   */
+  function publishFirstLiveLayout(positions, dimensionLevel, layoutKey) {
+    hpRenderer.loadData(positions, colorsArray, {
+      alphaValues: transparencyArray,
+      dimensionLevel
+    });
+    hpRenderer._adoptCurrentAlphasOwner(transparencyArray);
+    hpRenderer.setCellPriority(liveCellPriority);
+    highlightTools.retireSpatialInteractions(LIVE_VIEW_ID);
+    positionsArray = positions;
+    viewDimensionLevels.set(LIVE_VIEW_ID, dimensionLevel);
+    viewLayoutKeys.set(LIVE_VIEW_ID, layoutKey);
+    publishViewPositions(LIVE_VIEW_ID, positions, dimensionLevel);
+    computePointBoundsFromPositions(positions, dimensionLevel);
+    // No highlight published for these cells yet: none of them is.
+    const highlight = liveHighlight ?? { data: new Uint8Array(pointCount), indices: [] };
+    liveHighlight = null;
+    highlightTools.updateHighlight(highlight.data, highlight.indices);
+    publishViewDataGeneration(LIVE_VIEW_ID);
+    resetViewCameraForDimension(LIVE_VIEW_ID, dimensionLevel);
+    applyDimensionNavigationDefault(LIVE_VIEW_ID, dimensionLevel);
+    vectorFieldOverlay?.markGeometryDirty?.(LIVE_VIEW_ID);
+    publishSmokeSourceChange();
     armFullDetailFrameCost();
   }
 
@@ -8036,7 +8111,7 @@ export function createViewer({
 
     updateColors(colors) {
       assertExactUint8Array(colors, pointCount * 4, 'Viewer live colors');
-      hpRenderer.updateColors(colors);
+      if (liveShowsLayout()) hpRenderer.updateColors(colors);
       colorsArray = colors;
       publishViewDataGeneration(LIVE_VIEW_ID);
       publishSmokeSourceChange();
@@ -8056,6 +8131,12 @@ export function createViewer({
         throw new Error(
           'Viewer live transparency has no exact prior publication.'
         );
+      }
+      // Cells with no layout: kept here for their first layout.
+      if (!liveShowsLayout()) {
+        transparencyArray.set(alphaArray);
+        publishViewDataGeneration(LIVE_VIEW_ID);
+        return;
       }
       let rendererPublished = false;
       let alphaGenerationMoved = false;
@@ -8130,11 +8211,15 @@ export function createViewer({
 
     /**
      * Update positions for dimension switching (maintains same point count and indices).
-     * Connectivity edges read the new positions on their next draw.
+     * Connectivity edges read the new positions on their next draw. From no
+     * layout (`liveShowsLayout`), these are the first layout of the live
+     * cells: `layoutKey` names it, and the renderer is loaded with the cells.
      * @param {Float32Array} positions - New positions (n_points * dimensionLevel)
      * @param {number} dimensionLevel - Dimension owned by this position generation.
+     * @param {string|null} [layoutKey] - The layout they belong to; required
+     *   from no layout, else published by `setViewEmbedding`.
      */
-    updatePositions(positions, dimensionLevel) {
+    updatePositions(positions, dimensionLevel, layoutKey = null) {
       getDefaultNavigationMode(dimensionLevel);
       assertCellPositions(
         positions,
@@ -8142,6 +8227,13 @@ export function createViewer({
         dimensionLevel,
         'Viewer live positions'
       );
+      if (!liveShowsLayout()) {
+        if (assertViewLayoutKey(layoutKey, 'Viewer live positions') === null) {
+          throw new TypeError('The first layout of the live cells must name its layout key.');
+        }
+        publishFirstLiveLayout(positions, dimensionLevel, layoutKey);
+        return;
+      }
       const previousDimensionLevel =
         getPublishedDimensionLevel(LIVE_VIEW_ID);
       const previousPositions = positionsArray;
@@ -8219,7 +8311,11 @@ export function createViewer({
           `Cell position index must be an integer in [0, ${pointCount}).`
         );
       }
-      const record = getExactViewPositionRecord(assertKnownViewId(viewId));
+      const vid = assertKnownViewId(viewId);
+      if ((viewLayoutKeys.get(vid) ?? null) === null) {
+        throw new Error(`View "${vid}" shows no layout: its cells have no position.`);
+      }
+      const record = getExactViewPositionRecord(vid);
       const [x, y, z] = readPositionXYZ(
         record.positions,
         record.dimension,
@@ -8364,12 +8460,63 @@ export function createViewer({
     },
 
     /**
-     * Get dimension level for a specific view
+     * The dimension of the layout a view shows: null for the live view
+     * while it shows none (`hasLayout`).
      * @param {string} viewId - View identifier
-     * @returns {number} Dimension level (defaults to 3)
+     * @returns {1|2|3|null}
      */
     getViewDimension(viewId) {
-      return getPublishedDimensionLevel(viewId);
+      const vid = assertKnownViewId(viewId);
+      return (viewLayoutKeys.get(vid) ?? null) === null ? null : getPublishedDimensionLevel(vid);
+    },
+
+    /**
+     * Whether a view shows a layout: false only for the live view of cells
+     * with no embedding enabled, or of no dataset.
+     * @param {string} viewId
+     * @returns {boolean}
+     */
+    hasLayout(viewId) {
+      return (viewLayoutKeys.get(assertKnownViewId(viewId)) ?? null) !== null;
+    },
+
+    /**
+     * Take the live view back to no layout: the last embedding it could show
+     * left the data mapping. The renderer is loaded with no point; the cells'
+     * colors, visibility, priority and highlight stay, for their next layout.
+     * Kept views need a layout, so none may be published.
+     */
+    clearPositions() {
+      if (!liveShowsLayout()) return;
+      if (snapshotViews.length > 0) {
+        throw new Error('The live view leaves its last layout only once every kept view is removed.');
+      }
+      liveCellPriority = hpRenderer.getCellPriority();
+      liveHighlight = highlightTools.highlightArray instanceof Uint8Array &&
+        highlightTools.highlightArray.length === pointCount
+        ? { data: highlightTools.highlightArray, indices: null }
+        : null;
+      hpRenderer.loadData(NO_LAYOUT_POSITIONS, NO_LAYOUT_BYTES, {
+        alphaValues: NO_LAYOUT_BYTES,
+        dimensionLevel: NO_LAYOUT_STORE_DIMENSION
+      });
+      edgeLayer.clear();
+      useInstancedEdges = false;
+      highlightTools.retireSpatialInteractions(LIVE_VIEW_ID);
+      highlightTools.updateHighlight(NO_LAYOUT_BYTES, []);
+      cancelPendingProjectileBuild(
+        'Projectile preparation was canceled because the live embedding left.'
+      );
+      projectileSystem.setEnabled(false);
+      positionsArray = null;
+      computePointBoundsFromPositions(NO_LAYOUT_POSITIONS, NO_LAYOUT_STORE_DIMENSION);
+      viewDimensionLevels.set(LIVE_VIEW_ID, NO_LAYOUT_STORE_DIMENSION);
+      viewLayoutKeys.set(LIVE_VIEW_ID, null);
+      publishViewPositions(LIVE_VIEW_ID, NO_LAYOUT_POSITIONS, NO_LAYOUT_STORE_DIMENSION);
+      publishViewDataGeneration(LIVE_VIEW_ID);
+      vectorFieldOverlay?.markGeometryDirty?.(LIVE_VIEW_ID);
+      smokeRenderer.clearVolume();
+      invalidateFrame();
     },
 
     /**
@@ -8510,7 +8657,11 @@ export function createViewer({
      * @returns {*} the callback's non-thenable result
      */
     withBorrowedViewData(viewId, callback) {
-      const owner = captureExactViewDataOwnership(viewId);
+      const vid = assertKnownViewId(viewId);
+      if (pointCount > 0 && (viewLayoutKeys.get(vid) ?? null) === null) {
+        throw new Error(`View "${vid}" shows no layout: its cells have no position to read.`);
+      }
+      const owner = captureExactViewDataOwnership(vid);
       const payload = Object.freeze({
         positions: owner.positions,
         colors: owner.colors,
@@ -8529,6 +8680,14 @@ export function createViewer({
     },
 
     updateHighlight(highlightData, highlightedIndices = null) {
+      // Cells with no layout: kept for their first layout.
+      if (!liveShowsLayout()) {
+        if (!(highlightData instanceof Uint8Array) || highlightData.length !== pointCount) {
+          throw new RangeError(`Highlight data must hold exactly one byte per live cell (${pointCount}).`);
+        }
+        liveHighlight = { data: highlightData, indices: highlightedIndices };
+        return;
+      }
       // A selection preview republishes on every pointer move, mostly
       // unchanged; only a changed highlight redraws the scene.
       if (highlightTools.updateHighlight(highlightData, highlightedIndices)) {
@@ -8676,7 +8835,7 @@ export function createViewer({
      * for the person waits for it (`app/compute/landing.js`).
      */
     isSelectionGestureActive() {
-      return highlightTools !== null && Boolean(highlightTools.isInteractionActive());
+      return highlightTools !== null && !drawsNoCells() && Boolean(highlightTools.isInteractionActive());
     },
 
     /**
@@ -9371,7 +9530,6 @@ export function createViewer({
         assertExactBoolean(show, 'Orbit anchor visibility')
       );
     },
-    getShowOrbitAnchor() { return orbitAnchorRenderer.getShowAnchor(); },
 
     // Smoke renderer API (delegates to SmokeRenderer)
     clearSmokeVolume() { smokeRenderer.clearVolume(); },
@@ -9563,10 +9721,6 @@ export function createViewer({
       return edgeVisibleCountListeners.add(listener);
     },
 
-    isUsingInstancedEdges() {
-      return useInstancedEdges;
-    },
-
     clearEdgesV2() {
       const drawn = showConnectivity && useInstancedEdges && edgeLayer.hasGraph();
       edgeLayer.clear();
@@ -9580,14 +9734,6 @@ export function createViewer({
       const vid = assertViewId(viewId);
       if (!edgeLayer.hasGraph() || !useInstancedEdges) return false;
       return edgeLayer.addView(vid);
-    },
-
-    hasConnectivityView(viewId) {
-      return edgeLayer.hasView(assertViewId(viewId));
-    },
-
-    deleteConnectivityView(viewId) {
-      return edgeLayer.deleteView(assertViewId(viewId));
     },
 
     /** GPU and CPU bytes the connectivity layer holds, by pane. */
@@ -10437,6 +10583,9 @@ export function createViewer({
       }
       updateLabelLayerVisibility();
       if (changesLayout || changesFocus) {
+        // The labels are page elements: the same layout and focus draw
+        // nothing new (see SELF_INVALIDATING_VIEWER_METHODS).
+        invalidateFrame();
         publishPresentedViewStateChange(
           'layout',
           focusedViewId
@@ -11084,7 +11233,12 @@ export function createViewer({
      * them in (`HighPerfRenderer.setCellPriority`).
      */
     setCellPriority(priority) {
-      hpRenderer.setCellPriority(priority);
+      if (liveShowsLayout()) {
+        hpRenderer.setCellPriority(priority);
+      } else {
+        requireCellPriority(priority, pointCount);
+      }
+      liveCellPriority = priority;
     },
     setAdaptiveLOD(enabled) {
       hpRenderer.setAdaptiveLOD(

@@ -75,7 +75,6 @@ test('a constant gene has no spread, exactly, and a constant group its value as 
 
 test("markers' one-vs-rest Welch merges the rest from the other groups: a dominant group, a tight rest", async () => {
   const { createGroupingContext, groupMarkers } = await import('../assets/js/app/analysis/operations/gene-statistics.js');
-  const { welchTTest } = await import('../assets/js/app/analysis/operations/math-utils.js');
   // 200,000 cells: group 0 wide around 6, groups 1 and 2 (60 cells) tight around 5.
   let seed = 7;
   const random = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
@@ -93,7 +92,7 @@ test("markers' one-vs-rest Welch merges the rest from the other groups: a domina
     const inGroup = [];
     const restOf = [];
     for (let cell = 0; cell < n; cell++) (groups[cell] === g ? inGroup : restOf).push(values[cell]);
-    const direct = welchTTest(inGroup, restOf);
+    const direct = tTest(inGroup, restOf);
     // The score is stored as float32: the direct t rounded so; p within the incomplete beta's 1e-10.
     assert.equal(result.scores[g], Math.fround(direct.statistic), `group ${g} t`);
     const relative = Math.abs(result.pValues[g] - direct.pValue) / Math.max(direct.pValue, Number.MIN_VALUE);

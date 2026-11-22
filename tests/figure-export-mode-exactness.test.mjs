@@ -7,7 +7,7 @@ import {
 } from '../assets/js/app/ui/modules/figure-export/figure-export-contract.js';
 import {
   embedPngMetadata,
-} from '../assets/js/app/ui/modules/figure-export/utils/png-metadata.js';
+} from '../assets/js/app/exports/figure/png-metadata.js';
 import {
   createFigureExportZip,
 } from '../assets/js/app/ui/modules/figure-export/utils/zip-archive.js';

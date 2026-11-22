@@ -8,6 +8,8 @@
  * @module utils/nice-ticks
  */
 
+import { log10 } from '../numerics/det-math.js';
+
 /**
  * 10^exponent for a whole exponent, the double nearest it on every engine.
  * `Math.pow(10, -4)` is 9.999999999999999e-5 in V8 before Node 24, which made
@@ -36,7 +38,7 @@ export function niceNumbers(min, max, targetTicks = 5) {
     return { ticks: [0], niceMin: 0, niceMax: 0, step: 1 };
   }
   if (a === b) {
-    const step = a === 0 ? 1 : powerOfTen(Math.floor(Math.log10(Math.abs(a))));
+    const step = a === 0 ? 1 : powerOfTen(Math.floor(log10(Math.abs(a))));
     return { ticks: [a], niceMin: a, niceMax: a, step };
   }
 
@@ -44,7 +46,7 @@ export function niceNumbers(min, max, targetTicks = 5) {
   const hi = Math.max(a, b);
   const range = hi - lo;
   const roughStep = range / Math.max(1, targetTicks);
-  const magnitude = powerOfTen(Math.floor(Math.log10(Math.abs(roughStep))));
+  const magnitude = powerOfTen(Math.floor(log10(Math.abs(roughStep))));
   const normalized = roughStep / magnitude;
 
   let niceStep;

@@ -6,7 +6,7 @@
  * @module ui/modules/highlight/mode-copy
  */
 
-import { PLACES } from '../../place-names.js';
+import { PLACES } from '../../../../words/place-names.js';
 
 /**
  * One line per tool: the gesture and nothing else, shown first in the

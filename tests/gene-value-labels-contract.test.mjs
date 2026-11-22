@@ -32,10 +32,12 @@ import { DEAnalysisUI } from '../assets/js/app/analysis/ui/analysis-types/de-ana
 import { collectViewFilters } from '../assets/js/app/state/managers/filter-manager.js';
 import { planLegend } from '../assets/js/app/ui/modules/figure-export/components/legend-builder.js';
 import { annotationGroupName } from '../assets/js/app/ui/modules/highlight/annotation-cells.js';
+import { log1p } from '../assets/js/numerics/det-math.js';
 
-const NORM_LOG = Object.freeze({ normalize: true, log1p: true });
-const LOG = Object.freeze({ normalize: false, log1p: true });
-const NORM = Object.freeze({ normalize: true, log1p: false });
+const FIXED = Object.freeze({ rule: 'fixed', sum: 10_000, cells: null });
+const NORM_LOG = Object.freeze({ normalize: true, log1p: true, target: FIXED });
+const LOG = Object.freeze({ normalize: false, log1p: true, target: FIXED });
+const NORM = Object.freeze({ normalize: true, log1p: false, target: FIXED });
 
 test('geneValueLabel: the name with the units of values not as stored; a transform or a result\'s record', () => {
   assert.equal(geneValueLabel('Ins1', null), 'Ins1');
@@ -90,9 +92,9 @@ function geneLayer({ shown, userDefined = false }) {
 test('Detailed: a gene\'s pages carry the values they were read in, and every label of them names it', async () => {
   const { layer, dense } = geneLayer({ shown: LOG });
   const pages = await layer._fetchDataForPages({ type: 'gene_expression', variableKey: 'G1', pageIds: ['all'], silent: true });
-  assert.deepEqual(pages[0].variableInfo.values, { normalize: false, log1p: true, totals: null });
+  assert.deepEqual(pages[0].variableInfo.values, { normalize: false, log1p: true, totals: null, target: null });
   // The values are those named: ln(1 + x).
-  assert.equal(pages[0].values[4], Math.fround(Math.log1p(dense[4])));
+  assert.equal(pages[0].values[4], Math.fround(log1p(dense[4])));
   assert.equal(BasePlot.getValueLabel(pages), 'G1 · log1p');
   // Box/violin and histogram/density axes, the distribution CSV.
   const box = PlotFactory.configureDistributionAxes({}, { pageData: pages, options: {} });

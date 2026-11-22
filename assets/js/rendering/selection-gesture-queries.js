@@ -34,7 +34,7 @@
  * @module rendering/selection-gesture-queries
  */
 
-import { CellSet } from '../app/utils/cell-set.js';
+import { CellSet } from '../data/cell-set.js';
 import { POINT_VISIBILITY_THRESHOLD } from './alpha-visibility.js';
 import { cancel } from '../utils/abort.js';
 

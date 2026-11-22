@@ -2,7 +2,7 @@
  * Analysis plots must fill exactly the box they are given, in the sidebar
  * preview and in the expanded overlay alike.
  *
- * Two conditions this pins down:
+ * Three conditions this pins down:
  *
  * 1. The overlay opens under `transform: scale(0.96)`. A host measured with
  *    `getBoundingClientRect()` reports that animation's visual box, so a plot
@@ -10,6 +10,11 @@
  *    never notifies a ResizeObserver, so nothing would correct it.
  * 2. A plot type that pins `layout.height` overflows the 180px sidebar preview,
  *    paints over the actions bar, and swallows clicks on the Expand button.
+ * 3. A plot's slot (`shared/plotly-render-slot.js`) lays its plot out again at
+ *    every size its host takes, also one taken while the plot renders or while
+ *    it is laid out for an earlier size: each plot is compared with the size it
+ *    was laid out at, not with its host's size when it was shown. A plot
+ *    dropped as it is shown is not kept as the shown one.
  *
  * The acceptance is geometric, not a screenshot: the rendered Plotly SVG must
  * match the plot host's layout box, and the sidebar plot must not paint below
@@ -21,6 +26,7 @@ import {
   test,
 } from './helpers/test.mjs';
 import { encodedAppUrl } from './helpers/origins.mjs';
+import { openPlotHarness } from './helpers/plot-harness.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
 
 /**
@@ -275,6 +281,92 @@ test.describe('analysis plot surfaces', () => {
     },
   );
 
+});
+
+test('a plot whose host is resized while it renders, or while it is laid out again, ends laid out at its host\'s size; one dropped as it is shown is not kept', HOST_GPU_TERMINAL, async ({ page }) => {
+  await openPlotHarness(page);
+  const steps = await page.evaluate(async () => {
+    const host = document.getElementById('plot-host');
+    host.style.width = '480px';
+    host.style.height = '240px';
+    const { PlotlyRenderSlot } = await import('/assets/js/app/analysis/shared/plotly-render-slot.js');
+    const { loadPlotly } = await import('/assets/js/app/analysis/plots/plotly-loader.js');
+    const { fitToSize } = await import('/assets/js/app/analysis/plots/size-fit.js');
+    const Plotly = await loadPlotly();
+    const frame = () => new Promise(resolve => requestAnimationFrame(() => resolve()));
+    const gate = () => {
+      let open = null;
+      const opened = new Promise(resolve => { open = resolve; });
+      return { opened, open };
+    };
+    const resizeErrors = [];
+    const slot = new PlotlyRenderSlot({
+      host,
+      candidateClassName: 'spec-plot',
+      onResizeError: error => resizeErrors.push(error.message),
+    });
+    const entered = gate();
+    const released = gate();
+    let refitHeld = null;
+    const rendering = slot.render({
+      render: async (candidate, measurement) => {
+        entered.open(measurement);
+        await released.opened;
+        // Drawn into the candidate's box, which the slot sized to `measurement`.
+        await Plotly.newPlot(candidate, [{ type: 'bar', x: ['a', 'b', 'c'], y: [3, 1, 2] }], {}, { displayModeBar: false });
+        // A plot laid out for its size is laid out again by the slot's resize (`plots/size-fit.js`).
+        fitToSize(candidate, async () => {
+          if (refitHeld === null) return;
+          refitHeld.entered.open();
+          await refitHeld.released.opened;
+        });
+      },
+    });
+    const renderedAt = await entered.opened;
+    // The host narrows while the plot renders: its resize observer reports it before anything is shown.
+    host.style.width = '320px';
+    await frame();
+    await frame();
+    released.open();
+    const candidate = await rendering;
+    // The resize the commit schedules runs in the next frame, and a lease taken after it ends after it.
+    await frame();
+    await slot.waitForCommittedLeases();
+    const afterRender = { host: host.clientWidth, laidOut: candidate._fullLayout.width };
+
+    // The host widens, and narrows again while the plot is laid out for the wider box.
+    refitHeld = { entered: gate(), released: gate() };
+    host.style.width = '400px';
+    await refitHeld.entered.opened;
+    const held = refitHeld;
+    refitHeld = null;
+    host.style.width = '260px';
+    await frame();
+    await frame();
+    held.released.open();
+    // The held resize ends, the one asked for meanwhile runs in the next frame, and a lease taken after it ends after it.
+    await slot.waitForCommittedLeases();
+    await frame();
+    await slot.waitForCommittedLeases();
+    const afterResize = { host: host.clientWidth, laidOut: candidate._fullLayout.width };
+
+    // A plot dropped as it is shown (here by the cleanup of the plot it replaces) is not kept as the shown one.
+    const draw = target => Plotly.newPlot(target, [{ type: 'bar', x: ['a'], y: [1] }], {}, { displayModeBar: false });
+    await slot.render({ render: draw, onRendered: () => () => { void slot.invalidate(); } });
+    await slot.render({ render: draw });
+    const keptAfterDrop = slot.hasCommittedPlot();
+    // A resize asked for a plot kept by mistake runs in this frame, and fails the destruction below.
+    await frame();
+
+    await slot.destroy();
+    return { renderedAt: renderedAt.width, afterRender, afterResize, keptAfterDrop, resizeErrors, left: host.children.length };
+  });
+  expect(steps.renderedAt).toBe(480);
+  expect(steps.afterRender).toEqual({ host: 320, laidOut: 320 });
+  expect(steps.afterResize).toEqual({ host: 260, laidOut: 260 });
+  expect(steps.keptAfterDrop).toBe(false);
+  expect(steps.resizeErrors).toEqual([]);
+  expect(steps.left).toBe(0);
 });
 
 test.describe.serial('analysis overlay retirement soak', () => {

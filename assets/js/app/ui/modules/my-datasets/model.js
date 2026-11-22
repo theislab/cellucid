@@ -12,12 +12,12 @@
  */
 
 import { describeStorageFormat } from '../dataset-card.js';
-import { formatAgo, savedStateWords } from '../state/model.js';
+import { savedStateWords } from '../state/model.js';
 import { formatWhen } from '../../../history/exports/report.js';
 import { describeSubsampleMethod } from '../../../../data/subsample.js';
 import { getProviderRegistry } from '../../../../data/sources/registry.js';
-import { PLACES, placePath } from '../../place-names.js';
-import { formatBytes, formatCount, formatCountOf } from '../../../../utils/format-units.js';
+import { PLACES, placePath } from '../../../../words/place-names.js';
+import { formatBytes, formatCount, formatCountOf, formatAgo } from '../../../../utils/format-units.js';
 
 /** What a dataset of the list is, in one word. */
 export const KIND_LABELS = Object.freeze({

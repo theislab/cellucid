@@ -21,12 +21,10 @@
  * the result's writing lock, so two tabs asked for the same result make it
  * once: the second waits and is answered the first one's record. Each `put`
  * stores one element from arrays in hand or handed over by the engine
- * (`handoff.js`: read in place from shared memory or as it arrives over a
- * port; never held whole here), a piece at a time through one buffer of
- * this thread's own (an engine writes from shared memory at a fraction of
- * the rate: measured, same page). `finish` writes the record last, so a
- * record names bytes written whole, and a tab that dies before it leaves
- * an intent the idle collection settles (`room.js`).
+ * (`handoff.js`: as it arrives over a port; never held whole here), a piece
+ * at a time. `finish` writes the record last, so a record names bytes
+ * written whole, and a tab that dies before it leaves an intent the idle
+ * collection settles (`room.js`).
  *
  * **Room.** Before an element of known size is written the browser's
  * estimate is read, and when it says the bytes do not fit, copies that only
@@ -78,13 +76,15 @@
  */
 
 import { blobReader, mappedStore, openZarr } from '../../formats/zarr/index.js';
-import { CHECK_PAGE_BYTES, KeptCopyDamage, PageChecksums, checkedRead, pageChecksumsOf } from '../../formats/io/page-checks.js';
+import { KeptCopyDamage, PageChecksums, checkedRead, pageChecksumsOf } from '../../formats/io/page-checks.js';
 import { requireHeld, writeAt } from '../../formats/io/sync-access.js';
 import { HANDOFF_PIECE_BYTES } from '../../numerics/engine/handoff.js';
 import { cancel, isCancellation, throwIfAborted } from '../../utils/abort.js';
 import { formatCountOf } from '../../utils/format-units.js';
 import { yieldToMacrotask } from '../../utils/yield-macrotask.js';
+import { booleanFlags } from '../anndata-value-kinds.js';
 import { attributeValue, encodingType } from '../anndata/elements.js';
+import { elementPath, slotOf } from '../anndata/element-slots.js';
 import { keptAbout } from '../anndata/transcode/kept-format.js';
 import { AnnDataStoreWriter } from '../anndata/transcode/zarr-writer.js';
 import { encodingAttributes as encoding } from '../anndata/write/element-writer.js';
@@ -140,8 +140,6 @@ class ResultBlob {
     /** Its bytes while it is small (copies), or as Blobs once it is kept in memory. */
     this._parts = [];
     this._file = null;
-    /** One buffer every piece passes through on its way to the file. */
-    this._scratch = null;
   }
 
   /** Append `bytes` (a view of any buffer; copied on the way). */
@@ -193,16 +191,12 @@ class ResultBlob {
     }
   }
 
-  /** `bytes` at `at` of the file, through this thread's own buffer; a write refused twice moves the blob to memory. */
+  /** `bytes` at `at` of the file, a piece at a time; a write refused twice moves the blob to memory. */
   async _write(bytes, at) {
     for (let from = 0; from < bytes.length; from += HANDOFF_PIECE_BYTES) {
       const piece = bytes.subarray(from, Math.min(bytes.length, from + HANDOFF_PIECE_BYTES));
-      this._scratch ??= new Uint8Array(Math.min(HANDOFF_PIECE_BYTES, Math.max(piece.length, CHECK_PAGE_BYTES)));
-      if (this._scratch.length < piece.length) this._scratch = new Uint8Array(piece.length);
-      const own = this._scratch.subarray(0, piece.length);
-      own.set(piece);
       const write = () => {
-        writeAt(this._file.access, own, at + from);
+        writeAt(this._file.access, piece, at + from);
         requireHeld(this._file.access, at + from + piece.length, at + from);
       };
       try {
@@ -235,7 +229,6 @@ class ResultBlob {
     access.close();
     await remove().catch(() => {});
     this._file = null;
-    this._scratch = null;
     this._parts = parts;
     this.mode = 'memory';
   }
@@ -264,14 +257,12 @@ class ResultBlob {
     requireHeld(access, size);
     access.flush();
     access.close();
-    this._scratch = null;
     return { mode: 'file', size, inline: null, blob: null };
   }
 
   /** Stop: its file, if it has one, is closed and removed. */
   async discard() {
     this._parts = [];
-    this._scratch = null;
     if (this._file === null) return;
     try {
       this._file.access.close();
@@ -369,7 +360,12 @@ export function createComputedStore({ identity, opening, about = null, environme
     return write;
   };
 
-  /** The record of the kept result `id` that this code reads, or null. */
+  /**
+   * The record of the kept result `id` that this code reads, or null: one
+   * read of the catalog. The store's first question, like its first write,
+   * also files it (`filed`: the catalog's database, the storage's root, and
+   * its folder with this store's hold on it), once for all that follow.
+   */
   async function recordOf(id) {
     if (memory.has(id)) return memory.get(id).record;
     const where = await filed();
@@ -661,7 +657,7 @@ export function createComputedStore({ identity, opening, about = null, environme
           bytes = values.bytes;
           about = { encoding: 'array', dtype: values.dtype, shape: [values.length], ...facts.finish() };
         } else {
-          const flags = piece => Uint8Array.from(piece, value => (value ? 1 : 0));
+          const flags = piece => booleanFlags(piece, what);
           const nullable = column.kind !== 'booleans';
           const integers = column.kind === 'nullable-integer';
           const values = await storeArray(write, column.values, { convert: integers ? null : flags, dtype: integers ? null : '|b1', signal });
@@ -713,7 +709,9 @@ export function createComputedStore({ identity, opening, about = null, environme
    * @param {number} token
    * @param {{recipe: Object, method: string, summary?: Object, made?: Object}} said - `recipe`: what the values
    *   depend on (its canonical JSON's SHA-256 is the id); `summary`: the numbers a person and an agent read;
-   *   `made`: what making it took (`{ms, workers, transport, memoryBits}`)
+   *   `made`: what making it took (`{ms, workers, transport, memoryBits}`), and what making it again would
+   *   (`remakeMs`, where that is not what it took: a run that read kept parts of its file, which may be gone
+   *   by the time it is made again)
    * @returns {Promise<Object>} Its record
    */
   async function finish(token, { recipe, method, summary = {}, made = {} }) {
@@ -728,7 +726,8 @@ export function createComputedStore({ identity, opening, about = null, environme
       const { entries } = write.writer.finish();
       const sums = Uint32Array.from(write.sums);
       const now = Date.now();
-      const ms = Number.isFinite(made.ms) ? made.ms : null;
+      const { remakeMs, ...took } = made;
+      const ms = Number.isFinite(took.ms) ? took.ms : null;
       let heldBytes = 0;
       for (const entry of entries.values()) if (entry.bytes !== undefined) heldBytes += entry.bytes.length;
       const kept = mode !== 'memory' && write.path !== null;
@@ -749,8 +748,9 @@ export function createComputedStore({ identity, opening, about = null, environme
         saves: null,
         used: now,
         createdAt: now,
-        // What making it again costs: nothing for values a notebook pushed, which are read back from where they came.
-        cost: { ms: method === 'pushed' ? 0 : ms },
+        // What making it again costs (what the room weighs it by): nothing for values a notebook pushed, which are
+        // read back from where they came; else what the run said it would, or what it took.
+        cost: { ms: method === 'pushed' ? 0 : Number.isFinite(remakeMs) ? remakeMs : ms },
         rank: method === 'pushed' || write.elements.every(element => element.role === 'intermediate') ? 0 : 1,
         byReference: true,
         item: `computed:${where.fileKey}`,
@@ -760,7 +760,7 @@ export function createComputedStore({ identity, opening, about = null, environme
         recipe,
         elements: write.elements,
         summary,
-        made: { ...made, ms, at: now },
+        made: { ...took, ms, at: now },
         ...(mode === 'inline' ? { inline: true } : {}),
         ...(kept ? {} : { memory: true }),
       };
@@ -912,18 +912,19 @@ export function createComputedStore({ identity, opening, about = null, environme
     try {
       const listed = opened.record.elements.find(item => sameElement(item, element));
       if (listed === undefined) throw new Error(`This result has no ${element.slot}['${element.key}'].`);
-      const path = [...(listed.modality === null ? [] : ['mod', listed.modality]), listed.slot, listed.key];
+      // Where `put` wrote it (`elementPath`, as `requireElementSpec` gives it: `raw/var/<key>` for raw's genes), read
+      // by the form its slot takes, as it was written.
+      const path = elementPath(listed).split('/');
+      const { form } = slotOf(listed.slot);
       let node = opened.root;
       for (const name of path) node = isGroup(node) ? node.get(name) : null;
       if (node === null || node === undefined) throw new Error(`${element.slot}['${element.key}'] is missing from its result.`);
       /** @type {Record<string, any>} */
       const parts = {};
       const options = { signal };
-      const whole = async array => {
-        const values = await array.read(undefined, options);
-        // 64-bit whole numbers are scalars the element writer wrote: as numbers.
-        return values instanceof BigInt64Array || values instanceof BigUint64Array ? Float64Array.from(values, Number) : values;
-      };
+      // Each array as it was stored, in the dtype it was made in: no element holds 64-bit whole numbers
+      // (`computed-format.js` refuses them), and the element writer's 64-bit scalars are read as numbers below.
+      const whole = array => array.read(undefined, options);
       const sparseOf = async (group, prefix) => {
         for (const name of ['indptr', 'indices', 'data']) parts[`${prefix}${name}`] = await whole(group.get(name));
         return { format: encodingType(group) === 'csc_matrix' ? 'csc' : 'csr', shape: Array.from(attributeValue(group, 'shape'), Number) };
@@ -944,7 +945,7 @@ export function createComputedStore({ identity, opening, about = null, environme
         parts[name === '' ? 'values' : name] = values;
         return { $part: name === '' ? 'values' : name, shape: [...item.shape] };
       };
-      if (listed.slot === 'obs' || listed.slot === 'var') {
+      if (form === 'column') {
         const kind = encodingType(node);
         if (kind === 'categorical') {
           parts.codes = await whole(node.get('codes'));
@@ -958,8 +959,8 @@ export function createComputedStore({ identity, opening, about = null, environme
         parts.values = await whole(node);
         return { parts, literals: { form: 'column', kind: node.dtype.kind === 'bool' ? 'booleans' : 'numbers' } };
       }
-      if (listed.slot === 'obsp') return { parts, literals: { form: 'sparse', ...await sparseOf(node, '') } };
-      if (listed.slot === 'uns') return { parts, literals: { form: 'value', value: await unsOf(node, '') } };
+      if (form === 'sparse') return { parts, literals: { form: 'sparse', ...await sparseOf(node, '') } };
+      if (form === 'value') return { parts, literals: { form: 'value', value: await unsOf(node, '') } };
       if (!isArrayNode(node)) throw new Error(`${element.slot}['${element.key}'] is not the array its result says.`);
       parts.values = await whole(node);
       return { parts, literals: { form: 'array', shape: [...node.shape] } };
@@ -977,7 +978,7 @@ export function createComputedStore({ identity, opening, about = null, environme
     open,
     read,
     release,
-    /** The record of a kept result, or null (nothing is held). */
+    /** The record of a kept result, or null: one read of the catalog, and no hold of the result (`recordOf`). */
     record: recordOf,
     /** Whether the result `id` is kept here by other code (another layout, another kernel of its method): never read, made again. */
     async writtenByOtherCode(id) {

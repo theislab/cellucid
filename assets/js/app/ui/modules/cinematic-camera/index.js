@@ -35,7 +35,7 @@ import { createTransportBar } from './transport-bar.js';
 import { captionAt, createCaptionOverlay } from './captions.js';
 import { readRecordKeys, writeRecordKeys } from '../../../state/domains/record-keys.js';
 import { assertCameraPathOptions, resolvePathTiming } from './interpolation-engine.js';
-import { getNotificationCenter } from '../../../notification-center.js';
+import { notices } from '../../../../utils/notices.js';
 import {
   assertNavigationMode,
   cameraInStep,
@@ -55,7 +55,8 @@ import { formatCountOf } from '../../../../utils/format-units.js';
 import { plainSentence, quoteName } from '../../../actions/targets/names.js';
 import { onAbort } from '../../../../utils/abort.js';
 import { prefersReducedMotion } from '../../../../utils/reduced-motion.js';
-import { defineControlReadout } from '../../core/control-readout.js';
+import { defineControlReadout } from '../../../utils/control-readout.js';
+import { positionsRefusal, positionsUnavailableReason } from '../../../dataset/positions-availability.js';
 
 // Keyframe action glyphs. They are drawn at the shared icon-button size
 // (`.icon-btn svg`); delete uses the one shared delete glyph.
@@ -326,7 +327,7 @@ export function initCinematicCamera({
 
   let autoPaceSpeed = sliderToAutoPaceSpeed(dom.defaultSpeedInput.value);
 
-  // Its readout of any position ("Slow"), for the history as for the row (`core/control-readout.js`).
+  // Its readout of any position ("Slow"), for the history as for the row (`app/utils/control-readout.js`).
   defineControlReadout(dom.defaultSpeedInput, value => speedLabel(Number(value)));
 
   function updateDefaultSpeedDisplay() {
@@ -434,7 +435,7 @@ export function initCinematicCamera({
       label: recorded.key,
       provenance: recorded.columns === null ? null : { key: recorded.key, columns: recorded.columns },
     });
-    getNotificationCenter().info(
+    notices.info(
       `This camera path was recorded on ${recordedName}; the view shows ${current.name}.`,
       { category: 'cinematic', duration: 5000 }
     );
@@ -501,6 +502,28 @@ export function initCinematicCamera({
     // Turned on with a path ready, it plays, as the action's does.
     if (dom.autoplayCheckbox.checked) startAutoplay();
   });
+
+  // Where the live view's positions stand, as the coordinator publishes them
+  // (`ui-coordinator.js` `publishPositions`): a camera path moves through
+  // views that place cells. Until the first publication the module takes
+  // them as shown, so a page that never publishes keeps its camera path.
+  /** @type {import('../../../dataset/positions-availability.js').Positions} */
+  let livePositions = 'shown';
+
+  /**
+   * Follow the live view's positions: without them, a path playing stops and
+   * Save position says why it is off.
+   *
+   * @param {import('../../../dataset/positions-availability.js').Positions} positions
+   */
+  function setPositions(positions) {
+    const reason = positionsUnavailableReason(positions, 'save a camera position');
+    if (destroyed) return;
+    livePositions = positions;
+    if (reason !== null && playbackController.getState() !== 'STOPPED') playbackController.stop({ resetCamera: false });
+    dom.saveBtn.disabled = reason !== null;
+    dom.saveBtn.title = reason ?? '';
+  }
 
   /** Dispatch a camera path action from one of its controls. */
   function dispatchPath(type, params, failure) {
@@ -1014,6 +1037,8 @@ export function initCinematicCamera({
 
   const handlers = {
     'camera-path.keyframe.add': (params) => {
+      const unavailable = positionsRefusal(livePositions, 'save a camera position');
+      if (unavailable !== null) throw new ActionRefused(unavailable, { code: 'unavailable' });
       const camera = params.camera === undefined ? viewer.getCameraState() : params.camera;
       if (!isValidCameraState(camera)) {
         throw new ActionRefused(
@@ -1151,6 +1176,8 @@ export function initCinematicCamera({
    * played that did not.
    */
   function playPath(signal, meta, ongoing) {
+    const unavailable = positionsRefusal(livePositions, 'play a camera path');
+    if (unavailable !== null) throw new ActionRefused(unavailable, { code: 'unavailable' });
     const keyframes = keyframeStore.getAll();
     if (!isCameraPathReady(keyframes)) {
       throw new ActionRefused(
@@ -1446,7 +1473,7 @@ export function initCinematicCamera({
     },
     restorePath,
     startAutoplay,
-    resetCameraPath,
+    setPositions,
     destroy
   };
 }

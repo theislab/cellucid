@@ -1532,7 +1532,7 @@ test('a growth toward a known target makes its stores and alpha texture once: la
   assert.equal(renderer._alphaTexPlan.itemCount, 17_000);
   assert.equal(renderer._alphaTexPlan.rows, Math.ceil(17_000 / width));
   assertStoreHolds(renderer, 'cut below the target');
-  assert.equal(renderer.getCurrentAlphas().length, 17_000);
+  assert.equal(renderer._currentAlphas.length, 17_000);
   // Past the storage, a growth makes it again.
   const past = step(30_000);
   assert.equal(past.alphaBytes > 0, true);

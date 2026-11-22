@@ -7,7 +7,7 @@
  * @module app/utils/clipboard
  */
 
-import { getNotificationCenter } from '../notification-center.js';
+import { notices } from '../../utils/notices.js';
 import { upperFirst } from '../../utils/text-case.js';
 
 /** How long a button says "Copied" / "Copy failed" before its own label comes back. */
@@ -40,7 +40,7 @@ function whyNotCopied(error) {
  * @param {string} text
  * @param {{what: string, success?: string|null, failure?: string|null,
  *   button?: HTMLButtonElement|null, category?: string,
- *   notifications?: {success: Function, error: Function}}} options -
+ *   notifications?: import('../../utils/notices.js').NoticeCards}} options -
  *   `what`: what is copied, as it reads in a sentence ("the link")
  * @returns {Promise<boolean>} Whether it was copied
  */
@@ -50,7 +50,7 @@ export async function copyText(text, {
   failure = null,
   button = null,
   category = 'data',
-  notifications = getNotificationCenter(),
+  notifications = notices,
 } = {}) {
   if (typeof text !== 'string') throw new TypeError('Copying takes text.');
   if (typeof what !== 'string' || what.trim() === '') throw new TypeError('Copying names what is copied.');

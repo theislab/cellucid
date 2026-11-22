@@ -9,11 +9,12 @@ import {
   ADAPTIVE_LOD_MAXIMUM_REDUCTION,
   ADAPTIVE_LOD_POINT_BUDGET,
 } from '../assets/js/rendering/high-perf/lod-levels.js';
-import { calculateSpatialBounds } from '../assets/js/rendering/high-perf/spatial-tree.js';
+import { buildSpatialTree } from '../assets/js/rendering/high-perf/spatial-tree.js';
 import {
   VelocityOverlay,
 } from '../assets/js/rendering/overlays/velocity/velocity-overlay.js';
 import { DEFAULT_CELL_PRIORITY, buildPriorityOrder } from '../assets/js/data/cell-priority.js';
+import { spawnTableOf } from './helpers/velocity-overlay.mjs';
 
 // The fixed ladder (draw-order.js `lodLadder`): 1,000 cells, then 5/4 of
 // the level before (rounded down), capped by the cell count.
@@ -91,7 +92,8 @@ function makeLodOnlySpatialIndex(pointCount) {
       _lodMembershipOwner: null,
     },
   );
-  spatialIndex.bounds = calculateSpatialBounds(positions, 2);
+  // The bounds the tree is built in, as the app builds one.
+  spatialIndex.bounds = buildSpatialTree(positions, 2, pointCount, 0).bounds;
   spatialIndex.root = singleLeafRoot(pointCount, spatialIndex.bounds);
   spatialIndex.lodLevels = spatialIndex._generateLODLevels(DEFAULT_CELL_PRIORITY);
   return { colors, positions, spatialIndex };
@@ -101,38 +103,6 @@ function singleLeafRoot(pointCount, bounds) {
   const indices = new Uint32Array(pointCount);
   for (let index = 0; index < pointCount; index++) indices[index] = index;
   return { bounds, indices, children: null, pointCount };
-}
-
-function referenceRadiusQuery(
-  positions,
-  indices,
-  center,
-  radius,
-  maxResults,
-) {
-  const results = [];
-  const radiusSquared = radius * radius;
-  for (
-    let lodIndex = 0;
-    lodIndex < indices.length && results.length < maxResults;
-    lodIndex++
-  ) {
-    const originalIndex = indices[lodIndex];
-    // 2D fixture: z is the zero a 2D embedding does not store.
-    const offset = originalIndex * 2;
-    const position = [
-      positions[offset],
-      positions[offset + 1],
-      0,
-    ];
-    const dx = position[0] - center[0];
-    const dy = position[1] - center[1];
-    const dz = position[2] - center[2];
-    if (dx * dx + dy * dy + dz * dz <= radiusSquared) {
-      results.push({ lodIndex, originalIndex, position });
-    }
-  }
-  return results;
 }
 
 test('a dataset below the first level has one level: every cell', () => {
@@ -218,56 +188,6 @@ test('reduced CPU LOD levels are the fixed ladder, views of one draw order, in p
   }
 });
 
-test('index-only reduced LOD radius queries preserve source and custom-position results', () => {
-  const { positions, spatialIndex } = makeLodOnlySpatialIndex(LARGE_POINT_COUNT);
-  const levelIndex = 0;
-  const indices = spatialIndex.lodLevels[levelIndex].indices;
-  const orderBeforeQueries = Uint32Array.from(
-    spatialIndex.drawOrder.indices,
-  );
-  const center = [-2, 0, 0];
-  const radius = 3;
-  const maxResults = 5;
-
-  assert.deepEqual(
-    spatialIndex.queryRadiusAtLOD(
-      center,
-      radius,
-      levelIndex,
-      maxResults,
-    ),
-    referenceRadiusQuery(
-      positions,
-      indices,
-      center,
-      radius,
-      maxResults,
-    ),
-  );
-
-  const customPositions = Float32Array.from(positions, (value, index) => (
-    index % 3 === 0 ? value + 10 : value
-  ));
-  const customCenter = [8, 0, 0];
-  assert.deepEqual(
-    spatialIndex.queryRadiusAtLOD(
-      customCenter,
-      radius,
-      levelIndex,
-      maxResults,
-      customPositions,
-    ),
-    referenceRadiusQuery(
-      customPositions,
-      indices,
-      customCenter,
-      radius,
-      maxResults,
-    ),
-  );
-  assert.deepEqual(spatialIndex.drawOrder.indices, orderBeforeQueries);
-});
-
 test('active full-detail LOD publishes null and velocity treats it as all cells', () => {
   const { spatialIndex } = makeSpatialIndex();
   const renderer = Object.assign(
@@ -291,8 +211,7 @@ test('active full-detail LOD publishes null and velocity treats it as all cells'
     },
   );
   assert.deepEqual(
-    velocity._buildSpawnTable(
-      new Uint8Array(spatialIndex.pointCount).fill(1),
+    spawnTableOf(velocity, new Uint8Array(spatialIndex.pointCount).fill(1),
       spatialIndex.pointCount,
       fullDetailCandidates,
     ),

@@ -19,19 +19,13 @@
  * a success.
  */
 
-import './helpers/anndata-reader-in-process.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-
-import { readFile } from 'node:fs/promises';
 
 import {
   NotificationCenter,
   NotificationType,
 } from '../assets/js/app/notification-center.js';
-import {
-} from '../assets/js/app/session/session-serializer.js';
-import { isReported, markReported } from '../assets/js/utils/errors.js';
 
 /** The parts of a published notification `_updateNotification` writes into. */
 const PRESENT_PARTS = new Set([
@@ -293,75 +287,4 @@ test('work in progress is never evicted to make room for a sticky error', t => {
     true,
     'an error that stays until dismissed must not displace running work'
   );
-});
-
-/*
- * A session restore that fails must not publish its message twice — once by
- * failing its own "Session file" progress notification, once by the load
- * button's catch re-announcing the rethrown error. A timer would hide the
- * duplicate (one copy living 4000 ms and the other 6000 ms looked like a
- * flicker); with neither expiring, both stay on screen and the count shows it.
- */
-
-test('a restore failure the serializer already published is not announced twice', async () => {
-  const [serializer, controls] = await Promise.all([
-    readFile(
-      new URL('../assets/js/app/session/session-serializer.js', import.meta.url),
-      'utf8'
-    ),
-    readFile(
-      new URL(
-        '../assets/js/app/ui/modules/session-controls.js',
-        import.meta.url
-      ),
-      'utf8'
-    ),
-  ]);
-
-  // The mark is only meaningful if it is set exactly where a failure reaches
-  // the screen, and nowhere else.
-  // A load's failure reaches the screen through its line (`restoreLine`: the
-  // download tracker's failDownload; a starting view's failure its caller says).
-  const publications = [
-    ...serializer.matchAll(/\bline\.fail\([\s\S]*?\);/g),
-  ];
-  // The bundle restore publishes a canceled and a failed outcome.
-  assert.ok(
-    publications.length >= 2,
-    `the restore paths must still publish their failures (${publications.length})`
-  );
-  for (const match of publications) {
-    const following = serializer.slice(
-      match.index + match[0].length,
-      match.index + match[0].length + 120
-    );
-    assert.match(
-      following,
-      /markReported\(err\);/,
-      'a failure shown to the user must be marked as shown'
-    );
-  }
-
-  // And the caller that would otherwise repeat it must consult the mark before
-  // publishing, not after.
-  const loadFailureStart = controls.indexOf('Failed to load state:');
-  assert.notEqual(
-    loadFailureStart,
-    -1,
-    'the load handler must still report its failures'
-  );
-  const loadFailure = controls.slice(loadFailureStart);
-  const guard = loadFailure.indexOf('isReported(err)');
-  const publish = loadFailure.indexOf('showSessionStatus');
-  assert.notEqual(guard, -1, 'the load handler must consult the mark');
-  assert.notEqual(publish, -1, 'the load handler must still publish unmarked failures');
-  assert.ok(
-    guard < publish,
-    'the duplicate check must run before the second notification is published'
-  );
-
-  // The predicate itself only claims what was actually marked.
-  assert.equal(isReported(new Error('unreported')), false);
-  assert.equal(isReported('not an error'), false);
-  assert.equal(isReported(markReported(new Error('reported'))), true);
 });

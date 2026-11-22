@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { VelocityOverlay } from '../assets/js/rendering/overlays/velocity/velocity-overlay.js';
+import { spawnTableOf } from './helpers/velocity-overlay.mjs';
 
 function overlayWith(spawnTableSize) {
   return Object.assign(Object.create(VelocityOverlay.prototype), { config: { spawnTableSize } });
@@ -63,5 +64,5 @@ test('a refill reads only as many cells as it takes, a first build checks every 
   while (!overlay._advanceSpawnTableBuild(build, null));
   assert.equal(build.visited, 1_000, 'a refill visits as many cells as the table holds when all are visible');
   transparency[99_999] = 7;
-  assert.throws(() => overlay._buildSpawnTable(transparency, transparency.length, null), /must be finite and between 0 and 1/);
+  assert.throws(() => spawnTableOf(overlay, transparency, transparency.length, null), /must be finite and between 0 and 1/);
 });

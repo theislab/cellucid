@@ -77,11 +77,11 @@
 import { needsSwap, swapBytes } from '../io/byte-order.js';
 import { RdsFormatError, RdsUnsupportedError } from './errors.js';
 import { formatCountOf } from '../../utils/format-units.js';
-import { allocateTypedArray, copyTypedArray } from '../../data/sparse-column-index.js';
+import { allocateTypedArray, copyTypedArray } from '../../utils/large-arrays.js';
 import { throwIfAborted } from '../../utils/abort.js';
 
 /** SEXP types (`Rinternals.h`) and serialization pseudo-types (`serialize.c`). */
-export const SEXP = Object.freeze({
+const SEXP = Object.freeze({
   NIL: 0, SYM: 1, LIST: 2, CLO: 3, ENV: 4, PROM: 5, LANG: 6, SPECIAL: 7, BUILTIN: 8,
   CHAR: 9, LGL: 10, INT: 13, REAL: 14, CPLX: 15, STR: 16, DOT: 17, ANY: 18, VEC: 19,
   EXPR: 20, BCODE: 21, EXTPTR: 22, WEAKREF: 23, RAW: 24, S4: 25,
@@ -119,7 +119,7 @@ const PAIRLIKE = new Map([
   [SEXP.PROM, 'promise'], [SEXP.DOT, 'dots'],
 ]);
 
-export const NULL_NODE = Object.freeze({ kind: 'null', attributes: null });
+const NULL_NODE = Object.freeze({ kind: 'null', attributes: null });
 const SKIPPED = Object.freeze({ kind: 'skipped', attributes: null });
 
 /** What R calls each item type (`typeof()`), by SEXP type. */
@@ -141,7 +141,7 @@ const TYPE_NAMES = new Map([
  * @param {number} flags
  * @returns {Readonly<RdsItemFlags>}
  */
-export function itemFlagsOf(flags) {
+function itemFlagsOf(flags) {
   const type = flags & 0xff;
   return Object.freeze({
     type: TYPE_NAMES.get(type) ?? `type ${type}`,
@@ -947,7 +947,7 @@ export async function parseItem(reader, {
  * @param {Object|null} argument
  * @returns {Array<string|null>|null}
  */
-export function deferredStrings(argument) {
+function deferredStrings(argument) {
   let values = argument?.values;
   if ((values === null || values === undefined) && argument?.sequence) {
     const { start, step } = argument.sequence;

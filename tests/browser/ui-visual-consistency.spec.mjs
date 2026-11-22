@@ -13,9 +13,9 @@
  * - An opened analysis row does not cut its description off with an ellipsis,
  *   the only way to read it being a hover that touch screens do not have.
  */
-import { waitForPageAtRest } from './helpers/dataset-ready.mjs';
+import { chooseCategoricalField, waitForPageAtRest } from './helpers/dataset-ready.mjs';
 import { expect, test } from './helpers/test.mjs';
-import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
+import { ENCODED_SAMPLE_CATALOG_URL, SAMPLE_ORIGIN } from './helpers/origins.mjs';
 import { dismissWelcome, expectWelcomeShown } from './helpers/welcome.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { settleStyleTransitions } from './helpers/style-transitions.mjs';
@@ -533,7 +533,7 @@ for (const theme of ['light', 'dark']) {
     await test.step(`an open colormap menu, selected palette included, clears WCAG AA in ${theme} theme`, async () => {
       await page.locator('#continuous-field').selectOption('score');
       await page.locator('#split-keep-view-btn').click();
-      await expect(page.locator('#split-view-badges-list > *')).not.toHaveCount(0);
+      await expect(page.locator('#split-view-badges-list .split-badge')).toHaveCount(2);
 
       const palette = page.locator('#legend .colorbar-gradient');
       await palette.click();
@@ -550,6 +550,37 @@ for (const theme of ['light', 'dark']) {
     });
   });
 }
+
+/**
+ * A theme change transitions every element's colors, a long legend's rows
+ * too, and Firefox starts no transition in content `content-visibility: auto`
+ * skips (the rows out of the legend's view, `_legend.css`) until it is shown:
+ * the wait for the theme's colors (`settleStyleTransitions`) waits only for
+ * rendered elements, or it would wait for those rows for ever.
+ */
+test('a theme change settles while a long legend\'s rows are out of view', async ({ page }) => {
+  const productErrors = observeProductErrors(page);
+  const stored = `${SAMPLE_ORIGIN}/tests/browser/fixtures/outliers-stored.h5ad`;
+  await page.goto(`/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&data=${encodeURIComponent(stored)}`, { waitUntil: 'domcontentloaded' });
+  await openCollapsedPanels(page);
+  await expect(page.locator('#dataset-name')).toHaveText('Outliers stored');
+  // `rare`: 75 categories, a legend that scrolls within its own box.
+  await chooseCategoricalField(page, 'Outliers stored', 'rare');
+  const rows = page.locator('.legend-items-scrollable > .legend-item');
+  await expect(rows).toHaveCount(75);
+  // The sidebar scrolled to its end: the legend is above the view as well.
+  await page.locator('#sidebar').evaluate(sidebar => { sidebar.scrollTop = sidebar.scrollHeight; });
+  const skipped = () => rows.evaluateAll(items => items.filter(row => !row.querySelector('button')
+    ?.checkVisibility({ contentVisibilityAuto: true })).length);
+  expect(await skipped(), 'rows whose content is skipped').toBeGreaterThan(0);
+  const theme = await page.locator('html').getAttribute('data-theme');
+  const other = theme === 'dark' ? 'light' : 'dark';
+  await page.locator('#theme-select').selectOption(other);
+  await expect(page.locator('html')).toHaveAttribute('data-theme', other);
+  await settleStyleTransitions(page);
+  expect(await skipped(), 'the rows are still out of view').toBeGreaterThan(0);
+  expect(productErrors).toEqual([]);
+});
 
 test.describe('a phone held sideways', () => {
   test.use({ viewport: { width: 667, height: 375 } });

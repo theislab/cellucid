@@ -91,7 +91,7 @@ export const RECORDS = Object.freeze({
       })),
     },
   }),
-  expression: record({ required: ['normalize', 'log1p'] }),
+  expression: record({ required: ['normalize', 'log1p', 'target'], fields: { target: record({ required: ['rule', 'sum', 'cells'] }) } }),
   'field-overlays': record({
     required: ['renamedFields', 'renamedCategories', 'deletedFields', 'userFields'],
     fields: {

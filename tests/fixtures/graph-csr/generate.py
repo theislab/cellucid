@@ -9,15 +9,33 @@ scipy read from each (``expected.json``): the reference the web reader's
 
 - ``own-order.h5ad``: 180 cells in their own order, as anndata writes them:
   a float32 neighbor graph, a float64 one with a unit diagonal and stored
-  zeros (``snn``), a distances matrix that is not symmetric, a float64
-  latent space with rows that are not finite, and ``uns`` records with
-  arrays and a sparse matrix.
+  zeros (``snn``), a distances matrix that is not symmetric (which the one
+  check of a graph refuses), a float64 latent space with rows that are not
+  finite, and ``uns`` records with arrays and a sparse matrix.
 - ``priority.zarr.zip``: the same cells as ``cellucid.prepare()`` writes
   them, in priority order under seed 7, then read with anndata, given the
   other graphs, the latent space with its rows that are not finite and the
   ``uns`` records in the file's order, and written again.
 - ``mudata.h5mu``: two modalities, the second measuring 120 of the cells in
   another order, each with a graph and a latent space of its own.
+
+Each store's cells also carry the columns a computation reads by cell and
+by gene (``fillObsValues``, ``fillVarFlags``, ``fillGeneFamilies``): a
+float column with missing values, a nullable integer one, a boolean one, a
+boolean gene column and a column of gene symbols.
+
+And the matrices a matrix pass reads (``matrix-pass.js`` ``streamMatrix``,
+``tests/compute-reads-contract.test.mjs``): ``X`` of each store (by cells in
+the file in its own order and in the MuData's modalities, by genes with its
+prefix counts in the priority-ordered one, dense in the second modality);
+in ``own-order.h5ad`` also ``layers['messy']`` (float64, stored as written:
+duplicate coordinates, entries out of order within a row, stored zeros and
+a duplicate pair summing to zero, a NaN, an empty row and an empty gene),
+``layers['counts']`` (int32, one value past what a float32 holds),
+``layers['dense']`` and ``raw.X`` with genes of its own. The expected pass
+is scipy's canonical matrix (``sum_duplicates``, ``eliminate_zeros``, as
+float32) on the pass rows: the scope's cells in ascending stored row of the
+matrix, with the scope row of each.
 
 Every expected array is on the cells of a scope in ascending original
 position: the graph a scipy matrix restricted to them (for a symmetric one,
@@ -138,8 +156,16 @@ def base(finite: bool = False) -> ad.AnnData:
     x.data = np.round(x.data * 10) + 1
     adata = ad.AnnData(
         X=x,
-        obs=pd.DataFrame({"cluster": pd.Categorical([f"c{i % 4}" for i in range(n)])}, index=[f"cell{i}" for i in range(n)]),
-        var=pd.DataFrame(index=[f"g{i}" for i in range(4)]),
+        obs=pd.DataFrame({
+            "cluster": pd.Categorical([f"c{i % 4}" if i % 23 != 7 else None for i in range(n)], categories=[f"c{i}" for i in range(4)]),
+            "score": np.array([np.nan if i % 13 == 5 else (i * 0.37) % 5 - 1.5 for i in range(n)], dtype=np.float32),
+            "n_genes": pd.array([None if i % 17 == 3 else i % 9 for i in range(n)], dtype="Int64"),
+            "flag": np.array([i % 3 == 0 for i in range(n)]),
+        }, index=[f"cell{i}" for i in range(n)]),
+        var=pd.DataFrame({
+            "highly_variable": np.array([True, False, True, False]),
+            "symbol": ["MT-CO1", "RPS3", "HBB", "ACTB"],
+        }, index=[f"g{i}" for i in range(4)]),
     )
     adata.obsm["X_umap"] = rng.normal(size=(n, 2)).astype(np.float32)
     latent = rng.normal(size=(n, 6))
@@ -177,6 +203,92 @@ def add_records(adata: ad.AnnData, graph: sparse.csr_matrix, snn: sparse.csr_mat
     adata.uns["table"] = pd.DataFrame({"score": [1.0, 2.0]}, index=["a", "b"])
 
 
+def messy_layer(n: int) -> sparse.csr_matrix:
+    """Float64 entries as a writer may leave them: built from its arrays, so scipy keeps them as given.
+
+    Duplicates hold dyadic values, so their float32 sum in stored order is scipy's float64 sum rounded once.
+    """
+    rng = np.random.default_rng(29)
+    indptr, indices, data = [0], [], []
+    for i in range(n):
+        row = []
+        if i != 7:
+            for gene in (0, 2, 3):
+                if rng.uniform() < 0.6:
+                    row.append((gene, float(rng.integers(1, 40)) / 4 if i % 3 else float(rng.uniform(0.01, 9.0))))
+            if i % 11 == 3 and row and float(row[0][1]) * 4 == int(row[0][1] * 4):
+                row.append((row[0][0], 0.75))
+            if i % 13 == 4:
+                row.append((3, 0.0))
+            if i % 17 == 5:
+                row += [(2, 1.5), (2, -1.5)] if all(gene != 2 for gene, _ in row) else []
+            if i % 5 == 1:
+                row.reverse()
+        if i == 50:
+            row.append((0, float("nan")))
+        indices += [gene for gene, _ in row]
+        data += [value for _, value in row]
+        indptr.append(len(indices))
+    return sparse.csr_matrix((np.array(data, dtype=np.float64), np.array(indices, dtype=np.int32), np.array(indptr)), shape=(n, 4))
+
+
+def counts_layer(x: sparse.csr_matrix) -> sparse.csr_matrix:
+    """X as int32 counts, one of them past what a float32 holds exactly (2^25 + 1)."""
+    counts = x.astype(np.int32).tocsr()
+    counts.data[5] = 2 ** 25 + 1
+    return counts
+
+
+def raw_of(n: int) -> ad.AnnData:
+    """A raw matrix with genes of its own, as scanpy keeps the counts before gene selection."""
+    raw = sparse.random(n, 9, density=0.3, format="csr", dtype=np.float32, random_state=13)
+    raw.data = np.round(raw.data * 20) + 1
+    return ad.AnnData(X=raw, var=pd.DataFrame(index=[f"r{i}" for i in range(9)]), obs=pd.DataFrame(index=[f"cell{i}" for i in range(n)]))
+
+
+def canonical(matrix) -> sparse.csr_matrix:
+    """scipy's reading of a stored matrix as a pass reads it: one entry a coordinate, summed, no zero, float32."""
+    csr = sparse.csr_matrix(matrix, dtype=np.float64, copy=True) if not sparse.issparse(matrix) else sparse.csr_matrix(matrix.tocsr().astype(np.float64), copy=True)
+    csr.sum_duplicates()
+    csr.eliminate_zeros()
+    csr.sort_indices()
+    return sparse.csr_matrix((csr.data.astype(np.float32), csr.indices, csr.indptr), shape=csr.shape)
+
+
+def rounded_of(matrix) -> int:
+    """Stored whole numbers of an integer type a float32 does not hold."""
+    values = matrix.data if sparse.issparse(matrix) else np.asarray(matrix).ravel()
+    if not np.issubdtype(values.dtype, np.integer):
+        return 0
+    return int(np.count_nonzero(values.astype(np.float32).astype(np.int64) != values.astype(np.int64)))
+
+
+def pass_case(element: str, matrix, stored_rows: np.ndarray) -> dict:
+    """The pass rows of a scope (each scope row's stored row of the matrix) and the canonical matrix on them."""
+    order = np.argsort(stored_rows, kind="stable")
+    rows = stored_rows[order]
+    picked = canonical(matrix)[rows]
+    picked.sort_indices()
+    return {
+        "element": element, "genes": int(matrix.shape[1]),
+        "rounded": rounded_of(matrix.tocsr()[rows] if sparse.issparse(matrix) else np.asarray(matrix)[rows]),
+        "passRows": rows.astype(int).tolist(), "scopeRow": order.astype(int).tolist(),
+        "indptr": packed(picked.indptr, "<i4"), "indices": packed(picked.indices, "<i4"), "data": packed(picked.data, "<f4"),
+    }
+
+
+def pass_cases(matrices: dict, originals: np.ndarray, scope_cells: dict, row_of_cell=None) -> list:
+    """Every matrix on every scope; `row_of_cell(cells)` the matrix's stored row of each cell (the file's row by default)."""
+    row_of = np.argsort(originals, kind="stable")
+    out = []
+    for name, cells in scope_cells.items():
+        cells = np.arange(len(originals)) if cells is None else np.asarray(cells)
+        for element, matrix in matrices.items():
+            stored = row_of[cells] if row_of_cell is None else row_of_cell(element, cells)
+            out.append({"scope": name, **pass_case(element, matrix, stored)})
+    return out
+
+
 def restricted(matrix: sparse.spmatrix, originals: np.ndarray, cells: np.ndarray | None) -> sparse.csr_matrix:
     """A matrix stored on rows of `originals` (each row's original position), on the scope's cells in ascending original position."""
     stored = matrix.tocsr()
@@ -188,15 +300,9 @@ def restricted(matrix: sparse.spmatrix, originals: np.ndarray, cells: np.ndarray
     return picked
 
 
-def graph_case(matrix: sparse.spmatrix, originals: np.ndarray, cells: np.ndarray | None, check: str) -> dict:
+def graph_case(matrix: sparse.spmatrix, originals: np.ndarray, cells: np.ndarray | None) -> dict:
     picked = restricted(matrix, originals, cells)
     n = picked.shape[0]
-    if check == "rows":
-        own = int(np.sum(picked.tocoo().row == picked.tocoo().col))
-        return {
-            "n": n, "nnz": int(picked.nnz), "own": own,
-            "indptr": packed(picked.indptr, "<i4"), "indices": packed(picked.indices, "<i4"), "data": packed(picked.data, "<f4"),
-        }
     coo = picked.tocoo()
     diagonal = np.zeros(n, dtype=np.float32)
     own = coo.row == coo.col
@@ -223,6 +329,49 @@ def latent_case(values: np.ndarray, originals: np.ndarray, cells: np.ndarray | N
         "f64": packed(picked.astype(np.float64), "<f8"),
         "nonFinite32": np.flatnonzero(~np.isfinite(as32).all(axis=1)).tolist(),
         "nonFinite64": np.flatnonzero(~np.isfinite(picked.astype(np.float64)).all(axis=1)).tolist(),
+    }
+
+
+FAMILY_PATTERNS = [("mt", r"^(MT|mt|Mt)-"), ("ribo", r"^(RP[SL]\d|Rp[sl]\d)")]
+
+
+def obs_case(obs: pd.DataFrame, originals: np.ndarray, cells: np.ndarray | None, prefix: str = "") -> dict:
+    """The obs columns a computation reads, on the scope's cells in ascending original position: codes, and numbers as float64."""
+    row_of = np.argsort(originals, kind="stable")
+    rows = row_of if cells is None else row_of[cells]
+    cluster = obs[f"{prefix}cluster"].iloc[rows]
+    score = obs[f"{prefix}score"].iloc[rows].to_numpy(dtype=np.float64, na_value=np.nan)
+    n_genes = obs[f"{prefix}n_genes"].iloc[rows].to_numpy(dtype=np.float64, na_value=np.nan)
+    flag = obs[f"{prefix}flag"].iloc[rows].to_numpy(dtype=np.float64, na_value=np.nan)
+    return {
+        "codes": cluster.cat.codes.to_numpy().astype(np.int64).tolist(),
+        "categories": [str(category) for category in cluster.cat.categories],
+        "score": packed(score, "<f8"),
+        "n_genes": packed(n_genes, "<f8"),
+        "flag": packed(flag, "<f8"),
+    }
+
+
+def var_case(var: pd.DataFrame) -> dict:
+    """The boolean gene column and the gene families of each gene by its symbol and by its index."""
+    import re
+
+    def families(names: list[str]) -> list[int]:
+        return [sum(1 << f for f, (_, source) in enumerate(FAMILY_PATTERNS) if re.search(source, name)) for name in names]
+
+    return {
+        "highly_variable": var["highly_variable"].to_numpy().astype(int).tolist(),
+        "familiesBySymbol": families([str(name) for name in var["symbol"]]),
+        "familiesByIndex": families([str(name) for name in var.index]),
+        "patterns": [{"family": family, "source": source} for family, source in FAMILY_PATTERNS],
+    }
+
+
+def keys_case(adata: ad.AnnData) -> dict:
+    """The keys of each group as anndata lists them: what the file stores."""
+    return {
+        "obs": [str(key) for key in adata.obs.columns], "var": [str(key) for key in adata.var.columns],
+        "obsm": sorted(adata.obsm.keys()), "obsp": sorted(adata.obsp.keys()), "uns": sorted(adata.uns.keys()),
     }
 
 
@@ -259,16 +408,16 @@ def scopes(originals: np.ndarray, measured: np.ndarray | None = None) -> dict:
     }
 
 
-def cases_of(adata: ad.AnnData, originals: np.ndarray, graphs: dict[str, tuple[sparse.spmatrix, str]], latents: dict[str, np.ndarray]) -> dict:
-    out = {"scopes": {}, "graphs": [], "latents": []}
+def cases_of(adata: ad.AnnData, originals: np.ndarray, graphs: dict[str, sparse.spmatrix], latents: dict[str, np.ndarray]) -> dict:
+    out = {"scopes": {}, "graphs": [], "latents": [], "obs": {}, "var": var_case(adata.var), "keys": keys_case(adata)}
     for name, cells in scopes(originals).items():
         out["scopes"][name] = None if cells is None else cells.tolist()
-        for key, (matrix, check) in graphs.items():
-            out["graphs"].append({"key": key, "scope": name, "check": check, **graph_case(matrix, originals, cells, check)})
+        out["obs"][name] = obs_case(adata.obs, originals, cells)
+        for key, matrix in graphs.items():
+            out["graphs"].append({"key": key, "scope": name, **graph_case(matrix, originals, cells)})
         for key, values in latents.items():
             for columns in ((0, values.shape[1]), (1, 5)):
                 out["latents"].append({"key": key, "scope": name, **latent_case(values, originals, cells, columns)})
-    del adata
     return out
 
 
@@ -302,14 +451,26 @@ def main() -> None:
     snn = with_diagonal_and_zeros(graph, rng)
     dist = distances(rng, N_CELLS)
     add_records(own, graph, snn, dist)
+    messy = messy_layer(N_CELLS)
+    own.layers["messy"] = messy
+    own.layers["counts"] = counts_layer(own.X)
+    own.layers["dense"] = np.asarray(own.X.todense(), dtype=np.float32)
+    own.raw = raw_of(N_CELLS)
     own.write_h5ad(HERE / "own-order.h5ad")
     read = ad.read_h5ad(HERE / "own-order.h5ad")
+    stored_messy = read.layers["messy"]
+    if not (np.array_equal(stored_messy.indices, messy.indices) and np.array_equal(stored_messy.indptr, messy.indptr)):
+        raise SystemExit("anndata rewrote the layer whose entries are as a writer may leave them")
     identity = np.arange(N_CELLS)
+    own_scopes = {name: (None if cells is None else cells) for name, cells in scopes(identity).items()}
     expected["stores"]["own-order.h5ad"] = {
+        "pass": pass_cases({
+            "X": read.X, "layers/messy": messy, "layers/counts": read.layers["counts"],
+            "layers/dense": read.layers["dense"], "raw/X": read.raw.X,
+        }, identity, own_scopes),
         **cases_of(read, identity, {
-            "connectivities": (read.obsp["connectivities"], "symmetric"),
-            "snn": (read.obsp["snn"], "symmetric"),
-            "distances": (read.obsp["distances"], "rows"),
+            "connectivities": read.obsp["connectivities"],
+            "snn": read.obsp["snn"],
         }, {"X_pca": np.asarray(read.obsm["X_pca"])}),
         "uns": uns_expected(read),
     }
@@ -332,10 +493,10 @@ def main() -> None:
         originals = stored.obs["cellucid_original_position"].to_numpy().astype(np.int64)
         expected["stores"]["priority.zarr.zip"] = {
             "originals": originals.tolist(),
+            "pass": pass_cases({"X": stored.X}, originals, scopes(originals)),
             **cases_of(stored, originals, {
-                "connectivities": (stored.obsp["connectivities"], "symmetric"),
-                "snn": (stored.obsp["snn"], "symmetric"),
-                "distances": (stored.obsp["distances"], "rows"),
+                "connectivities": stored.obsp["connectivities"],
+                "snn": stored.obsp["snn"],
             }, {"X_pca": np.asarray(stored.obsm["X_pca"])}),
             "uns": uns_expected(stored),
         }
@@ -356,18 +517,34 @@ def main() -> None:
         raise SystemExit("the MuData store's cells are not in the order the reference assumes")
     obsmap = np.asarray(back.obsmap["prot"]).astype(np.int64)
     measured = np.flatnonzero(obsmap > 0)
-    out = {"scopes": {}, "graphs": [], "latents": []}
+    out = {
+        "scopes": {}, "graphs": [], "latents": [], "obs": {}, "var": var_case(back.mod["rna"].var),
+        "keys": {name: keys_case(back.mod[name]) for name in ("rna", "prot")},
+    }
+    rna_obs = back.mod["rna"].obs.add_prefix("rna:")
     for name, cells in {"every": None, "share": scopes(identity, measured)["share"], "mixed": scopes(identity)["share"]}.items():
         out["scopes"][name] = None if cells is None else cells.tolist()
+        out["obs"][name] = obs_case(rna_obs, identity, cells, prefix="rna:")
         out["graphs"].append({
-            "key": "prot:connectivities", "scope": name, "check": "symmetric",
-            **graph_case(placed_graph(back.mod["prot"], obsmap, "connectivities"), identity, cells, "symmetric"),
+            "key": "prot:connectivities", "scope": name,
+            **graph_case(placed_graph(back.mod["prot"], obsmap, "connectivities"), identity, cells),
         })
         out["graphs"].append({
-            "key": "rna:connectivities", "scope": name, "check": "symmetric",
-            **graph_case(back.mod["rna"].obsp["connectivities"], identity, cells, "symmetric"),
+            "key": "rna:connectivities", "scope": name,
+            **graph_case(back.mod["rna"].obsp["connectivities"], identity, cells),
         })
         out["latents"].append({"key": "prot:X_pca", "scope": name, **latent_case(placed_latent(back.mod["prot"], obsmap, "X_pca"), identity, cells, (0, 5))})
+    # A modality's matrix by its own rows: the dataset's cell c is row obsmap[c] - 1 of it.
+    obsmaps = {name: np.asarray(back.obsmap[name]).astype(np.int64) for name in ("rna", "prot")}
+    out["pass"] = pass_cases(
+        {"mod/rna/X": back.mod["rna"].X},
+        identity, {name: out["scopes"][name] for name in ("every", "share", "mixed")},
+        row_of_cell=lambda element, cells: obsmaps["rna"][cells] - 1,
+    ) + pass_cases(
+        {"mod/prot/X": np.asarray(back.mod["prot"].X)},
+        identity, {"measured": measured, "share": out["scopes"]["share"]},
+        row_of_cell=lambda element, cells: obsmaps["prot"][cells] - 1,
+    )
     expected["stores"]["mudata.h5mu"] = {"measured": measured.tolist(), **out}
 
     (HERE / "expected.json").write_text(json.dumps(expected, separators=(",", ":"), sort_keys=True) + "\n")

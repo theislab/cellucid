@@ -24,7 +24,7 @@
  * @module ui/modules/data-mapping-controls
  */
 
-import { getNotificationCenter } from '../../notification-center.js';
+import { notices } from '../../../utils/notices.js';
 import {
   DIMENSIONAL_UMAP_KEYS,
   DIMENSION_SLOTS,
@@ -63,7 +63,7 @@ import { buildExpressionValuesSection } from './data-mapping/expression-values.j
 import { dispatchFromControl } from '../../actions/control-dispatch.js';
 import { transformWords } from '../../../data/expression-transform.js';
 import { sameJson } from '../../utils/same-json.js';
-import { PLACES, placePath } from '../place-names.js';
+import { PLACES, placePath } from '../../../words/place-names.js';
 import { getActions } from '../../actions/index.js';
 import { mappingParamsOf } from '../../actions/definitions/mapping.js';
 import { lowerFirst } from '../../../utils/text-case.js';
@@ -602,8 +602,8 @@ export function initDataMappingControls({ state, root, onSummary = () => {} }) {
       const problem = rowProblem(row);
       if (problem !== null) return problem;
     }
+    // None on is a mapping too: the view is empty until one is computed or turned on.
     const enabled = staged.rows.filter(row => row.usable && row.enabled);
-    if (enabled.length === 0) return 'Turn at least one embedding on.';
     for (let index = 1; index < enabled.length; index++) {
       for (let other = 0; other < index; other++) {
         if (sameRef(enabled[index].ref, enabled[other].ref)) {
@@ -611,7 +611,7 @@ export function initDataMappingControls({ state, root, onSummary = () => {} }) {
         }
       }
     }
-    if (DIMENSION_SLOTS.every(slot => staged.defaults[slot] === null)) {
+    if (enabled.length > 0 && DIMENSION_SLOTS.every(slot => staged.defaults[slot] === null)) {
       return 'Make one embedding a default.';
     }
     return null;
@@ -654,15 +654,16 @@ export function initDataMappingControls({ state, root, onSummary = () => {} }) {
   }
 
   /**
-   * Where each cell's total comes from, as the section's line says it: an
-   * obs column, or every gene summed (what that reads, priced at the link
-   * once per loader, `expressionTransformCost`).
+   * Where each cell's total comes from, as the section's line says it in
+   * one line (the sidebar's narrowest width): an obs column, or every gene
+   * summed (what that reads, priced at the link once per loader,
+   * `expressionTransformCost`); what the totals cover is its detail.
    */
   function expressionSource() {
     const plan = state.cellTotalsPlan();
     if (plan.field !== null) {
       return {
-        text: `Cell totals from obs['${plan.field}']${plan.over === null ? '' : ` (${plan.over})`}`,
+        text: `Totals: obs['${plan.field}']`,
         detail: plan.over === 'stored genes'
           ? 'The file sums the genes it stores: a gene panel\'s totals, not the whole transcriptome.'
           : plan.over === 'all genes' ? 'The file records each cell\'s total over every gene, before any was left out.'
@@ -672,7 +673,7 @@ export function initDataMappingControls({ state, root, onSummary = () => {} }) {
     }
     const loader = state.varFieldLoader ?? null;
     if (expressionCost.loader !== loader) {
-      expressionCost = { loader, text: `Cell totals: every gene summed (${formatCountOf(plan.genes, 'gene')})`, detail: '' };
+      expressionCost = { loader, text: `Totals: summed (${formatCountOf(plan.genes, 'gene')})`, detail: '' };
       void state.expressionTransformCost({ normalize: true, log1p: false }).then(cost => {
         if (destroyed || expressionCost.loader !== loader) return;
         const reads = cost === null ? 'read already' : [
@@ -682,7 +683,7 @@ export function initDataMappingControls({ state, root, onSummary = () => {} }) {
         ].filter(Boolean).join(', ');
         expressionCost = {
           loader,
-          text: `Cell totals: every gene summed${reads === '' ? '' : ` (${reads})`}`,
+          text: `Totals: summed${reads === '' ? '' : ` (${reads})`}`,
           detail: 'No obs column holds each cell\'s total count: switching normalization on reads every gene once and sums it per cell. prepare() writes obs[\'total_counts\'] so this is free.',
         };
         renderExpression();
@@ -705,6 +706,7 @@ export function initDataMappingControls({ state, root, onSummary = () => {} }) {
       shown: true,
       summary: transformWords(state.getShownExpressionTransform()),
       asked: state.getExpressionTransform(),
+      medianCells: state.medianCellsNow(),
       offered: offer.offered,
       reason: offer.reason,
       source: source.text,
@@ -718,7 +720,10 @@ export function initDataMappingControls({ state, root, onSummary = () => {} }) {
   async function onExpressionChange(change) {
     if (expressionBusy) return;
     expressionBusy = true;
-    expressionStatus = { text: change.normalize === true ? 'Reading each cell\'s total…' : 'Showing the genes again…', tone: 'muted' };
+    expressionStatus = {
+      text: change.target === 'median' ? 'Taking the median of the cells\' totals…' : change.normalize === true ? 'Reading each cell\'s total…' : 'Showing the genes again…',
+      tone: 'muted',
+    };
     renderExpression();
     try {
       const done = await dispatchFromControl('expression.transform.set', change, { failure: 'Could not change the expression values', category: 'data' });
@@ -1125,7 +1130,7 @@ export function initDataMappingControls({ state, root, onSummary = () => {} }) {
     if (guessed.length === 0) return;
     // Only an AnnData source is guessed, and every AnnData source can plot
     // any obsm array, so the panel can always change what the guess showed.
-    const notifications = getNotificationCenter();
+    const notifications = notices;
     if (guessNotificationId !== null && notifications.hasNotification(guessNotificationId)) {
       notifications.dismiss(guessNotificationId);
     }

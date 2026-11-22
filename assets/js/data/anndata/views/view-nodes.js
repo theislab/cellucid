@@ -14,7 +14,7 @@
  */
 
 import { compareNames, isGroup, loadBelow, loadSpecsOf, normalizeSelection, pathParts, selectionSize } from '../../../formats/store.js';
-import { allocateTypedArray, copyTypedArray } from '../../sparse-column-index.js';
+import { allocateTypedArray, copyTypedArray } from '../../../utils/large-arrays.js';
 import { sharedOnce } from '../../../utils/abort.js';
 import { attributeValue } from '../elements.js';
 

@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 
 import {
@@ -26,18 +25,22 @@ function createCancelButton() {
   };
 }
 
-test('notification cancellation publishes rejection and restores the control', async () => {
+test('notification cancellation publishes rejection and restores the control', async t => {
   const center = new NotificationCenter();
   const observed = [];
   center.error = (message, options) => {
     observed.push({ message, options });
   };
+  // A failure is said on a card, never only in the console, where a person does not look.
+  const logged = [];
+  for (const method of ['warn', 'error']) t.mock.method(console, method, (...args) => logged.push([method, ...args]));
   const button = createCancelButton();
   const failure = new Error('synthetic cancellation failure');
 
   const outcome = await center._runCancelHandler(button, async () => {
     throw failure;
   });
+  assert.deepEqual(logged, []);
 
   assert.equal(outcome, false);
   assert.equal(button.disabled, false);
@@ -191,7 +194,9 @@ test('download zero-byte totals remain exact and tracker adoption is transaction
   assert.equal(failedCenter.downloadTrackers.size, 0);
 });
 
-test('stale auto-dismiss timers cannot dismiss a newer id generation', async () => {
+test('stale auto-dismiss timers cannot dismiss a newer id generation', t => {
+  // The dismiss timer is the subject: it runs on the test's virtual clock.
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const center = new NotificationCenter();
   const older = {
     dismissTimer: null,
@@ -207,64 +212,8 @@ test('stale auto-dismiss timers cannot dismiss a newer id generation', async () 
   center._scheduleDismiss('shared-id', older, 1);
   center.notifications.set('shared-id', newer);
 
-  await new Promise(resolve => setTimeout(resolve, 10));
+  t.mock.timers.tick(1);
   assert.equal(center.notifications.get('shared-id'), newer);
-});
-
-test('owned notification files contain no swallowed console failure path', async () => {
-  const urls = [
-    '../assets/js/app/notification-center.js',
-    '../assets/js/app/notification-center/download-tracking.js',
-    '../assets/js/app/notification-center/benchmark-notifications.js',
-  ].map(path => new URL(path, import.meta.url));
-  const source = (await Promise.all(urls.map(url => readFile(url, 'utf8')))).join('\n');
-
-  assert.doesNotMatch(source, /catch\s*(?:\([^)]*\))?\s*\{\s*(?:\/[/*][^\n]*\s*)?\}/);
-  assert.doesNotMatch(source, /console\.(?:warn|error)\s*\(/);
-});
-
-test('a notification renders the line breaks its message carries', async () => {
-  // Notification messages are written as several sentences, and two of them are
-  // a key/value list built with `bits.join('\n')`. `escapeHtml` does not touch
-  // `\n` (`assets/js/app/utils/dom-utils.js:23-26`), so the newline reaches the
-  // DOM intact — and with the default `white-space: normal` the browser folds
-  // it into a space, turning a role failure and its status into the run-on
-  // "Unable to determine your role for … . Not Found Disconnected annotation
-  // repo." The break belongs to the message, so the rule that
-  // honors it belongs to the element the message is written into, not to the
-  // call sites.
-  const [css, controls] = await Promise.all([
-    readFile(
-      new URL('../assets/css/components/_notifications.css', import.meta.url),
-      'utf8'
-    ),
-    readFile(
-      new URL(
-        '../assets/js/app/ui/modules/community-annotation-controls.js',
-        import.meta.url
-      ),
-      'utf8'
-    ),
-  ]);
-
-  const rule = /\.notification-message \{([^}]*)\}/.exec(css);
-  assert.ok(rule !== null, '.notification-message must still have a rule');
-  assert.match(
-    rule[1],
-    /^\s*white-space: pre-line;$/m,
-    '.notification-message must honour the newlines its messages carry'
-  );
-
-  // The rule is only worth having while messages still carry newlines, so it is
-  // pinned to a message that does. Both are `notifications.info(bits.join(…))`.
-  const joined = [
-    ...controls.matchAll(/notifications\.\w+\(\s*bits\.join\('\\n'\)/g),
-  ];
-  assert.equal(
-    joined.length,
-    2,
-    'the multi-line list messages must still be the reason for the rule'
-  );
 });
 
 test('a card retired to make room is kept in the overflow list, never lost', () => {

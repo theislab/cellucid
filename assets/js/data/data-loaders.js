@@ -19,8 +19,8 @@ import {
   CATEGORICAL_CODE_DTYPES,
   categoricalStorageForDtype,
 } from './categorical-storage-contract.js';
-import { StateValidator } from '../app/utils/state-validator.js';
-import { requireCategoryCodesInInventory } from '../app/state/managers/category-codes.js';
+import { validateFieldKey } from './field-key.js';
+import { requireCategoryCodesInInventory } from './category-codes.js';
 import {
   validateConnectivityEdgeData,
   validateConnectivitySummary,
@@ -187,7 +187,8 @@ export async function loadPointsBinary(url, options) {
  * The cell-order digest of one embedding over the open cells, by its route
  * under the dataset base (`obsm/{i}/{cols}`): its stored values, each cell
  * named by its original position, summed in the reader worker as they were
- * read (`cell-order-digest.js`).
+ * read (`cell-order-digest.js`). The route `obs_names`
+ * (`CELL_ORDER_NAMES_ROUTE`) digests the open cells' obs names instead.
  *
  * @param {string} url
  * @param {{candidateAnnDataBinding?: Object|null, signal?: AbortSignal|null}} [options]
@@ -339,7 +340,7 @@ function adoptRuntimeOutlierQuantiles(quantiles, fieldKey) {
 
 /**
  * Validate one field's sole identity: drawable text, unique on its axis
- * (StateValidator.validateFieldKey, the rule every field inventory reader in
+ * (`field-key.js` `validateFieldKey`, the rule every field inventory reader in
  * DataState applies).
  */
 function validateFieldName(name, { names, label }) {
@@ -347,7 +348,7 @@ function validateFieldName(name, { names, label }) {
     throw new Error(`Invalid ${label}: field name must be a non-empty string`);
   }
   try {
-    StateValidator.validateFieldKey(name);
+    validateFieldKey(name);
   } catch (error) {
     throw new Error(
       `Invalid ${label}: field name ${JSON.stringify(name)} ` +
@@ -858,7 +859,7 @@ export async function loadDatasetGeneration(baseUrl, { candidateAnnDataBinding =
  *   read again.
  * @returns {Promise<Float32Array>} One quantile per cell.
  */
-export async function loadOutlierQuantiles(obsUrl, field, { signal = null, pointCount, codes = null }) {
+async function loadOutlierQuantiles(obsUrl, field, { signal = null, pointCount, codes = null }) {
   requireCategoricalDescriptor(field, `obs field "${field?.key}"`);
   requireAnnDataUrl(obsUrl, 'Outlier quantile loader');
   if (field.outlierQuantilesPath === null) {
@@ -888,7 +889,7 @@ export async function loadOutlierQuantiles(obsUrl, field, { signal = null, point
  * @param {{signal?: AbortSignal|null}} [options]
  * @returns {Promise<Object>}
  */
-export async function describeOutlierQuantiles(obsUrl, field, { signal = null } = {}) {
+async function describeOutlierQuantiles(obsUrl, field, { signal = null } = {}) {
   requireCategoricalDescriptor(field, `obs field "${field?.key}"`);
   requireAnnDataUrl(obsUrl, 'Outlier quantile loader');
   if (field.outlierQuantilesPath === null) {
@@ -1194,7 +1195,9 @@ function requireVarLoaderMapping(mapping) {
  * - `highlyVariableGenes()`: the names, in this gene list, of the genes the
  *   mapped highly-variable column marks, or null when the mapping names
  *   none. The column is read on the first call and kept with the loader: a
- *   changed mapping makes a new loader.
+ *   changed mapping makes a new loader, and another column under the same
+ *   key (a computed selection run again, `app/compute/computed-data.js`) is
+ *   read again on the call after `forgetHighlyVariableGenes()`.
  *
  * @param {string} geneListUrl - `<base>var` or `<base>var/{axis}/{names}`
  * @param {FieldLoaderOptions & {mapping?: VarLoaderMapping|null}} [options]
@@ -1224,6 +1227,9 @@ export function createVarFieldLoader(geneListUrl, options = {}) {
       throw error;
     });
     return highlyVariable;
+  };
+  loader.forgetHighlyVariableGenes = () => {
+    highlyVariable = null;
   };
   const base = baseOf(geneListUrl);
   /**

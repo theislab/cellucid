@@ -13,6 +13,7 @@ import {
   openStarted,
 } from './helpers/dataset-loading.mjs';
 import { whenActionsDone } from './helpers/dataset-ready.mjs';
+import { waitForHistory } from './helpers/state-history.mjs';
 
 test('work that is not kept is asked about before None, another dataset or a synthetic run replaces it', async ({
   page,
@@ -24,10 +25,7 @@ test('work that is not kept is asked about before None, another dataset or a syn
   const productErrors = await openStarted(page);
 
   // One step of work on the dataset shown: a field colors it.
-  await page.waitForFunction(name => {
-    const history = window._cellucidHistories?.current();
-    return history?.dataset?.name === name && history.active != null;
-  }, START.name);
+  await waitForHistory(page, { dataset: START.name });
   const field = await page.locator('#categorical-field option:not([value=""])').first().getAttribute('value');
   await page.locator('#categorical-field').selectOption(field);
   await whenActionsDone(page);

@@ -8,26 +8,44 @@
  * `{ run(start, transfer, onEvent) -> Promise<result>, pass(message,
  * transfer) }`. `run` posts `start` to a worker that answers with
  * `runMember(start, …)`, delivers the events that member posts, and settles
- * with its answer; `pass` posts that worker a peer's message, which it gives
- * to `deliverToMember` (an end whose worker is gone drops it). The page's
+ * with its answer; `pass` posts that worker a message, which it gives to
+ * `deliverToMember` (an end whose worker is gone drops it). The page's
  * worker pool gives such ends (`app/worker-pool/worker-pool.js`
  * `holdGang`); so do threads in a test.
  *
- * - **Shared memory** (`transport: 'shared'`): the caller made the arena
- *   (`layout.js`), filled the program's inputs in it, and reads the outputs
- *   from it when the run ends. A stop is stored in the control block; every
- *   member leaves at the same barrier and the run rejects once all have
- *   answered, so the arena is no member's when this returns or throws.
- * - **Handed over** (`transport: 'handed'`): members keep arenas of their
- *   own. The caller gives one port an input that is not linked (`feeds`: the
- *   pieces arrive on its other end) and one an output (`drains`: member 0
- *   posts the pieces to it as its receiver asks). What one member posts for
+ * **The arena is the gang's.** The members make it and hold it, kept for a
+ * chain (`chain`) from one run to the next; this thread is never posted it.
+ * On shared memory member 0 makes the one arena and posts it to each member
+ * that does not hold it yet over a port made here (`holders`: the first
+ * members hold it already); handed over, each member makes its own. Ending
+ * the members' workers (`restart`, which the caller gives) is what stops a
+ * run and what gives the arena back.
+ *
+ * - **What the run is fed** goes to member 0 on both transports. The caller
+ *   gives one port an input that is not linked (`feeds`: the pieces arrive
+ *   on its other end) and one an output (`drains`: member 0 posts the
+ *   pieces to it as its receiver asks).
+ * - **A stream** the program reads is filled by whoever the caller hands its
+ *   target to, beside the gang. The target's `deliver` (set here) passes each
+ *   piece of a block to the member it is for (`to`: member 0 on shared
+ *   memory; handed over, each member its own share, `share.js`), as a
+ *   member's message for another is passed, its buffers transferred. Member
+ *   0's release (`{ stream, at }`: every block before `at` is free) goes to
+ *   the target's `free`; each member a block is delivered to says when its
+ *   part of it is in its slot (`{ stream, landed }`), and once every one of
+ *   them has, the block goes to the target's `landed`.
+ * - **Shared memory** (`transport: 'shared'`): the members meet in a control
+ *   block made here (`control.js`).
+ * - **Handed over** (`transport: 'handed'`): what one member posts for
  *   another (`member.js`) comes here as an event and is passed on to the
- *   other's end at once, its buffers transferred as they came: this thread
- *   reads nothing of them, copies nothing and keeps nothing, so a message
- *   that comes once the run is over is dropped with its buffers. A stop, and
- *   a member that fails, end the gang's workers through `restart`, which the
- *   caller gives: it ends them and settles their runs.
+ *   other's end at once, its buffers transferred as they came.
+ *
+ * This thread reads nothing of what it passes on, copies nothing and keeps
+ * nothing, so a message that comes once the run is over is dropped with its
+ * buffers. Its senders cut what they send into pieces of at most
+ * `handoff.js` `PASSED_PIECE_BYTES`: this thread counts each buffer it is
+ * passed as its own memory until its collector runs. A stop, and a member that fails, end the gang's workers through
+ * `restart`, which ends them and settles their runs.
  *
  * A run is one step of a chain (`layout.js` `chainLayout`); a run on its own
  * is a chain of one.
@@ -36,8 +54,9 @@
  */
 
 import { abortReason, onAbort } from '../../utils/abort.js';
+import { InternalError } from '../../utils/errors.js';
 import { promiseWithResolvers } from '../../utils/promise-resolvers.js';
-import { STOP_ASKED, makeControl, storeStop } from './control.js';
+import { makeControl } from './control.js';
 
 let nextRun = 1;
 
@@ -52,69 +71,94 @@ let nextRun = 1;
  * @param {Array<{run: (start: Object, transfer: Transferable[], onEvent: (event: Object) => void) => Promise<Object>,
  *   pass: (message: Object, transfer: Transferable[]) => void}>} run.ends - One a member, member 0 first
  * @param {'shared'|'handed'} run.transport
+ * @param {(reason: unknown) => Promise<void>} run.restart - Ends the members' workers and settles their runs: how a run
+ *   is stopped, and how its arena is given back
  * @param {boolean} [run.zero] - The arena holds an earlier run's bytes: the step's state, outputs and scratch are cleared first
- * @param {import('./layout.js').Arena|null} [run.arena] - Shared memory: the run's arena, inputs in place
  * @param {WebAssembly.Module|null} [run.module] - The kernels (their 64-bit build for a 64-bit memory), for a WebAssembly program
- * @param {{memory: boolean, wide: boolean}} [run.kind] - Handed over: the arena each member makes
- * @param {string} [run.chain] - Handed over: the chain the members keep their arenas for
+ * @param {{memory: boolean, wide: boolean}} [run.kind] - The arena the members make
+ * @param {string} [run.chain] - The chain the members keep the arena for (none: a run that keeps nothing)
+ * @param {number} [run.holders] - Shared memory: the first members that hold the chain's arena already (0: member 0 makes it)
  * @param {number} [run.step] - The run's step of its chain
- * @param {Record<string, MessagePort>|null} [run.feeds] - Handed over: the port each input's pieces come from
- * @param {string[]} [run.links] - Handed over: the inputs an earlier run of the chain left in member 0's arena
- * @param {Record<string, MessagePort>|null} [run.drains] - Handed over: the port each output's pieces go to
- * @param {string[]} [run.keep] - Handed over: the earlier outputs (`step:name`) member 0 still hands out
- * @param {((reason: unknown) => Promise<void>)|null} [run.restart] - Handed over: ends the members' workers and settles their runs
+ * @param {Record<string, MessagePort>} [run.feeds] - The port each input's pieces come from
+ * @param {string[]} [run.links] - The inputs an earlier run of the chain left in the arena
+ * @param {Record<string, MessagePort>} [run.drains] - The port each output's pieces go to
+ * @param {string[]} [run.keep] - The earlier outputs (`step:name`) member 0 still hands out
+ * @param {Readonly<Record<string, Readonly<import('../program.js').StreamRun>>>} [run.streams] - The cut of each stream the program reads
+ * @param {Record<string, {free?: (upTo: number) => void, landed?: (upTo: number) => void, deliver?: (message: Object, transfer: Transferable[]) => void}>} [run.targets] -
+ *   By stream: what fills it hears of the gang (`free`, `landed`) and how its pieces reach member 0 (`deliver`, set here)
  * @param {AbortSignal|null} [run.signal]
  * @param {((progress: {phase: string, a: number[], calls: number}) => void)|null} [run.onProgress]
- * @returns {Promise<{summary: Record<string, number>, lengths: Record<string, number>, phaseMs: Record<string, number>}>}
+ * @returns {Promise<{summary: Record<string, number>, lengths: Record<string, number>, phaseMs: Record<string, number>, waitMs: Record<string, number>, exchanges: Record<string, {count: number, ms: number}>, held: {arena: number, scratch: number, streams: number, calls: number, feeds: number}}>}
+ *   Member 0's answer: `phaseMs` its time on each phase once a call's block was whole, `waitMs` its time waiting for
+ *   each stream's blocks, `exchanges` each exchange of owned state it made (`<exchange>:<buffer>`) and its time on
+ *   them; and `held`, what the gang's members held as they held it, summed: the arenas they made for this run, the
+ *   scratch they made, the most each held at once of its streams' shares, the arrays each held for its calls, and the
+ *   largest piece of an input one was fed (`member.js`), what a plan counts of them (`chain.js`)
  */
 export async function runGang(program, {
-  params, S, layout, ends, transport, zero = false, arena = null, module = null, kind = { memory: program.wasm, wide: false }, chain, step = 0,
-  feeds = null, links = [], drains = null, keep = [], restart = null, signal = null, onProgress = null,
+  params, S, layout, ends, transport, restart, zero = false, module = null, kind = { memory: program.wasm, wide: false }, chain, holders = 0, step = 0,
+  feeds = {}, links = [], drains = {}, keep = [], streams = {}, targets = {}, signal = null, onProgress = null,
 }) {
   const members = ends.length;
   if (members < 1) throw new RangeError('A gang has at least one member.');
   if (transport !== 'shared' && transport !== 'handed') throw new TypeError(`A gang runs 'shared' or 'handed', not '${String(transport)}'.`);
   if (program.wasm && !(module instanceof WebAssembly.Module)) throw new TypeError(`Program '${program.id}' runs with the WebAssembly kernels' module.`);
+  if (typeof restart !== 'function') throw new TypeError('A gang is stopped, and its arena given back, by ending its workers: it is handed how.');
   const shared = transport === 'shared';
-  if (shared && arena === null) throw new TypeError('A gang on shared memory is handed its arena.');
-  if (!shared && typeof restart !== 'function') throw new TypeError('A gang on handed-over buffers is stopped by ending its workers: it is handed how.');
 
-  const base = { run: nextRun++, program: program.id, params, S, layout, zero, members, transport, module, step };
-  const onEvent = event => {
-    if (event?.progress !== undefined && onProgress !== null) onProgress(event.progress);
-  };
-
-  if (shared) {
-    const control = makeControl(program, S, members);
-    const runs = ends.map((end, member) => end.run({ ...base, member, arena, control }, [], onEvent));
-    const stopWaiting = onAbort(signal, () => storeStop(control, STOP_ASKED));
-    const settled = await Promise.allSettled(runs);
-    stopWaiting();
-    for (const outcome of settled) if (outcome.status === 'rejected') throw outcome.reason;
-    const answers = settled.map(outcome => /** @type {PromiseFulfilledResult<any>} */ (outcome).value);
-    if (answers.some(answer => answer.stopped === true)) {
-      if (signal?.aborted) throw abortReason(signal);
-      throw new Error(`The gang of program '${program.id}' stopped though no stop was asked and no member failed.`);
-    }
-    return answers[0];
+  const base = { run: nextRun++, program: program.id, params, S, layout, zero, members, transport, module, step, streams, memory: kind.memory, wide: kind.wide, chain };
+  const control = shared ? makeControl(program, S, members) : null;
+  /** Whether a member's message for another, or a stream's piece, is still passed on: until the run is over. */
+  let passing = true;
+  /** By stream: the last block each member it is delivered to said landed, and the last said to its target. */
+  const landings = {};
+  for (const [name, target] of Object.entries(targets)) {
+    // A stream's piece reaches its member as a peer's message does; one that comes once the run is over goes nowhere.
+    target.deliver = (message, transfer) => {
+      if (passing) ends[/** @type {{to: number}} */ (message).to].pass({ run: base.run, from: -1, message }, transfer);
+    };
+    landings[name] = { by: new Array(shared ? 1 : members).fill(-1), said: -1 };
   }
+  /** Member `member` says every block of `stream` up to `upTo` is in its slot: the target hears what every member holds. */
+  const land = (stream, member, upTo) => {
+    const landing = landings[stream];
+    if (landing === undefined) return;
+    landing.by[member] = Math.max(landing.by[member], upTo);
+    const all = Math.min(...landing.by);
+    if (all > landing.said) {
+      landing.said = all;
+      targets[stream].landed?.(all);
+    }
+  };
+  const onEvent = (member, event) => {
+    if (event?.to !== undefined) {
+      if (passing) ends[event.to].pass({ run: base.run, from: member, message: event.message }, event.transfer);
+    } else if (event?.progress !== undefined) {
+      if (onProgress !== null) onProgress(event.progress);
+    } else if (event?.landed !== undefined) {
+      land(event.stream, member, event.landed);
+    } else if (event?.stream !== undefined) {
+      targets[event.stream]?.free?.(event.at - 1);
+    }
+  };
+  // Shared memory: a port from member 0 to each member that does not hold the chain's arena yet.
+  const arenaPorts = Array.from({ length: members }, (_, member) => (shared && member > 0 && member >= holders ? new MessageChannel() : null));
 
   /** What ends the run early: a member's failure, or a stop. */
   const failure = /** @type {{promise: Promise<{error: unknown, answers?: undefined}>, resolve: (ended: {error: unknown}) => void}} */ (promiseWithResolvers());
-  /** Whether a member's message for another is still passed on: until the run is over. */
-  let passing = true;
   const runs = ends.map((end, member) => {
     /** @type {Record<string, any>} */
-    const start = { ...base, member, memory: kind.memory, wide: kind.wide, chain };
+    const start = { ...base, member, ...(shared ? { control } : {}) };
     const transfer = [];
     if (member === 0) {
-      Object.assign(start, { feeds: feeds ?? {}, links, drains: drains ?? {}, keep });
-      transfer.push(...Object.values(start.feeds), ...Object.values(start.drains));
+      const arenaTo = arenaPorts.filter(channel => channel !== null).map(channel => channel.port1);
+      Object.assign(start, { feeds, links, drains, keep, arenaTo });
+      transfer.push(...Object.values(feeds), ...Object.values(drains), ...arenaTo);
+    } else if (arenaPorts[member] !== null) {
+      start.arenaFrom = arenaPorts[member].port2;
+      transfer.push(start.arenaFrom);
     }
-    const answer = end.run(start, transfer, event => {
-      if (event?.to === undefined) onEvent(event);
-      else if (passing) ends[event.to].pass({ run: base.run, from: member, message: event.message }, event.transfer);
-    });
+    const answer = end.run(start, transfer, event => onEvent(member, event));
     answer.catch(error => failure.resolve({ error }));
     return answer;
   });
@@ -128,5 +172,16 @@ export async function runGang(program, {
     await Promise.allSettled(runs);
     throw outcome.error;
   }
-  return /** @type {any} */ (outcome.answers[0]);
+  // A member leaves its run early only when a unit failed in another, whose run then fails.
+  if (outcome.answers.some(answer => answer.stopped === true)) throw new InternalError(`The gang of program '${program.id}' stopped though no member failed.`);
+  // What the gang held, as its members held it: summed over them.
+  const held = { arena: 0, scratch: 0, streams: 0, calls: 0, feeds: 0 };
+  for (const answer of outcome.answers) {
+    held.arena += answer.held.arena;
+    held.scratch += answer.held.scratch;
+    held.streams += answer.held.streams;
+    held.calls += answer.held.calls;
+    held.feeds = Math.max(held.feeds, answer.held.feeds);
+  }
+  return /** @type {any} */ ({ ...outcome.answers[0], held });
 }

@@ -230,6 +230,14 @@ hunt named as a label) in every comment, test title, workflow comment and Markdo
 scripts, workflows and `docs/`, in the stylesheets, in the HTML comments of the pages the site ships, and in
 the `about` and `description` fields of JSON fixtures; items 3 to 6 are for review.
 
+No test reads a product file's text to stand in for what it does: a regex over how a named file
+is written passes while the behaviour breaks and fails when the code is only reworded. Assert the
+behaviour (what a call returns, what a page draws or records); a rule over the whole tree (the
+layer table, the export importers) is a contract of its own. A spec changes the app's state
+through its actions and the person's gestures, never through the CSS variables, element
+properties or methods the app's owner keeps; `tests/browser/helpers/state-history.mjs`
+`outsideSteps` says whether a spec left a change the history found made outside it.
+
 **Before and after: a reason told through an incident** (`assets/js/formats/io/byte-source.js`).
 
 ```js
@@ -297,6 +305,7 @@ What to run when:
 | Before the change is called done | `npm run test:browser:smoke` (every engine), and `npm run test:browser:smoke:other -- --project=chromium` (the application served the other way: below) | about 20 minutes with one worker, then about 6 |
 | When a piece of work is complete | `npm test` and `npm run test:browser -- --project=chromium` | 2 minutes, then every spec in one engine |
 | Before `main` is pushed | `npm run test:browser` in Firefox and WebKit too | CI runs the same on every push |
+| When what a timed test times has changed | `CELLUCID_BROWSER_SET=alone npm run test:browser -- --project=chromium`, one engine a run, on a machine running nothing else | the tests that compare a time with a price or a budget: no other run, CI's included, holds them |
 
 A host decides whether Cellucid's pages are cross-origin isolated: it sends
 the isolation headers on every answer, or none, and the app runs either way
@@ -310,9 +319,10 @@ same. A spec about the headers themselves does not depend on the run: it asks
 for its own browser to be served one way (`tests/browser/helpers/isolation.mjs`).
 
 After `tests/browser/compute-determinism.spec.mjs` has run in the three
-engines (each writes its record to `test-results-determinism/`),
-`node scripts/compare-determinism.mjs` holds them to one result: a kernel
-program gives the same bytes in every engine.
+engines (each writes its record to `test-results-determinism/`, a file a
+section), `node scripts/compare-determinism.mjs` holds them to one result:
+every kernel program, every example of every Compute method's kernel run
+whole, and the analyses' statistics give the same bytes in every engine.
 
 `npm test` and the full browser suite are the gate; the two short sets only
 answer first. Both are lists in `scripts/test-suites.mjs`, held to the tree by
@@ -320,7 +330,21 @@ answer first. Both are lists in `scripts/test-suites.mjs`, held to the tree by
 files that run that layer's modules and say the most for their time; the smoke
 specs walk start, open each format, color, filter, select, analyze, undo, save
 and export. A new test joins a short set only when it replaces one there or
-covers a layer or a step that has none.
+covers a layer or a step that has none. The core tier holds its 15 s with a
+margin of at least 1.5 s, the median of five runs alone with the load written
+down. A file that is the tier's time by itself is split by what its cases
+answer: the cases that answer first stay in core and its exhaustive sweeps run
+in `npm test` (`numerics-programs`, `numerics-programs-sweep`); a sweep over
+every module's text is a rule of `tests/one-implementation-contract.test.mjs`,
+never a core case.
+
+A browser test that compares a time with a price or a budget declares the tag
+`BROWSER_ALONE_TAG` (`@alone`, in the same file): `test(title, { tag:
+BROWSER_ALONE_TAG }, body)`. A time taken beside other work measures that work
+too, so `playwright.config.mjs` leaves such a test out of every run but
+`CELLUCID_BROWSER_SET=alone`, which runs only them, and it says the machine's
+load beside its numbers. What a timed walk checks besides its times stays in
+a test of its own that every run holds (`compute-workflow-counts.spec.mjs`).
 
 ### The type check
 
@@ -340,8 +364,8 @@ A line fails it when it is:
   its class, a JSDoc that does not match its function, unreachable code, a
   name declared and never used, a member newer than ES2023 (the `lib` of
   `tsconfig.json`: raise it there, on purpose, to use one);
-- any diagnostic at all in a fully checked folder (`FULLY_CHECKED` in the
-  script).
+- any diagnostic at all in a fully checked folder or module (`FULLY_CHECKED`
+  in the script).
 
 Every other diagnostic is typing style in a folder that is not fully checked
 yet: counted in the last line, never a failure. There is no baseline and no
@@ -354,11 +378,22 @@ value checked at run time by what may arrive, write a list of pairs as
 reaches. A global a classic script defines is declared in
 `types/globals.d.ts`.
 
+Every export and every code member has a reader in what runs the app
+(`tests/module-exports-contract.test.mjs`): its modules, pages, workers and
+scripts, or a browser spec observing the running page (with the helpers it
+imports). A Node contract test that calls a member, or imports an export, the
+app never uses tests dead code: delete both, or assert the behaviour through
+what the app calls. A convenience a test needs over the app's own steps lives
+in `tests/helpers/`, and an export kept only so a test can reset a module's own
+state is listed in `NOT_IMPORTED` with why no instance can own that state.
+
 A folder becomes fully checked when it has no diagnostic left:
 `node scripts/check-types.mjs --folder <path under assets/js>` prints the
 ones it has, with a count by code (`--all` prints every diagnostic of the
 tree). Fix them, then add the folder to `FULLY_CHECKED`. A new folder starts
-there.
+there. A module whose folder is not clean yet joins by its path (a type other
+modules are held to, as `utils/notices.js` `NoticeCards` is, needs its
+module fully checked for the check to hold it).
 
 After changing any shipped file (`index.html`, `assets/`, root assets), run
 `node scripts/generate-web-asset-inventory.mjs` (after `npm ci`: it builds the
@@ -425,7 +460,7 @@ not count, so a comment-only change changes no fingerprint. A code change
 there does make every browser convert, index or download again, so keep
 the five modules a download's and a file's parts' fingerprints cover
 (`kept-format.js`, `kept-journal.js`, `formats/io/page-checks.js`,
-`data/sources/identity.js`, `data/sources/link-credentials.js`) to what a
+`formats/io/identity.js`, `formats/io/link-credentials.js`) to what a
 kept directory is.
 
 What search engines and link previews read — the `<head>` metadata, the JSON-LD
@@ -440,9 +475,14 @@ Cellucid" text, `robots.txt`, `sitemap.xml`, `404.html`, the reading pages
 contract file is picked up by adding it, with nothing to register. A file that
 hangs is stopped once it has finished no test for 5 minutes and fails naming the
 last test it finished; a slower machine that is still finishing tests never
-fails for its speed. Each file runs in a process group of its own, so an
-interrupted run (Ctrl-C, a canceled CI job) stops every file it started
-before it ends. These are
+fails for its speed. Each file runs in a worker thread of the runner's
+process; a file that starts a child process, changes the working directory,
+the environment or a signal handler, or needs a failed allocation to throw
+imports `tests/helpers/process-of-its-own.mjs` (saying why beside it) and runs
+in a process of its own, in a process group of its own, so an interrupted run
+(Ctrl-C, a canceled CI job) stops every process it started. A test runs a
+synchronous child process with `tests/helpers/sync-child.mjs` `runChild` only.
+These are
 the same commands `.github/workflows/test.yml` runs, so a green local run is the
 same check CI applies:
 
@@ -452,7 +492,7 @@ same check CI applies:
   `cellucid-python` and `cellucid-r` (the notebook widget's front end each
   ships) so the widget contract runs against both copies.
 - On every push and pull request the browser suite runs chromium, firefox, and
-  webkit on Ubuntu, plus webkit on macOS, in eight shards each. Every engine on
+  webkit on Ubuntu, plus webkit on macOS, in nine shards each. Every engine on
   every operating system runs nightly and on manual dispatch (**Actions → Web
   contracts → Run workflow**).
 - The control walk (`tests/browser/control-walk-<k>-of-<n>.spec.mjs`, Chromium
@@ -461,9 +501,9 @@ same check CI applies:
   test count, so in the suite's shards its few long tests would all fall into
   one. `CELLUCID_CONTROL_WALK` (`playwright.config.mjs`) selects: `apart`
   leaves the walk out (the browser shards), `only` runs it alone (the walk
-  job, `--shard=k/4`, a file each), unset runs every spec. Run a share as CI
+  job, `--shard=k/6`, a file each), unset runs every spec. Run a share as CI
   does with
-  `CELLUCID_CONTROL_WALK=only npm run test:browser:bounded -- --project=chromium --shard=1/4`.
+  `CELLUCID_CONTROL_WALK=only npm run test:browser:bounded -- --project=chromium --shard=1/6`.
 - A failed browser job uploads its Playwright screenshots and error context as
   a workflow artifact.
 
@@ -482,21 +522,33 @@ CELLUCID_BROWSER_TEST_PORT=4183 npm run test:browser
 and can be set separately. Both the servers and the specs resolve the address
 from `scripts/browser-test-ports.mjs` — the specs through
 `tests/browser/helpers/origins.mjs` — so a moved run also fetches its fixtures
-from the port it was moved to. Failure artifacts go to `test-results/<port>/`,
-so concurrent runs do not overwrite each other's evidence.
+from the port it was moved to. Each run keeps its results in
+`test-results/<port>/<run>/`, so neither a concurrent run nor the next one in
+the same slot deletes a failure's evidence; a run clears what earlier runs left
+but their failures (`tests/browser/helpers/run-results.mjs`), which stay until
+removed by hand. A failed test also names every notification its pages showed
+and their console errors (`tests/browser/helpers/what-pages-said.mjs`); a spec
+that asserts what was said reads the same record (`notificationsShown`,
+`notificationsMark`, `whenNotified`), never a recorder of its own.
 
 A new browser spec must take its origins from `tests/browser/helpers/origins.mjs`
 rather than writing an address down; `tests/browser-test-port-contract.test.mjs`
 fails on a reintroduced literal.
 
-A browser spec waits for the product's state, never a fixed time:
-`tests/browser-spec-fixed-waits-contract.test.mjs` fails on a new
-`page.waitForTimeout(…)` or timer-resolved promise unless time itself is what
-the spec checks. Before pushing a spec change, run
-`npm run test:browser:repeat` (or name the specs: `-- <spec> --repeat=10`),
-which runs the specs the change touches several times in each engine with no
-retries and fails on any single failed run; see the developer docs' "Browser
-specs that wait for state, not time".
+A test waits for the state it names, never a fixed time:
+`tests/fixed-waits-contract.test.mjs` fails on a new
+`page.waitForTimeout(…)` or timer-resolved promise anywhere under `tests/`
+unless time itself is what the test checks and no virtual clock can carry
+it. A contract test waits on the event or promise the code gives, on
+`tests/helpers/until.mjs`, or on the process gone idle
+(`tests/helpers/virtual-time.mjs` `settle`); where time is its subject it
+runs on a virtual clock (`virtualTime()`, `onTimers`, `onClock`, or
+`t.mock.timers`). A core file waits on no real timer at all.
+
+Before pushing a spec change, run `npm run test:browser:repeat` (or name
+the specs: `-- <spec> --repeat=10`), which runs the specs the change touches
+several times in each engine with no retries and fails on any single failed
+run; see the developer docs' "Browser specs that wait for state, not time".
 
 Automated coverage does not replace manual smoke testing of the interactive
 surface. Run through this checklist for any change a user can see:

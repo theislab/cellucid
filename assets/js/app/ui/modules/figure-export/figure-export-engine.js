@@ -13,7 +13,7 @@
  * @module ui/modules/figure-export/figure-export-engine
  */
 
-import { getNotificationCenter } from '../../../notification-center.js';
+import { notices } from '../../../../utils/notices.js';
 import { loadAppCode } from '../../../app-code.js';
 import { buildExportFilename } from './utils/export-helpers.js';
 import { downloadBlob, fileTimestamp } from '../../../utils/download.js';
@@ -42,7 +42,7 @@ import { failureDetails, sayFailure } from '../../../../utils/errors.js';
 import { isCancellation } from '../../../../utils/abort.js';
 import { computeFigureLayout } from './utils/layout.js';
 import { cellsFrameRect01, unionCellsFrames } from './utils/cells-frame.js';
-import { readShownVectorFieldOverlay } from './utils/overlay-fidelity.js';
+import { readShownVectorFieldOverlay } from '../../../exports/figure/overlay-fidelity.js';
 
 const LIVE_VIEW_ID = 'live';
 const userNotifiedFailures = new WeakSet();
@@ -61,7 +61,7 @@ export function reportFigureExportFailure(
   } = {}
 ) {
   if (isCancellation(rawError)) {
-    if (calculationId !== null) (notifications ?? getNotificationCenter()).dismiss(calculationId);
+    if (calculationId !== null) (notifications ?? notices).dismiss(calculationId);
     return rawError;
   }
   const error = rawError instanceof Error
@@ -71,7 +71,7 @@ export function reportFigureExportFailure(
   userNotifiedFailures.add(error);
 
   console.error('[FigureExport] Export failed:', error);
-  const center = notifications ?? getNotificationCenter();
+  const center = notifications ?? notices;
   // One card says it: the export's own progress card when it has one, else a new one.
   const said = `Export failed: ${sayFailure(error)}`;
   if (calculationId !== null) center.failCalculation(calculationId, said, failureDetails(error));
@@ -484,6 +484,10 @@ export function createFigureExportEngine({ state, viewer, dataSourceManager = nu
 
     const stateDimensionLevel = state.getViewDimensionLevel(vid);
     const stateLayoutKey = state.getViewLayoutKey(vid);
+    // Export is unavailable while a view shows no layout (`figure-export-ui.js`).
+    if (stateDimensionLevel === null) {
+      throw new Error(`View "${vid}" shows no layout: it has no figure to export.`);
+    }
     throwIfFigureExportAborted(signal);
     const field = state.getFieldForView(vid);
     throwIfFigureExportAborted(signal);
@@ -1165,7 +1169,7 @@ export function createFigureExportEngine({ state, viewer, dataSourceManager = nu
   /** Render the jobs and download them: one file, or several in one ZIP archive. */
   async function runExport(options, jobs) {
     const signal = options.signal;
-    const notifications = getNotificationCenter();
+    const notifications = notices;
     const countLabel = jobs.length === 1
       ? jobs[0].format.toUpperCase()
       : `${formatCountOf(jobs.length, 'export')}`;

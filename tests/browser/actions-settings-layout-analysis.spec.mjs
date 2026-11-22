@@ -152,6 +152,8 @@ test('what an agent reads and sets: each read is the exact JSON of the fixture a
       cells: { total: CELLS, open: CELLS, share: 1, subsample: null, digest: summary.cells.digest },
       genes: { count: GENES.length, modalities: null, modality: null, read_for: null, values: summary.genes.values },
       embeddings: summary.embeddings,
+      // The fixture shows an embedding, so the mapping has nothing to say.
+      mapping_notes: [],
       vector_fields: [],
       fields: { categorical: 1, continuous: 1, user_defined: 0 },
     });
@@ -305,7 +307,7 @@ test('what an agent reads and sets: each read is the exact JSON of the fixture a
       if (applied.error !== undefined) {
         // Switched off by another setting, or kept by its owner until its data is there: said in words.
         expect(applied.error, setting.id).toMatch(/^".+" cannot be changed now: /);
-        // With the reason its owner gave (ui/core/control-availability.js), never a guess.
+        // With the reason its owner gave (app/utils/control-availability.js), never a guess.
         expect(applied.error, setting.id).not.toMatch(/it is not ready yet$|switched off by another setting/);
         refused.push(setting.id);
         continue;

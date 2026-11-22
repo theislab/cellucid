@@ -217,7 +217,6 @@ export class FakeDatasetManager {
     this.activeSourceType = null;
     this.activeMetadata = null;
     this.datasetListeners = [];
-    this.sourceListeners = [];
     this.switchError = null;
   }
 
@@ -255,10 +254,6 @@ export class FakeDatasetManager {
     this.datasetListeners = this.datasetListeners.filter(
       candidate => candidate !== listener
     );
-  }
-
-  onSourcesChange(listener) {
-    this.sourceListeners.push(listener);
   }
 
   registerSource() {}
@@ -467,7 +462,7 @@ export function makeHarness(catalog) {
       await state.setFieldLoader(null);
       await state.setVarFieldLoader(null);
       state.varData = null;
-      await state.initScene(new Float32Array(), {
+      await state.initScene({ positions: null, pointCount: 0 }, {
         fields: [],
         count: 0
       });

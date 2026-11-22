@@ -233,7 +233,7 @@ async function sessionFileOf(stress, choice) {
   const whole = await history.readWhole();
   try {
     return await writeSharedHistory({
-      snapshot: whole.snapshot, shown: history.shownHashes(), valueOf: whole.valueOf, choice,
+      snapshot: whole.snapshot, shown: history.shownHashes(), valueOf: whole.valueOf, staleAt: history.staleAt, choice,
       header: dataset.header, catalog: page.dispatcher.catalog, version: '0.9.7',
       newTrackerId: () => 't-00000000-0000-4000-8000-0000000000ff', now: Date.now(),
     });

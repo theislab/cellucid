@@ -94,13 +94,14 @@ import { readPriorityLayout } from './priority-layout.js';
 import { formatCountOf, formatPercent } from '../../utils/format-units.js';
 import { chunkMajorOrder, decodingRate } from './progressive-open.js';
 import { geneSampleRequestOf } from '../cell-subset-policy.js';
-import { allocateTypedArray } from '../sparse-column-index.js';
+import { allocateTypedArray } from '../../utils/large-arrays.js';
 import { sortUint32 } from '../../utils/radix-order.js';
 import { noteRunsOf } from './views/cell-subset.js';
 import { REMOTE_POLICY } from '../../formats/io/byte-source.js';
 import { loadedRoundTripMs } from '../../formats/io/link.js';
 import { measureOf } from '../../utils/machine.js';
 import { DataSourceErrorCode, explainedFailure } from '../data-source.js';
+import { exp, pow } from '../../numerics/det-math.js';
 
 /**
  * A subsample this dataset cannot be read with (a field or an embedding it
@@ -129,7 +130,7 @@ const BLOCK_CHUNKS = 4;
 const BYTE_READ_BLOCK_BYTES = REMOTE_POLICY.mergeGapBytes;
 
 /** The cell count of a store root, from metadata: `X`'s rows, else the obs index's length. */
-export function storeCellCount(root) {
+function storeCellCount(root) {
   const X = child(root, 'X');
   if (X !== null) {
     if (isArrayNode(X)) return X.shape[0];
@@ -335,7 +336,7 @@ export function cellShareReadShare(layout, fraction, method) {
   for (const { rows, bytes } of layout) {
     if (!(bytes > 0)) continue;
     total += bytes;
-    read += bytes * (scattered && rows !== null ? 1 - (1 - share) ** rows : share);
+    read += bytes * (scattered && rows !== null ? 1 - pow(1 - share, rows) : share);
   }
   return total > 0 ? read / total : null;
 }
@@ -361,12 +362,12 @@ export const GENE_READ_TARGET_MS = 20_000;
  * measured: on a first visit to a host the price rests on its early, small
  * reads, which measure a fraction of its rate (measured: 23_decisions_partial_reading.md).
  */
-export const FIRST_GENE_SHARE = 1 / 2;
+const FIRST_GENE_SHARE = 1 / 2;
 
 /**
  * File rows to price (`rowChunks`, `firstGeneReadCost`): ascending rows, or
  * their runs, `[starts[r], ends[r])` ascending and apart -- a `blocks` order
- * is priced a block at a time, never a row (`subsampleBlockRuns`).
+ * is priced a block at a time, never a row (`SubsampleCache.blockRuns`).
  *
  * @typedef {Uint32Array|Float64Array|{count: number, starts: ArrayLike<number>, ends: ArrayLike<number>}} PricedRows
  */
@@ -453,7 +454,7 @@ function runsWithout(outer, inner) {
  * joins adjacent chunks). `elementOf(row)`: where the row's elements start,
  * about; the row ends where the next starts, and `extra` elements after (a
  * pointer array's next pointer). A chunk `held(band)` says this browser holds
- * (kept from an earlier reading, `io/kept-parts.js`) costs nothing and
+ * (kept from an earlier reading, `data/kept/kept-parts.js`) costs nothing and
  * parts the runs around it: `kept` counts those. `held` names stored
  * chunks along the first dimension (`heldChunkBands`), each `unitsPerBand`
  * of the units counted here: 1 when a read fetches whole stored chunks;
@@ -571,6 +572,57 @@ async function storedBytesPerElement(array, readOptions) {
 }
 
 /**
+ * What reading `rows` (`PricedRows`: the units of `priced`'s arrays, rows of
+ * a cell-major matrix or entries of a gene-major one) costs: the stored
+ * chunks of each array `priced` names (`{elementOf, chunk, unitsPerBand,
+ * bytes, decoded, held, indexReads, pointers?}`) the units lie in, the
+ * requests their runs make, what this browser holds of them, and the
+ * dependent steps (`firstGeneReadCost`, `matrixPassCost`).
+ */
+// Each read's dependent round trips before its chunks: the chunk index
+// levels it reads (`chunkIndexReads`), and a CSR matrix's pointers before
+// its entries (where they lie is in the pointers), as the floor model
+// prices a step (`scripts/efficiency-floor/floor.mjs`).
+function priceParts(rows, priced, mergeGapBytes) {
+  let bytes = 0;
+  let requests = 0;
+  let keptBytes = 0;
+  let decodedBytes = 0;
+  // Requests by dependent step: the pointers' index levels and their
+  // chunks, then the entries' index levels and their chunks (the arrays
+  // of one stage read side by side, level for level from their chunks).
+  const pointerSteps = [];
+  const entrySteps = [];
+  const alignEnd = (steps, add) => {
+    const offset = steps.length - add.length;
+    if (offset < 0) steps.unshift(...new Array(-offset).fill(0));
+    const at = Math.max(0, offset);
+    add.forEach((count, i) => { steps[at + i] += count; });
+  };
+  for (const part of priced) {
+    const touched = part.indexReads === null ? null : [];
+    // A pointer array is read at each kept row and the next (its pointer ends the row).
+    // The units of a gap the reader fetches through (`mergeGapBytes`): a
+    // stored chunk's bytes each, or an element's of a raw array.
+    const unitBytes = (part.unitsPerBand ?? 1) > 1 ? part.bytes : part.chunk * part.bytes;
+    // Chunks fetched one request each (`chunkObjects`) are never joined through a gap.
+    const gapUnits = part.chunkObjects !== true && mergeGapBytes > 0 && unitBytes > 0 ? Math.floor(mergeGapBytes / unitBytes) : 0;
+    const { chunks, runs, kept, gaps } = rowChunks(rows, part.elementOf, part.chunk, part.pointers ? 1 : 0, part.held, part.unitsPerBand ?? 1, touched, gapUnits);
+    bytes += chunks * part.chunk * part.bytes;
+    keptBytes += kept * part.chunk * part.bytes;
+    // Every chunk read is decoded, a kept one too (read from this machine's disk).
+    decodedBytes += (chunks - gaps + kept) * part.chunk * part.decoded;
+    const index = touched === null || touched.length === 0 ? { nodes: 0, steps: [] } : part.indexReads(touched);
+    // A run of chunks is one request, or one a chunk where each is an object of its own (`formats/store.js`).
+    const fetches = part.chunkObjects === true ? chunks : runs;
+    requests += fetches + index.nodes;
+    alignEnd(part.pointers ? pointerSteps : entrySteps, [...index.steps, fetches]);
+  }
+  const steps = [...pointerSteps, ...entrySteps].filter(count => count > 0);
+  return { bytes, requests, keptBytes, decodedBytes, steps };
+}
+
+/**
  * What the first gene of the expression matrix (`expression`: `X` unless
  * the default rule reads another; or a cell-major matrix node itself, as a
  * neighbor graph's rows are priced) read through its gene index costs for the
@@ -583,7 +635,7 @@ async function storedBytesPerElement(array, readOptions) {
  * rows lie in (each row taken to hold the mean stored values) and the
  * requests those chunks make. A chunk this browser holds already (kept
  * from an earlier reading of the same version of the file,
- * `io/kept-parts.js`) is read from this machine's disk: it costs no
+ * `data/kept/kept-parts.js`) is read from this machine's disk: it costs no
  * request and no transfer (`keptBytes`: what those chunks hold). Null for
  * a matrix whose genes are read without such a pass (gene-major: CSC,
  * dense read by gene strip, `geneLayoutOf`).
@@ -636,7 +688,7 @@ export async function firstGeneReadCost(root, nObs, { valuesOnDemand, decodedChu
     const sizes = await Promise.all(priced.map(array => Promise.all([storedBytesPerElement(array, readOptions), heldBandsOf(array, readOptions), indexReadsOf(array, readOptions)])));
     priced.forEach((array, i) => {
       const [bytes, held, indexReads] = sizes[i];
-      const common = { chunk: chunkOf(array), unitsPerBand: unitsPerBandOf(array), bytes, decoded: elementBytes(array), held, indexReads };
+      const common = { chunk: chunkOf(array), unitsPerBand: unitsPerBandOf(array), chunkObjects: array.chunkObjects === true, bytes, decoded: elementBytes(array), held, indexReads };
       parts.push(array === indptr ? { elementOf: row => row, ...common, pointers: true } : { elementOf: entryOf, ...common, values: array === data });
     });
   } else if (matrix.layout === 'dense') {
@@ -648,49 +700,11 @@ export async function firstGeneReadCost(root, nObs, { valuesOnDemand, decodedChu
       chunks === null ? null : heldBandsOf(matrix.node, readOptions),
       chunks === null ? null : indexReadsOf(matrix.node, readOptions),
     ]);
-    parts.push({ elementOf: row => row * width, chunk: chunks === null ? 1 : chunks[0] * width, bytes, decoded: elementBytes(matrix.node), held, indexReads, values: true });
+    parts.push({ elementOf: row => row * width, chunk: chunks === null ? 1 : chunks[0] * width, chunkObjects: matrix.node.chunkObjects === true, bytes, decoded: elementBytes(matrix.node), held, indexReads, values: true });
   } else {
     return null;
   }
-  // Each read's dependent round trips before its chunks: the chunk index
-  // levels it reads (`chunkIndexReads`), and a CSR matrix's pointers before
-  // its entries (where they lie is in the pointers), as the floor model
-  // prices a step (`scripts/efficiency-floor/floor.mjs`).
-  const price = (rows, priced) => {
-    let bytes = 0;
-    let requests = 0;
-    let keptBytes = 0;
-    let decodedBytes = 0;
-    // Requests by dependent step: the pointers' index levels and their
-    // chunks, then the entries' index levels and their chunks (the arrays
-    // of one stage read side by side, level for level from their chunks).
-    const pointerSteps = [];
-    const entrySteps = [];
-    const alignEnd = (steps, add) => {
-      const offset = steps.length - add.length;
-      if (offset < 0) steps.unshift(...new Array(-offset).fill(0));
-      const at = Math.max(0, offset);
-      add.forEach((count, i) => { steps[at + i] += count; });
-    };
-    for (const part of priced) {
-      const touched = part.indexReads === null ? null : [];
-      // A pointer array is read at each kept row and the next (its pointer ends the row).
-      // The units of a gap the reader fetches through (`mergeGapBytes`): a
-      // stored chunk's bytes each, or an element's of a raw array.
-      const unitBytes = (part.unitsPerBand ?? 1) > 1 ? part.bytes : part.chunk * part.bytes;
-      const gapUnits = mergeGapBytes > 0 && unitBytes > 0 ? Math.floor(mergeGapBytes / unitBytes) : 0;
-      const { chunks, runs, kept, gaps } = rowChunks(rows, part.elementOf, part.chunk, part.pointers ? 1 : 0, part.held, part.unitsPerBand ?? 1, touched, gapUnits);
-      bytes += chunks * part.chunk * part.bytes;
-      keptBytes += kept * part.chunk * part.bytes;
-      // Every chunk read is decoded, a kept one too (read from this machine's disk).
-      decodedBytes += (chunks - gaps + kept) * part.chunk * part.decoded;
-      const index = touched === null || touched.length === 0 ? { nodes: 0, steps: [] } : part.indexReads(touched);
-      requests += runs + index.nodes;
-      alignEnd(part.pointers ? pointerSteps : entrySteps, [...index.steps, runs]);
-    }
-    const steps = [...pointerSteps, ...entrySteps].filter(count => count > 0);
-    return { bytes, requests, keptBytes, decodedBytes, steps };
-  };
+  const price = (rows, priced) => priceParts(rows, priced, mergeGapBytes);
   // One gene's values by range in `rows` (a raw data array): over each run
   // of consecutive rows, the mean gene's entries (a `1 / nVars` share of
   // theirs) fall in the run's fetch stretches, and each stretch holding
@@ -705,7 +719,7 @@ export async function firstGeneReadCost(root, nObs, { valuesOnDemand, decodedChu
     const ask = span => {
       const hits = span * byRange.perGene;
       const stretches = Math.max(1, Math.ceil(span * byRange.bytes / BYTE_READ_BLOCK_BYTES));
-      requests += stretches * (1 - Math.exp(-hits / stretches));
+      requests += stretches * (1 - exp(-hits / stretches));
       fetched += hits;
     };
     forEachRowSpan(rows, (firstRow, lastRow) => {
@@ -758,6 +772,101 @@ export async function firstGeneReadCost(root, nObs, { valuesOnDemand, decodedChu
   // more cell of a sample costs to transfer).
   cost.bytesPerRow = parts.reduce((sum, part) => sum + part.bytes * (part.elementOf(nObs) - part.elementOf(0)), 0) / nObs;
   return cost;
+}
+
+/**
+ * What one traversal of a matrix pass reads (`reader/matrix-pass.js`), from
+ * the layout and what this browser holds, with no request: a function of
+ * what the traversal reads, priced as `priceParts` prices any read --
+ * `{bytes, requests, keptBytes, decodedBytes, steps}`, `bytes` fetched
+ * (what this browser does not hold), `keptBytes` read from this machine's
+ * disk. A cell-major matrix (CSR, dense) is read by stored rows: the
+ * function takes them (`PricedRows`, ascending), each CSR row's entries
+ * where `rowPointers` says (the stored pointers, when held) or the mean
+ * row's where not, and the pointers as well while they are not held. A
+ * gene-major one (CSC) is read by entries: the function takes the entry
+ * ranges the selected genes read (`PricedRows` of entries). Null for a
+ * matrix of no array this prices.
+ *
+ * @param {Object} root
+ * @param {number} nRows - The matrix's stored rows
+ * @param {{expression?: string|Object, rowPointers?: ArrayLike<number>|null, readOptions?: Object, mergeGapBytes?: number}} [options] -
+ *   `expression`: the matrix's path below `root`, or its node
+ * @returns {Promise<(((units: PricedRows) => {bytes: number, requests: number, keptBytes: number, decodedBytes: number, steps: number[]}) & {layout: 'csr'|'csc'|'dense'})|null>}
+ */
+export async function matrixPassCost(root, nRows, { expression = 'X', rowPointers = null, readOptions = {}, mergeGapBytes = 0 } = {}) {
+  const matrix = matrixOf(root, nRows, expression);
+  if (matrix === null || matrix.layout === 'other' || nRows === 0) return null;
+  const chunkOf = array => (Array.isArray(array.chunks) && array.chunks.length > 0 && array.partialChunks !== true ? Number(array.chunks[0]) : 1);
+  const unitsPerBandOf = array => (Array.isArray(array.chunks) && array.chunks.length > 0 && array.partialChunks === true ? Number(array.chunks[0]) : 1);
+  const describe = async (array, elementOf, extra = {}) => {
+    const [bytes, held, indexReads] = await Promise.all([storedBytesPerElement(array, readOptions), heldBandsOf(array, readOptions), indexReadsOf(array, readOptions)]);
+    return { elementOf, chunk: chunkOf(array), unitsPerBand: unitsPerBandOf(array), chunkObjects: array.chunkObjects === true, bytes, decoded: elementBytes(array), held, indexReads, ...extra };
+  };
+  const parts = [];
+  if (matrix.layout === 'dense') {
+    const width = matrix.nVars;
+    const chunks = Array.isArray(matrix.node.chunks) ? matrix.node.chunks : null;
+    const part = await describe(matrix.node, row => row * width);
+    parts.push({ ...part, chunk: chunks === null ? 1 : chunks[0] * width, values: true });
+  } else {
+    const arrays = [child(matrix.node, 'indices'), child(matrix.node, 'data')];
+    if (!arrays.every(isArrayNode)) return null;
+    const perRow = matrix.nnz / nRows;
+    const elementOf = matrix.layout === 'csc'
+      ? entry => entry
+      : rowPointers === null ? row => Math.min(matrix.nnz, Math.round(row * perRow)) : row => rowPointers[row];
+    for (const array of arrays) parts.push(await describe(array, elementOf));
+    const indptr = child(matrix.node, 'indptr');
+    if (matrix.layout === 'csr' && rowPointers === null && isArrayNode(indptr)) parts.push(await describe(indptr, row => row, { pointers: true }));
+  }
+  const cost = units => priceParts(units, parts, mergeGapBytes);
+  cost.layout = /** @type {'csr'|'csc'|'dense'} */ (matrix.layout);
+  return cost;
+}
+
+/**
+ * The time one traversal of a matrix pass reads in (`matrixPassCost`'s
+ * `cost`, with the traversal's `entries`): whichever binds of its transfer
+ * over `link` (`linkReadMs`; nothing over a link that delivers what it
+ * reads at once) and decoding its chunks at `decodeBytesPerMs` (the
+ * decoders the pass keeps busy), which run together; then the reader
+ * thread's work, which follows them, as it reads each block once its
+ * chunks are in (`reader/matrix-pass.js` `streamMatrix`): on its entries
+ * (`entryNs` an entry: the filter, the canonical form, the copy into a
+ * block; `utils/machine.js` `passEntryNs`), and on the decoded bytes it
+ * takes in (`intakeNs` a byte: handing each chunk to a decoder and taking
+ * its answer, placing it in its range, widening 64-bit integers, posting
+ * the block), which the thread spends whichever way the pass reads; and what the reader
+ * thread writes through to the kept parts (`keepsBytes` at
+ * `keepsBytesPerMs`, `data/kept/kept-parts.js` `keptWriteBytesPerMs`),
+ * added: that thread also takes in every response, so where the link is
+ * fast the writes are time the traversal waits for, and where it is slow
+ * they fill its waits and the price is high by them at most (measured:
+ * 40_decisions_compute.md). The one cost model the price of a pass is made
+ * of, beside the gene reads' (`geneReadMs`). A traversal of a matrix this
+ * reader has traversed the same way (fetching, or reading this machine's
+ * bytes) takes what that one took an entry (`readNs`, measured from asking
+ * for each block to holding it): the model is what prices a first one.
+ *
+ * @param {{bytes: number, requests: number, decodedBytes?: number, steps?: number[]|null, entries: number,
+ *   keepsBytes?: number, keepsBytesPerMs?: number|null, readNs?: number|null}} cost
+ * @param {Object|null} link - A measured link (`linkPriced`), or null: read from this machine
+ * @param {number|null} [decodeBytesPerMs]
+ * @param {number|null} [entryNs]
+ * @param {number|null} [intakeNs]
+ * @returns {number}
+ */
+export function passReadMs(cost, link, decodeBytesPerMs = decodingRate(), entryNs = null, intakeNs = null) {
+  // A traversal like one this reader made of the matrix takes what that one took an entry (0 where it took less than
+  // the reader's clock can tell).
+  if (Number.isFinite(cost.readNs) && cost.readNs >= 0) return (cost.entries * cost.readNs) / 1e6;
+  const transferMs = link !== null && cost.bytes > 0 && linkPriced(link) ? linkReadMs(cost, link) : 0;
+  const entriesMs = entryNs !== null && entryNs > 0 ? (cost.entries * entryNs) / 1e6 : 0;
+  const intakeMs = intakeNs !== null && intakeNs > 0 ? ((cost.decodedBytes ?? 0) * intakeNs) / 1e6 : 0;
+  const readerMs = entriesMs + intakeMs;
+  const keepsMs = (cost.keepsBytes ?? 0) > 0 && cost.keepsBytesPerMs > 0 ? cost.keepsBytes / cost.keepsBytesPerMs : 0;
+  return Math.max(transferMs, decodeMs(cost, decodeBytesPerMs)) + readerMs + keepsMs;
 }
 
 /**
@@ -825,7 +934,7 @@ export async function firstGeneReadCost(root, nObs, { valuesOnDemand, decodedChu
  *   keptOrder?: (size: number) => Object}} context
  * @returns {Promise<number>}
  */
-export async function blockRung(root, nObs, { seed = DEFAULT_SUBSAMPLE_SEED, link = null, seedBytesPerMs = null, valuesOnDemand, decodedChunkBytes, readOptions = {}, expression = 'X', columnIndexBytes, keptIndexRows = null,
+async function blockRung(root, nObs, { seed = DEFAULT_SUBSAMPLE_SEED, link = null, seedBytesPerMs = null, valuesOnDemand, decodedChunkBytes, readOptions = {}, expression = 'X', columnIndexBytes, keptIndexRows = null,
   keptOrder = size => ({ method: 'blocks', seed, blockSize: size, nObs, k: nObs }) }) {
   const ladder = blockSizeLadder(root, nObs, expression);
   const matrix = sampledMatrixOf(root, nObs, { expression, decodedChunkBytes });
@@ -1924,7 +2033,7 @@ function wholeInOrder(order, nObs, cache) {
  * end where a block does -- one look per block, not one per cell (10M cells
  * in 306 blocks: 306 looks).
  *
- * @param {Uint32Array} openOrder - `blocksPriorityOrder(nObs, seed, blockSize)`
+ * @param {Uint32Array} openOrder - `SubsampleCache.blocksPriorityOrder(nObs, seed, blockSize)`
  * @param {number} nObs
  * @param {number} blockSize
  * @returns {import('./views/cell-subset.js').Runs}
@@ -2133,7 +2242,7 @@ async function placeInFile(resolution, nObs, priority, fileOrder, cache) {
  * @param {Object|null} priority
  * @returns {'uniform'|'blocks'}
  */
-export function defaultSubsampleMethod(priority) {
+function defaultSubsampleMethod(priority) {
   return priority === null ? 'blocks' : 'uniform';
 }
 

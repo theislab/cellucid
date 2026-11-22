@@ -9,7 +9,7 @@
  * @module data/anndata/cell-subset-blocks
  */
 
-import { allocateTypedArray } from '../sparse-column-index.js';
+import { allocateTypedArray } from '../../utils/large-arrays.js';
 
 /** Genes `genes` (positions in the matrix) of a cell subset holding every gene in order. */
 export function genesOfCellSubset(block, genes) {

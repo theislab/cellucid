@@ -23,7 +23,7 @@
  * (`utils/machine.js` `holdMachine`, `MACHINE_AT_REST`): decoding at
  * `DECODE_BYTES_PER_MS_AT_REST` (fast enough that it never binds these
  * small stores' plans, as on a machine at rest), the order made in no time
- * worth pricing, and no kept read and no index pass measured yet (each
+ * worth pricing, and no kept read or write and no index pass measured yet (each
  * plan as a reader's first).
  *
  * The link is not held here: these files model their links themselves (a
@@ -56,6 +56,7 @@ export const MACHINE_AT_REST = Object.freeze({
   decodeBytesPerMs: DECODE_BYTES_PER_MS_AT_REST,
   orderMadeMs: 0,
   keptReadBytesPerMs: null,
+  keptWriteBytesPerMs: null,
   indexPassMs: null,
 });
 

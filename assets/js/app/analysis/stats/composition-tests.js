@@ -72,7 +72,8 @@ import {
   tTest
 } from './statistical-tests.js';
 import { chiSquaredIndependence, fisherExact2x2 } from './categorical-tests.js';
-import { normalSurvival } from '../operations/math-utils.js';
+import { log, log2, powerOfTwo } from '../../../numerics/det-math.js';
+import { normalSurvival } from '../../../numerics/special.js';
 
 const COMPOSITION_METHODS = Object.freeze(['logit', 'rank', 'clr']);
 const COMPOSITION_CORRECTIONS = Object.freeze(['bh', 'bonferroni']);
@@ -107,12 +108,12 @@ export function transformedProportions(method, counts, typeCount, unitCount, tot
     for (let unit = 0; unit < unitCount; unit++) {
       let logSum = 0;
       for (let type = 0; type < typeCount; type++) {
-        if (present[type] === 1) logSum += Math.log(counts[type * unitCount + unit] + PSEUDOCOUNT);
+        if (present[type] === 1) logSum += log(counts[type * unitCount + unit] + PSEUDOCOUNT);
       }
       const centre = logSum / presentCount;
       for (let type = 0; type < typeCount; type++) {
         if (present[type] === 1) {
-          out[type * unitCount + unit] = Math.log(counts[type * unitCount + unit] + PSEUDOCOUNT) - centre;
+          out[type * unitCount + unit] = log(counts[type * unitCount + unit] + PSEUDOCOUNT) - centre;
         }
       }
     }
@@ -128,7 +129,7 @@ export function transformedProportions(method, counts, typeCount, unitCount, tot
       const count = counts[type * unitCount + unit];
       if (method === 'logit') {
         const p = (count + PSEUDOCOUNT) / (totals[unit] + PSEUDOCOUNT * presentTypes);
-        out[type * unitCount + unit] = Math.log(p / (1 - p));
+        out[type * unitCount + unit] = log(p / (1 - p));
       } else {
         out[type * unitCount + unit] = totals[unit] > 0 ? count / totals[unit] : NaN;
       }
@@ -188,7 +189,7 @@ export function wilcoxonSignedRank(a, b) {
     const size = end - start;
     if (size > 1) {
       ties = true;
-      tieTerm += size ** 3 - size;
+      tieTerm += size * size * size - size;
     }
     const rank = (start + 1 + end) / 2;
     for (let k = start; k < end; k++) ranks[order[k]] = rank;
@@ -198,7 +199,7 @@ export function wilcoxonSignedRank(a, b) {
   for (let i = 0; i < n; i++) if (d[i] > 0) statistic += ranks[i];
   if (n < 50 && !ties) {
     const counts = signedRankCounts(n);
-    const total = 2 ** n;
+    const total = powerOfTwo(n);
     let lower = 0;
     for (let v = 0; v <= statistic; v++) lower += counts[v];
     let upper = 0;
@@ -329,7 +330,7 @@ export function testComposition(input) {
   const log2Ratio = new Float64Array(typeCount).fill(NaN);
   if (conditionCount === 2) {
     for (let type = 0; type < typeCount; type++) {
-      log2Ratio[type] = Math.log2(meanProportion[type * 2 + 1] / meanProportion[type * 2]);
+      log2Ratio[type] = log2(meanProportion[type * 2 + 1] / meanProportion[type * 2]);
     }
   }
 

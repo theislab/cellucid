@@ -13,6 +13,8 @@ import { setAsideLeavingReports } from './leaving-document.mjs';
 import { expectNoOutsideRequests, watchOutsideRequests } from './outside-requests.mjs';
 import { expectNoSplitClicks, forgetSplitClicks, watchSplitClicks } from './split-clicks.mjs';
 import { annotateMacWindowTransitions, annotateNonFinitePointerEvents, watchNonFinitePointerEvents } from './non-finite-pointer-events.mjs';
+import { nameWhatPagesSaid, watchWhatPagesSay } from './what-pages-said.mjs';
+import { addInitScriptOnce } from './init-scripts.mjs';
 
 export async function retirePageApplication(page) {
   if (page.isClosed()) return;
@@ -132,12 +134,13 @@ const contextsWatchedForLoss = new WeakSet();
  * back is noted: a spec that loses a context on purpose does so after.
  */
 async function watchContextsLostAtCreation(context) {
-  // Once a context: the fixture meets a test's own context twice (through
-  // `browser.newContext` and as `context`), and a second wrapper of
-  // `getContext` would count every lost context twice.
+  // Once a context and once a window: the fixture meets a test's own context
+  // twice (through `browser.newContext` and as `context`), and a window kept
+  // for a second document runs the script again (`init-scripts.mjs`); a
+  // second wrapper of `getContext` would count every lost context twice.
   if (contextsWatchedForLoss.has(context)) return;
   contextsWatchedForLoss.add(context);
-  await context.addInitScript(() => {
+  await addInitScriptOnce(context, '__cellucidWatchesLostContexts', () => {
     const getContext = HTMLCanvasElement.prototype.getContext;
     HTMLCanvasElement.prototype.getContext = function (kind, ...rest) {
       const made = getContext.call(this, kind, ...rest);
@@ -262,8 +265,11 @@ export const test = playwrightTest.extend({
   deviceForNewContexts: [async ({ browser, browserName, device }, use, testInfo) => {
     const started = Date.now();
     const newContext = browser.newContext;
+    // The contexts the spec opens itself, whose pages' words a failure names too.
+    const opened = [];
     browser.newContext = async function newContextOnDevice({ device: own, ...options } = {}) {
       const context = await newContext.call(this, options);
+      opened.push(context);
       await guardFirefoxAriaReflection(context, browserName);
       await installDevice(context, own ?? device);
       await ignoreEmulatedFileChooserCancel(context, browserName);
@@ -273,6 +279,7 @@ export const test = playwrightTest.extend({
       await watchDownloadNames(context);
       await watchContextsLostAtCreation(context);
       await watchNonFinitePointerEvents(context);
+      await watchWhatPagesSay(context);
       throttleCpu(context, browserName);
       return context;
     };
@@ -295,6 +302,9 @@ export const test = playwrightTest.extend({
     if (splitClicks !== null || testInfo.status !== testInfo.expectedStatus) {
       await annotateMacWindowTransitions(testInfo, browserName, started);
     }
+    if (testInfo.status !== testInfo.expectedStatus) {
+      for (const context of opened) await nameWhatPagesSaid(context, testInfo);
+    }
     if (splitClicks !== null) throw splitClicks;
   }, { auto: true }],
   context: async ({ context, browserName, persistentStorage, device, playwright }, use, testInfo) => {
@@ -308,6 +318,7 @@ export const test = playwrightTest.extend({
       await watchDownloadNames(context);
       await watchContextsLostAtCreation(context);
       await watchNonFinitePointerEvents(context);
+      await watchWhatPagesSay(context);
       await use(context);
       await expectNoOutsideRequests();
       return;
@@ -333,6 +344,7 @@ export const test = playwrightTest.extend({
       await watchDownloadNames(persistent);
       await watchContextsLostAtCreation(persistent);
       await watchNonFinitePointerEvents(persistent);
+      await watchWhatPagesSay(persistent);
       throttleCpu(persistent, browserName);
       await use(persistent);
       await expectNoOutsideRequests();
@@ -367,10 +379,13 @@ export const test = playwrightTest.extend({
     } finally {
       // A failed test names the startup phase each page stopped in, so a
       // stalled bootstrap reports where it waited instead of only that the
-      // dataset name never appeared.
+      // dataset name never appeared, and what its pages said meanwhile (the
+      // notifications they showed, gone or not, and their console errors), so
+      // a choice that ended differently than the test expected says how.
       try {
         if (testInfo.status !== testInfo.expectedStatus) {
           await annotateStartupPhases(context, testInfo);
+          await nameWhatPagesSaid(context, testInfo);
           await annotateContextsLostAtCreation(context, testInfo);
           await annotateNonFinitePointerEvents(context, testInfo);
         }

@@ -37,8 +37,6 @@ export class BaseManager extends EventEmitter {
   }
 
   get isInitialized() { return this._initialized; }
-  get _viewer() { return this._coordinator?.viewer; }
-  get _labelLayer() { return this._coordinator?.labelLayer; }
   get _pointCount() { return this._coordinator?.pointCount || 0; }
 }
 

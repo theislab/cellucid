@@ -19,18 +19,14 @@
  * THE DATA STAYS THE HERO
  * The category palettes span CIE L* 41..90 (`data/palettes.js`, the first 24
  * category colors). Every look keeps its large areas outside that band:
- * dark looks below `DARK_BAND_MAX_LSTAR`, light looks above
- * `LIGHT_BAND_MIN_LSTAR`. Only point-like highlights (star cores, motes) may
+ * dark looks at L* 24 or below, light looks at L* 86 or above
+ * (`tests/backdrop-looks-contract.test.mjs` holds each surface to its band).
+ * Only point-like highlights (star cores, motes) may
  * cross it, and they cover a negligible fraction of the frame. Twins share
  * the same contrast budget: about 14 units of L* across a frame.
  *
  * Everything in this file is pure: no WebGL, no DOM, no viewer state.
  */
-
-/** Large areas of a dark look stay at or below this L*. */
-export const DARK_BAND_MAX_LSTAR = 24;
-/** Large areas of a light look stay at or above this L*. */
-export const LIGHT_BAND_MIN_LSTAR = 86;
 
 /** Seconds a look takes to fade in once its bake has landed. */
 export const BACKDROP_LOOK_FADE_SECONDS = 0.35;
@@ -150,19 +146,13 @@ export function backdropLookSurface01(id) {
 // ---------------------------------------------------------------------------
 
 /** sRGB channel (0..1) to linear. */
-export function srgbToLinear(c) {
+function srgbToLinear(c) {
   return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
 }
 
 /** Relative luminance of a linear RGB triple. */
 export function linearLuminance(rgb) {
   return 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
-}
-
-/** CIE L* of an sRGB 0..1 triple. */
-export function lstarOfSrgb(rgb) {
-  const y = linearLuminance(rgb.map(srgbToLinear));
-  return y > 0.008856 ? 116 * Math.cbrt(y) - 16 : 903.3 * y;
 }
 
 /**
@@ -272,6 +262,13 @@ export function extractDominantColors(colors, visibility, count = 3, maxSamples 
 export const SHADOW_MAP_SIZE = 512;
 
 /**
+ * The share of the shadow map's window, at each edge, the draw fades its
+ * shadow out over (so the map's edge never shows as a line). The window is
+ * sized so no shadow reaches into it.
+ */
+export const SHADOW_FADE_BAND = 0.04;
+
+/**
  * Direction toward the key light (unit, model space): high, from the front
  * left. The shadow falls back and to the right of the data.
  */
@@ -280,25 +277,6 @@ export const ATELIER_KEY_LIGHT = Object.freeze((() => {
   const length = Math.hypot(v[0], v[1], v[2]);
   return v.map((c) => c / length);
 })());
-
-/**
- * The floor window the shadow map covers, from the pane geometry
- * (`resolveStudioPaneGeometry`): centered on the stage, wide enough for the
- * cast shadow of the highest cell and the blur. For a flat pane the "floor"
- * is the paper plane behind the data and the map is in x/y.
- *
- * @returns {{ centerU: number; centerV: number; halfSize: number }}
- */
-export function resolveShadowWindow(geometry) {
-  if (geometry.flat) {
-    const half = Math.max(geometry.extentX, geometry.extentY) * 1.35 + 0.25;
-    return { centerU: geometry.stageX, centerV: geometry.centerY, halfSize: half };
-  }
-  const height = geometry.extentY * 2 + 0.12;
-  const reach = height * Math.hypot(ATELIER_KEY_LIGHT[0], ATELIER_KEY_LIGHT[2]) / ATELIER_KEY_LIGHT[1];
-  const half = Math.max(geometry.extentX, geometry.extentZ) * 1.25 + reach + 0.35;
-  return { centerU: geometry.stageX, centerV: geometry.stageZ, halfSize: half };
-}
 
 /** Paper depth behind a flat embedding's data plane (data units). */
 export const ATELIER_PAPER_GAP = 0.32;

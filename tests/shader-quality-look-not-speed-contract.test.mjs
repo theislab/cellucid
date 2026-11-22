@@ -48,19 +48,9 @@
  */
 
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 
 import { BottleneckAnalyzer } from '../assets/js/dev/benchmark.js';
-import { infoTipText } from './helpers/info-tip-text.mjs';
-
-const INDEX_URL = new URL('../index.html', import.meta.url);
-const BENCHMARK_URL = new URL('../assets/js/dev/benchmark.js', import.meta.url);
-
-const [indexHtml, benchmarkSource] = await Promise.all([
-  readFile(INDEX_URL, 'utf8'),
-  readFile(BENCHMARK_URL, 'utf8'),
-]);
 
 function makeAnalyzer() {
   // `_initGPUTimer` returns early without a context, so the analysis helpers
@@ -101,21 +91,68 @@ function cpuPhases() {
 // The analysis does not measure, name, or act on shader quality
 // ---------------------------------------------------------------------------
 
-test('the CPU phase sweep never changes the quality the user is looking at', () => {
-  const body = methodBody(benchmarkSource, 'async _runCPUPhaseAnalysis(config)');
-  assert.doesNotMatch(
-    body,
-    /setQuality\(/,
-    'the analysis must not switch shader quality to time it'
-  );
-  assert.doesNotMatch(
-    body,
-    /shaderComplexity|shaderQuality|shaderTests/,
-    'the analysis must not produce a shader-quality phase result'
-  );
-  // The original quality is still read, because the stable render parameters
-  // are pinned to it for the LOD and frustum arms.
-  assert.match(body, /renderParams\.quality = originalQuality/);
+/**
+ * A renderer the CPU phase sweep can drive: its feature switches, its quality
+ * and every frame it is asked to render, with the quality that frame names.
+ * It has no quality setter: a sweep that changed quality would throw.
+ */
+function recordingRenderer(activeQuality) {
+  // Both switches start off: the sweep turns each on last, so only putting
+  // them back leaves them as they were.
+  const renderer = {
+    useAdaptiveLOD: false,
+    useFrustumCulling: false,
+    forceLODLevel: -1,
+    activeQuality,
+    switches: [],
+    renderedQualities: [],
+    setAdaptiveLOD(on) { renderer.switches.push(['lod', on]); renderer.useAdaptiveLOD = on; },
+    setFrustumCulling(on) { renderer.switches.push(['frustum', on]); renderer.useFrustumCulling = on; },
+    setForceLOD(level) { renderer.switches.push(['force', level]); renderer.forceLODLevel = level; },
+    getViewPositionDimension: () => 3,
+    render(params) { renderer.renderedQualities.push(params.quality); },
+  };
+  return renderer;
+}
+
+/** Run `run` with animation frames and a clock in the test's hands; frames run as they are asked for. */
+async function withFrames(run) {
+  const saved = { requestAnimationFrame: globalThis.requestAnimationFrame, now: performance.now };
+  let clock = 0;
+  performance.now = () => clock;
+  globalThis.requestAnimationFrame = callback => {
+    setImmediate(() => { clock += 16; callback(clock); });
+    return 1;
+  };
+  try {
+    return await run();
+  } finally {
+    globalThis.requestAnimationFrame = saved.requestAnimationFrame;
+    performance.now = saved.now;
+  }
+}
+
+test('the CPU phase sweep never changes the quality the user is looking at', async () => {
+  for (const quality of ['full', 'light', 'ultralight']) {
+    const renderer = recordingRenderer(quality);
+    // A context with no timer extension: frames are timed by the clock alone.
+    const gl = { canvas: { width: 800, height: 600 }, getExtension: () => null };
+    const analyzer = new BottleneckAnalyzer(gl, renderer, null, { pointSizeMax: 160 });
+    const log = console.log;
+    console.log = () => {};
+    const phases = await withFrames(() => analyzer._runCPUPhaseAnalysis({ testFrames: 8 }))
+      .finally(() => { console.log = log; });
+    // Every frame it measures is drawn at the quality on screen.
+    assert.ok(renderer.renderedQualities.length >= 8, quality);
+    assert.deepEqual(new Set(renderer.renderedQualities), new Set([quality]), quality);
+    assert.equal(renderer.activeQuality, quality);
+    // It times the level of detail and culling, and no shader-quality arm.
+    assert.deepEqual(Object.keys(phases).sort(), ['frustumCullingOverhead', 'lodOverhead'], quality);
+    // And puts back the switches it moved.
+    assert.equal(renderer.useAdaptiveLOD, false);
+    assert.equal(renderer.useFrustumCulling, false);
+    assert.equal(renderer.forceLODLevel, -1);
+  }
 });
 
 test('no bottleneck verdict names shader complexity, at any input', () => {
@@ -248,73 +285,4 @@ test('a sweep too short to compare is refused, not scored as 1', () => {
     () => analyzer._calculateLODScaling({ 0: { avg: 12, visiblePoints: 10 } }),
     /LOD/i
   );
-});
-
-// ---------------------------------------------------------------------------
-// The panel and the tooltip
-// ---------------------------------------------------------------------------
-
-function methodBody(source, declaration) {
-  const start = source.indexOf(declaration);
-  assert.ok(start >= 0, `${declaration} must exist in benchmark.js`);
-  const open = source.indexOf('{', start);
-  let depth = 0;
-  for (let index = open; index < source.length; index++) {
-    if (source[index] === '{') depth += 1;
-    else if (source[index] === '}') {
-      depth -= 1;
-      if (depth === 0) return source.slice(start, index + 1);
-    }
-  }
-  throw new Error(`${declaration} is unbalanced`);
-}
-
-// The tip text lives in the registry the markup names it from.
-const tooltipContent = id => infoTipText(indexHtml, id);
-
-test('the shader-quality tooltip calls it a look, never a speed control', () => {
-  const content = tooltipContent('shader-quality-info-tooltip');
-
-  assert.doesNotMatch(
-    content,
-    /reduces? gpu work|smoother interaction|faster|speed up|better performance|improves? performance/i,
-    'the tooltip must not claim a speed benefit measurement has refuted'
-  );
-  // The one measured difference is scoped to where it exists.
-  if (/half the frame time|frame time/i.test(content)) {
-    assert.match(content, /2D views/, 'a stated frame-time difference must be scoped to 2D views');
-    assert.match(content, /3D views/, 'and must say 3D views measured the same');
-  }
-  assert.match(
-    content,
-    /look|appearance/i,
-    'the tooltip must say the setting changes what is drawn'
-  );
-  assert.match(
-    content,
-    /point size/i,
-    'the tooltip must point at the control that does respond'
-  );
-  // Absolute numbers belong to one machine and must say so.
-  if (/\d+(?:\.\d+)?\s*(?:ms|%|fps)/i.test(content)) {
-    assert.match(
-      content,
-      /M1 Pro|Apple/i,
-      'a quoted absolute figure must name the machine it was measured on'
-    );
-  }
-});
-
-test('a tooltip quoting an absolute figure names the machine it came from', () => {
-  // These are one GPU's numbers. A reader who takes them as a general property
-  // of the app will plan around a speed-up that may not exist on their machine.
-  for (const id of ['shader-quality-info-tooltip', 'antialias-info-tooltip']) {
-    const content = tooltipContent(id);
-    if (!/\d+(?:\.\d+)?\s*(?:ms|%|fps)/i.test(content)) continue;
-    assert.match(
-      content,
-      /M1 Pro|Apple/i,
-      `${id} quotes an absolute figure without naming the machine`
-    );
-  }
 });

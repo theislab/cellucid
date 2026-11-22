@@ -8,8 +8,9 @@
  * keeps every gene's statistics for every group, so the filters, ranking and
  * the number shown re-apply at once without testing again
  * (`genes-panel/marker-selection.js`). It shows as a ranked list or a
- * heatmap (clustered or not); its header says what was compared, with chips
- * for skipped groups, low counts and a cached answer.
+ * heatmap (clustered or not); its one result line says what was compared,
+ * and its (i) the groups not tested, pooled or tested on few cells, each
+ * with why, and a cached answer with Recompute.
  *
  * @module ui/analysis-types/genes-panel-ui
  */
@@ -26,7 +27,7 @@ import { geneNameColumns, toCSVCell } from '../../operations/csv-export.js';
 import { getComputeManager } from '../../operations/compute-manager.js';
 import { OperationType } from '../../operations/operations.js';
 import { DEFAULTS } from '../../genes-panel/constants.js';
-import { MARKER_OPTIONS } from '../../options/marker-options.js';
+import { CORRECTION_LABELS, MARKER_OPTIONS, TEST_METHOD_LABELS } from '../../options/marker-options.js';
 import { HEATMAP_VIEW_CHOICES, HEATMAP_VIEW_KEYS, HEATMAP_VIEW_SWITCHES, MARKER_SHOW_CHOICES } from '../../options/analysis-views.js';
 import { listNames, namedError, quoteName } from '../../../actions/targets/names.js';
 import { countGeneFamilies, formatGmt, geneIdentities } from '../../shared/gene-sets.js';
@@ -42,7 +43,7 @@ import { MARKER_RESULT_BYTES_PER_GROUP_GENE } from '../../genes-panel/marker-dis
 import { residencyBudgetBytes } from '../../../../data/memory-budget.js';
 import { failureDetails, sayFailure } from '../../../../utils/errors.js';
 import { GENES_READ_PLACE } from '../../../../data/gene-read-plan.js';
-import { describeValues, isValuesRecord, transformWords } from '../../../../data/expression-transform.js';
+import { describeValues, isValuesRecord } from '../../../../data/expression-transform.js';
 import { copyText } from '../../../utils/clipboard.js';
 import { loadAppCode } from '../../../app-code.js';
 
@@ -54,27 +55,37 @@ const P_CONVENTION_NAMES = Object.freeze(Object.fromEntries(
   MARKER_OPTIONS.entry('pConvention').choices.map(choice => [choice.value, choice.label])
 ));
 
-const METHOD_NAMES = Object.freeze({
-  wilcox: 'Wilcoxon',
-  ttest: 't-test',
-  ttest_overestim_var: 't-test (overestimated variance)'
-});
-const CORRECTION_NAMES = Object.freeze({ bh: 'BH', bonferroni: 'Bonferroni' });
+/** The labels the sentences of a marker result name its settings by: the options schema's own. */
+const MIN_CELLS_LABEL = MARKER_OPTIONS.entry('minCells').label;
+const SMALL_GROUPS = MARKER_OPTIONS.entry('smallGroups');
+const SMALL_GROUP_LABELS = Object.freeze(Object.fromEntries(SMALL_GROUPS.choices.map(choice => [choice.value, choice.label])));
+const GROUPS_AND_CELLS = MARKER_OPTIONS.groups.find(group => group.id === SMALL_GROUPS.group).title;
+
+/** Every one of several phrases, in a sentence: "a", "a and b", "a, b and c". */
+const inWords = phrases => (phrases.length === 1 ? phrases[0] : `${phrases.slice(0, -1).join(', ')} and ${phrases.at(-1)}`);
+
+/** "tiny (4 cells)", or among a gene sample "ionocyte (3 of 1,523 cells)". */
+const groupWithCells = (group, whole) => (whole.has(group.name)
+  ? `${group.name} (${formatCount(group.cells)} of ${formatCountOf(whole.get(group.name), 'cell')})`
+  : `${group.name} (${formatCountOf(group.cells, 'cell')})`);
 
 /**
- * The groups a marker run skipped, as its chip and notification say them:
- * null when none was. A group is skipped for having fewer cells than the
- * minimum; when genes are read for a sample of the open cells
- * (`metadata.geneSample`), its cells are those among the sample, and a group
- * the minimum would test on every open cell is said to be skipped for too
- * few sampled cells, with Genes read for (Session › Open data) as the way to
- * test it.
+ * The groups a marker run did not test, as its notification (`text`) and
+ * its result line's (i) (`title`) say them: null when none was. A group is
+ * not tested for having fewer cells than the run's minimum (`minCells`: Min
+ * cells per group, or the 2 cells a test needs when small groups are tested
+ * anyway); its cells stay in the rest. When genes are read for a sample of
+ * the open cells (`metadata.geneSample`), its cells are those among the
+ * sample, and a group the minimum would test on every open cell is said to
+ * be skipped for too few sampled cells, with Genes read for (Session ›
+ * Subsampling) as the way to test it.
  *
  * @param {{skippedGroups: ReadonlyArray<{name: string, cells: number}>, geneSample?: {cells: number, of: number, groups?: ReadonlyArray<{name: string, used: number, of: number}>}|null}} metadata
- * @param {number} minCells
+ * @param {number} minCells - The fewest cells the run tested a group with
+ * @param {number|null} [minCellsOption] - Min cells per group as set, when it is the run's minimum
  * @returns {{text: string, title: string}|null}
  */
-export function describeSkippedGroups(metadata, minCells) {
+export function describeSkippedGroups(metadata, minCells, minCellsOption = minCells) {
   const skipped = metadata.skippedGroups;
   if (skipped.length === 0) return null;
   const sample = metadata.geneSample ?? null;
@@ -86,16 +97,25 @@ export function describeSkippedGroups(metadata, minCells) {
     : bySample === skipped.length
       ? `${count} skipped: too few sampled cells`
       : `${count} skipped (${formatCount(bySample)} for too few sampled cells)`;
-  const listed = skipped.map(group => (whole.has(group.name)
-    ? `${group.name} (${formatCount(group.cells)} of ${formatCount(whole.get(group.name))})`
-    : `${group.name} (${formatCount(group.cells)})`)).join(', ');
-  const title = sample === null
-    ? `Fewer than ${formatCountOf(minCells, 'cell')}, not tested (kept in the rest): ${listed}`
-    : `Fewer than ${formatCountOf(minCells, 'cell')} among the ${formatCount(sample.cells)} of ${formatCountOf(sample.of, 'open cell')} that genes are read for, not tested (kept in the rest): ${listed}. ` +
-      `Read genes for more cells (${GENES_READ_PLACE}), then run again to test them on more cells.`;
+  const one = skipped.length === 1;
+  const listed = inWords(skipped.map(group => groupWithCells(group, whole)));
+  // Under Min cells per group as set, or under the cells any test needs (small groups tested anyway).
+  const bySetting = minCells === minCellsOption;
+  const least = bySetting
+    ? `a group needs at least ${formatCountOf(minCells, 'cell')} to be tested (${MIN_CELLS_LABEL})`
+    : `a test needs at least ${formatCountOf(minCells, 'cell')} in a group`;
+  const among = sample === null ? '' : ` among the ${formatCount(sample.cells)} of ${formatCountOf(sample.of, 'open cell')} that genes are read for`;
+  const them = one ? 'it' : 'them';
+  const where = `${SMALL_GROUPS.label} (More options › ${GROUPS_AND_CELLS})`;
+  const remedy = bySample > 0
+    ? `Read genes for more cells (${GENES_READ_PLACE}), then run again to test ${them} on more cells.`
+    : bySetting
+      ? `To test ${them}, choose ${SMALL_GROUP_LABELS.pool} or ${SMALL_GROUP_LABELS.test} in ${where}, or lower ${MIN_CELLS_LABEL}.`
+      : `To test ${them} with the other small groups, choose ${SMALL_GROUP_LABELS.pool} in ${where}.`;
+  const title = `${listed} ${one ? 'was' : 'were'} not tested: ${least}, and ${one ? 'it has' : 'each has'} fewer${among}. `
+    + `${one ? 'Its cells stay' : 'Their cells stay'} in the rest. ${remedy}`;
   return { text, title };
 }
-
 
 /** A finite number, or null (JSON has no NaN). */
 const finiteOrNull = value => (typeof value === 'number' && Number.isFinite(value) ? value : null);
@@ -144,7 +164,7 @@ export class GenesPanelUI extends FormBasedAnalysisUI {
   _getSuccessMessage(result) {
     const meta = result?.metadata;
     if (!meta) return 'Marker genes complete';
-    const skipped = describeSkippedGroups(meta, this._options?.minCells ?? meta.minCellsPerSide);
+    const skipped = describeSkippedGroups(meta, meta.minCellsPerSide, this._options?.minCells ?? meta.minCellsPerSide);
     return skipped === null
       ? `Marker genes: ${formatCountOf(meta.testedCount, 'group')} tested`
       : `Marker genes: ${formatCountOf(meta.testedCount, 'group')} tested, ${skipped.text} ` +
@@ -438,60 +458,64 @@ export class GenesPanelUI extends FormBasedAnalysisUI {
   }
 
   /**
-   * One line saying what was compared, chips for what the run decided, the
-   * Show switch and the hand-offs.
+   * What the result line says of a marker result (`_showResultSummary`):
+   * what was compared, in words of a known length that fit the narrowest
+   * panel ("23 groups vs the rest", "23 of 24 groups tested" when a group
+   * was not tested), amber when a group was not tested or was tested on
+   * fewer cells than the minimum; behind its (i), each group not tested,
+   * pooled or tested on few cells with why and what to do, and an answer
+   * from memory with Recompute. The reference group's name, the test, the
+   * matrix, the values and the genes are the Expand view's table
+   * (`_renderModalStats`).
+   * @param {Object} result
+   * @returns {import('../components/result-line.js').ResultSay}
    */
-  _renderResultHeader(result) {
+  _resultSay(result) {
     const { metadata, stats } = result;
-    const header = document.createElement('div');
-    header.className = 'analysis-result-header';
-
-    const line = document.createElement('p');
-    line.className = 'analysis-result-line';
-    const reference = stats.groups.find(group => group.reference);
-    line.textContent = [
-      `${formatCountOf(metadata.testedCount, 'group')}${reference ? ` vs ${reference.groupName}` : ''}`,
-      METHOD_NAMES[metadata.method],
-      CORRECTION_NAMES[metadata.correction],
-      formatCountOf(metadata.geneCount, 'gene'),
-      ...(metadata.matrix === 'mapped' ? [] : [metadata.matrixLabel]),
-      ...(metadata.values == null ? [] : [transformWords(metadata.values)])
-    ].join(' · ');
-    header.appendChild(line);
-
-    const chips = document.createElement('div');
-    chips.className = 'analysis-result-chips';
-    const chip = (text, title, tone = '') => {
-      const element = document.createElement('span');
-      element.className = `analysis-chip${tone ? ` analysis-chip-${tone}` : ''}`;
-      element.textContent = text;
-      element.title = title;
-      chips.appendChild(element);
-      return element;
-    };
-    const skipped = describeSkippedGroups(metadata, this._options?.minCells ?? metadata.minCellsPerSide);
-    if (skipped !== null) chip(skipped.text, skipped.title, 'warning');
+    const reference = stats.groups.find(group => group.reference) ?? null;
+    const skipped = describeSkippedGroups(metadata, metadata.minCellsPerSide, this._options?.minCells ?? metadata.minCellsPerSide);
+    const tested = formatCountOf(metadata.testedCount, 'group');
+    const facts = [{
+      label: 'Compared',
+      value: `${tested}, each against ${reference === null ? 'the rest of the cells' : `the group ${reference.groupName}`}.`,
+    }];
+    if (skipped !== null) facts.push({ label: 'Not tested', value: skipped.title });
     if (metadata.pooledGroups.length > 0) {
-      chip(`${formatCount(metadata.pooledGroups.length)} pooled`,
-        `Tested together as one group: ${metadata.pooledGroups.map(group => group.name).join(', ')}`, 'info');
+      facts.push({
+        label: 'Pooled',
+        value: `${inWords(metadata.pooledGroups.map(group => groupWithCells(group, new Map())))}, each under ${MIN_CELLS_LABEL}, are tested together as one group (${SMALL_GROUPS.label}: ${SMALL_GROUP_LABELS.pool}).`,
+      });
     }
     if (metadata.lowNGroups.length > 0) {
-      chip(`${formatCount(metadata.lowNGroups.length)} low n`,
-        `Tested with fewer cells than the minimum: ${metadata.lowNGroups.map(group => `${group.name} (${formatCount(group.cells)})`).join(', ')}`, 'warning');
-    }
-    if (metadata.cached) {
-      const cached = chip('Cached', 'The same run was answered from memory');
-      const recompute = document.createElement('button');
-      recompute.type = 'button';
-      recompute.className = buttonClassName('quiet');
-      recompute.textContent = 'Recompute';
-      recompute.addEventListener('click', () => {
-        this._controller?.clearCache();
-        this._runAgain();
+      facts.push({
+        label: 'Few cells',
+        value: `${inWords(metadata.lowNGroups.map(group => groupWithCells(group, new Map())))} ${metadata.lowNGroups.length === 1 ? 'is' : 'are'} tested with fewer cells than ${MIN_CELLS_LABEL} (${SMALL_GROUPS.label}: ${SMALL_GROUP_LABELS.test}), so ${metadata.lowNGroups.length === 1 ? 'its' : 'their'} markers are less certain.`,
       });
-      cached.after(recompute);
     }
-    if (chips.childElementCount > 0) header.appendChild(chips);
+    const actions = [];
+    if (metadata.cached) {
+      facts.push({ label: 'From memory', value: 'The same run was answered from memory. Recompute tests again.' });
+      actions.push({ label: 'Recompute', onClick: () => { this._controller?.clearCache(); this._runAgain(); } });
+    }
+    return {
+      text: skipped === null
+        ? `${tested} vs ${reference === null ? 'the rest' : 'a reference'}`
+        : `${formatCount(metadata.testedCount)} of ${formatCountOf(metadata.testedCount + metadata.skippedGroups.length, 'group')} tested`,
+      tone: skipped !== null || metadata.lowNGroups.length > 0 ? 'warning' : 'muted',
+      facts,
+      actions,
+    };
+  }
+
+  /**
+   * The Show switch and the hand-offs above a result; what the result is and
+   * what the run decided are its line's (`_resultSay`).
+   */
+  _renderResultHeader(result) {
+    const { metadata } = result;
+    this._showResultSummary(this._resultSay(result));
+    const header = document.createElement('div');
+    header.className = 'analysis-result-header';
 
     const controls = document.createElement('div');
     controls.className = 'analysis-result-controls';
@@ -663,11 +687,13 @@ export class GenesPanelUI extends FormBasedAnalysisUI {
       tr.append(tdLabel, tdValue);
       tbody.appendChild(tr);
     };
+    const reference = result.stats.groups.find(group => group.reference);
     addRow('Group by', metadata.groupBy);
     addRow('Groups tested', `${formatCount(metadata.testedCount)} of ${formatCount(metadata.groupCount)}`);
-    addRow('Method', METHOD_NAMES[metadata.method]);
+    addRow('Compared against', reference ? String(reference.groupName) : 'The rest of the cells');
+    addRow('Method', TEST_METHOD_LABELS[metadata.method]);
     if (metadata.method === 'wilcox') addRow('p-values', P_CONVENTION_NAMES[metadata.pConvention]);
-    addRow('Multiple testing', CORRECTION_NAMES[metadata.correction]);
+    addRow('Multiple testing', CORRECTION_LABELS[metadata.correction]);
     addRow('Expression matrix', metadata.matrixLabel);
     addRow('Values', describeValues(metadata.values, { counts: metadata.counts }));
     addRow('Fold change', metadata.foldChange.mode === 'log1p' ? 'Undo log1p' : 'As stored');
@@ -1097,7 +1123,7 @@ export class GenesPanelUI extends FormBasedAnalysisUI {
    * (`describeResult`).
    * @override
    */
-  _resultTable(result, top) {
+  _resultTable(result, top, { withheld }) {
     const groups = result?.selection?.groups ?? [];
     const rows = [];
     let total = 0;
@@ -1113,7 +1139,7 @@ export class GenesPanelUI extends FormBasedAnalysisUI {
       columns: ['group', 'rank', 'gene', 'score', 'log2_fold_change', 'p_adjusted', 'percent_in_group', 'percent_rest', 'auroc'],
       rows,
       total,
-      about: this._resultAbout(result, top)
+      about: this._resultAbout(result, top, withheld)
     };
   }
 
@@ -1122,7 +1148,7 @@ export class GenesPanelUI extends FormBasedAnalysisUI {
    * with each tested group's cells (the weight of a marker's evidence) and
    * what each group is compared with.
    */
-  _resultAbout(result, top) {
+  _resultAbout(result, top, withheld) {
     const metadata = result?.metadata;
     const groups = result?.stats?.groups;
     if (!metadata || !Array.isArray(groups)) return null;
@@ -1134,10 +1160,10 @@ export class GenesPanelUI extends FormBasedAnalysisUI {
         ? 'the rest: the run\'s other cells (Rest includes)'
         : `${String(reference.groupName)} (${formatCountOf(reference.cellCount, 'cell')})`,
       groups_tested: `${metadata.testedCount} of ${metadata.groupCount}`,
-      test: `${METHOD_NAMES[metadata.method]}, cells as observations${metadata.method === 'wilcox' ? ` (${P_CONVENTION_NAMES[metadata.pConvention]})` : ''}`,
-      multiple_testing: metadata.correction === 'bh' ? 'Benjamini–Hochberg' : 'Bonferroni',
+      test: `${TEST_METHOD_LABELS[metadata.method]}, cells as observations${metadata.method === 'wilcox' ? ` (${P_CONVENTION_NAMES[metadata.pConvention]})` : ''}`,
+      multiple_testing: CORRECTION_LABELS[metadata.correction],
       expression_matrix: metadata.matrixLabel,
-      values: describeValues(metadata.values, { counts: metadata.counts }),
+      values: describeValues(metadata.values, { counts: metadata.counts, withheld }),
       fold_change: metadata.foldChange.mode === 'log1p' ? 'of the means after undoing log1p' : 'of the means as stored (log2 of their ratio; of log-scale values, such as log1p, a ratio of means is no fold change of expression)',
       genes_tested: metadata.geneCount,
       rows: `each group's top ${top} shown markers, best first (its filters and Rank by): top counts each group`

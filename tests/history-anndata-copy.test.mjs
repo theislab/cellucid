@@ -15,27 +15,49 @@
  * computed column relabeled as a stored one is, the record of what was
  * written), and what a computed element is written over. Then the
  * cases the golden does not hold: a subsample's unknown cells, a name a
- * file cannot hold, a dataset's own column never replaced, a gene set's var
- * column replaced in place, kept when it is the dataset's own, absent
- * when the mapping reads no var, and the step's expression values recorded
- * in the provenance (never applied).
+ * file cannot hold, a dataset's own column never replaced, a gene set's
+ * column replaced in place, kept when it is the dataset's own, on the gene
+ * axis the step's mapping reads (`raw.var` for `raw.X`: the golden's "Raw
+ * genes" branch, `apply.raw`), absent when the mapping reads no expression
+ * matrix, and the step's expression values recorded in the provenance
+ * (never applied). Then the computed elements the golden
+ * does not hold (a key held in another letter case, an element written only
+ * with a latent that is not applied, a modality's element, a gene-axis
+ * element's cells), and Marker genes results written as scanpy keeps them
+ * (`uns['rank_genes_groups']`: its values, its numbering past keys the
+ * object holds, written once, replaced only with overwrite; what is left
+ * out and why).
  */
 
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
-import { HISTORY_GOLDEN_EXPECTED_PATH, goldenSession } from '../scripts/generate-history-golden.mjs';
+import {
+  COMPUTED_FOLDED_ROW_PATH, HISTORY_GOLDEN_EXPECTED_PATH, HISTORY_GOLDEN_MUDATA_EXPECTED_PATH, HISTORY_GOLDEN_MUDATA_SESSION_PATH, goldenSession,
+} from '../scripts/generate-history-golden.mjs';
+import { openHistoryFile } from '../assets/js/app/session/history-file.js';
 import { valuesAt } from '../assets/js/app/history/tree.js';
 import {
-  COLORS_NOTE, COMPUTED_KEY, GENE_SET_PREFIX, HISTORY_APPLIED_KEY, PRESENTATION_NOTE, RECIPE_ONLY_NOTES, chooseStep, computedApplied, geneSetColumns,
+  COLORS_NOTE, COMPUTED_KEY, GENE_SETS_UNS_ONLY_NOTE, HISTORY_APPLIED_KEY, PRESENTATION_NOTE, RECIPE_ONLY_NOTES, chooseStep, computedApplied, geneSetColumns,
   highlightColumn, historyApplied, planAnnDataCopy, unwritableName,
 } from '../assets/js/app/history/exports/anndata-copy.js';
 import { requireElementKey } from '../assets/js/data/anndata/write/names.js';
+import { GENE_SET_PREFIX } from '../assets/js/data/anndata/reserved-names.js';
+import {
+  ANALYSES_KEY, ANALYSIS_LEFT_OUT_NOTE, ANALYSIS_NOTE, ANALYSIS_UNREAD_NOTE, analysesApplied,
+} from '../assets/js/app/history/exports/anndata-copy.js';
+import { leftOutResultOf } from '../assets/js/app/analysis/shared/analysis-result-session.js';
+import { analysesValue, f32, f64, markersEnvelope as markersOf } from './helpers/markers-envelope.mjs';
+import { requireUnsValue } from '../assets/js/data/anndata/write/changes.js';
 
 const expected = JSON.parse(readFileSync(HISTORY_GOLDEN_EXPECTED_PATH, 'utf8'));
 
-/** The golden dataset as a copy target, its obs columns as a copy holds them. */
+/**
+ * The golden dataset as a copy target, its obs columns as a copy holds them;
+ * `var` and `rawVar` its var and raw.var columns by name, `geneNames` the
+ * genes of the axis the step's mapping reads (var's; raw's for `apply.raw`).
+ */
 function goldenTarget({ known = null } = {}) {
   const { dataset } = expected;
   const columns = new Map(Object.entries(dataset.obs).map(([name, { categories, codes }]) => [
@@ -49,17 +71,31 @@ function goldenTarget({ known = null } = {}) {
     // Root uns keys other than cellucid (a column's colors, `<column>_colors`), as stored.
     uns: new Map(),
     var: new Map(),
+    rawVar: new Map(),
     // The arrays it stores beside its columns, as slot/key (a computed element is written among them).
     elements: new Set(Object.keys(dataset.obsm).map(key => `obsm/${key}`)),
     known,
-    genes: { names: [...dataset.var_names], modality: null, columns: [] },
+    geneNames: [...dataset.var_names],
   };
 }
 
-/** A computed obs column of the golden over every cell, as a reader presents it on the dataset's rows. */
+/** The frames of a target's gene axes, by the slot a copy's `varAxis` names. */
+const geneFrameOf = (state, slot) => (slot === 'raw.var' ? state.rawVar : state.var);
+
+/**
+ * A computed obs column of the golden over every cell, as a reader presents
+ * it on the dataset's rows: a categorical, numbers (none as NaN), or a
+ * nullable column (a masked cell under its mask).
+ */
 function computedColumnOf(key) {
-  const { categories, codes } = expected.computed.elements[`obs/${key}`];
-  return { kind: 'categorical', categories: [...categories], codes: Int8Array.from(codes), ordered: false };
+  const element = expected.computed.elements[`obs/${key}`];
+  if (element.categories !== undefined) return { kind: 'categorical', categories: [...element.categories], codes: Int8Array.from(element.codes), ordered: false };
+  if (element.encoding !== undefined) {
+    const mask = Uint8Array.from(element.values, value => (value === null ? 1 : 0));
+    const values = element.encoding === 'nullable-boolean' ? Uint8Array.from(element.values, Boolean) : Int32Array.from(element.values, value => value ?? 0);
+    return { kind: element.encoding, values, mask };
+  }
+  return { kind: 'numbers', values: Float64Array.from(element.values, value => value ?? Number.NaN) };
 }
 
 /** The `CopyTarget` the planner reads, over the dataset `state`. */
@@ -77,12 +113,21 @@ function copyTarget(state) {
     },
     cellucid: state.cellucid,
     known: state.known,
-    has: ({ slot, key }) => (slot === 'obs' ? state.order.includes(key) : slot === 'uns' ? state.uns.has(key) : state.elements.has(`${slot}/${key}`)),
+    keysOf: ({ slot, modality }) => {
+      if (slot === 'obs' && modality === null) return [...state.order];
+      if (slot === 'uns' && modality === null) return [...state.uns.keys()];
+      const at = modality === null ? `${slot}/` : `${modality}:${slot}/`;
+      const elements = [...state.elements].filter(name => name.startsWith(at)).map(name => name.slice(at.length));
+      // A gene frame's columns: the computed ones written into it, and the gene sets' columns.
+      return (slot === 'var' || slot === 'raw.var') && modality === null ? [...elements, ...geneFrameOf(state, slot).keys()] : elements;
+    },
+    analysisRecord: async key => state.uns.get(key) ?? null,
+    geneIdOf: () => name => name,
     // The values of a computed result are at hand when the golden file carries them.
     carried: id => expected.computed.results.find(result => result.id === id).carried,
     computedColumn: async ({ key }) => computedColumnOf(key),
     copiedValues: async () => { throw new Error('The golden holds no continuous copy.'); },
-    genes: { ...state.genes, columns: [...state.var.keys()] },
+    geneNames: state.geneNames,
   };
 }
 
@@ -120,7 +165,8 @@ function applyChanges(state, changes, written = []) {
   }
   state.order = order;
   state.columns = columns;
-  for (const change of changes.var) state.var.set(change.name, change.column);
+  // The gene-set columns, on the frame of the gene axis the copy names (`varAxis`: `var`, or `raw` for raw.var).
+  for (const change of changes.var) geneFrameOf(state, changes.varAxis === 'raw' ? 'raw.var' : 'var').set(change.name, change.column);
   for (const [key, value] of Object.entries(changes.uns ?? {})) {
     if (value === null) state.uns.delete(key);
     else state.uns.set(key, value);
@@ -136,6 +182,13 @@ async function golden() {
 
 const plain = value => JSON.parse(JSON.stringify(value));
 
+/**
+ * The colors a copy writes (`<column>_colors`): its `uns` changes without the
+ * Marker genes records the golden head's result writes beside them
+ * (`uns['rank_genes_groups']`, held by the tests of that record below).
+ */
+const colorsIn = uns => Object.fromEntries(Object.entries(uns ?? {}).filter(([key]) => !/^rank_genes_groups(_\d+)?$/.test(key)));
+
 test('the golden apply sequence: every plan row for row, one after another on the same dataset', async () => {
   const { session, valueOf } = await golden();
   const state = goldenTarget();
@@ -150,6 +203,7 @@ test('the golden apply sequence: every plan row for row, one after another on th
     assert.deepEqual(plain(made.plan.rows), entry.rows, `${entry.name}: the rows`);
     assert.deepEqual(made.plan.requires, entry.requires, `${entry.name}: what the step requires`);
     assert.equal(made.provenance !== null, entry.applied, `${entry.name}: applied`);
+    assert.equal(made.changes.varAxis ?? null, entry.var_axis, `${entry.name}: the gene axis of the gene sets' columns`);
     assert.deepEqual(made.changes.var.map(change => ({ name: change.name, values: [...change.column.values].map(Boolean) })), entry.var_columns, `${entry.name}: the var columns`);
     if (made.provenance !== null) provenances.push(made.provenance);
     applyChanges(state, made.changes, made.computed.written);
@@ -168,6 +222,89 @@ test('the golden apply sequence: every plan row for row, one after another on th
   // The first clustering was relabeled as the step says: its first cluster renamed in place.
   assert.deepEqual(state.columns.get('leiden_2').categories.slice(0, 2), ['T-like', '1']);
   assert.deepEqual([...state.columns.get('leiden_2').codes], expected.computed.elements['obs/leiden_2'].codes);
+  // Each Marker genes result written as scanpy keeps it, with the shared record's values, and listed as Cellucid's.
+  const listed = value => JSON.parse(JSON.stringify(value, (_, item) => (ArrayBuffer.isView(item) ? Array.from(item, each => (Number.isNaN(each) ? null : each)) : item)));
+  for (const [key, record] of Object.entries(expected.apply.analyses)) assert.deepEqual(listed(state.uns.get(key)), record, `uns['${key}']`);
+  assert.deepEqual(analysesApplied(state.cellucid).map(entry => [entry.key, entry.provenance.cells]), Object.keys(expected.apply.analyses).map(key => [key, expected.dataset.n_obs]));
+});
+
+test('the with rule: the tip that prepares the counts, on a dataset that holds an obsm[\'X_pca\'] of its own, writes neither that latent space nor its loadings and record', async () => {
+  const { session, valueOf } = await golden();
+  const entry = expected.apply.with;
+  const choice = chooseStep(session.trackers, { activeTracker: session.activeTracker, tracker: entry.tracker, branch: entry.branch, step: entry.step });
+  assert.deepEqual({ tracker: choice.tracker.id, branch: choice.branch, step: choice.step }, entry.expect);
+  const state = goldenTarget();
+  for (const [slot, keys] of Object.entries(entry.holds)) for (const key of keys) state.elements.add(`${slot}/${key}`);
+  const made = await planAnnDataCopy({ choice, valueOf: domain => valueOf(choice, domain), target: copyTarget(state), sessionSha256: expected.sha256, version: '0.9.7' });
+  assert.deepEqual(plain(made.plan.rows), entry.rows);
+  assert.deepEqual(made.plan.requires, entry.requires);
+  assert.equal(made.provenance !== null, entry.applied);
+  assert.equal(made.changes.varAxis, entry.var_axis);
+  assert.deepEqual(made.changes.var.map(change => ({ name: change.name, values: [...change.column.values].map(Boolean) })), entry.var_columns);
+  // What is not applied is left out of the copy, as each row says.
+  const left = entry.rows.filter(row => row.kind === 'computed' && row.status === 'not-applied').map(row => row.name);
+  assert.deepEqual(made.computed.left.map(({ slot, key }) => `${slot}/${key}`), left);
+});
+
+test('the raw rule: a step whose data mapping reads the raw matrix marks its gene sets on raw.var, a gene var lacks too, and nothing again once written', async () => {
+  const { session, valueOf } = await golden();
+  const entry = expected.apply.raw;
+  const choice = chooseStep(session.trackers, { activeTracker: session.activeTracker, tracker: entry.tracker, branch: entry.branch, step: entry.step });
+  assert.deepEqual({ tracker: choice.tracker.id, branch: choice.branch, step: choice.step }, entry.expect);
+  assert.equal(valueOf(choice, 'mapping').expression, 'raw');
+  // The dataset with its raw matrix: the gene names the viewer lists are raw's, one a row of raw.var.
+  const state = goldenTarget();
+  state.geneNames = [...expected.dataset.raw.var_names];
+  const plan = () => planAnnDataCopy({ choice, valueOf: domain => valueOf(choice, domain), target: copyTarget(state), sessionSha256: expected.sha256, version: '0.9.7' });
+  const made = await plan();
+  assert.deepEqual(plain(made.plan.rows), entry.rows);
+  assert.deepEqual(made.plan.requires, entry.requires);
+  assert.equal(made.provenance !== null, entry.applied);
+  assert.equal(made.changes.varAxis, entry.var_axis);
+  assert.deepEqual(made.changes.var.map(change => ({ name: change.name, values: [...change.column.values].map(Boolean) })), entry.var_columns);
+  assert.deepEqual(made.leftOut, []);
+  applyChanges(state, made.changes);
+  assert.deepEqual([...state.var.keys()], [], 'var keeps its columns as stored');
+  assert.deepEqual([...state.rawVar.keys()], entry.var_columns.map(column => column.name));
+  // Applied again: the set is there, its column too; a raw.var column of that name beside no applied set is the dataset's own.
+  const again = await plan();
+  assert.equal(again.plan.rows.find(row => row.kind === 'gene-set').status, 'unchanged');
+  assert.deepEqual(again.changes.var, []);
+  const own = goldenTarget();
+  own.geneNames = [...expected.dataset.raw.var_names];
+  own.rawVar.set(entry.var_columns[0].name, { kind: 'booleans', values: new Uint8Array(own.geneNames.length) });
+  const kept = await planAnnDataCopy({ choice, valueOf: domain => valueOf(choice, domain), target: copyTarget(own), sessionSha256: expected.sha256, version: '0.9.7' });
+  assert.deepEqual(kept.changes.var, []);
+  assert.deepEqual(kept.leftOut, [`The gene set "Raw markers" has no raw.var column: the raw.var column "${entry.var_columns[0].name}" is the dataset's own.`]);
+});
+
+test('the MuData golden: each result planned on the modality it read, on the cells it ran on, and nothing again once written', async () => {
+  const mudata = JSON.parse(readFileSync(HISTORY_GOLDEN_MUDATA_EXPECTED_PATH, 'utf8'));
+  const file = await openHistoryFile(new Blob([readFileSync(HISTORY_GOLDEN_MUDATA_SESSION_PATH)]), { signal: null, onProgress: null });
+  const eager = await file.readEager();
+  const rest = await file.readRest();
+  const values = new Map([...eager.values, ...(rest.values ?? new Map())]);
+  const { trackers, activeTracker } = eager.history;
+  const state = goldenTarget();
+  const target = () => ({
+    ...copyTarget(state),
+    modalityColumns: new Set(),
+    carried: id => mudata.computed.results.find(result => result.id === id).carried,
+  });
+  for (const entry of mudata.apply.sequence) {
+    const choice = chooseStep(trackers, { activeTracker, tracker: entry.tracker, branch: entry.branch, step: entry.step });
+    assert.deepEqual({ tracker: choice.tracker.id, branch: choice.branch, step: choice.step }, entry.expect, `${entry.name}: the step chosen`);
+    const made = await planAnnDataCopy({
+      choice, valueOf: domain => values.get(valuesAt(choice.live, choice.step)[domain]), target: target(),
+      sessionSha256: mudata.sha256, version: '0.9.7', appliedAt: '2026-11-05T10:00:00.000Z',
+    });
+    assert.deepEqual(plain(made.plan.rows), entry.rows, `${entry.name}: the rows`);
+    assert.equal(made.provenance !== null, entry.applied, `${entry.name}: applied`);
+    // What the copy writes is placed on the modality the element is of.
+    for (const { slot, key, modality } of made.computed.written) state.elements.add(`${modality}:${slot}/${key}`);
+    if (made.changes.cellucid !== undefined) state.cellucid = { ...(state.cellucid ?? {}), ...made.changes.cellucid };
+  }
+  assert.deepEqual(computedApplied(state.cellucid), mudata.computed.record);
 });
 
 test('computed elements: written where the dataset lacks the key, never over a key of its own, replaced only when an earlier apply wrote it', async () => {
@@ -179,15 +316,17 @@ test('computed elements: written where the dataset lacks the key, never over a k
   const rowsOf = made => Object.fromEntries(made.plan.rows.filter(row => row.kind === 'computed').map(row => [row.name, row]));
   // A fresh dataset: what the file carries is written, what travels as its recipe is said with how to get it.
   const fresh = await plan(goldenTarget());
-  const carried = expected.computed.results.filter(result => result.carried).flatMap(result => result.keys);
-  const recipes = expected.computed.results.filter(result => !result.carried).flatMap(result => result.keys);
+  const atTip = valueOf(choice, 'computed').results.map(result => result.id);
+  const ofTip = expected.computed.results.filter(result => atTip.includes(result.id));
+  const carried = ofTip.filter(result => result.carried).flatMap(result => result.keys);
+  const recipes = ofTip.filter(result => !result.carried).flatMap(result => result.keys);
   assert.deepEqual(fresh.computed.written.map(({ slot, key }) => `${slot}/${key}`), carried);
   assert.deepEqual(fresh.computed.left.map(({ slot, key }) => `${slot}/${key}`), recipes);
   assert.deepEqual(fresh.computed.written.map(ref => ref.modality), carried.map(() => null));
   assert.equal(rowsOf(fresh)['obs/leiden_r0.5'].note, RECIPE_ONLY_NOTES.final);
   assert.equal(rowsOf(fresh)['obsp/connectivities'].cells, expected.computed.scope.cells.length);
   assert.equal(rowsOf(fresh)['uns/neighbors'].cells, null);
-  assert.deepEqual(JSON.parse(fresh.changes.cellucid[COMPUTED_KEY]), expected.computed.record);
+  assert.deepEqual(JSON.parse(fresh.changes.cellucid[COMPUTED_KEY]), expected.computed.record.filter(entry => atTip.includes(entry.id)));
   // A column and an array the dataset holds of its own under those keys are never replaced, overwrite or not.
   for (const overwrite of [false, true]) {
     const own = goldenTarget();
@@ -302,21 +441,26 @@ test('the provenance records the step\'s expression values, never applied; null 
     target: copyTarget(state), sessionSha256: expected.sha256, version: '0.9.7',
   });
   // The golden head holds the opening's values (as stored), as the expected provenance says.
-  assert.deepEqual(valueOf(choice, 'expression'), { normalize: false, log1p: false });
-  assert.deepEqual(expected.apply.provenance.expression, { normalize: false, log1p: false });
+  const fixed = { rule: 'fixed', sum: 10_000, cells: null };
+  assert.deepEqual(valueOf(choice, 'expression'), { normalize: false, log1p: false, target: fixed });
+  assert.deepEqual(expected.apply.provenance.expression, { normalize: false, log1p: false, target: fixed });
   const state = goldenTarget();
-  const shown = await plan({ normalize: true, log1p: true }, state);
-  assert.deepEqual(shown.provenance.expression, { normalize: true, log1p: true });
+  // A median: the number used and the cells it was taken over are recorded.
+  const median = { rule: 'median', sum: 2471.5, cells: 40_000 };
+  const shown = await plan({ normalize: true, log1p: true, target: median }, state);
+  assert.deepEqual(shown.provenance.expression, { normalize: true, log1p: true, target: median });
   // Recorded, never applied: no change touches the expression matrix (obs and
-  // var columns, and the colors of the categorical field written, only).
-  assert.deepEqual(Object.keys(shown.changes).sort(), ['cellucid', 'obs', 'uns', 'var']);
-  assert.deepEqual(shown.changes.uns, { 'cell_type (merged)_colors': ['#ff9900', '#0077c8'] });
+  // var columns on the gene axis named, the colors of the categorical field
+  // written and the Marker genes record, only).
+  assert.deepEqual(Object.keys(shown.changes).sort(), ['cellucid', 'obs', 'uns', 'var', 'varAxis']);
+  assert.deepEqual(colorsIn(shown.changes.uns), { 'cell_type (merged)_colors': ['#ff9900', '#0077c8'] });
   applyChanges(state, shown.changes);
-  assert.deepEqual(historyApplied(state.cellucid).map(record => record.expression), [{ normalize: true, log1p: true }]);
-  assert.deepEqual((await plan({ normalize: true, log1p: false })).provenance.expression, { normalize: true, log1p: false });
+  assert.deepEqual(historyApplied(state.cellucid).map(record => record.expression), [{ normalize: true, log1p: true, target: median }]);
+  assert.deepEqual((await plan({ normalize: true, log1p: false, target: fixed })).provenance.expression, { normalize: true, log1p: false, target: fixed });
   assert.equal((await plan(undefined)).provenance.expression, null);
-  await assert.rejects(plan({ normalize: true }), /The expression values at step s13 is exactly \{normalize: boolean, log1p: boolean\}/);
-  await assert.rejects(plan({ normalize: true, log1p: 1 }), /The expression values at step s13 is exactly/);
+  await assert.rejects(plan({ normalize: true, log1p: false }), /The expression values at step s13 is exactly \{normalize: boolean, log1p: boolean, target\}/);
+  await assert.rejects(plan({ normalize: true, log1p: 1, target: fixed }), /The expression values at step s13 is exactly/);
+  await assert.rejects(plan({ normalize: true, log1p: false, target: { rule: 'median', sum: 0, cells: 2 } }), /The expression values at step s13's target is exactly/);
 });
 
 test('a column\'s colors go with it as the packages write them: a field\'s palette, none for another column, carried by a rename and a merge', async () => {
@@ -349,7 +493,7 @@ test('a column\'s colors go with it as the packages write them: a field\'s palet
     renamedCategories: [{ source: 'obs', field: 'cell_type', category: 'B cell', name: 'T cell' }, { source: 'obs', field: 'label', category: 'x1', name: 'y' }],
     userFields: [field('user_cat_1', 'annotation', ['a', 'unused'], ['#dc2626', '#2563eb']), field('user_cat_2', 'plain', ['x'], null)],
   }), { active: 'page_1', pages: [{ id: 'page_1', name: 'QC', color: '#e41a1c', groups: [{ id: 'highlight_1', type: 'lasso', label: 'Gate', enabled: true, cells: Uint32Array.of(0, 1) }] }] });
-  assert.deepEqual(made.changes.uns, {
+  assert.deepEqual(colorsIn(made.changes.uns), {
     'cell_type_colors': ['#aa0000', '#0000aa'],
     // A text column relabeled: Scanpy colors it by its sorted labels, which the rename reorders.
     'label_colors': null,
@@ -373,7 +517,7 @@ test('a column\'s colors go with it as the packages write them: a field\'s palet
   other.codes = { cells: null, values: new Uint8Array(n) };
   const replaced = await plan(state, overlays({ userFields: [other] }), undefined, { overwrite: true });
   assert.equal(replaced.plan.rows.find(row => row.name === 'annotation').status, 'replace');
-  assert.deepEqual(replaced.changes.uns, { annotation_colors: ['#111111', '#222222'] });
+  assert.deepEqual(colorsIn(replaced.changes.uns), { annotation_colors: ['#111111', '#222222'] });
 
   // A merge drops colors that did not cover the categories; a rename alone leaves them.
   const short = goldenTarget();
@@ -382,7 +526,7 @@ test('a column\'s colors go with it as the packages write them: a field\'s palet
   const merged = await plan(short, overlays({ renamedCategories: [
     { source: 'obs', field: 'cell_type', category: 'NK cell', name: 'T cell' }, { source: 'obs', field: 'leiden', category: '0', name: 'zero' },
   ] }));
-  assert.deepEqual(merged.changes.uns, { cell_type_colors: null });
+  assert.deepEqual(colorsIn(merged.changes.uns), { cell_type_colors: null });
 });
 
 test('a field\'s colors are the ones the view in focus shows, as the packages write them', async () => {
@@ -418,7 +562,7 @@ test('a field\'s colors are the ones the view in focus shows, as the packages wr
     target: copyTarget(state), sessionSha256: expected.sha256, version: '0.9.7',
   });
   const kept1 = await plan(1);
-  assert.deepEqual(kept1.changes.uns, {
+  assert.deepEqual(colorsIn(kept1.changes.uns), {
     // The dataset column recolored in the view in focus.
     cell_type_colors: ['#000000', '#0077c8', '#ad50e0'],
     stage_colors: ['#808080', '#0077c8', '#008080'], fate_colors: ['#dc2626', '#ffd700'],
@@ -427,7 +571,7 @@ test('a field\'s colors are the ones the view in focus shows, as the packages wr
   assert.deepEqual([columnRow.kind, columnRow.name, columnRow.status], ['column-colors', 'cell_type', 'write']);
   assert.deepEqual([row.status, row.note], ['not-applied', COLORS_NOTE]);
   // Recolored in another view only: not written.
-  assert.deepEqual((await plan(0)).changes.uns, { stage_colors: ['#111111', '#0077c8', '#ad50e0'], fate_colors: ['#dc2626', '#16a34a'] });
+  assert.deepEqual(colorsIn((await plan(0)).changes.uns), { stage_colors: ['#111111', '#0077c8', '#ad50e0'], fate_colors: ['#dc2626', '#16a34a'] });
   // Applied again: the dataset column holds those colors (unchanged), the presentation row still says they went.
   const state = goldenTarget();
   applyChanges(state, kept1.changes);
@@ -436,7 +580,7 @@ test('a field\'s colors are the ones the view in focus shows, as the packages wr
     ['column-colors', 'unchanged', null], ['presentation', 'not-applied', COLORS_NOTE]]);
   // Nothing recolored: the colors the fields open with.
   const none = await plan(0, { views: [[]] });
-  assert.deepEqual(none.changes.uns, { stage_colors: ['#ff9900', '#0077c8', '#ad50e0'], fate_colors: ['#dc2626', '#16a34a'] });
+  assert.deepEqual(colorsIn(none.changes.uns), { stage_colors: ['#ff9900', '#0077c8', '#ad50e0'], fate_colors: ['#dc2626', '#16a34a'] });
   assert.equal(none.plan.rows.find(entry => entry.domain === 'colors').note, PRESENTATION_NOTE);
   await assert.rejects(plan(1, { views: [[]] }), /colors value holds 1 view, and the view in focus is view 1/);
   await assert.rejects(plan(0, { views: [[recolor('user_cat_1', ['early', '#FFFFFF'])]] }), /not one #rrggbb color/);
@@ -454,8 +598,8 @@ function smallTarget() {
     ['count', { kind: 'numbers', values: Float64Array.of(0, 1, 2, 3, 4, 5) }],
   ]);
   return {
-    nObs: 6, order: [...columns.keys()], columns, cellucid: null, uns: new Map(), var: new Map(), known: null,
-    genes: { names: ['G1', 'G2'], modality: null, columns: [] },
+    nObs: 6, order: [...columns.keys()], columns, cellucid: null, uns: new Map(), var: new Map(), rawVar: new Map(), known: null,
+    geneNames: ['G1', 'G2'],
   };
 }
 
@@ -499,7 +643,7 @@ test('a recolored dataset column is written with the colors it is shown in, as t
     ['column-colors', 'count', 'not-applied', 'The obs column "count" is not categorical; Scanpy keeps colors for a categorical column only.'],
     ['presentation', 'Colors', 'not-applied', COLORS_NOTE],
   ]);
-  assert.deepEqual(made.changes.uns, {
+  assert.deepEqual(colorsIn(made.changes.uns), {
     cell_type_colors: ['#aa0000', '#123456', '#0000aa'],
     leiden_colors: ['#ff9900', '#00ff00', '#ad50e0'],
   });
@@ -551,7 +695,7 @@ test('a recolored dataset column renamed in the session takes its colors by its 
     'field-overlays': { renamedFields: [], renamedCategories: [{ source: 'obs', field: 'cell_type', category: 'B', name: 'NK' }], deletedFields: [], userFields: [] },
     colors: { views: [[datasetRecolor('cell_type', ['T', '#123456'])]] },
   });
-  assert.deepEqual(merging.changes.uns, { cell_type_colors: ['#aa0000', '#123456'] });
+  assert.deepEqual(colorsIn(merging.changes.uns), { cell_type_colors: ['#aa0000', '#123456'] });
 });
 
 test('highlight columns follow the packages\' naming rule', () => {
@@ -560,7 +704,7 @@ test('highlight columns follow the packages\' naming rule', () => {
   assert.equal(highlightColumn('—', 'page_3', '***', 'g9'), 'cellucid_highlight__page_3__g9');
 });
 
-test('a gene set\'s var column: replaced in place with overwrite, never over the dataset\'s own, none without a var to mark', async () => {
+test('a gene set\'s var column: replaced in place with overwrite, never over the dataset\'s own, none when the mapping reads no genes', async () => {
   const { session, valueOf } = await golden();
   const column = `${GENE_SET_PREFIX}T_cell_markers`;
   const choice = chooseStep(session.trackers, { activeTracker: session.activeTracker });
@@ -569,34 +713,40 @@ test('a gene set\'s var column: replaced in place with overwrite, never over the
   });
   // An earlier apply wrote the set with other genes, and its column after another var column.
   const state = goldenTarget();
-  state.var.set('highly_variable', { kind: 'booleans', values: Uint8Array.of(1, 1, 1, 1) });
+  const genes = expected.dataset.var_names;
+  const marking = names => Uint8Array.from(genes, gene => (names.includes(gene) ? 1 : 0));
+  state.var.set('highly_variable', { kind: 'booleans', values: Uint8Array.from(genes, () => 1) });
   applyChanges(state, (await plan(state)).changes);
   state.cellucid = { ...state.cellucid, gene_sets: { 'T cell markers': { ...state.cellucid.gene_sets['T cell markers'], genes: ['LYZ'] } } };
-  state.var.set(column, { kind: 'booleans', values: Uint8Array.of(0, 0, 0, 1) });
+  state.var.set(column, { kind: 'booleans', values: marking(['LYZ']) });
   const kept = await plan(state);
   assert.equal(kept.plan.rows.find(row => row.kind === 'gene-set').status, 'not-applied');
   assert.deepEqual(kept.changes.var, []);
   const replaced = await plan(state, { overwrite: true });
   assert.equal(replaced.plan.rows.find(row => row.kind === 'gene-set').status, 'replace');
-  assert.deepEqual(replaced.changes.var.map(change => [change.name, [...change.column.values]]), [[column, [1, 0, 1, 0]]]);
+  assert.deepEqual(replaced.changes.var.map(change => [change.name, [...change.column.values]]), [[column, [...marking(['CD3E', 'NKG7'])]]]);
   applyChanges(state, replaced.changes);
   assert.deepEqual([...state.var.keys()], ['highly_variable', column], 'replaced in its place');
 
   // A var column of that name the dataset holds beside no set an apply wrote: its own, kept.
   const own = goldenTarget();
-  own.var.set(column, { kind: 'booleans', values: Uint8Array.of(0, 0, 0, 0) });
+  own.var.set(column, { kind: 'booleans', values: marking([]) });
   const made = await plan(own);
   assert.equal(made.plan.rows.find(row => row.kind === 'gene-set').status, 'write');
   assert.deepEqual(made.changes.var, []);
   assert.deepEqual(made.leftOut, [`The gene set "T cell markers" has no var column: the var column "${column}" is the dataset's own.`]);
 
-  // A mapping that reads the raw matrix's genes: the set in uns only, said so.
-  const raw = goldenTarget();
-  raw.genes = null;
-  const rawCopy = await planAnnDataCopy({ choice, valueOf: domain => valueOf(choice, domain), target: { ...copyTarget(raw), genes: null }, sessionSha256: expected.sha256, version: '0.9.7' });
-  assert.deepEqual(rawCopy.changes.var, []);
-  assert.ok(rawCopy.changes.cellucid.gene_sets['T cell markers']);
-  assert.match(rawCopy.leftOut.join('\n'), /kept in uns\['cellucid'\]\['gene_sets'\] only/);
+  // A mapping that reads no expression matrix: no genes to mark, the set in uns only, said so.
+  const none = goldenTarget();
+  none.geneNames = null;
+  const noGenes = await planAnnDataCopy({
+    choice, valueOf: domain => (domain === 'mapping' ? { ...valueOf(choice, domain), expression: null } : valueOf(choice, domain)),
+    target: copyTarget(none), sessionSha256: expected.sha256, version: '0.9.7',
+  });
+  assert.deepEqual(noGenes.changes.var, []);
+  assert.equal(noGenes.changes.varAxis, undefined);
+  assert.ok(noGenes.changes.cellucid.gene_sets['T cell markers']);
+  assert.deepEqual(noGenes.leftOut, [GENE_SETS_UNS_ONLY_NOTE]);
 });
 
 test('gene-set var columns are named over every set of the step, so a set\'s column does not depend on which are written', () => {
@@ -604,4 +754,195 @@ test('gene-set var columns are named over every set of the step, so a set\'s col
   assert.deepEqual([...columns.values()], [
     'cellucid_gene_set__T_cells', 'cellucid_gene_set__T_cells_2', 'cellucid_gene_set__gene_set', 'cellucid_gene_set__T_cells_3',
   ]);
+});
+
+// ---------------------------------------------------------------------------
+// Computed elements the golden does not hold
+
+/** A plan of the golden's head with the step's `computed` value replaced, every result's values at hand. */
+async function planComputedValue(results, state, options = {}) {
+  const { session, valueOf } = await golden();
+  const choice = chooseStep(session.trackers, { activeTracker: session.activeTracker });
+  return planAnnDataCopy({
+    choice, valueOf: domain => (domain === 'computed' ? { results, inputs: {} } : valueOf(choice, domain)),
+    target: { ...copyTarget(state), carried: () => true }, sessionSha256: expected.sha256, version: '0.9.7', ...options,
+  });
+}
+
+/** A PCA-like result on 300 cells: its latent, loadings and record, a gene selection, of a modality when given. */
+function decomposition(id, modality = null) {
+  const element = (slot, key, structure) => ({ slot, key, modality, role: 'intermediate', structure, digest: 'd', about: {} });
+  return {
+    id, method: 'pca', asked: { type: 'compute.pca', v: 1, params: {} },
+    recipe: { method: 'pca', scope: { cells: 'c'.repeat(64), n: 300 } },
+    elements: [element('obsm', 'X_pca', 'obsm.latent'), element('varm', 'PCs', 'varm.loadings'), element('uns', 'pca', 'uns.decomposition'),
+      element('var', 'highly_variable', 'var.selection')],
+    summary: {},
+  };
+}
+
+test('computed elements: a key held in another letter case is never written over, an element written with a latent goes only with it, and an element on an axis counts the cells it was computed on', async () => {
+  const rowsOf = made => Object.fromEntries(made.plan.rows.filter(row => row.kind === 'computed').map(row => [row.name, row]));
+  // Fresh: every element written; on an axis (cells or genes) its row counts the scope's cells, an uns record none.
+  const fresh = rowsOf(await planComputedValue([decomposition('a'.repeat(64))], goldenTarget()));
+  assert.deepEqual(Object.values(fresh).map(row => [row.name, row.status, row.cells]), [
+    ['obsm/X_pca', 'write', 300], ['varm/PCs', 'write', 300], ['uns/pca', 'write', null], ['var/highly_variable', 'write', 300],
+  ]);
+  // The object holds `x_pca`: a file system takes it and `X_pca` for one folder, so neither the latent nor
+  // what is written only with it (the loadings, the record) is written; the gene selection is.
+  const folded = goldenTarget();
+  folded.elements.add('obsm/x_pca');
+  const made = await planComputedValue([decomposition('a'.repeat(64))], folded, { overwrite: true });
+  const rows = rowsOf(made);
+  for (const name of ['obsm/X_pca', 'varm/PCs', 'uns/pca']) assert.equal(rows[name].status, 'not-applied', name);
+  assert.equal(rows['var/highly_variable'].status, 'write');
+  assert.deepEqual(made.computed.left.map(ref => `${ref.slot}/${ref.key}`), ['obsm/X_pca', 'varm/PCs', 'uns/pca']);
+  assert.deepEqual(JSON.parse(made.changes.cellucid[COMPUTED_KEY])[0].keys, ['var/highly_variable']);
+  // The rows every writer plans for the golden's PCA on an object built so (`computed-folded-row.json`, which
+  // cellucid-python and cellucid-r compare with too).
+  const shared = JSON.parse(readFileSync(COMPUTED_FOLDED_ROW_PATH, 'utf8'));
+  const { session, valueOf } = await golden();
+  const choice = chooseStep(session.trackers, { activeTracker: session.activeTracker, branch: shared.branch });
+  const built = goldenTarget();
+  for (const [slot, keys] of Object.entries(shared.holds)) for (const key of keys) built.elements.add(`${slot}/${key}`);
+  const planned = rowsOf(await planAnnDataCopy({ choice, valueOf: domain => valueOf(choice, domain), target: copyTarget(built), sessionSha256: expected.sha256, version: '0.9.7', overwrite: true }));
+  assert.deepEqual(shared.rows.map(row => plain(planned[row.name])), shared.rows);
+  // A modality's elements are planned against the modality's own: its X_pca is taken there, not at the root.
+  const modal = goldenTarget();
+  modal.elements.add('rna:obsm/X_pca');
+  const ofModality = rowsOf(await planComputedValue([decomposition('b'.repeat(64), 'rna')], modal));
+  assert.equal(ofModality['rna:obsm/X_pca'].note, "The object already has mod['rna'].obsm['X_pca'] that Cellucid did not write; it is never replaced.");
+  assert.equal(ofModality['rna:varm/PCs'].note, "Written with mod['rna'].obsm['X_pca'], which is not applied.");
+  const root = goldenTarget();
+  root.elements.add('obsm/X_pca');
+  assert.equal(rowsOf(await planComputedValue([decomposition('b'.repeat(64), 'rna')], root))['rna:obsm/X_pca'].status, 'write');
+});
+
+// ---------------------------------------------------------------------------
+// Marker genes as scanpy keeps them
+
+const GENES = expected.dataset.var_names.slice(0, 3);
+const markersEnvelope = (options = {}) => markersOf(GENES, options);
+
+/** A plan of the golden's head with the step's `analysis` (and `mapping`) values replaced. */
+async function planAnalysesValue(analysis, state, { mapping = null, idOf = name => name, ...options } = {}) {
+  const { session, valueOf } = await golden();
+  const choice = chooseStep(session.trackers, { activeTracker: session.activeTracker });
+  const target = { ...copyTarget(state), geneIdOf: () => idOf };
+  return planAnnDataCopy({
+    choice, valueOf: domain => (domain === 'analysis' ? analysis : domain === 'mapping' && mapping !== null ? mapping : valueOf(choice, domain)),
+    target, sessionSha256: expected.sha256, version: '0.9.7', ...options,
+  });
+}
+
+const analysisRows = made => made.plan.rows.filter(row => row.domain === 'analysis');
+
+test('a Marker genes result is written as scanpy keeps it: each tested group\'s genes by score, its statistics, the shares of cells, scanpy\'s words', async () => {
+  const state = goldenTarget();
+  const made = await planAnalysesValue(analysesValue(markersEnvelope()), state);
+  const [row, presentation] = analysisRows(made);
+  assert.deepEqual(row, {
+    kind: 'analysis-result', domain: 'analysis', name: 'uns/rank_genes_groups', column: null, from: [], cells: 350, status: 'write',
+    note: 'Computed on 350 of the 600 cells.',
+  });
+  assert.equal(presentation.note, ANALYSIS_NOTE);
+  const [g0, g1, g2] = GENES;
+  const records = fields => ({ $records: { rows: 3, fields } });
+  assert.deepEqual(made.changes.uns.rank_genes_groups, {
+    params: { groupby: 'cell_type', reference: 'rest', method: 'wilcoxon', use_raw: false, corr_method: 'benjamini-hochberg' },
+    names: records([{ name: 'A', values: [g1, g0, g2] }, { name: 'B', values: [g2, g0, g1] }]),
+    scores: records([{ name: 'A', values: f32([3, 1, Number.NaN]) }, { name: 'B', values: f32([5, 2, 2]) }]),
+    logfoldchanges: records([{ name: 'A', values: f32([2, 0.5, Number.NaN]) }, { name: 'B', values: f32([4, 1, -1]) }]),
+    pvals: records([{ name: 'A', values: f64([0.01, 0.1, Number.NaN]) }, { name: 'B', values: f64([0.001, 0.2, 0.3]) }]),
+    pvals_adj: records([{ name: 'A', values: f64([0.03, 0.15, Number.NaN]) }, { name: 'B', values: f64([0.003, 0.3, 0.3]) }]),
+    pts: { $frame: { index: [g0, g1, g2], columns: [{ name: 'A', values: f64([0.5, 0.25, 0]) }, { name: 'B', values: f64([0.1, 0.2, 0.3]) }] } },
+    pts_rest: { $frame: { index: [g0, g1, g2], columns: [{ name: 'A', values: f64([0.05, 0.1, 0]) }, { name: 'B', values: f64([0.4, 0.5, 0.6]) }] } },
+  });
+  // What the copy writes is what `write/changes.js` takes.
+  requireUnsValue(made.changes.uns.rank_genes_groups, "uns['rank_genes_groups']");
+  assert.deepEqual(analysesApplied(made.changes.cellucid), [{ kind: 'markers', key: 'rank_genes_groups', provenance: { cells: 350, scope: null, gene_sample: false } }]);
+  assert.equal(made.provenance.skipped.some(entry => entry.kind === 'analysis-result'), false);
+
+  // Against a reference group, on a layer: no rest to share; the gene names the var index's.
+  const layered = await planAnalysesValue(analysesValue(markersEnvelope({ reference: 'B', metadata: { matrix: 'layer:counts', method: 'ttest_overestim_var', correction: 'bonferroni' } })), goldenTarget(), {
+    idOf: name => `id_${name}`,
+  });
+  const record = layered.changes.uns.rank_genes_groups;
+  assert.deepEqual(record.params, { groupby: 'cell_type', reference: 'B', method: 't-test_overestim_var', use_raw: false, layer: 'counts', corr_method: 'bonferroni' });
+  assert.deepEqual(record.names.$records.fields.map(field => field.name), ['A']);
+  assert.deepEqual(record.pts.$frame.index, GENES.map(gene => `id_${gene}`));
+  assert.ok(!Object.hasOwn(record, 'pts_rest'));
+  // The mapped matrix is the step's: raw there is `use_raw`.
+  const { session, valueOf } = await golden();
+  const head = chooseStep(session.trackers, { activeTracker: session.activeTracker });
+  const raw = await planAnalysesValue(analysesValue(markersEnvelope()), goldenTarget(), { mapping: { ...valueOf(head, 'mapping'), expression: 'raw' } });
+  assert.equal(raw.changes.uns.rank_genes_groups.params.use_raw, true);
+  // On a subsample, over the cells genes were read for: said, and the open cells named by their digest.
+  const sampled = await planAnalysesValue(analysesValue(markersEnvelope({ cells: { digest: 'subsample', open: 400, of: 600 }, metadata: { geneSample: { cells: 400, of: 400, groups: [] } } })), goldenTarget());
+  assert.equal(analysisRows(sampled)[0].note, 'Computed on 350 of the 600 cells (the cells genes were read for).');
+  assert.deepEqual(analysesApplied(sampled.changes.cellucid)[0].provenance, { cells: 350, scope: 'subsample', gene_sample: true });
+});
+
+test('Marker genes results are numbered past keys the object holds, written once, replaced only with overwrite, and recorded', async () => {
+  const state = goldenTarget();
+  // A record of the object's own, in another letter case: kept, and the results take the next numbers.
+  state.uns.set('Rank_Genes_Groups', { params: {} });
+  const value = analysesValue(markersEnvelope(), markersEnvelope({ reference: 'B' }));
+  const first = await planAnalysesValue(value, state);
+  assert.deepEqual(analysisRows(first).map(row => [row.name, row.status]), [
+    ['uns/rank_genes_groups_2', 'write'], ['uns/rank_genes_groups_3', 'write'], ['Analysis', 'not-applied'],
+  ]);
+  assert.ok(!Object.hasOwn(first.changes.uns, 'Rank_Genes_Groups'));
+  applyChanges(state, first.changes);
+  // The same state again: what the object holds of it is the same values, so nothing is written.
+  const again = await planAnalysesValue(value, state);
+  assert.deepEqual(analysisRows(again).slice(0, 2).map(row => row.status), ['unchanged', 'unchanged']);
+  assert.equal(again.changes.uns?.rank_genes_groups_2, undefined);
+  assert.equal(again.changes.cellucid?.[ANALYSES_KEY], undefined);
+  // A result run again with other values: kept without overwrite, replaced with it, its record updated.
+  const rerun = analysesValue(markersEnvelope({ scores: [f32([9, 3, 0]), f32([2, 2, 5]), f32([0, 0, 0])] }), markersEnvelope({ reference: 'B' }));
+  const kept = analysisRows(await planAnalysesValue(rerun, state));
+  assert.deepEqual([kept[0].status, kept[0].note], ['not-applied', "An earlier apply wrote uns['rank_genes_groups_2'] from another result; overwrite replaces it."]);
+  assert.equal(kept[1].status, 'unchanged');
+  const replaced = await planAnalysesValue(rerun, state, { overwrite: true });
+  assert.deepEqual(analysisRows(replaced).slice(0, 2).map(row => [row.status, row.note]), [
+    ['replace', 'Written by an earlier apply from another result; replaced.'], ['unchanged', 'Computed on 300 of the 600 cells.'],
+  ]);
+  assert.deepEqual(analysesApplied(replaced.changes.cellucid).map(entry => entry.key), ['rank_genes_groups_2', 'rank_genes_groups_3']);
+  // A record that is not as an apply writes it is refused, never read loosely.
+  state.cellucid = { ...state.cellucid, [ANALYSES_KEY]: '[{"kind": "markers"}]' };
+  await assert.rejects(planAnalysesValue(value, state), /analyses\[0\]/);
+});
+
+test('a Marker genes result left out of the session, of another layout, or with a group or gene no file can name is not written, and says why', async () => {
+  const envelope = markersEnvelope();
+  const old = { kind: 'markers', version: 1, payload: { groupBy: 'cell_type' } };
+  const made = await planAnalysesValue(analysesValue(leftOutResultOf(envelope), old), goldenTarget());
+  assert.deepEqual(analysisRows(made).map(row => [row.status, row.note]), [
+    ['not-applied', ANALYSIS_LEFT_OUT_NOTE], ['not-applied', ANALYSIS_UNREAD_NOTE], ['not-applied', PRESENTATION_NOTE],
+  ]);
+  assert.ok(!Object.keys(made.changes.uns ?? {}).some(key => key.startsWith('rank_genes_groups')));
+  assert.equal(made.changes.cellucid[ANALYSES_KEY], undefined);
+  // A group whose name is no file's column of `pts`.
+  const slashed = await planAnalysesValue(analysesValue(markersEnvelope({ groups: ['A/1', 'B', 'C'] })), goldenTarget());
+  assert.match(analysisRows(slashed)[0].note, /^The group "A\/1" cannot be a column name in a file/);
+  const cased = await planAnalysesValue(analysesValue(markersEnvelope({ groups: ['T', 't', 'C'] })), goldenTarget());
+  assert.match(analysisRows(cased)[0].note, /^The group "t" cannot be a column name in a file/);
+  // Two genes under one var name: a data frame names each gene once.
+  const twice = await planAnalysesValue(analysesValue(markersEnvelope()), goldenTarget(), { idOf: () => 'same' });
+  assert.equal(analysisRows(twice)[0].note, 'The gene "same" is named twice in the var names of the matrix it read; scanpy\'s record names each gene once.');
+});
+
+test('a record array and a data frame in uns are checked whole before a copy begins', () => {
+  const ok = { $records: { rows: 2, fields: [{ name: 'A', values: ['x', 'y'] }, { name: 'B', values: f32([1, 2]) }] } };
+  requireUnsValue(ok, "uns['r']");
+  assert.throws(() => requireUnsValue({ $records: { rows: 3, fields: ok.$records.fields } }, "uns['r']"), /field 'A' has 2 values for 3 rows/);
+  assert.throws(() => requireUnsValue({ $records: { rows: 2, fields: [ok.$records.fields[0], ok.$records.fields[0]] } }, "uns['r']"), /names the field 'A' twice/);
+  assert.throws(() => requireUnsValue({ $records: { rows: 2, fields: [] } }, "uns['r']"), /at least one field/);
+  assert.throws(() => requireUnsValue({ $records: { rows: 1, fields: [{ name: 'A', values: [null] }] } }, "uns['r']"), /list of text or a numeric typed array/);
+  const frame = { $frame: { index: ['g1', 'g2'], columns: [{ name: 'A', values: f64([0.1, 0.2]) }] } };
+  requireUnsValue(frame, "uns['f']");
+  assert.throws(() => requireUnsValue({ $frame: { ...frame.$frame, index: ['g1', 'g1'] } }, "uns['f']"), /index holds 'g1' twice/);
+  assert.throws(() => requireUnsValue({ $frame: { ...frame.$frame, columns: [{ name: 'A/B', values: f64([0, 0]) }] } }, "uns['f']"), /cannot appear in a file name/);
+  assert.throws(() => requireUnsValue({ $frame: { ...frame.$frame, columns: [{ name: 'A', values: ['a', 'b'] }] } }, "uns['f']"), /numeric typed array/);
 });

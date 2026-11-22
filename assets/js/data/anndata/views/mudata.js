@@ -43,13 +43,14 @@ import {
   placedObsColumn,
 } from './modalities.js';
 import { encodingAttrs, extendedFrame, joinPath, viewGroup } from './view-nodes.js';
+import { modalityKey } from '../element-slots.js';
 
 /** How the AnnData reader names a MuData store in messages. */
 export const H5MU_FORMAT = Object.freeze({ storage: 'HDF5', file: 'MuData (.h5mu)' });
 export const MUDATA_ZARR_FORMAT = Object.freeze({ storage: 'Zarr', file: 'MuData Zarr' });
 
 /** Whether a store root is a MuData store. */
-export function isMuDataRoot(root) {
+function isMuDataRoot(root) {
   if (!isGroup(root) || !isGroup(root.get('mod'))) return false;
   return encodingType(root).toLowerCase() === 'mudata';
 }
@@ -135,7 +136,7 @@ export async function muDataView(root, { name, signal = null, activity = null })
     const frame = group.get('obs');
     const order = attributeValue(frame, 'column-order');
     for (const column of Array.isArray(order) ? order : []) {
-      const key = `${modality.name}:${column}`;
+      const key = modalityKey(modality.name, column);
       if (globalColumns.has(key) || obsAdded.has(key)) continue;
       const node = frame.get(column);
       const path = joinPath('/obs', key);
@@ -146,7 +147,7 @@ export async function muDataView(root, { name, signal = null, activity = null })
       const array = obsm.get(key);
       if (!isArrayNode(array) || array.shape.length < 1 || array.shape.length > 2 || array.shape[0] !== modality.nCells) continue;
       if (!['int', 'uint', 'float'].includes(array.dtype.kind)) continue;
-      const placed = `${modality.name}:${key}`;
+      const placed = modalityKey(modality.name, key);
       obsmAdded.set(placed, () => placedNumbers(array, map, nObs, joinPath('/obsm', placed)));
     }
     const obsp = group.get('obsp');
@@ -154,7 +155,7 @@ export async function muDataView(root, { name, signal = null, activity = null })
       const graph = obsp.get(key);
       const encoding = encodingType(graph);
       if (!isGroup(graph) || (encoding !== 'csr_matrix' && encoding !== 'csc_matrix')) continue;
-      const placed = `${modality.name}:${key}`;
+      const placed = modalityKey(modality.name, key);
       obspAdded.set(placed, () => placedGraph(graph, map, nObs, joinPath('/obsp', placed)));
     }
   }
@@ -166,7 +167,7 @@ export async function muDataView(root, { name, signal = null, activity = null })
     const mask = isGroup(globalObsm) ? globalObsm.get(modality.name) : null;
     if (!isArrayNode(mask) || mask.dtype.kind !== 'bool') continue;
     masks.add(modality.name);
-    const key = `${modality.name}:measured`;
+    const key = modalityKey(modality.name, 'measured');
     if (globalColumns.has(key) || obsAdded.has(key)) continue;
     obsAdded.set(key, () => viewArrayColumn(mask, joinPath('/obs', key)));
   }

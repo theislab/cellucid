@@ -28,7 +28,8 @@ export { createPlotTypeSelector } from './selectors.js';
 export {
   createAnalysisModal,
   openModal,
-  closeModal
+  closeModal,
+  offerPanes
 } from './modal.js';
 
 // =============================================================================

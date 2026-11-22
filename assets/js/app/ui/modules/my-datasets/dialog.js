@@ -25,10 +25,9 @@
  */
 
 import { wireAppDialog } from '../../components/app-dialog.js';
-import { setControlAvailability } from '../../core/control-availability.js';
+import { setControlAvailability } from '../../../utils/control-availability.js';
 import { ICONS, createButton, createIconButton, renderFactList } from '../../components/controls.js';
-import { formatAgo } from '../state/model.js';
-import { formatBytes, formatCountOf } from '../../../../utils/format-units.js';
+import { formatBytes, formatCountOf, formatAgo } from '../../../../utils/format-units.js';
 import { failureDetailsText, joinFailure, sayFailure } from '../../../../utils/errors.js';
 import {
   KIND_LABELS, datasetKind, describeEntryFacts, describeExport, describeExportChoice, describeImport, describeListStatus,

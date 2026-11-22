@@ -1,6 +1,6 @@
 import { requireCleanWebGLState, requireLiveContext } from './gl-errors.js';
-import { getNotificationCenter } from '../app/notification-center.js';
-import { CellSet } from '../app/utils/cell-set.js';
+import { notices } from '../utils/notices.js';
+import { CellSet } from '../data/cell-set.js';
 import {
   KnnExpansion,
   LassoHitTest,
@@ -9,7 +9,7 @@ import {
   SELECTION_SLICE_MS,
 } from './selection-gesture-queries.js';
 import { yieldToMacrotask } from '../utils/yield-macrotask.js';
-import { readPositionXYZ } from './position-layout.js';
+import { readPositionXYZ } from '../data/position-layout.js';
 import {
   configureStraightAlphaBlending,
   createProgram,
@@ -150,7 +150,7 @@ function requireHighlightDimension(dimensionLevel) {
 
 /**
  * Positions hold exactly `dimensionLevel` components per cell (x, xy or xyz;
- * see rendering/position-layout.js). Returns the point count.
+ * see data/position-layout.js). Returns the point count.
  */
 function requireHighlightPositions(
   positions,
@@ -1427,7 +1427,7 @@ export class HighlightRenderer {
             onError: error => {
               // The next publication verifies again, as after any failure.
               viewBuffer.verifiedByteLength = 0;
-              getNotificationCenter().error(`${joinFailure(`The highlights could not be drawn in a view`, sayFailure(error))}`, { category: 'render', ...failureDetails(error) });
+              notices.error(`${joinFailure(`The highlights could not be drawn in a view`, sayFailure(error))}`, { category: 'render', ...failureDetails(error) });
             },
           }
         );

@@ -52,7 +52,7 @@
  * asking for four gives the image the `antialias: true` attribute gives. A
  * device whose maximum is lower gets its maximum, as the attribute would.
  */
-export const SCENE_MSAA_TARGET_SAMPLES = 4;
+const SCENE_MSAA_TARGET_SAMPLES = 4;
 
 function requireDrawingBufferExtent(value, label) {
   if (!Number.isInteger(value) || value < 0) {

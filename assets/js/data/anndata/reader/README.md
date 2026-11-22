@@ -15,11 +15,11 @@ every member stays an own member of `AnnDataReader.prototype`.
 | Module | Group | Owns |
 | --- | --- | --- |
 | `stored-outliers.js` | `AnnDataReaderStoredOutlierMethods` | A field's stored outlier quantiles (`uns['cellucid']['outlierQuantiles']`), read when its filter is used. |
-| `names.js` | `AnnDataReaderNameMethods` | Obs names of the open cells, gene names by var axis, a var column's flags. |
-| `obsm.js` | `AnnDataReaderObsmMethods` | `obsm` arrays: the refusal of nothing to draw, slabs, cost, columns, embeddings, the cell-order digest, vector fields. |
+| `names.js` | `AnnDataReaderNameMethods` | Obs names of the open cells, the cell-order digest over them (the names basis), gene names by var axis, a var column's flags, and a var column of numbers or flags whole in a computed column's form (`readVarColumn`: what a stored gene selection's plot draws). |
+| `obsm.js` | `AnnDataReaderObsmMethods` | `obsm` arrays: slabs, cost, columns, embeddings, the cell-order digest, vector fields. |
 | `fields.js` | `AnnDataReaderFieldMethods` | Obs fields: kind, information, values, codes, present categories, 64-bit identifiers, a subsample's representation of a field. |
 | `graphs.js` | `AnnDataReaderGraphMethods` | Neighbor graphs (`obsp`): edges, rows, the whole graph, what a subsample keeps of it. |
-| `mapping-probe.js` | `AnnDataReaderMappingProbeMethods` | The data-mapping probe of every element, and the dataset metadata. |
+| `mapping-probe.js` | `AnnDataReaderMappingProbeMethods` | The data-mapping probe of every element, and the dataset metadata; `matrixValueFacts`: whether a matrix holds counts, the one home the data-mapping catalog and the matrix pass both ask. |
 | `matrix-rows.js` | `AnnDataReaderMatrixRowMethods` | Rows of cells as an export reads them, and their price. |
 | `gene-columns.js` | `AnnDataReaderGeneColumnMethods` | Gene columns, dense and sparse, on the open cells. |
 | `cell-subset-reads.js` | `AnnDataReaderCellSubsetMethods` | Some cells' genes as an analysis reads them, and what a run keeps of them. |
@@ -28,7 +28,7 @@ every member stays an own member of `AnnDataReader.prototype`.
 | `row-pointers.js` | `AnnDataReaderRowPointerMethods` | Row pointers of CSR matrices and the open rows readied for a read. |
 | `matrices.js` | `AnnDataReaderMatrixMethods` | Expression matrices: an element resolved, its column and row access, its index's options, what stays and its release. |
 | `gene-segments.js` | `AnnDataReaderGeneSegmentMethods` | The gene index of a cell-major matrix in segments: carried, built in doubling segments or in store order, restricted, grown. |
-| `mounted.js` | `AnnDataReaderMountedMethods` | Mounted elements: what a computation made, presented as part of the dataset (`mount`, the mount table, the two roots built from their bases, the cells and placements of the scopes of mounted elements (held while one is of them, counted in the working set), a result standing in while its values are not here, the mount carried to an opening read again). |
+| `mounted.js` | `AnnDataReaderMountedMethods` | Mounted elements: what a computation made, presented as part of the dataset (`mount`, the mount table, the two roots built from their bases, the cells and placements of the scopes of mounted elements (held while one is of them, counted in the working set), a result standing in while its values are not here, the mount carried to an opening read again; every slot of `../element-slots.js` at its path, a modality's own per-cell element on its rows (`_modalityRows`, read with the mount and counted under `computed maps`) and presented on the cells as `<m>:<key>`, reserved names and gene-axis row counts refused at the mount). |
 
 `compute-reads.js` is no group: it is a module of functions that take the
 reader, which the reader worker calls from one line of its method table
@@ -39,10 +39,57 @@ as something names the scope, `releaseScopes` says the work that named them
 ended, and the reader holds them only while a mounted element is of the
 scope), a latent
 space's rows (`fillObsmRows`) and a neighbor graph
-in rows (`graphShape`, `fillGraph`), each put where the computation holds it
-(`numerics/engine/handoff.js`), and an `uns` record with its arrays
-(`readUns`). It reads the store as stored (`_fullRoot`), at the rows of a
+in rows (`graphShape`, `fillGraph`), an obs column's codes or values
+(`fillObsValues`; with no scope, every cell of the file), a var column's flags
+and how many it marks (`fillVarFlags`, `varFlagCount`), the gene families of a
+gene axis (`fillGeneFamilies`), the cells a modality measured
+(`modalityCells`) and the keys a group stores (`storedKeys`), each put where
+the computation holds it (`numerics/engine/handoff.js`), and an `uns` record
+with its arrays (`readUns`). Every obs read goes through `scopeRead` and
+`handScopeRows`; `scopeRows` is the scope rule the matrix pass shares. The
+reads of one scope under way at once (a step's fills, which a run asks for
+together, and its pass) hold its rows together (`holdRows`): made once,
+counted once under a part of their own (`compute read scope rows <n>`), let
+go with the last. It reads the store as stored (`_fullRoot`), at the rows of a
 scope's cells, whichever cells are open; it writes no field of the reader.
+
+`fill-held.js` is the one rule of what a computation's fill holds while it
+runs (`fillHeldBytes`: rows of its own and their lookups, a nullable
+column's mask, what it holds whole, the reads of the element it reads, each
+never more than the element holds whole, the pieces under way, never more
+than the array, and a stream's blocks posted and not landed, never more than
+its slots): every fill here, the pass's order and the pass itself
+(`matrix-pass.js` `fillPassOrder`, `streamMatrix` by `passHeldBytes`, its
+blocks' reads as `BlockRead` says each reads) count their part of the
+working set by it, and a price adds a step's fills by it beside the chain's
+arena (`app/compute/price.js`), at the most a fill of its size can hold where
+it cannot know the parts (`fillPartsMost`, `scopeRowsMostBytes` for the
+scope's rows the fills share, once a step).
+
+`matrix-pass.js` is no group either: the matrix pass, an expression matrix
+read start to end in blocks while a kernel program runs (`matrixPassFacts`
+what a run is planned and priced by, carrying the reader's pricing link
+(`passLinkOf`, at the link's background concurrency, which a pass's
+requests run at, and at no less than the host's time a request of a pass,
+`passRequestMs`, measured in this visit or kept from an earlier one; null
+where none is known), its decoders' rate and what its last traversal of the
+matrix took an entry (`cost.readNs`), and the selected genes that hold an
+entry as far as it knows without a read (`genesWithEntries`: a CSC's stored
+columns, a CSR's as the last traversal of every gene or the matrix's gene index
+counted them, `knownGeneEntries`; null before either); a pass by cells over every
+gene counts each gene's entries (`geneEntries`); `matrixPassMajors` the entries its cut
+is made from, `fillPassOrder` the scope row of each pass row, `streamMatrix`
+the blocks into the run's stream, with the reader's time making them (`readerMs`)
+and, apart, on the bytes they were made from (`intakeMs`: the pass's activity's
+`spent`, counted by the decode pool, the stores' placing and the conversions, and
+the posting here, timed from when the block's slot is free), `streamFree` the
+gang's release). It reads
+in scope space as `compute-reads.js` does (its `scopeRows`), by cells through
+the row access (`matrix-access.js` `passBlock`) and by genes through runs of
+genes kept on the decode workers (`passGenes`), every entry canonical
+(`numerics/pass/entries.js`); never through the gene sample or the open
+view's gene index. A MatrixMarket folder read after its map is read from a
+store held for the call (`transcode/matrix-market.js` `hold`).
 
 Each module's header names the fields it writes; every other field it only
 reads. The gene-index groups (`matrices.js`, `row-pointers.js`,
@@ -64,6 +111,23 @@ through `this` in every direction.
 - A member with an underscore is the reader's own, not for callers. It
   carries `@private` only when no other group or `reader.js` reaches it: the
   compiler holds `@private` to the class body it is written in.
+- Work a later read waits for (a read kept for the reads after it) runs on a
+  signal of its own and answers each read on its own signal (`utils/abort.js`
+  `SharedWorks`): one read cancelled never fails another, work every waiter
+  left stops, and work that failed is read again. What an opening reads ahead
+  of need is the store's (a CSC matrix's column pointers, the title): it runs
+  on no caller's signal and is forgotten if it fails (`reader.js` `readAhead`).
+- Work nobody waits for (an index built ahead of need, or going on after
+  the genes it was built for were answered; a built index being kept in
+  this browser) runs in parts of a few milliseconds (`INDEX_SLICE_MS`) and
+  takes the reader thread between them only while no extraction the page
+  waits for and no computation's request runs (`reader.js`
+  `_backgroundTurn`; the worker's method table runs every request of a
+  computation as one, `forComputation`, and holds the reader for each
+  result being written, from its claim to its record or its abort,
+  `_holdComputation`): a run waits for its own work, and its price can say
+  what it takes. A read that waits for such work (a gene
+  asked for) makes it work someone waits for, and it goes on whatever runs.
 - Tests replace members on `AnnDataReader.prototype` and build readers with
   `Object.create(AnnDataReader.prototype)`: a member stays on that prototype,
   and is reached through `this`.
@@ -74,4 +138,5 @@ The reader's: `grep -lE "anndata/reader\.js|anndata-reader-worker\.js" tests/*.t
 `tests/anndata-reader-contract.test.mjs` first. What a computation reads:
 `tests/compute-reads-contract.test.mjs` and `tests/graph-csr-contract.test.mjs`,
 against what anndata, mudata and scipy read from the same files
-(`tests/fixtures/graph-csr/`, made by its `generate.py`).
+(`tests/fixtures/graph-csr/`, made by its `generate.py`); the matrix pass's
+there too, and over the 10x, Loom and MatrixMarket corpora.

@@ -188,8 +188,8 @@ test('holders refer to results; what the last one lets go is told, and removed',
   await holdTab('1', environment);
   assert.deepEqual(await catalog.setRefs(tab, ['r1', 'r2', 'r3']), none);
   assert.deepEqual(await catalog.setRefs(history, ['r2']), none);
-  assert.deepEqual([...await catalog.referenced('file-1')].sort(), [['r1', ['tab:1']], ['r2', ['history:9', 'tab:1']], ['r3', ['tab:1']]]);
-  assert.deepEqual(await catalog.referenced('file-2'), new Map());
+  const refs = async () => (await catalog.holders()).map(holder => [holder.id, holder.fileKey, [...holder.ids].sort()]).sort();
+  assert.deepEqual(await refs(), [['history:9', 'file-1', ['r2']], ['tab:1', 'file-1', ['r1', 'r2', 'r3']]]);
   // The tab lets r1 go: nobody else refers to it.
   const letGo = await catalog.setRefs(tab, ['r2', 'r3']);
   assert.deepEqual(letGo, { ...none, ids: ['r1'] });

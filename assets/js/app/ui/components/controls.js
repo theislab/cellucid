@@ -15,10 +15,10 @@
  * @module ui/components/controls
  */
 
-import { setControlAvailability } from '../core/control-availability.js';
-import { defineControlReadout } from '../core/control-readout.js';
+import { setControlAvailability } from '../../utils/control-availability.js';
+import { defineControlReadout } from '../../utils/control-readout.js';
 import { runBeforeNextFrame } from '../../../rendering/frame-phases.js';
-import { createDomId } from './dom-id.js';
+import { createDomId } from '../../utils/dom-id.js';
 import { renderInfoTip } from './info-tips.js';
 import { parseDecimalText } from '../../../utils/format-units.js';
 
@@ -270,7 +270,7 @@ export function createSliderField({
   root.appendChild(row);
 
   const read = () => Number(input.value);
-  // Its readout of any position, for the history as for the row (`core/control-readout.js`).
+  // Its readout of any position, for the history as for the row (`app/utils/control-readout.js`).
   const readoutOf = defineControlReadout(input, value => format(Number(value)));
   const paint = () => {
     readout.textContent = readoutOf(input.value);
@@ -695,6 +695,47 @@ export function createStatusLine({ tone = 'muted', text = '' } = {}) {
 }
 
 const STATUS_TONES = new Set(['muted', 'info', 'success', 'warning', 'danger']);
+
+/**
+ * A status line with its detail behind the (i) beside it: the line says the
+ * state in a few words of a known length, so it stays on one line in the
+ * narrowest panel, and the (i) holds the rest (the exact numbers, where the
+ * setting lives, why), first under the tip's title. `set` writes the two
+ * together, so the detail never says another state than the line; while the
+ * line is empty its (i) is hidden. `root.hidden` hides both.
+ *
+ * @param {object} options
+ * @param {string} options.tip - A key of the tip registry (info-tips.js)
+ * @param {string} options.label - The (i)'s accessible name ("About …")
+ * @param {'muted'|'info'|'success'|'warning'|'danger'} [options.tone='muted']
+ * @returns {{ root: HTMLDivElement, line: HTMLParagraphElement, set: (text: string, detail: string, tone?: string) => void }}
+ */
+export function createDetailedStatusLine({ tip, label, tone = 'muted' }) {
+  const status = createStatusLine({ tone });
+  const info = createInfoTip({ tip, label });
+  const detail = document.createElement('p');
+  detail.className = 'info-tip-now status-line-detail';
+  detail.dataset.infoTipLive = '';
+  info.popover.querySelector('.info-tip-header')?.after(detail);
+  const row = document.createElement('div');
+  row.className = 'status-line-row';
+  row.append(status.root, info.button);
+  info.button.hidden = true;
+  const root = document.createElement('div');
+  root.className = 'status-line-detailed';
+  root.append(row, info.popover);
+  return {
+    root,
+    line: status.root,
+    set(text, detailText, nextTone = tone) {
+      if (typeof detailText !== 'string') throw new TypeError('Status detail must be a string');
+      status.set(text, nextTone);
+      if (detail.textContent !== detailText) detail.textContent = detailText;
+      // An empty line (a live region stays in the tree while it says nothing) has nothing to detail.
+      info.button.hidden = text === '';
+    },
+  };
+}
 
 /**
  * An empty state: what a list or panel shows while it has nothing to show,

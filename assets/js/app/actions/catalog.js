@@ -50,6 +50,14 @@
  *   result holds the value of itself (a keyframe holds the camera it was
  *   saved at): replay still knows the step read them, but a later change of
  *   one never makes the step stale (`provenance.js`).
+ * - `reading`: optional, of an action that does not prepare. `(params,
+ *   before) => inputs`: the inputs of `reads` a step of it takes, from its
+ *   parameters and the state it finds (`before(domain)`, as for `names`); a
+ *   step records those alone (`app/history/history.js`), as a prepared
+ *   action's plan narrows what it read. An action whose steps take only
+ *   some of what it declares says which: an analysis reads what the view in
+ *   focus shows only when its settings take the visible cells. Left out,
+ *   every step takes every input it declares.
  * - `names`: optional. `(params, before) => [{slot, key}]`: the stored
  *   arrays it runs on beyond those its parameters name, read from the state
  *   it finds (`before(domain)`: that domain's value, or undefined when it is
@@ -209,7 +217,7 @@ export const ACTION_CONFIRMS = Object.freeze(['writes-file', 'deletes-saved', 'l
 export const ACTION_READ_INPUTS = Object.freeze([...DOMAIN_IDS, 'history']);
 
 /** When the person is asked about a `confirm` action: before it runs, or by its implementation once it knows. */
-export const ACTION_CONFIRM_TIMES = Object.freeze(['start', 'handler']);
+const ACTION_CONFIRM_TIMES = Object.freeze(['start', 'handler']);
 
 /**
  * A dotted action type. The viewer protocol checks a host's `action` against
@@ -220,6 +228,7 @@ export const ACTION_TYPE_PATTERN = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*(?:\.[a-z][a-z
 const DEFINITION_KEYS = new Set([
   'type', 'title', 'summary', 'group', 'params', 'touches', 'reads', 'captures', 'context', 'effect', 'confirm', 'confirmAt', 'opensLinks',
   'coalesce', 'supersede', 'keepsWhenStopped', 'prepares', 'rerun', 'describe', 'code', 'result', 'version', 'upgrade', 'acts', 'names',
+  'reading',
 ]);
 
 function requireLine(value, label, type) {
@@ -275,6 +284,9 @@ export function defineAction(definition) {
   const context = definition.context ?? [];
   if (!Array.isArray(context) || new Set(context).size !== context.length) {
     throw new TypeError(`Action "${type}" context must list distinct inputs`);
+  }
+  if (definition.reading !== undefined && (typeof definition.reading !== 'function' || reads.length === 0 || definition.prepares === true)) {
+    throw new TypeError(`Action "${type}" reading is a function of its parameters and the state it runs on, of an action that reads inputs and does not prepare (its plan says what it read)`);
   }
   if (definition.names !== undefined && (typeof definition.names !== 'function' || isSteplessEffect(definition.effect))) {
     throw new TypeError(`Action "${type}" names is a function of its parameters and the state it runs on, of an action that records a step`);

@@ -86,6 +86,40 @@ function removeStateViewWithRetry(state, viewId, cleanupFailures) {
   }
 }
 
+/**
+ * The configuration of a view kept from `sourceViewId` as it stands, as
+ * `publishSnapshotView` and `viewer.createSnapshotView` take it: the live
+ * coloring the state hands a kept view (`state.getSnapshotPayload()`) with
+ * the source view's camera. Keep view, the views domain's restore and the
+ * browser specs all build it here, so a key the viewer comes to require is
+ * one edit.
+ *
+ * @param {{
+ *   label: string, fieldKey: string|null, fieldKind: string|null,
+ *   colors: Uint8Array, transparency: Uint8Array,
+ *   centroidPositions: Float32Array|null, centroidColors: Uint8Array|null,
+ *   dimensionLevel: number, filtersText: string[],
+ * }} payload - `state.getSnapshotPayload()`
+ * @param {{sourceViewId: string, cameraState: object}} source - the view kept
+ *   and its camera now (`viewer.getViewCameraState(sourceViewId)`)
+ * @returns {object}
+ */
+export function keptViewConfigOf(payload, { sourceViewId, cameraState }) {
+  return {
+    label: payload.label,
+    fieldKey: payload.fieldKey,
+    fieldKind: payload.fieldKind,
+    colors: payload.colors,
+    transparency: payload.transparency,
+    centroidPositions: payload.centroidPositions,
+    centroidColors: payload.centroidColors,
+    dimensionLevel: payload.dimensionLevel,
+    sourceViewId,
+    meta: { filtersText: [...payload.filtersText] },
+    cameraState,
+  };
+}
+
 export function publishSnapshotView({ state, viewer, config }) {
   requireSnapshotOwners(state, viewer);
   if (
@@ -102,6 +136,11 @@ export function publishSnapshotView({ state, viewer, config }) {
     'Snapshot source view id'
   );
   const sourceDimension = state.getViewDimensionLevel(sourceViewId);
+  // Keep view is unavailable while the live view shows no layout
+  // (`app/compute/no-embedding.js`): a kept view always shows one.
+  if (sourceDimension === null) {
+    throw new Error(`View "${sourceViewId}" shows no layout: it cannot be kept.`);
+  }
   if (config.dimensionLevel !== sourceDimension) {
     throw new Error(
       `Snapshot dimension ${String(config.dimensionLevel)} does not match ` +

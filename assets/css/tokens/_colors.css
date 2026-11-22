@@ -82,9 +82,10 @@
   --black: #000000;
   --transparent: transparent;
 
-  /* Viewer background presets (used by WebGL background modes). */
+  /* Viewer background presets (used by WebGL background modes): exactly the
+     8-bit color the canvas is cleared to (rendering/viewer.js setBackground). */
   --viewer-bg-grid: #f6f6f7;
-  --viewer-bg-grid-dark: #14161a;
+  --viewer-bg-grid-dark: #14171a;
   /* Exactly STUDIO_PALETTES[*].surface in rendering/studio-backdrop.js. */
   --viewer-bg-studio: #ececec;
   --viewer-bg-studio-dark: #111111;

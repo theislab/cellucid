@@ -18,13 +18,17 @@
  * value is named by original position (`cell-positions.js`), so it applies to the
  * cells that are open.
  *
- * A step that followed the mapping for some of what it read (a computation
- * whose input was left to the mapped latent space, neighbor graph or
- * expression matrix) is compared by those roles alone (`partRead`, `part`):
+ * A step that followed the mapping for some of what it read (a computation:
+ * an input left to the mapped latent space or neighbor graph, the matrix it
+ * reads and its modality, the cells the view shows by an outlier filter;
+ * `app/compute/resolve.js`) is compared by those roles alone (`partRead`, `part`):
  * it says them in its outcome's `followed`, the mapping's keys it read, one
  * word each, separated by spaces (`MAPPING_ROLES`: "knn latent"). Another
  * role changing since (an embedding turned on) leaves it up to date. A step
- * that says none is compared by the whole mapping.
+ * that says none and took the cells the view in focus shows (a highlight of
+ * them) follows what those follow and what a gene its parameters name is
+ * read through (`params.js` `visibleCellsFound`, `GENE_VALUE_ROLES`); any
+ * other step that says none is compared by the whole mapping.
  *
  * @module app/state/domains/mapping
  */
@@ -32,7 +36,8 @@
 import { MAPPING_GROUP_LABELS, describeMappingGroupValue } from '../../../data/dataset-mapping.js';
 import { formatCountOf } from '../../../utils/format-units.js';
 import { requireExpressionTransform } from '../../../data/expression-transform.js';
-import { NO_DATASET_LABEL } from '../../ui/no-dataset.js';
+import { NO_DATASET_LABEL } from '../../../words/no-dataset.js';
+import { GENE_VALUE_ROLES, tookVisibleCells, visibleCellsFound } from '../../actions/definitions/params.js';
 
 /**
  * The keys of a data mapping a step can follow, in the order a step's
@@ -44,12 +49,19 @@ export const MAPPING_ROLES = Object.freeze(['embeddings', 'knn', 'modality', 'ge
 /**
  * Which roles of the mapping a step followed: `{roles: [...]}` from its
  * outcome's `followed`, in `MAPPING_ROLES` order whatever order it said
- * them in; undefined (the whole mapping) for a step that names none.
- * @param {{outcome: {followed?: unknown}|null}} of
+ * them in; for a step that says none and took the visible cells, what they
+ * follow and the genes it names are read through (none, for a highlight of
+ * a category with no filter by the latent space or a gene); undefined (the
+ * whole mapping) for any other step that names none.
+ * @param {{outcome: {followed?: unknown}|null, found: (domain: string) => any, genes: string[]}} of
  */
 export function mappingPartRead(of) {
   const followed = of.outcome?.followed;
-  if (typeof followed !== 'string') return undefined;
+  if (typeof followed !== 'string') {
+    if (!tookVisibleCells(of.found)) return undefined;
+    const said = new Set([...visibleCellsFound(of.found).roles, ...(of.genes.length > 0 ? GENE_VALUE_ROLES : [])]);
+    return { roles: MAPPING_ROLES.filter(role => said.has(role)) };
+  }
   const said = new Set(followed.split(' ').filter(word => word !== ''));
   const unknown = [...said].filter(word => !MAPPING_ROLES.includes(word));
   if (unknown.length > 0) throw new RangeError(`A step followed the data mapping's ${unknown.join(', ')}, which a data mapping does not have.`);

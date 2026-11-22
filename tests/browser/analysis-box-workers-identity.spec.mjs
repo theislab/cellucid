@@ -1,10 +1,10 @@
 /**
- * A large page's box statistics and drawn points are computed by an analysis
- * worker before the box plot is drawn. This spec renders the application's
- * box definition in the real engine for pages large enough to take the worker
- * path and requires the drawn calcdata — every statistic and every drawn point,
- * compared with `Object.is` — to equal what the one-thread trace builder
- * draws for the same values.
+ * A large page's box calc is computed by an analysis worker before the box
+ * plot is drawn, whatever its points and notches. This spec renders the
+ * application's box definition in the real engine for pages large enough to
+ * take the worker path and requires the drawn calcdata — every statistic and
+ * every drawn point, compared with `Object.is` — to equal what the one-thread
+ * trace builder draws for the same values.
  */
 import { expect, test } from './helpers/test.mjs';
 import { openPlotHarness } from './helpers/plot-harness.mjs';
@@ -39,7 +39,13 @@ test('worker-computed box statistics draw exactly the one-thread box', async ({ 
     };
     const statKeys = ['pos', 'min', 'max', 'q1', 'med', 'q3', 'lf', 'uf', 'mean', 'sd', 'lo', 'uo', 'ln', 'un'];
     const results = [];
-    for (const variant of [{ showPoints: 'outliers' }, { showPoints: 'all' }, { showPoints: 'outliers', showMean: true }]) {
+    for (const variant of [
+      { showPoints: 'outliers' },
+      { showPoints: 'all' },
+      { showPoints: 'outliers', showMean: true },
+      { showPoints: 'none' },
+      { showPoints: 'outliers', notched: true },
+    ]) {
       const options = { ...definition.defaultOptions, ...variant };
       // Fresh arrays per variant: a computed box is kept per values array.
       const pageData = [

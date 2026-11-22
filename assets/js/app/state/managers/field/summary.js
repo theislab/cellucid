@@ -475,36 +475,6 @@ export class FieldSummaryMethods {
   }
 
   /** @this {import('../../core/data-state.js').DataState} */
-  updateFilteredCount() {
-    if (!this.pointCount) {
-      this.filteredCount = { shown: 0, total: 0 };
-      return;
-    }
-    const total = this.pointCount;
-    const alpha = this.categoryTransparency;
-    if (!(alpha instanceof Uint8Array) || alpha.length !== total) {
-      throw new TypeError('Filtered count requires the exact point transparency.');
-    }
-    // `computeGlobalVisibility` counts the cells it shows in its own pass and
-    // records what it counted from; the same question is answered from that.
-    const memo = this._filteredCountMemo;
-    if (
-      memo !== undefined
-      && memo !== null
-      && memo.transparency === alpha
-      && memo.epoch === transparencyEpoch(this)
-    ) {
-      this.filteredCount = { shown: memo.shown, total };
-      return;
-    }
-    // Transparency holds exactly 0 or 1 a cell (rendering/alpha-visibility.js),
-    // every filter applied (outlier filters included).
-    let shown = 0;
-    for (let i = 0; i < total; i++) shown += alpha[i];
-    this.filteredCount = { shown, total };
-  }
-
-  /** @this {import('../../core/data-state.js').DataState} */
   getFilteredCount() {
     return this.filteredCount || { shown: this.pointCount, total: this.pointCount };
   }

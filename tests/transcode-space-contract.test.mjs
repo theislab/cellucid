@@ -116,8 +116,8 @@ test('a refused file, a stopped pass and a full storage leave no directory', asy
   t.after(disk.cleanup);
   const { byteReaderOf } = counted();
   await assert.rejects(
-    TRANSCODERS.rds.transcode({ file: await fileOf('seurat5_noembedding.rds') }, { byteReaderOf, environment: disk.environment }),
-    { reason: 'no-embedding' }
+    TRANSCODERS.rds.transcode({ file: await fileOf('seurat5_bpcells.rds') }, { byteReaderOf, environment: disk.environment }),
+    { reason: 'external-matrix' }
   );
   assert.deepEqual(directories(disk.root), []);
 

@@ -2,64 +2,53 @@
 // one home each: `worker-contract.js` (the Worker's version, route inventory,
 // headers and callback fragment) and `utils/origin-allowlist.js` (the
 // ALLOWED_ORIGINS rule, its loopback hosts `utils/loopback.js`
-// `isSecureContextLoopbackHost`). The Worker bundles both; a
-// page module imports the first instead of keeping a copy. The copies that
-// cannot import are held to the shared answers here: the agent relay
-// (`relay/http.js`, its own Worker) and the classic head script that takes
-// the callback fragment out of the address before any module loads.
+// `isSecureContextLoopbackHost`). The Worker bundles them, and every page
+// module imports them: no module declares one again (a rule over the whole
+// tree). The one copy that cannot import is held to the shared answers here:
+// the agent relay (`relay/http.js`, its own Worker). The classic head script
+// that takes the callback fragment out of the address before any module loads
+// is run against the contract's fields in `auth-fragment-init-contract`.
 
 import assert from 'node:assert/strict';
-import { readdirSync, readFileSync, statSync } from 'node:fs';
-import path from 'node:path';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
 
 import worker from '../assets/js/app/community-annotations/_worker-code.js';
 import * as contract from '../assets/js/app/community-annotations/worker-contract.js';
-import { parseOriginAllowlist } from '../assets/js/utils/origin-allowlist.js';
-import { isSecureContextLoopbackHost } from '../assets/js/utils/loopback.js';
+import * as originAllowlist from '../assets/js/utils/origin-allowlist.js';
+import * as loopback from '../assets/js/utils/loopback.js';
 import * as relayHttp from '../relay/http.js';
+import { sourceFiles } from './helpers/source-files.mjs';
 import { withMockedFetch } from './helpers/worker-fetch.mjs';
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const { parseOriginAllowlist } = originAllowlist;
+const { isSecureContextLoopbackHost } = loopback;
 const ENV = Object.freeze({
   ALLOWED_ORIGINS: 'https://app.example',
   GITHUB_CLIENT_ID: 'client-id',
   GITHUB_CLIENT_SECRET: 'client-secret',
 });
-const SHARED_NAMES = Object.freeze([
-  'WORKER_SERVICE',
-  'WORKER_CONTRACT_VERSION',
-  'CAP_WORKER_CONTRACT_VERSION',
-  'WORKER_ENDPOINTS',
-  'AUTH_FLAG_PARAM',
-  'AUTH_TOKEN_PARAM',
-  'AUTH_TOKEN_EXPIRES_PARAM',
-  'AUTH_ERROR_PARAM',
+
+/**
+ * The shared modules, by their path from the repository's root, and the copies
+ * each may have: the relay is a Worker of its own that bundles nothing of the
+ * page's, so it keeps the loopback rule, held to the shared answers below.
+ */
+const HOMES = Object.freeze([
+  ['assets/js/app/community-annotations/worker-contract.js', contract, {}],
+  ['assets/js/utils/origin-allowlist.js', originAllowlist, {}],
+  ['assets/js/utils/loopback.js', loopback, { 'relay/http.js': ['isSecureContextLoopbackHost'] }],
 ]);
-const SHARED_FUNCTIONS = Object.freeze(['scrubAuthFragment', 'readFragmentParamName', 'isLoopbackHostname', 'isSecureContextLoopbackHost', 'parseAllowedOrigins']);
 
-function read(relative) {
-  return readFileSync(path.join(ROOT, relative), 'utf8');
-}
-
-function* sourceFiles(directory) {
-  for (const entry of readdirSync(path.join(ROOT, directory))) {
-    const relative = `${directory}/${entry}`;
-    if (statSync(path.join(ROOT, relative)).isDirectory()) yield* sourceFiles(relative);
-    else if (entry.endsWith('.js')) yield relative;
+/** For each of `names`, the source files that declare it themselves, at any depth (one pass over each file). */
+function declaring(sources, names) {
+  const alternatives = names.join('|');
+  const declaration = new RegExp(`\\b(?:(?:const|let|var)\\s+(${alternatives})\\s*=|function\\s*\\*?\\s*(${alternatives})\\s*\\()`, 'g');
+  const found = new Map(names.map(name => [name, new Set()]));
+  for (const source of sources) {
+    for (const match of source.text.matchAll(declaration)) found.get(match[1] ?? match[2]).add(source.file);
   }
-}
-
-function declaredCopies(text) {
-  const copies = [];
-  for (const name of SHARED_NAMES) {
-    if (new RegExp(`\\b(?:const|let|var)\\s+${name}\\s*=`).test(text)) copies.push(name);
-  }
-  for (const name of SHARED_FUNCTIONS) {
-    if (new RegExp(`\\bfunction\\s+${name}\\s*\\(`).test(text)) copies.push(name);
-  }
-  return copies;
+  return found;
 }
 
 test('the Worker answers with the shared version, identity and route inventory', async () => {
@@ -80,49 +69,21 @@ test('the Worker answers with the shared version, identity and route inventory',
   });
 });
 
-test('the Worker keeps no copy of what it shares', () => {
-  const source = read('assets/js/app/community-annotations/_worker-code.js');
-  assert.deepEqual(declaredCopies(source), []);
-  assert.match(source, /from '\.\/worker-contract\.js'/);
-  assert.match(source, /from '\.\.\/\.\.\/utils\/origin-allowlist\.js'/);
-});
-
-test('page modules take the Worker contract from worker-contract.js instead of copying it', () => {
-  const copies = {};
-  for (const directory of ['assets/js/app/community-annotations', 'assets/js/app/ui/modules/community-annotation']) {
-    for (const file of sourceFiles(directory)) {
-      if (file.endsWith('/worker-contract.js') || file.endsWith('/_worker-code.js')) continue;
-      const found = declaredCopies(read(file));
-      if (found.length !== 0) copies[file] = found;
+test('what the Worker and the page share is declared only in its home, anywhere in the app or the relay', () => {
+  const sources = ['assets/js', 'relay'].flatMap(folder => sourceFiles(folder, { enter: name => name !== 'vendor' })
+    .map(({ path, relative }) => ({ file: `${folder}/${relative}`, text: readFileSync(path, 'utf8') })));
+  const copies = [];
+  for (const [home, module, allowed] of HOMES) {
+    const names = Object.keys(module);
+    assert.ok(names.length > 0, `${home} exports what it shares`);
+    for (const [name, files] of declaring(sources, names)) {
+      assert.ok(files.has(home), `${home} declares ${name}`);
+      for (const file of files) {
+        if (file !== home && !allowed[file]?.includes(name)) copies.push(`${file} declares ${name} (import it from ${home})`);
+      }
     }
   }
-  assert.deepEqual(copies, {}, 'import these from app/community-annotations/worker-contract.js');
-});
-
-test('the operation headers a page module names are the Worker\'s', async () => {
-  for (const file of sourceFiles('assets/js/app/community-annotations')) {
-    const text = read(file);
-    for (const [name, value] of [
-      ['OPERATION_ID_HEADER', contract.OPERATION_ID_HEADER],
-      ['OPERATION_OUTCOME_HEADER', contract.OPERATION_OUTCOME_HEADER],
-    ]) {
-      const declared = new RegExp(`\\bconst\\s+${name}\\s*=\\s*'([^']*)'`).exec(text);
-      if (declared !== null) assert.equal(declared[1], value, `${file} ${name}`);
-    }
-  }
-});
-
-test('the head script takes out exactly the callback fragment\'s fields', () => {
-  const script = read('assets/js/app/ui/core/auth-fragment-init.js');
-  const literal = /\/\^#\(\?:\.\*&\)\?cellucid_github_\(\?:([a-z_|]+)\)=\//.exec(script);
-  assert.ok(literal, 'the head script names the fields in one pattern');
-  const named = literal[1].split('|').map(suffix => `cellucid_github_${suffix}`).sort();
-  assert.deepEqual(named, [
-    contract.AUTH_FLAG_PARAM,
-    contract.AUTH_TOKEN_PARAM,
-    contract.AUTH_TOKEN_EXPIRES_PARAM,
-    contract.AUTH_ERROR_PARAM,
-  ].sort());
+  assert.deepEqual(copies, []);
 });
 
 test('the agent relay\'s loopback hosts and ALLOWED_ORIGINS rule answer as the shared ones', () => {

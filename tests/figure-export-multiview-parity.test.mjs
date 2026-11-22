@@ -11,6 +11,7 @@ import { buildProvenanceDescription, buildProvenanceJson } from '../assets/js/ap
 import { assertFigureExportPayload } from '../assets/js/app/ui/modules/figure-export/figure-export-contract.js';
 import './helpers/figure-export-worker-in-process.mjs';
 import { colorsOf, visibleOf } from './helpers/category-state.mjs';
+import { xmlFaults } from './helpers/xml-well-formed.mjs';
 
 const IDENTITY = Float32Array.from([
   1, 0, 0, 0,
@@ -227,20 +228,6 @@ function occurrences(text, pattern) {
   return text.match(pattern)?.length ?? 0;
 }
 
-function assertSvgStartTagAttributesAreWellFormed(svg) {
-  const xmlName = '[A-Za-z_:][A-Za-z0-9_.:-]*';
-  const attribute =
-    `${xmlName}\\s*=\\s*(?:\"[^\"<]*\"|'[^'<]*')`;
-  const startTag = new RegExp(
-    `^<${xmlName}(?:\\s+${attribute})*\\s*\\/?>$`
-  );
-  const tags = svg.match(/<(?![!?/])[^>]+>/g) ?? [];
-  assert.ok(tags.length > 0);
-  for (const tag of tags) {
-    assert.match(tag, startTag, `malformed SVG start tag: ${tag}`);
-  }
-}
-
 test('legend-model equality is deep, key-order independent, and non-mutating', () => {
   const left = categoryLegend();
   const right = {
@@ -359,7 +346,7 @@ test('Times-family axes and legends remain well-formed escaped SVG attributes', 
   });
   const svg = await (await renderFigureToSvgBlob({ payload: exact })).text();
 
-  assertSvgStartTagAttributesAreWellFormed(svg);
+  assert.deepEqual(xmlFaults(svg), []);
   assert.match(
     svg,
     /font-family="&quot;Times New Roman&quot;, Times, serif"/

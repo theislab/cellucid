@@ -147,14 +147,17 @@ meta.to_csv(folder / "metadata.tsv", sep="\t", index=False)
 obs = meta.set_index("barcode")[["cell_type", "score"]]
 expected("kb", counts.T, genes, obs, {"X_umap": umap})
 
-# No embedding anywhere: refused.
+# No embedding anywhere: opens with an empty obsm, its cells and genes as scanpy reads them.
 folder = OUT / "noembedding"
 shutil.rmtree(folder, ignore_errors=True)
 folder.mkdir()
 write_mtx(folder / "matrix.mtx", counts, True)
 write_lines(folder / "features.tsv", zip(genes, symbols, types), True)
 write_lines(folder / "barcodes.tsv", [[b] for b in barcodes], True)
-(OUT / "noembedding.expected.json").write_text(json.dumps({"file": "noembedding", "outcome": "refuse", "reason": "no-embedding"}))
+adata = sc.read_10x_mtx(folder, var_names="gene_symbols", make_unique=False, gex_only=False)
+gex = [i for i, t in enumerate(types) if t == "Gene Expression"]
+expected("noembedding", adata.X, symbols, pd.DataFrame(index=barcodes), {},
+         {"varColumns": {"gene_ids": [genes[i] for i in gex], "feature_types": [types[i] for i in gex]}}, feature_types=types)
 
 # A symmetric matrix is not a count matrix: refused.
 folder = OUT / "symmetric"

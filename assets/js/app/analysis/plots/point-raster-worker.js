@@ -9,18 +9,23 @@
  * A disc's coverage of a pixel is measured on an 8 × 8 grid of samples, with
  * the disc's center taken at the middle of its 1/8-pixel cell.
  *
- * Request: `{id, vals, layout, xAxis, yAxis, horizontal, width, height, scale,
- * radius, rgb: [r, g, b], alpha}` for a box or violin, or `{id, kind:
- * 'scatter', xs, ys, colorIndex, palette, width, height, scale, radius}` for a
- * scatter trace's markers (point-layer.js); answer: `{id, blob, positions}`
- * (positions null for a scatter) or `{id, error}`.
+ * Requests (point-layer.js), each answered `{id, …}` or `{id, error}`:
+ * - a box or violin: `{id, vals, layout, xAxis, yAxis, horizontal, width,
+ *   height, scale, radius, rgb: [r, g, b], alpha}`, answered `{blob,
+ *   positions}`;
+ * - a scatter's markers from their values, which Plotly never holds:
+ *   `{id, kind: 'scatter', x, y, color, colorScale, rgb, alpha,
+ *   xAxis, yAxis, width, height, scale, radius}`, answered `{blob, index}`
+ *   (the hover's `hoverIndex`): each marker at Plotly's pixel
+ *   (`axisToPixels`) in Plotly's color of its value (`plotlyScaleColor`, or
+ *   `rgb`), at its alpha times `alpha`.
  *
  * @module plots/point-raster-worker
  */
 
 /* eslint-env worker */
 
-import { axisToPixels, layoutPoints } from './point-layout.js';
+import { axisToPixels, hoverIndex, layoutPoints, plotlyScaleColor } from './point-layout.js';
 
 const SUBPIXEL = 8;
 const SAMPLES = 8;
@@ -197,14 +202,48 @@ function rasterizeColoredPoints({ xs, ys, colorIndex, palette, width, height, sc
   return { width: w, height: h, pixels };
 }
 
+/**
+ * A scatter's markers from their values: laid out at Plotly's pixels,
+ * colored as Plotly colors them, drawn in order.
+ *
+ * @param {Object} request - `scatter` (module overview)
+ */
+function rasterizeValues({ x, y, color, colorScale, rgb, alpha, xAxis, yAxis, width, height, scale, radius }) {
+  const toX = axisToPixels(xAxis);
+  const toY = axisToPixels(yAxis);
+  const length = Math.min(x.length, y.length);
+  const xs = new Float64Array(length);
+  const ys = new Float64Array(length);
+  const colorIndex = new Uint32Array(length);
+  /** @type {number[][]} */
+  const palette = [];
+  const paletteOf = new Map();
+  for (let i = 0; i < length; i++) {
+    xs[i] = toX(x[i]);
+    ys[i] = toY(y[i]);
+    const [r, g, b, a] = color === null ? [...rgb, 1] : plotlyScaleColor(color[i], colorScale);
+    // One entry a color: its channels and its alpha in hundredths (tinycolor's), packed.
+    const key = ((r * 256 + g) * 256 + b) * 101 + Math.round(a * 100);
+    let at = paletteOf.get(key);
+    if (at === undefined) {
+      at = palette.length;
+      palette.push([r, g, b, a * alpha]);
+      paletteOf.set(key, at);
+    }
+    colorIndex[i] = at;
+  }
+  return { image: rasterizeColoredPoints({ xs, ys, colorIndex, palette, width, height, scale, radius }), index: hoverIndex(xs, ys, width, height) };
+}
+
 if (typeof self !== 'undefined' && typeof self.postMessage === 'function' && typeof window === 'undefined') {
   self.onmessage = async ({ data }) => {
     const { id } = data;
     try {
       let positions = null;
+      let index = null;
       let image;
       if (data.kind === 'scatter') {
-        image = rasterizeColoredPoints(data);
+        ({ image, index } = rasterizeValues(data));
       } else {
         const { vals, layout, xAxis, yAxis, horizontal } = data;
         positions = layoutPoints({ ...layout, vals });
@@ -222,7 +261,8 @@ if (typeof self !== 'undefined' && typeof self.postMessage === 'function' && typ
       const canvas = new OffscreenCanvas(width, height);
       canvas.getContext('2d').putImageData(new ImageData(pixels, width, height), 0, 0);
       const blob = await canvas.convertToBlob({ type: 'image/png' });
-      self.postMessage({ id, blob, positions }, positions === null ? [] : [positions.buffer]);
+      const moved = [...(positions === null ? [] : [positions.buffer]), ...(index === null ? [] : [index.starts.buffer, index.markers.buffer])];
+      self.postMessage({ id, blob, positions, index }, moved);
     } catch (error) {
       self.postMessage({ id, error: error instanceof Error ? error.message : String(error) });
     }

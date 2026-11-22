@@ -10,30 +10,37 @@
  * - **An analysis task** (`analysis/operations/worker-tasks.js`):
  *   one synchronous call on its payload, or on the genes its delivery brought
  *   (`takeDelivery`). A result's typed arrays are moved to the page, not
- *   copied.
+ *   copied. The tasks' code is loaded with the first one, and every task
+ *   waits on that one load, so they run in the order they came: a worker
+ *   that only runs kernels never loads it. A chain of runs ends its gang's
+ *   workers and starts new ones, so what a worker loads to start is paid by
+ *   every chain (from the sources, a module a request: measured, developer
+ *   doc 40).
  * - **A kernel run** (`KERNEL_RUN`): this worker is one member of a gang that
  *   runs a kernel program (`numerics/engine/member.js` `runMember`). While it
  *   runs it posts events of the run (`{requestId, event}`: progress), and it
  *   comes back to this worker's messages between units, so an analysis task
- *   sent to a member is answered while the kernel goes on. `KERNEL_RELEASE`
- *   lets go of what a chain of runs kept in this worker (its arena, on a page
- *   that shares no memory).
+ *   sent to a member is answered while the kernel goes on. What a chain of
+ *   runs keeps in this worker (its arena) is given back by ending the worker.
+ *   The run's program is loaded with the run (`loadProgram`): a worker loads
+ *   the programs it runs and no other.
  *
  * @module worker-pool/pool-worker
  */
 
 /* eslint-env worker */
 
-import { createWorkerTasks } from '../analysis/operations/worker-tasks.js';
-import { deliverToMember, releaseMember, runMember } from '../../numerics/engine/member.js';
-import { PROGRAMS } from '../../numerics/programs/index.js';
+import { deliverToMember, runMember } from '../../numerics/engine/member.js';
+import { loadProgram } from '../../numerics/programs/index.js';
 import { toWire } from '../../utils/error-wire.js';
-import { KERNEL_PASS, KERNEL_RELEASE, KERNEL_RUN } from './task-types.js';
+import { KERNEL_PASS, KERNEL_RUN } from './task-types.js';
 
 
 let workerId = null;
 
-const { runTask, takeDelivery } = createWorkerTasks();
+/** This worker's analysis tasks, loaded with the first one (module overview). @type {Promise<{runTask: Function, takeDelivery: Function}>|null} */
+let tasks = null;
+const tasksOf = () => (tasks ??= import('../analysis/operations/worker-tasks.js').then(({ createWorkerTasks }) => createWorkerTasks()));
 
 /**
  * The buffers of a result's typed arrays. Every result array is created for
@@ -96,28 +103,27 @@ self.onmessage = function(e) {
     return;
   }
   if (type === KERNEL_RUN) {
-    runMember(payload, { programs: PROGRAMS, post: (event, transfer = []) => self.postMessage({ requestId, event }, transfer) }).then(
+    runMember(payload, { load: loadProgram, post: (event, transfer = []) => self.postMessage({ requestId, event }, transfer) }).then(
       result => self.postMessage({ requestId, success: true, result }),
       error => self.postMessage({ requestId, success: false, error: toWire(error) })
     );
     return;
   }
-  if (type === KERNEL_RELEASE) {
-    answer(requestId, () => ({ released: releaseMember(payload.chain) }));
-    return;
-  }
 
-  if (payload !== null && typeof payload === 'object' && payload.delivery !== undefined) {
-    // The task's genes come over its run's route: it runs once they are
-    // here, or answers `lost` when they went to the worker this one replaced.
-    const { delivery, ...rest } = payload;
-    takeDelivery(delivery).then(
-      delivered => answer(requestId, () => (delivered === null ? { lost: true } : runTask(type, { ...rest, ...delivered }))),
-      error => self.postMessage({ requestId, success: false, error: toWire(error) })
-    );
-    return;
-  }
-  answer(requestId, () => runTask(type, payload));
+  const failed = error => self.postMessage({ requestId, success: false, error: toWire(error) });
+  tasksOf().then(({ runTask, takeDelivery }) => {
+    if (payload !== null && typeof payload === 'object' && payload.delivery !== undefined) {
+      // The task's genes come over its run's route: it runs once they are
+      // here, or answers `lost` when they went to the worker this one replaced.
+      const { delivery, ...rest } = payload;
+      takeDelivery(delivery).then(
+        delivered => answer(requestId, () => (delivered === null ? { lost: true } : runTask(type, { ...rest, ...delivered }))),
+        failed
+      );
+      return;
+    }
+    answer(requestId, () => runTask(type, payload));
+  }, failed);
 };
 
 // ============================================================================

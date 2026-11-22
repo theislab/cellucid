@@ -26,7 +26,7 @@ import {
   fetchOrcidPerson,
 } from '../../../community-annotations/orcid-client.js';
 import { el, hasAtLeastUnicodeCodePoints } from './dom.js';
-import { createDomId } from '../../components/dom-id.js';
+import { createDomId } from '../../../utils/dom-id.js';
 import { createInfoTip } from '../../components/controls.js';
 import { runExactCleanup } from './cleanup.js';
 import { removeOwningCommunityModal } from './modal-shell.js';

@@ -15,8 +15,8 @@ import {
   DEFAULT_COLORMAP_ID,
   getCssStopsForColormap
 } from '../../../data/palettes.js';
-import { NEUTRAL_GRAY_UINT8 } from '../core/constants.js';
-import { requireCategoryCodesInInventory } from './category-codes.js';
+import { NEUTRAL_GRAY_UINT8 } from '../../../rendering/neutral-gray.js';
+import { requireCategoryCodesInInventory } from '../../../data/category-codes.js';
 import { checkCategoryState, labelsChecked, markLabelsChecked } from '../../utils/category-state.js';
 import {
   computeCentroidsForDimension,
@@ -677,9 +677,11 @@ export class DataStateColorMethods {
     await prepareCategoryTotals(codes, field.categories.length, slices);
     if (this._datasetGeneration !== generation || field.codes !== codes) return;
 
+    // A view that shows no layout has no centroid to prepare.
     const layoutKey = this.getViewLayoutKey(this.activeViewId);
     const centroidsByLayout = field.centroidsByLayout;
     if (
+      layoutKey === null ||
       !(centroidsByLayout instanceof Map) ||
       centroidsByLayout.has(layoutKey) ||
       field._isUserDefined === true ||
@@ -707,7 +709,15 @@ export class DataStateColorMethods {
     field._normalizedLayouts.add(layoutKey);
   }
 
-  /** @this {import('../core/data-state.js').DataState} */
+  /**
+   * Build a category field's centroids for the layout a view shows, as the
+   * active centroids. A view that shows no layout (`layoutKey` null) has no
+   * centroid: the active ones are cleared.
+   *
+   * @this {import('../core/data-state.js').DataState}
+   * @param {object} field
+   * @param {{viewId: string, layoutKey: string|null}} options
+   */
   buildCentroidsForField(field, options) {
     requireCategoryField(field);
     if (
@@ -717,12 +727,16 @@ export class DataStateColorMethods {
       || Object.keys(options).sort().join(',') !== 'layoutKey,viewId'
       || typeof options.viewId !== 'string'
       || options.viewId.length === 0
-      || typeof options.layoutKey !== 'string'
-      || options.layoutKey.length === 0
+      || (options.layoutKey !== null
+        && (typeof options.layoutKey !== 'string' || options.layoutKey.length === 0))
     ) {
       throw new TypeError(
-        'Centroid construction requires exactly one nonempty viewId and layoutKey.'
+        'Centroid construction requires exactly one nonempty viewId and a nonempty layoutKey or null.'
       );
+    }
+    if (options.layoutKey === null) {
+      this.clearCentroids();
+      return;
     }
     if (
       !this.dimensionManager

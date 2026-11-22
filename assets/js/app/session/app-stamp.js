@@ -25,7 +25,7 @@ import { sha256Hex } from '../../utils/sha256.js';
 import { OUTSIDE_CHANGE_TYPE } from '../history/model.js';
 
 /** `value` with every object's keys sorted, recursively (lists keep their order). */
-export function sortedKeys(value) {
+function sortedKeys(value) {
   if (Array.isArray(value)) return value.map(sortedKeys);
   if (value !== null && typeof value === 'object') {
     return Object.fromEntries(Object.keys(value).sort().map(key => [key, sortedKeys(value[key])]));
@@ -47,7 +47,7 @@ function textDigest(text) {
 }
 
 /** The SHA-256 of a catalog's canonical text (once per catalog). */
-export function catalogDigest(catalog) {
+function catalogDigest(catalog) {
   if (!catalogDigests.has(catalog)) catalogDigests.set(catalog, textDigest(canonicalCatalogText(catalog)));
   return catalogDigests.get(catalog);
 }
@@ -133,31 +133,36 @@ export async function actionStamps(steps, catalog) {
 }
 
 /**
- * The action types of a file this catalog cannot replay as recorded, each
- * with the sentence the history shows for its steps: a type this catalog
- * lacks or the writer did not stamp at the step's version; a version newer
- * than this catalog's; the version this catalog is at, with another
- * parameters shape. An older version is upgraded by a replay
- * (`upgradeParams`). Changes made outside an action are skipped by a replay
- * and never listed.
+ * Which steps of a saved history this catalogue cannot replay as recorded,
+ * from what wrote it (`stamps`: a session file's `app` and `actions`; a saved
+ * state of this browser names no action stamps), each with the sentence the
+ * history says of it: a type this catalog lacks, or the file did not stamp
+ * at the step's version; a version newer than this catalog's; the version
+ * this catalog is at, with another parameters shape. An older version is
+ * upgraded by a replay (`upgradeParams`). A squashed step and a change made
+ * outside an action name no action and are never named.
  *
- * @param {{app: {version: string}, actions: Array<{type: string, version: number, params: string|null}>}} manifest
- * @param {Iterable<{kind?: string, type: string|null, v: number|null}>} steps
+ * @param {{app: {version: string}, actions: Array<{type: string, version: number, params: string|null}>|null}} stamps
  * @param {{has: Function, get: Function}} catalog
- * @returns {Promise<Map<string, string>>}
+ * @returns {Promise<(step: {type: string|null, v: number|null}) => string|null>}
  */
-export async function foreignActions(manifest, steps, catalog) {
-  const stamped = new Map(manifest.actions.map(stamp => [`${stamp.type}\u0000${stamp.version}`, stamp.params]));
-  const other = `Recorded with another version (${manifest.app.version}): shown, not replayable.`;
-  const newer = `Recorded with a newer Cellucid (${manifest.app.version}): shown, not replayable.`;
-  const out = new Map();
-  for (const { type, v } of steps) {
-    if (type === null || type === OUTSIDE_CHANGE_TYPE || out.has(type) || v === null) continue;
-    const key = `${type}\u0000${v}`;
-    const definition = catalog.has(type) ? catalog.get(type) : null;
-    if (definition !== null && v > definition.version) out.set(type, newer);
-    else if (definition === null || !stamped.has(key)) out.set(type, other);
-    else if (v === definition.version && stamped.get(key) !== await paramsDigest(definition)) out.set(type, other);
+export async function foreignActions(stamps, catalog) {
+  const stamped = stamps.actions === null ? null : new Map(stamps.actions.map(stamp => [`${stamp.type}\u0000${stamp.version}`, stamp.params]));
+  // This catalog's parameter shape of each action the file stamps at the version this catalog is at.
+  const shapes = new Map();
+  for (const stamp of stamps.actions ?? []) {
+    if (catalog.has(stamp.type) && catalog.get(stamp.type).version === stamp.version) shapes.set(stamp.type, await paramsDigest(catalog.get(stamp.type)));
   }
-  return out;
+  const other = `Recorded with another version (${stamps.app.version}): shown, not replayable.`;
+  const newer = `Recorded with a newer Cellucid (${stamps.app.version}): shown, not replayable.`;
+  return ({ type, v }) => {
+    if (type === null || type === OUTSIDE_CHANGE_TYPE || v === null) return null;
+    const definition = catalog.has(type) ? catalog.get(type) : null;
+    if (definition !== null && v > definition.version) return newer;
+    if (definition === null) return other;
+    if (stamped === null) return null;
+    const key = `${type}\u0000${v}`;
+    if (!stamped.has(key)) return other;
+    return v === definition.version && stamped.get(key) !== shapes.get(type) ? other : null;
+  };
 }

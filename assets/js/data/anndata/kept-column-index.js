@@ -51,7 +51,7 @@
  * - its column starts and per-gene checksums match their own CRC-32s, the
  *   column starts rise to its entry count;
  * - the file's version: runs are filed under the identity this opening
- *   established from the file's source (`data/sources/identity.js` `persistsAcrossVisits`:
+ *   established from the file's source (`formats/io/identity.js` `persistsAcrossVisits`:
  *   a content name, or a size with a modification time or strong ETag),
  *   and opening a file removes what is kept of its other versions
  *   (`space.js` `forgetOtherVersions`).
@@ -89,7 +89,8 @@ import { PieceChecksums, checksumOf, matchesChecksum } from '../../formats/io/pa
 import { findKeptStores, forgetKeptCopy, openTranscodeSpace } from './transcode/space.js';
 import { OPTIONAL_COPY_RANK, makeRoom } from '../kept/room.js';
 import { identityDigest, keptAbout } from './transcode/kept-format.js';
-import { allocateTypedArray, copyTypedArray } from '../sparse-column-index.js';
+import { allocateTypedArray, copyTypedArray } from '../../utils/large-arrays.js';
+import { INDEX_SLICE_MS } from '../sparse-column-index.js';
 
 /** Element types of a kept array, by its manifest's name. */
 const TYPES = Object.freeze({ f64: Float64Array, u32: Uint32Array, f32: Float32Array });
@@ -384,6 +385,21 @@ async function checkedRun(candidate, { nRows, fileRows, pointers, storeOrder, la
 }
 
 /**
+ * The bytes of the first piece a run is kept in (a scheduling choice: the
+ * pieces after it are sized by what it took, `keepRun`).
+ */
+const KEPT_FIRST_PIECE_BYTES = 1 << 20;
+
+/** `bytes` a piece at a time, each of the bytes `nextBytes()` answers as it is asked for (at least one). */
+function* slicedBytes(bytes, nextBytes) {
+  for (let at = 0; at < bytes.length;) {
+    const end = Math.min(bytes.length, at + Math.max(1, nextBytes()));
+    yield bytes.subarray(at, end);
+    at = end;
+  }
+}
+
+/**
  * The CRC-32 of each gene's piece of one array stored a gene after another,
  * as its bytes stream past a piece at a time: gene `c` is elements
  * `[elementStart(c), elementStart(c + 1))`.
@@ -395,8 +411,10 @@ function geneChecks(elementStart, nCols, bytesPerElement) {
 /**
  * Keep one run of a built index (`RowMajorColumnIndex` `onBuilt`): its
  * store's arrays with a CRC-32 per gene of each per-gene array, its file
- * rows and row pointers, under `group`, a piece at a time with the
- * reader's other work between pieces. An optional copy: it makes room only
+ * rows and row pointers, under `group`, in parts of a few milliseconds'
+ * work each (`INDEX_SLICE_MS`), awaiting `yieldControl` between them
+ * (the reader's: until no computation's request and no extraction the page
+ * waits for runs). An optional copy: it makes room only
  * from other kept index runs (`space.js` `optional`), and when the browser
  * refuses a write for its quota it removes more of them and tries again,
  * while that frees anything. Resolves to its directory once it is kept
@@ -458,15 +476,27 @@ async function keepOnce(group, { start, fileRows, storeOrder = false, rowPointer
     return { kept: false, full: false, written: 0 };
   }
   let written = 0;
+  // The bytes of one piece, measured so that making it, its checksums and
+  // its write take about `INDEX_SLICE_MS` of this thread (the first piece's
+  // size is a scheduling choice): a read someone waits for meanwhile waits
+  // for one piece at most.
+  let pieceBytes = KEPT_FIRST_PIECE_BYTES;
   try {
     const arrays = {};
     const put = async (name, type, length, pieces, { checks = null, whole = false } = {}) => {
       let region = null;
       let crc = 0;
-      for (const piece of pieces) {
+      const made = pieces[Symbol.iterator]();
+      for (;;) {
+        const started = performance.now();
+        const next = made.next();
+        if (next.done) break;
+        const piece = next.value;
         checks?.add(piece);
         if (whole) crc = checksumOf(piece, crc);
         const placed = await space.put(piece);
+        const elapsed = performance.now() - started;
+        if (elapsed > 0) pieceBytes = Math.max(1, Math.round(piece.length * INDEX_SLICE_MS / elapsed));
         written += piece.length;
         if (region === null) region = { ...placed };
         else if (placed.store !== region.store || placed.offset !== region.offset + region.byteLength) throw new Error('A kept array must be one region.');
@@ -481,12 +511,13 @@ async function keepOnce(group, { start, fileRows, storeOrder = false, rowPointer
     for (const array of parts.arrays) {
       const perGene = PER_GENE.includes(array.name);
       const checks = perGene ? geneChecks(elementStart, parts.nCols, TYPES[array.type].BYTES_PER_ELEMENT) : null;
-      await put(array.name, array.type, array.length, array.pieces(), { checks, whole: READ_WHOLE.includes(array.name) });
+      await put(array.name, array.type, array.length, array.pieces(() => pieceBytes), { checks, whole: READ_WHOLE.includes(array.name) });
       if (perGene) pending.push({ name: `${array.name}Checks`, checks: checks.finish() });
     }
-    for (const { name, checks } of pending) await put(name, 'u32', checks.length, [bytesOf(checks)], { whole: true });
-    if (rowPointers !== null) await put('rowPointers', 'f64', rowPointers.length, [bytesOf(rowPointers)]);
-    if (fileRows !== null) await put('fileRows', 'u32', fileRows.length, [bytesOf(fileRows)]);
+    const inPieces = array => slicedBytes(bytesOf(array), () => pieceBytes);
+    for (const { name, checks } of pending) await put(name, 'u32', checks.length, inPieces(checks), { whole: true });
+    if (rowPointers !== null) await put('rowPointers', 'f64', rowPointers.length, inPieces(rowPointers));
+    if (fileRows !== null) await put('fileRows', 'u32', fileRows.length, inPieces(fileRows));
     else arrays.fileRows = { type: 'u32', length: 0, region: { store: 'd.bin', offset: 0, byteLength: 0 } };
     await space.finish({
       kind: 'column-index',

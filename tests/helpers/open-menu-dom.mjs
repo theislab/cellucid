@@ -13,17 +13,22 @@ function createFakeDocument() {
   };
 }
 
-function createElement(ownerDocument) {
+/** `hidden`: the menu waits hidden; its button and items are shown. */
+function createElement(ownerDocument, { hidden = false } = {}) {
   const listeners = new Map();
   return {
     disabled: false,
-    hidden: true,
+    hidden,
     ownerDocument,
     listeners,
     addEventListener(type, listener) {
       listeners.set(type, listener);
     },
     setAttribute() {},
+    getAttribute() {
+      return null;
+    },
+    scrollIntoView() {},
     contains(node) {
       return node === this;
     },
@@ -56,7 +61,7 @@ export function createOpenMenuDom({ fileInput = createInput(), folderInput = cre
   const ownerDocument = createFakeDocument();
   return {
     userDataOpenBtn: createElement(ownerDocument),
-    userDataOpenMenu: createElement(ownerDocument),
+    userDataOpenMenu: createElement(ownerDocument, { hidden: true }),
     userDataFileItem: createElement(ownerDocument),
     userDataFolderItem: createElement(ownerDocument),
     userDataFileInput: fileInput,

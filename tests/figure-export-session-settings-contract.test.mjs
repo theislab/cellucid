@@ -1,5 +1,5 @@
 /**
- * The figure-export settings a session records (`utils/session-settings.js`):
+ * The figure-export settings a session records (`app/exports/figure/session-settings.js`):
  * one exact, versioned plain object, read strictly, with no derived values.
  */
 import assert from 'node:assert/strict';
@@ -10,7 +10,7 @@ import {
   FIGURE_EXPORT_SESSION_SETTINGS_VERSION,
   FIGURE_EXPORT_SETTING_RANGES,
   trackCommittedNumber,
-} from '../assets/js/app/ui/modules/figure-export/utils/session-settings.js';
+} from '../assets/js/app/exports/figure/session-settings.js';
 
 function settings(overrides = {}) {
   return {
@@ -189,7 +189,7 @@ test('decimal controls track the same way, and a value never valid is an error',
 test('every setting of the record is a parameter of figure-export.set, in its snake_case name', async () => {
   const {
     FIGURE_EXPORT_PARAMS, figureExportParamsOf, figureExportSettingsOf,
-  } = await import('../assets/js/app/ui/modules/figure-export/utils/session-settings.js');
+  } = await import('../assets/js/app/exports/figure/session-settings.js');
   const { schemaProblem } = await import('../assets/js/app/actions/schema.js');
   const { getActionCatalog } = await import('../assets/js/app/actions/index.js');
   const record = settings();
@@ -216,7 +216,7 @@ test('every setting of the record is a parameter of figure-export.set, in its sn
   assert.equal(schemaProblem(FIGURE_EXPORT_PARAMS, { frame: 'cells' }), null);
   assert.notEqual(schemaProblem(FIGURE_EXPORT_PARAMS, { frame: 'view' }), null);
   assert.equal(definition.describe({ frame: 'cells' }, null), 'Figure export: frame fitted to the cells');
-  const { FIGURE_EXPORT_SETTINGS } = await import('../assets/js/app/ui/modules/figure-export/utils/session-settings.js');
+  const { FIGURE_EXPORT_SETTINGS } = await import('../assets/js/app/exports/figure/session-settings.js');
   assert.equal(getActionCatalog().get('figure-export.get').result, FIGURE_EXPORT_SETTINGS);
   assert.equal(schemaProblem(FIGURE_EXPORT_SETTINGS, params), null);
   assert.notEqual(schemaProblem(FIGURE_EXPORT_SETTINGS, { ...params, frame: 'cells' }), null, 'a setting read back is never "cells"');
@@ -243,7 +243,7 @@ test('every setting of the record is a parameter of figure-export.set, in its sn
 });
 
 test('what changed between two records, settings that change together carried together', async () => {
-  const { changedFigureExportSettings } = await import('../assets/js/app/ui/modules/figure-export/utils/session-settings.js');
+  const { changedFigureExportSettings } = await import('../assets/js/app/exports/figure/session-settings.js');
   const before = settings();
   assert.deepEqual(changedFigureExportSettings(before, settings()), {});
   assert.deepEqual(changedFigureExportSettings(before, settings({ width: 89, sizePreset: 'single-column' })), { sizePreset: 'single-column', width: 89 });
@@ -262,7 +262,7 @@ test('what changed between two records, settings that change together carried to
 });
 
 test('a saved record is read one setting at a time: a record of another version refused whole, a refused value kept as shown, never failing the others', async () => {
-  const { readSavedFigureExportSettings } = await import('../assets/js/app/ui/modules/figure-export/utils/session-settings.js');
+  const { readSavedFigureExportSettings } = await import('../assets/js/app/exports/figure/session-settings.js');
   const current = settings({ width: 80, svgStrategy: 'hybrid' });
   // A record of any other version (or none) is refused whole and said once: the panel keeps its settings.
   for (const version of [1, 2, 4, undefined, '3']) {

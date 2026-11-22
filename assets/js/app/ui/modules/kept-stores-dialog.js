@@ -61,10 +61,10 @@ import { countDecoderDecisions, forgetDecoderDecisions } from '../../../formats/
 import { listSavedStates, onSavedStatesChange, removeSavedStates } from '../../history/autosave.js';
 import { listLocalFiles, localHandlesAvailable, onLocalFilesChange } from '../../library/local-file-handles.js';
 import { forgetMyDatasets, listMyDatasets, onMyDatasetsChange } from '../../library/my-datasets.js';
-import { PLACES } from '../place-names.js';
-import { formatAgo, savedStateWords } from './state/model.js';
+import { PLACES } from '../../../words/place-names.js';
+import { savedStateWords } from './state/model.js';
 import { describeSubsampleMethod } from '../../../data/subsample.js';
-import { formatBytes, formatCountOf, formatDuration } from '../../../utils/format-units.js';
+import { formatBytes, formatCountOf, formatDuration, formatAgo } from '../../../utils/format-units.js';
 import { createButton, createDisclosure, createSelectItem, renderFactList } from '../components/controls.js';
 import { wireAppDialog } from '../components/app-dialog.js';
 import { ActionRefused } from '../../actions/dispatcher.js';
@@ -134,7 +134,7 @@ export function describeKeptItem(item, now = Date.now()) {
   return {
     name: describeKeptKind(item),
     size: formatBytes(item.bytes),
-    // How long ago, in the words every list of the app uses (`state/model.js` `formatAgo`).
+    // How long ago, in the words every list of the app uses (`utils/format-units.js` `formatAgo`).
     meta: [item.used > 0 ? `used ${formatAgo(item.used, now).long}` : '', held, saves].filter(Boolean).join(' · ') || 'not used yet',
     removable: item.held === 'none',
   };

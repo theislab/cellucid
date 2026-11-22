@@ -39,9 +39,9 @@
  */
 
 import { formatCountOf } from '../../utils/format-units.js';
-import { defineProgram } from '../program.js';
+import { AGAIN, defineProgram } from '../program.js';
 import { below, draw, key3 } from '../rng.js';
-import { EXACT_BLOCK, EXACT_CALL_DISTANCES, FINITE_PHASE, NEIGHBOR_EXACT, exampleLatent, nonePointer, rowUnitOf, rowsOf } from './neighbor-exact.js';
+import { EXACT_BLOCK, EXACT_CALL_DISTANCES, FINITE_PHASE, NEIGHBOR_EXACT, exampleLatent, nonePointer, rowUnitOf, unitRowEnd, unitRowFirst } from './neighbor-exact.js';
 
 /** Trees built and merged into the lists at a time: what the forest holds in memory, whatever the tree count. */
 const TREE_BATCH = 16;
@@ -129,51 +129,52 @@ function refuse(words) {
   throw new RangeError(`Program 'neighbor-search': ${words}`);
 }
 
-/**
- * The rows of row unit `u` among the first `m`.
- *
- * @returns {[number, number]}
- */
-const rowsUnder = (S, u, m) => [Math.min(m, u * S.rowUnit), Math.min(m, (u + 1) * S.rowUnit)];
+/** The first reverse range `u` holds. @param {{n: number}} S @param {number} u */
+const reverseFirst = (S, u) => Math.floor((u * S.n) / REVERSE_RANGES);
 
 /**
- * The rows `[from, to)` of reverse range `u`.
- *
- * @returns {[number, number]}
+ * Tell `into` that a unit writes row unit `u`'s rows of the lists of snapshot
+ * `s` (0 or 1): their entries, distances and flags, `kappa` a row (or of
+ * the forest's batch, `perm` and `leafOf`, a column `u` of each row: `batch`).
  */
-const reverseRowsOf = (S, u) => [Math.floor((u * S.n) / REVERSE_RANGES), Math.floor(((u + 1) * S.n) / REVERSE_RANGES)];
+function writeSnapshot(into, S, s, u) {
+  const from = unitRowFirst(S, u) * S.kappa;
+  const to = unitRowEnd(S, u) * S.kappa;
+  into.write(s === 0 ? 'indices0' : 'indices1', from, to);
+  into.write(s === 0 ? 'distances0' : 'distances1', from, to);
+  into.write(s === 0 ? 'flags0' : 'flags1', from, to);
+}
+
+/** Where a node of a tree's top levels lies in `top` (its first cell, past its last, its key): the root at 0, node i's children at 2i + 1 and 2i + 2. */
+const TOP_NODES = 2 ** (TREE_TOP_LEVELS + 1) - 1;
+
+/** The first node of the top levels' last, whose subtrees `tree_build` makes: `ORDER_SUBTREES` of them from here. */
+const TOP_LEAVES = ORDER_SUBTREES - 1;
 
 /**
- * The same rows of several buffers of `width` elements a row, as a unit's writes.
- *
- * @param {string[]} names
- * @param {[number, number]} rows
- * @param {number} width
- * @returns {Array<[string, number, number]>}
+ * Level `level` of a tree's top levels over tree `tree` of `perm` split,
+ * node by node in the order of their cells, into the level under it, in the
+ * scratch `top` (`TOP_NODES`): a node small enough to be a leaf is whole in
+ * its first child. Whoever builds the subtrees (`tree_build`) gets the tree
+ * one call would have built: a node draws under its own key, whatever the
+ * order the nodes are split in.
  */
-const rowWrites = (names, [from, to], width) => names.map(name => [name, from * width, to * width]);
-
-/**
- * A tree's top levels over the cells `[0, m)` of tree `tree` of `perm`: one
- * level a step, a checkpoint after each. Answers the nodes under them, in
- * the order of their cells: `{ lo, hi, key }`, a node that was small enough
- * to be a leaf whole in its first child. Whoever builds the subtrees
- * (`tree_build`) gets the tree one call would have built: a node draws under
- * its own key, whatever the order the nodes are split in.
- */
-function* topLevels(c, perm, tree, m, rootKey) {
+function splitLevel(c, perm, tree, level) {
   const { n, d, leafSize } = c.S;
-  let nodes = [{ lo: 0, hi: m, key: rootKey }];
-  for (let level = 0; level < TREE_TOP_LEVELS; level++) {
-    const under = [];
-    for (const { lo, hi, key } of nodes) {
-      const mid = hi - lo > leafSize ? lo + c.x.tree_split(c.at.latent, d, perm, tree, n, lo, hi, key, c.at.vector) : hi;
-      under.push({ lo, hi: mid, key: c.x.tree_child_key(key, 0) }, { lo: mid, hi, key: c.x.tree_child_key(key, 1) });
-    }
-    nodes = under;
-    yield;
+  const { top } = c.v;
+  for (let node = 2 ** level - 1; node < 2 ** (level + 1) - 1; node++) {
+    const lo = top[3 * node];
+    const hi = top[3 * node + 1];
+    const key = top[3 * node + 2];
+    const mid = hi - lo > leafSize ? lo + c.x.tree_split(c.at.latent, d, perm, tree, n, lo, hi, key, c.at.vector) : hi;
+    const left = 3 * (2 * node + 1);
+    top[left] = lo;
+    top[left + 1] = mid;
+    top[left + 2] = c.x.tree_child_key(key, 0);
+    top[left + 3] = mid;
+    top[left + 4] = hi;
+    top[left + 5] = c.x.tree_child_key(key, 1);
   }
-  return nodes;
 }
 
 /**
@@ -182,16 +183,47 @@ function* topLevels(c, perm, tree, m, rootKey) {
  * the cell has none): the mean and the 1st percentile of the recalls, how
  * many cells were sampled, and the mean and the largest of the distance
  * ratios.
+ *
+ * The recalls are taken in ascending order, as a sorted copy holds them,
+ * without one (a merge has no scratch, and an array made here would be
+ * garbage on every member): each distinct value in turn, with the cells that
+ * hold it, its share of the mean added once a cell. A recall is the share of
+ * a cell's `k` true neighbours its row holds, so there are at most `k + 1`
+ * values to walk.
  */
 function mergeSample(parts, units, out) {
-  const recalls = parts.filter((value, at) => at % 2 === 0 && value >= 0).sort();
-  const ratios = parts.filter((value, at) => at % 2 === 1 && value >= 0);
-  const meanOf = values => values.reduce((sum, value) => sum + value, 0) / values.length;
-  out[0] = recalls.length > 0 ? meanOf(recalls) : 1;
-  out[1] = recalls.length > 0 ? recalls[Math.floor(recalls.length / 100)] : 1;
-  out[2] = recalls.length;
-  out[3] = ratios.length > 0 ? meanOf(ratios) : 1;
-  out[4] = ratios.reduce((most, value) => Math.max(most, value), 1);
+  let recalls = 0;
+  let ratios = 0;
+  let ratioSum = 0;
+  let ratioMost = 1;
+  for (let at = 0; at < parts.length; at += 2) {
+    if (parts[at] >= 0) recalls++;
+    const ratio = parts[at + 1];
+    if (ratio >= 0) {
+      ratios++;
+      ratioSum += ratio;
+      ratioMost = Math.max(ratioMost, ratio);
+    }
+  }
+  const rank = Math.floor(recalls / 100);
+  let recallSum = 0;
+  let percentile = 1;
+  let below = -Infinity;
+  for (let seen = 0; seen < recalls;) {
+    let value = Infinity;
+    for (let at = 0; at < parts.length; at += 2) if (parts[at] >= 0 && parts[at] > below && parts[at] < value) value = parts[at];
+    let cells = 0;
+    for (let at = 0; at < parts.length; at += 2) if (parts[at] === value) cells++;
+    if (seen <= rank && rank < seen + cells) percentile = value;
+    for (let cell = 0; cell < cells; cell++) recallSum += value;
+    seen += cells;
+    below = value;
+  }
+  out[0] = recalls > 0 ? recallSum / recalls : 1;
+  out[1] = percentile;
+  out[2] = recalls;
+  out[3] = ratios > 0 ? ratioSum / ratios : 1;
+  out[4] = ratioMost;
 }
 
 export const NEIGHBOR_SEARCH = defineProgram({
@@ -256,6 +288,8 @@ export const NEIGHBOR_SEARCH = defineProgram({
     generalF: { type: 'u8', length: 2 * S.kappa, role: 'scratch' },
     vector: { type: 'f32', length: S.d, role: 'scratch' },
     stack: { type: 'i32', length: 96, role: 'scratch' },
+    // A tree's top levels as they are split (`splitLevel`).
+    top: { type: 'f64', length: 3 * TOP_NODES, role: 'scratch' },
     reverseCount: { type: 'i32', length: S.reverseRows, role: 'scratch' },
     reverseD: { type: 'f32', length: S.reverseRows * S.kappa, role: 'scratch' },
     result: { type: 'f64', length: 2, role: 'scratch' },
@@ -274,27 +308,38 @@ export const NEIGHBOR_SEARCH = defineProgram({
     // levels. Answers where each of the subtrees under them starts, and the end of the last.
     orderTop: {
       units: () => 1,
-      writes: S => [['pi', 0, S.n]],
+      scratch: ['top', 'vector'],
+      sends: (S, b) => b.pi,
+      writes: (S, a, u, P, into) => into.write('pi', 0, S.n),
       partial: ORDER_SUBTREES + 1,
-      *run(c, u, [m]) {
+      // A level of the tree a step.
+      run(c, u, a) {
+        const m = a[0];
         const { n, seed } = c.S;
-        const { pi, finite } = c.v;
-        let at = 0;
-        for (let i = 0; i < n; i++) if (finite[i] === 1) pi[at++] = i;
-        for (let i = 0; i < n; i++) if (finite[i] === 0) pi[at++] = i;
-        const nodes = yield* topLevels(c, c.at.pi, 0, m, key3(seed, DRAWS.orderTree, 0));
-        nodes.forEach(({ lo }, subtree) => {
-          c.part[subtree] = lo;
-        });
+        const { pi, finite, top } = c.v;
+        if (c.step === 0) {
+          let at = 0;
+          for (let i = 0; i < n; i++) if (finite[i] === 1) pi[at++] = i;
+          for (let i = 0; i < n; i++) if (finite[i] === 0) pi[at++] = i;
+          top[0] = 0;
+          top[1] = m;
+          top[2] = key3(seed, DRAWS.orderTree, 0);
+        }
+        splitLevel(c, c.at.pi, 0, c.step);
+        if (c.step < TREE_TOP_LEVELS - 1) return AGAIN;
+        for (let subtree = 0; subtree < ORDER_SUBTREES; subtree++) c.part[subtree] = top[3 * (TOP_LEAVES + subtree)];
         c.part[ORDER_SUBTREES] = m;
+        return undefined;
       },
     },
 
     // One subtree of the order tree: its range of the order, as the call's arguments name it.
     orderSub: {
       units: () => ORDER_SUBTREES,
+      scratch: ['stack', 'vector'],
+      sends: (S, b) => b.pi,
       weight: (S, cuts, u) => cuts[u + 1] - cuts[u],
-      writes: (S, cuts, u) => [['pi', cuts[u], cuts[u + 1]]],
+      writes: (S, cuts, u, P, into) => into.write('pi', cuts[u], cuts[u + 1]),
       run(c, u, cuts) {
         const { n, d, leafSize, seed } = c.S;
         // The subtree's key, by its path from the root: a node's key does not depend on who splits it.
@@ -306,7 +351,12 @@ export const NEIGHBOR_SEARCH = defineProgram({
 
     permute: {
       units: () => 1,
-      writes: S => [['latent', 0, S.n * S.d], ['pi', 0, S.n]],
+      scratch: ['vector'],
+      sends: (S, b) => b.latent + b.pi,
+      writes: (S, a, u, P, into) => {
+        into.write('latent', 0, S.n * S.d);
+        into.write('pi', 0, S.n);
+      },
       run(c) {
         c.x.permute_rows(c.at.latent, c.S.n, c.S.d, c.at.pi, c.at.vector);
       },
@@ -315,95 +365,140 @@ export const NEIGHBOR_SEARCH = defineProgram({
     // A batch of the forest: unit u builds tree `first + u` over the m cells, in the batch's place u.
     trees: {
       units: S => S.batch,
-      writes: (S, a, u) => rowWrites(['perm', 'leafOf'], [u, u + 1], S.n),
-      *run(c, u, [first, count, m]) {
-        if (u >= count) return;
+      scratch: ['stack', 'top', 'vector'],
+      sends: (S, b) => Math.min(b.perm + b.leafOf, 2 * Int32Array.BYTES_PER_ELEMENT * S.n * S.batch),
+      writes: (S, a, u, P, into) => {
+        into.write('perm', u * S.n, (u + 1) * S.n);
+        into.write('leafOf', u * S.n, (u + 1) * S.n);
+      },
+      // A level of the tree's top a step, then a subtree under them a step.
+      run(c, u, a) {
+        const first = a[0];
+        const count = a[1];
+        const m = a[2];
+        if (u >= count) return undefined;
         const { n, d, leafSize, seed } = c.S;
-        c.x.tree_identity(c.at.perm, u, n, m);
-        for (const { lo, hi, key } of yield* topLevels(c, c.at.perm, u, m, key3(seed, DRAWS.forest, first + u))) {
-          c.x.tree_build(c.at.latent, d, c.at.perm, c.at.leafOf, u, n, lo, hi, key, leafSize, c.at.vector, c.at.stack);
-          yield;
+        const { top } = c.v;
+        const { step } = c;
+        if (step === 0) {
+          c.x.tree_identity(c.at.perm, u, n, m);
+          top[0] = 0;
+          top[1] = m;
+          top[2] = key3(seed, DRAWS.forest, first + u);
         }
+        if (step < TREE_TOP_LEVELS) {
+          splitLevel(c, c.at.perm, u, step);
+          return AGAIN;
+        }
+        const node = TOP_LEAVES + step - TREE_TOP_LEVELS;
+        c.x.tree_build(c.at.latent, d, c.at.perm, c.at.leafOf, u, n, top[3 * node], top[3 * node + 1], top[3 * node + 2], leafSize, c.at.vector, c.at.stack);
+        return node < TOP_NODES - 1 ? AGAIN : undefined;
       },
     },
 
     // The batch's leaves into the first snapshot. Answers the distances evaluated.
     init: {
       units: S => S.rowUnits,
-      writes: (S, a, u) => rowWrites(['indices0', 'distances0', 'flags0'], rowsOf(S, u), S.kappa),
+      scratch: ['rowD', 'rowF', 'rowI', 'set'],
+      sends: (S, b) => b.indices0 + b.distances0 + b.flags0,
+      writes: (S, a, u, P, into) => writeSnapshot(into, S, 0, u),
       partial: 1,
-      *run(c, u, [first, count, m]) {
+      // `CALL_ROWS` rows a step.
+      run(c, u, a) {
+        const first = a[0];
+        const count = a[1];
+        const m = a[2];
         const { n, d, kappa, setSlots } = c.S;
-        const [from, to] = rowsUnder(c.S, u, m);
-        for (let row = from; row < to; row += CALL_ROWS) {
-          c.part[0] += c.x.init_range(
-            c.at.latent, d, kappa, c.at.pi, c.at.perm, c.at.leafOf, n, m, count, first > 0 ? 1 : 0, row, Math.min(to, row + CALL_ROWS),
-            c.at.indices0, c.at.distances0, c.at.flags0, c.at.set, setSlots, c.at.rowD, c.at.rowI, c.at.rowF
-          );
-          yield;
-        }
+        const to = Math.min(m, unitRowEnd(c.S, u));
+        const row = Math.min(m, unitRowFirst(c.S, u)) + c.step * CALL_ROWS;
+        if (row >= to) return undefined;
+        c.part[0] += c.x.init_range(
+          c.at.latent, d, kappa, c.at.pi, c.at.perm, c.at.leafOf, n, m, count, first > 0 ? 1 : 0, row, Math.min(to, row + CALL_ROWS),
+          c.at.indices0, c.at.distances0, c.at.flags0, c.at.set, setSlots, c.at.rowD, c.at.rowI, c.at.rowF
+        );
+        return row + CALL_ROWS < to ? AGAIN : undefined;
       },
     },
 
     // The reverse lists of a round, from the snapshot the round reads.
     reverse: {
       units: () => REVERSE_RANGES,
-      writes: (S, a, u) => rowWrites(['reverseIndices', 'reverseFlags'], reverseRowsOf(S, u), S.kappa),
-      *run(c, u, [round, m]) {
+      scratch: ['reverseCount', 'reverseD'],
+      sends: (S, b) => b.reverseIndices + b.reverseFlags,
+      writes: (S, a, u, P, into) => {
+        into.write('reverseIndices', reverseFirst(S, u) * S.kappa, reverseFirst(S, u + 1) * S.kappa);
+        into.write('reverseFlags', reverseFirst(S, u) * S.kappa, reverseFirst(S, u + 1) * S.kappa);
+      },
+      // A stretch of the lists a step, and the range's end after the last.
+      run(c, u, a) {
+        const round = a[0];
+        const m = a[1];
         const { kappa } = c.S;
-        const [start, end] = reverseRowsOf(c.S, u);
-        const from = Math.min(start, m);
-        const to = Math.min(end, m);
-        if (to === from) return;
-        const s = round & 1;
-        c.v.reverseCount.fill(0, 0, to - from);
-        const step = Math.ceil(REVERSE_CALL_ENTRIES / kappa);
-        for (let s0 = 0; s0 < m; s0 += step) {
-          c.x.reverse_scan(
-            kappa, kappa, c.at.pi, c.at[`indices${s}`], c.at[`distances${s}`], c.at[`flags${s}`], s0, Math.min(m, s0 + step),
-            from, to, c.at.reverseIndices, c.at.reverseFlags, c.at.reverseCount, c.at.reverseD
-          );
-          yield;
-        }
+        const from = Math.min(reverseFirst(c.S, u), m);
+        const to = Math.min(reverseFirst(c.S, u + 1), m);
+        if (to === from) return undefined;
+        const read = (round & 1) === 0;
+        if (c.step === 0) c.v.reverseCount.fill(0, 0, to - from);
+        const stretch = Math.ceil(REVERSE_CALL_ENTRIES / kappa);
+        const s0 = c.step * stretch;
+        c.x.reverse_scan(
+          kappa, kappa, c.at.pi, read ? c.at.indices0 : c.at.indices1, read ? c.at.distances0 : c.at.distances1, read ? c.at.flags0 : c.at.flags1, s0, Math.min(m, s0 + stretch),
+          from, to, c.at.reverseIndices, c.at.reverseFlags, c.at.reverseCount, c.at.reverseD
+        );
+        if (s0 + stretch < m) return AGAIN;
         c.x.reverse_end(kappa, from, to, c.at.reverseIndices, c.at.reverseFlags, c.at.reverseCount);
+        return undefined;
       },
     },
 
     // A round: reads snapshot `round & 1`, writes the other. Answers the new entries and the distances evaluated.
     join: {
       units: S => S.rowUnits,
-      writes: (S, [round], u) => {
-        const t = 1 - (round & 1);
-        return rowWrites([`indices${t}`, `distances${t}`, `flags${t}`], rowsOf(S, u), S.kappa);
-      },
+      scratch: ['general', 'generalF', 'result', 'rowD', 'rowF', 'rowI', 'set'],
+      sends: (S, b) => Math.max(b.indices0 + b.distances0 + b.flags0, b.indices1 + b.distances1 + b.flags1),
+      writes: (S, a, u, P, into) => writeSnapshot(into, S, 1 - (a[0] & 1), u),
       partial: 2,
-      *run(c, u, [round, m]) {
+      // `CALL_ROWS` rows a step.
+      run(c, u, a) {
+        const round = a[0];
+        const m = a[1];
         const { d, kappa, setSlots } = c.S;
-        const [from, to] = rowsUnder(c.S, u, m);
-        const s = round & 1;
-        const t = 1 - s;
-        for (let row = from; row < to; row += CALL_ROWS) {
-          c.x.join_range(
-            c.at.latent, d, kappa, kappa, c.at.pi, c.at[`indices${s}`], c.at[`distances${s}`], c.at[`flags${s}`],
-            c.at.reverseIndices, c.at.reverseFlags, row, Math.min(to, row + CALL_ROWS), c.at[`indices${t}`], c.at[`distances${t}`], c.at[`flags${t}`],
-            c.at.set, setSlots, c.at.rowD, c.at.rowI, c.at.rowF, c.at.general, c.at.generalF, c.at.result
-          );
-          c.part[0] += c.v.result[0];
-          c.part[1] += c.v.result[1];
-          yield;
-        }
+        const { at } = c;
+        const to = Math.min(m, unitRowEnd(c.S, u));
+        const row = Math.min(m, unitRowFirst(c.S, u)) + c.step * CALL_ROWS;
+        if (row >= to) return undefined;
+        // Snapshot `round & 1` is read, the other written.
+        const even = (round & 1) === 0;
+        c.x.join_range(
+          at.latent, d, kappa, kappa, at.pi, even ? at.indices0 : at.indices1, even ? at.distances0 : at.distances1, even ? at.flags0 : at.flags1,
+          at.reverseIndices, at.reverseFlags, row, Math.min(to, row + CALL_ROWS), even ? at.indices1 : at.indices0, even ? at.distances1 : at.distances0,
+          even ? at.flags1 : at.flags0, at.set, setSlots, at.rowD, at.rowI, at.rowF, at.general, at.generalF, at.result
+        );
+        c.part[0] += c.v.result[0];
+        c.part[1] += c.v.result[1];
+        return row + CALL_ROWS < to ? AGAIN : undefined;
       },
     },
 
     // The lists of an odd number of rounds, from the second snapshot into the first.
     settle: {
       units: S => S.rowUnits,
-      writes: (S, a, u) => rowWrites(['indices0', 'distances0'], rowsOf(S, u), S.kappa),
-      run(c, u, [m]) {
-        const [from, to] = rowsUnder(c.S, u, m);
+      scratch: [],
+      sends: (S, b) => b.indices0 + b.distances0,
+      writes: (S, a, u, P, into) => {
+        into.write('indices0', unitRowFirst(S, u) * S.kappa, unitRowEnd(S, u) * S.kappa);
+        into.write('distances0', unitRowFirst(S, u) * S.kappa, unitRowEnd(S, u) * S.kappa);
+      },
+      run(c, u, a) {
+        const m = a[0];
         const { kappa } = c.S;
-        c.v.indices0.set(c.v.indices1.subarray(from * kappa, to * kappa), from * kappa);
-        c.v.distances0.set(c.v.distances1.subarray(from * kappa, to * kappa), from * kappa);
+        const { indices0, distances0, indices1, distances1 } = c.v;
+        const to = Math.min(m, unitRowEnd(c.S, u)) * kappa;
+        // Entry by entry: a view of the rows would be made a run.
+        for (let e = Math.min(m, unitRowFirst(c.S, u)) * kappa; e < to; e++) {
+          indices0[e] = indices1[e];
+          distances0[e] = distances1[e];
+        }
       },
     },
 
@@ -413,50 +508,60 @@ export const NEIGHBOR_SEARCH = defineProgram({
     // truth, whichever cells it holds).
     recall: {
       units: S => S.sampleUnits,
-      writes: () => [],
+      scratch: ['exactCount', 'exactD', 'exactI', 'head', 'sampleLimit', 'sampleRows'],
+      sends: () => 0,
+      writes: () => {},
       partial: 2 * SAMPLE_UNIT,
       merged: 5,
       merge: mergeSample,
-      *run(c, u, [m]) {
+      // A stretch of the cells searched a step, and the sample's numbers after the last.
+      run(c, u, a) {
+        const m = a[0];
         const { d, k, kappa, seed } = c.S;
         const { sampleRows, sampleLimit, exactI, exactD, exactCount, indices0, distances0 } = c.v;
-        c.part.fill(-1);
+        if (c.step === 0) c.part.fill(-1);
         const sampled = Math.min(c.S.sample, m);
         const first = u * SAMPLE_UNIT;
         const queries = Math.min(sampled, first + SAMPLE_UNIT) - first;
         // A cell alone has no neighbour to recall.
-        if (queries <= 0 || m < 2) return;
+        if (queries <= 0 || m < 2) return undefined;
         const wanted = Math.min(k, m - 1);
-        const key = key3(seed, DRAWS.sample, 0);
-        for (let t = 0; t < queries; t++) {
-          // One cell of each of `sampled` equal stretches of the order.
-          const lo = Math.floor(((first + t) * m) / sampled);
-          const hi = Math.floor(((first + t + 1) * m) / sampled);
-          const row = lo + below(draw(key, first + t), hi - lo);
-          sampleRows[t] = row;
-          // The search's own k-th distance bounds the exact one: only rows within it are looked at.
-          const last = row * kappa + k - 1;
-          sampleLimit[t] = indices0[last] >= 0 ? distances0[last] : Infinity;
-          exactCount[t] = 0;
+        if (c.step === 0) {
+          const key = key3(seed, DRAWS.sample, 0);
+          for (let t = 0; t < queries; t++) {
+            // One cell of each of `sampled` equal stretches of the order.
+            const lo = Math.floor(((first + t) * m) / sampled);
+            const hi = Math.floor(((first + t + 1) * m) / sampled);
+            const row = lo + below(draw(key, first + t), hi - lo);
+            sampleRows[t] = row;
+            // The search's own k-th distance bounds the exact one: only rows within it are looked at.
+            const last = row * kappa + k - 1;
+            sampleLimit[t] = indices0[last] >= 0 ? distances0[last] : Infinity;
+            exactCount[t] = 0;
+          }
         }
-        const step = Math.max(EXACT_BLOCK, Math.ceil(EXACT_CALL_DISTANCES / queries / EXACT_BLOCK) * EXACT_BLOCK);
-        for (let from = 0; from < m; from += step) {
-          c.x.exact_rows(
-            c.at.latent, d, k, c.at.pi, nonePointer(c.at), c.at.sampleRows, 0, queries, from, Math.min(m, from + step),
-            c.at.sampleLimit, c.at.exactI, c.at.exactD, 0, c.at.exactCount, c.at.head
-          );
-          yield;
-        }
+        const stretch = Math.max(EXACT_BLOCK, Math.ceil(EXACT_CALL_DISTANCES / queries / EXACT_BLOCK) * EXACT_BLOCK);
+        const from = c.step * stretch;
+        c.x.exact_rows(
+          c.at.latent, d, k, c.at.pi, nonePointer(c.at), c.at.sampleRows, 0, queries, from, Math.min(m, from + stretch),
+          c.at.sampleLimit, c.at.exactI, c.at.exactD, 0, c.at.exactCount, c.at.head
+        );
+        if (from + stretch < m) return AGAIN;
         for (let t = 0; t < queries; t++) {
           const row = sampleRows[t] * kappa;
-          const held = indices0.subarray(row, row + k);
           let hits = 0;
           let found = 0;
           let exact = 0;
           for (let e = 0; e < exactCount[t]; e++) {
-            if (held.includes(exactI[t * k + e])) hits++;
+            // A true neighbour the row holds among its first k.
+            for (let h = row; h < row + k; h++) {
+              if (indices0[h] === exactI[t * k + e]) {
+                hits++;
+                break;
+              }
+            }
             // Distances are compared over the entries both rows hold.
-            if (held[e] < 0) continue;
+            if (indices0[row + e] < 0) continue;
             found += Math.sqrt(distances0[row + e]);
             exact += Math.sqrt(exactD[t * k + e]);
           }
@@ -464,18 +569,22 @@ export const NEIGHBOR_SEARCH = defineProgram({
           // Cells whose true neighbours are all copies of them have no ratio.
           c.part[2 * t + 1] = exact > 0 ? found / exact : -1;
         }
+        return undefined;
       },
     },
 
     // The lists back in the cells' own order: row pi[p] from row p, its cells renamed by pi.
     remap: {
       units: S => S.rowUnits,
-      writes: () => 'scattered',
-      run(c, u, [m]) {
+      scratch: [],
+      sends: () => 0,
+      writes: 'scattered',
+      run(c, u, a) {
+        const m = a[0];
         const { k, kappa } = c.S;
         const { pi, indices0, distances0, knnIndices, knnDistances } = c.v;
-        const [from, to] = rowsOf(c.S, u);
-        for (let p = from; p < to; p++) {
+        const to = unitRowEnd(c.S, u);
+        for (let p = unitRowFirst(c.S, u); p < to; p++) {
           const out = pi[p] * k;
           const row = p * kappa;
           for (let e = 0; e < k; e++) {
@@ -534,17 +643,21 @@ export const NEIGHBOR_SEARCH = defineProgram({
       { phase: 'init', count: trees * n * leafSize * d },
       { phase: 'reverse', count: ROUNDS_EXPECTED * REVERSE_RANGES * n * kappa },
       { phase: 'join', count: 8 * n * d * kappa * Math.sqrt(kappa) },
+      // The last round's lists copied into place, both of them.
+      { phase: 'settle', count: 2 * n * kappa },
       { phase: 'recall', count: sample * n * d },
       { phase: 'remap', count: n * k },
     ];
   },
 
-  // One worker's nanoseconds for one count of each phase's work, by how a run's arrays cross threads, for a price
-  // before this machine has run the program: the middle of the three engines (measured: developer doc 40). The
-  // first run's own rates take their place.
+  // One worker's nanoseconds for one count of each phase's work, as one of a gang of every worker the pool runs takes
+  // it (the gang's time a count, times its workers), for a price before this machine has run the program: the
+  // geometric mean of what Suo and the PBMC, the datasets of workflow 1 at either end of its sizes, measured in
+  // Chromium, so the first price of either is off by the same factor at most; a phase only one of them reaches, its
+  // own (developer doc 40). The first run's own rates take their place.
   rates: {
-    shared: { finite: 3.3, orderTop: 0.95, orderSub: 1.8, permute: 3.8, trees: 0.71, init: 0.63, reverse: 4.7, join: 1.8, recall: 0.14, remap: 16 },
-    handed: { finite: 4.2, orderTop: 1.2, orderSub: 2.3, permute: 4.8, trees: 0.9, init: 0.8, reverse: 5.9, join: 2.3, recall: 0.18, remap: 20 },
+    shared: { finite: 3.3, orderTop: 0.74, orderSub: 1.9, permute: 2.1, trees: 0.66, init: 0.45, reverse: 3.2, join: 0.76, settle: 2.9, recall: 0.081, remap: 25 },
+    handed: { finite: 5.7, orderTop: 0.74, orderSub: 2, permute: 2.7, trees: 0.77, init: 0.43, reverse: 3.5, join: 0.75, settle: 5.9, recall: 0.073, remap: 50 },
   },
 
   examples: [

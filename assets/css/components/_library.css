@@ -16,15 +16,7 @@
   border-top: var(--border-width-1) solid var(--color-border-light);
 }
 
-/* The dataset open now: listed, marked, not offered again. */
-.open-menu-item[aria-disabled="true"] {
-  cursor: default;
-}
-
-.open-menu-item[aria-disabled="true"]:hover {
-  background: transparent;
-}
-
+/* The dataset open now: listed, marked, not offered again (`aria-disabled`, `_session.css`). */
 .open-menu-item[aria-current="true"] > .open-menu-item-label {
   font-weight: var(--font-weight-medium);
 }

@@ -4,8 +4,9 @@
 // the host's own answer under Details. A host that does not let other
 // websites read its files (CORS) is told apart from one that cannot be
 // reached, where the page can tell (under an embedder policy that refuses
-// both answers it says both); a file whose format holds no embedding is not answered with
-// "download it and open it from your computer", which would be refused too.
+// both answers it says both); every file's next step is the one any file has
+// (download it and open it from this computer), a 10x matrix's too: it opens
+// on its own, with nothing drawn.
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -153,15 +154,10 @@ test('a host that answers but lets no other website read it is told from one tha
   // Asked once without reading the answer, to tell the two apart.
   assert.equal(asked.filter(request => request.mode === 'no-cors').length, 1);
 
-  // A 10x matrix file holds no embedding: downloaded alone it is refused
-  // too. Both facts at once, and what does open: the outs/ folder its
-  // projections are in (the same words the file itself is refused with),
-  // or an embedding made.
+  // A 10x matrix file opens on its own (with nothing drawn): downloaded, it
+  // opens from this computer as any other file does.
   const tenx = await refusalOf('https://cf.10xgenomics.example/filtered_feature_bc_matrix.h5');
-  assert.match(tenx.message, /^cf\.10xgenomics\.example does not let other websites read its files, so this site cannot read filtered_feature_bc_matrix\.h5\. Downloaded alone it would be refused too: filtered_feature_bc_matrix\.h5 is a 10x Cell Ranger count matrix that has no cell embedding/);
-  assert.match(tenx.message, /download the whole outs\/ folder and open it from this computer \(Open… › Folder…\)/);
-  assert.doesNotMatch(tenx.message, /Download it and open it from your computer/);
-  assert.match(tenx.message, /cellucid\.prepare\(path, format="h5ad", data=adata\)/);
+  assert.equal(tenx.message, cors.message.replace('lab.example', 'cf.10xgenomics.example').replace('atlas.h5ad', 'filtered_feature_bc_matrix.h5'));
 });
 
 test('a host that cannot be reached says to check the address and the connection', async t => {
@@ -208,7 +204,7 @@ test('a page whose embedder policy refuses an answer it does not read cannot tel
     throw new TypeError('Failed to fetch');
   });
   const policyRequests = () => asked.filter(request => new URL(request.url).origin === VIEWER);
-  const nextStep = nextStepWithoutTheHost('atlas.h5ad', null);
+  const nextStep = nextStepWithoutTheHost(null);
 
   // Under `require-corp` a failed probe is what both hosts give: neither
   // cause is claimed, and the file's own way on is offered beside the address.
@@ -221,7 +217,7 @@ test('a page whose embedder policy refuses an answer it does not read cannot tel
   assert.deepEqual(policyRequests(), [{ url: `${VIEWER}/require-corp/`, mode: 'cors', method: 'HEAD' }]);
   assert.equal(asked.findIndex(request => request.mode === 'no-cors') < asked.findIndex(request => request.url === `${VIEWER}/require-corp/`), true);
   // A page keeps its policy: it is not asked for again.
-  assert.equal((await refusalOf('https://lab.example/other.h5ad')).message, untold.message.replace(nextStep, nextStepWithoutTheHost('other.h5ad', null)));
+  assert.equal((await refusalOf('https://lab.example/other.h5ad')).message, untold.message.replace(nextStep, nextStepWithoutTheHost(null)));
   assert.equal(policyRequests().length, 1);
   // A probe that is answered says what it says on any page, and the policy is not asked for.
   const cors = await refusalOf('https://marked.example/atlas.h5ad');

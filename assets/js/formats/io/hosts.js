@@ -199,7 +199,7 @@ export class HostNotAnswering extends Error {
 }
 
 /** The name of the channel the realms of this site tell each other what they learned of hosts on. */
-export const HOSTS_CHANNEL = 'cellucid-hosts';
+const HOSTS_CHANNEL = 'cellucid-hosts';
 
 /** An address requests are counted by: the URL without its fragment (its query names what is asked: Drive's file and its details). */
 function addressOf(url) {

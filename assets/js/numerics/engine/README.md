@@ -6,27 +6,50 @@ same bytes out:
 | Module | Runs a program | Used by |
 | --- | --- | --- |
 | `inline.js` `runInline` | in the calling thread, one unit after the other | tests, scripts, and as what a gang's bytes are compared with |
-| `member.js` `runMember` | as one worker of a gang, on shared memory (`control.js`: the unit counter and the barrier) or on buffers handed over between workers (each message goes to whoever started the gang, which passes it on to the peer's worker with its buffers transferred; `deliverToMember` takes it there) | a worker that is posted a start |
-| `gang.js` `runGang` | by starting one member an end it is handed, hearing progress, passing a member's message for another on to that one's end (handed-over buffers), and stopping the gang | whoever owns the workers |
+| `member.js` `runMember` | as one worker of a gang, on shared memory (`control.js`: the unit counter and the barrier) or on buffers handed over between workers (each message goes to whoever started the gang, which passes it on to the peer's worker with its buffers transferred; `deliverToMember` takes it there). The gang's members make and hold the run's arena, member 0 is fed its inputs and hands out its outputs, and a stream's blocks reach member 0 on shared memory and each member its own share handed over (`share.js`) | a worker that is posted a start |
+| `gang.js` `runGang` | by starting one member an end it is handed, hearing progress, passing a stream's pieces to the member each is for and a member's message for another on to that one's end (handed-over buffers; every buffer it passes holds at most `handoff.js` `PASSED_PIECE_BYTES`, cut by its sender), and stopping the gang by ending its workers | whoever owns the workers |
 
 `layout.js` says where a run's buffers lie in its arena, lays a chain of runs
-out in one arena, and turns what a unit declares it writes into byte ranges.
+out in one arena, and turns what a unit declares it writes into byte ranges
+(`unitWritesInto`, gathered in lists a member keeps for its run:
+`RangeList`, `WrittenRanges`), and holds a fold call's tiles for a member
+on handed-over buffers (`FoldTiles`).
+`share.js` says which units each member of a gang on handed-over buffers
+runs (`unitRunsOf`), and so what each member is delivered and holds of a
+stream's block: its share, the entries its own units read.
+`scratch.js` says which members can run a unit of a phase (`runnersOf`),
+and so where each scratch buffer is made and what the gang holds of it
+(`scratchHeldBytes`); a member makes its scratch there and nowhere else
+(`ScratchHeld`).
 `chain.js` plans a chain (each step's shape, workers and layout, and the
 bytes the chain holds at its peak): the plan a price is made of and a run
 follows. `handoff.js` is how an array reaches a run or leaves it without the
-page holding it.
+page holding it, and how a stream's blocks reach its slots
+(`openStreamWriter`, `fillStream`).
+
+**The arena is the gang's.** On both transports a run's arena is made by a
+member of the gang and held by the gang's members alone (on shared memory
+member 0 makes the one arena and posts it to the others over ports of their
+own); whoever started the gang is never posted it, and neither is whoever
+fills its inputs. Ending the members' workers therefore gives it back at
+once and whole, which is how a run is stopped and how a chain gives its
+memory back (`app/worker-pool/kernel-run.js`). A buffer a thread is posted
+lives until that thread's collector comes to it, which an idle thread may
+not do for minutes.
 
 ## Writing a program
 
 A program is one file in `../programs/`, one `defineProgram({...})`, and one
 line in `../programs/index.js`. You do not need to read the engine to write
-one; this section is the contract.
+one; this section is the contract. A program that reads the expression matrix
+uses `../pass/` (`pass/stream.js`: its shape, its stream, the walk of a block
+and what each kind of unit reads of it; `pass/README.md`).
 
 ### The shape of a program
 
 ```js
 export const EXAMPLE = defineProgram({
-  id: 'example',              // unique among PROGRAMS
+  id: 'example',              // unique among the programs (`../programs/index.js`)
   wasm: false,                // true: its units call the WebAssembly kernels (c.x)
 
   // Integers every worker needs, from the parameters and the lengths of the inputs
@@ -46,7 +69,9 @@ export const EXAMPLE = defineProgram({
     join: {
       units: S => S.units,                                  // how many units every call of this phase has
       weight: (S, a, u) => 1,                               // optional: unit u's work relative to the others'
-      writes: (S, a, u) => [['lists', from, to]],           // everything unit u may write, as element ranges
+      writes: (S, a, u, P, into) => into.write('lists', from, to),   // everything unit u may write, told as element ranges
+      sends: (S, bytes) => bytes.lists,                     // the most bytes one call's units write that cross workers
+      scratch: ['row'],                                     // the scratch buffers its units use
       partial: 2,                                           // float64 numbers a unit hands back in c.part
       run(c, u, a) { … c.part[0] = updates; },              // the unit
       merge(parts, units, out) { … }, merged: 2,            // optional: your own merge and its length
@@ -78,16 +103,196 @@ buffers or plan are first used), naming the program and the part.
 | `role: 'input'` | Given by the caller, in place before the first phase. Read-only unless `consumed: true` (the program overwrites it, and it is not kept for a later step) |
 | `role: 'state'` | Made by the run, zero at its start, read and written by units |
 | `role: 'output'` | What the run hands back. **No unit reads an output** (on handed-over buffers only one worker holds it). Its declared `length` is its capacity; `lengths` in the plan's result says how much was made |
-| `role: 'scratch'` | One a worker, for a unit's temporary values. It holds nothing between units: do not carry a value in it from one unit or call to the next |
+| `role: 'scratch'` | One a worker, for a unit's temporary values, made where a unit of a phase that names it runs (`scratch`). It holds nothing between units: do not carry a value in it from one unit or call to the next. Some phase names each one |
 | `row: n` | Optional, on an input or an output: the elements of one of its rows (its length is a multiple). Where no memory is shared the array crosses threads in pieces of whole rows, and an input's rows may arrive in any order |
 | `over: 'other'` | The buffer lies over another one's bytes (it may be of another type; it must not be larger). Use it for a buffer that is only needed once the other is dead. An output may lie over the state buffer that already holds its bytes: no unit then writes the output at all (which state buffer that is must follow from `S`) |
 | `units(S)` | The unit count of a phase is the same for every call of it and depends on the data only, never on the workers. A call that needs fewer leaves the rest of its units empty |
-| `writes(S, a, u)` | Element ranges `[buffer, from, to)` of state, output or consumed-input buffers; or `'scattered'` when the unit writes elements of the outputs that are not a range (each element still written by one unit only). Two units of one call never declare the same bytes |
+| `writes(S, a, u, P, into)` | Element ranges `[from, to)` of state, output or consumed-input buffers, each told to `into` (`into.write(buffer, from, to)`), answering nothing (below, a unit makes nothing). Two units of one call never declare the same bytes. A phase whose units write elements of the outputs that are not a range (each element still written by one unit only) says `writes: 'scattered'` in place of the function: its calls run whole on the first worker, which holds the outputs |
+| `sends(S, bytes)` | The most bytes one call's units write that cross to other workers where no memory is shared, from the shape and each buffer's bytes (`bytes.lists`): what its `writes` declare of state, outputs and consumed inputs, apart from an owned buffer's parts in a call that owns it; 0 for a phase that writes scattered elements or overwrites its block. Every phase says it, 0 included. What one call sends is under way while the next is made, so a gang's memory is counted from it (`chain.js`); every executor holds each call to it. Where no memory is shared, a call of a phase that says 0 is two messages a worker: its partials to the first, which answers each what they merge to |
+| `scratch` | The scratch buffers its units use, each once; an empty list where they use none. A unit is handed these and no other; a worker makes one only where a unit of a phase that names it runs, and is counted for it there (`scratch.js`) |
 | `partial`, `merge` | A unit's numbers in `c.part` (zero when the unit starts). A call answers the plan their column sums in unit order, or what `merge(parts, units, out)` makes of them (`parts` holds `units × partial` numbers in unit order; `out` has `merged` numbers, zero at the start) |
-| `plan` | Reads `S`, `params` and the answers of its calls, nothing else: it runs once in every worker and must make the same calls in each. A call's arguments are finite numbers; they reach `run`, `writes` and `weight` as `a` |
-| `work` | For each phase that costs time, how much work the whole run does in it, in a unit of your choice that is the same for every run (distances, edge visits) |
-| `rates` | For each transport (`shared`, `handed`: `TRANSPORTS`) and each phase of `work`, the nanoseconds one worker takes for one count: what a price uses before a run has measured the phase on this machine (the middle of the three engines' measured figures; the decision record holds where they were measured). The same phases under both; where the transport changes nothing the two rows are the same. A program without them has no price until its first run |
+| `plan` | Reads `S`, `params` and the answers of its calls, nothing else: it runs once in every worker and must make the same calls in each. A call's arguments are finite numbers; they reach `run`, `writes` and `weight` as `a`. A call's answer is the plan's until its next call, which writes the same memory: read what you keep of it before you yield again, and keep it in plain numbers (a guarded run fills each answer with NaN once the plan has stepped past it, so the comparison shows a plan that kept one, `toy-keeps-answer`) |
+| `work` | For each phase that costs time, how much work the whole run does in it, in a unit of your choice that is the same for every run (distances, edge visits). Where one phase does another's work inside its calls in some runs and the other phase does it once in others (PCA's readers make each log1p value they read unless `values` made it once), the work says so: `{ phase: 'values', count, by: 'rows' }`. It is priced at `values`' rate on the workers `rows` runs on, and the time measured for `rows` less it is `rows`' own (`workWithinOf`, `worker-pool/kernel-run.js`), so each phase has one rate whichever way a run goes. The exchanges of owned state the plan makes are stated too (`exchangesOf`); a contract runs every program's examples and fails a phase called that its work does not state, and a guarded run in one thread an exchange it does not state. A member times a stream call from the moment the block it reads is whole (`phaseMs`), its waits for blocks apart (`waitMs`), and each exchange with its time (`exchanges`) |
+| `rates` | For each transport (`shared`, `handed`: `TRANSPORTS`) and each phase of `work`, the nanoseconds one worker takes for one count, as one of a gang of every worker the pool runs takes it (the gang's time a count, times its workers): what a price uses before a run has measured the phase on this machine, divided among the workers a run takes (the decision record holds where they were measured). The same phases under both; where the transport changes nothing the two rows are the same. A program without them has no price until its first run |
 | `examples` | At least one small case; inputs are made from the `rng` handed (`../rng.js` `makeStream`), so they are the same on every run. Include the awkward ones: fewer cells than a unit, a length that is no multiple of a unit, duplicates, empty rows |
+
+### A stream: an input read in blocks while the program runs
+
+A program may read a **stream**: an input too large to be in the arena
+whole (the matrix of a pass), delivered block after block, traversal after
+traversal, into a few fixed **slots** of the arena while the program runs.
+
+```js
+streams: { X: { traversals: (S, params) => 2 } },       // how many times a run reads it start to end
+shape: (params, inputLengths, { X }) => ({ blocks: X.blocks, slot: X.slotEntries, … }),
+buffers: S => ({
+  head:  { type: 'i32', length: 4,          role: 'stream', stream: 'X' },  // [first major, end major, entries, traversal]
+  minor: { type: 'i32', length: S.slot,     role: 'stream', stream: 'X' },
+  val:   { type: 'f32', length: S.slot,     role: 'stream', stream: 'X' },
+  Y:     { type: 'f64', length: S.units * S.row, role: 'state', owned: { by: S.units, row: S.row } },
+  …
+}),
+phases: {
+  cells: { stream: 'X', owns: ['Y'], units: S => S.units, writes: (S, a, u, P, into) => into.write('Y', u * S.row, (u + 1) * S.row), run(c, u, a) { … } },
+  …
+},
+*plan(S, params, P) { for (let b = 0; b < S.blocks; b++) yield ['cells', b]; yield ['gather', 'Y']; … },
+```
+
+The stream is **cut** by whoever reads it, not by the program: a run is
+handed its cut, `{ integers, plan }` (`program.js` `StreamRun`). The
+integers (`blocks`, the blocks of one traversal, and whatever else the cut
+made: rows, slot entries, row units), and `resident` (1 where the run holds
+the stream resident, below), are `shape`'s third argument. The plan
+holds `Int32Array`s that say which majors and units each block covers; it
+is `plan`'s third argument, `writes`' and `weight`'s fourth, and `c.streams`
+in a unit. No float is ever computed from either. How many blocks a slot
+holds and how large a block is follow memory, never the data, so no byte of
+a result depends on them: the comparison runs every example under several
+cuts (below) and holds that.
+
+| Part | Rules |
+| --- | --- |
+| `role: 'stream'`, `stream: 'X'` | One part of one slot of stream `X`, read-only to every unit but those of a phase that overwrites it (`overwrites`), laid over nothing and under nothing. A stream has at least one part and a head: an `i32` part of 4 named `head` (or `XHead` where a program reads several streams) |
+| `stream: 'X'` on a phase | A call of it reads block `a[0]` of `X`: its parts, in `c.v` (and on shared memory `c.at`), are that block's slot (`a[0] % slots`). In any other call they are absent. A phase reads one stream at most |
+| `reads(S, a, u, P, into)` on a phase | What unit `u` reads of the block `a[0]` names, from that block alone, told to `into` once: `into.majors(from, to)` (every entry of those majors) or `into.minors(from, to)` (of every major of the block, its entries whose minor is in the range); told neither, nothing. It answers nothing (`../program.js` `UnitRead`). Every phase that reads a stream says it, or none does. Where they do, the stream's block is sparse (a `ptr` part: each major's first entry and the end; a `minor` part, ascending within a major; or `XPtr`, `XMinor` beside `XHead`), and on handed-over buffers each member is delivered and holds only what its units read (below). `../pass/stream.js` has the reads of a pass's units |
+| `overwrites: ['val']` on a phase | Its units overwrite those parts of block `a[0]` in place, and do nothing else: each unit declares the entries it writes (`writes`, element ranges of the parts, which `layout.js` `unitWritesInto` turns into bytes of the call's slot) and writes no other buffer, hands back no partial, and has no `reads`, `weight`, `owns` or `merge`. Each entry it writes is made from that entry alone: its parts, its major and minor, and what the run holds that the call does not write. So on shared memory the members make the one block's entries between them, and on handed-over buffers every member runs every unit over the share of the block it holds (a unit walks the entries it is handed, `head[2]`) and says only that it is through, to the first member, which answers each once every member is. It may not overwrite the head, nor where the block is cut into shares its `ptr` or `minor`. Read by a later call of the same block, the parts hold what it made: once a run where the stream is resident, else until the slot takes its next block |
+| The order | Blocks are numbered `traversal × blocks + block of the traversal`. A plan names them in non-decreasing order (the same block again is fine), and naming block `b` releases every block before it; none past `traversals × blocks − 1`. A plan may end before the last block: the fill is then stopped as a cancellation. `startPlan` refuses another order, so every executor refuses the same call |
+| `partial` of a stream phase | Integer counters only (entries, values that are not counts): a float summed over blocks would be cut where the blocks are. A float summed over cells goes into state per grain, one over genes into per-gene state, both folded by a call that reads no stream. Every executor refuses a unit that hands back a fraction |
+| Inputs and outputs | At scope rows, never in the stream's own order: a program whose matrix is read in another order than the scope's is handed where each of its rows is in the scope (an input), gathers per-cell inputs into its state and scatters its per-cell outputs in a last `'scattered'` call. The comparison's cuts hold that no output's length or bytes follow the cut |
+
+**Owned state.** A state buffer declared `owned: { by: U, row: w }` is cut
+into `U` parts of `w` elements (its length is `U × w`). A phase that lists
+it in `owns` has `U` units and no `weight`, and its unit `u` writes part `u`
+only (the guard and the handed-over gang refuse any other range). On
+handed-over buffers unit `u` then runs on the same worker in every call that
+owns the buffer, and its part stays there: a call that owns it posts
+nothing of it, and its unit `u` may read part `u`. The parts are read
+where they live:
+
+- by a call that owns the buffer, each unit its own part;
+- by a phase that **folds** through the units that own it (below), which
+  makes a sum over the parts with no worker holding the others';
+- on the first worker, after the plan step `['gather', name]`, which is no
+  phase: each worker's parts go to the first worker only, what a
+  `'scattered'` call (which runs there) reads.
+
+Nothing makes the parts visible to every worker. A gather answers the plan
+an empty array. Gathers in a row name a buffer once (`startPlan` refuses a
+second, which would move nothing the first did not), and what a gang holds
+of the pieces under way is counted on it (`chain.js`: on handed-over
+buffers the pieces of two calls in a row are under way at once, with the
+parts a run of gathers between them moves; each call sends at most what its
+phase says, `sends`, and each gather its buffer). On shared memory a gather
+costs nothing: every call already ends at a barrier. No unit of a phase that
+does not own the buffer reads it (but a scattered call after a gather), and
+after a gather no call that owns it writes it again before the scattered
+call has read it. A program that breaks either gives other bytes on
+handed-over buffers, which the comparison shows (`toy-owned-late`).
+
+**A fold.** A phase may fold into a state buffer that is not owned
+(`folds: 'Z'`): each **tile** of it (`tiles: S => T`, the same in every call;
+`tile: (S, a, t, P, into)` tells `into.tile(from, to)` of the buffer, or
+nothing for an empty one, the tiles of a call apart) is one sum through the phase's units in unit
+order. `run(c, u, a, t)` runs unit `u` over tile `t`: it adds to what units
+`0 … u − 1` left in the tile, and reads and writes of the buffer that tile
+alone. So the tile's bytes are those of every unit run over it one after
+the other, whichever workers run them:
+
+- in one thread, each tile's units in order (reversed, the tiles last to
+  first);
+- on shared memory, a worker takes a tile and runs every unit over it;
+- handed over, each member runs its own units over each tile in turn: it
+  takes the tiles from the member before it in groups of consecutive tiles
+  (member 0 starts from what its arena holds, and cuts the groups), adds,
+  and passes each group on in the same array; the last member sends the
+  finished tiles round. A tile crosses each member once going down and once
+  finished, which is what its `sends` says (twice the tiles). The finished
+  tiles say every member is through the call, so no other member posts at
+  its end, and a member makes nothing for a group but the message that
+  carries it.
+
+Fold calls one after another into the same buffer over tiles apart (PCA's
+`genes`, block after block of genes) **flow on** on handed-over buffers: a
+member starts the next once it has passed its part of this one, before this
+one's finished tiles have come round, and waits for those only before the
+call after the next. So the gang is one pipeline through the run of calls,
+and each hop passes a call's tiles in `4 × (members − 1)` groups, the last
+member starting a quarter of a call after the first; a fold call alone
+passes a tile a group, since each hop of a group would hold it up. A call
+that flows on reads nothing the call before writes (its units read and
+write their own tiles only), and a member is never more than a call past
+another's finished tiles, so the pieces under way are those of two calls in
+a row, as the plan counts them.
+
+A fold that owns a buffer (`owns`) has the owned units, and unit `u` reads
+part `u` of it, which on handed-over buffers lives where the unit runs: a sum
+over owned rows is made with no member holding the others' rows. A fold has
+no `writes` (its units write their tile), no weight, partial, merge or
+overwrites. PCA folds `Z = XᵀỸ` through the row units that own Ỹ
+(`../programs/pca-krylov.js` `genes`): no member holds more of Ỹ than its
+own rows until the scores gather it once.
+
+**A stream held resident.** Where the run's slots hold every block of a
+traversal (`../program.js` `isResident`: slots at least the traversal's
+blocks), whoever fills the stream writes its first traversal only, and a call
+of a later traversal reads the block the first left in its slot, its head
+saying the traversal the call reads. Each traversal holds the same blocks, so
+no byte of a result changes, and a program declares nothing for it: the plan
+chooses the slots. A program may read `resident` from its stream's integers
+to make what every later traversal reads of an entry once, in place, by a
+phase that overwrites the block after the first traversal's readers of it
+(`../programs/pca-krylov.js` makes each log1p value so: `values`); the
+comparison runs every example resident and not, and holds that no byte of a
+result follows it. `chain.js` gives a stream `STREAM_SLOTS`, or a traversal's
+blocks when it has fewer (resident at no cost); the page's plan
+(`app/worker-pool/kernel-run.js`) gives every block of a traversal to a stream
+read on more than one traversal where the chain, all of it counted (once on
+shared memory; handed over, every member's shares: `chain.js` `streamBytes`),
+still fits the memory room on the same workers, and says so in its price
+(`residentBytes`, each step's `reads`). `filledBlocksOf` is how many blocks the
+filler writes; `heldBlockOf` is the block whose filling a call waits for.
+
+**How the blocks arrive.** Whoever fills the stream (the reader worker, or
+`fillStream` from blocks a thread holds) posts each block in pieces of at
+most `PASSED_PIECE_BYTES` to whoever started the gang, which passes each to
+the member it is for as it passes a member's message.
+
+- **Shared memory:** to the first member, which copies each piece into its
+  slot of the one arena and then stores `READY` in the run's control block,
+  which any other member waits for before it takes a unit of a call naming
+  the block, in short timed waits that also look at failure and lending.
+- **Handed over:** to every member, each its **share** of the block
+  (`share.js`): where the stream's phases say what their units read, the
+  entries the units that member runs read of it (every entry of its own
+  majors, and of the other majors those of its own minors), cut by the
+  filler, in the block's own form (every major of the block, each with the
+  entries of it the share keeps); where they say nothing, the block whole.
+  A member holds each share outside its arena, in arrays the size of the
+  share, gives a slot's arrays back when its next block's first piece comes
+  and all of them when the run ends, and refuses a unit whose read it was
+  not delivered. So the gang holds a block's entries about as many times as
+  there are ways its phases split a block among the members (two for a pass
+  program: by its own majors, and by its own minors), not once a member,
+  and the page passes on about that many copies. Members drift apart by up
+  to their slots' worth of blocks (a fast one takes its next block while a
+  slow one still holds the last it read), so where the slots take block
+  after block the gang holds parts of twice as many blocks as a member;
+  `chain.js` counts that bound (`streamBytes`, `share.js` `shareHeldBytes`).
+
+The first member, starting the first call that names a block no call named
+before, says so (an event `{ stream, at }` that reaches the filler): every
+block before it may then be filled again (every member has passed every
+call that names one). Where that call flows on from a fold (above), the
+last member says it instead: it finished the fold after every other member
+had passed its part. Each member a block reaches says it landed (`{ stream,
+landed }`), and once every one has, the gang says so to the filler, which
+counts its pieces until then, or until the release frees the block, whichever
+comes first (`inFlightBytes`: at most the blocks its slots hold, the step's
+`streamBytes`, which a price counts it at). Nothing waits on a shared word in a
+thread that serves other work, and the first member, which nothing can tell
+that a piece came, goes back to its messages every `LEND_EVERY_MS` while the
+run goes on.
 
 ### What a unit is handed
 
@@ -96,46 +301,80 @@ buffers or plan are first used), naming the program and the part.
 | | |
 | --- | --- |
 | `c.S`, `c.params` | The run's shape and parameters |
-| `c.v` | Every buffer as a typed array by name, at its declared length (`c.v.lists`); scratch is this worker's own |
-| `c.part` | `Float64Array(partial)`, zero: the unit's numbers |
+| `c.v` | Every buffer as a typed array by name, at its declared length (`c.v.lists`); of scratch, the buffers its phase names, this worker's own |
+| `c.part` | `Float64Array(partial)`, zero when the unit starts and kept through its steps: the unit's numbers |
+| `c.step` | The steps the unit has taken of this call before this one: 0, then one more each time it answered `AGAIN` (below) |
+| `c.streams` | The plan arrays of the run's streams, by stream (`c.streams.X.cuts`) |
 | `c.x` | The WebAssembly kernels' exports (`wasm: true`), else `null` |
 | `c.at` | Each buffer's byte offset in the kernels' memory: the pointer to pass a kernel (`c.x.join_range(c.at.x, …)`). Scratch included, for a WebAssembly program. A number in a 32-bit memory and a BigInt in a 64-bit one: pass it as it is |
 | `c.a` | The call's arguments (the same as `a`) |
 | `c.member` | Which worker runs the unit. For a log line; nothing a result depends on |
 
-Read the call's arguments by index (`a[0]`) in a unit that holds its own hot
-loop, not by destructuring them in the parameter list (`run(c, u, [round])`):
-`a` is a frozen array, and one engine then compiles the whole function, loop
-included, far worse (measured on the layout's epoch: developer doc 40).
+Read the call's arguments by index (`a[0]`), not by destructuring them in
+the parameter list (`run(c, u, [round])`): `a` is a frozen array, one
+engine then compiles the whole function, loop included, far worse (measured
+on the layout's epoch: developer doc 40), and the destructuring makes an
+iterator a run.
 
-A long unit may be a generator (`*run(c, u, a) { … yield; … }`): each `yield`
-is a checkpoint where a stop is noticed and the worker can do other work.
-Yield between pieces of work that take milliseconds, not in an inner loop.
+A long unit runs in **steps**: it does a piece of work that takes
+milliseconds and answers `AGAIN` (`../program.js`), and is run again with
+`c.step` one more; between two steps its worker reaches a checkpoint, where
+a stop is noticed and the worker can do other work. It finds where it stands
+from `c.step` (the rows of step `s` are `from + s · CALL_ROWS`), and keeps
+what a later step needs in its scratch or in what it writes: no other unit
+runs on its worker before it is through. A step is a call and makes nothing
+(a suspended function, such as a generator, makes an object each time it is
+resumed, which a member would hold for its run: rule 9). An answer other
+than nothing or `AGAIN` is refused.
 
 ### The rules a unit must obey
 
-They are what makes the result the same on one worker and on eight, with or
-without shared memory. `runInline` with `guard: true` and with
+The first eight are what makes the result the same on one worker and on
+eight, with or without shared memory, and the ninth what keeps a gang's
+memory what its plan counts. `runInline` with `guard: true` and with
 `order: 'reverse'` checks the first three; the comparison runs both.
 
 1. **Write only what you declared.** Any byte changed outside `writes(S, a, u)`
-   (scratch aside) is a failure.
+   (scratch aside) is a failure, and so is a call whose units declare more
+   bytes that cross workers than its phase `sends`. Touch only the scratch
+   your phase names.
 2. **Read only inputs and what earlier calls wrote**, never what another unit
-   of the same call writes. A round therefore reads one snapshot and writes
-   the other (`yield ['join', round]`; read `S0` when `round` is even, write
-   `S1`). A unit may read and update its own range in place.
+   of the same call writes, and of a stream's block no more than `reads`
+   says (a unit of a phase that overwrites the block: the entries it makes,
+   with the block's head, `ptr` and `minor`). A round therefore reads one snapshot and writes the other
+   (`yield ['join', round]`; read `S0` when `round` is even, write `S1`). A
+   unit may read and update its own range in place.
 3. **Never read an output.**
 4. **Take nothing from the worker**: no state kept in the module or in scratch
    between units, nothing derived from `c.member` or from how many workers
    there are.
 5. **Exact arithmetic only**: `+ − × ÷`, `Math.sqrt`, `Math.fround`, `Math.abs`,
-   `Math.floor` and integer operations. `exp`, `log`, `log1p` and `expm1` are the
-   library's own (`numerics/det-math.js`), never `Math`'s; a power is its `tablePow`, written out where a call
+   `Math.floor` and integer operations. `exp`, `log`, `log1p`, `expm1`, `log2`,
+   `log10`, `pow`, `cbrt`, the exponent of a double (`exponentOf`) and a power of
+   two (`powerOfTwo`) are the library's own (`numerics/det-math.js`), never
+   `Math`'s; a power is its `tablePow`, written out where a call
    would cost more than the arithmetic (`POW_TABLE`). Random numbers from `../rng.js`: `draw(key3(seed, a, b), i)`
    for a draw that belongs to a position, never a generator shared by units.
 6. **Ties go to the smaller index**, wherever an order is chosen.
 7. **Float64 sums across units go through the partials** (merged in unit
-   order), not through a shared accumulator.
+   order), not through a shared accumulator; a call that reads a stream
+   hands back integer counters only, and its floats go into state.
+8. **Owned state is written by its own unit** in a call that owns it, and
+   read only there, by a fold that owns it (each unit its own part), or on
+   the first worker after a `gather`.
+9. **A unit makes nothing**: no array, object, view, string or closure a
+   run, in its body, in what its phase declares of it, or in a helper either
+   calls, because a gang's member holds its arena and one engine then
+   collects nothing it makes for the whole run (developer doc 40, the gang's
+   garbage). Read a range as numbers (`../pass/grain.js` `rowUnitFirst`,
+   `rowUnitEnd`; `../pass/stream.js` `geneUnitFirst`, `geneUnitEnd`), never
+   by destructuring a pair, and the call's arguments by index; tell what a
+   phase declares (`writes`, `reads`, `tile`) to the sink it is handed,
+   whose arrays the executor keeps for the run; work in declared scratch
+   (a QR, an eigen problem, a loess fit and a sort of a range each have a
+   form that does: `../linalg/`, `../loess.js`, `../order-stats.js`
+   `sortInPlace`, `orderByKey`); copy element by element, not through a
+   view; run a long unit in steps (`AGAIN`), not as a generator.
 
 ### Running a program in a Node test
 
@@ -149,31 +388,50 @@ const { outputs, summary } = runInline(PROGRAM, { params: { d: 8, k: 5 }, inputs
 ```
 
 - `guard: true` fails a unit that breaks rule 1 (naming the buffer and the
-  element) and two units that declare the same bytes. It copies the arena, so
-  use it on small inputs.
+  element, or the scratch its phase does not name) and two units that
+  declare the same bytes, and hands a unit of a
+  phase that says what it reads of a stream only that of its block (as a
+  member on handed-over buffers holds no more), failing it if it writes any:
+  a unit that reads more than it says gives other bytes. A unit of a phase
+  that overwrites its block is handed the block in its slot, and fails if it
+  changes any of it but the entries it declares. It copies the arena, and
+  reads the whole arena after each unit (a word at a time), so a guarded run
+  costs units × arena: keep an example's arena small.
 - `order: 'reverse'` runs each call's units last to first: a program that
   breaks rule 2 gives other bytes.
 - A WebAssembly program is run with `kernels`: the compiled
   `WebAssembly.Module`, or the JavaScript twin's factory, `buffer => exports`
   (the same export names and arguments as the C, pointers as byte offsets
   into `buffer`). The twin of the app's kernels is
-  `../wasm/neighbors-twin.js`, exporting `twin(buffer)`; their binary is
+  `tests/helpers/neighbors-twin.mjs`, exporting `twin(buffer)`; their binary is
   `assets/wasm/numerics.wasm`.
 - `wide: true`, with the kernels' 64-bit build (`assets/wasm/numerics64.wasm`)
   as `kernels`, lays the run out in a 64-bit memory: pointers are then
   BigInts. The comparison runs it where the engine makes such memories.
+- A stream is given as a block source (`handoff.js` `BlockSource`:
+  `{ stream: true, integers, plan, block(j) }`), and `slots` says how many
+  blocks its slots hold. A matrix held in memory gives one:
+  `../pass/blocks.js` `blocksOf(inMemoryMatrix(…), { orientation, scope,
+  genes })`, and a program's example gives `streamOfMatrix(matrix, options)`,
+  which the comparison cuts.
 - Once the program's line is in `../programs/index.js`,
   `tests/numerics-programs.test.mjs` runs every example in one thread,
   reversed, and on gangs of 2 and 3 threads on shared memory and 3 on
   handed-over buffers (and the twin against the binary), and compares all of
-  them byte for byte. Until then, call `compareProgram(PROGRAM, gang)`
+  them byte for byte. An example gives a stream as a matrix the comparison
+  can cut (`{ stream: true, orientations, cut(options) }`), and each of those
+  runs is made under every cut: read by rows and by genes where the example
+  reads both, the example's own slot size, one major a block and one block a
+  traversal, row units of 64, the rule's and 4,096, slots of 2 and 3, and one major a block held resident. Until then, call `compareProgram(PROGRAM, gang)`
   (`tests/helpers/compare-program.mjs`, with `startNodeGang(3)` of
   `tests/helpers/node-gang.mjs`) from your own test; a worker of that gang
-  finds a program only in `PROGRAMS`.
+  finds a program only among the app's (`../programs/index.js`) and the toys.
 
-`tests/helpers/toy-programs.mjs` has four small complete programs to copy
+`tests/helpers/toy-programs.mjs` has small complete programs to copy
 from: rounds on a snapshot with a stopping rule, a consumed input with `over`
-and `'scattered'`, a generator `run`, and kernels with scratch in the memory.
+and `'scattered'`, a unit in steps (`toy-chunks`), kernels with scratch in the memory, and
+a stream read in two traversals by rows or by genes with owned state folded
+through its units and gathered, and a plan that ends early (`toy-pass`).
 
 ### Between the neighbour search and the fuzzy graph
 
@@ -255,24 +513,76 @@ two things to keep in mind:
 - **What is zero.** A step's state, outputs and scratch are zero when it
   starts, whatever ran in the arena before. Its inputs hold what they were
   filled with, and nothing beyond what was filled.
+- **A phase makes no array**: not its units, its `merge` or its
+  declarations (rule 9). A unit works in the run's buffers and its phase's
+  scratch, element by element. An array it made (a typed array, a buffer, a
+  view, a `slice`) would be garbage on its worker, held until that worker's
+  collector came to it and counted in no plan: a scratch buffer sized from
+  the shape takes its place, and a solver works in one flat work its caller
+  hands it (`linalg/sym-eigen.js` `symmetricEigen` in
+  `symmetricEigenWorkLength(n)` values). A merge has no scratch, so it works
+  in the partials and its answer.
+  `tests/numerics-programs-sweep.test.mjs` watches every phase of every
+  example under every cut for it. Nor does an executor make one a call: the
+  partials, a unit's partial and the answer lie in arrays held for the run
+  (`inline.js` `CallBuffers`), and a member's unit runs and its peers'
+  partials too (`share.js` `UnitRuns`, `member.js` `Mesh`); a member makes a
+  buffer only for what it posts, and gives back everything it made for the
+  run, but its arena, when the run ends
+  (`tests/numerics-held-memory-contract.test.mjs`).
+- **A member makes nothing a unit.** An engine sizes the work its
+  collector may put off by what the thread holds, and a member holds an
+  arena: WebKit lets such a thread's garbage grow to about the arena's size
+  before it collects any, so whatever a member made for each unit stayed in
+  memory, counted by no plan, for the whole run (developer doc 40, the
+  gang's garbage). So a unit is not awaited unless it lent its worker
+  (`member.js` `runUnit` answers at once, a promise only then), the barrier
+  and a block's wait answer at once unless the worker is lent
+  (`control.js` `arrive`, `awaitBlock`), and on handed-over buffers what the
+  units of a call write is gathered in two lists kept for the run
+  (`layout.js` `unitWritesInto`, `RangeList`), which join their ranges in
+  place and, full, send them on before the call is through (`Mesh`
+  `sendRing`, `sendKeep`), so a list never outgrows what the plan counts. A
+  phase's declarations (`writes`, `reads`, `tile`) are asked for each unit
+  and tile, told to sinks the member keeps for its run (`WrittenRanges`,
+  `../program.js` `UnitRead`, `FoldTile`), and a long unit's steps are
+  calls (`AGAIN`), so neither the engine nor the program makes anything a
+  unit (rule 9). `numerics-held-memory-contract` holds a gang to a few
+  bytes a unit (`toy-units`), and `numerics-programs-sweep` holds every
+  program's units and declarations to making nothing it can see made.
 
 ## A chain, a handoff, and the page
 
-`chain.js` `planChain(steps, { transport, workers })` plans steps
-`{ program, params, inputLengths, links }` (`links`: `{ [input]: { step,
-output } }`, an input that reads an earlier step's output where it lies).
+`chain.js` `planChain(steps, { transport, workers })` plans
+steps `{ program, params, inputLengths, links, streams }` (`links`:
+`{ [input]: { step, output } }`, an input that reads an earlier step's
+output where it lies; `streams`: each stream's cut and its slots). A step
+that reads a stream runs on as many workers as any other; the reader
+decodes its blocks on its own decode workers meanwhile. Its peak,
+`heldBytes`, is the arena once on shared memory and once a member handed
+over (in whole pages where it is a WebAssembly memory), and the largest of
+what a step holds beside it, which the step gives back when it ends: its
+members' shares of its streams' blocks (`streamBytes`), the scratch its
+members make (`scratchBytes`), the pieces its calls send (`meshBytes`),
+the arrays its members hold for its calls (`callBytes`) and the pieces of
+its inputs they hold as they are fed (`feedBytes`).
+`tests/numerics-held-memory-contract.test.mjs` holds every program to it,
+with what the members hold measured as they hold it.
 `layout.js` `chainLayout` places every step's buffers in one arena: an
 output lives until the last step that reads it, and what a step leaves is
 the next step's to use, so the arena is the chain's real peak.
 
-A **handoff** (`handoff.js`) names an array of a run for another thread:
-`{ type, length, row, shared: { buffer, byteOffset } }` on shared memory (read
-or written in place, `handoffView`), `{ type, length, row, port }` elsewhere
-(the array crosses the port in pieces of whole rows in ascending offset,
-within the credit its receiver grants, and neither side closes its port
-before the receiver has answered the sender's end; `openSender`,
-`sendArray`, `receiveArray`, each stopped by a signal when the other side is
-gone). `type` is a name of `../program.js` `ELEMENTS`, which gives
+A **handoff** (`handoff.js`) names an array of a run for another thread,
+`{ type, length, row, port }`, on both transports: the array crosses the
+port in pieces of whole rows in ascending offset, between that thread and
+the gang's first member, within the credit its receiver grants (a piece is
+made only once there is credit for it, so none waits made), and neither
+side closes its port before the receiver has answered the sender's end
+(`openSender`, `sendArray`, `receiveArray`, each stopped by a signal when
+the other side is gone). A piece is its receiver's while it is handled and
+is then given back (`layout.js` `releasePiece`: its buffer detached, which frees it at
+once), as is a stream's piece by the last member it reaches: no idle thread
+keeps one for its collector. `type` is a name of `../program.js` `ELEMENTS`, which gives
 its typed array and its Zarr data type. A piece of an input may carry `rows`
 (the row each of its rows is), for a reader that meets the rows out of
 order. An output's handoff can be read until a later step that does not read

@@ -126,10 +126,10 @@ test('a sparse column sums duplicates in stored order and leaves zeros out', () 
   assert.ok(Number.isNaN(fromDense.values[1]), 'a NaN is a value, kept');
 });
 
-test('a cell subset is the same block by rows and by columns, cells in any order', async () => {
+test('a cell subset is the same block by rows and by columns, cells in any order, and a row holds the entries its genes\' columns do', async () => {
   const nObs = 53;
   const nVars = 9;
-  const csr = randomCsr(nObs, nVars, 3, { duplicates: true });
+  const csr = randomCsr(nObs, nVars, 3, { duplicates: true, zeros: true });
   const tree = treeWithX(sparse({ ...csr, shape: [nObs, nVars], chunks: 8 }), nObs, nVars);
   const { root } = await openStore(tree);
   const context = {
@@ -165,6 +165,22 @@ test('a cell subset is the same block by rows and by columns, cells in any order
     }
     assert.deepEqual(actual, cells.map(cell => dense[g][cell]), `gene ${gene}`);
   });
+  // A row read alone, or with others, is its canonical entries: the genes whose columns hold a value at the
+  // cell (a stored zero, or duplicates summing to zero, is no entry), as a matrix pass reads it.
+  const everyGene = await Promise.all(Array.from({ length: nVars }, (_, gene) => columns.sparseColumn(gene)));
+  const rowsRead = await rows.rows(cells);
+  for (const [k, cell] of cells.entries()) {
+    const want = { genes: [], values: [] };
+    everyGene.forEach((column, gene) => {
+      const at = Array.prototype.indexOf.call(column.indices, cell);
+      if (at < 0) return;
+      want.genes.push(gene);
+      want.values.push(column.values[at]);
+    });
+    for (const row of [rowsRead[k], await rows.row(cell)]) {
+      assert.deepEqual({ genes: Array.from(row.genes), values: Array.from(row.values) }, want, `cell ${cell}'s row`);
+    }
+  }
   // The cheaper route is taken: once the index is built, many cells by gene.
   const all = Array.from({ length: nObs }, (_, cell) => cell);
   assert.ok(rows.readCost(all) > columns.readCost(genes));

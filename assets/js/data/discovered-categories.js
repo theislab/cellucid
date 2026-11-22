@@ -25,7 +25,7 @@
 import { BOOLEAN_FLAG_MISSING } from './anndata-value-kinds.js';
 import { categoricalStorageForCount } from './categorical-storage-contract.js';
 import { compareCodePoints } from './data-mapping.js';
-import { allocateTypedArray } from './sparse-column-index.js';
+import { allocateTypedArray } from '../utils/large-arrays.js';
 import { getCategoryColor, getCategoryColorSeedCount } from './palettes.js';
 
 /**

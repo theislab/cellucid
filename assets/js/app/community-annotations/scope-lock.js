@@ -243,10 +243,6 @@ export class CommunityAnnotationScopeLock extends EventEmitter {
     return created;
   }
 
-  getScopeKey() {
-    return this._scopeKey;
-  }
-
   isHolding(scopeKey) {
     const key = normalizeScopeKey(scopeKey);
     if (!key || !this._scopeKey || key !== this._scopeKey || !this._lockKey) {

@@ -196,13 +196,13 @@ test('the sidebar control standard holds on one open sidebar', async ({ page }) 
     await expect(page.locator('#filter-count')).toHaveText('Showing all 120 cells');
   });
   // Each slider with a readout defines the readout of any value
-  // (`app/ui/core/control-readout.js`) and writes its own with it, so the
+  // (`app/utils/control-readout.js`) and writes its own with it, so the
   // readout beside it and the history naming a past value say one thing. A
   // slider added without a readout formatter fails here.
   await test.step('every slider with a readout has its owner\'s formatter, which says what the readout shows', async () => {
     await whenActionsShown(page);
     const report = await page.evaluate(async () => {
-      const { controlReadout } = await import('/assets/js/app/ui/core/control-readout.js');
+      const { controlReadout } = await import('/assets/js/app/utils/control-readout.js');
       const textOf = element => (element?.textContent ?? '').replace(/\s+/g, ' ').trim();
       const rows = [];
       for (const input of document.querySelectorAll('input[type="range"]')) {

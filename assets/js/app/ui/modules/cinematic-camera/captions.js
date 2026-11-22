@@ -58,11 +58,6 @@ export function captionAt(keyframes, timing, elapsed, loopBackKeyframeId = null)
   return isCaptionLabel(keyframe.label) ? keyframe.label : null;
 }
 
-/** Whether any keyframe of `keyframes` would show a caption. */
-export function hasCaptions(keyframes, loopBackKeyframeId = null) {
-  return keyframes.some(keyframe => keyframe.id !== loopBackKeyframeId && isCaptionLabel(keyframe.label));
-}
-
 /**
  * The caption on screen now, or null: what a picture of the screen shows.
  *

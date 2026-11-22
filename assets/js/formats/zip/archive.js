@@ -536,7 +536,7 @@ export async function openZipArchive(reader, { name, verifyCrc = true, signal = 
       /**
        * The bytes a read of the entry would fetch now: its local header and
        * data, less what the archive's byte reader holds without a request
-       * (kept in this browser, `io/kept-parts.js`, or cached).
+       * (kept in this browser, `data/kept/kept-parts.js`, or cached).
        */
       bytesToFetch() {
         const end = (record.dataOffset ?? record.offset + LOCAL_BYTES + record.nameBytes.length + record.extraLength) + record.compressedSize;
@@ -577,25 +577,4 @@ export function entryMap(archive, prefix = '') {
     map.set(entry.path.slice(prefix.length), entry);
   }
   return map;
-}
-
-/**
- * The one top-level folder every entry lies in (a zipped folder), or null
- * when entries sit at the top level or in several folders. macOS metadata is
- * not counted.
- *
- * @param {ZipArchive} archive
- * @returns {string|null}
- */
-export function singleRootFolder(archive) {
-  let root = null;
-  for (const entry of archive.entries) {
-    if (isMacOSMetadata(entry.path)) continue;
-    const slash = entry.path.indexOf('/');
-    if (slash < 0) return null;
-    const folder = entry.path.slice(0, slash);
-    if (root === null) root = folder;
-    else if (root !== folder) return null;
-  }
-  return root;
 }

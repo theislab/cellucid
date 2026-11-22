@@ -6,6 +6,7 @@ import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { chooseFiles } from './helpers/file-input.mjs';
+import { notificationsMark, notificationsShown } from './helpers/what-pages-said.mjs';
 
 /**
  * A dataset either ships a neighbor graph or it does not, and that fact
@@ -28,36 +29,15 @@ const h5adFixturePath = path.join(
 );
 
 /**
- * Record every warning the app publishes, so the assertions below count
- * emissions rather than surviving DOM nodes. Toasts auto-dismiss after five
+ * Every warning the page published since `since`, from the page's record of
+ * what it said (`helpers/what-pages-said.mjs`), which keeps each card from
+ * the moment it appears, past its removal: the assertions below count what
+ * was said rather than surviving DOM nodes. Toasts auto-dismiss after five
  * seconds and the center caps itself at five visible items, so a live-DOM
  * count alone would hide exactly the stacking this test exists to catch.
  */
-async function recordPublishedWarnings(page) {
-  await page.evaluate(async () => {
-    const { getNotificationCenter } = await import(
-      '/assets/js/app/notification-center.js'
-    );
-    const center = getNotificationCenter();
-    if (Object.hasOwn(center, '__recordedWarnings')) {
-      throw new Error('Warning recorder was installed twice.');
-    }
-    const published = [];
-    const original = center.warning;
-    center.__recordedWarnings = published;
-    center.warning = function recordWarning(message, options = {}) {
-      published.push(message);
-      return original.call(this, message, options);
-    };
-  });
-}
-
-const publishedWarnings = page => page.evaluate(async () => {
-  const { getNotificationCenter } = await import(
-    '/assets/js/app/notification-center.js'
-  );
-  return [...getNotificationCenter().__recordedWarnings];
-});
+const publishedWarnings = async (page, since) => (await notificationsShown(page, { since }))
+  .filter(notice => notice.type === 'warning').map(notice => notice.message);
 
 /**
  * Toasts the user can actually see right now, excluding ones animating out.
@@ -129,12 +109,12 @@ test(
     page.on('pageerror', error => pageErrors.push(error.message));
 
     await openPreparedDataset(page);
-    await recordPublishedWarnings(page);
-    expect(await publishedWarnings(page)).toEqual([]);
+    const since = await notificationsMark(page);
+    expect(await publishedWarnings(page, since)).toEqual([]);
 
     // Entering KNN mode is the first request for the absent capability.
     await enterKnnMode(page);
-    await expect.poll(() => publishedWarnings(page)).toEqual([
+    await expect.poll(() => publishedWarnings(page, since)).toEqual([
       MISSING_GRAPH_MESSAGE,
     ]);
     expect(await visibleMissingGraphToasts(page)).toBe(1);
@@ -146,7 +126,7 @@ test(
     // The one toast may already have auto-dismissed here, so this bounds the
     // stack rather than pinning it; the emission log below is what pins it.
     expect(await visibleMissingGraphToasts(page)).toBeLessThanOrEqual(1);
-    expect(await publishedWarnings(page)).toEqual([MISSING_GRAPH_MESSAGE]);
+    expect(await publishedWarnings(page, since)).toEqual([MISSING_GRAPH_MESSAGE]);
 
     // Rapid repetition must not stack either.
     for (const point of [points[2], points[0], points[1], points[2]]) {
@@ -156,14 +136,14 @@ test(
       await page.mouse.up();
       await page.keyboard.up('Alt');
     }
-    expect(await publishedWarnings(page)).toEqual([MISSING_GRAPH_MESSAGE]);
+    expect(await publishedWarnings(page, since)).toEqual([MISSING_GRAPH_MESSAGE]);
 
     // Leaving and re-entering the mode, and re-pressing the already active
     // mode button, are all further requests for the same unchanged fact.
     await page.locator('.highlight-mode-btn[data-mode="lasso"]').click();
     await enterKnnMode(page);
     await enterKnnMode(page);
-    expect(await publishedWarnings(page)).toEqual([MISSING_GRAPH_MESSAGE]);
+    expect(await publishedWarnings(page, since)).toEqual([MISSING_GRAPH_MESSAGE]);
     expect(await visibleMissingGraphToasts(page)).toBeLessThanOrEqual(1);
 
     // Dismissing the toast does not re-arm it: the dataset has not changed.
@@ -171,7 +151,7 @@ test(
     expect(await visibleMissingGraphToasts(page)).toBe(0);
     await altClick(page, points[0]);
     expect(await visibleMissingGraphToasts(page)).toBe(0);
-    expect(await publishedWarnings(page)).toEqual([MISSING_GRAPH_MESSAGE]);
+    expect(await publishedWarnings(page, since)).toEqual([MISSING_GRAPH_MESSAGE]);
 
     await test.step('the next dataset arms the missing neighbour graph warning again', async () => {
       // A new dataset is a new generation, even when it also lacks the graph.
@@ -182,7 +162,7 @@ test(
       await dismissEveryNotification(page);
 
       await enterKnnMode(page);
-      await expect.poll(() => publishedWarnings(page)).toEqual([
+      await expect.poll(() => publishedWarnings(page, since)).toEqual([
         MISSING_GRAPH_MESSAGE,
         MISSING_GRAPH_MESSAGE,
       ]);
@@ -192,7 +172,7 @@ test(
       const nextPoints = await findCellPoints(page, 2);
       await altClick(page, nextPoints[0]);
       await altClick(page, nextPoints[1]);
-      expect(await publishedWarnings(page)).toEqual([
+      expect(await publishedWarnings(page, since)).toEqual([
         MISSING_GRAPH_MESSAGE,
         MISSING_GRAPH_MESSAGE,
       ]);

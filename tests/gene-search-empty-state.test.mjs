@@ -227,27 +227,30 @@ test('gene results are a keyboard-navigable listbox whose Enter picks the active
   );
 });
 
-test('a gene kept active for a moment is prefetched, and moving on cancels it', async () => {
+test('a gene kept active for a moment is prefetched, and moving on cancels it', async t => {
+  // The dwell is the subject: it runs on the test's virtual clock.
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const loads = [];
   const { dom, api } = mountGeneSelector(
     exportedGenes('CD3E', 'CD4', 'CD8A'),
     { onLoad: (index, options) => loads.push({ index, signal: options.signal }) }
   );
-  const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
   const keydown = key => dom.geneSearch.dispatch('keydown', { key, preventDefault() {} });
   search(dom, 'CD');
 
   // Sweeping past an option starts nothing.
   keydown('ArrowDown');
   keydown('ArrowDown');
-  await wait(250);
+  t.mock.timers.tick(250);
+  await settleTurn();
   assert.deepEqual(loads.map(load => load.index), [1], 'only the option that stayed active');
   assert.equal(loads[0].signal.aborted, false);
 
   // Moving on cancels the prefetch in flight and prefetches the next gene.
   keydown('ArrowDown');
   assert.equal(loads[0].signal.aborted, true);
-  await wait(250);
+  t.mock.timers.tick(250);
+  await settleTurn();
   assert.deepEqual(loads.map(load => load.index), [1, 2]);
 
   // Choosing the prefetched gene shares its load rather than canceling it.

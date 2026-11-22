@@ -26,6 +26,8 @@ import { createViewsDomain } from '../assets/js/app/state/domains/views.js';
 import { createColorsDomain } from '../assets/js/app/state/domains/colors.js';
 import { createCameraDomain } from '../assets/js/app/state/domains/camera.js';
 
+/** A state or viewer every method of which answers null: the owners' parts read neither. */
+const STUB = new Proxy({}, { get: () => () => null });
 const object = (required, properties) => ({ type: 'object', additionalProperties: false, required, properties });
 const INT = object(['v'], { v: { type: 'integer' } });
 const VIEW = object(['view', 'v'], { view: { type: 'integer' }, v: { type: 'integer' } });
@@ -46,7 +48,9 @@ async function page() {
     part: viewPart,
   });
   const domains = createDomainRegistry();
-  domains.provide('views', perView('views'));
+  // The views owner's own parts: a step reads that the view it ran in is there, not what the view shows.
+  const viewsOwner = createViewsDomain({ state: STUB, viewer: STUB, refreshUi: () => {} });
+  domains.provide('views', { ...perView('views'), partRead: viewsOwner.partRead, part: viewsOwner.part });
   domains.provide('filters', perView('filters'));
   domains.provide('visibility', perView('visibility'));
   domains.provide('highlights', { capture: () => state.highlights, restore: value => { state.highlights = value; } });
@@ -56,6 +60,7 @@ async function page() {
     // As a differential test: it reads the cells the view in focus shows and the highlights.
     defineAction({ type: 'test.run', title: 't', summary: 'x', group: 'T', params: object([], {}), touches: ['analysis'], reads: ['filters', 'visibility', 'views', 'highlights'], effect: 'state', describe: () => 'Ran the test', code: () => 't()' }),
     defineAction({ type: 'view.keep', title: 'k', summary: 'x', group: 'T', params: object([], {}), touches: ['views', 'filters', 'visibility'], reads: [], effect: 'view', describe: () => 'Kept a view', code: () => 'k()' }),
+    defineAction({ type: 'view.show', title: 's', summary: 'x', group: 'T', params: VIEW, touches: ['views'], reads: [], effect: 'view', describe: p => `Showed embedding ${p.v} in view ${p.view}`, code: () => 's()' }),
     defineAction({ type: 'view.focus', title: 'f', summary: 'x', group: 'T', params: INT, touches: ['views'], reads: [], effect: 'view', describe: p => `Focused view ${p.v}`, code: () => 'f()' }),
     defineAction({ type: 'filter.hide', title: 'h', summary: 'x', group: 'T', params: VIEW, touches: ['filters'], reads: [], effect: 'state', describe: p => `Hid ${p.v}`, code: () => 'h()' }),
     defineAction({ type: 'cells.hide', title: 'c', summary: 'x', group: 'T', params: VIEW, touches: ['visibility'], reads: [], effect: 'state', describe: p => `Hid cell ${p.v}`, code: () => 'c()' }),
@@ -68,6 +73,9 @@ async function page() {
     state.views = { ...state.views, views: [...state.views.views, { ...state.views.views[0] }] };
     state.filters = { views: [...state.filters.views, structuredClone(state.filters.views[0])] };
     state.visibility = { views: [...state.visibility.views, Uint32Array.from(state.visibility.views[0])] };
+  });
+  dispatcher.provide('view.show', ({ view, v }) => {
+    state.views = { ...state.views, views: state.views.views.map((entry, i) => (i === view ? { ...entry, embedding: { key: `X_${v}`, columns: [0, 1] } } : entry)) };
   });
   dispatcher.provide('view.focus', ({ v }) => { state.views = { ...state.views, focus: v }; });
   dispatcher.provide('filter.hide', ({ view, v }) => {
@@ -98,6 +106,17 @@ test('keeping a view, or changing another view, makes no result stale: no cell i
   assert.deepEqual(await stale(), [], 'another view\'s filters and hidden cells');
   await step('view.focus', { v: 1 });
   assert.deepEqual(await stale(), [], 'the focus is the name context, never an input');
+});
+
+test('the view a result ran in showing another embedding makes it no less current: what a view shows decides none of its cells', async () => {
+  const { step, stale } = await page();
+  await step('test.run');
+  // A computed embedding that becomes the view (Show when done), or one a person chooses.
+  await step('view.show', { view: 0, v: 7 });
+  assert.deepEqual(await stale(), [], 'the view it ran in shows another embedding');
+  await step('view.keep');
+  await step('view.show', { view: 1, v: 8 });
+  assert.deepEqual(await stale(), [], 'a kept view shows another embedding');
 });
 
 test('a result is stale when the view it ran in changes, each input with the step that changed it', async () => {
@@ -161,20 +180,25 @@ test('a delete applies a result again only when the deleted step changed the vie
 });
 
 test('the real per-view owners compare the view a step acted in', () => {
-  const stub = new Proxy({}, { get: () => () => null });
   const owners = {
-    filters: createFiltersDomain({ state: stub, refreshUi: () => {} }),
-    visibility: createVisibilityDomain({ state: stub, refreshUi: () => {} }),
-    'active-field': createActiveFieldDomain({ state: stub, refreshUi: () => {} }),
-    views: createViewsDomain({ state: stub, viewer: stub, refreshUi: () => {} }),
-    colors: createColorsDomain({ state: stub, refreshUi: () => {} }),
-    camera: createCameraDomain({ state: stub, viewer: stub, refreshUi: () => {} }),
+    filters: createFiltersDomain({ state: STUB, refreshUi: () => {} }),
+    visibility: createVisibilityDomain({ state: STUB, refreshUi: () => {} }),
+    'active-field': createActiveFieldDomain({ state: STUB, refreshUi: () => {} }),
+    colors: createColorsDomain({ state: STUB, refreshUi: () => {} }),
+    camera: createCameraDomain({ state: STUB, viewer: STUB, refreshUi: () => {} }),
   };
   for (const [id, owner] of Object.entries(owners)) {
     const which = owner.partRead({ views: { focus: 1 } });
     assert.deepEqual(owner.part({ views: ['a', 'b'] }, which), 'b', `${id} gives the view's part`);
     assert.equal(owner.partMade, undefined, `${id} is left as a whole value by the step that changed it`);
   }
+  // The views owner: the part a step read is that the view it acted in is there, whatever it shows.
+  const views = createViewsDomain({ state: STUB, viewer: STUB, refreshUi: () => {} });
+  const at = views.partRead({ views: { focus: 1 } });
+  assert.equal(views.part({ views: [{ embedding: null }, { embedding: { key: 'X_umap', columns: [0, 1] } }] }, at),
+    views.part({ views: [{ embedding: null }, { embedding: { key: 'X_pca', columns: [0, 1] } }] }, at), 'another embedding in that view');
+  assert.notEqual(views.part({ views: [{ embedding: null }] }, at), views.part({ views: [{ embedding: null }, { embedding: null }] }, at), 'that view gone');
+  assert.equal(views.partMade, undefined, 'views is left as a whole value by the step that changed it');
   const which = viewPartRead({ views: { focus: 1 } });
   assert.equal(viewPart({ views: ['a'] }, which), undefined);
   assert.equal(viewPart(null, viewPartRead({ views: { focus: 0 } })), undefined);

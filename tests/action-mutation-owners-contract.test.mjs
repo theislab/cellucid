@@ -1,7 +1,7 @@
 /**
  * No state changes outside the action layer, statically: every call of a
  * method that changes a state domain's value (`mutates` in
- * `assets/js/app/actions/classification.js`) is in a module that owns it
+ * `tests/helpers/action-classification.mjs`) is in a module that owns it
  * (`MUTATION_OWNERS`: an action's implementation, a domain owner, an
  * observation recorder, a dataset's publication), and calls only the methods
  * its entry names. A control that calls one directly fails here, naming the
@@ -26,12 +26,12 @@ import { fileURLToPath } from 'node:url';
 
 import {
   DATA_STATE_METHODS, MUTATION_OWNERS, NAME_COLLISIONS, VIEWER_METHODS, mutatingNames,
-} from '../assets/js/app/actions/classification.js';
+} from './helpers/action-classification.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SCRIPTS = path.join(root, 'assets', 'js');
 const STATE_LAYER = 'assets/js/app/state/';
-const CLASSIFICATION = 'app/actions/classification.js';
+const CLASSIFICATION = 'tests/helpers/action-classification.mjs';
 
 function sources(directory) {
   return readdirSync(directory, { withFileTypes: true }).flatMap(entry => {
@@ -119,7 +119,7 @@ function scan(files) {
     for (const { receiver, method, line } of callsIn(text)) {
       if (method.startsWith('_') && /state$/i.test(receiver) && !relative.startsWith(STATE_LAYER)) {
         underscore.push(`${relative}:${line} calls ${receiver}.${method}(): an underscore member of the state is the state layer's own; `
-          + 'call a public DataState method (classified in app/actions/classification.js) or dispatch an action');
+          + 'call a public DataState method (classified in tests/helpers/action-classification.mjs) or dispatch an action');
       }
       const info = mutating.get(method);
       if (info === undefined) continue;

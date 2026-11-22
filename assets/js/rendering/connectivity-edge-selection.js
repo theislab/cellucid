@@ -56,7 +56,7 @@
 
 import { POINT_VISIBILITY_THRESHOLD } from './alpha-visibility.js';
 import { requireLodMembership } from './high-perf/renderer-contracts.js';
-import { isUnplacedCell, unplacedCountOf } from './unplaced-positions.js';
+import { isUnplacedCell, unplacedCountOf } from '../data/unplaced-cells.js';
 
 /** The fixed key of the edge order: one graph shows the same edges everywhere. */
 export const CONNECTIVITY_EDGE_ORDER_SEED = 42;

@@ -11,7 +11,7 @@
  * @module app/state/domains/unread-settings
  */
 
-import { getNotificationCenter } from '../../notification-center.js';
+import { notices } from '../../../utils/notices.js';
 import { formatCountOf } from '../../../utils/format-units.js';
 
 /**
@@ -24,5 +24,5 @@ export function reportUnreadSettings(unread) {
   const message = `${formatCountOf(unread.length, 'saved setting')} could not be used and ${unread.length === 1 ? 'stays' : 'stay'} as shown`;
   const details = unread.map(({ label, reason }) => `${label}: ${reason}`).join('\n');
   console.warn(`[session] ${message}\n${details}`);
-  getNotificationCenter().warning(message, { category: 'session', details });
+  notices.warning(message, { category: 'session', details });
 }

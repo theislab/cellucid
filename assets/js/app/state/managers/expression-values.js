@@ -5,7 +5,10 @@
  * the agents' reads and every analysis that reads genes follow.
  *
  * - **What is asked** (`getExpressionTransform`): the `expression` state
- *   domain's value, `{normalize, log1p}`, off for a dataset just opened.
+ *   domain's value, `{normalize, log1p, target}`, off and at 10,000 for a
+ *   dataset just opened. A median target is a number taken once
+ *   (`medianTarget`) and frozen: nothing that changes later (the open
+ *   cells, the cells genes are read for) moves it.
  * - **What is shown** (`getShownExpressionTransform`): what asked is to the
  *   mapped matrix — the transform when it holds counts and no `log1p` of its
  *   own, else its values as stored (`expressionTransformOffer` says why).
@@ -45,15 +48,18 @@
  */
 
 import {
-  RAW_VALUES, requireExpressionTransform, effectiveTransform, isRawValues, transformKey,
-  transformColumn, transformRows, transformValue, cellFactors, valuesRecord,
+  RAW_VALUES, medianTargetOf, requireExpressionTransform, effectiveTransform, isRawValues, sameTransform,
+  transformKey, transformColumn, transformRows, valuesRecord,
 } from '../../../data/expression-transform.js';
-import { cellLibrarySizes, keptLibrarySizes, rowLibrarySizes } from '../../../data/library-sizes.js';
+import { cellLibrarySizes, factorsOf, keptLibrarySizes, rowLibrarySizes, totalsFieldsOf } from '../../../data/library-sizes.js';
+import { allocateTypedArray } from '../../../utils/large-arrays.js';
+import { cellFactorsInto, transformEntriesInto } from '../../../numerics/expression-values.js';
 import { expressionMatrixName } from '../../../data/data-mapping.js';
 import { columnFormOf, isColumnForm, noteColumnForm } from '../../../data/column-forms.js';
 import { librarySizeFields } from '../../utils/field-roles.js';
 import { formatCountOf } from '../../../utils/format-units.js';
-import { PLACES, placePath } from '../../ui/place-names.js';
+import { medianInPlace } from '../../../numerics/order-stats.js';
+import { PLACES, placePath } from '../../../words/place-names.js';
 
 const SHOWN = Symbol('expression transform shown by a gene loader');
 
@@ -102,12 +108,8 @@ function shownColumn(column, factors, log1p) {
   if (form === null) return transformColumn(column, factors, log1p);
   const out = new Float32Array(column.length);
   out.fill(NaN, form.readRows);
-  const values = new Float32Array(form.values.length);
-  for (let k = 0; k < values.length; k++) {
-    const cell = form.indices[k];
-    values[k] = transformValue(form.values[k], factors === null ? null : factors[cell], log1p);
-    out[cell] = values[k];
-  }
+  const values = transformEntriesInto(form.values, form.indices, factors, log1p, new Float32Array(form.values.length));
+  for (let k = 0; k < values.length; k++) out[form.indices[k]] = values[k];
   noteColumnForm(out, { ...form, values });
   return out;
 }
@@ -158,7 +160,11 @@ export class DataStateExpressionMethods {
     if (mapping.log1p?.[expression] !== undefined) {
       return { offered: false, reason: `${name} holds log1p values already (${placePath(PLACES.dataMapping)} › Genes › Values).` };
     }
-    if (this.mappingMatrixHoldsCounts?.(mapping) !== true) {
+    const counts = this.mappingMatrixHoldsCounts?.(mapping) ?? null;
+    if (counts === null) {
+      return { offered: false, reason: `Whether ${name} holds counts is not known yet: its values are shown as stored until it is.` };
+    }
+    if (!counts) {
       return { offered: false, reason: `${name} does not hold counts: its values are shown as stored.` };
     }
     return { offered: true, reason: null };
@@ -220,11 +226,10 @@ export class DataStateExpressionMethods {
   _cellTotalsPlanOf(base, lineage, modality) {
     const sizes = keptLibrarySizes(lineage);
     if (sizes !== null) return { field: sizes.field, over: sizes.over, genes: sizes.genes };
-    const obs = this._continuousObsKeys();
-    const stored = this._storedTotalsOf(base, modality);
-    if (stored !== null && obs.has(stored.field)) return { field: stored.field, over: stored.over, genes: 0 };
-    const named = librarySizeFields([...obs.keys()].map(key => ({ key })))[0] ?? null;
-    if (named !== null) return { field: named, over: null, genes: 0 };
+    const { positions, candidates } = this.libraryTotalCandidates();
+    const fields = totalsFieldsOf({ mapped: true }, { stored: this._storedTotalsOf(base, modality), candidates });
+    const field = fields.find(({ key }) => positions.has(key)) ?? null;
+    if (field !== null) return { field: field.key, over: field.over, genes: 0 };
     return { field: null, over: null, genes: lineage.genes.length };
   }
 
@@ -244,16 +249,28 @@ export class DataStateExpressionMethods {
   }
 
   /**
-   * The continuous obs fields by the key the file gives them, to their position.
+   * The obs fields that may hold the cells' totals of a matrix: the
+   * continuous fields of the file, by the key the file gives them, to their
+   * position (`positions`), and those named like a total, best first
+   * (`candidates`, `field-roles.js` `librarySizeFields`). Neither a field
+   * of a person's own nor a computed column is one: a computed
+   * `total_counts` (QC metrics) taken as the totals the transform divides
+   * by would feed what normalizes back into what it is normalized by. The
+   * one rule of the shown transform's totals, every run's
+   * (`DataLayer.librarySizes`, `storedCellTotals`) and a computation's
+   * (`app/compute/resolve.js`).
+   *
    * @this {import('../core/data-state.js').DataState}
-   * @private
+   * @returns {{positions: Map<string, number>, candidates: string[]}}
    */
-  _continuousObsKeys() {
-    const keys = new Map();
+  libraryTotalCandidates() {
+    const positions = new Map();
     (this.obsData?.fields ?? []).forEach((field, index) => {
-      if (field?.kind === 'continuous' && field._isUserDefined !== true) keys.set(field._originalKey ?? field.key, index);
+      if (field?.kind !== 'continuous' || field._isUserDefined === true) return;
+      const key = field._originalKey ?? field.key;
+      if (this.isComputedArray?.('obs', key) !== true) positions.set(key, index);
     });
-    return keys;
+    return { positions, candidates: librarySizeFields([...positions.keys()].map(key => ({ key }))) };
   }
 
   /**
@@ -304,17 +321,19 @@ export class DataStateExpressionMethods {
    * @private
    */
   _lineageLibrarySizes(base, lineage, { readTo, signal = null, owner = null }) {
-    const obs = this._continuousObsKeys();
+    const { positions, candidates } = this.libraryTotalCandidates();
     const schedule = (start, readSignal) => this.scheduleLoaderRead({ priority: 'bulk', signal: readSignal, start });
     return cellLibrarySizes({
       holder: lineage,
+      // Every lineage is of a matrix the data mapping maps (or one a change maps).
+      mapped: true,
       pointCount: this.pointCount,
       readTo,
       matrixLabel: lineage.matrixLabel,
       stored: this._storedTotalsOf(base, lineage.modality),
-      candidates: librarySizeFields([...obs.keys()].map(key => ({ key }))),
+      candidates,
       readObs: async (key, readSignal) => {
-        const index = obs.get(key);
+        const index = positions.get(key);
         if (index === undefined) return null;
         return (await this.ensureFieldLoaded(index, { silent: true, signal: readSignal }))?.values ?? null;
       },
@@ -384,9 +403,11 @@ export class DataStateExpressionMethods {
     }
     const own = lineage;
     const { normalize, log1p } = transform;
+    const sum = transform.target.sum;
     const state = this;
     // The cells' totals for `[0, readTo)`, and for rows past them.
     const totals = (readTo, signal) => state._lineageLibrarySizes(base, own, { readTo, signal });
+    const factorsOfSizes = sizes => (sizes === null ? null : factorsOf(sizes, sum));
     const factorsOfRows = async (from, to, signal) => {
       let sizes = keptLibrarySizes(own);
       // Rows that start or follow on from the totals kept: the totals taken
@@ -394,7 +415,7 @@ export class DataStateExpressionMethods {
       // (a growth fills every loaded gene's rows together; `cellLibrarySizes`
       // shares a pass by the cells it reaches).
       if (sizes === null || (from <= sizes.readTo && to > sizes.readTo)) sizes = await totals(to, signal);
-      if (to <= sizes.readTo && to <= sizes.factors.length) return sizes.factors.subarray(from, to);
+      if (to <= sizes.readTo && to <= sizes.totals.length) return factorsOfSizes(sizes).subarray(from, to);
       const scheduleRead = (start, readSignal) => state.scheduleLoaderRead({ priority: 'bulk', signal: readSignal, start });
       const rows = await rowLibrarySizes({
         holder: own,
@@ -402,7 +423,7 @@ export class DataStateExpressionMethods {
         from,
         to,
         readObsRows: async (field, rowFrom, rowTo, readSignal) => {
-          const index = state._continuousObsKeys().get(field);
+          const index = state.libraryTotalCandidates().positions.get(field);
           const descriptor = index === undefined ? null : (state._obsFieldDescriptors?.[index] ?? state.obsData.fields[index]);
           if (descriptor === null) throw new Error(`obs['${field}'] is no longer a field of this dataset`);
           return (await state.fieldLoader.readRows(descriptor, [rowFrom, rowTo], { signal: readSignal })).values;
@@ -414,20 +435,20 @@ export class DataStateExpressionMethods {
         matrixLabel: own.matrixLabel,
         signal,
       });
-      return cellFactors(rows);
+      return cellFactorsInto(rows, sum, allocateTypedArray(Float32Array, rows.length, 'The factors of the cells added'));
     };
     const shown = async (field, options = {}) => {
       const signal = options.signal ?? null;
       let sizes = normalize ? await totals(state._geneReadTo(), signal) : null;
       const asked = options.onPartial ?? null;
-      const onPartial = asked === null ? null : (column, cells) => asked(shownColumn(column, sizes?.factors ?? null, log1p), cells);
+      const onPartial = asked === null ? null : (column, cells) => asked(shownColumn(column, factorsOfSizes(sizes), log1p), cells);
       const loaded = await base(field, { ...options, onPartial });
       if (loaded === null || typeof loaded !== 'object' || !ArrayBuffer.isView(loaded.values)) return loaded;
       // A gene read for more cells than the totals were taken for (the
       // cells genes are read for grew meanwhile): their totals first.
       const readTo = loaded.geneSample?.cells ?? loaded.values.length;
       if (normalize && sizes.readTo < readTo) sizes = await totals(readTo, signal);
-      return { ...loaded, values: shownColumn(loaded.values, sizes?.factors ?? null, log1p) };
+      return { ...loaded, values: shownColumn(loaded.values, factorsOfSizes(sizes), log1p) };
     };
     for (const key of Object.keys(base)) shown[key] = base[key];
     shown.readRows = async (field, rows, options = {}) => {
@@ -440,6 +461,19 @@ export class DataStateExpressionMethods {
     shown.resized = n => state.shownVarLoader(base.resized(n), transform, { lineage: own });
     shown[SHOWN] = Object.freeze({ base, transform, lineage: own });
     return shown;
+  }
+
+  /**
+   * The highly variable genes' column the mapping names is another one now
+   * (a computed selection made again under its key): the gene loader reads
+   * it again when next asked (`data-loaders.js` `highlyVariableGenes`), as
+   * a loader made for a changed mapping would, and whoever offers what it
+   * marks asks again (`'highly-variable:changed'`).
+   * @this {import('../core/data-state.js').DataState}
+   */
+  highlyVariableGenesChanged() {
+    this.varFieldLoader?.forgetHighlyVariableGenes?.();
+    this.emit?.('highly-variable:changed', {});
   }
 
   /**
@@ -505,19 +539,133 @@ export class DataStateExpressionMethods {
   }
 
   /**
-   * What changing the expression transform to `next` would read
+   * What changing the expression values by `change` would read
    * (`cellTotalsCostOf` of the mapped matrix): null when it reads nothing
-   * more (no normalization, an obs column of totals, totals already kept).
+   * more (no normalization and no median to take, an obs column of totals,
+   * totals already kept or a computed total over more cells). `change`
+   * names any of the switches, merged over the setting now, and `target`
+   * as the action takes it (`'fixed'`, `'median'`: the median is taken
+   * from the cells' totals, `medianTarget`).
    *
    * @this {import('../core/data-state.js').DataState}
-   * @param {{normalize: boolean, log1p: boolean}} next
+   * @param {{normalize?: boolean, log1p?: boolean, target?: 'fixed'|'median'}} change
    * @returns {Promise<{ms: number|null, bytes: number|null, genes: number, cells: number, what: string}|null>}
    */
-  async expressionTransformCost(next) {
-    const shown = effectiveTransform(requireExpressionTransform(next), this.expressionTransformOffer().offered);
+  async expressionTransformCost(change) {
+    const asked = this.getExpressionTransform();
+    const next = { normalize: change.normalize ?? asked.normalize, log1p: change.log1p ?? asked.log1p };
+    const shown = effectiveTransform(requireExpressionTransform({ ...next, target: asked.target }), this.expressionTransformOffer().offered);
     const loader = this.varFieldLoader ?? null;
-    if (!shown.normalize || loader === null) return null;
+    if (loader === null) return null;
+    const median = change.target === 'median' && this._medianSource().from === 'open';
+    if (!shown.normalize && !median) return null;
     return this.cellTotalsCostOf({ base: baseVarLoader(loader), lineage: this._shownLineage() });
+  }
+
+  /**
+   * Where a median target taken now would take the cells' totals from, the
+   * first that applies (`medianTarget`): the obs field of totals the
+   * transform reads, over every cell of the file (`file`, when the file can
+   * be read past the open cells); else a computed total of the mapped
+   * matrix over more cells than the transform's totals reach (`computed`:
+   * QC metrics' `total_counts`, `adoptComputedTotals`, read over the file;
+   * a frozen median of it is no library size, so it feeds nothing back);
+   * else the cells' totals the transform reads or sums, over the open cells
+   * genes are read for (`open`). `cells`: how many cells that is, before
+   * zero totals are left out; `key`: the column read over the file.
+   *
+   * @this {import('../core/data-state.js').DataState}
+   * @returns {{from: 'file'|'computed'|'open', key: string|null, cells: number}}
+   * @private
+   */
+  _medianSource() {
+    const plan = this.cellTotalsPlan();
+    const fileReads = typeof this._fileObsValues === 'function';
+    if (plan.field !== null && fileReads) return { from: 'file', key: plan.field, cells: this.cellIdentity?.nOriginal ?? this.pointCount };
+    const kept = keptLibrarySizes(this._shownLineage());
+    const known = Math.min(kept?.readTo ?? this._geneReadTo(), this.pointCount);
+    const mapping = this.dataMapping ?? null;
+    const computed = !fileReads || mapping?.expression == null ? [] : (this._computedTotals ?? [])
+      .filter(each => each.expression === mapping.expression && each.modality === (mapping.modality ?? null) && each.cells > known)
+      .sort((a, b) => b.cells - a.cells);
+    if (computed.length > 0) return { from: 'computed', key: computed[0].key, cells: computed[0].cells };
+    return { from: 'open', key: null, cells: known };
+  }
+
+  /**
+   * How many cells a median taken now would be taken over (before zero
+   * totals are left out): what the (i) of a median compares with the cells
+   * it was taken over, to offer taking it again.
+   *
+   * @this {import('../core/data-state.js').DataState}
+   * @returns {number}
+   */
+  medianCellsNow() {
+    return this._medianSource().cells;
+  }
+
+  /**
+   * The median of the cells' totals of the mapped matrix, frozen as a target
+   * (`{rule: 'median', sum, cells}`): taken over the cells whose totals are
+   * known now (`_medianSource`), their finite totals above 0 (a cell of no
+   * count says nothing of the cells' size), `cells` their count. Summing the
+   * totals is heavy work, asked for by `heavy` first (`cellTotalsForChange`).
+   * Refused when no cell has a total above 0.
+   *
+   * @this {import('../core/data-state.js').DataState}
+   * @param {{signal?: AbortSignal|null, heavy?: ((estimate: Object) => Promise<void>)|null}} [options]
+   * @returns {Promise<import('../../../data/expression-transform.js').ExpressionTarget>}
+   */
+  async medianTarget({ signal = null, heavy = null } = {}) {
+    const loader = this.varFieldLoader ?? null;
+    if (loader === null) throw new RangeError('This dataset has no expression matrix to take the median of its cells\' totals.');
+    const source = this._medianSource();
+    let totals;
+    let length;
+    if (source.from === 'open') {
+      const sizes = await this.cellTotalsForChange({ base: baseVarLoader(loader), lineage: this._shownLineage(), signal, heavy });
+      totals = sizes.totals;
+      length = Math.min(sizes.readTo, totals.length);
+    } else {
+      totals = await this._fileObsValues(/** @type {string} */ (source.key), signal);
+      length = totals.length;
+    }
+    const values = allocateTypedArray(Float64Array, length, 'The cells\' totals a median is taken over');
+    let cells = 0;
+    for (let i = 0; i < length; i++) {
+      const total = totals[i];
+      if (Number.isFinite(total) && total > 0) values[cells++] = total;
+    }
+    if (cells === 0) throw new RangeError('No cell has a total count above 0, so the cells\' totals have no median.');
+    return medianTargetOf(medianInPlace(values, cells), cells);
+  }
+
+  /**
+   * How an obs column is read over every cell of the file, past the open
+   * cells (`app/compute/computed-data.js` gives it: the reader's
+   * `fillObsValues` with no scope): what a median of a stored or computed
+   * total is taken over. Null: only the open cells can be read.
+   *
+   * @this {import('../core/data-state.js').DataState}
+   * @param {((key: string, signal: AbortSignal|null) => Promise<Float64Array>)|null} read
+   */
+  provideFileObsValues(read) {
+    this._fileObsValues = read;
+  }
+
+  /**
+   * The computed columns of the cells' totals of a matrix (QC metrics'
+   * `total_counts`), told after every mount (`app/compute/computed-data.js`):
+   * each by its key, the matrix it sums (`expression` as the data mapping
+   * names it, `modality`) and the cells it was computed on. A median target
+   * may be taken over one (`_medianSource`); the transform never divides by
+   * one (`libraryTotalCandidates`).
+   *
+   * @this {import('../core/data-state.js').DataState}
+   * @param {ReadonlyArray<{key: string, expression: string, modality: string|null, cells: number}>} totals
+   */
+  adoptComputedTotals(totals) {
+    this._computedTotals = Object.freeze([...totals]);
   }
 
   /**
@@ -612,7 +760,7 @@ export class DataStateExpressionMethods {
    * heavy work (`cellTotalsForChange`).
    *
    * @this {import('../core/data-state.js').DataState}
-   * @param {{normalize: boolean, log1p: boolean}} next
+   * @param {import('../../../data/expression-transform.js').ExpressionTransform} next
    * @param {{signal?: AbortSignal|null, requireOffered?: boolean, heavy?: ((estimate: Object) => Promise<void>)|null}} [options]
    * @returns {Promise<{changed: boolean, shown: Object, dropped: string[]}>}
    */
@@ -623,7 +771,8 @@ export class DataStateExpressionMethods {
     if (requireOffered && !isRawValues(asked) && !offer.offered) throw new RangeError(offer.reason);
     const shown = effectiveTransform(asked, offer.offered);
     const before = this.getShownExpressionTransform();
-    const sameAsked = transformKey(asked) === transformKey(this.getExpressionTransform());
+    // The target held while not normalized is part of the setting, though it changes no value then.
+    const sameAsked = sameTransform(asked, this.getExpressionTransform());
     if (transformKey(shown) === transformKey(before)) {
       this._expressionTransform = asked;
       if (!sameAsked) this.emit('expression:changed', { asked, shown, dropped: [] });

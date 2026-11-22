@@ -1,7 +1,9 @@
 /**
  * The app's own elementary functions (`assets/js/numerics/det-math.js`):
- * what every kernel program computes `exp`, `log`, `log1p`, `expm1` and a
- * power with, so that a result is the same bits in every engine.
+ * what every kernel program and the app's statistics compute `exp`, `log`,
+ * `log1p`, `expm1`, `log2`, `log10`, `pow`, `cbrt`, the exponent of a double,
+ * a power of two and a fast power with, so that a result is the same bits in
+ * every engine.
  *
  * - They answer what FreeBSD's `msun` answers, bit for bit, on the reference
  *   vectors that C wrote (`fixtures/numerics/msun-reference.json`,
@@ -11,22 +13,32 @@
  *   which integer arithmetic alone computes here
  *   (`helpers/exact-functions.mjs`), and `tablePow` within the relative
  *   error it states.
+ * - What is exact is exact: the logarithm of a power of the base, an
+ *   integer power of an integer a double holds, the cube root of a cube,
+ *   the exponent of every double and every power of two.
  * - The edges: zeros and their signs, subnormal numbers, infinities, NaN,
- *   where `exp` overflows and underflows, and the order of neighbouring
- *   doubles.
+ *   where `exp` and `pow` overflow and underflow, C99's special values of
+ *   `pow`, and the order of neighbouring doubles.
+ * - `expOfNonPositive` is `exp` bit for bit: at each branch's edges and
+ *   their neighbours, through every binade of the arguments at or below 0,
+ *   and on a Gaussian kernel's own arguments.
  *
  * Without this file a change of one constant or one grouping would move a
- * last bit of every layout and every clustering with nothing to say so.
+ * last bit of every layout, every clustering and every statistic with
+ * nothing to say so.
  */
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
-import { POW_TABLE, exp, expm1, log, log1p, tablePow } from '../assets/js/numerics/det-math.js';
+import {
+  POW_TABLE, cbrt, exp, expOfNonPositive, expm1, exponentOf, log, log10, log1p, log2, pow, powerOfTwo, tablePow,
+} from '../assets/js/numerics/det-math.js';
 import { makeStream } from '../assets/js/numerics/rng.js';
 import { EXACT, exactPow, relativeErrorFrom, ulpsFrom } from './helpers/exact-functions.mjs';
 
-const FUNCTIONS = { exp, log, log1p, expm1 };
+/** The functions of one argument; `pow` takes two. */
+const FUNCTIONS = { exp, log, log1p, expm1, log2, log10, cbrt };
 const REFERENCE = JSON.parse(readFileSync(new URL('./fixtures/numerics/msun-reference.json', import.meta.url), 'utf8'));
 
 const WORD = new DataView(new ArrayBuffer(8));
@@ -46,14 +58,18 @@ const stepped = (x, steps) => {
 };
 
 test('each function answers the bits msun answers on its reference vectors', () => {
-  assert.deepEqual(Object.keys(REFERENCE.functions).sort(), Object.keys(FUNCTIONS).sort());
-  for (const [name, pairs] of Object.entries(REFERENCE.functions)) {
-    assert.ok(pairs.length >= 600, `${name}: the fixture holds its vectors`);
-    for (const [x, expected] of pairs) {
-      const value = FUNCTIONS[name](doubleOf(x));
+  const all = { ...FUNCTIONS, pow };
+  assert.deepEqual(Object.keys(REFERENCE.functions).sort(), Object.keys(all).sort());
+  for (const [name, vectors] of Object.entries(REFERENCE.functions)) {
+    assert.ok(vectors.length >= 600, `${name}: the fixture holds its vectors`);
+    for (const vector of vectors) {
+      const args = vector.slice(0, -1).map(doubleOf);
+      const expected = vector[vector.length - 1];
+      assert.equal(args.length, all[name].length, `${name}: a vector holds its arguments`);
+      const value = all[name](...args);
       // A NaN is one value whatever its payload.
-      if (Number.isNaN(doubleOf(expected))) assert.ok(Number.isNaN(value), `${name}(${doubleOf(x)}) is NaN`);
-      else assert.equal(hexOf(value), expected, `${name}(${doubleOf(x)}) [${x}]`);
+      if (Number.isNaN(doubleOf(expected))) assert.ok(Number.isNaN(value), `${name}(${args}) is NaN`);
+      else assert.equal(hexOf(value), expected, `${name}(${args}) [${vector.slice(0, -1)}]`);
     }
   }
 });
@@ -100,6 +116,167 @@ test('zeros, infinities, NaN and the ends of each range', () => {
   assert.equal(expm1(-40), -1);
   assert.equal(expm1(5e-324), 5e-324);
   assert.equal(expm1(710), Infinity);
+
+  for (const f of [log2, log10]) {
+    assert.ok(Object.is(f(1), 0), `${f.name}(1) is +0`);
+    assert.equal(f(0), -Infinity);
+    assert.equal(f(-0), -Infinity);
+    assert.ok(Number.isNaN(f(-1)));
+    assert.ok(Number.isNaN(f(-5e-324)));
+    assert.ok(Number.isNaN(f(-Infinity)));
+    assert.ok(Number.isNaN(f(NaN)));
+    assert.equal(f(Infinity), Infinity);
+  }
+  assert.equal(log2(5e-324), -1074);
+  assert.equal(log2(1.7976931348623157e308), 1024);
+  assert.equal(log10(5e-324), -323.3062153431158);
+  assert.equal(log10(1.7976931348623157e308), 308.25471555991675);
+
+  assert.ok(Object.is(cbrt(0), 0));
+  assert.ok(Object.is(cbrt(-0), -0));
+  assert.equal(cbrt(Infinity), Infinity);
+  assert.equal(cbrt(-Infinity), -Infinity);
+  assert.ok(Number.isNaN(cbrt(NaN)));
+  assert.equal(cbrt(5e-324), 1.7031839360032603e-108);
+  assert.equal(cbrt(-5e-324), -1.7031839360032603e-108);
+  assert.equal(cbrt(1.7976931348623157e308), 5.643803094122362e102);
+});
+
+/** The double whose high and low 32 bits are these. */
+const fromWords = (high, low) => {
+  WORD.setUint32(0, high >>> 0);
+  WORD.setUint32(4, low >>> 0);
+  return WORD.getFloat64(0);
+};
+
+test('expOfNonPositive answers exp\'s bits at every branch edge, in every binade and on a kernel\'s arguments', () => {
+  let checked = 0;
+  const mismatches = [];
+  const same = x => {
+    checked++;
+    const expected = exp(x);
+    const value = expOfNonPositive(x);
+    if (!Object.is(value, expected) && mismatches.length < 8) mismatches.push(`${x} (${hexOf(x)}): ${hexOf(value)}, exp ${hexOf(expected)}`);
+  };
+  // What is not at or below 0 is exp's own answer.
+  for (const x of [0, -0, -Infinity, Infinity, NaN, 5e-324, 1e-300, 0.25, 1, 2, 709.782712893384, 709.7827128933841, 1e308]) same(x);
+  // Each magnitude exp branches at (the high words it compares with a low word of 0, the overflow and underflow
+  // bounds), with 256 neighbours on each side, as an argument below 0 and above it.
+  const edges = [
+    fromWords(0x3e300000, 0), fromWords(0x3fd62e42, 0), fromWords(0x3fd62e43, 0), fromWords(0x3ff0a2b2, 0),
+    fromWords(0x40862e42, 0), 709.782712893384, 745.1332191019411, 745.1332191019412,
+  ];
+  for (const edge of edges) {
+    for (let step = -256; step <= 256; step++) {
+      const magnitude = stepped(edge, step);
+      same(-magnitude);
+      same(magnitude);
+    }
+  }
+  // Where the reduction's k = trunc(x / ln 2 - 1/2) changes, for every k an argument reaches, the power of two's
+  // move into the subnormal range among them (k = -1022).
+  const invLn2 = 1.44269504088896338700e+00;
+  for (let k = -1076; k <= -1; k++) {
+    const boundary = -((-k - 0.5) / invLn2);
+    for (let step = -64; step <= 64; step++) same(-stepped(-boundary, step));
+  }
+  const rng = makeStream(15);
+  // Every binade of |x| from 2^-1022 to 2^9 and the subnormal numbers below them, the mantissa drawn, as far as exp
+  // is above 0; densest where exp reduces.
+  for (let i = 0; i < 1024; i++) same(-fromWords(rng.u32() & 0xfffff, rng.u32()));
+  for (let e = -1022; e <= 9; e++) {
+    const draws = e < -28 ? 128 : 16384;
+    for (let i = 0; i < draws; i++) {
+      const magnitude = fromWords(((e + 1023) << 20) | (rng.u32() & 0xfffff), rng.u32());
+      if (magnitude <= 745.2) same(-magnitude);
+    }
+  }
+  for (let i = 0; i < 400_000; i++) same(-rng.unit() * 746);
+  // The density plot's arguments: -u²/2 for u = (x - s) / h, a float32 support and an evaluation grid padded by 3 h.
+  const support = Float32Array.from({ length: 2000 }, () => (rng.unit() + rng.unit() + rng.unit() - 1.5) * 2);
+  for (const h of [0.2, 0.013, 1.7]) {
+    for (let i = 0; i < 100; i++) {
+      const xi = -3 - 3 * h + i * ((6 + 6 * h) / 99);
+      for (let k = 0; k < support.length; k++) {
+        const u = (xi - support[k]) / h;
+        same(-0.5 * u * u);
+      }
+    }
+  }
+  assert.deepEqual(mismatches, [], `expOfNonPositive differs from exp at ${mismatches.length} of ${checked} arguments`);
+  assert.ok(checked > 1_500_000, `${checked} arguments`);
+});
+
+test('pow has the special values of C99', () => {
+  const z = (value, expected, what) => assert.ok(Object.is(value, expected) || (Number.isNaN(expected) && Number.isNaN(value)), `${what}: ${value}`);
+  for (const x of [0, -0, 2, -2, 0.5, Infinity, -Infinity, NaN]) {
+    z(pow(x, 0), 1, `${x} ** 0`);
+    z(pow(x, -0), 1, `${x} ** -0`);
+  }
+  for (const y of [0, 3, -2.5, Infinity, -Infinity, NaN]) z(pow(1, y), 1, `1 ** ${y}`);
+  z(pow(NaN, 1), NaN, 'NaN ** 1');
+  z(pow(2, NaN), NaN, '2 ** NaN');
+  z(pow(-1, Infinity), 1, '(-1) ** Infinity');
+  z(pow(-1, -Infinity), 1, '(-1) ** -Infinity');
+  z(pow(1.5, Infinity), Infinity, '|x| > 1 to Infinity');
+  z(pow(-1.5, -Infinity), 0, '|x| > 1 to -Infinity');
+  z(pow(0.5, Infinity), 0, '|x| < 1 to Infinity');
+  z(pow(-0.5, -Infinity), Infinity, '|x| < 1 to -Infinity');
+  z(pow(0, 3), 0, '+0 to an odd integer');
+  z(pow(-0, 3), -0, '-0 to an odd integer');
+  z(pow(-0, 2), 0, '-0 to an even integer');
+  z(pow(-0, 0.5), 0, '-0 to a half');
+  z(pow(0, -3), Infinity, '+0 to a negative odd integer');
+  z(pow(-0, -3), -Infinity, '-0 to a negative odd integer');
+  z(pow(-0, -2), Infinity, '-0 to a negative even integer');
+  z(pow(Infinity, 0.1), Infinity, 'Infinity to a positive power');
+  z(pow(Infinity, -0.1), 0, 'Infinity to a negative power');
+  z(pow(-Infinity, 3), -Infinity, '-Infinity to an odd integer');
+  z(pow(-Infinity, 2), Infinity, '-Infinity to an even integer');
+  z(pow(-Infinity, -3), -0, '-Infinity to a negative odd integer');
+  z(pow(-2, 0.5), NaN, 'a negative base to a power that is not an integer');
+  z(pow(-2, 3), -8, 'a negative base to an odd integer');
+  z(pow(-2, 2 ** 53), Infinity, 'a negative base to a huge even integer');
+  z(pow(-2, -(2 ** 52 + 1)), -0, 'a negative base to a huge odd integer');
+  z(pow(2, 1024), Infinity, 'overflow');
+  z(pow(-2, 1025), -Infinity, 'overflow with the sign of an odd power');
+  z(pow(2, -1075), 0, 'underflow');
+  z(pow(-2, -1075), -0, 'underflow with the sign of an odd power');
+  z(pow(2, -1074), 5e-324, 'the least subnormal');
+  z(pow(1 + 2 ** -52, 2 ** 70), Infinity, 'a base just above 1 to a power above 2^64');
+  z(pow(1 - 2 ** -53, 2 ** 70), 0, 'a base just below 1 to a power above 2^64');
+  // Above 2^31 but below 2^64, a base within 2^-20 of 1 has a power a double holds.
+  assert.ok(ulpsFrom(pow(1 - 2 ** -53, 2 ** 62), exactPow(1 - 2 ** -53, 2 ** 62)) < 1, 'a base just below 1 to 2^62');
+  // Both are a negative base to an odd integer: the sign is the base's for every |y|.
+  for (const y of [3, -3, 2 ** 52 + 1]) {
+    for (const x of [-3, -0.75, -1e-5]) assert.ok(Object.is(pow(x, y), -pow(-x, y)), `(${x}) ** ${y}`);
+  }
+  for (const y of [2, -4, 2 ** 52]) {
+    for (const x of [-3, -0.75, -1e-5]) assert.ok(Object.is(pow(x, y), pow(-x, y)), `(${x}) ** ${y}`);
+  }
+});
+
+test('what is exact is exact: logarithms of powers, integer powers, cube roots of cubes', () => {
+  for (let k = -1074; k <= 1023; k++) {
+    assert.equal(log2(powerOfTwo(k)), k, `log2(2^${k})`);
+    assert.equal(pow(2, k), powerOfTwo(k), `pow(2, ${k})`);
+  }
+  // The powers of ten a double holds exactly: up to 10^22.
+  let ten = 1;
+  for (let k = 0; k <= 22; k++, ten *= 10) {
+    assert.equal(log10(ten), k, `log10(10^${k})`);
+    assert.equal(pow(10, k), ten, `pow(10, ${k})`);
+  }
+  // fdlibm's integer guarantee: an integer to an integer power is exact when the double holds it.
+  for (const base of [3, 5, 7, -3, 11, 13]) {
+    let power = 1;
+    for (let k = 0; Math.abs(power) <= 2 ** 53; k++, power *= base) assert.equal(pow(base, k), power, `pow(${base}, ${k})`);
+  }
+  for (let k = 1; k < 208063; k += 1 + (k >> 6)) {
+    assert.equal(cbrt(k * k * k), k, `cbrt(${k}^3)`);
+    assert.equal(cbrt(-(k * k * k)), -k, `cbrt(-${k}^3)`);
+  }
+  for (let k = -358; k <= 341; k++) assert.equal(cbrt(powerOfTwo(3 * k)), powerOfTwo(k), `cbrt(2^${3 * k})`);
 });
 
 test('each function is under one unit in the last place from the true value', () => {
@@ -109,6 +286,9 @@ test('each function is under one unit in the last place from the true value', ()
     log: () => [rng.unit() * 4, rng.unit() * 1e6, 1 + (rng.unit() - 0.5) * 1e-5, rng.unit() * 1e-250][rng.below(4)],
     log1p: () => [rng.unit() * 5 - 0.999, rng.unit() * 1e5, (rng.unit() - 0.5) * 1e-6, Math.fround(rng.unit() * 3e4)][rng.below(4)],
     expm1: () => [(rng.unit() - 0.05) * 600, (rng.unit() - 0.5) * 2, (rng.unit() - 0.5) * 1e-6, rng.unit() * 12][rng.below(4)],
+    log2: () => [rng.unit() * 4, rng.unit() * 1e6, 1 + (rng.unit() - 0.5) * 1e-5, rng.unit() * 1e-250][rng.below(4)],
+    log10: () => [rng.unit() * 10, rng.unit() * 1e12, 1 + (rng.unit() - 0.5) * 1e-5, rng.unit() * 1e-250][rng.below(4)],
+    cbrt: () => [(rng.unit() - 0.5) * 16, rng.unit(), (rng.unit() - 0.5) * 1e9, rng.unit() * 1e-250][rng.below(4)],
   };
   for (const [name, f] of Object.entries(FUNCTIONS)) {
     let worst = 0;
@@ -123,6 +303,72 @@ test('each function is under one unit in the last place from the true value', ()
   }
 });
 
+test('pow is within one unit in the last place from the true power', () => {
+  const rng = makeStream(14);
+  // Its uses: powers of 2 and of 10, n^−0.2, x^2.4 on [0, 1], (1 − s)^rows; and any base to any power.
+  const draws = [
+    () => [2, (rng.unit() - 0.5) * 2000],
+    () => [10, (rng.unit() - 0.5) * 600],
+    () => [1 + rng.unit() * 1e7, -0.2],
+    () => [rng.unit(), 2.4],
+    () => [1 - rng.unit() * 1e-3, 1 + rng.below(1e8)],
+    () => [rng.unit() * 1e3, (rng.unit() - 0.5) * 20],
+    () => [1 + (rng.unit() - 0.5) * 1e-6, (rng.unit() - 0.5) * 1e9],
+  ];
+  let worst = 0;
+  for (let i = 0; i < 700; i++) {
+    const [x, y] = draws[i % draws.length]();
+    const value = pow(x, y);
+    if (x === 0 || value === 0 || !Number.isFinite(value) || value < 1e-290 || value === 1) continue;
+    worst = Math.max(worst, ulpsFrom(value, exactPow(x, y)));
+  }
+  assert.ok(worst < 1, `at most ${worst} units in the last place from the truth`);
+  assert.ok(worst > 0.4, `the draws reach its hard cases (${worst})`);
+});
+
+test('the exponent of every double and every power of two, from the bits', () => {
+  for (let k = -1074; k <= 1023; k++) {
+    const power = powerOfTwo(k);
+    assert.equal(exponentOf(power), k, `the exponent of 2^${k}`);
+    assert.equal(exponentOf(-power), k, `the exponent of -2^${k}`);
+    if (k > -1074) assert.equal(exponentOf(stepped(power, -1)), k - 1, `the exponent just below 2^${k}`);
+    assert.equal(Math.log2(power), k, `2^${k} is the power Math.log2 names`);
+  }
+  let power = 1;
+  for (let k = 0; k <= 1023; k++, power *= 2) assert.equal(powerOfTwo(k), power);
+  power = 1;
+  for (let k = 0; k >= -1074; k--, power /= 2) assert.equal(powerOfTwo(k), power);
+  assert.equal(powerOfTwo(1024), Infinity);
+  assert.equal(powerOfTwo(-1075), 0);
+  assert.equal(powerOfTwo(Infinity), Infinity);
+  assert.equal(powerOfTwo(-Infinity), 0);
+  assert.ok(Number.isNaN(powerOfTwo(0.5)));
+  assert.ok(Number.isNaN(powerOfTwo(NaN)));
+
+  // Every double: the exponent its bits hold, a subnormal one by the length of its mantissa.
+  const rng = makeStream(15);
+  for (let i = 0; i < 20000; i++) {
+    const bits = (BigInt(rng.u32()) << 32n) | BigInt(rng.u32());
+    // One in four drawn subnormal.
+    const word = i % 4 === 0 ? bits & ((1n << 52n) - 1n) : bits;
+    WORD.setBigUint64(0, word);
+    const x = WORD.getFloat64(0);
+    if (!Number.isFinite(x) || x === 0) continue;
+    const biased = Number((word >> 52n) & 0x7ffn);
+    const expected = biased === 0 ? -1075 + (word & ((1n << 52n) - 1n)).toString(2).length : biased - 1023;
+    assert.equal(exponentOf(x), expected, `the exponent of ${x}`);
+    assert.ok(powerOfTwo(expected) <= Math.abs(x) && Math.abs(x) < 2 * powerOfTwo(expected), `2^e <= |${x}| < 2^(e+1)`);
+  }
+  assert.equal(exponentOf(0), -Infinity);
+  assert.equal(exponentOf(-0), -Infinity);
+  assert.equal(exponentOf(Infinity), Infinity);
+  assert.equal(exponentOf(-Infinity), Infinity);
+  assert.ok(Number.isNaN(exponentOf(NaN)));
+  assert.equal(exponentOf(1.7976931348623157e308), 1023);
+  assert.equal(exponentOf(65504.000000001), 15);
+  assert.equal(exponentOf(0.1), -4);
+});
+
 test('neighbouring doubles keep their order', () => {
   const rng = makeStream(12);
   const starts = {
@@ -130,11 +376,14 @@ test('neighbouring doubles keep their order', () => {
     log: () => rng.unit() * 50 + 1e-3,
     log1p: () => rng.unit() * 2e4 + 1e-9,
     expm1: () => rng.unit() * 20 + 1e-9,
+    log2: () => rng.unit() * 50 + 1e-3,
+    log10: () => rng.unit() * 1e4 + 1e-3,
+    cbrt: () => rng.unit() * 1e6 + 1e-9,
   };
   for (const [name, f] of Object.entries(FUNCTIONS)) {
     for (let run = 0; run < 200; run++) {
       const start = Math.abs(starts[name]());
-      const sign = name === 'exp' && run % 2 === 1 ? -1 : 1;
+      const sign = (name === 'exp' || name === 'cbrt') && run % 2 === 1 ? -1 : 1;
       let before = f(sign * start);
       for (let step = 1; step <= 64; step++) {
         const x = sign * stepped(start, step);

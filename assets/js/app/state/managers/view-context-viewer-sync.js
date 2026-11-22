@@ -23,6 +23,28 @@ import { formatCountOf } from '../../../utils/format-units.js';
 import { createCellIdentity } from '../../../data/cell-identity.js';
 import { DEFAULT_CELL_PRIORITY, requireCellPriority } from '../../../data/cell-priority.js';
 
+/**
+ * A scene `initScene` publishes: its cells, and the positions of the layout
+ * the live view opens on (null with none).
+ * @param {unknown} scene
+ * @returns {{positions: Float32Array|null, pointCount: number}}
+ */
+function requireScenePublication(scene) {
+  if (
+    scene === null || typeof scene !== 'object' || Array.isArray(scene) ||
+    Object.keys(scene).sort().join(',') !== 'pointCount,positions'
+  ) {
+    throw new TypeError('A scene names exactly its positions and its pointCount.');
+  }
+  if (!Number.isSafeInteger(scene.pointCount) || scene.pointCount < 0) {
+    throw new TypeError('A scene pointCount is a safe integer of at least 0.');
+  }
+  if (scene.positions !== null && !(scene.positions instanceof Float32Array)) {
+    throw new TypeError('Scene positions are a Float32Array, or null with no layout.');
+  }
+  return { positions: scene.positions, pointCount: scene.pointCount };
+}
+
 const SYNTHETIC_SCENE_KEYS = Object.freeze([
   'colors',
   'dimensionLevel',
@@ -316,8 +338,16 @@ export const viewContextViewerSyncMethods = {
     this.viewer.setCentroidLabels(this.centroidLabels, viewKey);
   },
 
-  /** @this {import('../core/data-state.js').DataState} */
-  initScene(positions, obs) {
+  /**
+   * Publish a new dataset's scene: its `pointCount` cells, and the positions
+   * of the layout the live view opens on (`getViewLayoutKey('live')`), or
+   * null when it opens on none.
+   *
+   * @this {import('../core/data-state.js').DataState}
+   * @param {{positions: Float32Array|null, pointCount: number}} scene
+   * @param {object} obs - The obs field inventory
+   */
+  initScene(scene, obs) {
     // The active field indexes the inventories this replaces. It is retired
     // first, before an inventory, the renderer or any listener sees the new
     // dataset: an index kept any longer points into the new dataset's fields
@@ -359,16 +389,21 @@ export const viewContextViewerSyncMethods = {
     this._derivedResults?.clearScores();
     getFieldRegistry().invalidate();
 
-    // An empty scene (no dataset) shows no layout; its stride is moot.
-    const layoutKey = positions.length === 0
-      ? null
-      : this.getViewLayoutKey('live');
+    // The cells and the positions of the layout the live view opens on;
+    // with none (no dataset, or a file whose mapping enables no embedding)
+    // the scene has cells and no positions.
+    const { positions, pointCount } = requireScenePublication(scene);
+    const layoutKey = this.getViewLayoutKey('live') ?? null;
     const positionsDimension = layoutKey === null
-      ? 3
+      ? null
       : this.dimensionManager.getLayout(layoutKey).dimension;
-    if (
+    if (positionsDimension === null) {
+      if (positions !== null) {
+        throw new TypeError('The live view shows no layout: a scene without one publishes no positions.');
+      }
+    } else if (
       !(positions instanceof Float32Array) ||
-      positions.length % positionsDimension !== 0
+      positions.length !== pointCount * positionsDimension
     ) {
       throw new TypeError(
         `Scene positions must be a Float32Array with exactly ${formatCountOf(positionsDimension, 'value')} per cell.`
@@ -377,7 +412,7 @@ export const viewContextViewerSyncMethods = {
     this.positionsArray = positions;
     this.positionsDimension = positionsDimension;
 
-    this.pointCount = positions.length / positionsDimension;
+    this.pointCount = pointCount;
     // Every cell of the dataset is open; a subsample's identity replaces
     // this one (`setCellIdentity`) before anything names a cell.
     this.cellIdentity = createCellIdentity({ nObs: this.pointCount });
@@ -397,7 +432,8 @@ export const viewContextViewerSyncMethods = {
       colors: this.colorsArray,
       transparency: this.categoryTransparency,
       dimensionLevel: positionsDimension,
-      layoutKey
+      layoutKey,
+      pointCount
     });
     recordLiveViewerTransparency(this, this.categoryTransparency);
 
@@ -465,7 +501,8 @@ export const viewContextViewerSyncMethods = {
       colors: this.colorsArray,
       transparency: this.categoryTransparency,
       dimensionLevel: this.positionsDimension,
-      layoutKey: viewer.getViewLayoutKey('live')
+      layoutKey: viewer.getViewLayoutKey('live'),
+      pointCount: this.pointCount
     });
     const previousCentroidPayload = Object.freeze({
       positions: this.centroidPositions instanceof Float32Array
@@ -489,7 +526,8 @@ export const viewContextViewerSyncMethods = {
         colors: exact.colors,
         transparency,
         dimensionLevel: exact.dimensionLevel,
-        layoutKey: exact.layoutKey
+        layoutKey: exact.layoutKey,
+        pointCount: exact.pointCount
       });
       viewer.setCentroids({
         positions: emptyCentroidPositions,

@@ -23,6 +23,7 @@ import { ANALYSIS_PHASES, ERROR_MESSAGES, formatError } from './constants.js';
 import { getDataSourceManager } from '../../../data/data-source-manager.js';
 import { residencyBudgetBytes } from '../../../data/memory-budget.js';
 import { createGeneIndex, filterGenes, geneIdentities, parseGeneText, resolveGenes } from '../shared/gene-sets.js';
+import { ONLY_HIGHLY_VARIABLE } from '../options/marker-options.js';
 import { geneMomentsFor, momentsMatrixOf } from '../shared/gene-moments-cache.js';
 import { RAW_VALUES } from '../../../data/expression-transform.js';
 import { formatCountOf } from '../../../utils/format-units.js';
@@ -43,7 +44,7 @@ export const POOLED_GROUP_ID = 'pooled:small';
  * @param {unknown} label - The category as the column holds it
  * @returns {string}
  */
-export function markerGroupId(label) {
+function markerGroupId(label) {
   return `category:${JSON.stringify(label)}`;
 }
 
@@ -307,7 +308,7 @@ export class GenesPanelController {
     const all = await this.dataLayer.getGeneKeys(options.matrix);
     if (all.length === 0) throw new Error(formatError(ERROR_MESSAGES.NO_GENES_AVAILABLE));
     let only = null;
-    if (options.onlyGenes === 'hvg') {
+    if (options.onlyGenes === ONLY_HIGHLY_VARIABLE) {
       const hvg = await this.dataLayer.state.varFieldLoader.highlyVariableGenes();
       only = new Set(Array.isArray(hvg) ? hvg : []);
     } else if (options.onlyGenes === 'list') {

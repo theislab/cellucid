@@ -27,7 +27,7 @@ import { exampleGraph } from '../assets/js/numerics/programs/graph-input.js';
 import { NEIGHBOR_EXACT } from '../assets/js/numerics/programs/neighbor-exact.js';
 import { UMAP_LAYOUT, umapCurve } from '../assets/js/numerics/programs/umap-layout.js';
 import { below, draw, key3, makeStream } from '../assets/js/numerics/rng.js';
-import { twin } from '../assets/js/numerics/wasm/neighbors-twin.js';
+import { twin } from './helpers/neighbors-twin.mjs';
 import { trustworthiness } from './helpers/layout-quality.mjs';
 import { assertCostsRise, costOf, graphReference, unpacked } from './helpers/numerics-fixtures.mjs';
 

@@ -114,8 +114,6 @@ export function createFrameCauseSampler(options = {}) {
   let requestWrapperInstalled = false;
   let previousRequestDescriptor = null;
   let otherRequestsSinceTick = 0;
-  let drawnFrameCount = 0;
-  let tickCount = 0;
   let lastDrawnAt = null;
 
   function requestFrame(callback) {
@@ -160,11 +158,7 @@ export function createFrameCauseSampler(options = {}) {
       framesDrawnSinceCause: schedule.framesDrawnSinceCause
     };
     if (passProfiler !== null) passProfiler.endFrame();
-    tickCount++;
-    if (sample.drawn) {
-      drawnFrameCount++;
-      lastDrawnAt = after;
-    }
+    if (sample.drawn) lastDrawnAt = after;
     const otherRequests = otherRequestsSinceTick;
     otherRequestsSinceTick = 0;
     for (const record of windows) {
@@ -213,16 +207,6 @@ export function createFrameCauseSampler(options = {}) {
     /** @returns {boolean} */
     get running() {
       return running;
-    },
-
-    /** Frames drawn since `start()`. */
-    get drawnFrameCount() {
-      return drawnFrameCount;
-    },
-
-    /** Animation frames sampled since `start()`. */
-    get tickCount() {
-      return tickCount;
     },
 
     /** `now()` of the last drawn frame, or null. */

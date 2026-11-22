@@ -5,6 +5,10 @@
  * window (`FRAME_SETTLE_MIN_FRAMES` frames, in
  * `rendering/viewer.js`). These helpers count the draw calls it issues so a
  * spec can prove a scene goes quiet, and that a mutation draws it again.
+ * A draw call is one of the context's own or one of `WEBGL_multi_draw`'s:
+ * a frustum-culled or level-of-detail frame draws its cells' ranges in one
+ * multi-draw call where the engine has the extension (Chromium, Safari), and
+ * a counter of the context's calls alone sees no cell drawn there.
  */
 
 // Once the viewer reports its scene settled, a whole observation window of
@@ -37,11 +41,17 @@ export async function watchDraws(page) {
   await page.evaluate(() => {
     if (window.__drawWatch !== undefined) throw new Error('Draws are already watched.');
     const gl = window._cellucidViewer.getGLContext();
-    const watch = window.__drawWatch = { count: 0, names: [] };
-    for (const name of ['drawArrays', 'drawElements', 'drawArraysInstanced', 'drawElementsInstanced']) {
-      const original = gl[name];
-      watch.names.push(name);
-      gl[name] = function watchedDraw(...args) {
+    const multiDraw = gl.getExtension('WEBGL_multi_draw');
+    const watch = window.__drawWatch = {
+      count: 0,
+      counted: [
+        ...['drawArrays', 'drawElements', 'drawArraysInstanced', 'drawElementsInstanced'].map(name => [gl, name]),
+        ...(multiDraw === null ? [] : ['multiDrawArraysWEBGL', 'multiDrawElementsWEBGL', 'multiDrawArraysInstancedWEBGL', 'multiDrawElementsInstancedWEBGL'].map(name => [multiDraw, name])),
+      ],
+    };
+    for (const [owner, name] of watch.counted) {
+      const original = owner[name];
+      owner[name] = function watchedDraw(...args) {
         watch.count += 1;
         return Reflect.apply(original, this, args);
       };
@@ -50,8 +60,7 @@ export async function watchDraws(page) {
   return Object.freeze({
     count: () => page.evaluate(() => window.__drawWatch.count),
     stop: () => page.evaluate(() => {
-      const gl = window._cellucidViewer.getGLContext();
-      for (const name of window.__drawWatch.names) delete gl[name];
+      for (const [owner, name] of window.__drawWatch.counted) delete owner[name];
       delete window.__drawWatch;
     }),
   });
@@ -84,14 +93,14 @@ async function countDraws(page, { duration, mutate }) {
     const viewer = window._cellucidViewer;
     const gl = viewer.getGLContext();
     let draws = 0;
-    const originals = {
-      drawArrays: gl.drawArrays,
-      drawElements: gl.drawElements,
-      drawArraysInstanced: gl.drawArraysInstanced,
-      drawElementsInstanced: gl.drawElementsInstanced,
-    };
-    for (const [name, original] of Object.entries(originals)) {
-      gl[name] = function countedDraw(...args) {
+    const multiDraw = gl.getExtension('WEBGL_multi_draw');
+    const counted = [
+      ...['drawArrays', 'drawElements', 'drawArraysInstanced', 'drawElementsInstanced'].map(name => [gl, name]),
+      ...(multiDraw === null ? [] : ['multiDrawArraysWEBGL', 'multiDrawElementsWEBGL', 'multiDrawArraysInstancedWEBGL', 'multiDrawElementsInstancedWEBGL'].map(name => [multiDraw, name])),
+    ];
+    for (const [owner, name] of counted) {
+      const original = owner[name];
+      owner[name] = function countedDraw(...args) {
         draws += 1;
         return Reflect.apply(original, this, args);
       };
@@ -112,7 +121,7 @@ async function countDraws(page, { duration, mutate }) {
         await new Promise(resolve => setTimeout(resolve, duration));
       }
     } finally {
-      for (const name of Object.keys(originals)) delete gl[name];
+      for (const [owner, name] of counted) delete owner[name];
     }
     return draws;
   }, { duration, mutate });

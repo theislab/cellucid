@@ -95,7 +95,7 @@ test('work held back takes no place on screen: it makes room only when it is sho
   const guess = center.info('This file has no default UMAP.', { duration: 0, action: { label: 'Show', run: () => {} } });
   // A field read: held back for NOTICE_AFTER_MS, most end unseen.
   const read = center.loading('Loading field: cell_type');
-  assert.equal(center.isShown(read), false);
+  assert.equal(center.notifications.get(read).element.hidden, true, 'held back');
   assert.equal(center.hasNotification(guess), true, 'a held-back card retired the card being read');
   assert.equal(center.overflowMessages.length, 0);
   center.complete(read, 'Loaded.');

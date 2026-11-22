@@ -19,6 +19,29 @@
  * calcdata (`_cellucidPos`, or each point record's `x`/`y`), from which hover
  * finds the nearest point as it does for SVG points.
  *
+ * What Plotly waits for never fails: Plotly makes promises of `gd._promises`
+ * that nothing waits for (its annotations', legend's and color bar's draws),
+ * and keeps a failed one there for every later call on the plot, so an image
+ * that failed there would be a rejection nobody handles and a plot whose
+ * every later call fails. An image that fails fails the Plotly call that drew
+ * it, made through `plottedWithPoints` (a plot type's render and update): a
+ * plot's points are part of it. One no such call drew (a redraw of Plotly's
+ * own, a theme's restyle) is said on the console. A cancellation is no
+ * failure.
+ *
+ * A scatter trace's markers are its values: their positions, which the trace
+ * carries itself (`_cellucidPoints: {x, y}`: `scatterplot.js` with
+ * `pointLayer`, the volcano's genes), and their colors' values, the marker's
+ * own array (`marker.color`), so that Plotly holds no record a marker: its
+ * trace holds only the range of each axis (`point-layout.js` `scatterExtent`)
+ * for its autorange, and the colors' range for its color bar; the worker
+ * lays every marker out at Plotly's pixel and in Plotly's color of its value
+ * (`point-layout.js`) and indexes them for the hover, which finds the nearest
+ * marker as Plotly's scatter hover would (`trace._cellucidNearest`, read by
+ * the vendored hover). The page's thread then does nothing a marker: half a
+ * million cells drawn from Plotly's own records held it about half a second
+ * (developer doc 40).
+ *
  * @module plots/point-layer
  */
 
@@ -28,6 +51,9 @@ import { startWorker } from '../../../workers/worker-script.js';
 import { explainWorkerFailure, noteWorkerScript } from '../../../workers/worker-failure.js';
 import { registerIdleWorkers } from '../../../workers/idle-retirement.js';
 import { bytesOfHex } from '../../../utils/hex-color.js';
+import { isCancellation } from '../../../utils/abort.js';
+import { settleQuietly } from '../../../utils/errors.js';
+import { HOVER_CELL, axisToPixels, plotlyScaleColor, scatterHoverDistance } from './point-layout.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const XLINK_NS = 'http://www.w3.org/1999/xlink';
@@ -35,7 +61,7 @@ const XLINK_NS = 'http://www.w3.org/1999/xlink';
 /** @type {Array<{worker: Worker, pending: number}>} */
 const rasterWorkers = [];
 let nextRequestId = 1;
-/** @type {Map<number, {resolve: (answer: {blob: Blob, positions: Float64Array}) => void, reject: (error: Error) => void, slot: {worker: Worker, pending: number}}>} */
+/** @type {Map<number, {resolve: (answer: Object) => void, reject: (error: Error) => void, slot: {worker: Worker, pending: number}}>} */
 const pendingRasters = new Map();
 
 /** Raster workers with nothing to draw end after a while (`workers/idle-retirement.js`). */
@@ -85,7 +111,7 @@ function rasterWorker() {
       created.pending--;
       if (pendingRasters.size === 0) idleRasters.idle();
       if (typeof data.error === 'string') pending.reject(new Error(`Point raster failed: ${data.error}`));
-      else pending.resolve({ blob: data.blob, positions: data.positions });
+      else pending.resolve(data);
     };
     worker.onerror = event => {
       event.preventDefault?.();
@@ -99,7 +125,7 @@ function rasterWorker() {
 
 /**
  * @param {Object} request - point-raster-worker.js request, without its id
- * @returns {Promise<{blob: Blob, positions: Float64Array}>}
+ * @returns {Promise<Object>} Its answer
  */
 function layOutAndRasterize(request) {
   const id = nextRequestId++;
@@ -174,6 +200,62 @@ function plotDivOf(node) {
 }
 
 /**
+ * By plot: the Plotly calls on it under way through `plottedWithPoints`, each
+ * holding the first failure of a point image drawn while it ran.
+ * @type {WeakMap<Element, Set<{failed: boolean, failure: unknown}>>}
+ */
+const callsUnderWay = new WeakMap();
+
+/**
+ * Make a Plotly call on `plot` that may draw its point images, and answer
+ * what it answers; or fail with the failure of an image it drew (module
+ * overview). Plotly waits for every image its call drew before it answers.
+ *
+ * @template T
+ * @param {Element} plot - The graph div the call draws
+ * @param {() => Promise<T>} call - The Plotly call itself
+ * @returns {Promise<T>}
+ */
+export async function plottedWithPoints(plot, call) {
+  const underWay = { failed: false, failure: undefined };
+  let calls = callsUnderWay.get(plot);
+  if (calls === undefined) {
+    calls = new Set();
+    callsUnderWay.set(plot, calls);
+  }
+  calls.add(underWay);
+  try {
+    const answer = await call();
+    if (underWay.failed) throw underWay.failure;
+    return answer;
+  } finally {
+    calls.delete(underWay);
+  }
+}
+
+/**
+ * Have Plotly wait for `task`, the drawing of an image of `node`'s points, as
+ * a promise that never fails (module overview): a failure goes to the calls
+ * drawing the plot under way, or is said on the console.
+ *
+ * @param {Element} node - The `g.points` group
+ * @param {Promise<void>} task
+ */
+function awaitedByPlot(node, task) {
+  const gd = plotDivOf(node);
+  const drawn = settleQuietly(task.catch(error => {
+    const calls = gd === null ? undefined : callsUnderWay.get(gd);
+    if (isCancellation(error) || calls === undefined || calls.size === 0) throw error;
+    for (const call of calls) {
+      if (call.failed) continue;
+      call.failed = true;
+      call.failure = error;
+    }
+  }), 'drawing the points of a plot');
+  if (gd !== null && Array.isArray(gd._promises)) gd._promises.push(drawn);
+}
+
+/**
  * Lay out and draw one group's points; the positions go back to the calcdata.
  * @param {Element} node - The `g.points` group
  * @param {ReturnType<typeof markerStyle>} style
@@ -220,77 +302,142 @@ function renderLayer(node, style) {
     image.setAttribute('preserveAspectRatio', 'none');
     image.setAttributeNS(XLINK_NS, 'xlink:href', url);
   });
-  const gd = plotDivOf(node);
-  if (gd !== null && Array.isArray(gd._promises)) gd._promises.push(task);
-  return task;
+  awaitedByPlot(node, task);
 }
 
 /**
- * Per scatter `g.points` group: the markers last laid out.
- * @type {WeakMap<Element, {xs: Float32Array, ys: Float32Array, points: Object[], radius: number, width: number, height: number, generation: number, image: SVGImageElement, fresh: boolean}>}
+ * Per scatter `g.points` group: the markers last laid out: the trace's values, the trace, its axes, its colors and
+ * the hover's index.
+ * @type {WeakMap<Element, any>}
  */
 const scatterLayers = new WeakMap();
 
+/** A color as tinycolor's `toRgbString` says it (the SVG fill of a marker, the hover's border). */
+const rgbString = ([r, g, b, a]) => (a === 1 ? `rgb(${r}, ${g}, ${b})` : `rgba(${r}, ${g}, ${b}, ${a})`);
+
 /**
- * Each marker's palette entry, as Plotly's `singlePointStyle` fills a circle:
- * the color of its value on the marker color scale (or the marker color),
- * at its own or the marker opacity.
+ * The colors of a trace's markers from their values: the stops of its color
+ * scale as Plotly's `extractScale` takes them (each at `cmin + s · (cmax −
+ * cmin)`, reversed where it says so) with each stop's channels; or its one
+ * marker color.
  *
- * @param {Object[]} points - Plotly's calcdata entries
- * @param {Object} trace
- * @param {Object} fns - `Drawing.makePointStyleFns(trace)`
+ * @param {Object} trace - Plotly's full trace
+ * @param {ArrayLike<number>|null} values
  */
-function scatterColors(points, trace, fns) {
+function valueColors(trace, values) {
   const marker = trace.marker ?? {};
-  const palette = [];
-  const indexOf = new Map();
-  const colorIndex = points.length > 65535 ? new Uint32Array(points.length) : new Uint16Array(points.length);
-  for (let i = 0; i < points.length; i++) {
-    const point = points[i];
-    // As Plotly's point style does, a scaled color is kept on the point.
-    const color = 'mc' in point ? (point.mcc = fns.markerScale(point.mc)) : (marker.color || marker.colors || 'rgba(0,0,0,0)');
-    const opacity = point.mo === undefined ? marker.opacity : point.mo;
-    const key = `${color}|${opacity}`;
-    let index = indexOf.get(key);
-    if (index === undefined) {
-      const { rgb, alpha } = parseColor(color);
-      index = palette.length;
-      palette.push([...rgb, alpha * (opacity === undefined ? 1 : opacity)]);
-      indexOf.set(key, index);
-    }
-    colorIndex[i] = index;
+  const opacity = marker.opacity === undefined ? 1 : marker.opacity;
+  if (values === null) {
+    const { rgb, alpha } = parseColor(marker.color);
+    return { colorScale: null, rgb, alpha: alpha * opacity };
   }
-  return { palette, colorIndex };
+  const stops = marker.reversescale ? [...marker.colorscale].reverse().map(([at, color]) => [1 - at, color]) : marker.colorscale;
+  const domain = Float64Array.from(stops, ([at]) => marker.cmin + at * (marker.cmax - marker.cmin));
+  const rgba = new Float64Array(4 * stops.length);
+  stops.forEach(([, color], at) => {
+    const { rgb, alpha } = parseColor(color);
+    rgba.set([...rgb, alpha], 4 * at);
+  });
+  return { colorScale: { domain, rgba }, rgb: null, alpha: opacity };
 }
 
-function renderScatter(node, colors) {
+/**
+ * The values a scatter trace's markers are drawn from: their positions, which
+ * Plotly never holds (`_cellucidPoints: {x, y}`, on the trace as its plot was
+ * handed it), and the colors' values, the marker's own (`marker.color`, one
+ * array of every marker's, which Plotly holds as handed and restyles), or
+ * null for one marker color.
+ * @param {Object} trace - Plotly's full trace
+ * @returns {{x: ArrayLike<number>, y: ArrayLike<number>, color: ArrayLike<number>|null}}
+ */
+function valuesOf(trace) {
+  const positions = trace._input?._cellucidPoints;
+  if (positions === undefined) throw new TypeError('A scatter trace on the point layer carries its positions (_cellucidPoints)');
+  const color = trace.marker?.color;
+  return { x: positions.x, y: positions.y, color: Array.isArray(color) || ArrayBuffer.isView(color) ? color : null };
+}
+
+/** Lay out and draw a trace's markers from their values; the hover's index comes back with the image. */
+function renderValues(node) {
   const layer = scatterLayers.get(node);
   const generation = ++layer.generation;
+  const { values, trace, xAxis, yAxis } = layer;
+  layer.colors = valueColors(trace, values.color);
   const task = layOutAndRasterize({
     kind: 'scatter',
-    xs: layer.xs,
-    ys: layer.ys,
-    colorIndex: colors.colorIndex,
-    palette: colors.palette,
+    x: values.x,
+    y: values.y,
+    color: values.color,
+    ...layer.colors,
+    xAxis,
+    yAxis,
     width: layer.width,
     height: layer.height,
     radius: layer.radius,
     scale: Math.max(2, globalThis.devicePixelRatio || 1)
-  }).then(async ({ blob }) => {
+  }).then(async ({ blob, index }) => {
     if (scatterLayers.get(node) !== layer || layer.generation !== generation) return;
+    layer.index = index;
     const url = await dataUrlOf(blob);
     if (scatterLayers.get(node) !== layer || layer.generation !== generation) return;
-    const { image } = layer;
-    image.setAttribute('x', '0');
-    image.setAttribute('y', '0');
-    image.setAttribute('width', String(layer.width));
-    image.setAttribute('height', String(layer.height));
-    image.setAttribute('preserveAspectRatio', 'none');
-    image.setAttributeNS(XLINK_NS, 'xlink:href', url);
+    setImage(layer);
+    layer.image.setAttributeNS(XLINK_NS, 'xlink:href', url);
   });
-  const gd = plotDivOf(node);
-  if (gd !== null && Array.isArray(gd._promises)) gd._promises.push(task);
-  return task;
+  awaitedByPlot(node, task);
+}
+
+/** The image of a scatter layer over the plot area. */
+function setImage({ image, width, height }) {
+  image.setAttribute('x', '0');
+  image.setAttribute('y', '0');
+  image.setAttribute('width', String(width));
+  image.setAttribute('height', String(height));
+  image.setAttribute('preserveAspectRatio', 'none');
+}
+
+/**
+ * The marker of a layer drawn from values a hover at (`xpx`, `ypx`) finds,
+ * as Plotly's scatter hover finds one among its own (`point-layout.js`
+ * `scatterHoverDistance`): the least distance within `distance`, the last
+ * marker of the least; the cells of the index within reach are all it
+ * looks at. Null until the layer is drawn, and where none is within reach.
+ * The marker is the record Plotly's hover reads of a point.
+ */
+function nearestValue(layer, xpx, ypx, distance, hovermode) {
+  const { index, values, xAxis, yAxis, mrc, trace } = layer;
+  if (index === null) return null;
+  const toX = axisToPixels(xAxis);
+  const toY = axisToPixels(yAxis);
+  // A marker beyond the distance plus its radius is beyond the hover, in every mode.
+  const reach = distance + Math.max(3, mrc) + 1;
+  const along = hovermode === 'closest' ? null : hovermode.charAt(0);
+  const cellsOf = (at, cells, limited) => (limited
+    ? [Math.max(0, Math.floor((at - reach) / HOVER_CELL)), Math.min(cells - 1, Math.floor((at + reach) / HOVER_CELL))]
+    : [0, cells - 1]);
+  const [c0, c1] = cellsOf(xpx, index.columns, along !== 'y');
+  const [r0, r1] = cellsOf(ypx, index.rows, along !== 'x');
+  let best = -1;
+  let least = distance;
+  for (let row = r0; row <= r1; row++) {
+    for (let column = c0; column <= c1; column++) {
+      const cell = row * index.columns + column;
+      for (let k = index.starts[cell]; k < index.starts[cell + 1]; k++) {
+        const i = index.markers[k];
+        const d = scatterHoverDistance(hovermode, toX(values.x[i]) - xpx, toY(values.y[i]) - ypx, mrc);
+        if (d < least || (d === least && i > best)) {
+          least = d;
+          best = i;
+        }
+      }
+    }
+  }
+  if (best < 0) return null;
+  /** @type {Record<string, unknown>} */
+  const point = { x: values.x[best], y: values.y[best], i: best, mrc };
+  if (values.color !== null) point.mcc = rgbString(plotlyScaleColor(values.color[best], layer.colors.colorScale));
+  if (Array.isArray(trace.text)) point.tx = trace.text[best];
+  if (Array.isArray(trace.hovertext)) point.htx = trace.hovertext[best];
+  return { point, distance: least };
 }
 
 /**
@@ -349,33 +496,23 @@ export const POINT_LAYER = Object.freeze({
   },
 
   /**
-   * Draw a scatter trace's markers (Plotly calls this from its scatter plot
-   * with the points it would draw): circles without an outline, at the axes'
-   * own pixels, in the colors Plotly's point style gives them, one over
-   * another in order. Each point keeps its marker radius (`mrc`) for hover.
+   * Draw a scatter trace's markers from its values (Plotly calls this from
+   * its scatter plot step, whose points are only the ends of each axis):
+   * circles without an outline, at the axes' own pixels, in the colors
+   * Plotly's point style gives their values, one over another in order.
    *
    * @param {Element} node - The trace's `g.points` group
-   * @param {{points: Object[], trace: Object, xa: Object, ya: Object, fns: Object}} markers
+   * @param {{trace: Object, xa: Object, ya: Object, fns: Object}} markers
    */
-  drawScatter(node, { points, trace, xa, ya, fns }) {
+  drawScatter(node, { trace, xa, ya, fns }) {
     for (const path of node.querySelectorAll('path.point')) path.remove();
     const marker = trace.marker ?? {};
     if (Array.isArray(marker.size) || Array.isArray(marker.symbol) || (marker.line?.width ?? 0) !== 0 ||
       !['circle', 0, '0', undefined].includes(marker.symbol)) {
       throw new TypeError('The point layer draws circles of one size without an outline');
     }
+    const values = valuesOf(trace);
     const radius = typeof fns.ms2mrc === 'function' ? fns.ms2mrc() : 3;
-    const xs = new Float32Array(points.length);
-    const ys = new Float32Array(points.length);
-    for (let i = 0; i < points.length; i++) {
-      const point = points[i];
-      const x = xa.c2p(point.x);
-      const y = ya.c2p(point.y);
-      // Plotly draws no marker where either pixel is not a number.
-      xs[i] = Number.isFinite(x) ? x : NaN;
-      ys[i] = Number.isFinite(y) ? y : NaN;
-      point.mrc = radius;
-    }
     let layer = scatterLayers.get(node);
     if (layer === undefined) {
       const image = document.createElementNS(SVG_NS, 'image');
@@ -387,29 +524,33 @@ export const POINT_LAYER = Object.freeze({
       node.appendChild(layer.image);
     }
     Object.assign(layer, {
-      xs, ys, points, width: xa._length, height: ya._length,
-      radius: Math.round(radius * 100) / 100,
+      values, trace, xAxis: axisTransform(xa), yAxis: axisTransform(ya), width: xa._length, height: ya._length,
+      radius: Math.round(radius * 100) / 100, mrc: radius, index: null,
       // Plotly's style step follows every plot: it needs no second image.
       fresh: true
     });
-    renderScatter(node, scatterColors(points, trace, fns));
+    trace._cellucidNearest = (xpx, ypx, distance, hovermode) => nearestValue(layer, xpx, ypx, distance, hovermode);
+    renderValues(node);
   },
 
   /**
-   * Redraw a scatter trace's markers after a style-only change (the colors of
-   * a volcano's genes when its thresholds move).
+   * Redraw a scatter trace's markers after a style-only change (their
+   * opacity, their one color; Plotly plots anew for a new array of values):
+   * from the values the trace now carries.
    *
    * @param {Element} node - The trace's `g.points` group
    * @param {Object} trace
-   * @param {Object} fns - `Drawing.makePointStyleFns(trace)`
    */
-  restyleScatter(node, trace, fns) {
+  restyleScatter(node, trace) {
     const layer = scatterLayers.get(node);
     if (layer === undefined) return;
     if (layer.fresh) {
       layer.fresh = false;
       return;
     }
-    renderScatter(node, scatterColors(layer.points, trace, fns));
+    layer.values = valuesOf(trace);
+    layer.trace = trace;
+    trace._cellucidNearest = (xpx, ypx, distance, hovermode) => nearestValue(layer, xpx, ypx, distance, hovermode);
+    renderValues(node);
   }
 });

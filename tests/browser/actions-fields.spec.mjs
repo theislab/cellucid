@@ -433,6 +433,77 @@ test('each action dispatched directly changes exactly what it names, and the con
   expect(productErrors).toEqual([]);
 });
 
+test('a change of what is shown recounts the legend once its panel is open, not while it is closed', async ({ page }) => {
+  const productErrors = observeProductErrors(page);
+  await openFixture(page);
+  await dispatch(page, 'color.by', { field: CELL_TYPE });
+  const betaCount = legendRow(page, 'beta').locator('.legend-count');
+  await dispatch(page, 'filter.category.cell-count', { field: CELL_TYPE, category: 'beta', count: 10, seed: 5 });
+  await expect(betaCount).toHaveText('10 / 40 cells');
+  const twoFrames = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+
+  // The panel closed: the cells shown change, the legend is not recounted.
+  await page.locator('#coloring-filtering-section > summary').click();
+  await expect(page.locator('#coloring-filtering-section')).not.toHaveAttribute('open', '');
+  await dispatch(page, 'filter.category.cell-count', { field: CELL_TYPE, category: 'beta', count: 25, seed: 5 });
+  expect((await shown(page)).shown).toBe(105);
+  await twoFrames();
+  await expect(betaCount).toHaveText('10 / 40 cells');
+  // Opened, it shows the counts of now.
+  await page.locator('#coloring-filtering-section > summary').click();
+  await expect(betaCount).toHaveText('25 / 40 cells');
+  // Open, a change is counted at once.
+  await dispatch(page, 'filter.category.cell-count', { field: CELL_TYPE, category: 'beta', count: 30, seed: 5 });
+  await expect(betaCount).toHaveText('30 / 40 cells');
+  expect(productErrors).toEqual([]);
+});
+
+test('a legend color picked shows the state once committed, the focus still on it, and is left alone while it is picked', async ({ page }) => {
+  const productErrors = observeProductErrors(page);
+  await openFixture(page);
+  await waitForHistory(page);
+  // The fixture opens colored by cell_type (`first-coloring.js`).
+  await expect(page.locator('.legend-item')).toHaveCount(3);
+  const input = legendRow(page, 'alpha').locator('.legend-color-input');
+  const swatch = legendRow(page, 'alpha').locator('.legend-swatch');
+  const swatchColor = () => swatch.evaluate(element => element.style.getPropertyValue('--legend-swatch-color'));
+  const stateHex = () => page.evaluate(() => {
+    const state = window._cellucidState;
+    const rgb = state.getColorForCategory(state.getActiveField(), 0);
+    return `#${rgb.map(c => Math.round(c * 255).toString(16).padStart(2, '0')).join('')}`;
+  });
+  const before = await input.inputValue();
+  const beforeSwatch = await swatchColor();
+  expect(await stateHex()).toBe(before);
+
+  // A color picked and committed: the input keeps the focus, as a picker closed or a value filled in leaves it.
+  await input.fill('#00ff00');
+  await expect.poll(stateHex).toBe('#00ff00');
+  await expect(input).toBeFocused();
+  await whenActionsDone(page);
+  // Undone by the keyboard, the focus still on the input: the input and its swatch show the color the state holds.
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect.poll(stateHex).toBe(before);
+  await expect(input).toBeFocused();
+  await expect(input).toHaveValue(before);
+  await expect.poll(swatchColor).toBe(beforeSwatch);
+
+  // A color being picked (the picker open: an input, no commit yet) is left alone while the color is changed through
+  // its action (as an agent's or a notebook's is); the commit ends the pick, and the input shows the state from then on.
+  await input.evaluate(element => {
+    element.value = '#123456';
+    element.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await expect.poll(stateHex).toBe('#123456');
+  await whenActionsDone(page);
+  expect((await dispatch(page, 'color.category', { field: CELL_TYPE, category: 'alpha', color: '#ff00ff' })).refused).toBeUndefined();
+  expect(await stateHex()).toBe('#ff00ff');
+  await expect(input).toHaveValue('#123456');
+  await input.evaluate(element => element.dispatchEvent(new Event('change', { bubbles: true })));
+  await expect(input).toHaveValue('#ff00ff');
+  expect(productErrors).toEqual([]);
+});
+
 test('apply then undo puts every state domain back exactly, action by action, on the page\'s own history', async ({ page }) => {
   await openFixture(page);
   await waitForHistory(page);

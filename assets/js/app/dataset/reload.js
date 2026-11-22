@@ -30,8 +30,10 @@ import { yieldToMacrotask } from '../../utils/yield-macrotask.js';
 import { DATA_LOAD_METHODS } from '../data-load-methods.js';
 import {
   handleDatasetReloadFailure,
+  isChangeStop,
   settlePublishedDatasetStateOutcome,
-  settlePublishedDatasetUi
+  settlePublishedDatasetUi,
+  unaskedStopFailure
 } from '../dataset-reload-outcome.js';
 import { colorByFirstField } from '../first-coloring.js';
 import { recordDatasetOpened } from '../library/my-datasets.js';
@@ -44,7 +46,7 @@ import { prepareUrlForDatasetSelection, prepareUrlForDataSource } from '../url-s
  * `clearActiveDatasetInPlace`.
  *
  * @param {{
- *   state: Object, viewer: Object, notifications: Object, dataSourceManager: Object,
+ *   state: Object, viewer: Object, notifications: import('../../utils/notices.js').NoticeCards, dataSourceManager: Object,
  *   startup: Object, startupOpening: Object, datasetHistories: Object,
  *   confirmDatasetReplacement: (transaction: Object, change: Object) => Promise<void>,
  *   shownAnnDataSource: () => Object|null,
@@ -288,7 +290,13 @@ export function createDatasetChanges({
         reloadTransaction.assertCurrent();
       }
     } catch (err) {
-      const stagingErrors = [err];
+      // A cancellation stops this change only while it is no longer current
+      // (a newer choice, its Cancel) or is the person's own; any other
+      // stopped something under it, and the change failed.
+      const failure = isCancellation(err) && !isChangeStop(err, !reloadTransaction.isCurrent())
+        ? unaskedStopFailure(err)
+        : err;
+      const stagingErrors = [failure];
       try {
         viewer.releasePreparedDataStores();
       } catch (releaseError) {
@@ -311,7 +319,7 @@ export function createDatasetChanges({
         }
       }
       const exactError = stagingErrors.length === 1
-        ? err
+        ? failure
         : new AggregateError(
             stagingErrors,
             'Dataset staging failure, retirement, or selection discard failed.'
@@ -753,6 +761,7 @@ export function createDatasetChanges({
       }
     }
     const synchronizationOutcome = await settlePublishedDatasetUi({
+      isCurrent: () => emptyPublication.isCurrent(),
       synchronize: async () => {
         assertCurrentDatasetPublication(emptyPublication);
         try {

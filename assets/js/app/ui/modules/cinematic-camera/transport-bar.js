@@ -16,7 +16,7 @@ import {
   resolvePathTiming
 } from './interpolation-engine.js';
 import { isCameraPathReady } from './keyframe-store.js';
-import { setControlAvailability } from '../../core/control-availability.js';
+import { setControlAvailability } from '../../../utils/control-availability.js';
 import { readCameraBooleanOption } from '../camera-input-contract.js';
 import { parseIntegerInput } from '../../core/numeric-input-contract.js';
 import { coalesceToFrame } from '../../components/controls.js';
@@ -81,7 +81,6 @@ export function createTransportBar({ playbackController, keyframeStore, getInter
   let seekFrame = null;
   let isVisible = false;
   let wasPlayingBeforeScrub = false;
-  let sidebarObserver = null;
 
   // ---- DOM construction ----
 
@@ -128,7 +127,6 @@ export function createTransportBar({ playbackController, keyframeStore, getInter
 
     setInteractive(false);
     bindEvents();
-    observeSidebar();
   }
 
   // ---- Event wiring ----
@@ -214,24 +212,19 @@ export function createTransportBar({ playbackController, keyframeStore, getInter
 
   }
 
-  // ---- Sidebar awareness ----
-
-  function observeSidebar() {
-    const sidebar = document.getElementById('sidebar');
-    if (!sidebar) {
-      throw new Error('Camera transport requires the application sidebar.');
-    }
-
-    const update = () => {
-      barEl.classList.toggle('sidebar-hidden', sidebar.classList.contains('hidden'));
-    };
-    update();
-
-    sidebarObserver = new MutationObserver(update);
-    sidebarObserver.observe(sidebar, { attributes: true, attributeFilter: ['class'] });
-  }
-
   // ---- Visibility ----
+
+  /**
+   * The bar shown or not, on the root (`:root[data-camera-transport]`), where
+   * the views' title chips read it to step down below the bar: a
+   * `body:has(…)` would restyle the page on every element added anywhere
+   * (assets/css/README.md).
+   */
+  function publishShown(shown) {
+    const root = document.documentElement;
+    if (shown) root.dataset.cameraTransport = 'shown';
+    else delete root.dataset.cameraTransport;
+  }
 
   function pathIsReady() {
     return isCameraPathReady(keyframeStore.getAll());
@@ -261,6 +254,7 @@ export function createTransportBar({ playbackController, keyframeStore, getInter
       setInteractive(true);
       barEl.classList.add('visible');
       isVisible = true;
+      publishShown(true);
     }
     scheduleHide();
   }
@@ -272,6 +266,7 @@ export function createTransportBar({ playbackController, keyframeStore, getInter
     if (!force && playbackController.getState() === 'PLAYING') return;
     barEl.classList.remove('visible');
     setInteractive(false);
+    if (isVisible) publishShown(false);
     isVisible = false;
   }
 
@@ -449,14 +444,13 @@ export function createTransportBar({ playbackController, keyframeStore, getInter
     document.removeEventListener('keydown', onKeyboardActivity);
     playbackController.off('stateChange', onPlaybackStateChange);
     playbackController.off('timeUpdate', onTimeUpdate);
-    if (sidebarObserver) sidebarObserver.disconnect();
-    sidebarObserver = null;
     if (barEl) {
       barEl.remove();
       barEl = null;
     }
     innerEl = null;
     isPointerOverBar = false;
+    if (isVisible) publishShown(false);
     isVisible = false;
     playBtn = null;
     progressEl = null;
@@ -473,7 +467,6 @@ export function createTransportBar({ playbackController, keyframeStore, getInter
 
   return {
     updateVisibility,
-    destroy,
-    isMounted: () => Boolean(barEl)
+    destroy
   };
 }

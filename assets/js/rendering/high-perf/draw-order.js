@@ -63,7 +63,7 @@ import { LOD_FULL_DETAIL_ADMISSION_LEVEL } from './renderer-contracts.js';
  * ranges; a 2D store adopts that order whenever its tree exists, as a 3D
  * store does.
  */
-export const DRAW_UNIT_DEPTH_BY_DIMENSION = Object.freeze([0, 6, 3, Infinity]);
+const DRAW_UNIT_DEPTH_BY_DIMENSION = Object.freeze([0, 6, 3, Infinity]);
 
 /**
  * Number the tree's draw units in traversal (child) order and give every

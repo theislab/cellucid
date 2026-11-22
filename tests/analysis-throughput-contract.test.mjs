@@ -10,6 +10,9 @@
  * - A density curve is computed once per page-values array and bandwidth, and
  *   the narrow/wide bandwidths do not run (and discard) the auto kernel sum
  *   first; the curves are bit-identical to that double computation.
+ * - The page's thread computes a density or a histogram in slices, pausing
+ *   wherever its steps allow, with the bits of the run made whole (an
+ *   analysis worker's), and a cancelled run ends at a pause.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -17,6 +20,7 @@ import { pageValueAt } from '../assets/js/app/analysis/shared/category-counts.js
 
 import { DataLayer } from '../assets/js/app/analysis/data/data-layer.js';
 import { LRUCache } from '../assets/js/app/analysis/shared/lru-cache.js';
+import { exp, pow } from '../assets/js/numerics/det-math.js';
 
 const POINT_COUNT = 64;
 
@@ -232,7 +236,7 @@ test('the page-data cache keeps any number of small results while its bytes fit 
  * that replaced it.
  */
 async function legacyDensity(values, bandwidthMult) {
-  const { filterFiniteNumbers, getFiniteMinMax, std } = await import(
+  const { getFiniteMinMax, isFiniteNumber, std } = await import(
     '../assets/js/app/analysis/shared/number-utils.js'
   );
   const { DistinctValueIndex, MAX_TABULATED_DISTINCT_VALUES } = await import(
@@ -250,7 +254,7 @@ async function legacyDensity(values, bandwidthMult) {
   }
   function kernelDensity(data, bandwidth = 'auto', nPoints = 100) {
     if (!data || data.length === 0) return { x: [], y: [] };
-    const validData = filterFiniteNumbers(data);
+    const validData = Array.from(data).filter(isFiniteNumber);
     if (validData.length === 0) return { x: [], y: [] };
     const n = validData.length;
     const { min, max } = getFiniteMinMax(validData);
@@ -258,7 +262,7 @@ async function legacyDensity(values, bandwidthMult) {
     if (range === 0) return { x: [min], y: [1] };
     let h = bandwidth;
     if (bandwidth === 'auto') {
-      h = 1.06 * std(validData) * Math.pow(n, -0.2);
+      h = 1.06 * std(validData) * pow(n, -0.2);
       if (h <= 0 || !Number.isFinite(h)) h = range / 10;
     }
     const padding = h * 3;
@@ -270,7 +274,7 @@ async function legacyDensity(values, bandwidthMult) {
       let sum = 0;
       for (let k = 0; k < support.length; k++) {
         const u = (xi - support[k]) / h;
-        sum += weights[k] * (Math.exp(-0.5 * u * u) / Math.sqrt(2 * Math.PI));
+        sum += weights[k] * (exp(-0.5 * u * u) / Math.sqrt(2 * Math.PI));
       }
       return sum / (n * h);
     });
@@ -279,7 +283,7 @@ async function legacyDensity(values, bandwidthMult) {
   const finite = values.filter(v => typeof v === 'number' && Number.isFinite(v));
   let { x, y } = kernelDensity(finite, 'auto');
   if (bandwidthMult !== 1 && finite.length > 0) {
-    const h = 1.06 * std(finite) * Math.pow(finite.length, -0.2) * bandwidthMult;
+    const h = 1.06 * std(finite) * pow(finite.length, -0.2) * bandwidthMult;
     ({ x, y } = kernelDensity(finite, h));
   }
   return { x, y };
@@ -324,6 +328,108 @@ test('density curves are bit-identical to the double computation and computed on
     assert.equal(csv.rows.length, traces.reduce((sum, trace) => sum + trace.x.length, 0));
     assert.equal(csv.rows[0].density, traces[0].y[0].toFixed(6));
   }
+});
+
+test('a density, a histogram, a box and a violin computed in slices are the whole run, to the bit; a cancelled run stops at a pause', async () => {
+  const { densitySteps, densityCurveOrPlan } = await import('../assets/js/app/analysis/plots/density-curve.js');
+  const { histogramSampleSteps, histogramSamples } = await import('../assets/js/app/analysis/plots/plotly-histogram-bins.js');
+  const { plotlyBoxCalc, plotlyBoxCalcSteps } = await import('../assets/js/app/analysis/plots/plotly-box-statistics.js');
+  const { plotlyViolinDensitySteps, plotlyViolinSteps } = await import('../assets/js/app/analysis/plots/plotly-violin-density.js');
+  const { finishSteps, finishStepsInSlices } = await import('../assets/js/app/analysis/shared/concurrency-utils.js');
+  const { PARALLEL_MIN_KERNEL_TERMS } = await import('../assets/js/app/analysis/plots/types/densityplot.js');
+  const random = lcg(23);
+  // Every value distinct (the kernel over every value), and a few hundred distinct values (the weighted support).
+  const distinct = Float32Array.from({ length: 9_000 }, () => Math.fround(random() * 8 - 4));
+  distinct[11] = NaN;
+  const tabulated = Float32Array.from({ length: 30_000 }, () => Math.fround(Math.round(random() * 300) / 40));
+  // A pause at every step: the most a slice can divide the work.
+  let pauses = 0;
+  const pauseEveryStep = () => {
+    pauses += 1;
+    return Promise.resolve();
+  };
+  for (const values of [distinct, tabulated]) {
+    for (const mult of [1, 0.5, 2]) {
+      pauses = 0;
+      const sliced = await finishStepsInSlices(densitySteps(values, mult, PARALLEL_MIN_KERNEL_TERMS), { yieldIfSliceSpent: pauseEveryStep });
+      assert.ok(pauses > 1, 'the work pauses');
+      const whole = densityCurveOrPlan(values, mult, PARALLEL_MIN_KERNEL_TERMS);
+      assert.ok(Object.is(sliced.mean, whole.mean));
+      assert.equal(sliced.curve.x.length, whole.curve.x.length);
+      for (let i = 0; i < whole.curve.x.length; i++) {
+        assert.ok(Object.is(sliced.curve.x[i], whole.curve.x[i]), `x${i}`);
+        assert.ok(Object.is(sliced.curve.y[i], whole.curve.y[i]), `y${i}`);
+      }
+    }
+  }
+  pauses = 0;
+  const slicedHistogram = await finishStepsInSlices(histogramSampleSteps([distinct, tabulated], 30), { yieldIfSliceSpent: pauseEveryStep });
+  assert.ok(pauses > 1, 'the histogram pauses');
+  assert.deepEqual(slicedHistogram, histogramSamples([distinct, tabulated], 30));
+  // A box and a violin: over every value, and over a few hundred runs of
+  // equal values (the violin's windowed kernel), signed zeros among them.
+  const signedZeros = tabulated.map((v, i) => (i % 9 === 0 ? -0 : v));
+  for (const values of [distinct.filter(Number.isFinite), signedZeros]) {
+    pauses = 0;
+    assert.deepEqual(await finishStepsInSlices(plotlyBoxCalcSteps(values), { yieldIfSliceSpent: pauseEveryStep }), plotlyBoxCalc(values));
+    assert.ok(pauses > 2, 'the box pauses');
+    pauses = 0;
+    const plan = await finishStepsInSlices(plotlyViolinSteps(values), { yieldIfSliceSpent: pauseEveryStep });
+    assert.deepEqual(plan, finishSteps(plotlyViolinSteps(values)));
+    const { kernel, grid } = plan;
+    const density = await finishStepsInSlices(plotlyViolinDensitySteps(kernel, grid, 0, grid.count), { yieldIfSliceSpent: pauseEveryStep });
+    assert.deepEqual(density, finishSteps(plotlyViolinDensitySteps(kernel, grid, 0, grid.count)));
+    assert.ok(pauses > grid.count, 'the violin pauses at every grid point');
+  }
+
+  const controller = new AbortController();
+  let reached = 0;
+  const cancelAtThird = () => {
+    reached += 1;
+    if (reached === 3) controller.abort();
+    return Promise.resolve();
+  };
+  await assert.rejects(
+    finishStepsInSlices(densitySteps(distinct, 1, PARALLEL_MIN_KERNEL_TERMS), { yieldIfSliceSpent: cancelAtThird, signal: controller.signal }),
+    { name: 'AbortError' }
+  );
+  assert.equal(reached, 3, 'no step runs after the pause that saw the cancellation');
+  const boxController = new AbortController();
+  reached = 0;
+  const cancelBoxAtSecond = () => {
+    reached += 1;
+    if (reached === 2) boxController.abort();
+    return Promise.resolve();
+  };
+  await assert.rejects(
+    finishStepsInSlices(plotlyBoxCalcSteps(tabulated), { yieldIfSliceSpent: cancelBoxAtSecond, signal: boxController.signal }),
+    { name: 'AbortError' }
+  );
+  assert.equal(reached, 2, 'no step of the box runs after the pause that saw the cancellation');
+});
+
+test('a page share runs each page\'s steps in one slice series, skips a page a run beside it finished, and stops when cancelled', async () => {
+  const { finishEachInSlices } = await import('../assets/js/app/analysis/shared/concurrency-utils.js');
+  const started = [];
+  function* stepsOf(item) {
+    started.push(item);
+    yield;
+    return item * 10;
+  }
+  // The second page is finished by a run beside this one once the first is under way.
+  const done = new Set();
+  const results = await finishEachInSlices([1, 2, 3], item => {
+    if (item === 1) done.add(2);
+    return stepsOf(item);
+  }, { isDone: item => done.has(item) });
+  assert.deepEqual(results, [10, undefined, 30]);
+  assert.deepEqual(started, [1, 3], 'a finished page\'s steps never start');
+  assert.deepEqual(await finishEachInSlices([], stepsOf), []);
+  const controller = new AbortController();
+  const cancelled = finishEachInSlices([4], stepsOf, { signal: controller.signal });
+  controller.abort();
+  await assert.rejects(cancelled, { name: 'AbortError' });
+  assert.equal(started.includes(4), false, 'a share cancelled before its first slice starts nothing');
 });
 
 test('kernel density slices computed apart join into the one-thread curve', async () => {

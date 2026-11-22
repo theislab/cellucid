@@ -402,6 +402,39 @@ test.describe('analysis plot label collisions', () => {
     });
   }
 
+  test('fifty categories never overprint at any width: the principal components\' variance, from the sidebar to the expanded view', async ({ page }) => {
+    // The PCA diagnostic's bars (`compute/diagnostics.js` `variance`): one category a component. At most widths
+    // only some of the 50 labels fit; those kept must stay that far apart everywhere along the axis.
+    const ratio = Array.from({ length: 50 }, (_, at) => 0.2 / (at + 1));
+    let sum = 0;
+    const data = [{
+      pageName: 'Components',
+      categories: ratio.map((_, at) => `PC${at + 1}`),
+      heights: ratio,
+      heightsLabel: 'variance ratio',
+      line: { values: ratio.map(share => (sum += share)), name: 'cumulative' },
+      variableInfo: { name: 'variance ratio' },
+    }];
+    const found = [];
+    for (let width = 224; width <= 1100; width += 29) {
+      const measured = await measurePlot(page, {
+        modulePath: '/assets/js/app/analysis/plots/types/barplot.js',
+        data,
+        options: { sortBy: 'none', showLegend: false, markers: [] },
+        width,
+        height: 380,
+      });
+      const drawn = measured.ticks.map(tick => tick.text);
+      expect(drawn, `both ends named at ${width} px`).toEqual(expect.arrayContaining(['PC1', 'PC50']));
+      for (let i = 0; i < measured.ticks.length; i++) {
+        for (let j = i + 1; j < measured.ticks.length; j++) {
+          if (quadsOverlap(measured.ticks[i].corners, measured.ticks[j].corners)) found.push(`${width} px: ${drawn[i]} × ${drawn[j]}`);
+        }
+      }
+    }
+    expect(found, 'overlapping component labels').toEqual([]);
+  });
+
   for (const surface of [...SURFACES, Object.freeze({ name: 'narrow sidebar', width: 200, height: 316 })]) {
     test(`dot plot names and legends never overprint (${surface.name})`, async ({ page }) => {
       const found = await measureLabels(page, {

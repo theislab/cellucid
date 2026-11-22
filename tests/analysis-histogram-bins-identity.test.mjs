@@ -11,7 +11,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { plotlyHistogramSample } from '../assets/js/app/analysis/plots/plotly-histogram-bins.js';
+import { histogramSamples } from '../assets/js/app/analysis/plots/plotly-histogram-bins.js';
 import histogramDefinition from '../assets/js/app/analysis/plots/types/histogram.js';
 
 /** Plotly `Lib.findBin` for `{start, size}` bins, and histogram calc's per-bin bookkeeping. */
@@ -75,7 +75,9 @@ test('representatives bin exactly like every raw value', () => {
       }
       const bins = { start: min, size: (max - min) / binCount };
       const raw = plotlyBinning(values, null, bins, binCount);
-      const sample = plotlyHistogramSample(values, bins);
+      const shared = histogramSamples([values], binCount);
+      assert.deepEqual({ start: shared.min, size: shared.size }, bins, `${name}: the bins the trace names`);
+      const [sample] = shared.samples;
       assert.ok(sample.x.length <= 3 * (binCount + 1), `${name}: at most three values per bin`);
       const drawn = plotlyBinning(sample.x, sample.y, bins, binCount);
       const label = `${name} ${binCount} bins`;

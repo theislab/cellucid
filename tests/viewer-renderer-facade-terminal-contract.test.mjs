@@ -3,7 +3,7 @@ import test from 'node:test';
 
 import {
   createViewerRendererFacade,
-} from '../assets/js/rendering/viewer.js';
+} from '../assets/js/rendering/viewer/renderer-facade.js';
 
 test('renderer facade recursively fences cached ownership and reflection escapes', () => {
   class RendererFixture {

@@ -70,6 +70,24 @@ test('a failed phase still releases the benchmark view and resumes the viewer', 
   assert.equal(host.isPaused(), false);
 });
 
+// The thermal and main-thread analyses read the baseline this run measured:
+// `results` is reset when the analysis starts, so a read of it there sees
+// nothing, and a slowing, blocked baseline would be called fine.
+test('the thermal and main-thread analyses read the baseline this run measured', async () => {
+  const { analyzer } = createAnalyzer();
+  // 40 frames slowing from 120 to 159 ms: the last quarter over 20 % slower than the first.
+  const rawFrameTimes = Array.from({ length: 40 }, (_, frame) => 120 + frame);
+  const avgFrameTime = rawFrameTimes.reduce((sum, ms) => sum + ms, 0) / rawFrameTimes.length;
+  analyzer._runBaselineMeasurement = async () => ({ rawFrameTimes, avgFrameTime });
+  delete analyzer._analyzeThermal;
+  delete analyzer._analyzeJSPressure;
+  const results = await analyzer.runAnalysis({ warmupFrames: 1, testFrames: 1 });
+  assert.equal(results.thermalAnalysis.detected, true);
+  assert.equal(results.thermalAnalysis.severity, 'severe');
+  assert.equal(results.thermalAnalysis.quarterAvgs.length, 4);
+  assert.equal(results.jsAnalysis.mainThreadBlocked, true);
+});
+
 // The analyzer draws through the renderer's public `render()` with parameters
 // it builds itself, so the renderer's contract is checked against them here:
 // a parameter the contract adds and the analyzer lacks fails this test, not

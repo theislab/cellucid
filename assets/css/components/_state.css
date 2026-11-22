@@ -1236,7 +1236,7 @@ button.history-replay-step:hover {
   pointer-events: none;
 }
 
-body:has(#sidebar.hidden) .history-tour-bar {
+:root[data-sidebar="hidden"] .history-tour-bar {
   left: var(--space-8);
 }
 
@@ -1329,7 +1329,7 @@ body.history-touring #view-title-layer {
 
 @media (max-width: 720px) {
   .history-tour-bar,
-  body:has(#sidebar.hidden) .history-tour-bar {
+  :root[data-sidebar="hidden"] .history-tour-bar {
     left: var(--space-2);
     right: var(--space-2);
   }

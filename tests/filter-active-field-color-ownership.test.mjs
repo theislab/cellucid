@@ -50,7 +50,6 @@ function createState() {
     _pushTransparencyToViewer() {},
     _pushCentroidsToViewer() {},
     _syncActiveContext() {},
-    updateFilteredCount() {},
     _pushActiveViewLabelToViewer() {},
     _notifyVisibilityChange() {},
     // A DataState is an event emitter: a recolor says so (`colors:changed`).

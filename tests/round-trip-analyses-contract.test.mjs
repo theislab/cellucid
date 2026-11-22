@@ -36,6 +36,8 @@ import { createMulberry32 } from '../assets/js/app/utils/random-utils.js';
 import { orderByKey, sortByKeyWithValues, sortUint32 } from '../assets/js/utils/radix-order.js';
 import { fileOrderedAccess, restrictedAccess } from '../assets/js/data/anndata/prefix-column-index.js';
 import { runsOfPositions } from '../assets/js/data/anndata/views/cell-subset.js';
+import { until } from './helpers/until.mjs';
+import { indexesKept } from './helpers/kept-indexes.mjs';
 
 const N_OBS = 6000;
 const N_VARS = 40;
@@ -210,14 +212,11 @@ test('raised back to every cell in the share\'s order, the cells past the share\
   };
   const whole = await reopen(root, null, { ...options, cellSubset: { mode: 'all' } });
   await whole.getMatrixColumn('X', 5);
-  for (let wait = 0; (await whole.geneReadPlan('X')).built !== true; wait++) {
-    assert.ok(wait < 2000, 'every cell\'s index is built');
-    await new Promise(resolve => setTimeout(resolve, 5));
-  }
-  await whole.whenIndexesKept();
+  await until(async () => (await whole.geneReadPlan('X')).built === true, 'every cell\'s index to be built');
+  await indexesKept(whole);
   const share = await reopen(root, whole, { ...options, cellSubset: BLOCKS(1500) });
   await share.getMatrixColumn('X', 5);
-  await share.whenIndexesKept();
+  await indexesKept(share);
   const reader = await reopen(root, share, { ...options, cellSubset: { mode: 'all', order: { method: 'blocks', seed: 0, blockSize: 25 } } });
   const open = await openCells(reader);
   assert.notDeepEqual(open, Array.from({ length: N_OBS }, (_, i) => i), 'every cell, in the share\'s order');
@@ -235,7 +234,7 @@ test('raised back to every cell in the share\'s order, the cells past the share\
     assert.deepEqual(Array.from(sparse[g].indices, (cell, k) => [cell, sparse[g].values[k]]), expected, `gene ${gene}: its entries in open order`);
   });
   assert.deepEqual(fetched.slice(before).filter(key => key.startsWith('X/indices/')), [], 'no stored row is indexed again');
-  await reader.whenIndexesKept();
+  await indexesKept(reader);
   reader.close();
 });
 
@@ -323,10 +322,7 @@ test('a share\'s rows are priced at the stored chunks they lie in: groups spread
   const reader = await reopen(root, null, { format: ZARR_FORMAT, name: 'atlas.zarr', decodedChunkBytes: 0, cellSubset: { mode: 'subsample', method: 'uniform', k: 1200, seed: 0, strict: true } });
   const open = await openCells(reader);
   await reader.getMatrixColumn('X', 5);
-  for (let wait = 0; (await reader.geneReadPlan('X')).built !== true; wait++) {
-    assert.ok(wait < 2000, 'the share\'s gene index is built');
-    await new Promise(resolve => setTimeout(resolve, 5));
-  }
+  await until(async () => (await reader.geneReadPlan('X')).built === true, 'the share\'s gene index to be built');
   const groups = [];
   for (let cell = 0; cell < open.length; cell++) if (open[cell] % 5 < 2) groups.push(cell);
   // Reading the groups by their rows is priced at the stored chunks their

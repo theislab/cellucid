@@ -7,9 +7,21 @@
  * state.
  */
 
-/** Wait for the history of the dataset shown to start (its first tracker). */
-export async function waitForHistory(page) {
-  await page.waitForFunction(() => window._cellucidHistories?.current()?.active != null);
+/**
+ * Wait for the history of the dataset shown to start (its first tracker):
+ * the dataset's opening has ended, and an action is recorded from now on
+ * (one taken before is applied and not recorded,
+ * `app/history/dataset-history.js`). Named, it waits for the history of the
+ * dataset of that name: one replacing another starts its own.
+ *
+ * @param {import('@playwright/test').Page} page
+ * @param {{dataset?: string|null, timeout?: number}} [options]
+ */
+export async function waitForHistory(page, { dataset = null, timeout } = {}) {
+  await page.waitForFunction(name => {
+    const history = window._cellucidHistories?.current();
+    return history?.active != null && (name === null || history.dataset?.name === name);
+  }, dataset, timeout === undefined ? undefined : { timeout });
 }
 
 /**
@@ -39,6 +51,17 @@ export async function turnedCamera(page, degrees) {
     camera.orbit.theta += (turn * Math.PI) / 180;
     return { view: 'View 1', camera };
   }, degrees);
+}
+
+/**
+ * Every step of the open history, of each tracker, that records a change
+ * made outside it (`history.js` `healOutsideChange`: a domain's value moved
+ * with no action), as `<tracker>: <label>`. A spec that changes the app's
+ * state only through its actions and its controls leaves none.
+ */
+export async function outsideSteps(page) {
+  return page.evaluate(() => window._cellucidHistories.current().trackers()
+    .flatMap(tracker => [...tracker.steps.values()].filter(step => step.kind === 'outside').map(step => `${tracker.name}: ${step.label}`)));
 }
 
 /** The shown tracker as plain facts: head, tip, step labels and statuses by id. */

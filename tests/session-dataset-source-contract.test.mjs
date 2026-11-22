@@ -120,7 +120,6 @@ async function loadSession({ recorded, openIdentity, opens = true }) {
         return opens;
       },
       sessionSerializer: {
-        downloadSession() {},
         async readSessionDataset(blob) {
           assert.equal(blob, file);
           return { datasetId: 'suo-identity', name: 'Developing human immune system (Suo)', source: recorded, cells: null };
@@ -224,7 +223,6 @@ async function loadLocalSession({ kept, opens = true }) {
         return false;
       },
       sessionSerializer: {
-        downloadSession() {},
         async readSessionDataset() {
           return { datasetId: recorded.dataset, source: recorded, cells: null };
         },
@@ -317,7 +315,6 @@ test('a newer session file retires the Reopen offer of the last one, and that of
       reopenDataset: async () => ({ shown: false, inPlace: false }),
       openDatasetSource: async () => false,
       sessionSerializer: {
-        downloadSession() {},
         async readSessionDataset() {
           return { datasetId: recorded.dataset, source: recorded, cells: null };
         },

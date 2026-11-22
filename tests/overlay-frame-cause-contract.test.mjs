@@ -5,11 +5,11 @@
  * presented (smoke mode) lets a still scene settle.
  */
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import { OverlayManager } from '../assets/js/rendering/overlays/overlay-manager.js';
 import { VelocityOverlay } from '../assets/js/rendering/overlays/velocity/velocity-overlay.js';
+import { viewerInNode } from './helpers/viewer-in-node.mjs';
 
 function velocity({ presented = ['live'], particles = {}, spawns = {} } = {}) {
   return Object.assign(Object.create(VelocityOverlay.prototype), {
@@ -89,7 +89,7 @@ test('of the velocity overlay\'s frames, those that converge are owed; particles
   assert.equal(disabled.needsOwedFrames(), false);
 });
 
-test('the manager asks each enabled overlay, and the viewer asks the manager', () => {
+test('the manager asks each enabled overlay', () => {
   const manager = new OverlayManager({});
   const overlay = {
     id: 'o', priority: 0, enabled: true, visible: true,
@@ -121,10 +121,72 @@ test('the manager asks each enabled overlay, and the viewer asks the manager', (
       /needsContinuousFrames, and needsOwedFrames lifecycle/,
     );
   }
-  const viewer = readFileSync(new URL('../assets/js/rendering/viewer.js', import.meta.url), 'utf8');
-  assert.match(viewer, /if \(overlayManager\?\.needsOwedFrames\(\) === true\) return 'overlay';/);
-  assert.match(viewer, /if \(overlayManager\?\.needsContinuousFrames\(\) === true\) return 'overlay-flow';/);
-  assert.match(viewer, /\|\| overlayManager\?\.needsContinuousFrames\(\) === true\n/);
-  const cause = viewer.slice(viewer.indexOf('function sceneAnimationCause'), viewer.indexOf('function nextFrameCause'));
-  assert.doesNotMatch(cause, /hasEnabledOverlays/);
+});
+
+/**
+ * A viewer whose overlay manager answers what the test says: the velocity
+ * overlay is enabled (the manager exists), and what the manager answers is
+ * set by the test, as an overlay's own state would make it answer.
+ */
+async function viewerWithOverlay(t, answers) {
+  for (const method of ['needsOwedFrames', 'needsContinuousFrames']) {
+    const own = OverlayManager.prototype[method];
+    OverlayManager.prototype[method] = function () {
+      return answers[method] ?? own.call(this);
+    };
+    t.after(() => { OverlayManager.prototype[method] = own; });
+  }
+  const harness = await viewerInNode(t);
+  harness.publishCells(500, 3);
+  harness.viewer.setVectorFieldOverlayEnabled(true);
+  harness.viewer.start();
+  return harness;
+}
+
+test('the viewer names an overlay\'s owed frames before every other animation, and its flow among the ambient ones', async t => {
+  const answers = {};
+  const harness = await viewerWithOverlay(t, answers);
+  const { viewer } = harness;
+  // Enabled with no field for the layout: nothing moves, and the scene settles.
+  for (let frame = 0; frame < 50 && harness.frame() > 0; frame++);
+  assert.equal(viewer.getFrameScheduleState().animationCause, null);
+  assert.equal(harness.frames.size, 0, 'the loop asks for no frame');
+  // Particles flowing: frames without end, an ambient cause the pacer paces.
+  answers.needsContinuousFrames = true;
+  assert.equal(viewer.getFrameScheduleState().animationCause, 'overlay-flow');
+  // With highlights pulsing too (drawn once), the flow comes first: both are ambient.
+  harness.highlightEvery(5);
+  harness.frame();
+  assert.equal(viewer.getFrameScheduleState().animationCause, 'overlay-flow');
+  // A table being built is owed its frames: it comes before any of them.
+  answers.needsOwedFrames = true;
+  assert.equal(viewer.getFrameScheduleState().animationCause, 'overlay');
+  answers.needsOwedFrames = false;
+  answers.needsContinuousFrames = false;
+  assert.equal(viewer.getFrameScheduleState().animationCause, 'highlight');
+});
+
+test('while an overlay flows the panes are drawn whole; a pulse alone draws over the kept base', async t => {
+  const answers = {};
+  const harness = await viewerWithOverlay(t, answers);
+  const { viewer } = harness;
+  harness.highlightEvery(5);
+  const reused = () => viewer.getPulseLayerStats().basesReused;
+  const pulse = async frames => {
+    for (let frame = 0; frame < frames; frame++) {
+      harness.frame();
+      await harness.tasks();
+    }
+  };
+  await pulse(30);
+  const alone = reused();
+  await pulse(30);
+  assert.ok(reused() > alone, 'a pulse alone reuses the base it kept');
+  answers.needsContinuousFrames = true;
+  const flowing = reused();
+  await pulse(30);
+  assert.equal(reused(), flowing, 'a flowing overlay changes the base every frame: nothing is reused');
+  answers.needsContinuousFrames = false;
+  await pulse(30);
+  assert.ok(reused() > flowing);
 });

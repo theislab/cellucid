@@ -20,7 +20,7 @@ import {
 } from './anndata-provider.js';
 import { ANNDATA_KIND } from './data-mapping.js';
 import { resolveVectorBinding } from './data-mapping-candidates.js';
-import { markProvenCellRows } from '../rendering/unplaced-positions.js';
+import { markProvenCellRows } from './unplaced-cells.js';
 import { isPlainRecord, requireKeys } from '../utils/exact-record.js';
 import { formatCountOf } from '../utils/format-units.js';
 import { cellsSteady, trackCellWork } from './open-cells-work.js';

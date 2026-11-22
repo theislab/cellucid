@@ -1,26 +1,20 @@
+/**
+ * Where analytics runs: the bootstrap in the head (`app/ui/core/ga-init.js`)
+ * decides from the host and the page's address, before any module, whether
+ * Google's tag loads and what it may collect; the tracker
+ * (`analytics/tracker.js`) sends only where the bootstrap turned analytics on
+ * and keeps nothing it did not send. That the page loads no Google script
+ * other than through the bootstrap is walked in
+ * `browser/analytics-production.spec.mjs` (a local origin asks Google for
+ * nothing at all).
+ */
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import vm from 'node:vm';
 
 import { VIEWER_PAGE_MODE_PARAMETER } from '../assets/js/data/viewer-protocol.js';
+import { runHeadScript } from './helpers/head-script.mjs';
 
-const INDEX_URL = new URL('../index.html', import.meta.url);
-const GA_INIT_URL = new URL(
-  '../assets/js/app/ui/core/ga-init.js',
-  import.meta.url
-);
-const TRACKER_URL = new URL(
-  '../assets/js/analytics/tracker.js',
-  import.meta.url
-);
 const MEASUREMENT_ID = 'G-K4774ZWGEQ';
-
-const [indexHtml, gaInitSource, trackerSource] = await Promise.all([
-  readFile(INDEX_URL, 'utf8'),
-  readFile(GA_INIT_URL, 'utf8'),
-  readFile(TRACKER_URL, 'utf8'),
-]);
 
 function executeGaInit(
   hostname,
@@ -48,7 +42,7 @@ function executeGaInit(
       },
     },
   };
-  const context = vm.createContext({
+  runHeadScript('app/ui/core/ga-init.js', {
     URL,
     URLSearchParams,
     console: {
@@ -59,19 +53,10 @@ function executeGaInit(
     document,
     window,
   });
-  vm.runInContext(gaInitSource, context, {
-    filename: GA_INIT_URL.pathname,
-  });
   return { appendedScripts, window };
 }
 
 test('analytics is absent on localhost and loaded exactly once on production', () => {
-  assert.doesNotMatch(
-    indexHtml,
-    /<script[^>]+src=["']https:\/\/www\.googletagmanager\.com\/gtag\/js/i,
-    'index.html must not load Google Analytics before host selection'
-  );
-
   for (const hostname of ['localhost', '127.0.0.1', '::1']) {
     const local = executeGaInit(hostname);
     assert.deepEqual(local.appendedScripts, []);
@@ -119,31 +104,54 @@ test('analytics is absent on localhost and loaded exactly once on production', (
     allow_ad_personalization_signals: false,
   }]);
   assert.doesNotMatch(JSON.stringify(calls), /SECRET|data=|lab\.example/);
+});
 
-  assert.match(
-    trackerSource,
-    /window\.cellucidAnalyticsEnabled === true/
-  );
-  assert.doesNotMatch(
-    trackerSource,
-    /pendingEvents|MAX_FLUSH_ATTEMPTS|scheduleFlush/,
-    'disabled analytics must not enter a retry queue'
-  );
+test('the tracker sends only where the bootstrap turned analytics on, and keeps nothing it did not send', async () => {
+  const tracker = await import('../assets/js/analytics/tracker.js?host-decides');
+  const previous = { window: globalThis.window, document: globalThis.document, reportError: globalThis.reportError };
+  const violations = [];
+  try {
+    // The bootstrap's decision on a local host: no tag, analytics off.
+    const local = executeGaInit('localhost');
+    globalThis.window = local.window;
+    globalThis.document = { querySelectorAll: () => [], addEventListener() {} };
+    globalThis.reportError = error => violations.push(error);
+    tracker.trackStartupFailure({ phase: 'catalog', error: new TypeError('Failed to fetch') });
+    tracker.trackWebVital('LCP', 1200, { navigationType: 'navigate', sourceType: null });
+    // Only a page whose bootstrap said exactly so is one that sends (the bootstrap's flag cannot be changed).
+    const sent = [];
+    globalThis.window = { ...local.window, cellucidAnalyticsEnabled: 'true', gtag: (...call) => sent.push(call) };
+    tracker.trackWebVital('CLS', 0.1, { navigationType: 'navigate', sourceType: null });
+    assert.deepEqual(sent, []);
+    // On the production page the next event is sent, and nothing the tracker did not send before goes with it.
+    const production = executeGaInit('www.cellucid.com', '');
+    globalThis.window = production.window;
+    const configured = production.window.dataLayer.length;
+    tracker.trackWebVital('FCP', 900, { navigationType: 'navigate', sourceType: null });
+    const delivered = Array.from(production.window.dataLayer, call => [...call]).slice(configured);
+    assert.deepEqual(delivered.map(([command, name, params]) => [command, name, params.metric_name]), [['event', 'web_vital', 'FCP']]);
+    assert.deepEqual(violations, []);
+  } finally {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete globalThis[key];
+      else globalThis[key] = value;
+    }
+  }
 });
 
 test('analytics never runs on a viewer page, whatever host serves it', () => {
-  // The literal ga-init.js reads before any module runs is the protocol's.
-  assert.equal(VIEWER_PAGE_MODE_PARAMETER, 'viewer');
-  assert.match(gaInitSource, new RegExp(`VIEWER_PAGE_PARAMETER = '${VIEWER_PAGE_MODE_PARAMETER}'`));
+  // The parameter is the viewer protocol's, which the bootstrap (a classic script) cannot import.
+  const parameter = VIEWER_PAGE_MODE_PARAMETER;
   for (const hostname of ['www.cellucid.com', 'cellucid.com', 'theislab.github.io']) {
     for (const search of [
       // A notebook widget frames the production app (Python and R).
-      '?viewer=embedded',
+      `?${parameter}=embedded`,
       // A Python or R browser-tab viewer.
-      '?viewer=true&viewerId=v1&viewerToken=t1',
-      '?viewer=true&viewerId=v1&viewerToken=t1&anndata=true',
+      `?${parameter}=true&viewerId=v1&viewerToken=t1`,
+      `?${parameter}=true&viewerId=v1&viewerToken=t1&anndata=true`,
       // Any other spelling is still a viewer page, never a reporting one.
-      '?viewer=',
+      `?${parameter}=`,
+      `?dataset=x&${parameter}=embedded`,
     ]) {
       const viewer = executeGaInit(hostname, search);
       assert.deepEqual(viewer.appendedScripts, [], `${hostname}${search}`);

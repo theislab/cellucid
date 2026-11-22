@@ -11,7 +11,16 @@ import { createDatasetReads } from '../assets/js/app/reads/dataset.js';
 import { getActionCatalog } from '../assets/js/app/actions/index.js';
 import { schemaProblem } from '../assets/js/app/actions/schema.js';
 
-function stateWith(choices) {
+/** A data mapping of an AnnData file, `modality` its genes' modality, `enabled` its embeddings. */
+function mappingOf({ modality = 'rna', enabled = [{ key: 'X_umap_2d', columns: [0, 1] }] } = {}) {
+  return {
+    kind: 'anndata', modality,
+    embeddings: { enabled, defaults: { '1d': null, '2d': enabled[0] ?? null, '3d': null } },
+    knn: null, geneNames: 'index', expression: 'X', log1p: {}, highlyVariable: null, latent: null, vectorFields: [],
+  };
+}
+
+function stateWith(choices, mapping = mappingOf()) {
   return {
     pointCount: 44,
     cellIdentity: { n: 44, nOriginal: 44, isSubset: false, digest: 'abc' },
@@ -20,7 +29,7 @@ function stateWith(choices) {
     getRepresentationChoices: () => [],
     getAvailableVectorFields: () => [],
     getMappingGroupChoices: group => (group === 'modality' ? choices : null),
-    getDataMapping: () => ({ modality: 'rna' }),
+    getDataMapping: () => mapping,
   };
 }
 
@@ -69,4 +78,15 @@ test('the summary lists every embedding the data mapping offers, on or off, by t
     { name: 'X_broken', dimension: null, key: 'X_broken', columns: null, width: null, enabled: false, usable: false, reason: 'NaN at cell 17' },
   ]);
   assert.equal(schemaProblem(getActionCatalog().get('dataset.summary').result, out), null);
+});
+
+// An agent on a file that stores no embedding must not say the dataset is empty or broken: its cells
+// and fields are all there, and no view draws them until an embedding is computed.
+test('the summary says when no embedding is on, and nothing when one is', () => {
+  const empty = createDatasetReads({ state: stateWith(null, mappingOf({ enabled: [] })), viewer: {}, dataSourceManager: null }).summary();
+  assert.deepEqual(empty.embeddings, []);
+  assert.deepEqual(empty.mapping_notes, ['no_embedding']);
+  assert.equal(schemaProblem(getActionCatalog().get('dataset.summary').result, empty), null);
+  const shown = createDatasetReads({ state: stateWith(null), viewer: {}, dataSourceManager: null }).summary();
+  assert.deepEqual(shown.mapping_notes, []);
 });

@@ -8,7 +8,7 @@
  */
 
 import { ZarrFormatError } from '../errors.js';
-import { allocateTypedArray } from '../../../data/sparse-column-index.js';
+import { allocateTypedArray } from '../../../utils/large-arrays.js';
 
 const utf8 = new TextDecoder('utf-8', { fatal: true });
 

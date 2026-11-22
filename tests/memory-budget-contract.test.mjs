@@ -39,6 +39,7 @@ import {
 import { DECODE_WORKER_BYTES, decodeWorkerCount } from '../assets/js/formats/io/decode-pool.js';
 
 import { until } from './helpers/until.mjs';
+import { settle } from './helpers/virtual-time.mjs';
 
 const GiB = 1024 ** 3;
 const MiB = 1024 ** 2;
@@ -343,7 +344,8 @@ test('the browser\'s own measurement of an isolated page is advice: only a byte 
   const release = holdMeasuredSamples();
   const duringHold = isolated(() => Promise.resolve({ bytes: drawn(cells) + 900 * MiB }));
   for (let more = 0; more < 5; more++) setOpenCells(++cells);
-  await new Promise(resolve => setTimeout(resolve, 5));
+  // Idle: whatever setting the cells started has run.
+  await settle();
   assert.equal(duringHold.count, 0);
   assert.equal(memoryReport().workingSet.unaccounted, 5 * MiB, 'what was counted stands');
   release();
@@ -360,7 +362,8 @@ test('the browser\'s own measurement of an isolated page is advice: only a byte 
   const counted = memoryReport().workingSet.unaccounted;
   const releaseLate = holdMeasuredSamples();
   answer({ bytes: drawn(cells) + 700 * MiB });
-  await new Promise(resolve => setTimeout(resolve, 5));
+  // Idle: the measurement's answer has been taken in (or not).
+  await settle();
   assert.equal(memoryReport().workingSet.unaccounted, counted);
   releaseLate();
 });

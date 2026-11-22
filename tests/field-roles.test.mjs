@@ -1,7 +1,8 @@
 /**
  * What a categorical field reads as, from its name (`app/utils/field-roles.js`),
- * and the coloring a dataset opens with when nothing chose one
- * (`app/first-coloring.js`).
+ * the coloring a dataset opens with when nothing chose one
+ * (`app/first-coloring.js`), the latent space and the matrix of counts a
+ * computation reads when told none.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -9,6 +10,7 @@ import test from 'node:test';
 import { colorByFirstField } from '../assets/js/app/first-coloring.js';
 import { defaultCellTypeField, defaultSampleField } from '../assets/js/app/analysis/options/composition-options.js';
 import {
+  countsMatrix,
   firstColoringCandidates,
   identityField,
   isNeverFirstColoring,
@@ -16,6 +18,7 @@ import {
   modestCategoryCount,
   normalizedFieldName,
   sampleField,
+  unrankedLatents,
 } from '../assets/js/app/utils/field-roles.js';
 import { getCategoryColorSeedCount } from '../assets/js/data/palettes.js';
 
@@ -137,7 +140,7 @@ test('a dataset with no coloring opens colored by its best field, read only when
   assert.deepEqual(shown, []);
 });
 
-test('the latent space a computation reads when told none: an integrated latent, then PCA, then LSI, never an embedding', () => {
+test('the latent space a computation reads when told none: an integrated latent, then PCA, then LSI, never an embedding; the arrays of no ranked name are the ones passed over', () => {
   const best = entries => latentRepresentation(entries.map(entry => (typeof entry === 'string' ? { key: entry, width: 30 } : { key: entry[0], width: entry[1] })));
   // The conventions: scvi-tools, Harmony, Scanorama, mutual nearest neighbors, before the components they were made from.
   for (const integrated of ['X_scVI', 'X_scANVI', 'X_totalVI', 'X_multiVI', 'X_peakVI', 'X_pca_harmony', 'X_harmony', 'X_scanorama', 'X_mnn', 'scvi']) {
@@ -160,4 +163,32 @@ test('the latent space a computation reads when told none: an integrated latent,
   assert.equal(best(['rna:X_pca', 'atac:X_lsi']), 'rna:X_pca', 'a modality\'s array is ranked by its own name');
   assert.equal(best(['X_scVI_b', 'X_scVI_a']), best(['X_scVI_a', 'X_scVI_b']));
   assert.equal(best(['X_scVI_b', 'X_scVI_a']), 'X_scVI_a');
+  // What the rule passes over without ruling it out is what a person may name instead: never an embedding, never a
+  // ranked name, in the order given.
+  const unranked = entries => unrankedLatents(entries.map(entry => (typeof entry === 'string' ? { key: entry, width: 30 } : { key: entry[0], width: entry[1] })));
+  assert.deepEqual(unranked(['X_custom', ['X_umap', 2], 'X_scVI_umap', ['X_emb', 3], 'X_pca', 'rna:latent', 'X_lsi', 'X_emb']), ['X_custom', 'rna:latent', 'X_emb']);
+  assert.deepEqual(unrankedLatents([{ key: 'X_custom' }]), ['X_custom'], 'an array whose width is not known is passed over by its name');
+  assert.deepEqual(unranked([]), []);
+});
+
+test('the counts a computation reads when told none: a layer named as counts, then raw, then X, only a matrix that holds counts', () => {
+  const of = list => countsMatrix(list.map(entry => (typeof entry === 'string' ? { key: entry, counts: true } : { key: entry[0], counts: entry[1] })));
+  // scanpy's usual file: log-normalized X, the counts in a layer and in raw.
+  assert.equal(of([['X', false], 'layer:counts', 'raw']), 'layer:counts');
+  assert.equal(of([['X', false], 'raw']), 'raw');
+  assert.equal(of(['X', 'raw']), 'raw', 'raw before X');
+  assert.equal(of(['X']), 'X', 'Pancreas: X holds the counts');
+  // The tiers, best first; equals by the smaller name in code-point order.
+  assert.equal(of(['layer:counts_rna', 'layer:umi', 'layer:raw_counts', 'layer:counts']), 'layer:counts');
+  assert.equal(of(['layer:counts_rna', 'layer:umi', 'layer:raw_counts']), 'layer:raw_counts');
+  assert.equal(of(['layer:counts_rna', 'layer:UMIs']), 'layer:UMIs');
+  assert.equal(of(['layer:spliced_counts', 'layer:counts_rna']), of(['layer:counts_rna', 'layer:spliced_counts']));
+  assert.equal(of(['layer:spliced_counts', 'layer:counts_rna']), 'layer:counts_rna');
+  assert.equal(of(['layer:Counts', 'X']), 'layer:Counts', 'one spelling for every naming convention');
+  // scVelo: whole numbers in layers named otherwise are never the counts.
+  assert.equal(of([['X', false], 'layer:spliced', 'layer:unspliced', 'layer:ambiguous']), '');
+  assert.equal(of(['layer:spliced', 'X']), 'X');
+  // A layer named as counts that does not hold them is passed over.
+  assert.equal(of([['layer:counts', false], ['layer:logcounts', false], 'raw']), 'raw');
+  assert.equal(of([]), '');
 });

@@ -1,0 +1,219 @@
+/**
+ * @fileoverview A run's scratch: where each scratch buffer is made, and
+ * what a gang holds of it.
+ *
+ * A phase names the scratch buffers its units use (`../program.js`
+ * `Phase.scratch`), and a worker holds a scratch buffer only once it runs a
+ * unit of a phase that names it: a JavaScript program's is a typed array the
+ * worker makes then, and gives back when the run ends (`ScratchHeld`); a
+ * WebAssembly program's lies in the arena, where its kernels point into it,
+ * in the slots of the workers that can run such a unit (`scratchSlotsOf`).
+ * A unit is handed the scratch its phase names and no other.
+ *
+ * Which workers can run a unit of a phase is known before the run
+ * (`runnersOf`), so the plan counts each scratch buffer on those workers
+ * alone (`scratchHeldBytes`):
+ *
+ * - **Shared memory.** A call of `U` units is taken by the first
+ *   `min(U, members)` members (`member.js`): no more than `U` members can
+ *   work on it at once anyway, so a phase of one unit (a decomposition, an
+ *   eigen problem) makes its scratch on member 0 alone, in every call,
+ *   instead of on whichever member reached it first. A fold's members take
+ *   its tiles, not its units (`../program.js` `Fold`): the first
+ *   `min(tiles, members)`.
+ * - **Handed over.** A call's units go where `share.js` `unitRunsOf` puts
+ *   them: a scattered call whole on member 0; a call that overwrites its
+ *   block on every member (each runs every unit over its share); a phase
+ *   whose units have weights on any member (the weights follow the call); and
+ *   any other phase's units, of weight one each, on the same members in every
+ *   call, the ones `assignedRuns` gives them.
+ *
+ * @module numerics/engine/scratch
+ */
+
+import { tilesOf, unitsOf } from '../program.js';
+import { releasePiece } from './layout.js';
+import { unitRunsOf } from './share.js';
+
+/**
+ * The members of a gang of `members` that can run a unit of a call of phase
+ * `name`, in any call of the run (module overview): a `Uint8Array` of
+ * `members`, 1 where the member can.
+ *
+ * @param {Readonly<import('../program.js').Program>} program
+ * @param {string} name
+ * @param {Readonly<Record<string, number>>} S
+ * @param {number} members
+ * @param {'shared'|'handed'} transport
+ * @returns {Uint8Array}
+ */
+function runnersOf(program, name, S, members, transport) {
+  const runners = new Uint8Array(members);
+  const units = unitsOf(program, name, S);
+  if (units === 0) return runners;
+  const phase = program.phases[name];
+  // On shared memory a fold's members take tiles, each running every unit over its tile.
+  if (transport === 'shared') return runners.fill(1, 0, Math.min(phase.folds === null ? units : tilesOf(program, name, S), members));
+  if (phase.overwrites.length > 0 || phase.weight !== undefined) return runners.fill(1);
+  // Neither weighed nor handed every unit, its units go where their count alone puts them, the same in every call.
+  const bounds = unitRunsOf(program, name, S, Object.freeze([]), Object.freeze({}), members);
+  for (let m = 0; m < members; m++) if (bounds[m + 1] > bounds[m]) runners[m] = 1;
+  return runners;
+}
+
+/**
+ * On how many of a gang's `members` each scratch buffer of a run is made at
+ * most: the members that can run a unit of a phase that names it
+ * (`runnersOf`), by buffer.
+ *
+ * @param {Readonly<import('../program.js').Program>} program
+ * @param {Readonly<Record<string, number>>} S
+ * @param {Readonly<Record<string, Readonly<import('../program.js').BufferSpec>>>} specs - `buffersOf(program, S)`
+ * @param {number} members
+ * @param {'shared'|'handed'} transport
+ * @returns {Record<string, number>}
+ */
+function scratchMembersOf(program, S, specs, members, transport) {
+  /** By buffer: the members that make it. @type {Record<string, Uint8Array>} */
+  const makers = {};
+  for (const spec of Object.values(specs)) if (spec.role === 'scratch') makers[spec.name] = new Uint8Array(members);
+  for (const [name, phase] of Object.entries(program.phases)) {
+    if (phase.scratch.length === 0) continue;
+    const runners = runnersOf(program, name, S, members, transport);
+    for (const buffer of phase.scratch) {
+      const made = makers[buffer];
+      for (let m = 0; m < members; m++) made[m] |= runners[m];
+    }
+  }
+  return Object.fromEntries(Object.entries(makers).map(([buffer, made]) => [buffer, made.reduce((count, one) => count + one, 0)]));
+}
+
+/**
+ * The most a gang holds of a JavaScript program's scratch at once: each
+ * buffer's bytes on each member that makes it (`scratchMembersOf`). A
+ * WebAssembly program's scratch lies in the arena, which counts it
+ * (`scratchSlotsOf`): none here.
+ *
+ * @param {Readonly<import('../program.js').Program>} program
+ * @param {Readonly<Record<string, number>>} S
+ * @param {Readonly<Record<string, Readonly<import('../program.js').BufferSpec>>>} specs
+ * @param {number} members
+ * @param {'shared'|'handed'} transport
+ * @returns {number}
+ */
+export function scratchHeldBytes(program, S, specs, members, transport) {
+  if (program.wasm) return 0;
+  let bytes = 0;
+  for (const [buffer, count] of Object.entries(scratchMembersOf(program, S, specs, members, transport))) bytes += specs[buffer].bytes * count;
+  return bytes;
+}
+
+/**
+ * Where a WebAssembly program's scratch lies in an arena that
+ * `workersOfArena` workers use (every member of a gang on shared memory,
+ * slot `m` member `m`'s; one, in each member's own arena otherwise): by
+ * buffer, the first slots it is laid out in, one for each worker that
+ * makes it (`scratchMembersOf` on shared memory). None for a JavaScript
+ * program: each worker makes its own (`ScratchHeld`).
+ *
+ * @param {Readonly<import('../program.js').Program>} program
+ * @param {Readonly<Record<string, number>>} S
+ * @param {Readonly<Record<string, Readonly<import('../program.js').BufferSpec>>>} specs
+ * @param {number} workersOfArena
+ * @returns {Readonly<Record<string, number>>}
+ */
+export function scratchSlotsOf(program, S, specs, workersOfArena) {
+  if (!program.wasm) return Object.freeze({});
+  return Object.freeze(scratchMembersOf(program, S, specs, workersOfArena, 'shared'));
+}
+
+/**
+ * The scratch one worker holds in a run: each buffer a unit of a phase that
+ * names it is handed, made when the first such unit runs here (a JavaScript
+ * program's: a typed array of its own, zero) or viewed in the arena where
+ * the layout put it in this worker's slot (a WebAssembly program's), and a
+ * JavaScript program's given back when the run ends.
+ */
+export class ScratchHeld {
+  /**
+   * @param {Readonly<import('../program.js').Program>} program
+   * @param {Readonly<Record<string, Readonly<import('../program.js').BufferSpec>>>} specs
+   * @param {Readonly<Record<string, any>>} inArena - This worker's scratch views in the arena, by buffer (`layout.js` `viewsOf`)
+   * @param {Readonly<Record<string, any>>} pointers - Their byte offsets in the kernels' memory
+   */
+  constructor(program, specs, inArena, pointers) {
+    this.program = program;
+    this.specs = specs;
+    this.inArena = inArena;
+    this.pointers = pointers;
+    /** The typed arrays this worker made, by buffer. @type {Record<string, any>} */
+    this.made = {};
+    /** By phase: what its units are handed of scratch (views, and pointers where in the arena). @type {Map<Readonly<import('../program.js').Phase>, {v: Record<string, any>, at: Record<string, any>}>} */
+    this.byPhase = new Map();
+    /** By phase, then by the views a call starts from: those views with its scratch (`with`). @type {Map<Readonly<import('../program.js').Phase>, Map<Object, {v: Record<string, any>, at: Record<string, any>}>>} */
+    this.withBase = new Map();
+    /** The bytes of the typed arrays this worker made: what it holds of scratch beside its arena. */
+    this.madeBytes = 0;
+  }
+
+  /**
+   * What a unit of `phase` is handed of scratch: each buffer it names, made
+   * here the first time a phase names it.
+   *
+   * @param {Readonly<import('../program.js').Phase>} phase
+   * @returns {{v: Record<string, any>, at: Record<string, any>}}
+   */
+  of(phase) {
+    let handed = this.byPhase.get(phase);
+    if (handed !== undefined) return handed;
+    handed = { v: {}, at: {} };
+    for (const name of phase.scratch) {
+      if (Object.hasOwn(this.inArena, name)) {
+        handed.v[name] = this.inArena[name];
+        handed.at[name] = this.pointers[name];
+        continue;
+      }
+      // A WebAssembly program's kernels point into the arena: its scratch lies in the slot of each worker that can run a
+      // unit using it, so one asked for elsewhere is a broken invariant of the layout.
+      if (this.program.wasm) throw new TypeError(`Program '${this.program.id}': scratch '${name}' does not lie in this worker's slot of the arena.`);
+      if (this.made[name] === undefined) {
+        const spec = this.specs[name];
+        this.made[name] = new spec.Type(spec.length);
+        this.madeBytes += spec.bytes;
+      }
+      handed.v[name] = this.made[name];
+    }
+    this.byPhase.set(phase, handed);
+    return handed;
+  }
+
+  /**
+   * The views a call of `phase` is handed: `base` (the run's buffers, and a
+   * stream's slot where the call reads one) with the scratch the phase
+   * names, made once for each phase and base.
+   *
+   * @param {{v: Record<string, any>, at: Record<string, any>}} base
+   * @param {Readonly<import('../program.js').Phase>} phase
+   * @returns {{v: Record<string, any>, at: Record<string, any>}}
+   */
+  with(base, phase) {
+    if (phase.scratch.length === 0) return base;
+    let byBase = this.withBase.get(phase);
+    if (byBase === undefined) this.withBase.set(phase, (byBase = new Map()));
+    let views = byBase.get(base);
+    if (views === undefined) {
+      const own = this.of(phase);
+      views = { v: { ...base.v, ...own.v }, at: { ...base.at, ...own.at } };
+      byBase.set(base, views);
+    }
+    return views;
+  }
+
+  /** Give back every typed array this worker made: the run is over, and nothing waits for its collector. */
+  release() {
+    releasePiece(...Object.values(this.made));
+    this.made = {};
+    this.byPhase.clear();
+    this.withBase.clear();
+  }
+}

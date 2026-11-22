@@ -280,13 +280,62 @@ export function describePerViewFields(state, a, b, describe, liveHidden, viewLab
 }
 
 /**
+ * Which category of a field a label shown under it is, by what no rename
+ * changes, in the `field-overlays` value `names` of the same state: a
+ * category of a field of the dataset by its own label (a rename's
+ * original), one of a user field by its place among the field's
+ * categories (`{at}`, its code; a user field's categories are renamed in
+ * place). A label no category is shown under (one held for cells not open)
+ * is itself.
+ *
+ * @param {{source: string, key?: string, user?: string}} ref
+ * @param {string} label
+ * @param {any} names
+ */
+function categoryIdentity(ref, label, names) {
+  if (ref.user !== undefined) {
+    const at = names.userFields.find(item => item.id === ref.user)?.categories?.indexOf(label) ?? -1;
+    return at === -1 ? { label } : { at };
+  }
+  const renamed = names.renamedCategories.find(entry => entry.source === ref.source && entry.field === ref.key && entry.name === label);
+  return { label: renamed === undefined ? label : renamed.category };
+}
+
+/**
+ * That view's filters (`viewPart`), each category it hides or keeps to some
+ * of its cells named by its identity in the names of the same state
+ * (`categoryIdentity`): a category renamed is the category it was, so a
+ * rename leaves the part as it is and the cells it hides. Without the names
+ * (`names` undefined), as the value holds them.
+ *
+ * @param {{views?: unknown[]}|null|undefined} value
+ * @param {{view: number|null}} which
+ * @param {any} [names] - The `field-overlays` value of the state `value` is in
+ */
+function filtersPart(value, which, names = undefined) {
+  const entries = viewPart(value, which);
+  if (!Array.isArray(entries) || !Array.isArray(names?.userFields) || !Array.isArray(names.renamedCategories)) return entries;
+  return entries.map(entry => {
+    if (entry?.hidden === undefined && entry?.limits === undefined) return entry;
+    const { hidden, limits, ...rest } = entry;
+    return {
+      ...rest,
+      ...(hidden === undefined ? {} : { hidden: hidden.map(label => categoryIdentity(entry.field, label, names)) }),
+      ...(limits === undefined ? {} : { limits: limits.map(limit => ({ ...limit, category: categoryIdentity(entry.field, limit.category, names) })) }),
+    };
+  });
+}
+
+/**
  * @param {{state: object, viewer: object, refreshUi: () => void}} options
  */
 export function createFiltersDomain({ state, viewer, refreshUi }) {
   return {
-    // A step read the view it acted in: staleness compares that view's part alone.
+    // A step read the view it acted in: staleness compares that view's part alone, its categories
+    // by what no rename changes (in the names of the value's own state).
     partRead: viewPartRead,
-    part: viewPart,
+    part: filtersPart,
+    named: true,
     capture() {
       const views = viewIdsOf(viewer).map(id => captureViewFilters(viewOwner(state, id)));
       return { views };

@@ -1,4 +1,3 @@
-import { formatCountOf } from '../utils/format-units.js';
 // WebGL helpers for shader/program creation and data normalization.
 function asError(value, defaultMessage) {
   return value instanceof Error ? value : new Error(defaultMessage);
@@ -670,75 +669,5 @@ export function createCanvasResizeObserver(canvas, onChange = null) {
     disconnect() {
       disconnectResizeSources();
     }
-  };
-}
-
-/**
- * Center and scale positions in place so the largest axis range spans [-1, 1].
- *
- * `dimension` is the number of components each cell holds (see
- * `position-layout.js`). An axis the embedding does not have is exactly zero,
- * so it contributes a zero range and a zero center: normalizing a 2-D array
- * gives bit-for-bit the x and y a zero-padded XYZ copy would have received.
- *
- * @param {Float32Array} positions
- * @param {1|2|3} [dimension=3]
- * @returns {{ center: [number, number, number], scale: number }}
- */
-export function normalizePositions(positions, dimension = 3) {
-  if (dimension !== 1 && dimension !== 2 && dimension !== 3) {
-    throw new RangeError('normalizePositions dimension must be exactly 1, 2, or 3.');
-  }
-  if (!positions || positions.length === 0) {
-    return {
-      center: [0, 0, 0],
-      scale: 1
-    };
-  }
-  if (positions.length % dimension !== 0) {
-    throw new RangeError(
-      `normalizePositions received ${formatCountOf(positions.length, 'value')}, which is not a whole number of ${dimension}-component points.`
-    );
-  }
-  const min = [Infinity, Infinity, Infinity];
-  const max = [-Infinity, -Infinity, -Infinity];
-  for (let axis = 0; axis < dimension; axis++) {
-    let lo = Infinity;
-    let hi = -Infinity;
-    for (let i = axis; i < positions.length; i += dimension) {
-      const v = positions[i];
-      if (v < lo) lo = v;
-      if (v > hi) hi = v;
-    }
-    min[axis] = lo;
-    max[axis] = hi;
-  }
-  for (let axis = dimension; axis < 3; axis++) {
-    min[axis] = 0;
-    max[axis] = 0;
-  }
-
-  const centerX = 0.5 * (min[0] + max[0]);
-  const centerY = 0.5 * (min[1] + max[1]);
-  const centerZ = 0.5 * (min[2] + max[2]);
-  const center = [centerX, centerY, centerZ];
-
-  const rangeX = max[0] - min[0];
-  const rangeY = max[1] - min[1];
-  const rangeZ = max[2] - min[2];
-  let maxRange = Math.max(rangeX, rangeY, rangeZ);
-  if (maxRange === 0) maxRange = 1.0;
-  const scale = 2.0 / maxRange;
-
-  for (let axis = 0; axis < dimension; axis++) {
-    const c = center[axis];
-    for (let i = axis; i < positions.length; i += dimension) {
-      positions[i] = (positions[i] - c) * scale;
-    }
-  }
-
-  return {
-    center,
-    scale
   };
 }

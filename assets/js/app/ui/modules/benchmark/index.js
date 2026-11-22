@@ -35,7 +35,6 @@ import {
   FrameRecorder,
   JANK_MEDIAN_MULTIPLE,
   MIN_TAIL_SAMPLES,
-  percentileOfSorted,
   requiredSamplesForQuantile
 } from './frame-recorder.js';
 import { generateSyntheticDataOffThread } from './generation.js';
@@ -76,7 +75,6 @@ import {
 import { installRenderProbes } from './render-probes.js';
 import {
   createBenchmarkMatrixRunner,
-  expandMatrix,
   LIVE_VIEW_ID
 } from './matrix-runner.js';
 import {
@@ -85,7 +83,7 @@ import {
   readRendererIdentity,
   rendererBaselineKey,
   SOFTWARE_RASTERIZER_MARKERS
-} from './renderer-identity.js';
+} from '../../../../rendering/renderer-identity.js';
 
 export {
   assertBaselineEligibleRasterizer,
@@ -105,7 +103,6 @@ export {
   createPassProfiler,
   createMutableCameraState,
   createSeededUnitStream,
-  expandMatrix,
   FETCHED_PATTERNS,
   FrameRecorder,
   generateSyntheticDataOffThread,
@@ -123,7 +120,6 @@ export {
   MIN_TAIL_SAMPLES,
   PASS_SIGNATURES,
   pathFrameForRegime,
-  percentileOfSorted,
   readRendererIdentity,
   rendererBaselineKey,
   requiredSamplesForQuantile,
@@ -184,14 +180,6 @@ export function createBenchmarkHarness(options = {}) {
     uploadCounters,
     /** Configuration-matrix runner bound to the live viewer. */
     runner,
-    /**
-     * Throw unless this run may be recorded as a baseline.
-     *
-     * @returns {Object} The classification, when eligible.
-     */
-    assertBaselineEligible() {
-      return assertBaselineEligibleRasterizer(identity);
-    },
     /** @returns {string} Baseline key for this rasterizer. */
     baselineKey() {
       return rendererBaselineKey(identity);

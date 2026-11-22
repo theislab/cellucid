@@ -176,16 +176,28 @@ test('a dataset identity requires exact embedding metadata', async t => {
     );
   });
 
-  await t.test('embedding items must be a non-empty object', async t => {
-    for (const items of [[], {}, null]) {
+  await t.test('embedding items must be an object', async t => {
+    for (const items of [[], null]) {
       const value = identity('invalid', 'Identity', 3);
       value.embeddings.items = items;
       await expectIdentityRejection(
         t,
         value,
-        /dataset identity.*embeddings\.items.*non-empty object/i
+        /dataset identity.*embeddings\.items.*an object/i
       );
     }
+  });
+
+  await t.test('a dataset that stores no embedding has no item, no default and a null default dimension', async t => {
+    const none = identity('none', 'Identity', 3);
+    none.embeddings = { items: {}, defaults: {}, default_dimension: null };
+    assert.deepEqual(validateDatasetIdentity(none, 'none', 'test').embeddings, { items: {}, defaults: {}, default_dimension: null });
+    const defaultLeft = identity('invalid', 'Identity', 3);
+    defaultLeft.embeddings = { items: {}, defaults: { '2d': 'X_umap' }, default_dimension: 2 };
+    await expectIdentityRejection(t, defaultLeft, /dataset identity.*embeddings\.defaults.*one item per embedding dimension/i);
+    const dimensionLeft = identity('invalid', 'Identity', 3);
+    dimensionLeft.embeddings = { items: {}, defaults: {}, default_dimension: 2 };
+    await expectIdentityRejection(t, dimensionLeft, /dataset identity.*default_dimension.*null/i);
   });
 
   await t.test('embedding items must be ordered by dimension, then id', async t => {

@@ -5,12 +5,11 @@
  * reserved for "missing", and how many real categories are left. If a reader
  * and a writer disagree by one, nothing throws — the reader either reads the
  * missing marker as a real category or a real category as missing, and colors
- * cells by a label they do not have. These tests pin the pairing, and pin that
- * no reader in `assets/js/data` re-derives it locally.
+ * cells by a label they do not have. These tests pin the pairing; that no
+ * other module derives it for itself is a rule of `one-implementation-contract`.
  */
 
 import assert from 'node:assert/strict';
-import { readFile, readdir } from 'node:fs/promises';
 import test from 'node:test';
 
 import {
@@ -110,92 +109,3 @@ test('the narrowest width that fits is chosen at the exact boundary', () => {
     );
   }
 });
-
-/**
- * Report every executable line in a tree that states a width or a sentinel of
- * its own while talking about categories.
- *
- * @param {URL} directory
- * @param {{recurse: boolean, skip?: (name: string) => boolean}} options
- * @returns {Promise<string[]>}
- */
-async function findLocalDerivations(directory, { recurse, skip = () => false }) {
-  const offenders = [];
-  for (const entry of await readdir(directory, { withFileTypes: true })) {
-    const child = new URL(
-      entry.isDirectory() ? `${entry.name}/` : entry.name,
-      directory
-    );
-    if (entry.isDirectory()) {
-      if (!recurse) continue;
-      offenders.push(
-        ...(await findLocalDerivations(child, { recurse, skip })).map(
-          offender => `${entry.name}/${offender}`
-        )
-      );
-      continue;
-    }
-    if (!entry.name.endsWith('.js') || skip(entry.name)) continue;
-    const source = await readFile(child, 'utf8');
-    source.split('\n').forEach((line, index) => {
-      // Only categorical wording is examined here.
-      if (!/categor/i.test(line)) return;
-      // A comment cannot derive anything; only executable lines are scanned.
-      if (/^\s*(\/\/|\*|\/\*)/.test(line)) return;
-      if (/\b(255|65_?535)\b/.test(line)) {
-        offenders.push(`${entry.name}:${index + 1}: ${line.trim()}`);
-      }
-    });
-  }
-  return offenders;
-}
-
-test('no data-layer module re-derives the width or the sentinel', async () => {
-  const offenders = await findLocalDerivations(
-    new URL('../assets/js/data/', import.meta.url),
-    {
-      recurse: false,
-      skip: name => name === 'categorical-storage-contract.js'
-    }
-  );
-  assert.deepEqual(
-    offenders,
-    [],
-    'categorical width and sentinel come from categorical-storage-contract.js'
-  );
-});
-
-test('no application module re-derives the width or the sentinel', async () => {
-  // The fields a user builds, copies, merges, and edits pass through these
-  // trees, and none of them may answer "which code means missing" and "how
-  // many categories fit" for itself: an answer of 255 for every width would
-  // refuse every operation on a uint16 categorical the app has already loaded
-  // and drawn.
-  //
-  // The sweep covers `app/` entire rather than the three trees where such
-  // answers sit: a rule that only looks where a defect was last found cannot
-  // catch the next one.
-  const offenders = [];
-  for (const relative of [
-    '../assets/js/app/',
-    '../assets/js/data/'
-  ]) {
-    offenders.push(
-      ...(await findLocalDerivations(
-        new URL(relative, import.meta.url),
-        {
-          recurse: true,
-          // The contract module is where these numbers are defined. Every other
-          // file must ask it.
-          skip: name => name === 'categorical-storage-contract.js'
-        }
-      )).map(offender => `${relative}${offender}`)
-    );
-  }
-  assert.deepEqual(
-    offenders,
-    [],
-    'categorical width and sentinel come from categorical-storage-contract.js'
-  );
-});
-

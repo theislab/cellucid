@@ -37,7 +37,6 @@ import { numericDtype } from '../assets/js/formats/store.js';
 import {
   combineDatasetLifecycleFailures,
 } from '../assets/js/data/dataset-lifecycle-errors.js';
-import { extractConnectivityEdges } from '../assets/js/data/connectivity-edges.js';
 import {
   EmbeddingLoadError,
   describeAnnDataProbes,
@@ -58,7 +57,7 @@ import {
   stringFrame,
   strings,
 } from './helpers/anndata-store.mjs';
-import { edgeWeightsFrom, edgeWeightsOf } from './helpers/connectivity-edges.mjs';
+import { edgeListOf, edgeWeightsFrom, edgeWeightsOf } from './helpers/connectivity-edges.mjs';
 import { withObsmPayloads } from './helpers/anndata-mapping-mocks.mjs';
 import { cancelled, isCancellation } from '../assets/js/utils/abort.js';
 
@@ -1249,24 +1248,27 @@ test('a wide PCA is read at its first two columns only', async () => {
   assert.deepEqual(identity.embeddings.items['X_pca[0,1]'].source, { key: 'X_pca', columns: [0, 1] });
 });
 
-test('a file with nothing plottable is refused with what obsm holds', async () => {
+test('a file with nothing plottable opens with nothing drawn, and says what obsm holds', async () => {
   const { reader } = await openReader(pcaOnlyTree({
     X_df: stringFrame(['cell-a', 'cell-b']),
     spatial: dense(new Float64Array([0, 1, 1e300, 2]), [2, 2], { dtype: '<f8' }),
   }));
   const adapter = new BaseAnnDataAdapter(reader);
-  const error = await rejection(adapter.initialize());
-  assert.ok(error instanceof Error);
-  assert.equal(error.name, 'DataSourceError');
-  assert.equal(error.code, 'NO_PLOTTABLE_EMBEDDING');
-  assert.equal(
-    error.message,
-    'Cellucid found nothing to plot. It needs an obsm array with one row per ' +
-    'cell (2) and at least one numeric column. obsm holds: X_df (table), ' +
-    'spatial (2 × 2, not representable as float32 at cell 1).' +
-    ' Add a 2-D embedding to obsm (for example with sc.tl.umap in Scanpy), then open the data again.'
-  );
-  assert.equal(adapter.getMetadata(), null);
+  await adapter.initialize();
+  assert.deepEqual(adapter.getMappingCandidates().defaults.embeddings.enabled, []);
+  const identity = await adapter.finalizeDirectIdentity({
+    id: 'nothing-plottable',
+    name: 'nothing-plottable',
+    preferFileName: false,
+    description: '',
+    source: { name: 'H5AD file' },
+  });
+  assert.deepEqual(identity.embeddings, { items: {}, defaults: {}, default_dimension: null });
+  // What obsm holds names each entry and why it is not drawn; an .h5ad
+  // says nothing of where an embedding of it is.
+  const notes = adapter.noEmbeddingNotes();
+  assert.equal(notes.hint, null);
+  assert.match(notes.detail, /X_df.*spatial/);
 });
 
 // ---------------------------------------------------------------------------
@@ -1737,10 +1739,8 @@ test('a sparse neighbour graph is found from metadata without reading it', async
 test('a dense neighbour graph is read', async () => {
   const { reader } = await openReader(connectivityTree(dense(new Float32Array([0, 1, 0, 1, 0, 1, 0, 1, 0]), [3, 3]), 3));
   assert.equal(await reader.hasConnectivities('connectivities'), true);
-  const result = await reader.getConnectivities('connectivities');
-  assert.equal(result.format, 'dense');
-  assert.deepEqual(result.shape, [3, 3]);
-  assert.deepEqual(Array.from(result.data), [0, 1, 0, 1, 0, 1, 0, 1, 0]);
+  const { sources, destinations } = edgeListOf(await reader.getConnectivityEdges('connectivities'));
+  assert.deepEqual([Array.from(sources), Array.from(destinations)], [[0, 1], [1, 2]]);
 });
 
 test('neighbour weights stay exact through graph extraction', async t => {
@@ -1748,10 +1748,7 @@ test('neighbour weights stay exact through graph extraction', async t => {
 
   await t.test('dense Float64', async () => {
     const { reader } = await openReader(connectivityTree(dense(Float64Array.from([0, weighted, weighted, 0]), [2, 2], { dtype: '<f8' }), 2));
-    const result = await reader.getConnectivities('connectivities');
-    assert.equal(result.data instanceof Float64Array, true);
-    assert.equal(result.data[1], weighted);
-    assert.deepEqual(edgeWeightsOf(extractConnectivityEdges(result, 2)), edgeWeightsFrom([weighted]));
+    assert.deepEqual(edgeWeightsOf(await reader.getConnectivityEdges('connectivities')), edgeWeightsFrom([weighted]));
   });
 
   await t.test('sparse Float64', async () => {
@@ -1762,20 +1759,8 @@ test('neighbour weights stay exact through graph extraction', async t => {
       indptr: Int32Array.from([0, 1, 2]),
       shape: [2, 2],
     }), 2));
-    const result = await reader.getConnectivities('connectivities');
-    assert.equal(result.data instanceof Float64Array, true);
-    assert.equal(result.data[0], weighted);
-    assert.deepEqual(edgeWeightsOf(extractConnectivityEdges(result, 2)), edgeWeightsFrom([weighted]));
+    assert.deepEqual(edgeWeightsOf(await reader.getConnectivityEdges('connectivities')), edgeWeightsFrom([weighted]));
   });
-});
-
-test('the raw neighbour matrix is not kept once it is read', async () => {
-  const { reader } = await openReader(connectivityTree(dense(new Float32Array([0, 1, 1, 0]), [2, 2]), 2));
-  const first = await reader.getConnectivities('connectivities');
-  assert.equal(first.format, 'dense');
-  for (const [key, value] of reader._cache) {
-    assert.notStrictEqual(value, first, `cache entry "${key}" retains the raw matrix`);
-  }
 });
 
 // ---------------------------------------------------------------------------

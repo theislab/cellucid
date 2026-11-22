@@ -18,7 +18,7 @@
  * @module ui/modules/dataset-controls
  */
 
-import { setControlAvailability } from '../core/control-availability.js';
+import { setControlAvailability } from '../../utils/control-availability.js';
 import {
   describeHostFault,
   validateDatasetIdentity,
@@ -35,11 +35,12 @@ import {
 import { requireExactKeys, requireKeys, requirePlainRecord } from '../../../utils/exact-record.js';
 import { formatOpenCells, formatCompactCount } from '../../../utils/format-units.js';
 import { awaitWithSignal, isCancellation, onAbort, settleInBackground } from '../../../utils/abort.js';
-import { NO_DATASET_OPEN } from '../no-dataset.js';
+import { isChangeStop, unaskedStopFailure } from '../../dataset-reload-outcome.js';
+import { NO_DATASET_OPEN } from '../../../words/no-dataset.js';
 
 export const NONE_DATASET_VALUE = '__none__';
 /** What the dropdown shows while the open dataset is not one of its choices. */
-export const UNLISTED_DATASET_VALUE = '__dataset_unlisted__';
+const UNLISTED_DATASET_VALUE = '__dataset_unlisted__';
 const UNLISTED_DATASET_LABEL = '—';
 const OPENING_OPTION_SUFFIX = '· opening…';
 const CLOSING_DATASET_LABEL = 'Closing the dataset…';
@@ -409,6 +410,10 @@ export function initDatasetControls(options) {
   // The dataset choice these controls are presenting: the newest change the
   // user made here, while it loads. Null once it has settled.
   let activeDatasetSelectionIntent = null;
+  // That choice once its own change has published its dataset (the dataset
+  // event of its commit came while it was the newest change): the Dataset box
+  // shows that dataset from then on (`datasetChoiceOpening`).
+  let publishedDatasetSelectionIntent = null;
   let pendingDatasetOption = null;
   // The catalog option of the dataset being opened: its label says so.
   let openingDatasetOption = null;
@@ -526,12 +531,29 @@ export function initDatasetControls(options) {
   }
 
   /**
-   * Show the active intent's choice in the select while it loads. A listing
-   * still in progress presents it when it finishes.
+   * The choice of these controls still opening: the newest dataset change of
+   * all, whose dataset is not published yet; null otherwise. While one is,
+   * the Dataset box says what it opens (`presentPendingSelection`) and no
+   * write of the dataset shown replaces that (`updateDatasetInfo`): a late
+   * write of the dataset it is about to replace (that dataset's own opening
+   * finishing its interface, its cells growing in place) would say no
+   * choice is under way, and the choice's own end would then change nothing
+   * on screen. The dataset shown is written again when the choice ends
+   * (`settleDatasetSelectionIntent`), or the choice's own when it publishes.
+   */
+  function datasetChoiceOpening() {
+    const intent = activeDatasetSelectionIntent;
+    if (destroyed || intent === null || intent === publishedDatasetSelectionIntent) return null;
+    return intent.transaction.isLatest() ? intent : null;
+  }
+
+  /**
+   * Show the opening choice in the select and the Dataset box while it
+   * loads. A listing still in progress presents it when it finishes.
    */
   function presentPendingSelection() {
-    const intent = activeDatasetSelectionIntent;
-    if (destroyed || intent === null) return;
+    const intent = datasetChoiceOpening();
+    if (intent === null) return;
     datasetCard.showLoading(intent.pending.label);
     if (catalogIsPopulating()) return;
     removePendingDatasetOption();
@@ -567,15 +589,18 @@ export function initDatasetControls(options) {
   function settleDatasetSelectionIntent(intent) {
     intent.transaction.finish();
     if (destroyed || activeDatasetSelectionIntent !== intent) return;
+    const published = publishedDatasetSelectionIntent === intent;
     activeDatasetSelectionIntent = null;
+    publishedDatasetSelectionIntent = null;
     markOpeningOption(null);
     const pendingWasShown = removePendingDatasetOption();
     if (catalogIsPopulating()) return;
-    // A change stopped while still the newest (the opening's Cancel, the
-    // person keeping a dataset whose work is not kept, an agent's opening
-    // they denied) leaves the dataset shown: the select and the Dataset box,
-    // which said "Loading …", show it again.
-    if (!intent.transaction.isLatest() || pendingWasShown || intent.transaction.signal.aborted) {
+    // A change that ended without publishing its dataset (stopped while
+    // still the newest: the opening's Cancel, the person keeping a dataset
+    // whose work is not kept, an agent's opening they denied; failed; the
+    // dataset already shown) leaves the dataset shown: the select and the
+    // Dataset box, which said "Loading …", show it again.
+    if (!published || !intent.transaction.isLatest() || pendingWasShown || intent.transaction.signal.aborted) {
       synchronizeDatasetSelectToCurrent();
     }
   }
@@ -1113,7 +1138,7 @@ function updateDatasetInfo(metadata, sourceTypeOverride = null) {
         'Dataset sourceTypeOverride must be null for the None state.'
       );
     }
-    datasetCard.showNone();
+    if (datasetChoiceOpening() === null) datasetCard.showNone();
     return;
   }
   const sourceType = sourceTypeOverride ??
@@ -1121,7 +1146,8 @@ function updateDatasetInfo(metadata, sourceTypeOverride = null) {
   requireNonEmptyString(sourceType, 'Dataset info source type');
   requireDatasetMetadata(metadata, sourceType, 'Dataset info metadata');
   rememberDatasetName(sourceType, metadata.id, metadata.name);
-  datasetCard.show(metadata, sourceType);
+  // A choice still opening is what the box says (`datasetChoiceOpening`).
+  if (datasetChoiceOpening() === null) datasetCard.show(metadata, sourceType);
 }
 
 /**
@@ -1783,6 +1809,12 @@ async function handleNoneDatasetSelection() {
 function synchronizeDatasetEvent(rawEvent) {
   if (destroyed) return;
   const event = requireDatasetEvent(rawEvent);
+  // A selection is committed only by the newest dataset change: while the
+  // choice these controls present is that change, this is its own dataset
+  // (or None), shown from now on.
+  if (activeDatasetSelectionIntent?.transaction.isLatest() === true) {
+    publishedDatasetSelectionIntent = activeDatasetSelectionIntent;
+  }
   if (
     (event.previousDatasetId === null) !==
     (event.previousSourceType === null)
@@ -2237,8 +2269,12 @@ async function handleDatasetSelectEventForIntent(event, intentOwner) {
         let outcome;
         try {
           outcome = await trackWork(resizeOpenCells({ annData, cellSubset, signal: owner.transaction.signal }));
-        } catch (error) {
-          if (isCancellation(error)) return { shown: false, inPlace: false };
+        } catch (thrown) {
+          // Stopped (Cancel, the caller, a newer change): the cells open before stay, nothing said.
+          if (isChangeStop(thrown, owner.transaction.signal.aborted || !ownsDatasetSelectionIntent(owner))) {
+            return { shown: false, inPlace: false };
+          }
+          const error = isCancellation(thrown) ? unaskedStopFailure(thrown) : thrown;
           // The cells open before stay open (`app/open-cells-resize.js`
           // reads them back): said once, with the raw error under Details,
           // never only to the console (a failed read of the picked file would
@@ -2294,8 +2330,6 @@ async function handleDatasetSelectEventForIntent(event, intentOwner) {
     refreshDatasetUI,
     refreshOpenCells,
     updateMappedDatasetFacts,
-    showLoadedConnectivityEdges,
-    selectDataset: (...args) =>
-      invokeTracked(() => handleDatasetChange(...args))
+    showLoadedConnectivityEdges
   };
 }

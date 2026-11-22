@@ -14,7 +14,7 @@
  */
 
 import { DecodedChunks } from '../decoded-chunks.js';
-import { allocateTypedArray, copyTypedArray } from '../../sparse-column-index.js';
+import { allocateTypedArray, copyTypedArray } from '../../../utils/large-arrays.js';
 import { residencyBudgetBytes } from '../../memory-budget.js';
 import { isArrayNode, isGroup } from '../../../formats/store.js';
 import { child, elementBytes } from '../elements.js';
@@ -501,55 +501,50 @@ export class AnnDataReaderGeneSegmentMethods {
    * @this {import('../reader.js').AnnDataReader}
    */
   _storeOrderMatrix(resolved, start, end, readOptions = {}) {
-    const key = `${resolved.key}\u0000${start}\u0000${end}`;
-    let made = this._storeOrdered.get(key);
-    if (made === undefined) {
-      // The view's own work making them, measured (`PassRates`: `_restrictsWhole` weighs it).
-      const meter = this._passRates.view;
-      const timed = work => {
-        const started = performance.now();
-        try {
-          return work();
-        } finally {
-          meter.note(performance.now() - started);
+    // The view's own work making them, measured (`PassRates`: `_restrictsWhole` weighs it).
+    const meter = this._passRates.view;
+    const timed = work => {
+      const started = performance.now();
+      try {
+        return work();
+      } finally {
+        meter.note(performance.now() - started);
+      }
+    };
+    // Made once for every read that asks meanwhile, on a signal of its own
+    // (`SharedWorks`): one read cancelled never fails another waiting.
+    return this._storeOrdered.run(`${resolved.key}\u0000${start}\u0000${end}`, async own => {
+      // Every open row (the whole first segment): the open rows' own file
+      // order (`CellRows` `byRow`), made once, beside the rows ascending
+      // their pointers were read for; no row list or runs of its own.
+      const cellRows = this._cellSubset.rows ?? null;
+      if (start === 0 && end === resolved.nRows && cellRows?.count === end) {
+        if (isGroup(resolved.node)) {
+          await this._root.readRowPointers(resolved.key, own);
+          const { order, matrix } = timed(() => this._root.fileOrderMatrix(resolved.key, { chunks: this._scanChunks(resolved) }));
+          return { order, matrix, pointers: matrix.rowPointers() };
         }
-      };
-      made = (async () => {
-        // Every open row (the whole first segment): the open rows' own file
-        // order (`CellRows` `byRow`), made once, beside the rows ascending
-        // their pointers were read for; no row list or runs of its own.
-        const cellRows = this._cellSubset.rows ?? null;
-        if (start === 0 && end === resolved.nRows && cellRows?.count === end) {
-          if (isGroup(resolved.node)) {
-            await this._root.readRowPointers(resolved.key, readOptions);
-            const { order, matrix } = timed(() => this._root.fileOrderMatrix(resolved.key, { chunks: this._scanChunks(resolved) }));
-            return { order, matrix, pointers: matrix.rowPointers() };
-          }
-          // A dense matrix's open rows are a gather of the stored array over
-          // the open rows' runs: in file order, over the same rows' runs ascending.
-          const inner = resolved.node.gather;
-          if (inner !== undefined && inner.runs === cellRows.runs()) {
-            const { order, rows } = timed(() => cellRows.byRow());
-            return { order, matrix: gatheredArray(inner.source, timed(() => rows.runs()), { mergeGapBytes: inner.mergeGapBytes, chunks: inner.chunks, meter }), pointers: null };
-          }
+        // A dense matrix's open rows are a gather of the stored array over
+        // the open rows' runs: in file order, over the same rows' runs ascending.
+        const inner = resolved.node.gather;
+        if (inner !== undefined && inner.runs === cellRows.runs()) {
+          const { order, rows } = timed(() => cellRows.byRow());
+          return { order, matrix: gatheredArray(inner.source, timed(() => rows.runs()), { mergeGapBytes: inner.mergeGapBytes, chunks: inner.chunks, meter }), pointers: null };
         }
-        const { order, rows } = timed(() => {
-          const ascending = orderByKey(this._cellSubset.fileRows.subarray(start, end));
-          if (start === 0) return { order: ascending, rows: ascending };
-          const shifted = allocateTypedArray(Uint32Array, ascending.length, 'Rows in store order');
-          for (let i = 0; i < ascending.length; i++) shifted[i] = ascending[i] + start;
-          return { order: ascending, rows: shifted };
-        });
-        // A dense matrix's rows: a gather of its open rows, one gather of the stored array.
-        if (!isGroup(resolved.node)) return { order, matrix: gatheredArray(resolved.node, timed(() => runsOfPositions(rows)), { mergeGapBytes: () => this._mergeGapBytes(), meter }), pointers: null };
-        await this._root.readRowPointers(resolved.key, { ...readOptions, rows });
-        const matrix = timed(() => this._root.rowsMatrix(resolved.key, rows, { chunks: this._scanChunks(resolved) }));
-        return { order, matrix, pointers: matrix.rowPointers() };
-      })();
-      this._storeOrdered.set(key, made);
-      made.catch(() => this._storeOrdered.delete(key));
-    }
-    return made;
+      }
+      const { order, rows } = timed(() => {
+        const ascending = orderByKey(this._cellSubset.fileRows.subarray(start, end));
+        if (start === 0) return { order: ascending, rows: ascending };
+        const shifted = allocateTypedArray(Uint32Array, ascending.length, 'Rows in store order');
+        for (let i = 0; i < ascending.length; i++) shifted[i] = ascending[i] + start;
+        return { order: ascending, rows: shifted };
+      });
+      // A dense matrix's rows: a gather of its open rows, one gather of the stored array.
+      if (!isGroup(resolved.node)) return { order, matrix: gatheredArray(resolved.node, timed(() => runsOfPositions(rows)), { mergeGapBytes: () => this._mergeGapBytes(), meter }), pointers: null };
+      await this._root.readRowPointers(resolved.key, { ...own, rows });
+      const matrix = timed(() => this._root.rowsMatrix(resolved.key, rows, { chunks: this._scanChunks(resolved) }));
+      return { order, matrix, pointers: matrix.rowPointers() };
+    }, { signal: readOptions.signal ?? null, activity: readOptions.activity ?? null });
   }
 
   /**

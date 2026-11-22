@@ -58,7 +58,7 @@
  * whose size is known, is refused (`requireAnsweredRange`).
  *
  * What the store's reads fetch is kept in this browser across visits
- * (`keeping`, `io/kept-parts.js`) when its opener knows a version naming
+ * (`keeping`, `data/kept/kept-parts.js`) when its opener knows a version naming
  * its content (`data/anndata/open.js`: the commit or git tree a provider
  * reads it at, asked of the provider at every opening): `keeping.open`,
  * asked at the store's first read, answers with the store's kept parts
@@ -132,28 +132,36 @@ import { ResponseClock } from '../../io/link.js';
 import { routedFetch } from '../../io/host-fetch.js';
 import { createMirrorSet } from '../../io/mirrors.js';
 import { bucketHidesMissing } from '../../io/s3.js';
-import { strongEtag } from '../../../data/sources/identity.js';
+import { strongEtag } from '../../io/identity.js';
 import { realmHosts } from '../../io/hosts.js';
 import { storeObjects, storeObjectsKey } from '../../io/range-cache.js';
 import { batchedRanges, createLimiter, normalizeKey } from './common.js';
 import { formatCountOf } from '../../../utils/format-units.js';
 
 /**
- * @param {string} baseUrl - URL of the store folder (a query string, as on a signed URL, is kept on every request)
- * @param {{fetch?: typeof fetch, concurrency?: number|import('../../io/link.js').LinkMeter, mergeGapBytes?: number,
- *          maxRequestBytes?: number, cacheBytes?: number, absentStatuses?: number[], name?: string,
- *          onTransfer?: (progress: {url: string, bytes: number, requests: number, ms: number}) => void,
- *          hosts?: ReturnType<import('../../io/hosts.js').createHostBook>,
- *          keeping?: {version: string, open: () => Promise<import('../../io/kept-parts.js').KeptParts|null>}|null}} [options]
- *   `keeping`: a store whose version names its content (`version`, its
- *   provider's) and what this browser keeps of it (`open`);
- *   `mergeGapBytes` and `maxRequestBytes` hold until a link given as
- *   `concurrency` is measured, which every request also measures;
- *   `cacheBytes` bounds the whole objects kept; `onTransfer` hears the
- *   running totals after every answered request (the Transfers log);
- *   `hosts`, the book of hosts its requests are counted in (`io/hosts.js`:
- *   request budgets, deliveries; this realm's).
+ * What this browser keeps of a store's objects across visits, as the store
+ * reads it and adds to it: the data layer's kept parts of a file
+ * (`data/kept/kept-parts.js` `KeptParts`), handed in by the opener through
+ * `keeping.open`. An object is named by its key; a range is `[start, end)`
+ * of its bytes.
+ *
+ * @typedef {Object} StoreKeptParts
+ * @property {() => Promise<void>} open - Resolves once what is kept may be read (never rejects)
+ * @property {(key: string) => {size: number|null, validator: string|null}|null} objectInfo
+ *   What is known of an object: its exact size and its host's validator, each null when not known
+ * @property {(key: string) => boolean} isAbsent - Whether the host answered the object as absent before
+ * @property {(key: string) => void} keepAbsent - Keep that the host answered the object as absent
+ * @property {(start: number, end: number, key: string) => number[][]} missing
+ *   The ranges of `[start, end)` nothing kept holds, ascending, each a `[start, end)` pair
+ * @property {(start: number, end: number, key: string) => number} bytesToFetch
+ *   The bytes of `[start, end)` nothing kept holds
+ * @property {(offset: number, length: number, key: string) => Promise<Uint8Array>} read
+ *   Kept bytes, every one of them kept; rejects when a kept page is damaged
+ * @property {(start: number, bytes: Uint8Array, key: string, facts: {size: number|null, validator: string|null}) => void} keep
+ *   Keep bytes fetched at `start`, with what the host said of the object
+ * @property {() => void} changed - The store changed on its host: every kept copy of it is stale
  */
+
 /** The objects that name a store's version: its consolidated metadata. */
 const METADATA_KEYS = new Set(['.zmetadata', 'zarr.json']);
 
@@ -162,7 +170,7 @@ const ROOT_PROBES = METADATA_KEYS;
 
 /**
  * A response's validators, as one string: its strong `ETag` (a weak one
- * names no bytes: `data/sources/identity.js` `strongEtag`, the one rule) and
+ * names no bytes: `formats/io/identity.js` `strongEtag`, the one rule) and
  * its `Last-Modified`, each the host names; null when it names neither.
  * Both are kept: an `ETag` many hosts make from the object's bytes alone
  * (S3, GitHub), and `Last-Modified` says when it was written.
@@ -182,6 +190,24 @@ function totalOfAnswer(response) {
   return stated === null ? null : Number(stated[1]);
 }
 
+/**
+ * @param {string} baseUrl - URL of the store folder (a query string, as on a signed URL, is kept on every request)
+ * @param {{fetch?: typeof fetch, concurrency?: number|import('../../io/link.js').LinkMeter, mergeGapBytes?: number,
+ *          maxRequestBytes?: number, cacheBytes?: number, absentStatuses?: number[], name?: string,
+ *          onTransfer?: (progress: {url: string, bytes: number, requests: number, ms: number}) => void,
+ *          mirrors?: string[],
+ *          hosts?: ReturnType<import('../../io/hosts.js').createHostBook>,
+ *          keeping?: {version: string, open: () => Promise<StoreKeptParts|null>}|null}} [options]
+ *   `keeping`: a store whose version names its content (`version`, its
+ *   provider's) and what this browser keeps of it (`open`);
+ *   `mergeGapBytes` and `maxRequestBytes` hold until a link given as
+ *   `concurrency` is measured, which every request also measures;
+ *   `cacheBytes` bounds the whole objects kept; `onTransfer` hears the
+ *   running totals after every answered request (the Transfers log);
+ *   `hosts`, the book of hosts its requests are counted in (`io/hosts.js`:
+ *   request budgets, deliveries; this realm's); `mirrors`, other URLs of
+ *   the same folder (above).
+ */
 export function httpStore(baseUrl, {
   keeping = null,
   fetch: fetchImpl = routedFetch,
@@ -293,7 +319,9 @@ export function httpStore(baseUrl, {
    * the store's first read: a promise of the kept parts (null: nothing
    * kept), and the parts once known (`held`, for `bytesToFetch`).
    */
+  /** @type {Promise<StoreKeptParts|null>|null} */
   let kept = null;
+  /** @type {StoreKeptParts|null} */
   let held = null;
   const keptParts = () => {
     if (keeping !== null && kept === null) {
@@ -531,7 +559,9 @@ export function httpStore(baseUrl, {
       // stays live.
       let arrived = 0;
       const { response, bytes, said } = await limit(async () => {
-        const started = link?.begin() ?? clock.now();
+        // A request of background work (a pass, an index built ahead) is timed as one (`link.js` `passRequestMs`).
+        const background = activity?.background === true;
+        const started = link?.begin({ background }) ?? clock.now();
         let answer;
         try {
           answer = await fetchOnce(url, init, {
@@ -552,11 +582,11 @@ export function httpStore(baseUrl, {
             burst: bases[at].href,
           });
         } catch (error) {
-          link?.end(started, null);
+          link?.end(started, null, started, background);
           if (arrived > 0) activity.fetched(-arrived, 0);
           throw error;
         }
-        link?.end(started, method === 'HEAD' ? null : answer.bytes?.length ?? 0);
+        link?.end(started, method === 'HEAD' ? null : answer.bytes?.length ?? 0, started, background);
         if (method !== 'HEAD') {
           transferred.requests++;
           transferred.bytes += answer.bytes?.length ?? 0;
@@ -865,6 +895,8 @@ export function httpStore(baseUrl, {
       return out.some(part => part === null) ? null : out;
     },
     storedSize: key => (sizes.has(key) ? sizes.get(key) : null),
+    // Each object is a GET of its own (`common.js`).
+    objectRequests: true,
     /**
      * The bytes a read of `key` would fetch now: none of what is kept of
      * it, nothing for an object kept as absent (its host answered 404 under

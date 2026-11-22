@@ -11,8 +11,9 @@
  * - Native checkboxes take the theme's ink in every panel, not the browser's
  *   blue in some.
  * - An analysis row that follows the page selector does not touch it.
- * - A selected "Rest of" page chip does not turn white-on-pale-blue under the
- *   pointer, and the chip does not cut every page name at 110px.
+ * - A selected "Rest of" page chip and a pressed segment do not turn
+ *   white-on-pale-blue under the pointer, and the chip does not cut every
+ *   page name at 110px.
  * - The Marker Genes method select has a visible label.
  * - In-panel disclosures draw a chevron, not a ▲/▼ text glyph; a nested
  *   chevron does not inherit its parent item's open state.
@@ -26,6 +27,7 @@ import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { dismissWelcome, expectWelcomeShown } from './helpers/welcome.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
+import { settleStyleTransitions } from './helpers/style-transitions.mjs';
 
 const DATASET_URL =
   `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}`
@@ -177,7 +179,7 @@ test('desktop panels keep their geometry and their ink', async ({
 }) => {
   await openDataset(page);
 
-  await test.step('analysis rows keep one rhythm and the page chips stay legible', async () => {
+  await test.step('analysis rows keep one rhythm and the page chips and segments stay legible', async () => {
     const panel = await openAnalysisMode(page, 'correlation');
 
     // The row after the page selector's Deselect All stands clear of it, the
@@ -217,6 +219,16 @@ test('desktop panels keep their geometry and their ink', async ({
     });
     expect(chipState.background).toBe(chipState.ink);
     expect(chipState.nameFits).toBe(true);
+
+    // So does a pressed segment (the Test group's Method): its text is the inverse color, so a hover that took
+    // its fill would leave inverse text on the hover grey. Read once the colors' transition has run.
+    await panel.locator('.analysis-more-options > .disclosure-header').click();
+    await panel.locator('.analysis-options-group .disclosure-header', { hasText: 'Test' }).click();
+    const segment = panel.locator('.segmented-btn[aria-pressed="true"]').first();
+    await expect(segment).toBeVisible();
+    await segment.hover();
+    await settleStyleTransitions(page);
+    expect(await segment.evaluate(element => getComputedStyle(element).backgroundColor)).toBe(chipState.ink);
   });
 
   await test.step('marker genes names its method and its disclosures draw one chevron', async () => {

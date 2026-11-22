@@ -62,6 +62,22 @@ test('a plain start: onboarding and the exact defaults, the catalog\'s name on t
     }
     await expect(page.locator('html')).toHaveAttribute('data-viewer-background', 'studio');
     await expect(page.locator('#background-select')).toHaveValue('studio');
+    // The Background menu offers the enum, in its groups and order, with its labels.
+    const menu = await page.evaluate(async () => {
+      const enumModule = await import('/assets/js/rendering/viewer-backgrounds.js');
+      const select = document.getElementById('background-select');
+      return {
+        groups: [...select.querySelectorAll('optgroup')].map(group => ({
+          label: group.label,
+          backgrounds: [...group.querySelectorAll('option')].map(option => option.value),
+        })),
+        options: [...select.options].map(option => [option.value, option.textContent.trim()]),
+        enumGroups: enumModule.VIEWER_BACKGROUND_GROUPS.map(group => ({ label: group.label, backgrounds: [...group.backgrounds] })),
+        enumOptions: enumModule.VIEWER_BACKGROUNDS.map(mode => [mode, enumModule.VIEWER_BACKGROUND_LABELS[mode]]),
+      };
+    });
+    expect(menu.groups).toEqual(menu.enumGroups);
+    expect(menu.options).toEqual(menu.enumOptions);
     await expect(page.locator('#cinematic-autoplay')).not.toBeChecked();
 
     const buildIdentity = await page.evaluate(() => ({

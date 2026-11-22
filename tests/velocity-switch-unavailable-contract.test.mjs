@@ -5,7 +5,7 @@
  * setting", for no setting has switched it off. The switch says why it is off
  * (its `title`: the tooltip on the dimmed control), and a refusal of a
  * disabled control repeats the reason its owner gave
- * (ui/core/control-availability.js, ui-controls.js).
+ * (app/utils/control-availability.js, ui-controls.js).
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -14,7 +14,7 @@ import {
   initVelocityOverlayControls,
   SWITCH_UNAVAILABLE,
 } from '../assets/js/app/ui/modules/velocity-overlay-controls.js';
-import { unavailableReasonOf } from '../assets/js/app/ui/core/control-availability.js';
+import { unavailableReasonOf } from '../assets/js/app/utils/control-availability.js';
 import { representationName } from '../assets/js/data/representation-names.js';
 
 const NUMERIC_VALUES = Object.freeze({
@@ -77,6 +77,7 @@ const OTHER_DOM_KEYS = Object.freeze([
 ]);
 
 function makeElement(value = '') {
+  const listeners = new Map();
   return {
     checked: false,
     disabled: false,
@@ -84,9 +85,11 @@ function makeElement(value = '') {
     style: {},
     textContent: '',
     value,
-    addEventListener() {},
+    addEventListener(type, listener) { listeners.set(type, listener); },
     appendChild() {},
     removeEventListener() {},
+    /** What a person's change of the control fires. */
+    dispatch(type) { return listeners.get(type)?.({ target: this }); },
   };
 }
 
@@ -125,7 +128,10 @@ function makeDom(overrides = {}) {
 }
 
 function makeState(overrides = {}) {
+  const listeners = new Map();
   return Object.assign({
+    /** What the state publishes (`view:representation-changed` when the view shows another embedding). */
+    emit(name) { return listeners.get(name)?.(); },
     ensureVectorField: async () => true,
     getAvailableVectorFields: () => [],
     getDefaultVectorFieldId: () => null,
@@ -139,7 +145,7 @@ function makeState(overrides = {}) {
       getLayout: layoutKey => ({ layoutKey, label: 'UMAP', dimension: 2 }),
     }),
     off() {},
-    on() {},
+    on(name, listener) { listeners.set(name, listener); },
   }, overrides);
 }
 
@@ -180,15 +186,16 @@ test('a 2-D dataset with no vector field: the switch is off and says so, naming 
 test('a field bound to another embedding, or none chosen: each says its cause; available says nothing', () => withDocument(() => {
   let layout = 'X_pca';
   const dom = makeDom();
+  const state = makeState({
+    getAvailableVectorFields: () => [
+      { id: 'drift', label: 'Drift', layoutKeys: ['X_umap'] },
+      { id: 'velocity', label: 'Velocity', layoutKeys: ['X_umap'] },
+    ],
+    getViewLayoutKey: () => layout,
+  });
   const controls = initVelocityOverlayControls({
     dom,
-    state: makeState({
-      getAvailableVectorFields: () => [
-        { id: 'drift', label: 'Drift', layoutKeys: ['X_umap'] },
-        { id: 'velocity', label: 'Velocity', layoutKeys: ['X_umap'] },
-      ],
-      getViewLayoutKey: () => layout,
-    }),
+    state,
     viewer: makeViewer(),
   });
   assert.equal(dom.velocityEnabledCheckbox.disabled, true);
@@ -196,10 +203,10 @@ test('a field bound to another embedding, or none chosen: each says its cause; a
   assert.equal(dom.velocityEnabledCheckbox.title, SWITCH_UNAVAILABLE.notShown('UMAP · 2D'));
   assert.match(dom.velocityInfo.textContent, /^Vector fields are bound to UMAP · 2D\. /);
   layout = 'X_umap';
-  controls.syncAvailability();
+  state.emit('view:representation-changed');
   assert.equal(dom.velocityEnabledCheckbox.title, SWITCH_UNAVAILABLE.noneSelected);
   dom.velocityFieldSelect.value = 'velocity';
-  controls.syncAvailability();
+  dom.velocityFieldSelect.dispatch('change');
   assert.equal(dom.velocityEnabledCheckbox.disabled, false);
   assert.equal(dom.velocityEnabledCheckbox.title, '');
   controls.destroy();

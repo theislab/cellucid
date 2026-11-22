@@ -11,18 +11,25 @@
  * (`expected.apply.sequence`, `tests/history-anndata-copy.test.mjs`):
  *
  * - **Rows**, in domain order. `computed`: one row an element of every
- *   computed result the step mounts (`slot/key`: a column, an embedding, a
- *   graph, an `uns` record), written as its structure says
- *   (`app/compute/structures.js`, the packages' `computed-structures.json`):
- *   on the object's rows, a cell outside the result's scope holding what the
- *   structure's `outside` says. Its row is `write` (the object lacks the
- *   key and the values are at hand), `unchanged` (the object holds it from
- *   this result already: `uns['cellucid']['computed']` says so), `replace`
- *   (an earlier apply wrote the key from another result, with `overwrite`)
- *   or `not-applied`, with the reason: a key the object holds that Cellucid
- *   did not write is never replaced, and a result whose values are not at
- *   hand (the session carries its recipe only; this browser does not hold
- *   it) says how to get them. Everything after it is planned against the
+ *   computed result the step mounts (`slot/key`, `elementKey`: a column, an
+ *   embedding, a graph, an `uns` record, a modality's under its modality),
+ *   written as its structure says (`app/compute/structures.js`, the
+ *   packages' `computed-structures.json`): on the object's rows, a cell
+ *   outside the result's scope holding what the structure's `outside` says.
+ *   Its `cells` are the cells the result was computed on (its scope's
+ *   count) for an element on an axis, cells or genes; null for an `uns`
+ *   record. Its row is `write` (the object lacks the key and the values are
+ *   at hand), `unchanged` (the object holds it from this result already:
+ *   `uns['cellucid']['computed']` says so), `replace` (an earlier apply
+ *   wrote the key from another result, with `overwrite`) or `not-applied`,
+ *   with the reason: a key the object holds that Cellucid did not write is
+ *   never replaced, nor one that differs from it only in letter case or
+ *   Unicode form (a file system takes the two for one folder); a result
+ *   whose values are not at hand (the session carries its recipe only; this
+ *   browser does not hold it) says how to get them; and an element written
+ *   only with a latent of its result (its structure's `with`: PCA's loadings
+ *   and record with its `X_pca`) is not applied when that latent is not.
+ *   Everything after it is planned against the
  *   object with those elements written: a computed column renamed, relabeled
  *   or recolored in the session is, in the copy. `field-overlays`: renamed obs columns, then
  *   renamed categories (`categories-merged` when the new label is one the
@@ -32,8 +39,13 @@
  *   column per group of every page (`cellucid_highlight__<page>__<group>`);
  *   `colors`: one `column-colors` row per dataset column the view in focus
  *   recolored categories of (in the `colors` value's order), then the
- *   domain's `presentation` row; every other domain whose value at the step
- *   differs from the tracker's opening is one `presentation` row, not applied.
+ *   domain's `presentation` row; `analysis`: one `analysis-result` row a
+ *   Marker genes result of the step (the docked panel's, then each window's
+ *   in order; `planAnalyses`), written as scanpy keeps it
+ *   (`uns['rank_genes_groups']`, the next `rank_genes_groups_2`, …), then
+ *   the domain's `presentation` row; every other domain whose value at the
+ *   step differs from the tracker's opening is one `presentation` row, not
+ *   applied.
  * - **Statuses**: `write` (the dataset lacks it); `unchanged` (it holds it
  *   already: a copy of a copy applies nothing twice); `replace` (a column or
  *   gene set an earlier apply wrote, with `overwrite`); `not-applied` with
@@ -47,7 +59,11 @@
  *   (JSON text: a list of the model's `AppliedComputed`, `{id, method,
  *   recipe, keys}`, one a result, `keys` the elements of it the object
  *   holds as `slot/key`): what a later apply reads to tell its own elements
- *   from the dataset's, and what says how each array was made.
+ *   from the dataset's, and what says how each array was made. The analysis
+ *   results written are recorded in `uns['cellucid']['analyses']` (JSON
+ *   text: a list of the model's `AppliedAnalysis`, `{kind, key,
+ *   provenance}`): which `uns` records are Cellucid's, and the cells each
+ *   was computed on.
  * - **Provenance**: one record appended to `uns['cellucid']['history_applied']`
  *   (JSON text of the model's `Provenance`, `package: 'web'`) when anything
  *   is written. It records the step's expression values (`expression`: the
@@ -56,17 +72,21 @@
  *   never changed (the transform is a way of showing the values, a
  *   `presentation` row like the others). Gene sets go to `uns['cellucid']['gene_sets']` by name, as
  *   the packages write them (origin `session`, `pulled_from: 'viewer'`), and,
- *   one boolean column each, to the var of the genes the data mapping reads
- *   (`geneSetColumns`: `cellucid_gene_set__<name>`, the highlight columns'
+ *   one boolean column each, to the frame of the gene axis the step's data
+ *   mapping reads (`geneSetFrame`): `var` for X and the layers, `raw.var`
+ *   for `raw.X` (whose genes are `raw/var`), as a computed gene-axis output
+ *   of that matrix is placed, of the mapping's modality in a MuData
+ *   (`CopyChanges.varAxis`, `varModality`). Each is named by
+ *   `geneSetColumns` (`cellucid_gene_set__<name>`, the highlight columns'
  *   naming rule), true on the rows whose gene (as the mapping names genes)
  *   the set lists. Only a set written or replaced gets its column: a new one
- *   is added after var's columns, an earlier apply's (`replace`) is replaced
- *   in place, and a var column of that name beside a set no apply wrote is
- *   the dataset's own, never replaced. A mapping that reads the raw matrix's
- *   genes (`raw.var`) or none has no var to mark: the sets stay in `uns`
- *   only. A set the step no longer holds has no row (as a field the step
- *   lacks): its record and its column stay. cellucid-python and cellucid-r
- *   write the same columns (`expected.apply.sequence[].var_columns`).
+ *   is added after the frame's columns, an earlier apply's (`replace`) is
+ *   replaced in place, and a column of that name beside a set no apply
+ *   wrote is the dataset's own, never replaced. A mapping that reads no
+ *   expression matrix has no genes to mark: the sets stay in `uns` only. A
+ *   set the step no longer holds has no row (as a field the step lacks):
+ *   its record and its column stay. cellucid-python and cellucid-r write the
+ *   same columns (`expected.apply.*.var_columns` on `var_axis`).
  * - **Colors**: a column's colors go with it, as Scanpy keeps them
  *   (`uns['<column>_colors']`, `colorChanges`): a categorical user field
  *   written with the colors it is shown in (`shownCategoryColors`): in the
@@ -102,16 +122,25 @@ import { DOMAIN_IDS, domainName } from '../../actions/domains.js';
 import { liveTracker, valuesAt, stepOf, pathTo } from '../tree.js';
 import { nameKey, validateRecord } from '../model.js';
 import { PUSHED_METHOD } from '../../compute/methods/index.js';
-import { PLACES, placePath } from '../../ui/place-names.js';
-import { countNoun, formatCountOf } from '../../../utils/format-units.js';
+import { elementKey } from '../../compute/computed-value.js';
+import { STRUCTURES } from '../../compute/structures.js';
+import { isLeftOutResult, readResultEnvelope } from '../../analysis/shared/analysis-result-session.js';
+import { RANK_GENES_GROUPS_KEY, markersComputedOn, rankGenesGroupsOf } from '../../analysis/shared/rank-genes-groups.js';
+import { ELEMENT_SLOTS, matrixRef, slotOnGeneAxis, varAxisOf } from '../../../data/anndata/element-slots.js';
+import { MODALITY_KEY } from '../../../data/data-mapping.js';
+import { folderKey, requireElementKey } from '../../../data/anndata/write/names.js';
+import { requireUnsValue } from '../../../data/anndata/write/changes.js';
+import { PLACES, placePath } from '../../../words/place-names.js';
+import { countNoun, formatCount, formatCountOf } from '../../../utils/format-units.js';
 import { requireExpressionTransform } from '../../../data/expression-transform.js';
 import { getCategoryColor } from '../../../data/palettes.js';
 import { HEX_COLOR, bytesOfHex, hexOfBytes, hexOfRgb01 } from '../../../utils/hex-color.js';
+import { GENE_SET_PREFIX, HIGHLIGHT_PREFIX } from '../../../data/anndata/reserved-names.js';
 
 /** The domains an apply writes; every other domain is presentation. */
-export const DATA_DOMAINS = Object.freeze(['cells', 'computed', 'field-overlays', 'gene-sets', 'highlights']);
+const DATA_DOMAINS = Object.freeze(['cells', 'computed', 'field-overlays', 'gene-sets', 'highlights']);
 /** The plan row of one element of a computed result. */
-export const COMPUTED_KIND = 'computed';
+const COMPUTED_KIND = 'computed';
 /** Where the computed results an apply or a copy wrote are recorded (`uns['cellucid']`, JSON text). */
 export const COMPUTED_KEY = 'computed';
 /** Where a person finds what was computed, and makes a result again. */
@@ -134,26 +163,45 @@ export const PRESENTATION_NOTE = 'Presentation: not applied to the object.';
 export const COLORS_NOTE = 'The colors of the user fields written and of the dataset columns recolored go with their columns '
   + "(uns['<column>_colors']); every other color is how the data was shown: not applied to the object.";
 /** The plan row of a dataset column's colors. */
-export const COLUMN_COLORS_KIND = 'column-colors';
-/** The start of every highlight group's obs column (as `pull` and the packages name it). */
-export const HIGHLIGHT_PREFIX = 'cellucid_highlight__';
-/** The start of every gene set's var column. */
-export const GENE_SET_PREFIX = 'cellucid_gene_set__';
+const COLUMN_COLORS_KIND = 'column-colors';
+/** The plan row of an analysis result written as scanpy keeps it. */
+const ANALYSIS_RESULT_KIND = 'analysis-result';
+/** Where the analysis results an apply or a copy wrote are recorded (`uns['cellucid']`, JSON text). */
+export const ANALYSES_KEY = 'analyses';
+/** The analyses' presentation row's note when a Marker genes result went as scanpy keeps it (the packages' words). */
+export const ANALYSIS_NOTE = "The marker gene results are written as uns['rank_genes_groups']; the other analyses' settings and results are presentation.";
+/** Why a Marker genes result a shared session left out is not written (the packages' words). */
+export const ANALYSIS_LEFT_OUT_NOTE = 'Only its settings are here: the session left its result out (Share › Results: Compute on open). '
+  + 'Run Marker genes again, then save the AnnData again.';
+/** Why a Marker genes result not of the layout this version writes is not written (the packages' words). */
+export const ANALYSIS_UNREAD_NOTE = 'This Marker genes result is not one this version reads; run Marker genes again, then save the AnnData again.';
+/** Why a step's gene sets have no columns: its data mapping reads no genes (the packages' words). */
+export const GENE_SETS_UNS_ONLY_NOTE = "The gene sets are kept in uns['cellucid']['gene_sets'] only: the data mapping reads no expression matrix, "
+  + 'so they have no var columns.';
 /** Where an apply records itself, and where gene sets go (`uns['cellucid']`). */
 export const HISTORY_APPLIED_KEY = 'history_applied';
-export const GENE_SETS_KEY = 'gene_sets';
+const GENE_SETS_KEY = 'gene_sets';
 /** Where the gene sets of a browser copy were pulled from: the viewer itself, as a live pull says. */
 const PULLED_FROM_VIEWER = 'viewer';
 
-export const GENE_NAME_NOTE = 'A gene\'s display name is recorded, never applied to the object.';
-export const GENE_CATEGORY_NOTE = 'A gene has no categories.';
-export const DELETION_NOTE = 'A deletion is recorded, never applied to the object: the column stays.';
-export const DELETED_NOTE = 'Deleted in the session.';
-export const PURGED_NOTE = 'Deleted for good in the session: it holds no values.';
+const GENE_NAME_NOTE = 'A gene\'s display name is recorded, never applied to the object.';
+const GENE_CATEGORY_NOTE = 'A gene has no categories.';
+const DELETION_NOTE = 'A deletion is recorded, never applied to the object: the column stays.';
+const DELETED_NOTE = 'Deleted in the session.';
+const PURGED_NOTE = 'Deleted for good in the session: it holds no values.';
 
 /** A computed element as the object names it: `obsm['X_umap']`, a modality's `mod['rna'].var['x']`. */
 const elementWords = ({ slot, key, modality = null }) => (modality === null ? `${slot}['${key}']` : `mod['${modality}'].${slot}['${key}']`);
 const takenElementNote = element => `The object already has ${elementWords(element)} that Cellucid did not write; it is never replaced.`;
+const foldedElementNote = (element, held) => `The object has ${elementWords({ ...element, key: held })}, which differs only in letter case from ${elementWords(element)}; it is never replaced.`;
+const withElementNote = latent => `Written with ${elementWords(latent)}, which is not applied.`;
+const ownedAnalysisNote = key => `An earlier apply wrote uns['${key}'] from another result; overwrite replaces it.`;
+const REPLACED_ANALYSIS_NOTE = 'Written by an earlier apply from another result; replaced.';
+const unwritableGroupNote = group => `The group "${group}" cannot be a column name in a file (a / \\ < > : " | ? *, a name a file system reserves, `
+  + 'or one that differs from another group only in letter case): rename the category, then run Marker genes again.';
+const twiceGeneNote = gene => `The gene "${gene}" is named twice in the var names of the matrix it read; scanpy's record names each gene once.`;
+const computedOnNote = (cells, nObs, geneSample) => `Computed on ${formatCount(cells)} of the ${formatCountOf(nObs, 'cell')}`
+  + `${geneSample ? ' (the cells genes were read for)' : ''}.`;
 const ownedElementNote = element => `An earlier apply wrote ${elementWords(element)} from another computation; overwrite replaces it.`;
 const REPLACED_ELEMENT_NOTE = 'Written by an earlier apply from another computation; replaced.';
 const absentColumnNote = column => `The object has no obs column "${column}".`;
@@ -197,7 +245,7 @@ export function highlightColumn(page, pageId, label, groupId) {
 }
 
 /** A category label as text, as JavaScript writes it (`1`, `1.5`, `true`). */
-export function labelText(value) {
+function labelText(value) {
   return typeof value === 'string' ? value : String(value);
 }
 
@@ -355,11 +403,6 @@ function sameColumn(existing, planned) {
 // ---------------------------------------------------------------------------
 // Computed results
 
-/** How an element is named among the computed ones (`app/compute/computed-value.js` `elementKey`): `slot/key`. */
-function computedName({ slot, key, modality = null }) {
-  return modality === null ? `${slot}/${key}` : `${modality}:${slot}/${key}`;
-}
-
 /**
  * The computed results earlier applies and copies wrote into a dataset
  * (`uns['cellucid']['computed']`, JSON text: a list of the model's
@@ -381,6 +424,23 @@ export function computedApplied(record) {
   if (!Array.isArray(entries)) throw new TypeError("This dataset's uns['cellucid']['computed'] must be a list of computed results.");
   entries.forEach((entry, index) => validateRecord('AppliedComputed', entry, `computed[${index}]`));
   return entries;
+}
+
+/**
+ * The key under which the object holds an element of `ref`'s slot whose
+ * name is `ref.key`, letter case and Unicode form folded (`write/names.js`
+ * `folderKey`: a file system takes the two for one folder): `ref.key`
+ * itself when held so, another spelling of it, or null when none is held.
+ *
+ * @param {CopyTarget} target
+ * @param {{slot: string, key: string, modality: string|null}} ref
+ * @returns {string|null}
+ */
+function heldKey(target, ref) {
+  const keys = target.keysOf({ slot: ref.slot, modality: ref.modality });
+  if (keys.includes(ref.key)) return ref.key;
+  const folded = folderKey(ref.key);
+  return keys.find(key => folderKey(key) === folded) ?? null;
 }
 
 /**
@@ -406,40 +466,61 @@ function planComputed(value, target, overwrite) {
   /** id -> {method, recipe, keys} of what this apply writes. */
   const wrote = new Map();
   for (const result of value?.results ?? []) {
-    const perCell = result.recipe?.scope?.n ?? null;
-    for (const element of result.elements) {
+    const scoped = result.recipe?.scope?.n ?? null;
+    // Each element's status on its own, then the `with` rule over the result's.
+    const decided = result.elements.map(element => {
       const ref = { slot: element.slot, key: element.key, modality: element.modality ?? null };
-      const name = computedName(ref);
-      const row = (status, note = null) => ({
-        kind: COMPUTED_KIND, domain: 'computed', name, column: null, from: [],
-        cells: ['obs', 'obsm', 'obsp'].includes(ref.slot) && Number.isSafeInteger(perCell) ? perCell : null, status, note,
-      });
-      const held = target.has(ref);
+      const name = elementKey(ref);
+      const held = heldKey(target, ref);
       const by = owner.get(name);
-      const write = status => {
-        written.push(ref);
-        present.push(ref);
-        if (!wrote.has(result.id)) wrote.set(result.id, { method: result.method, recipe: result.recipe, keys: [] });
-        wrote.get(result.id).keys.push(name);
-        return status;
-      };
-      if (held && by === result.id) {
-        present.push(ref);
-        rows.push(row('unchanged'));
-      } else if (held && by === undefined) {
-        left.push(ref);
-        rows.push(row('not-applied', takenElementNote(ref)));
+      let status;
+      let note = null;
+      if (held !== null && held !== ref.key) {
+        status = 'not-applied';
+        note = foldedElementNote(ref, held);
+      } else if (held !== null && by === result.id) {
+        status = 'unchanged';
+      } else if (held !== null && by === undefined) {
+        status = 'not-applied';
+        note = takenElementNote(ref);
       } else if (!target.carried(result.id)) {
-        left.push(ref);
-        rows.push(row('not-applied', result.method === PUSHED_METHOD.id ? RECIPE_ONLY_NOTES.pushed : RECIPE_ONLY_NOTES[element.role] ?? RECIPE_ONLY_NOTES.final));
-      } else if (!held) {
-        rows.push(row(write('write')));
+        status = 'not-applied';
+        note = result.method === PUSHED_METHOD.id ? RECIPE_ONLY_NOTES.pushed : RECIPE_ONLY_NOTES[element.role] ?? RECIPE_ONLY_NOTES.final;
+      } else if (held === null) {
+        status = 'write';
       } else if (overwrite) {
-        rows.push(row(write('replace'), REPLACED_ELEMENT_NOTE));
+        status = 'replace';
+        note = REPLACED_ELEMENT_NOTE;
       } else {
-        left.push(ref);
-        rows.push(row('not-applied', ownedElementNote(ref)));
+        status = 'not-applied';
+        note = ownedElementNote(ref);
       }
+      return { element, ref, name, status, note };
+    });
+    for (const entry of decided) {
+      const joined = STRUCTURES[entry.element.structure]?.with ?? null;
+      if (joined === null || entry.status === 'not-applied') continue;
+      const latent = decided.find(other => other.element.structure === joined);
+      if (latent !== undefined && latent.status === 'not-applied') {
+        entry.status = 'not-applied';
+        entry.note = withElementNote(latent.ref);
+      }
+    }
+    for (const { ref, name, status, note } of decided) {
+      const onAxis = ELEMENT_SLOTS[ref.slot].axis !== null;
+      rows.push({
+        kind: COMPUTED_KIND, domain: 'computed', name, column: null, from: [],
+        cells: onAxis && Number.isSafeInteger(scoped) ? scoped : null, status, note,
+      });
+      if (status === 'not-applied') {
+        left.push(ref);
+        continue;
+      }
+      present.push(ref);
+      if (status === 'unchanged') continue;
+      written.push(ref);
+      if (!wrote.has(result.id)) wrote.set(result.id, { method: result.method, recipe: result.recipe, keys: [] });
+      wrote.get(result.id).keys.push(name);
     }
   }
   if (wrote.size === 0) return { rows, written, present, left, record: null };
@@ -459,6 +540,172 @@ function planComputed(value, target, overwrite) {
   for (const [id, entry] of wrote) entries.push({ id, method: entry.method, recipe: entry.recipe, keys: entry.keys });
   entries.forEach((entry, index) => validateRecord('AppliedComputed', entry, `computed[${index}]`));
   return { rows, written, present, left, record: JSON.stringify(entries) };
+}
+
+// ---------------------------------------------------------------------------
+// Analysis results: Marker genes as scanpy keeps them
+
+/**
+ * The analysis results earlier applies and copies wrote into a dataset as
+ * scanpy keeps them (`uns['cellucid']['analyses']`, JSON text: a list of
+ * the model's `AppliedAnalysis`), oldest first.
+ *
+ * @param {Object|null} record - `uns['cellucid']` as plain values
+ * @returns {Array<{kind: string, key: string, provenance: {cells: number, scope: string|null, gene_sample: boolean}}>}
+ */
+export function analysesApplied(record) {
+  const text = record?.[ANALYSES_KEY] ?? null;
+  if (text === null) return [];
+  if (typeof text !== 'string') throw new TypeError("This dataset's uns['cellucid']['analyses'] must be JSON text (a list of analysis results).");
+  let entries;
+  try {
+    entries = JSON.parse(text);
+  } catch {
+    throw new TypeError("This dataset's uns['cellucid']['analyses'] is not JSON.");
+  }
+  if (!Array.isArray(entries)) throw new TypeError("This dataset's uns['cellucid']['analyses'] must be a list of analysis results.");
+  entries.forEach((entry, index) => validateRecord('AppliedAnalysis', entry, `analyses[${index}]`));
+  return entries;
+}
+
+/**
+ * The Marker genes results of an `analysis` value, in the order an apply
+ * writes them: the docked panel's, then each window's, window 1 first.
+ *
+ * @param {unknown} value - The step's `analysis` value
+ * @returns {unknown[]} Each result as the value holds it (an envelope, or the record of one left out)
+ */
+function markersResultsOf(value) {
+  const docked = value?.docked?.modes ?? {};
+  const results = Object.values(docked).map(mode => mode?.result ?? null);
+  for (const window of value?.windows ?? []) results.push(window?.result ?? null);
+  return results.filter(result => result !== null && typeof result === 'object' && result.kind === 'markers');
+}
+
+/** Whether two `uns` values a copy writes are the same: equal text, numbers and booleans, typed arrays of one type holding the same values (NaN as NaN), the same keys. */
+function sameUnsValue(a, b) {
+  if (a === b) return true;
+  if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') {
+    return typeof a === 'number' && typeof b === 'number' && Number.isNaN(a) && Number.isNaN(b);
+  }
+  if (ArrayBuffer.isView(a) || ArrayBuffer.isView(b)) return sameArray(a, b);
+  if (Array.isArray(a) || Array.isArray(b)) {
+    return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((item, i) => sameUnsValue(item, b[i]));
+  }
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every(key => Object.hasOwn(b, key) && sameUnsValue(a[key], b[key]));
+}
+
+/**
+ * Why a record cannot be written as a file holds it (`write/names.js`: a
+ * group's `pts` column is a path; a data frame's index names each gene
+ * once), in the packages' words; null when it can.
+ */
+function unwritableRecordNote(record) {
+  const groups = record.pts.$frame.columns.map(column => column.name);
+  const folded = new Map();
+  for (const group of groups) {
+    try {
+      requireElementKey(group, 'The group');
+    } catch {
+      return unwritableGroupNote(group);
+    }
+    if (folded.has(folderKey(group)) || group === '_index') return unwritableGroupNote(group);
+    folded.set(folderKey(group), group);
+  }
+  const seen = new Set();
+  for (const gene of record.pts.$frame.index) {
+    if (seen.has(gene)) return twiceGeneNote(gene);
+    seen.add(gene);
+  }
+  return null;
+}
+
+/**
+ * One `analysis-result` row a Marker genes result of the step, written as
+ * scanpy keeps it (`shared/rank-genes-groups.js`): under
+ * `rank_genes_groups`, the next under `rank_genes_groups_2`, …, each the
+ * first key the object holds as Cellucid's (`uns['cellucid']['analyses']`
+ * lists it) or does not hold, letter case folded; a key the object holds of
+ * its own is passed over, never written. Its row is `write`, `unchanged`
+ * (the object's record there holds the same values: compared, not hashed),
+ * `replace` (other values, with `overwrite`) or `not-applied`: other values
+ * without it, a result the session left out (`ANALYSIS_LEFT_OUT_NOTE`) or of
+ * another layout (`ANALYSIS_UNREAD_NOTE`), a group or gene no file can name.
+ * Its `cells` are the cells it was computed on, its note says so when they
+ * are not every cell of the object.
+ *
+ * @param {unknown} value - The step's `analysis` value
+ * @param {CopyTarget} target
+ * @param {{overwrite: boolean, matrix: string, taken: Iterable<string>}} options - `matrix`: the mapped
+ *   matrix at the step (`X`, `raw`, `layer:<name>`), what a result of the mapped one read; `taken`: `uns`
+ *   keys the rest of the copy writes
+ * @returns {Promise<{rows: object[], uns: Record<string, unknown>, record: string|null}>}
+ */
+async function planAnalyses(value, target, { overwrite, matrix, taken }) {
+  const earlier = analysesApplied(target.cellucid);
+  const listed = new Map(earlier.map(entry => [entry.key, entry]));
+  const stored = target.keysOf({ slot: 'uns', modality: null });
+  const own = new Set(stored.filter(key => !listed.has(key)).map(folderKey));
+  const used = new Set([...taken].map(folderKey));
+  const rows = [];
+  const uns = {};
+  const wrote = new Map();
+  const nextKey = () => {
+    for (let number = 1; ; number++) {
+      const key = number === 1 ? RANK_GENES_GROUPS_KEY : `${RANK_GENES_GROUPS_KEY}_${number}`;
+      if (own.has(folderKey(key)) || used.has(folderKey(key))) continue;
+      used.add(folderKey(key));
+      return key;
+    }
+  };
+  for (const envelope of markersResultsOf(value)) {
+    const row = (name, status, note = null, cells = null) => ({
+      kind: ANALYSIS_RESULT_KIND, domain: 'analysis', name: `uns/${name}`, column: null, from: [], cells, status, note,
+    });
+    if (isLeftOutResult(envelope)) {
+      rows.push(row(RANK_GENES_GROUPS_KEY, 'not-applied', ANALYSIS_LEFT_OUT_NOTE));
+      continue;
+    }
+    let result;
+    try {
+      result = readResultEnvelope(envelope, 'markers');
+    } catch {
+      rows.push(row(RANK_GENES_GROUPS_KEY, 'not-applied', ANALYSIS_UNREAD_NOTE));
+      continue;
+    }
+    const read = result.metadata.matrix === 'mapped' ? matrix : result.metadata.matrix;
+    const record = rankGenesGroupsOf(result, { matrix: read, idOf: target.geneIdOf(read) });
+    const { cells, geneSample } = markersComputedOn(result);
+    const unwritable = unwritableRecordNote(record);
+    if (unwritable !== null) {
+      rows.push(row(RANK_GENES_GROUPS_KEY, 'not-applied', unwritable, cells));
+      continue;
+    }
+    // Every value it writes as `write/changes.js` takes it: a record that would fail there is a defect here.
+    requireUnsValue(record, `uns['${RANK_GENES_GROUPS_KEY}']`);
+    const key = nextKey();
+    const cellsOpen = envelope.provenance?.cells ?? null;
+    const provenance = {
+      cells,
+      scope: cellsOpen === null || cellsOpen.open === cellsOpen.of ? null : cellsOpen.digest,
+      gene_sample: geneSample,
+    };
+    const computedOn = cells === target.nObs ? null : computedOnNote(cells, target.nObs, geneSample);
+    const write = (status, note) => {
+      uns[key] = record;
+      wrote.set(key, { kind: 'markers', key, provenance });
+      rows.push(row(key, status, note, cells));
+    };
+    if (!listed.has(key)) write('write', computedOn);
+    else if (sameUnsValue(await target.analysisRecord(key), record)) rows.push(row(key, 'unchanged', computedOn, cells));
+    else if (overwrite) write('replace', REPLACED_ANALYSIS_NOTE);
+    else rows.push(row(key, 'not-applied', ownedAnalysisNote(key), cells));
+  }
+  if (wrote.size === 0) return { rows, uns, record: null };
+  const entries = [...earlier.map(entry => wrote.get(entry.key) ?? entry), ...[...wrote.values()].filter(entry => !listed.has(entry.key))];
+  entries.forEach((entry, index) => validateRecord('AppliedAnalysis', entry, `analyses[${index}]`));
+  return { rows, uns, record: JSON.stringify(entries) };
 }
 
 // ---------------------------------------------------------------------------
@@ -731,7 +978,7 @@ async function nextColors(target, labels, written, recolor) {
  * @param {number} count
  * @returns {string[]|null}
  */
-export function openingPalette(held, count) {
+function openingPalette(held, count) {
   if (!Array.isArray(held) || count === 0 || held.length < count) return null;
   const out = [];
   for (let index = 0; index < count; index++) {
@@ -858,7 +1105,7 @@ function focusedEntries(colors, views) {
  * @param {unknown} views - The `views` value (`app/state/domains/views.js`)
  * @returns {Map<string, Map<string, string>>}
  */
-export function focusedRecolors(colors, views) {
+function focusedRecolors(colors, views) {
   return new Map(focusedEntries(colors, views).filter(entry => entry.user !== null)
     .map(entry => [`${entry.source}\u0000${entry.user}`, entry.colors]));
 }
@@ -874,7 +1121,7 @@ export function focusedRecolors(colors, views) {
  * @param {unknown} views
  * @returns {Map<string, {colors: Map<string, string>, labels: Map<string, unknown>}>}
  */
-export function focusedColumnRecolors(colors, views) {
+function focusedColumnRecolors(colors, views) {
   const out = new Map();
   for (const entry of focusedEntries(colors, views)) {
     if (entry.user === null && entry.source === 'obs' && entry.colors.size > 0) out.set(entry.key, { colors: entry.colors, labels: entry.labels });
@@ -889,7 +1136,7 @@ export function focusedColumnRecolors(colors, views) {
  * `#rrggbb` a category in its order: the view in focus's recolors, else its
  * `palette`, else Cellucid's own colors by position.
  */
-export function shownCategoryColors(field, recolored) {
+function shownCategoryColors(field, recolored) {
   return field.categories.map((category, index) => recolored?.get(identity(category))
     ?? (Array.isArray(field.palette) ? field.palette[index] : hexOfRgb01(getCategoryColor(index))));
 }
@@ -1010,9 +1257,10 @@ export function historyApplied(record) {
 /**
  * @typedef {Object} CopyTarget - The dataset a copy is planned against, as stored (every cell)
  * @property {number} nObs - Its cells
- * @property {(element: {slot: string, key: string, modality: string|null}) => boolean} has - Whether it stores an
- *   element under that key (an obs column, an `obsm` or `obsp` array, an `uns` key, a modality's `var` column or
- *   `varm` array): what a computed element would be written over
+ * @property {(where: {slot: string, modality: string|null}) => ReadonlyArray<string>} keysOf - The keys of the
+ *   elements it stores in a slot of `ELEMENT_SLOTS` (a frame's columns, an `obsm`, `varm`, `obsp` or `uns`
+ *   mapping's keys), a modality's own or the dataset's (null): what a computed element would be written over.
+ *   The planner compares them letter case folded (`heldKey`)
  * @property {(id: string) => boolean} carried - Whether the values of the computed result `id` are at hand (the
  *   browser's computed store holds it; a session file carries it)
  * @property {(element: {slot: 'obs', key: string}) => Promise<Object|null>} computedColumn - A computed obs
@@ -1026,28 +1274,51 @@ export function historyApplied(record) {
  * @property {(name: string) => Promise<string[]|null>} colors - An obs column's colors, `uns['<name>_colors']`,
  *   when they are text (Scanpy's form), or null
  * @property {Object|null} cellucid - Its `uns['cellucid']` as plain values, or null
+ * @property {(key: string) => Promise<unknown>} analysisRecord - The root `uns` record under `key` that
+ *   `uns['cellucid']['analyses']` lists, as a copy writes one (`copy-target.js`), or null: what a Marker genes
+ *   result's record is compared with
+ * @property {(matrix: string) => (name: string) => string} geneIdOf - For the matrix a result read (`X`,
+ *   `raw`, `layer:<name>`), a gene's var index name from the name the result holds it by
  * @property {Uint32Array|null} known - The cells the state is known on (the open cells of a subsample,
  *   ascending original positions); null for every cell
  * @property {(field: Object) => Promise<{cells: Uint32Array|null, values: Float32Array|Float64Array}>} copiedValues -
  *   A continuous copy's values, from the field it copies, on the known cells
- * @property {{names: string[], modality: string|null}|null} genes - The genes of the var frame the copy can
- *   change, one per var row, as the viewer names them (the data mapping's gene names); null when the
- *   mapping reads another axis (gene-set columns then go nowhere, said in `leftOut`)
+ * @property {Array<string|null>|null} geneNames - The genes of the gene axis the step's data mapping reads
+ *   (`geneSetFrame`: `var`, or `raw.var` for `raw.X`, of its modality), one per row of that frame, as the
+ *   viewer names them (null for a row it does not show); null when the mapping reads no expression matrix
  */
 
 /**
+ * The frame a step's gene sets get their columns in: the gene axis of the
+ * matrix its data mapping reads (`varAxisOf`: `var` for X and the layers,
+ * `raw` for `raw.X`), of the mapping's modality, as a computed gene-axis
+ * output of that matrix is placed (`slotOnGeneAxis`); null when the mapping
+ * reads no expression matrix.
+ *
+ * @param {{expression?: string|null, modality?: string|null}|null|undefined} mapping - The step's `mapping` value
+ * @returns {{varAxis: 'var'|'raw', slot: string, modality: string|null}|null}
+ */
+export function geneSetFrame(mapping) {
+  const expression = mapping?.expression ?? null;
+  if (expression === null) return null;
+  const varAxis = varAxisOf(matrixRef(expression));
+  return { varAxis, slot: slotOnGeneAxis('var', varAxis), modality: mapping[MODALITY_KEY] ?? null };
+}
+
+/**
  * The expression values a step's state holds, as the provenance records them
- * (the model's `ExpressionValues`): `{normalize, log1p}`, or null when the
+ * (the model's `ExpressionValues`): `{normalize, log1p, target}`, or null when the
  * session holds no `expression` value (a session that never recorded one).
  *
  * @param {unknown} value - The step's `expression` value
  * @param {string} step
- * @returns {{normalize: boolean, log1p: boolean}|null}
+ * @returns {{normalize: boolean, log1p: boolean, target: {rule: string, sum: number, cells: number|null}}|null}
  */
 function expressionValuesOf(value, step) {
   if (value === undefined || value === null) return null;
   const asked = requireExpressionTransform(value, `The expression values at step ${step}`);
-  return { normalize: asked.normalize, log1p: asked.log1p };
+  const { rule, sum, cells } = asked.target;
+  return { normalize: asked.normalize, log1p: asked.log1p, target: { rule, sum, cells } };
 }
 
 /**
@@ -1082,6 +1353,11 @@ export async function planAnnDataCopy({ choice, valueOf, target: stored, session
 
   // The computed elements first: everything after is planned against the object with them written.
   const computed = planComputed(valueOf('computed'), stored, overwrite);
+  const analyses = await planAnalyses(valueOf('analysis'), stored, {
+    overwrite,
+    matrix: valueOf('mapping')?.expression ?? 'X',
+    taken: computed.written.filter(ref => ref.slot === 'uns' && ref.modality === null).map(ref => ref.key),
+  });
   const computedObs = new Set(computed.written.filter(ref => ref.slot === 'obs' && ref.modality === null).map(ref => ref.key));
   const target = computedObs.size === 0 ? stored : {
     ...stored,
@@ -1137,9 +1413,11 @@ export async function planAnnDataCopy({ choice, valueOf, target: stored, session
     new Map(earlierRenames.filter(entry => entry.kind === 'column').map(entry => [entry.from, entry.to])));
   // Whether any colors went with a column: a field's, or a recolored dataset column's.
   const colorsWent = recoloredWritten || columnColors.rows.some(row => row.status !== 'not-applied');
+  // Whether a Marker genes result went as scanpy keeps it.
+  const analysesWent = analyses.rows.some(row => row.status !== 'not-applied');
   const presentation = domain => {
     if (DATA_DOMAINS.includes(domain) || hashes[domain] === root[domain]) return [];
-    const note = domain === 'colors' && colorsWent ? COLORS_NOTE : PRESENTATION_NOTE;
+    const note = domain === 'colors' && colorsWent ? COLORS_NOTE : domain === 'analysis' && analysesWent ? ANALYSIS_NOTE : PRESENTATION_NOTE;
     return [{ kind: 'presentation', domain, name: domainName(domain), column: null, from: [], cells: null, status: 'not-applied', note }];
   };
   const byDomain = new Map([
@@ -1149,6 +1427,7 @@ export async function planAnnDataCopy({ choice, valueOf, target: stored, session
     ['highlights', highlightRows],
   ]);
   if (columnColors.rows.length > 0) byDomain.set('colors', [...columnColors.rows, ...presentation('colors')]);
+  if (analyses.rows.length > 0) byDomain.set('analysis', [...analyses.rows, ...presentation('analysis')]);
   const rows = DOMAIN_IDS.flatMap(domain => byDomain.get(domain) ?? presentation(domain));
   const plan = {
     session_sha256: sessionSha256,
@@ -1173,27 +1452,30 @@ export async function planAnnDataCopy({ choice, valueOf, target: stored, session
 
   const leftOut = [];
   const varChanges = [];
+  // The gene sets' columns go to the frame of the gene axis the step's data mapping reads.
+  const frame = geneSetFrame(valueOf('mapping'));
   if (geneSets.writes.size > 0) {
-    if (target.genes === null) {
-      leftOut.push('The gene sets are kept in uns[\'cellucid\'][\'gene_sets\'] only: the data mapping reads its genes from another matrix than var, so they have no var columns.');
+    if (frame === null) {
+      leftOut.push(GENE_SETS_UNS_ONLY_NOTE);
     } else {
-      const rowOf = new Map(target.genes.names.map((name, row) => [name, row]));
-      const taken = new Set(target.genes.columns ?? []);
+      if (!Array.isArray(target.geneNames)) throw new TypeError('The copy target names no genes of the matrix the data mapping reads.');
+      const rowOf = new Map(target.geneNames.map((name, row) => [name, row]));
+      const taken = new Set(target.keysOf({ slot: frame.slot, modality: frame.modality }));
       const columnOf = geneSetColumns(valueOf('gene-sets').sets);
       for (const [name, entry] of geneSets.writes) {
         const column = columnOf.get(name);
         if (taken.has(column) && geneSets.rows.find(each => each.name === name)?.status !== 'replace') {
-          leftOut.push(`The gene set "${name}" has no var column: the var column "${column}" is the dataset's own.`);
+          leftOut.push(`The gene set "${name}" has no ${frame.slot} column: the ${frame.slot} column "${column}" is the dataset's own.`);
           continue;
         }
-        const values = new Uint8Array(target.genes.names.length);
+        const values = new Uint8Array(target.geneNames.length);
         const missing = [];
         for (const gene of entry.genes) {
           const row = rowOf.get(gene);
           if (row === undefined) missing.push(gene);
           else values[row] = 1;
         }
-        if (missing.length > 0) leftOut.push(`The gene set "${name}" names ${formatCountOf(missing.length, 'gene')} the dataset does not have (${missing.slice(0, 3).join(', ')}${missing.length > 3 ? ', …' : ''}), left out of its var column.`);
+        if (missing.length > 0) leftOut.push(`The gene set "${name}" names ${formatCountOf(missing.length, 'gene')} the dataset does not have (${missing.slice(0, 3).join(', ')}${missing.length > 3 ? ', …' : ''}), left out of its ${frame.slot} column.`);
         varChanges.push({ name: column, column: { kind: 'booleans', values } });
       }
     }
@@ -1219,11 +1501,15 @@ export async function planAnnDataCopy({ choice, valueOf, target: stored, session
     validateRecord('Provenance', provenance, 'provenance');
     if (geneSets.writes.size > 0) cellucid[GENE_SETS_KEY] = { ...(currentSets ?? {}), ...Object.fromEntries(geneSets.writes) };
     if (computed.record !== null) cellucid[COMPUTED_KEY] = computed.record;
+    if (analyses.record !== null) cellucid[ANALYSES_KEY] = analyses.record;
     cellucid[HISTORY_APPLIED_KEY] = JSON.stringify([...applied, provenance]);
   }
   const changes = { obs, var: varChanges };
-  if (target.genes?.modality != null) changes.varModality = target.genes.modality;
-  const uns = await colorChanges(target, labels, written, columnColors.recolor);
+  if (frame !== null) {
+    changes.varAxis = frame.varAxis;
+    if (frame.modality !== null) changes.varModality = frame.modality;
+  }
+  const uns = { ...await colorChanges(target, labels, written, columnColors.recolor), ...analyses.uns };
   if (Object.keys(uns).length > 0) changes.uns = uns;
   if (Object.keys(cellucid).length > 0) changes.cellucid = cellucid;
   return { plan, changes, provenance, leftOut, computed: { written: computed.written, left: computed.left } };

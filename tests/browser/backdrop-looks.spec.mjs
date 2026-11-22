@@ -10,6 +10,10 @@
  * - With reduced motion the look appears without a fade and ambient motion
  *   cannot start; without it, ambient motion runs at no more than 30 Hz and
  *   stops when switched off.
+ * - A look fading in changes the layer under the highlights: while it fades,
+ *   a pulse draws its panes whole every frame instead of over what they keep
+ *   (`rendering/pulse-layer-cache.js`, `pulse-sample-mask.js`), and draws
+ *   over it again once the look has faded in.
  * - A session carries a look out and back.
  * - Figure export redraws the look under the points, in PNG and in SVG.
  */
@@ -278,6 +282,55 @@ test('every pane of a grid draws the look, and the grid goes quiet', async ({ pa
     () => window._cellucidViewer.getBackdropLookDiagnostics().jobsQueued,
   )).toBe(0);
   await expect.poll(() => sceneQuietness(page)).toBe('quiet');
+  expect(productErrors).toEqual([]);
+});
+
+test('while a look fades in, a pulse draws its panes whole every frame, and draws over what they keep once the look has faded in', async ({ page }) => {
+  const productErrors = observeProductErrors(page);
+  await openFixture(page);
+  // Every tenth cell highlighted, as a person who names them does: the rings pulse.
+  await page.evaluate(async () => {
+    const { getActions } = await import('/assets/js/app/actions/index.js');
+    await getActions().dispatch('highlight.cells', { cells: Array.from({ length: 300 }, (_, i) => i * 10), label: 'pulse' });
+  });
+  // Only the pulse is left once its frames draw over what the panes keep: a kept base reused (single-sampled),
+  // or only the samples under the rings drawn again (antialiased; `rendering/pulse-sample-mask.js`).
+  await expect.poll(() => page.evaluate(() => new Promise(resolve => {
+    const kept = stats => stats.basesReused + stats.panesMasked;
+    const start = kept(window._cellucidViewer.getPulseLayerStats());
+    requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(() => (
+      resolve(kept(window._cellucidViewer.getPulseLayerStats()) > start)
+    ))));
+  })), { timeout: 60_000 }).toBe(true);
+
+  // The look chosen; then, frame by frame, how far its fade is and how the pulse drew.
+  const frames = await page.evaluate(async () => {
+    const { getActions } = await import('/assets/js/app/actions/index.js');
+    const viewer = window._cellucidViewer;
+    const kept = stats => stats.basesReused + stats.panesMasked;
+    await getActions().dispatch('setting.set', { setting: 'background-select', value: 'abyss' });
+    const seen = [];
+    let done;
+    const sampled = new Promise(resolve => { done = resolve; });
+    const sample = () => {
+      const look = viewer.getBackdropLookDiagnostics();
+      seen.push({ ready: look.families.abyss?.ready === true, opacity: look.opacity, kept: kept(viewer.getPulseLayerStats()) });
+      const faded = seen.findIndex(frame => frame.opacity === 1);
+      // Until the pulse draws over what the panes keep again, after the fade.
+      if (faded >= 0 && seen.at(-1).kept > seen[faded].kept) done(seen);
+      else requestAnimationFrame(sample);
+    };
+    requestAnimationFrame(sample);
+    return sampled;
+  });
+  const ready = frames.findIndex(frame => frame.ready);
+  const faded = frames.findIndex(frame => frame.opacity === 1);
+  expect(ready, 'the look\'s bake lands').toBeGreaterThanOrEqual(0);
+  expect(faded, 'the look fades in').toBeGreaterThan(ready);
+  // From the frame its bake landed in to the frame its fade ended in, every pane was drawn whole.
+  const fading = frames.slice(ready, faded + 1);
+  expect(fading.at(-1).kept, JSON.stringify(fading)).toBe(fading[0].kept);
+  expect(frames.at(-1).kept).toBeGreaterThan(frames[faded].kept);
   expect(productErrors).toEqual([]);
 });
 

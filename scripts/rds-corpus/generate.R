@@ -11,6 +11,7 @@
 args <- commandArgs(TRUE)
 out <- args[1]
 set <- args[2]
+here <- dirname(normalizePath(sub("^--file=", "", grep("^--file=", commandArgs(FALSE), value = TRUE)[1])))
 dir.create(out, recursive = TRUE, showWarnings = FALSE)
 suppressPackageStartupMessages({
   library(Matrix)
@@ -86,8 +87,8 @@ seurat_expected <- function(file, seu, extra = list()) {
   md <- seu[[]]
   obs <- lapply(md, column_json)
   if (!"active_ident" %in% names(md)) obs$active_ident <- column_json(Idents(seu))
-  embeddings <- lapply(Reductions(seu), function(r) num(Embeddings(seu, r)))
-  names(embeddings) <- paste0("X_", Reductions(seu))
+  reductions <- Reductions(seu)
+  embeddings <- setNames(lapply(reductions, function(r) num(Embeddings(seu, r))), sprintf("X_%s", reductions))
   mods <- lapply(assays, function(a) {
     layer <- function(which) {
       if (packageVersion("SeuratObject") >= "5.0.0") {
@@ -114,6 +115,16 @@ seurat_expected <- function(file, seu, extra = list()) {
     modalities = mods,
     uns = if (!is.null(seu@misc$cellucid)) list(cellucid = seu@misc$cellucid) else NULL
   ), extra))
+}
+
+# A SummarizedExperiment of one counts assay, as the transcoder presents it:
+# its one experiment the modality `main`, no embedding, no graph.
+se_expected <- function(file, se) {
+  none <- setNames(list(), character(0))
+  record(file, list(file = file, outcome = "open", kind = "SummarizedExperiment", nObs = ncol(se), obsNames = I(colnames(se)),
+                    obs = c(none, lapply(as.data.frame(SummarizedExperiment::colData(se)), column_json)), obsm = none, obsp = none,
+                    modalities = list(list(name = "main", varNames = I(rownames(se)),
+                                           X = matrix_json(SummarizedExperiment::assay(se, "counts")), counts = NULL))))
 }
 
 # ---------------------------------------------------------------------------
@@ -200,10 +211,10 @@ if (set == "so5") {
   saveRDS(v3, file.path(out, "seurat5_assayv3.rds"))
   seurat_expected("seurat5_assayv3.rds", v3)
 
-  # No embedding: refused.
+  # No embedding: opens with an empty obsm.
   bare <- CreateSeuratObject(counts = counts)
   saveRDS(bare, file.path(out, "seurat5_noembedding.rds"))
-  refusal("seurat5_noembedding.rds", "no-embedding")
+  seurat_expected("seurat5_noembedding.rds", bare)
 
   # A layer kept outside the file (a BPCells matrix folder): refused.
   # The class as BPCells defines it, without BPCells installed: its package
@@ -239,11 +250,17 @@ if (set == "so5") {
   colPair(sce, "knn") <- SelfHits(from = rep(seq_len(n_cells), each = 2), to = c(rbind(c(2:n_cells, 1), c(3:n_cells, 1, 2))),
                                  nnode = n_cells, value = runif(n_cells * 2))
   metadata(sce)$cellucid <- list(schema = 1L, id = "corpus-sce")
+  # The obsm key Cellucid reads a reducedDim as: scanpy's for the names scater
+  # gives (the shared tests/fixtures/reduced-dim-names.json), else X_<name>;
+  # of two read as one key, the first.
+  scater <- unlist(read_json(file.path(here, "..", "..", "tests", "fixtures", "reduced-dim-names.json"))$names)
   sce_expected <- function(file, sce) {
     cd <- as.data.frame(colData(sce))
     obs <- lapply(cd, column_json)
-    obsm <- lapply(reducedDimNames(sce), function(r) num(reducedDim(sce, r)))
-    names(obsm) <- paste0("X_", reducedDimNames(sce))
+    reduced <- reducedDimNames(sce)
+    keys <- ifelse(reduced %in% scater, names(scater)[match(reduced, scater)], paste0("X_", reduced))
+    obsm <- lapply(reduced[!duplicated(keys)], function(r) num(reducedDim(sce, r)))
+    names(obsm) <- keys[!duplicated(keys)]
     xname <- if ("logcounts" %in% assayNames(sce)) "logcounts" else "counts"
     mods <- list(list(name = if (is.null(mainExpName(sce))) "main" else mainExpName(sce), varNames = I(rownames(sce)),
                       X = matrix_json(assay(sce, xname)),
@@ -264,12 +281,16 @@ if (set == "so5") {
 
   dense <- SingleCellExperiment(assays = list(logcounts = as.matrix(logc)), colData = DataFrame(cell_metadata(n_cells)))
   reducedDim(dense, "UMAP") <- matrix(rnorm(n_cells * 2), n_cells, 2)
+  # scater's third name, and a umap read as the key UMAP already is (not read).
+  reducedDim(dense, "TSNE") <- matrix(rnorm(n_cells * 2), n_cells, 2)
+  reducedDim(dense, "umap") <- matrix(rnorm(n_cells * 2), n_cells, 2)
   saveRDS(dense, file.path(out, "sce_dense.rds"))
   sce_expected("sce_dense.rds", dense)
 
+  # A SummarizedExperiment: no reducedDims slot, so no embedding; it opens with an empty obsm.
   se <- SummarizedExperiment::SummarizedExperiment(assays = list(counts = counts))
   saveRDS(se, file.path(out, "se.rds"))
-  refusal("se.rds", "no-embedding")
+  se_expected("se.rds", se)
 
   # A save() file with two single-cell objects and a data frame: the choice.
   df <- data.frame(a = 1:3)

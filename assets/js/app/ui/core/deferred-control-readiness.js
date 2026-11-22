@@ -42,7 +42,7 @@
  * instead of revealing an empty one.
  */
 
-import { setControlAvailability } from './control-availability.js';
+import { setControlAvailability } from '../../utils/control-availability.js';
 
 /**
  * Controls the bootstrap wires only after it has blocked on something.

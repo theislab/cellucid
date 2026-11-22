@@ -18,7 +18,6 @@ import {
   planStoreSegments,
   requireStoreSegments,
   splitRangesBySegment,
-  unchangedSegments,
 } from '../assets/js/rendering/high-perf/point-store-segments.js';
 import { MAX_VERTICES_PER_DRAW, deleteGlObject, isGlObjectAlive } from '../assets/js/rendering/gl-utils.js';
 
@@ -104,13 +103,12 @@ test('the default segment is the point draw split, and a store of up to one segm
 });
 
 test('growing a store keeps every full segment (append)', () => {
-  assert.equal(unchangedSegments(10, 25, 4), 2);
-  assert.equal(unchangedSegments(8, 25, 4), 2);
-  assert.equal(unchangedSegments(0, 5, 4), 0);
-  const before = planStoreSegments(10, 4);
-  const after = planStoreSegments(25, 4);
-  for (let index = 0; index < unchangedSegments(10, 25, 4); index++) assert.deepEqual(after[index], before[index]);
-  assert.throws(() => unchangedSegments(5, 4, 4), RangeError);
+  for (const [from, to] of [[10, 25], [8, 25], [0, 5]]) {
+    const before = planStoreSegments(from, 4);
+    const after = planStoreSegments(to, 4);
+    const full = before.filter(segment => segment.count === 4);
+    assert.deepEqual(after.slice(0, full.length), full, `${from} → ${to}: the full segments stay`);
+  }
 });
 
 test('a slot range split at segment boundaries visits the same slots in order', () => {

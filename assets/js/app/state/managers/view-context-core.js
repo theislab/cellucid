@@ -707,15 +707,6 @@ export const viewContextCoreMethods = {
   },
 
   /** @this {import('../core/data-state.js').DataState} */
-  createViewFromActive(viewId) {
-    return viewContextCoreMethods.createViewFromSource.call(
-      this,
-      String(this.activeViewId),
-      viewId
-    );
-  },
-
-  /** @this {import('../core/data-state.js').DataState} */
   applySnapshotConfigToView(viewId, config) {
     if (
       typeof viewId !== 'string' ||

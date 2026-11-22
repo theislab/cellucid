@@ -1,7 +1,7 @@
 /**
  * A neighbor graph (`obsp`) read line by line: the one way every graph
  * reaches its edges (`connectivity-edges.js` `connectivityEdgesFromLines`)
- * and, gathered, the reader's matrix (`AnnDataReader.getConnectivities`).
+ * and a computation's rows (`reader/compute-reads.js` `fillGraph`).
  *
  * A line is a row of a CSR matrix or a column of a CSC one (a symmetric
  * matrix is its own transpose). The lines arrive in slabs of about
@@ -24,10 +24,8 @@
  *   never held whole beside its edges;
  * - `placedGraphLines`, `readPlacedGraphRows`: a MuData modality's graph
  *   placed on the store's cells, read in its own rows;
- * - `readInducedGraph`: a subsample's induced subgraph held (the reader's
- *   matrix of a subsample);
- * - `heldGraphLines`: a graph already in memory (a dense subsample's induced
- *   subgraph, a view that computed one), one slab.
+ * - `readInducedDenseGraph`, `heldGraphLines`: a dense graph's induced
+ *   subgraph, held, and its lines as one slab.
  *
  * `readGraphRows` reads some lines only (the k-NN tool's frontier, by
  * row): their pointers and entries, through the chunks that hold them, or
@@ -42,12 +40,12 @@
 
 import { isAnnDataMatrixDataKind } from '../anndata-value-kinds.js';
 import { connectivityEdgeBytes, denseConnectivitySlab } from '../connectivity-edges.js';
-import { allocateTypedArray } from '../sparse-column-index.js';
+import { allocateTypedArray } from '../../utils/large-arrays.js';
 import { AnnDataFormatError, elementBytes, encodingType, requireMapping, shapeOf, validateArrayEncoding, valueKind } from './elements.js';
 import { checkPointers, sparseContract } from './sparse.js';
 import { SLAB_BYTES, asNumbers, axisPositionWriter, readConvertedRange, readIntegers, readNumbers, readRowSlabs, readStored } from './values.js';
 import { CellRows, KeptPositions, gatheredArray, keptEntries, readKeptRowPointers } from './views/cell-subset.js';
-import { isArrayNode, isGroup } from '../../formats/store.js';
+import { isGroup } from '../../formats/store.js';
 import { orderByKey } from '../../utils/radix-order.js';
 import { formatCountOf } from '../../utils/format-units.js';
 import { yieldToMacrotask } from '../../utils/yield-macrotask.js';
@@ -106,7 +104,7 @@ export async function graphLinesOn(graph, rows, nRows, { format, readOptions = {
   const induced = { mergeGapBytes, roundTripBytes, readOptions, chunks, choose, inFlightEntries };
   if (rows !== null && graph.kind === 'sparse') return inducedGraphLines(graph.node, rows, { ...induced, onShare });
   if (rows !== null) {
-    const { share, ...held } = await readInducedGraph(graph.node, rows, induced);
+    const { share, ...held } = await readInducedDenseGraph(graph.node, rows, induced);
     onShare(share);
     return heldGraphLines(held);
   }
@@ -222,7 +220,7 @@ export async function denseGraphLines(array, nCells, readOptions = {}) {
  * @param {ArrayLike<number>} rows - Stored rows, in open order, distinct
  * @returns {{rows: Uint32Array, lines: Uint32Array|null}}
  */
-export function storedRowOrder(rows) {
+function storedRowOrder(rows) {
   const kept = rows instanceof Uint32Array ? rows : Uint32Array.from(rows);
   let ascending = true;
   for (let i = 1; ascending && i < kept.length; i++) ascending = kept[i] > kept[i - 1];
@@ -787,121 +785,45 @@ export async function readPlacedGraphRows(graph, cells, { mergeGapBytes, readOpt
 }
 
 /**
- * The induced subgraph of an `obsp` graph on the open cells, held: what
- * `AnnDataReader.getConnectivities` answers for a subsample. A sparse graph
- * is its induced lines (`inducedGraphLines`, read by the same plan as its
- * edges) gathered in open order (`{format, shape, indptr, indices, data}`,
- * each row's entries in the column order stored, renumbered); a dense one
- * is read by its open rows, then its open columns taken. `share`: how much
- * of the open cells' graph the subgraph keeps (`{kept, of}`: its stored
- * entries between two open cells of those of the open rows).
+ * The induced subgraph of a dense `obsp` graph (small by nature) on the open
+ * cells, held: its open rows read, then its open columns taken, `k × k` in
+ * open order. `share`: how much of the open cells' graph the subgraph keeps
+ * (`{kept, of}`: its non-zero entries between two open cells of those of the
+ * open rows).
  *
- * @param {Object} graph - The stored graph (a `csr_matrix`/`csc_matrix` group, a placed graph, or a dense array)
+ * @param {Object} graph - The stored dense `n × n` array
  * @param {import('./views/cell-subset.js').CellRows} rows
- * @param {Object} options - As `inducedGraphLines`
- * @returns {Promise<{format: 'csr'|'csc'|'dense', shape: number[], data: any, indices?: Int32Array, indptr?: Int32Array|Float64Array,
- *   share: {kept: number, of: number}}>}
+ * @param {{mergeGapBytes: () => number, readOptions?: Object, chunks?: Object|null}} options
+ * @returns {Promise<{shape: number[], data: Float32Array|Float64Array, share: {kept: number, of: number}}>}
  */
-export async function readInducedGraph(graph, rows, options) {
+async function readInducedDenseGraph(graph, rows, { mergeGapBytes, readOptions = {}, chunks = null }) {
   const k = rows.count;
   const n = rows.nOriginal;
-  const { mergeGapBytes, readOptions = {}, chunks = null } = options;
-  if (isArrayNode(graph)) {
-    const block = await gatheredArray(graph, rows.runs(), { mergeGapBytes, chunks }).read([[0, k], [0, n]], readOptions);
-    const data = allocateTypedArray(block.constructor, k * k, 'Kept cells graph');
-    let kept = 0;
-    let of = 0;
-    for (let i = 0; i < k; i++) {
-      for (let c = 0; c < n; c++) if (block[i * n + c] !== 0) of++;
-      for (let j = 0; j < k; j++) {
-        data[i * k + j] = block[i * n + rows.kept[j]];
-        if (data[i * k + j] !== 0) kept++;
-      }
-    }
-    return { format: 'dense', shape: [k, k], data, share: { kept, of } };
-  }
-  let share = null;
-  const lines = await inducedGraphLines(graph, rows, { ...options, onShare: value => { share = value; } });
-  // Slabs held until every line's count is known (the subgraph is held whole anyway).
-  const held = [];
-  const counts = allocateTypedArray(Float64Array, k + 1, 'Kept cells graph indptr');
-  let DataType = null;
-  // Line (and column) `i` is open cell `placed[i]` (`relabel`), else `i`.
-  const placed = lines.relabel?.positions ?? null;
-  for await (const slab of lines.slabs) {
-    held.push(slab);
-    DataType ??= slab.data.constructor;
-    for (let line = slab.start; line < slab.end; line++) {
-      counts[(placed === null ? line : placed[line]) + 1] = slab.pointers[line - slab.start + 1] - slab.pointers[line - slab.start];
+  const block = await gatheredArray(graph, rows.runs(), { mergeGapBytes, chunks }).read([[0, k], [0, n]], readOptions);
+  const data = allocateTypedArray(block.constructor, k * k, 'Kept cells graph');
+  let kept = 0;
+  let of = 0;
+  for (let i = 0; i < k; i++) {
+    for (let c = 0; c < n; c++) if (block[i * n + c] !== 0) of++;
+    for (let j = 0; j < k; j++) {
+      data[i * k + j] = block[i * n + rows.kept[j]];
+      if (data[i * k + j] !== 0) kept++;
     }
   }
-  for (let i = 0; i < k; i++) counts[i + 1] += counts[i];
-  const total = counts[k];
-  const indptr = allocateTypedArray(lines.nnz <= 0x7fffffff ? Int32Array : Float64Array, k + 1, 'Kept cells graph indptr');
-  for (let i = 0; i <= k; i++) indptr[i] = counts[i];
-  const indices = allocateTypedArray(Int32Array, total, 'Kept cells graph indices');
-  const data = allocateTypedArray(DataType ?? (float32Weights(graph.get('data')) ? Float32Array : Float64Array), total, 'Kept cells graph values');
-  for (const slab of held) {
-    for (let line = slab.start; line < slab.end; line++) {
-      const i = line - slab.start;
-      const at = counts[placed === null ? line : placed[line]];
-      for (let e = slab.pointers[i]; e < slab.pointers[i + 1]; e++) indices[at + e - slab.pointers[i]] = placed === null ? slab.indices[e] : placed[slab.indices[e]];
-      data.set(slab.data.subarray(slab.pointers[i], slab.pointers[i + 1]), at);
-    }
-  }
-  return { format: lines.format, shape: [k, k], data, indices, indptr, share };
+  return { shape: [k, k], data, share: { kept, of } };
 }
 
 /**
- * The lines of a graph already held in memory (`{format, shape, indptr,
- * indices, data}`, or `{format: 'dense', shape, data}`), as one slab.
+ * The lines of a dense graph held in memory (`{shape, data}`: a dense
+ * subsample's induced subgraph), as one slab.
  *
- * @param {Object} graph
+ * @param {{shape: number[], data: Float32Array|Float64Array}} graph
  * @returns {GraphLines}
  */
-export function heldGraphLines(graph) {
-  if (graph.format === 'dense') {
-    const nCells = graph.shape[0];
-    const slab = denseConnectivitySlab(graph.data, 0, nCells, nCells);
-    return { format: 'dense', shape: graph.shape, nnz: slab.indices.length, float32: graph.data instanceof Float32Array, slabs: [slab][Symbol.iterator]() };
-  }
-  const lines = graph.format === 'csr' ? graph.shape[0] : graph.shape[1];
-  return {
-    format: graph.format,
-    shape: graph.shape,
-    nnz: graph.indices.length,
-    float32: graph.data instanceof Float32Array,
-    pointers: graph.indptr,
-    slabs: [{ start: 0, end: lines, pointers: graph.indptr, indices: graph.indices, data: graph.data }][Symbol.iterator](),
-  };
-}
-
-/**
- * A sparse graph's lines gathered into one matrix, as stored (`{format,
- * shape, indptr, indices, data}`): what `AnnDataReader.getConnectivities`
- * answers.
- *
- * @param {GraphLines} lines - Of a sparse graph (`sparseGraphLines`)
- * @param {string} label
- * @returns {Promise<{format: 'csr'|'csc', shape: number[], indptr: ArrayLike<number>, indices: Int32Array, data: ArrayLike<number>}>}
- */
-export async function gatheredGraph(lines, label) {
-  let indices = null;
-  let data = null;
-  for await (const slab of lines.slabs) {
-    const at = lines.pointers[slab.start];
-    indices ??= allocateTypedArray(Int32Array, lines.nnz, `${label} index`);
-    data ??= allocateTypedArray(slab.data.constructor, lines.nnz, `${label} data`);
-    indices.set(slab.indices, at);
-    data.set(slab.data, at);
-  }
-  return {
-    format: lines.format,
-    shape: lines.shape,
-    indptr: lines.pointers,
-    indices: indices ?? new Int32Array(0),
-    data: data ?? new Float32Array(0),
-  };
+export function heldGraphLines({ shape, data }) {
+  const nCells = shape[0];
+  const slab = denseConnectivitySlab(data, 0, nCells, nCells);
+  return { format: 'dense', shape, nnz: slab.indices.length, float32: data instanceof Float32Array, slabs: [slab][Symbol.iterator]() };
 }
 
 /**

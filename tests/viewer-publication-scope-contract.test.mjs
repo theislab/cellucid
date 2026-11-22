@@ -1,33 +1,43 @@
 /**
- * What a viewer publication touches is what it changed.
- *
- * - Another dataset: a built smoke volume is a function of one dataset's
- *   positions, colors and visibility (`captureSmokeInputs` keeps the
- *   positions and copies of the colors, alpha and outlier quantiles to
- *   answer an identical rebuild without GPU work). The viewer drops it
- *   (`clearVolume`) in the same publication, so a 2M-cell dataset's ~10 MB of
- *   copies, its positions and its 3D textures do not stay resident until
- *   smoke is built again.
- * - A live filter publication that moved no cell across the visible
- *   boundary (`updateAlphas` returned false) keeps the vector field's spawn
- *   table: rebuilding it respawned every particle and cleared the trails, as
- *   the kept-view path already did not.
+ * What a live visibility publication touches is what it changed: a filter
+ * publication that moves no cell across the visible boundary (the renderer's
+ * alpha generation does not move) keeps the vector field's spawn table, so
+ * its particles and trails stay; one that hides or shows a cell rebuilds it,
+ * once.
  */
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
-const viewer = readFileSync(new URL('../assets/js/rendering/viewer.js', import.meta.url), 'utf8');
+import { VelocityOverlay } from '../assets/js/rendering/overlays/velocity/velocity-overlay.js';
+import { viewerInNode } from './helpers/viewer-in-node.mjs';
 
-function publicMethod(name) {
-  const start = viewer.indexOf(`\n    ${name}(`);
-  assert.ok(start > 0, name);
-  return viewer.slice(start, viewer.indexOf('\n    },\n', start));
-}
+test('the live view respawns vector field particles only when visibility moved', async t => {
+  const respawned = [];
+  const markVisibilityDirty = VelocityOverlay.prototype.markVisibilityDirty;
+  VelocityOverlay.prototype.markVisibilityDirty = function (viewId) {
+    respawned.push(viewId);
+    return markVisibilityDirty.call(this, viewId);
+  };
+  t.after(() => { VelocityOverlay.prototype.markVisibilityDirty = markVisibilityDirty; });
+  const harness = await viewerInNode(t);
+  const { viewer } = harness;
+  const { transparency } = harness.publishCells(64, 3);
+  viewer.setVectorFieldOverlayEnabled(true);
+  viewer.start();
+  harness.frame();
 
-test('the live view respawns vector field particles only when visibility moved', () => {
-  const body = publicMethod('updateTransparency');
-  assert.match(body, /alphaGenerationMoved = hpRenderer\.updateAlphas\(alphaArray\)/);
-  assert.match(body, /if \(alphaGenerationMoved && vectorFieldOverlay\?\.enabled\) \{\s*vectorFieldOverlay\.markVisibilityDirty\(LIVE_VIEW_ID\);/);
-  assert.equal((body.match(/markVisibilityDirty/g) ?? []).length, 1);
+  // The same visibility again, as a filter interaction that moved no cell publishes it.
+  viewer.updateTransparency(new Uint8Array(transparency));
+  assert.deepEqual(respawned, [], 'an unmoved visibility keeps the particles');
+  // A cell hidden: its particles must not spawn there.
+  const oneHidden = new Uint8Array(transparency);
+  oneHidden[5] = 0;
+  viewer.updateTransparency(oneHidden);
+  assert.deepEqual(respawned, ['live'], 'a moved visibility rebuilds the spawn table once');
+  viewer.updateTransparency(new Uint8Array(oneHidden));
+  assert.deepEqual(respawned, ['live']);
+  // With the overlay off nothing is rebuilt.
+  viewer.setVectorFieldOverlayEnabled(false);
+  viewer.updateTransparency(new Uint8Array(transparency));
+  assert.deepEqual(respawned, ['live']);
 });

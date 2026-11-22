@@ -17,20 +17,17 @@
 
 import { BasePlot, COMMON_HOVER_STYLE, createMinimalPlotly, getPlotlyConfig } from './plot-base.js';
 import { PlotHelpers } from '../core/plugin-contract.js';
-import {
-  PLOTLY_2D_SCATTER_TRACE_TYPE,
-  getHeatmapTraceType
-} from './plotly-loader.js';
 import { finiteNumbers, mean, std } from '../shared/number-utils.js';
 import { selectSorted } from '../operations/math-utils.js';
 import { applyLegendPosition } from '../shared/legend-utils.js';
 import { getPlotTheme } from '../shared/plot-theme.js';
 import { escapeHtml } from '../../utils/dom-utils.js';
-import { isPlotlyPrecomputable, plotlyBoxSummary, sortLikePlotly } from './plotly-box-statistics.js';
-import { POINT_LAYER } from './point-layer.js';
+import { plotlyBoxPointRecords } from './plotly-box-statistics.js';
+import { POINT_LAYER, plottedWithPoints } from './point-layer.js';
 import { fitToSize } from './size-fit.js';
 import { textHeight, textWidth } from './text-measure.js';
 import { bytesOfHex } from '../../../utils/hex-color.js';
+import { isCancellation } from '../../../utils/abort.js';
 
 /** A horizontal legend entry: its marker, and the room after its text, in px. */
 const LEGEND_ENTRY_CHROME = 46;
@@ -120,8 +117,10 @@ export class PlotFactory {
     let figure;
     try {
       const Plotly = await createMinimalPlotly();
-      figure = await Plotly.newPlot(container, traces, layout, config);
+      figure = await plottedWithPoints(container, () => Plotly.newPlot(container, traces, layout, config));
     } catch (err) {
+      // A cancellation (the page left while Plotly loaded) is no failure: it is passed on as it is.
+      if (isCancellation(err)) throw err;
       console.error(`[${definition.id}] Render error:`, err);
       throw new Error(`Failed to render ${definition.name}: ${err.message}`);
     }
@@ -174,10 +173,10 @@ export class PlotFactory {
         throw new Error('Plotly.purge is required when the trace type changes');
       }
       Plotly.purge(figure);
-      return Plotly.newPlot(figure, traces, layout, config);
+      return plottedWithPoints(figure, () => Plotly.newPlot(figure, traces, layout, config));
     }
 
-    return Plotly.react(figure, traces, layout, config);
+    return plottedWithPoints(figure, () => Plotly.react(figure, traces, layout, config));
   }
 
   // ===========================================================================
@@ -420,11 +419,21 @@ export class PlotFactory {
   }
 
   /**
-   * `count` indices spread evenly across `length`, first and last included.
+   * The categories of an axis of `length` to label when `count` labels fit
+   * along it: as many as can be kept, at most `count`, first and last
+   * included, evenly spread, and no two closer than the spacing `count`
+   * labels take (`length / count` categories: the axis's width over the
+   * labels that fit it, in category bands).
    *
-   * Stepping from zero would leave the far end of the axis unlabeled, and
-   * appending the last index to a stepped run puts two labels next to each
-   * other at exactly the spacing the step was chosen to avoid.
+   * The gaps are whole categories, so they are a whole step at least that
+   * spacing: a fractional step rounded would leave gaps of one category
+   * between some pairs (50 categories with room for 28 labels: a step of
+   * 1.81 rounds to gaps of 1 and 2), and those labels, half as far apart as
+   * the room each needs, overlap. With that step the first and last are kept
+   * and the others spread between them, every gap that step or one more.
+   * Stepping from zero alone would leave the far end of the axis unlabeled,
+   * and appending the last index to a stepped run puts two labels next to
+   * each other.
    *
    * A request for a single index cannot include both ends, so it answers with
    * the first and nothing else. `fitCategoricalTickLabels` never asks for fewer
@@ -438,11 +447,11 @@ export class PlotFactory {
   static spreadTickIndices(length, count) {
     if (count <= 1) return [0];
     if (count >= length) return Array.from({ length }, (_, index) => index);
-    const indices = [];
-    for (let i = 0; i < count; i++) {
-      indices.push(Math.round((i * (length - 1)) / (count - 1)));
-    }
-    return [...new Set(indices)];
+    const step = Math.ceil(length / count);
+    const kept = Math.floor((length - 1) / step) + 1;
+    const indices = new Array(kept);
+    for (let i = 0; i < kept; i++) indices[i] = Math.round((i * (length - 1)) / (kept - 1));
+    return indices;
   }
 
   /**
@@ -525,31 +534,42 @@ export class PlotFactory {
   }
 
   /**
-   * Build a distribution trace (boxplot, violin) with common options
+   * Build a distribution trace (box, violin) from its page's precomputed box
+   * calc.
+   *
+   * Plotly is handed the calcdata entry its raw-value box calc would build from
+   * the values (`_precomputedBox`; plotly-box-statistics.js and the header of
+   * assets/external/plotly.min.js), so its calc never runs over the values in
+   * the draw's task: the same box, whiskers, notches, mean, hover rows and
+   * autorange for every option, with the records of only the points drawn. A
+   * violin also carries the density Plotly would sum at its grid
+   * (`_precomputedKDE`, plotly-violin-density.js). The values ride as one array
+   * in Plotly's own order, at the page's name stated once (`x0`/`y0`), which
+   * is what the bundle checks the entry against.
    *
    * @param {Object} config - Configuration
    * @param {string} config.type - Plotly trace type ('box', 'violin')
    * @param {Object} config.pd - Page data
    * @param {string} config.color - Page color
    * @param {Object} config.options - Plot options
-   * @param {import('./plotly-box-statistics.js').PlotlyBoxSummary|null} [config.boxSummary]
-   *   The page's box statistics and drawn points, already computed for these
-   *   options (by an analysis worker for a large page); computed here when null
-   * @param {{sorted: Float64Array, kde: Object|null}|null} [config.violinInput]
-   *   A violin's values in Plotly's sort order and its precomputed density
-   *   (plotly-violin-density.js); Plotly sorts and sums them itself when null
-   * @returns {Object|null} Plotly trace object or null if empty
+   * @param {import('./plotly-box-statistics.js').PlotlyBoxCalc} config.boxCalc -
+   *   The page's finite values in Plotly's order and the entry its box calc
+   *   builds from them
+   * @param {{bandwidth: number, count: number, t: Float64Array, v: Float64Array}|null} [config.kde] -
+   *   A violin's density at its grid, with the bandwidth and sample size it is
+   *   for (null for a violin of one value)
+   * @returns {Object} Plotly trace object
    */
-  static buildDistributionTrace({ type, pd, color, options, boxSummary = null, violinInput = null }) {
+  static buildDistributionTrace({ type, pd, color, options, boxCalc, kde = null }) {
     const {
       orientation = 'vertical',
       showPoints = 'outliers',
       jitter = 30,
       markerSize = 4
     } = options;
-
-    const numericValues = finiteNumbers(pd.values);
-    if (numericValues.length === 0) return null;
+    if (!(boxCalc?.sorted instanceof Float64Array) || boxCalc.sorted.length === 0) {
+      throw new TypeError('A box or violin trace is built from its page\'s box calc');
+    }
 
     const isVertical = orientation === 'vertical';
     const jitterValue = showPoints === 'all' ? jitter / 100 : 0;
@@ -557,35 +577,19 @@ export class PlotFactory {
     // Page names are user/session supplied. Plotly parses its HTML subset in the
     // legend name and in category axis tick labels, so escape before display.
     const safePageName = escapeHtml(pd.pageName);
-
-    // When a box draws points, Plotly is given the box statistics and only the
-    // points it draws instead of every value: its per-value box calc is most of
-    // a large page's render time, and the precomputed calcdata draws the same
-    // box (see plotly-box-statistics.js). Plotly's precomputed mode differs
-    // from its raw-value mode in two places, so those boxes are still computed
-    // by Plotly from the values, as is every violin: without points it reports
-    // the fences as the minimum and maximum, and with notches it widens the
-    // minimum and maximum to the notch. A box whose rounding put the median
-    // outside the quartiles is refused by precomputed mode altogether.
-    let boxStatistics = null;
-    if (type === 'box' && showPoints !== 'none' && !options.notched) {
-      const statistics = boxSummary ?? plotlyBoxSummary(numericValues, showPoints);
-      if (isPlotlyPrecomputable(statistics)) boxStatistics = statistics;
-    }
     const valueAxis = isVertical ? 'y' : 'x';
     const positionAxis = isVertical ? 'x' : 'y';
 
-    // A box or violin sits at its page name on the category axis. A raw-value
-    // trace states that once (`x0`/`y0`) rather than as a position array
-    // repeating the name for every value: Plotly fills the same positions
-    // from it and types the axis from the same name, without a per-value
-    // string array or its per-value category lookup.
     const trace = {
       type,
       name: safePageName,
-      ...(boxStatistics === null
-        ? { [`${positionAxis}0`]: safePageName }
-        : { [positionAxis]: [safePageName] }),
+      [`${positionAxis}0`]: safePageName,
+      [valueAxis]: boxCalc.sorted,
+      _precomputedBox: {
+        sorted: boxCalc.sorted,
+        box: boxCalc.box,
+        pts: plotlyBoxPointRecords(boxCalc, showPoints)
+      },
       marker: {
         color,
         size: markerSize,
@@ -597,36 +601,7 @@ export class PlotFactory {
       hoverinfo: 'y+name',
       hoverlabel: COMMON_HOVER_STYLE
     };
-
-    if (violinInput !== null) {
-      // The same values in the order Plotly's calc sorts them, with the
-      // density it would sum for them (read back by the vendored makeKDE).
-      trace[valueAxis] = violinInput.sorted;
-      if (violinInput.kde !== null) trace._precomputedKDE = violinInput.kde;
-      // And the calcdata entry its box calc would build from them, which the
-      // vendored violin calc then takes instead of a record per value. With
-      // all points shown the points are the sorted values themselves, which
-      // the point layer reads as they are (no record per value).
-      const { pts, ...box } = violinInput.box;
-      trace._precomputedViolin = {
-        sorted: violinInput.sorted,
-        box,
-        // Plotly writes drawing state onto its point records: each trace
-        // gets its own.
-        pts: showPoints === 'outliers' ? pts.map(({ v, i }) => ({ v, i })) : []
-      };
-    } else if (boxStatistics === null) {
-      // Plotly's raw-value calc sorts the values through a comparator; handed
-      // them already in its own order (sortLikePlotly, linear time) that sort
-      // is one pass, and the statistics and drawn points are the same. A
-      // notched box concatenates its values, so they go as a plain array.
-      trace[valueAxis] = Array.from(sortLikePlotly(numericValues));
-    } else {
-      // Points ride as one row per box. An empty row would read as a 1-D
-      // array and hide the box, so a box with nothing to draw sends none.
-      const { points } = boxStatistics;
-      if (points.length > 0) trace[valueAxis] = [points];
-    }
+    if (kde !== null) trace._precomputedKDE = kde;
 
     if (!isVertical) {
       trace.orientation = 'h';
@@ -640,16 +615,6 @@ export class PlotFactory {
 
     // Box-specific options
     if (type === 'box') {
-      if (boxStatistics !== null) {
-        trace.q1 = [boxStatistics.q1];
-        trace.median = [boxStatistics.median];
-        trace.q3 = [boxStatistics.q3];
-        trace.lowerfence = [boxStatistics.lowerfence];
-        trace.upperfence = [boxStatistics.upperfence];
-        trace.mean = [boxStatistics.mean];
-        trace.sd = [boxStatistics.sd];
-        trace.notchspan = [boxStatistics.notchspan];
-      }
       trace.boxpoints = showPoints === 'none' ? false : showPoints;
       trace.jitter = jitterValue;
       trace.pointpos = 0;
@@ -671,135 +636,6 @@ export class PlotFactory {
       trace.width = (options.violinWidth || 80) / 100;
       trace.fillcolor = color + '60';
     }
-
-    return trace;
-  }
-
-  // ===========================================================================
-  // CARTESIAN TRACE BUILDERS
-  // ===========================================================================
-
-  /**
-   * Create a cross-browser SVG scatter trace.
-   *
-   * @param {Object} config - Trace configuration
-   * @param {string} config.name - Trace name
-   * @param {number[]} config.x - X values
-   * @param {number[]} config.y - Y values
-   * @param {string} [config.mode='markers'] - Trace mode ('markers', 'lines', 'markers+lines')
-   * @param {string} config.color - Marker/line color
-   * @param {number} [config.size=5] - Marker size
-   * @param {number} [config.opacity=0.6] - Marker opacity
-   * @param {string} [config.hovertemplate] - Hover text template
-   * @param {boolean} [config.showlegend=true] - Show in legend
-   * @param {any[]} [config.customdata] - Custom data for hover
-   * @param {Object} [config.line] - Line configuration for 'lines' mode
-   * @returns {Object} Plotly scatter trace object
-   */
-  static createScatterTrace({
-    name,
-    x,
-    y,
-    mode = 'markers',
-    color,
-    size = 5,
-    opacity = 0.6,
-    hovertemplate,
-    showlegend = true,
-    customdata,
-    line,
-    text
-  }) {
-    const trace = {
-      type: PLOTLY_2D_SCATTER_TRACE_TYPE,
-      mode,
-      name,
-      x,
-      y,
-      showlegend,
-      hoverlabel: COMMON_HOVER_STYLE
-    };
-
-    // Add marker config for modes with markers
-    if (mode.includes('markers')) {
-      trace.marker = {
-        color,
-        size,
-        opacity,
-        line: { width: 0 }
-      };
-    }
-
-    // Add line config for modes with lines
-    if (mode.includes('lines')) {
-      trace.line = line || {
-        color,
-        width: 2
-      };
-    }
-
-    if (hovertemplate) {
-      trace.hovertemplate = hovertemplate;
-    }
-
-    if (customdata) {
-      trace.customdata = customdata;
-    }
-
-    if (text) {
-      trace.text = text;
-    }
-
-    return trace;
-  }
-
-  /**
-   * Create a heatmap trace (prefers WebGL when available).
-   *
-   * Note: `heatmapgl` does not support some annotation features across
-   * Plotly builds, so when `texttemplate` is provided we force the
-   * non-WebGL `heatmap` trace for correctness.
-   *
-   * @param {Object} config - Trace configuration
-   * @param {number[][]} config.z - Matrix data
-   * @param {string[]} [config.x] - X axis labels
-   * @param {string[]} [config.y] - Y axis labels
-   * @param {string} [config.colorscale='Blues'] - Plotly colorscale
-   * @param {boolean} [config.showscale=true] - Show colorbar
-   * @param {string[][]} [config.text] - Text matrix for hover/annotation
-   * @param {string} [config.hovertemplate] - Hover text template
-   * @param {Object} [config.colorbar] - Colorbar configuration
-   * @returns {Object} GPU-accelerated Plotly trace object
-   */
-  static createGPUHeatmapTrace({
-    z,
-    x,
-    y,
-    colorscale = 'Blues',
-    showscale = true,
-    text,
-    hovertemplate,
-    colorbar,
-    texttemplate,
-    textfont
-  }) {
-    const wantsTextAnnotations = !!texttemplate;
-
-    const trace = {
-      type: wantsTextAnnotations ? 'heatmap' : getHeatmapTraceType(),
-      z,
-      colorscale,
-      showscale,
-      hoverlabel: COMMON_HOVER_STYLE
-    };
-
-    if (x) trace.x = x;
-    if (y) trace.y = y;
-    if (text) trace.text = text;
-    if (hovertemplate) trace.hovertemplate = hovertemplate;
-    if (colorbar) trace.colorbar = colorbar;
-    if (texttemplate) trace.texttemplate = texttemplate;
-    if (textfont) trace.textfont = textfont;
 
     return trace;
   }

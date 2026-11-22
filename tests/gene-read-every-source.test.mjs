@@ -39,7 +39,7 @@ import { fileURLToPath } from 'node:url';
 import { getNotificationCenter } from '../assets/js/app/notification-center.js';
 import { rankedMatchIndices } from '../assets/js/app/utils/text-match.js';
 import { AnnDataFileSource } from '../assets/js/data/anndata-file-source.js';
-import { describeGeneReadPlan } from '../assets/js/data/gene-read-plan.js';
+import { geneReadPlanText } from './helpers/gene-read-plan-text.mjs';
 import { expressionAxisRoute, geneNamesRoute, mappingGeneListPath } from '../assets/js/data/data-mapping-candidates.js';
 import { LinkDataSource } from '../assets/js/data/link-source.js';
 import { RemoteDataSource } from '../assets/js/data/remote-source.js';
@@ -52,6 +52,7 @@ import { createDriveProvider } from '../assets/js/data/sources/providers/gdrive.
 import { createOneDriveProvider, shareIdOf } from '../assets/js/data/sources/providers/onedrive.js';
 import { zippedStoreEntries } from './helpers/zarr-corpus.mjs';
 import { undoLater } from './helpers/teardown.mjs';
+import { onClock, virtualTime } from './helpers/virtual-time.mjs';
 
 const FIXTURES = new URL('./fixtures/gene-read/', import.meta.url);
 const EXPECTED = JSON.parse(readFileSync(new URL('cellxgene-shaped.expected.json', FIXTURES), 'utf8'));
@@ -398,12 +399,12 @@ async function assertGenesRead(adapter, where, { cellMajor }) {
       `${where}: what the first gene reads`);
     assert.ok(plan.index !== null && ['memory', 'disk'].includes(plan.index.placement));
     // The cause, from the layout the reader found, and what one gene reads.
-    assert.match(describeGeneReadPlan(plan), plan.layout === 'csr'
+    assert.match(geneReadPlanText(plan), plan.layout === 'csr'
       ? /^Stored: cell by cell \(sparse, CSR\)\. This file stores expression cell by cell \(sparse, CSR\), so one gene's values are spread over every cell's row\.$/m
       : /^Stored: row by row \(dense\)\. This file stores expression densely, row by row/m);
-    assert.match(describeGeneReadPlan(plan), /^One gene reads: the (rows|blocks) of \d[\d,]* open cells \(\d/m);
+    assert.match(geneReadPlanText(plan), /^One gene reads: the (rows|blocks) of \d[\d,]* open cells \(\d/m);
   } else {
-    assert.equal(describeGeneReadPlan(plan), null, `${where}: a gene-major gene reads only itself`);
+    assert.equal(geneReadPlanText(plan), null, `${where}: a gene-major gene reads only itself`);
   }
 
   for (const [symbol, gene] of Object.entries(EXPECTED.genes)) {
@@ -412,7 +413,7 @@ async function assertGenesRead(adapter, where, { cellMajor }) {
   }
   if (cellMajor) {
     const after = await adapter.getGeneReadPlan('var/1');
-    assert.equal(describeGeneReadPlan(after), null, `${where}: once indexed, a gene reads only itself`);
+    assert.equal(geneReadPlanText(after), null, `${where}: once indexed, a gene reads only itself`);
   }
 }
 
@@ -485,7 +486,7 @@ test('the first gene of an atlas stored cell by cell is said to cost the whole m
     bytesPerSecond: 1.4 * 2 ** 20,
   };
   assert.equal(
-    describeGeneReadPlan(hlca),
+    geneReadPlanText(hlca),
     '4.7 GB · ~57 min 18 s · 2,282,447 cells to read.\n' +
     "Stored: cell by cell (sparse, CSR). This file stores expression cell by cell (sparse, CSR), so one gene's values are spread over every cell's row.\n" +
     "One gene reads: the rows of 2,282,447 open cells (4.7 GB, ~57 min 18 s at the measured 1.4 MB/s). Every open cell's row is read once, for the first gene.\n" +
@@ -497,14 +498,14 @@ test('the first gene of an atlas stored cell by cell is said to cost the whole m
   );
   // Kept on disk after a second pass: said with that pass's bytes.
   assert.match(
-    describeGeneReadPlan({ ...hlca, index: { ...hlca.index, placement: 'disk', refusal: null } }),
+    geneReadPlanText({ ...hlca, index: { ...hlca.index, placement: 'disk', refusal: null } }),
     /^Gene index: 12 GB read once more, kept on disk\. Later genes read only it\.$/m
   );
   // Before the link is measured: the bytes, without a time.
-  assert.match(describeGeneReadPlan({ ...hlca, bytesPerSecond: null }), /^4\.7 GB · 2,282,447 cells to read\.$/m);
+  assert.match(geneReadPlanText({ ...hlca, bytesPerSecond: null }), /^4\.7 GB · 2,282,447 cells to read\.$/m);
   // A built index, or a gene-major matrix: nothing to say.
-  assert.equal(describeGeneReadPlan({ ...hlca, built: true }), null);
-  assert.equal(describeGeneReadPlan({ ...hlca, cellMajor: false }), null);
+  assert.equal(geneReadPlanText({ ...hlca, built: true }), null);
+  assert.equal(geneReadPlanText({ ...hlca, cellMajor: false }), null);
 });
 
 /**
@@ -570,27 +571,32 @@ test('over a link slower than a disk, a CSR gene reads the indices and the value
   // 8 ms a round trip, 4 MB/s: slower than the reader turns bytes into an
   // index, so the indices kept are the index; the values, stored in gzip
   // chunks read whole, are read beside them with the first gene and kept
-  // (`sparseIndexPlan` `buysValues`): no later gene reads one again.
+  // (`sparseIndexPlan` `buysValues`): no later gene reads one again. The
+  // link runs on a virtual clock the reader measures it with, so the link
+  // measured is this one however busy the machine is.
+  const clock = virtualTime();
   const calls = host(t, async (url, init) => {
     if (url !== 'https://slow.example.org/hlca.h5ad') return null;
     const answer = bytesAnswer(FILES.csr, init);
     const length = Number(answer.headers.get('Content-Length') ?? 0);
-    await new Promise(resolve => setTimeout(resolve, 8 + (init?.method === 'HEAD' ? 0 : length / 4000)));
+    await clock.sleep(8 + (init?.method === 'HEAD' ? 0 : length / 4000));
     return answer;
   });
-  const adapter = await openLink(t, 'https://slow.example.org/hlca.h5ad');
-  const before = await adapter.getGeneReadPlan('var/0');
-  // The measured link, and a first pass of the row pointers, int64 column
-  // indices and float32 values.
-  assert.ok(before.bytesPerSecond > 0 && before.bytesPerSecond < 64e6, `measured slow, got ${before.bytesPerSecond}`);
-  assert.equal(before.scan.valueBytes, (EXPECTED.n_obs + 1) * 8 + EXPECTED.nnz * (8 + 4));
-  assert.equal(before.index.passes, 1, 'the indices kept are the index: no second pass');
-  assert.match(describeGeneReadPlan(before), / at the measured [\d.]+ [KM]B\/s\)\. Every open cell's row is read once, for the first gene\.$/m);
-  assert.doesNotMatch(describeGeneReadPlan(before), /^Gene index:/m, 'the indices kept are the index');
-  await assertGenesRead(adapter, 'a slow link', { cellMajor: true });
-  const plan = await adapter.getGeneReadPlan('var/0');
-  assert.equal(plan.built, true);
-  assert.ok(calls.length > 0);
+  await onClock(clock.now, async () => {
+    const adapter = await openLink(t, 'https://slow.example.org/hlca.h5ad');
+    const before = await adapter.getGeneReadPlan('var/0');
+    // The measured link, and a first pass of the row pointers, int64 column
+    // indices and float32 values.
+    assert.ok(before.bytesPerSecond > 0 && before.bytesPerSecond < 64e6, `measured slow, got ${before.bytesPerSecond}`);
+    assert.equal(before.scan.valueBytes, (EXPECTED.n_obs + 1) * 8 + EXPECTED.nnz * (8 + 4));
+    assert.equal(before.index.passes, 1, 'the indices kept are the index: no second pass');
+    assert.match(geneReadPlanText(before), / at the measured [\d.]+ [KM]B\/s\)\. Every open cell's row is read once, for the first gene\.$/m);
+    assert.doesNotMatch(geneReadPlanText(before), /^Gene index:/m, 'the indices kept are the index');
+    await assertGenesRead(adapter, 'a slow link', { cellMajor: true });
+    const plan = await adapter.getGeneReadPlan('var/0');
+    assert.equal(plan.built, true);
+    assert.ok(calls.length > 0);
+  });
 });
 
 /** One file of a format corpus archive (`tests/fixtures/<folder>/<archive>.zip`). */

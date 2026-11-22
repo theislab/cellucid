@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import {
-  PRESENTED_CAMERA_SETTLEMENT_CONTRACT,
-  PresentedCameraSettlementTracker,
-} from '../assets/js/rendering/presented-camera-settlement.js';
+import { PresentedCameraSettlementTracker } from '../assets/js/rendering/presented-camera-settlement.js';
+
+/** The unchanged frames after which a camera whose clock does not advance is settled all the same. */
+const MAXIMUM_UNCHANGED_FRAMES = 12;
 
 test('slow frames cannot split one camera motion burst', () => {
   const tracker = new PresentedCameraSettlementTracker();
@@ -53,7 +53,7 @@ test('camera settlement has time and frame-count liveness bounds', () => {
   );
   for (
     let frame = 1;
-    frame < PRESENTED_CAMERA_SETTLEMENT_CONTRACT.maximumUnchangedFrames;
+    frame < MAXIMUM_UNCHANGED_FRAMES;
     frame += 1
   ) {
     assert.equal(frozenClock.observeFrame(false, 0, true), null);
@@ -71,7 +71,7 @@ test('camera settlement reset retires the pending burst exactly', () => {
   tracker.reset();
   for (
     let frame = 0;
-    frame < PRESENTED_CAMERA_SETTLEMENT_CONTRACT.maximumUnchangedFrames;
+    frame < MAXIMUM_UNCHANGED_FRAMES;
     frame += 1
   ) {
     assert.equal(tracker.observeFrame(false, 1, true), null);

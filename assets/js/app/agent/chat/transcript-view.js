@@ -48,7 +48,7 @@ import { plainText, resultDataOf } from '../bridge/mcp-content.js';
 import { RESULT_DATA_TAGS } from '../bridge/relay-protocol.js';
 import { selectionLabel, selectionTitle } from './selection.js';
 import { bindDisclosure, buttonClassName } from '../../ui/components/controls.js';
-import { createDomId } from '../../ui/components/dom-id.js';
+import { createDomId } from '../../utils/dom-id.js';
 import { formatCount, formatCountOf, formatRemaining } from '../../../utils/format-units.js';
 import { namedCall, toolRowText, turnFoldOf, workSummaryText } from './work.js';
 

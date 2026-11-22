@@ -19,7 +19,7 @@ import { formatCountOf, formatPercent } from '../../../utils/format-units.js';
 import { SUBSAMPLE_METHODS } from '../../../data/subsample.js';
 import { PLAIN_QUOTE } from '../targets/names.js';
 
-export const FIELD_SOURCES = Object.freeze(['obs', 'var']);
+const FIELD_SOURCES = Object.freeze(['obs', 'var']);
 
 /**
  * What decides which cells the view in focus shows (its visibility): the open
@@ -30,6 +30,140 @@ export const FIELD_SOURCES = Object.freeze(['obs', 'var']);
  * that takes the cells the view shows reads these (`reads`, `catalog.js`).
  */
 export const VISIBLE_CELLS_READS = Object.freeze(['cells', 'mapping', 'expression', 'field-overlays', 'filters', 'visibility', 'views']);
+
+/**
+ * The data mapping's roles a gene's values are read through
+ * (`state/domains/mapping.js` `MAPPING_ROLES`): its modality, its name on
+ * the gene axis, the matrix its values are of, and whether that matrix's
+ * values are log1p already (which the expression values shown follow).
+ */
+export const GENE_VALUE_ROLES = Object.freeze(['modality', 'geneNames', 'expression', 'log1p']);
+
+/**
+ * The domains of `VISIBLE_CELLS_READS` that decide the visible cells under
+ * any filters: the open cells, the view's filters, its cells hidden by hand,
+ * and that the view is there.
+ */
+const VISIBLE_CELLS_ALWAYS = Object.freeze(['cells', 'filters', 'visibility', 'views']);
+
+/**
+ * Whether a filter entry of a view (`ViewFilters`, `state/domains/filters.js`)
+ * hides cells by its field now: a categorical field's categories, its cells
+ * without one or a category kept to some of its cells while its filter is
+ * switched on; its outlier threshold while that is switched on; a continuous
+ * field's or a gene's range while it is switched on. A filter switched off
+ * keeps its settings and hides nothing: switching it on is a change of the
+ * filters.
+ */
+function hidesCells(entry) {
+  if (entry === null || typeof entry !== 'object') return false;
+  const categories = entry.off !== true && (entry.hidden !== undefined || entry.limits !== undefined || entry.missingHidden === true);
+  return categories || outliersHide(entry) || rangeHides(entry);
+}
+const outliersHide = entry => entry.outlier !== undefined && entry.outlierOff !== true;
+const rangeHides = entry => entry.range !== undefined && entry.off !== true;
+
+/**
+ * What the cells the view in focus shows are read through, from the data
+ * mapping and that view's filters (its `ViewFilters`,
+ * `state/domains/filters.js`):
+ *
+ * - `fields`: each field and gene a filter hides cells by
+ *   (`hidesCells`), as the filters name it (`{source, key}` with its own key,
+ *   `{source, user}` for a user field): its values and whether it is
+ *   deleted decide which cells the filter hides (a deleted field's filter
+ *   hides none, and restoring it hides them again);
+ * - `roles` of the data mapping: `latent` while an outlier filter hides the
+ *   cells of each category furthest from it in the latent space the mapping
+ *   names, and the roles a gene's values are read through
+ *   (`GENE_VALUE_ROLES`) while a gene's range filter hides cells;
+ * - `arrays`: that latent space (another array under its key moves the
+ *   outliers, and so the cells shown);
+ * - `reads`: the domains these are in (`VISIBLE_CELLS_READS`): always the
+ *   open cells, the filters, the cells hidden by hand and the views; the
+ *   data mapping while a role is followed, the expression values while a
+ *   gene's values are (`expression`: what its values are shown in), and the
+ *   fields and labels while a filter names a field (its fields, and the
+ *   names the filters' categories are compared in: `filters.js`
+ *   `filtersPart`).
+ *
+ * The one rule of it: a step's record names its arrays by it
+ * (`arraysOfVisibleCells`), a computation's plan reads and follows by it as
+ * it resolves its cells (`app/compute/resolve.js`), and the owners of the
+ * domains a step read compare what it decides (`visibleCellsFound`).
+ *
+ * @param {{latent?: string|null}|null|undefined} mapping
+ * @param {ReadonlyArray<any>} filters - The view in focus's filters
+ * @returns {{roles: string[], arrays: Array<{slot: string, key: string}>,
+ *   fields: Array<{source: string, key?: string, user?: string}>, reads: string[]}}
+ */
+export function visibleCellsFollow(mapping, filters) {
+  const on = filters.filter(hidesCells);
+  const latent = mapping?.latent;
+  const byLatent = typeof latent === 'string' && on.some(outliersHide);
+  // A gene of the dataset, or a copy of one (a user field of the genes reads its gene's values).
+  const byGene = on.some(entry => entry.field?.source === 'var' && rangeHides(entry));
+  const roles = [...(byLatent ? ['latent'] : []), ...(byGene ? GENE_VALUE_ROLES : [])];
+  const fields = on.map(entry => entry.field).filter(field => field !== null && typeof field === 'object');
+  return {
+    roles,
+    arrays: byLatent ? [{ slot: 'obsm', key: /** @type {string} */ (latent) }] : [],
+    fields,
+    reads: VISIBLE_CELLS_READS.filter(domain => VISIBLE_CELLS_ALWAYS.includes(domain)
+      || (domain === 'mapping' && roles.length > 0)
+      || (domain === 'expression' && byGene)
+      || (domain === 'field-overlays' && filters.length > 0)),
+  };
+}
+
+/**
+ * Whether a step took the cells the view in focus shows: it found what they
+ * are made of, the view's filters and its cells hidden by hand (each read,
+ * or changed by the step, as `filter.category.all` changes the filters it
+ * reads the other filters of). Only a step that takes them reads the cells
+ * hidden by hand (`VISIBLE_CELLS_READS`).
+ *
+ * @param {(domain: string) => any} found - A domain as the step found it (`app/history/parts.js`)
+ */
+export function tookVisibleCells(found) {
+  return found('visibility') !== undefined && found('filters') !== undefined;
+}
+
+/**
+ * `visibleCellsFollow` of the view in focus as a step found it: its filters
+ * in the `filters` value at the `views` value's focus, and the data mapping.
+ *
+ * @param {(domain: string) => any} found - The domains of `VISIBLE_CELLS_READS` as the step found them
+ */
+export function visibleCellsFound(found) {
+  const focus = found('views')?.focus;
+  const filters = Number.isInteger(focus) ? found('filters')?.views?.[focus] : undefined;
+  return visibleCellsFollow(found('mapping'), Array.isArray(filters) ? filters : []);
+}
+
+/**
+ * Whether a step took the cells the view in focus shows while a gene's
+ * range filter hid cells of it: what the genes' values are as the app shows
+ * them (the expression values they are shown in, the cells they were read
+ * for) then decides which cells it took.
+ *
+ * @param {(domain: string) => any} found - A domain as the step found it (`app/history/parts.js`)
+ */
+export function visibleCellsByGene(found) {
+  return tookVisibleCells(found) && visibleCellsFound(found).fields.some(field => field.source === 'var');
+}
+
+/**
+ * The stored arrays the cells the view in focus shows are read through
+ * (`visibleCellsFollow`), from the domains a step found. An action that
+ * takes the visible cells names them (its `names`, `catalog.js`).
+ *
+ * @param {(domain: string) => any} before - The domains of `VISIBLE_CELLS_READS` as the step found them
+ * @returns {Array<{slot: string, key: string}>}
+ */
+export function arraysOfVisibleCells(before) {
+  return visibleCellsFound(before).arrays;
+}
 
 /**
  * What a setting of the field the view in focus is colored by reads (a

@@ -19,12 +19,14 @@ import { downloadBlob, fileTimestamp, safeFileName } from '../assets/js/app/util
 import { copyFileName, copyFileNamed } from '../assets/js/app/history/anndata-copy-save.js';
 import { buildExportFilename } from '../assets/js/app/ui/modules/figure-export/utils/export-helpers.js';
 import { onNextMacrotask, yieldToMacrotask } from '../assets/js/utils/yield-macrotask.js';
+import { yieldToFrame } from '../assets/js/utils/next-frame.js';
 import { formatCompactCount, formatPValue, formatRemaining } from '../assets/js/utils/format-units.js';
 import * as geneReadPlan from '../assets/js/data/gene-read-plan.js';
 import { lowerFirst, upperFirst } from '../assets/js/utils/text-case.js';
 import * as displayFormat from '../assets/js/app/ui/components/display-format.js';
 import { backoffDelayMs } from '../assets/js/utils/backoff.js';
 import { createListenerSet } from '../assets/js/utils/listener-set.js';
+import { mediaMatches, onMediaChange } from '../assets/js/utils/media-query.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SOURCES = path.join(ROOT, 'assets', 'js');
@@ -58,6 +60,26 @@ function matchesOf({ file, text }, pattern) {
  * with the reason.
  */
 const RULES = [
+  {
+    // Which code of a categorical column means "missing", and how many categories its width leaves: a reader and a
+    // writer that disagree by one read a real category as missing, or the marker as a category, and say nothing.
+    concept: 'a categorical code width and its missing code (255, 65,535)',
+    owner: 'data/categorical-storage-contract.js',
+    pattern: /categor[^\n]*\b(?:255|65_?535)\b|\b(?:255|65_?535)\b[^\n]*categor/i,
+  },
+  {
+    // A view's name is made in one place, so the views list, a step's label, a refusal and a comparison line agree.
+    concept: 'a view\'s name ("View 2", "the live view")',
+    owner: 'app/actions/targets/views.js',
+    pattern: /`View \$\{|['"]View ['"]\s*\+|['"`]the live view['"`]/,
+  },
+  {
+    // The formatters it replaced: figure export's formatTick, the selection range label's, the range highlight's and
+    // cell info's own rules.
+    concept: 'a shown value\'s significant figures',
+    owner: 'utils/format-units.js',
+    pattern: /export function formatTick\b|mantissa\.toFixed\(1\)|Math\.abs\(v(?:alue)?\) >= 1000 \|\| \(Math\.abs\(v(?:alue)?\) > 0 && Math\.abs\(v(?:alue)?\) < 0\.01\)/,
+  },
   {
     concept: 'FNV-1a over a string\'s UTF-16 code units',
     owner: 'utils/fnv1a.js',
@@ -226,6 +248,22 @@ const RULES = [
     },
   },
   {
+    // A kept media query list's `matches` waits for the browser's rendering update while the layout follows a
+    // resize at once (WebKit), so a decision read from one can refuse what the page shows.
+    concept: 'whether a media query matches, asked when a decision is made (`mediaMatches`, `onMediaChange`)',
+    owner: 'utils/media-query.js',
+    pattern: /\bmatchMedia\s*\(|\.matchMedia\?\.\(/,
+    except: {
+      // Runs before the stylesheet and the modules, as a plain script, at the page's first moment.
+      'app/ui/core/viewport-init.js': 'the first frame\'s phone layout, before any module loads',
+      // A system preference changed outside the page, read wherever motion is drawn, every frame.
+      'utils/reduced-motion.js': 'the reduced-motion preference',
+      // Lists made for the device pixel ratio of the moment, told when it leaves it; their `matches` is never read.
+      'rendering/gl-utils.js': 'a device pixel ratio watch',
+      'rendering/highlight-renderer.js': 'a device pixel ratio watch',
+    },
+  },
+  {
     concept: 'a method group mixed onto a class (its members defined on the prototype by their descriptors)',
     owner: 'utils/apply-mixin.js',
     pattern: /Object\.defineProperties\(\s*\w+\.prototype\s*,\s*(?:Object\.getOwnPropertyDescriptors\(|descriptors\b)|delete\s+descriptors\.constructor\b/,
@@ -288,6 +326,37 @@ test('the next macrotask comes after every promise continuation of this task, in
   await yielded;
   await yieldToMacrotask();
   assert.deepEqual(order, ['continuation', 'first', 'second', 'third']);
+});
+
+test('a yield to the next frame waits until the page has drawn it, then a macrotask; where no frame is drawn, a macrotask', async () => {
+  /** A page that draws a frame when `draw()` is called, and is shown or hidden. */
+  const pageOf = (visibilityState = 'visible') => {
+    const frames = [];
+    const document = Object.assign(new EventTarget(), { visibilityState });
+    return { document, requestAnimationFrame: callback => frames.push(callback), draw: () => frames.splice(0).forEach(callback => callback()), frames };
+  };
+  const shown = pageOf();
+  const order = [];
+  const yielded = yieldToFrame(shown).then(() => order.push('after the frame'));
+  await yieldToMacrotask();
+  await yieldToMacrotask();
+  assert.deepEqual(order, [], 'no frame drawn: still waiting, however many macrotasks pass');
+  shown.draw();
+  order.push('the frame drawn');
+  await yielded;
+  assert.deepEqual(order, ['the frame drawn', 'after the frame']);
+  // Hidden meanwhile: no frame comes, and the yield ends.
+  const hiding = pageOf();
+  const hidden = yieldToFrame(hiding);
+  hiding.document.visibilityState = 'hidden';
+  hiding.document.dispatchEvent(new Event('visibilitychange'));
+  await hidden;
+  hiding.draw();
+  // Hidden, or with no frames at all (a worker's thread): the next macrotask.
+  const away = pageOf('hidden');
+  await yieldToFrame(away);
+  assert.equal(away.frames.length, 0, 'a hidden page is asked for no frame');
+  await yieldToFrame({});
 });
 
 test('the backoff doubles per attempt up to its ceiling, in the upper half of each wait', () => {
@@ -421,6 +490,45 @@ const RAW_FETCH = {
   'app/worker-pool/kernel-run.js': [1, 'the page\'s own WebAssembly module (the numeric kernels), compiled as it streams'],
   'dev/benchmark.js': [1, 'a developer benchmark\'s own file'],
 };
+
+test('a media query is asked when a decision is made: a list made now says the viewport now, and a change is told with what it changed to', () => {
+  // The viewport and the lists the platform made, each answering as it was last evaluated: a kept list only at
+  // the browser's rendering update (`update`), a new one as it is made.
+  let width = 800;
+  const made = [];
+  const view = {
+    matchMedia(query) {
+      const limit = Number(/max-width: (\d+)px/.exec(query)[1]);
+      const listeners = new Set();
+      const list = {
+        matches: width <= limit,
+        addEventListener: (type, listener) => { if (type === 'change') listeners.add(listener); },
+        removeEventListener: (type, listener) => { if (type === 'change') listeners.delete(listener); },
+        update() {
+          const matches = width <= limit;
+          if (matches === list.matches) return;
+          list.matches = matches;
+          for (const listener of [...listeners]) listener({ matches });
+        },
+        listeners,
+      };
+      made.push(list);
+      return list;
+    },
+  };
+  const told = [];
+  const stop = onMediaChange(view, '(max-width: 900px)', matches => told.push(matches));
+  assert.equal(mediaMatches(view, '(max-width: 900px)'), true);
+  // The window widens: the layout follows at once, the kept list only at the next rendering update.
+  width = 1000;
+  assert.equal(made[0].matches, true, 'the kept list still says narrow');
+  assert.equal(mediaMatches(view, '(max-width: 900px)'), false, 'asked now: wide');
+  for (const list of made) list.update();
+  assert.deepEqual(told, [false], 'the change is told with what it changed to');
+  stop();
+  assert.equal(made[0].listeners.size, 0, 'stopped, nothing listens');
+  assert.throws(() => onMediaChange(view, '(max-width: 900px)', null), TypeError);
+});
 
 test('every request goes through the one transport, except where a raw fetch says why', () => {
   const counts = new Map();

@@ -402,15 +402,15 @@ async function countDrawsDuringInput(page, actions) {
     const viewer = window._cellucidViewer;
     const gl = viewer.getGLContext();
     const counter = { draws: 0, causes: new Set(), restore: null };
-    const names = [
-      'drawArrays',
-      'drawElements',
-      'drawArraysInstanced',
-      'drawElementsInstanced',
+    // The context's draw calls and `WEBGL_multi_draw`'s, as `helpers/frame-scheduling.mjs` counts them.
+    const multiDraw = gl.getExtension('WEBGL_multi_draw');
+    const counted = [
+      ...['drawArrays', 'drawElements', 'drawArraysInstanced', 'drawElementsInstanced'].map(name => [gl, name]),
+      ...(multiDraw === null ? [] : ['multiDrawArraysWEBGL', 'multiDrawElementsWEBGL', 'multiDrawArraysInstancedWEBGL', 'multiDrawElementsInstancedWEBGL'].map(name => [multiDraw, name])),
     ];
-    for (const name of names) {
-      const original = gl[name];
-      gl[name] = function countedDraw(...args) {
+    for (const [owner, name] of counted) {
+      const original = owner[name];
+      owner[name] = function countedDraw(...args) {
         counter.draws += 1;
         const state = viewer.getFrameScheduleState();
         // With tracing on, the nearest callers of the last invalidation.
@@ -424,10 +424,12 @@ async function countDrawsDuringInput(page, actions) {
       };
     }
     counter.restore = () => {
-      for (const name of names) delete gl[name];
+      for (const [owner, name] of counted) delete owner[name];
     };
     window.__inputDrawCounter = counter;
   });
+  // The counting ends however the actions end; an action that throws fails the step with its error.
+  let counted;
   try {
     await actions();
     // Two frames, so a frame the input invalidated has been drawn.
@@ -435,13 +437,14 @@ async function countDrawsDuringInput(page, actions) {
       requestAnimationFrame(() => requestAnimationFrame(resolve));
     }));
   } finally {
-    return page.evaluate(() => {
+    counted = await page.evaluate(() => {
       const counter = window.__inputDrawCounter;
       counter.restore();
       delete window.__inputDrawCounter;
       return { draws: counter.draws, causes: [...counter.causes].join(', ') };
     });
   }
+  return counted;
 }
 
 test('input and calls that change nothing drawn do not redraw the scene: the pointer and typing, focus and visibility, cell lookups and the Cell info card, viewer calls', async ({
@@ -594,7 +597,9 @@ test('input and calls that change nothing drawn do not redraw the scene: the poi
     // grid: the figure-export preview borrows view data on every build, panels
     // register listeners and handlers, and the navigation settings write input
     // preferences the next gesture reads; replacing the neighbor graph releases
-    // the edges and the KNN tool's graph whether or not either shows anything.
+    // the edges and the KNN tool's graph whether or not either shows anything;
+    // the view controls push the layout and the active view on every refresh of
+    // the interface (a gene list published again), almost always as shown.
     const neutralDraws = await countDrawsDuringInput(page, async () => {
       await page.evaluate(async () => {
         const viewer = window._cellucidViewer;
@@ -604,7 +609,7 @@ test('input and calls that change nothing drawn do not redraw the scene: the poi
           viewer.onPresentedLayoutChange(() => {})();
           viewer.setLassoCallback(() => {});
           viewer.setViewFocusHandler(() => {});
-          viewer.setLookSensitivity(1);
+          viewer.setLookSensitivity(0.0025);
           viewer.setMoveSpeed(1);
           viewer.setPlanarZoomToCursor(true);
           viewer.stopInertia();
@@ -613,6 +618,8 @@ test('input and calls that change nothing drawn do not redraw the scene: the poi
           viewer.setShowConnectivity(false);
           viewer.clearEdgesV2();
           viewer.clearKnnEdges();
+          const layout = viewer.getViewLayout();
+          viewer.setViewLayout(layout.mode, layout.activeId);
           await new Promise(resolve => requestAnimationFrame(resolve));
         }
       });

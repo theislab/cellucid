@@ -1,9 +1,9 @@
 /**
  * `view.picture` takes `source: 'screen'`, the view's pane as the screen
- * shows it (the overlay included), and a figure picture taken while an
- * overlay is on says so: a figure picture leaves the overlay out, so an agent
- * tuning the vector field overlay would do it blind and leave a flow blown
- * to white.
+ * shows it (the overlay and a camera path's caption included), and a figure
+ * picture taken while an overlay or a caption is on says so: a figure
+ * picture leaves them out, so an agent tuning the vector field overlay would
+ * do it blind and leave a flow blown to white.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -20,7 +20,7 @@ function pngBytes(width, height) {
   return bytes;
 }
 
-function setUp({ overlayOn = true, panes = [{ viewId: 'live', visibleCssLeft: 300, visibleCssTop: 0, visibleCssWidth: 700, visibleCssHeight: 500 }] } = {}) {
+function setUp({ overlayOn = true, caption = null, panes = [{ viewId: 'live', visibleCssLeft: 300, visibleCssTop: 0, visibleCssWidth: 700, visibleCssHeight: 500 }] } = {}) {
   const drawn = [];
   const glcanvas = { width: 2000, height: 1000, getBoundingClientRect: () => ({ width: 1000, height: 500 }) };
   const overlay = { checked: overlayOn };
@@ -29,7 +29,12 @@ function setUp({ overlayOn = true, panes = [{ viewId: 'live', visibleCssLeft: 30
     getElementById: id => ({ glcanvas, 'velocity-overlay-enabled': overlay, 'velocity-field': field })[id] ?? null,
     createElement: () => {
       const out = { width: 0, height: 0 };
-      out.getContext = () => ({ drawImage: (...args) => drawn.push(args) });
+      out.getContext = () => ({
+        drawImage: (...args) => drawn.push(args),
+        measureText: text => ({ width: text.length * 8 }),
+        fillRect: () => {},
+        fillText: (...args) => drawn.push(['fillText', ...args]),
+      });
       out.toBlob = (done, type) => {
         assert.equal(type, 'image/png');
         done(new Blob([pngBytes(out.width, out.height)]));
@@ -38,6 +43,8 @@ function setUp({ overlayOn = true, panes = [{ viewId: 'live', visibleCssLeft: 30
     },
   };
   const viewer = {
+    // Every view shows a layout (a file with no embedding is another test's).
+    hasLayout: () => true,
     getPresentedLayout: () => ({ panes }),
     getLiveViewLabel: () => 'cell_type',
     getSnapshotViews: () => [],
@@ -54,7 +61,8 @@ function setUp({ overlayOn = true, panes = [{ viewId: 'live', visibleCssLeft: 30
       return { blob: new Blob([pngBytes(700, 500)]), plot: { width: 600, height: 480 } };
     },
   });
-  const reads = createViewReads({ state, viewer, documentRef, getFigureExport });
+  // The camera path's interface says which caption is on screen.
+  const reads = createViewReads({ state, viewer, documentRef, getFigureExport, shownCaption: () => caption });
   return { reads, drawn, glcanvas, figureCalls: () => figureCalls };
 }
 
@@ -74,6 +82,16 @@ test('source "screen" is the view\'s pane of the canvas after a frame, fitted in
   assert.deepEqual(out.notes, []);
   assert.equal(figureCalls(), 0);
   assert.equal(typeof out.png, 'string');
+});
+
+test('a camera path\'s caption on screen is drawn on a screen picture and named; a figure picture says it leaves it out', async () => {
+  const { reads, drawn } = setUp({ caption: 'Beta cells' });
+  const screen = await reads.picture({ source: 'screen', width: 640, height: 480, legend: false }, { signal: new AbortController().signal });
+  assert.deepEqual(drawn.filter(call => call[0] === 'fillText').map(call => call[1]), ['Beta cells']);
+  assert.deepEqual(screen.notes, ['The camera path is playing; its caption "Beta cells" is drawn as on screen.']);
+  const figure = await reads.picture({ width: 640, height: 480, legend: true }, {});
+  assert.match(figure.notes.join('\n'), /caption "Beta cells" on screen; a figure leaves captions out/);
+  assert.throws(() => createViewReads({ state: {}, viewer: {}, documentRef: null, getFigureExport: () => null }), /caption on screen/);
 });
 
 test('a view not on screen is refused with what to do', async () => {

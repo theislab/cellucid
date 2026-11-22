@@ -7,12 +7,11 @@
  * @module ui/modules/community-annotation-voting-modal
  */
 
-import { getNotificationCenter } from '../../notification-center.js';
+import { notices } from '../../../utils/notices.js';
 import { getCommunityAnnotationSession } from '../../community-annotations/session.js';
 import { getCommunityAnnotationAccessStore, isAnnotationRepoConnected } from '../../community-annotations/access-store.js';
 import { showConfirmDialog } from '../components/confirm-dialog.js';
-import { formatCountOf, countNoun, formatPercent } from '../../../utils/format-units.js';
-import { formatAgo } from './state/model.js';
+import { formatCountOf, countNoun, formatPercent, formatAgo } from '../../../utils/format-units.js';
 import { wireAppDialog } from '../components/app-dialog.js';
 import * as capApi from '../../community-annotations/cap-api.js';
 import { ANNOTATION_CONNECTION_CHANGED_EVENT } from '../../community-annotations/connection-events.js';
@@ -27,7 +26,7 @@ import {
 import { el } from './community-annotation/dom.js';
 import { runExactCleanup } from './community-annotation/cleanup.js';
 import { toCleanString } from '../../../utils/clean-string.js';
-import { createDomId } from '../components/dom-id.js';
+import { createDomId } from '../../utils/dom-id.js';
 import { buttonClassName, createInfoTip } from '../components/controls.js';
 import { cancel, cancelled, onAbort } from '../../../utils/abort.js';
 import { failureDetails, failureSentence, sayFailure } from '../../../utils/errors.js';
@@ -465,7 +464,7 @@ function formatRelativeTime(isoString) {
   if (!Number.isFinite(timestamp)) {
     throw new RangeError('Comment timestamp must be a valid date');
   }
-  // How long ago, in the words every list of the app uses (`state/model.js` `formatAgo`).
+  // How long ago, in the words every list of the app uses (`utils/format-units.js` `formatAgo`).
   return formatAgo(timestamp, Date.now()).long;
 }
 
@@ -771,7 +770,7 @@ class InlineEditState {
     for (const [key, edit] of [...this._edits]) {
       if (resumed.has(key)) continue;
       this._edits.delete(key);
-      getNotificationCenter().warning(
+      notices.warning(
         `Edit not saved: the ${edit.noun} you were editing is no longer ` +
         'shown here (deleted, merged, closed, or on another page).',
         { category: 'annotation' }
@@ -1013,7 +1012,7 @@ function renderCapSearchResults({
             returnFocusTo.focus();
           }
         } catch (error) {
-          getNotificationCenter().error(failureSentence(error), { ...failureDetails(error),
+          notices.error(failureSentence(error), { ...failureDetails(error),
             category: 'annotation'
           });
         }
@@ -1153,10 +1152,10 @@ function renderComment({
           () => session.editComment(fieldKey, catIdx, suggestionId, comment.id, newText)
         );
         if (ok) {
-          getNotificationCenter().success('Comment updated', { category: 'annotation', duration: 1500 });
+          notices.success('Comment updated', { category: 'annotation', duration: 1500 });
           onUpdate?.();
         } else {
-          getNotificationCenter().error('Failed to update comment', { category: 'annotation' });
+          notices.error('Failed to update comment', { category: 'annotation' });
         }
       });
 
@@ -1196,10 +1195,10 @@ function renderComment({
           if (!isCurrent()) return;
           const ok = session.deleteComment(fieldKey, catIdx, suggestionId, comment.id);
           if (ok) {
-            getNotificationCenter().success('Comment deleted', { category: 'annotation', duration: 1500 });
+            notices.success('Comment deleted', { category: 'annotation', duration: 1500 });
             onUpdate?.();
           } else {
-            getNotificationCenter().error('Failed to delete comment', { category: 'annotation' });
+            notices.error('Failed to delete comment', { category: 'annotation' });
           }
         }
       });
@@ -1536,10 +1535,10 @@ function renderMergeRow({
               const ok = session.editModerationMergeNote?.({ fieldKey, catIdx, fromSuggestionId: fromId, note: null });
               if (ok) {
                 currentNote = '';
-                getNotificationCenter().success('Merge note deleted (local moderation)', { category: 'annotation', duration: 1800 });
+                notices.success('Merge note deleted (local moderation)', { category: 'annotation', duration: 1800 });
                 renderMetaDisplay();
               } else {
-                getNotificationCenter().error('Unable to delete merge note', { category: 'annotation' });
+                notices.error('Unable to delete merge note', { category: 'annotation' });
               }
             }
           });
@@ -1592,10 +1591,10 @@ function renderMergeRow({
         );
         if (ok) {
           currentNote = toCleanString(nextNote || '');
-          getNotificationCenter().success('Merge note updated (local moderation)', { category: 'annotation', duration: 1800 });
+          notices.success('Merge note updated (local moderation)', { category: 'annotation', duration: 1800 });
           closeNoteEdit();
         } else {
-          getNotificationCenter().error('Unable to update merge note', { category: 'annotation' });
+          notices.error('Unable to update merge note', { category: 'annotation' });
         }
       };
 
@@ -1638,8 +1637,8 @@ function renderMergeRow({
         onConfirm: () => {
           if (!isCurrent()) return;
           const ok = session.detachModerationMerge?.({ fieldKey, catIdx, fromSuggestionId: fromId });
-          if (ok) getNotificationCenter().success('Detached (local moderation)', { category: 'annotation', duration: 2200 });
-          else getNotificationCenter().error('Unable to detach', { category: 'annotation' });
+          if (ok) notices.success('Detached (local moderation)', { category: 'annotation', duration: 2200 });
+          else notices.error('Unable to detach', { category: 'annotation' });
         }
       });
     });
@@ -2319,7 +2318,7 @@ function renderSuggestionCard({
         );
       }
       if (recorded) return;
-      getNotificationCenter().error(
+      notices.error(
         'Vote not recorded: this suggestion is no longer part of the ' +
         'category shown here. Close and reopen community voting to see ' +
         'the current suggestions.',
@@ -2444,12 +2443,12 @@ function renderSuggestionCard({
             )
           );
           if (!ok) {
-            getNotificationCenter().error('Failed to update suggestion', {
+            notices.error('Failed to update suggestion', {
               category: 'annotation'
             });
             return;
           }
-          getNotificationCenter().success('Suggestion updated', {
+          notices.success('Suggestion updated', {
             category: 'annotation',
             duration: 1500
           });
@@ -2471,7 +2470,7 @@ function renderSuggestionCard({
         }
         save();
       } catch (err) {
-        getNotificationCenter().error(failureSentence(err), { ...failureDetails(err), category: 'annotation' });
+        notices.error(failureSentence(err), { ...failureDetails(err), category: 'annotation' });
       }
     });
 
@@ -2529,9 +2528,9 @@ function renderSuggestionCard({
           if (!isCurrent()) return;
           const ok = session.deleteMySuggestion?.(fieldKey, catIdx, suggestion?.id);
           if (ok) {
-            getNotificationCenter().success('Suggestion deleted (local)', { category: 'annotation', duration: 1800 });
+            notices.success('Suggestion deleted (local)', { category: 'annotation', duration: 1800 });
           } else {
-            getNotificationCenter().error('Unable to delete this suggestion', { category: 'annotation' });
+            notices.error('Unable to delete this suggestion', { category: 'annotation' });
           }
         }
       });
@@ -2650,7 +2649,7 @@ function renderSuggestionCard({
           (entry) => entry.id === targetSelect.value
         );
         if (!target) {
-          getNotificationCenter().info(
+          notices.info(
             'Choose a target suggestion to merge into',
             { category: 'annotation', duration: 1800 }
           );
@@ -2679,12 +2678,12 @@ function renderSuggestionCard({
               if (!ok) {
                 throw new Error('Failed to merge suggestions');
               }
-              getNotificationCenter().success(
+              notices.success(
                 'Merged suggestions (local moderation)',
                 { category: 'annotation', duration: 2400 }
               );
             } catch (error) {
-              getNotificationCenter().error(failureSentence(error), { ...failureDetails(error),
+              notices.error(failureSentence(error), { ...failureDetails(error),
                 category: 'annotation'
               });
             }
@@ -2784,9 +2783,9 @@ function renderSuggestionCard({
         input.value = '';
         charCounter.textContent = charCountText(0);
         resizeInput();
-        getNotificationCenter().success('Comment added', { category: 'annotation', duration: 1200 });
+        notices.success('Comment added', { category: 'annotation', duration: 1200 });
       } else {
-        getNotificationCenter().error('Failed to add comment', { category: 'annotation' });
+        notices.error('Failed to add comment', { category: 'annotation' });
       }
     });
     const inputWrap = el('div', { className: 'community-annotation-comment-bar-wrap' });
@@ -2899,11 +2898,11 @@ function renderSuggestionCard({
           );
           if (ok) {
             currentText = nextText;
-            getNotificationCenter().success('Comment updated', { category: 'annotation', duration: 1500 });
+            notices.success('Comment updated', { category: 'annotation', duration: 1500 });
             renderPreview();
             editBtn.focus({ preventScroll: true });
           } else {
-            getNotificationCenter().error('Failed to update comment', { category: 'annotation' });
+            notices.error('Failed to update comment', { category: 'annotation' });
           }
         };
 
@@ -2960,9 +2959,9 @@ function renderSuggestionCard({
               if (!isCurrent()) return;
               const ok = session.deleteComment?.(fieldKey, catIdx, suggestion.id, c?.id);
               if (ok) {
-                getNotificationCenter().success('Comment deleted', { category: 'annotation', duration: 1500 });
+                notices.success('Comment deleted', { category: 'annotation', duration: 1500 });
               } else {
-                getNotificationCenter().error('Failed to delete comment', { category: 'annotation' });
+                notices.error('Failed to delete comment', { category: 'annotation' });
               }
             }
           });
@@ -3089,9 +3088,9 @@ function renderSuggestionCard({
               note: mergeNote || null
             });
             if (!ok) throw new Error('Failed to merge suggestions');
-            getNotificationCenter().success('Merged suggestions (local moderation)', { category: 'annotation', duration: 2400 });
+            notices.success('Merged suggestions (local moderation)', { category: 'annotation', duration: 2400 });
           } catch (error) {
-            getNotificationCenter().error(failureSentence(error), { ...failureDetails(error),
+            notices.error(failureSentence(error), { ...failureDetails(error),
               category: 'annotation'
             });
           }
@@ -3513,7 +3512,7 @@ function buildVotingDetail({
       ) {
         return;
       }
-      getNotificationCenter().error(
+      notices.error(
         `${failureLabel}: ${sayFailure(error)}`,
         { category: 'annotation', ...failureDetails(error) }
       );
@@ -3532,7 +3531,7 @@ function buildVotingDetail({
   searchCapBtn.addEventListener('click', () => {
     const searchTerm = toCleanString(labelInput.value);
     if (!searchTerm) {
-      getNotificationCenter().info('Enter a cell type name to search', {
+      notices.info('Enter a cell type name to search', {
         category: 'annotation',
         duration: 2000
       });
@@ -3553,7 +3552,7 @@ function buildVotingDetail({
   searchOntBtn.addEventListener('click', () => {
     const searchTerm = toCleanString(ontInput.value);
     if (!searchTerm) {
-      getNotificationCenter().info('Enter an ontology ID to search', {
+      notices.info('Enter an ontology ID to search', {
         category: 'annotation',
         duration: 2000
       });
@@ -3575,13 +3574,13 @@ function buildVotingDetail({
     try {
       markers = parseMarkerGenesInput(markerGenesInput.value);
     } catch (error) {
-      getNotificationCenter().error(failureSentence(error), { ...failureDetails(error),
+      notices.error(failureSentence(error), { ...failureDetails(error),
         category: 'annotation'
       });
       return;
     }
     if (!markers?.length) {
-      getNotificationCenter().info('Enter marker gene(s) to search', {
+      notices.info('Enter marker gene(s) to search', {
         category: 'annotation',
         duration: 2000
       });
@@ -3625,7 +3624,7 @@ function buildVotingDetail({
         if (!isCurrent()) return;
         focusRenderedModalTarget(addBtn);
         if (!rendersCurrentBucket()) {
-          getNotificationCenter().error(
+          notices.error(
             'Suggestion not added: the categories of this field changed while ' +
             'the panel was open, so this panel no longer names the same ' +
             'cluster. Close and reopen community voting, then add it again.',
@@ -3642,7 +3641,7 @@ function buildVotingDetail({
         evidenceInput.value = '';
         capStatus.textContent = '';
       } catch (err) {
-        getNotificationCenter().error(failureSentence(err), { ...failureDetails(err), category: 'annotation' });
+        notices.error(failureSentence(err), { ...failureDetails(err), category: 'annotation' });
       }
     });
   }
@@ -3681,7 +3680,7 @@ export function openCommunityAnnotationVotingModal({
   const focusCatIdx = Number.isInteger(defaultCatIdx) && defaultCatIdx >= 0 ? defaultCatIdx : null;
 
   if (!focusField || focusCatIdx == null) {
-    getNotificationCenter().error('No category selected for voting', { category: 'annotation' });
+    notices.error('No category selected for voting', { category: 'annotation' });
     return null;
   }
 
@@ -3972,7 +3971,7 @@ export function openCommunityAnnotationVotingModal({
           }
           const message = failureSentence(error);
           replaceContentWithStatus(message);
-          getNotificationCenter().error(message, {
+          notices.error(message, {
             category: 'annotation',
             ...failureDetails(error),
           });

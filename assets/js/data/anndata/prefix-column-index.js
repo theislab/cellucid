@@ -44,7 +44,7 @@ import { readIntegers } from './values.js';
 import { checkPointers } from './sparse.js';
 import { gatheredArray, pointerArray } from './views/cell-subset.js';
 import { viewGroup } from './views/view-nodes.js';
-import { allocateTypedArray } from '../sparse-column-index.js';
+import { allocateTypedArray } from '../../utils/large-arrays.js';
 import { formatCountOf } from '../../utils/format-units.js';
 import { orderByKey, sortByKeyWithValues } from '../../utils/radix-order.js';
 import { abortReason, onAbort, throwIfAborted } from '../../utils/abort.js';

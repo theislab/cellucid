@@ -31,6 +31,11 @@
  * does: a click known not to have happened, not one hoped to work this time.
  */
 
+import { addInitScriptOnce } from './init-scripts.mjs';
+
+/** Where each window keeps its watch of the presses: `heard(event)`, told by its document. */
+const WATCH = '__cellucidSplitClickWatch';
+
 const found = [];
 /** Reports a helper took and answered by clicking again. */
 const taken = new Set();
@@ -44,7 +49,11 @@ export async function watchSplitClicks(context) {
   if (watched.has(context)) return;
   watched.add(context);
   await context.exposeBinding('__cellucidSplitClick', (_source, report) => { found.push(report); });
-  await context.addInitScript(() => {
+  // The press and the release are heard on the window, once a window; that
+  // the page heard the press, on its document, once a document: a window
+  // kept for a second document hears each once, and its new document tells
+  // it (`init-scripts.mjs`).
+  await addInitScriptOnce(context, WATCH, () => {
     const describe = element => {
       if (!(element instanceof Element)) return String(element);
       const id = element.id === '' ? '' : `#${element.id}`;
@@ -91,11 +100,8 @@ export async function watchSplitClicks(context) {
         ? { event, heard: false, target: event.target, x: event.clientX, y: event.clientY, above: layoutAbove(event.target) }
         : null;
     }, true);
-    // A press Playwright's hit-target check stops on the window never reaches
-    // the document: the page did not hear it.
-    document.addEventListener('pointerdown', event => {
-      if (press !== null && press.event === event) press.heard = true;
-    }, true);
+    // A press ended without a release holds nothing of the page.
+    window.addEventListener('pointercancel', () => { press = null; }, true);
     window.addEventListener('pointerup', event => {
       const pressed = press;
       press = null;
@@ -124,7 +130,17 @@ export async function watchSplitClicks(context) {
       window.__cellucidSplitClicks.push(report);
       window.__cellucidSplitClick?.(report);
     }, true);
+    return Object.freeze({
+      heard(event) {
+        if (press !== null && press.event === event) press.heard = true;
+      },
+    });
   });
+  // A press Playwright's hit-target check stops on the window never reaches
+  // the document: the page did not hear it.
+  await addInitScriptOnce(context, '__cellucidSplitClickHeard', name => {
+    document.addEventListener('pointerdown', event => window[name]?.heard(event), true);
+  }, { per: 'document', arg: WATCH });
 }
 
 /**

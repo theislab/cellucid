@@ -18,6 +18,14 @@
  * pass, by rows) reports steps too; the time left comes from whichever of
  * the two is known.
  *
+ * What the reading thread spends of its own time on the operation's bytes
+ * (`threadMs`, `spent`) is counted where that time is spent: handing a chunk
+ * to a decode worker and taking its answer (`decode-pool.js`), placing a
+ * decoded chunk in its range (`hdf5/read-plan.js`, `zarr/array.js`),
+ * converting a slab (`data/anndata/values.js`). A matrix pass reads it as
+ * the reader's intake (`data/anndata/reader/matrix-pass.js`), which prices
+ * its next first traversal.
+ *
  * Counting is a few additions per request or chunk; an operation without an
  * activity counts nothing.
  *
@@ -92,6 +100,8 @@ export class ReadActivity {
     this.cacheHits = 0;
     this.chunks = 0;
     this.decodedBytes = 0;
+    /** Milliseconds the reading thread spent of its own on the operation's bytes (`spent`). */
+    this.threadMs = 0;
     this.startedAt = performance.now();
     this.finishedAt = null;
     this.progressDone = null;
@@ -156,6 +166,16 @@ export class ReadActivity {
     this.chunks += chunks;
     this.decodedBytes += bytes;
     this._changed();
+  }
+
+  /**
+   * The reading thread spent `ms` of its own on the operation's bytes (module
+   * doc). Counted only: nothing is told of it, as it follows every chunk.
+   *
+   * @param {number} ms
+   */
+  spent(ms) {
+    this.threadMs += ms;
   }
 
   /** Steps of a long operation (an index pass): `done` of `total`. */
@@ -229,23 +249,3 @@ export class ReadActivity {
   }
 }
 
-/**
- * Run `operation(activity)` under a new activity and finish it with the
- * outcome.
- *
- * @template T
- * @param {{label: string, kind: string, onUpdate?: Function}} options
- * @param {(activity: ReadActivity) => Promise<T>} operation
- * @returns {Promise<T>}
- */
-export async function withActivity(options, operation) {
-  const activity = new ReadActivity(options);
-  try {
-    const result = await operation(activity);
-    activity.finish();
-    return result;
-  } catch (error) {
-    activity.finish(error);
-    throw error;
-  }
-}

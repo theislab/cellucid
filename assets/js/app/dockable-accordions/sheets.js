@@ -15,7 +15,10 @@
  * - one sheet shows at a time: the frontmost window. When there are several,
  *   a tab strip above the sheet names them all and brings one to the front.
  *
- * The layout follows the viewport live (`matchMedia`), and it never touches
+ * The layout follows the viewport live: whether it is a phone's is asked
+ * whenever the sheets are laid out, and a change of it lays them out again
+ * (`utils/media-query.js`; a kept list would say the width that was until the
+ * browser's next rendering update). It never touches
  * a panel's own box (`--pos-*`): turning the phone or widening the window
  * gives every window back the place and size it had.
  *
@@ -24,9 +27,9 @@
 
 import { capturePointer, releasePointer } from '../ui/pointer-capture.js';
 import { formatPercent } from '../../utils/format-units.js';
-
-/** The phone layout's breakpoint, the same as the full-screen sidebar's. */
-const SHEET_QUERY = '(max-width: 720px)';
+import { mediaMatches, onMediaChange } from '../../utils/media-query.js';
+// Panels are sheets on the phone layout, the full-screen sidebar's.
+import { PHONE_LAYOUT_QUERY } from '../sidebar-metrics.js';
 /** Sheet heights, as a share of the screen. */
 const SNAP_FRACTIONS = [0.4, 0.75, 1];
 const DEFAULT_SNAP = 1;
@@ -64,7 +67,6 @@ function nearestSnap(fraction) {
  * @param {(frame: HTMLElement) => void} deps.raiseToTop
  */
 export function createSheetLayout({ floatingRoot, StyleManager, panelFrame, raiseToTop }) {
-  const query = window.matchMedia(SHEET_QUERY);
   /** Panels registered as sheets, in registration order. */
   const panels = new Set();
   /** Each panel's chosen height (an index into SNAP_FRACTIONS). */
@@ -132,7 +134,7 @@ export function createSheetLayout({ floatingRoot, StyleManager, panelFrame, rais
   /** Lay every sheet panel out for the current viewport. */
   function refresh() {
     scheduled = false;
-    const phone = query.matches;
+    const phone = mediaMatches(window, PHONE_LAYOUT_QUERY);
     const frames = [];
     for (const details of panels) {
       const frame = panelFrame(details);
@@ -185,7 +187,7 @@ export function createSheetLayout({ floatingRoot, StyleManager, panelFrame, rais
     requestAnimationFrame(refresh);
   }
 
-  query.addEventListener('change', refresh);
+  onMediaChange(window, PHONE_LAYOUT_QUERY, () => refresh());
   // A window opening or closing changes which one is in front.
   new MutationObserver(scheduleRefresh).observe(floatingRoot, { childList: true });
 

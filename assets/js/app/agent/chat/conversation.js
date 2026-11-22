@@ -181,15 +181,6 @@ export function summarize(conversation, text, before, now = Date.now()) {
   conversation.updatedAt = now;
 }
 
-/** Each turn of the conversation: its user message's index and the turn id. */
-export function turnsOf(conversation) {
-  const out = [];
-  conversation.messages.forEach((message, index) => {
-    if (message.role === 'user') out.push({ turn: message.turn, index });
-  });
-  return out;
-}
-
 /** The text of an assistant message (its text parts joined). */
 export function replyText(message) {
   return message.parts.filter(part => part.type === 'text').map(part => part.text).join('');
@@ -275,7 +266,7 @@ export function conversationFrom(transcript) {
 export const INTERRUPTED_LEAD = 'The page closed before this call';
 
 /** The note of a turn the page closed in (`closeInterrupted`): it says so, with Try again. */
-export const INTERRUPTED_TURN_TEXT = 'The page closed during this turn, so it stopped here.';
+const INTERRUPTED_TURN_TEXT = 'The page closed during this turn, so it stopped here.';
 
 /**
  * Answer every call a kept conversation holds without a result (the page

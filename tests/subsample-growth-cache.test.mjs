@@ -30,10 +30,6 @@ import {
   createSubsampleCache,
   priorityOrder,
   rankOf,
-  subsampleBlockRuns,
-  subsampleBlocks,
-  subsampleSpatial,
-  subsampleStratified,
   subsampleUniform,
 } from '../assets/js/data/subsample.js';
 
@@ -138,7 +134,7 @@ test('a blocks growth ranks the blocks once, and every step is the blocks subsam
   const resolutions = [await resolveCellSubset(root, request(TARGET), context)];
   for (const k of STEPS) resolutions.push(await resolveCellSubset(root, request(k), context));
   const spec = { method: 'blocks', nObs: N, k: TARGET, seed, blockSize };
-  resolutions.push(await resolveCellSubset(root, { mode: 'kept', spec, kept: subsampleBlocks(N, TARGET, seed, blockSize), autoFit: null, reproduced: null }, context));
+  resolutions.push(await resolveCellSubset(root, { mode: 'kept', spec, kept: createSubsampleCache().blocks(N, TARGET, seed, blockSize), autoFit: null, reproduced: null }, context));
   assert.deepEqual(cache.stats, { passes: 1, ranked: Math.ceil(N / blockSize) }, 'one pass over the blocks');
   for (const resolution of resolutions) {
     const k = resolution.kept.length;
@@ -147,7 +143,7 @@ test('a blocks growth ranks the blocks once, and every step is the blocks subsam
     sameArray(resolution.openOrder, truth.order, `k=${k}: open order`);
     sameArray(resolution.openOrder, priorityOrder(resolution.spec, resolution.kept), `k=${k}: priorityOrder`);
     const runs = cache.blockRuns(N, k, seed, blockSize);
-    const oneShot = subsampleBlockRuns(N, k, seed, blockSize);
+    const oneShot = createSubsampleCache().blockRuns(N, k, seed, blockSize);
     assert.equal(runs.count, oneShot.count);
     sameArray(runs.starts, oneShot.starts, `k=${k}: run starts`);
     sameArray(runs.ends, oneShot.ends, `k=${k}: run ends`);
@@ -208,9 +204,9 @@ test('stratified and spatial sizes within what their strata ranked read neither 
   const context = { ...CONTEXT, subsampleCache: cache };
   const codesOf = Float64Array.from(codes, code => (code < 0 ? Number.NaN : code));
   for (const [method, extra, oneShot] of [
-    ['stratified', { field: 'cluster', allocation: 'balanced', minPerCategory: 5 }, k => subsampleStratified(codesOf, 6, k, 4, { allocation: 'balanced', minPerCategory: 5 })],
-    ['stratified', { field: 'cluster', allocation: 'proportional', minPerCategory: 0 }, k => subsampleStratified(codesOf, 6, k, 4, { allocation: 'proportional' })],
-    ['spatial', { embedding: 'X_umap', columns: [0, 1], gridSize: 8 }, k => subsampleSpatial(umap, 2, k, 4, { gridSize: 8 })],
+    ['stratified', { field: 'cluster', allocation: 'balanced', minPerCategory: 5 }, k => createSubsampleCache().stratified(null, codesOf, 6, k, 4, { allocation: 'balanced', minPerCategory: 5 })],
+    ['stratified', { field: 'cluster', allocation: 'proportional', minPerCategory: 0 }, k => createSubsampleCache().stratified(null, codesOf, 6, k, 4, { allocation: 'proportional' })],
+    ['spatial', { embedding: 'X_umap', columns: [0, 1], gridSize: 8 }, k => createSubsampleCache().spatial(null, umap, 2, k, 4, { gridSize: 8 })],
   ]) {
     const request = k => ({ mode: 'subsample', method, k, seed: 4, strict: true, ...extra });
     const first = await resolveCellSubset(root, request(80_000), context);

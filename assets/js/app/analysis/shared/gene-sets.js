@@ -94,7 +94,7 @@ export function formatGmt(sets) {
  * @param {Set<string>} names
  * @returns {string}
  */
-export function uniqueGeneSetName(name, names) {
+function uniqueGeneSetName(name, names) {
   let candidate = name;
   for (let n = 2; names.has(candidate); n++) candidate = `${name} (${n})`;
   names.add(candidate);
@@ -350,16 +350,34 @@ export const GENE_FAMILIES = Object.freeze({
 });
 
 /**
- * How many of `genes` each family matches.
- * @param {string[]} genes
- * @returns {{mito: number, ribo: number, hemo: number}}
+ * The gene families as scanpy's QC names them (`qc_vars`: `mt`, `ribo`,
+ * `hb`), each Cellucid's family of `GENE_FAMILIES`: what a computation that
+ * reads gene families matches gene names against.
  */
-export function countGeneFamilies(genes) {
-  const counts = { mito: 0, ribo: 0, hemo: 0 };
+export const QC_FAMILY_KEYS = Object.freeze({ mt: 'mito', ribo: 'ribo', hb: 'hemo' });
+
+/** Each family of `GENE_FAMILIES` under its own key: what the analyses' gene filters name them by. */
+const OWN_FAMILY_KEYS = Object.freeze(Object.fromEntries(Object.keys(GENE_FAMILIES).map(key => [key, key])));
+
+/**
+ * How many of `genes` each family matches, under the keys a caller names
+ * the families by: the analyses' own (`mito`, `ribo`, `hemo`), or a
+ * computation's (`QC_FAMILY_KEYS`: `mt`, `ribo`, `hb`). One count for every
+ * place that says how many genes a family holds, so a chip's number and
+ * the genes a run reads are matched by the same patterns.
+ *
+ * @param {Iterable<string>} genes - Gene names
+ * @param {Readonly<Record<string, string>>} [keys] - The caller's key of each family, to its key of `GENE_FAMILIES`
+ * @returns {Record<string, number>} By the caller's key
+ */
+export function countGeneFamilies(genes, keys = OWN_FAMILY_KEYS) {
+  const named = Object.entries(keys).map(([key, family]) => {
+    if (!Object.hasOwn(GENE_FAMILIES, family)) throw new RangeError(`Unknown gene family ${family}`);
+    return [key, GENE_FAMILIES[family].pattern];
+  });
+  const counts = Object.fromEntries(named.map(([key]) => [key, 0]));
   for (const gene of genes) {
-    for (const key of Object.keys(GENE_FAMILIES)) {
-      if (GENE_FAMILIES[key].pattern.test(gene)) counts[key]++;
-    }
+    for (const [key, pattern] of named) if (pattern.test(gene)) counts[key]++;
   }
   return counts;
 }

@@ -164,40 +164,4 @@ export const StyleManager = {
       : (this.zIndex[layer] ?? this.zIndex.base);
     element.style.setProperty('--z-layer', String(zIndex));
   },
-
-  /**
-   * Toggle a data attribute state (truthy values become strings).
-   * @param {HTMLElement} element
-   * @param {string} key
-   * @param {string | boolean | null | undefined} [value]
-   */
-  setState(element, key, value = true) {
-    if (!isHTMLElement(element)) return;
-    if (value === false || value === null || value === undefined) {
-      delete element.dataset[key];
-      return;
-    }
-    element.dataset[key] = value === true ? 'true' : String(value);
-  },
-
-  /**
-   * Remove a data attribute state.
-   * @param {HTMLElement} element
-   * @param {string} key
-   */
-  removeState(element, key) {
-    if (!isHTMLElement(element)) return;
-    delete element.dataset[key];
-  },
-
-  /**
-   * Check if a data attribute state exists.
-   * @param {HTMLElement} element
-   * @param {string} key
-   * @returns {boolean}
-   */
-  hasState(element, key) {
-    if (!isHTMLElement(element)) return false;
-    return key in element.dataset;
-  },
 };

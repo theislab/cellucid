@@ -337,10 +337,6 @@ export function createPassProfiler(gl, options = {}) {
     get timing() {
       return timing;
     },
-    /** @returns {boolean} True while the wrappers are installed. */
-    get installed() {
-      return installed;
-    },
 
     /**
      * Close the frame: attribute the open pass, end its query, and read every
@@ -426,16 +422,6 @@ export function createPassProfiler(gl, options = {}) {
      */
     lastEnteredAt(label) {
       return lastEntered.get(label) ?? null;
-    },
-
-    /**
-     * The pass label assigned to `program`, classifying it if needed.
-     *
-     * @param {WebGLProgram} program
-     * @returns {string|null}
-     */
-    labelOfProgram(program) {
-      return labelOf(program);
     },
 
     /** Remove the wrappers and release every query. Idempotent. */

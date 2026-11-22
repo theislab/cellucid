@@ -9,7 +9,7 @@
  * Note: the registry is bound to a DataState instance (see bind()).
  */
 
-import { FieldKind, FieldSource } from './field-constants.js';
+import { FieldSource } from './field-constants.js';
 
 class FieldRegistry {
   constructor() {
@@ -64,14 +64,6 @@ class FieldRegistry {
     return map.get(String(originalKey)) ?? -1;
   }
 
-  getByKey(source, originalKey) {
-    this._rebuild();
-    const index = this.getIndexByKey(source, originalKey);
-    if (index < 0) return null;
-    const fields = source === FieldSource.VAR ? this._state.varData?.fields : this._state.obsData?.fields;
-    return fields?.[index] || null;
-  }
-
   getVisibleFields(source) {
     const fields = source === FieldSource.VAR ? this._state?.varData?.fields : this._state?.obsData?.fields;
     return (fields || [])
@@ -101,18 +93,6 @@ class FieldRegistry {
     }
 
     return result;
-  }
-
-  getCategoricalFields(source) {
-    return this.getVisibleFields(source).filter(({ field }) => field.kind === FieldKind.CATEGORY);
-  }
-
-  getContinuousFields(source) {
-    return this.getVisibleFields(source).filter(({ field }) => field.kind === FieldKind.CONTINUOUS);
-  }
-
-  getUserDefinedFields() {
-    return this.getVisibleFields(FieldSource.OBS).filter(({ field }) => field._isUserDefined === true);
   }
 }
 

@@ -11,7 +11,7 @@
  * @module app/actions/definitions/reads
  */
 
-import { PLACES, placePath } from '../../ui/place-names.js';
+import { PLACES, placePath } from '../../../words/place-names.js';
 import { defineAction } from '../catalog.js';
 import { PLAIN_QUOTE } from '../targets/names.js';
 import { formatCountOf } from '../../../utils/format-units.js';
@@ -65,7 +65,7 @@ export const readActions = Object.freeze([
     effect: 'read',
     result: {
       type: 'object', additionalProperties: false,
-      required: ['name', 'id', 'source', 'description', 'citation', 'cells', 'genes', 'embeddings', 'vector_fields', 'fields'],
+      required: ['name', 'id', 'source', 'description', 'citation', 'cells', 'genes', 'embeddings', 'mapping_notes', 'vector_fields', 'fields'],
       properties: {
         name: { type: ['string', 'null'] },
         id: { type: ['string', 'null'], description: 'The dataset\'s id where it has one.' },
@@ -107,12 +107,21 @@ export const readActions = Object.freeze([
             },
             values: {
               type: ['object', 'null'], additionalProperties: false,
-              required: ['normalize', 'log1p', 'shown', 'offered', 'reason', 'totals'],
+              required: ['normalize', 'log1p', 'target', 'shown', 'offered', 'reason', 'totals'],
               description: `The expression transform (${EXPRESSION_PLACE}, expression_transform_set): what is asked, what the genes are shown and analyzed in, and where each cell's total comes from. Null without genes.`,
               properties: {
-                normalize: { type: 'boolean', description: 'Asked: each cell scaled to 10,000 counts.' },
+                normalize: { type: 'boolean', description: 'Asked: each cell scaled to the target total.' },
                 log1p: { type: 'boolean', description: 'Asked: ln(1 + x), after the normalization.' },
-                shown: { type: 'string', description: 'What every gene view, filter, read and analysis uses now: Raw values, Normalized, log1p or Normalized · log1p (pseudobulk differential expression always sums raw counts).' },
+                target: {
+                  type: 'object', additionalProperties: false, required: ['rule', 'sum', 'cells'],
+                  description: 'The total each cell is scaled to, kept while normalize is off: fixed (10,000), or the median of the cells\' totals as taken (a number, and the cells it was taken over). The computations that normalize use it too.',
+                  properties: {
+                    rule: { type: 'string', enum: ['fixed', 'median'] },
+                    sum: { type: 'number', description: 'The total.' },
+                    cells: { type: ['integer', 'null'], minimum: 1, description: 'The cells a median was taken over (their totals above 0); null for fixed.' },
+                  },
+                },
+                shown: { type: 'string', description: 'What every gene view, filter, read and analysis uses now: Raw values, Normalized, Normalized to the median (<total>), log1p, or either normalization · log1p (pseudobulk differential expression always sums raw counts).' },
                 offered: { type: 'boolean', description: 'Whether the mapped matrix takes the transform (it holds counts, not log1p values).' },
                 reason: { type: ['string', 'null'], description: 'Why it is not offered.' },
                 totals: {
@@ -145,6 +154,10 @@ export const readActions = Object.freeze([
               reason: { type: ['string', 'null'], description: 'Why it cannot be plotted, when not usable.' },
             },
           },
+        },
+        mapping_notes: {
+          type: 'array', items: { type: 'string', enum: ['no_embedding'] },
+          description: 'Facts of the data mapping: "no_embedding" when no embedding is on, so no view draws the cells (they are all there to color, filter and analyze); compute_umap computes one, and the first one computed is shown.',
         },
         vector_fields: {
           type: 'array', items: { type: 'string' },

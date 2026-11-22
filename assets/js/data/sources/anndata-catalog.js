@@ -13,7 +13,9 @@
  *         {
  *           "id": "<id>",
  *           "path": "<relative URL>",
- *           "session": {"path": "<relative URL>", "bytes": <n>, "sha256": "<hex>"}
+ *           "session": {"path": "<relative URL>", "bytes": <n>, "sha256": "<hex>"},
+ *           "citation": {"text": "<how to cite it>", "url": "<http(s) address>"},
+ *           "license": "<its licence>"
  *         }
  *       ]
  *     }
@@ -31,10 +33,19 @@
  * - `session` (optional) is the dataset's default view: a `.cellucid-session`
  *   file applied when the dataset is opened from the catalog, with its exact
  *   byte length and lowercase SHA-256, which pin it to this catalog.
+ * - `name` (optional) is the dataset's name as a person reads it, said
+ *   before its file is read, and its name once opened when its file states
+ *   none (a raw file has no `uns['cellucid']`).
+ * - `citation` (optional, `{text, url?}`) and `license` (optional, the
+ *   licence's name or SPDX id) attribute a file that states no citation of
+ *   its own (a raw file has no `uns['cellucid']`): they are its citation
+ *   where the dataset is shown (the dataset card, the cite dialog, a
+ *   figure's provenance), the licence said after it, as a licence such as
+ *   CC BY asks.
  *
  * No other key is read, and an unknown key is refused. A dataset's name,
  * description, citation and source are its file's own (`uns['cellucid']`,
- * else `uns['title']`, else the file name): listing the catalog reads each
+ * else `uns['title']`; else the entry's `name`, else the file name): listing the catalog reads each
  * file's metadata and `uns` (`describeAnnDataStore`), never its data.
  *
  * @module data/sources/anndata-catalog
@@ -54,6 +65,7 @@ import {
   isPortableDatasetId,
   requireCellucidFileMetadata,
 } from '../anndata-cellucid-metadata.js';
+import { citationText } from '../anndata-cellucid-metadata.js';
 import { describeRemoteFile } from './remote-file.js';
 import { getProviderRegistry } from './registry.js';
 import { afterWholeFileOpened, downloadReason, keptCopyOf, wholeFileOf } from '../whole-download.js';
@@ -159,6 +171,36 @@ function nameOfPath(path) {
   return titleOfName(lastSegment(path));
 }
 
+/** A trimmed nonempty text, as a catalog's descriptive keys hold. */
+function isTrimmedText(value) {
+  return typeof value === 'string' && value.trim() !== '' && value === value.trim();
+}
+
+/** Whether a value is an absolute http(s) address. */
+function isWebAddress(value) {
+  if (typeof value !== 'string') return false;
+  try {
+    const { protocol } = new URL(value);
+    return protocol === 'https:' || protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The attribution a catalog gives one entry, as the one line a provider's
+ * citation is (what an opening offers `finalizeDirectIdentity` as the
+ * provider's citation): the citation's text and address, then its licence.
+ * Null when the entry gives neither.
+ *
+ * @param {{citation: {text: string, url: string|null}|null, license: string|null}} entry
+ * @returns {string|null}
+ */
+export function catalogAttribution({ citation, license }) {
+  const parts = [citationText(citation), license === null ? null : `License: ${license}.`].filter(part => part !== null);
+  return parts.length === 0 ? null : parts.join(' ');
+}
+
 /**
  * Check one `datasets.json` and resolve its addresses.
  *
@@ -183,11 +225,23 @@ export function validateAnnDataCatalog(catalog, baseUrl, sourceType) {
   const urls = new Set();
   const datasets = catalog.datasets.map((entry, index) => {
     const label = `datasets[${index}]`;
-    requireCatalogKeys(entry, ['id', 'path'], ['session', 'name'], label, sourceType);
+    requireCatalogKeys(entry, ['id', 'path'], ['session', 'name', 'citation', 'license'], label, sourceType);
     // Its name as a person reads it (the dataset's own, `uns['cellucid']['name']`): what the picker
     // and the opening say before its file is read, so neither shows the dataset's id.
     if (Object.hasOwn(entry, 'name') && (typeof entry.name !== 'string' || entry.name.trim() === '' || entry.name !== entry.name.trim())) {
       throw invalidCatalog(`${label}.name must be the dataset's name, a trimmed nonempty text`, sourceType);
+    }
+    let citation = null;
+    if (Object.hasOwn(entry, 'citation')) {
+      requireCatalogKeys(entry.citation, ['text'], ['url'], `${label}.citation`, sourceType);
+      if (!isTrimmedText(entry.citation.text)) throw invalidCatalog(`${label}.citation.text must be how to cite the dataset, a trimmed nonempty text`, sourceType);
+      if (Object.hasOwn(entry.citation, 'url') && !isWebAddress(entry.citation.url)) {
+        throw invalidCatalog(`${label}.citation.url must be an absolute http(s) address; got ${JSON.stringify(entry.citation.url)}`, sourceType);
+      }
+      citation = Object.freeze({ text: entry.citation.text, url: entry.citation.url ?? null });
+    }
+    if (Object.hasOwn(entry, 'license') && !isTrimmedText(entry.license)) {
+      throw invalidCatalog(`${label}.license must name the dataset's licence, a trimmed nonempty text`, sourceType);
     }
     if (!isPortableDatasetId(entry.id)) {
       throw invalidCatalog(`${label}.id ${JSON.stringify(entry.id)} must be ${PORTABLE_DATASET_ID_RULE}`, sourceType);
@@ -228,6 +282,8 @@ export function validateAnnDataCatalog(catalog, baseUrl, sourceType) {
       title: entry.name ?? null,
       form,
       session,
+      citation,
+      license: entry.license ?? null,
     });
   });
   if (typeof catalog.default !== 'string' || !ids.has(catalog.default)) {
@@ -296,6 +352,12 @@ async function providerSourceOf(entry, signal) {
   if (described?.resource == null) return null;
   if (described.transport !== 'download') return { file: described.resource };
   return { file: await wholeFileOf(described.resource, { format: entry.form.format, signal }) };
+}
+
+/** The provider citation an opening of a catalog entry offers its file (`catalogAttribution`). */
+function attributionOf(entry) {
+  const citation = catalogAttribution(entry);
+  return citation === null ? {} : { citation };
 }
 
 export class AnnDataCatalog {
@@ -468,7 +530,7 @@ export class AnnDataCatalog {
             this._requireAgreeingId(entry, file.id);
             return Object.freeze({
               id: entry.id,
-              name: file.name ?? described.title ?? nameOfPath(entry.path),
+              name: file.name ?? described.title ?? entry.title ?? nameOfPath(entry.path),
               description: file.description ?? '',
               stats: Object.freeze({
                 n_cells: described.nObs,
@@ -603,10 +665,11 @@ export class AnnDataCatalog {
         const options = {
           signal,
           datasetId: entry.id,
-          name: nameOfPath(entry.path),
+          // The catalog's name, else its file's, stands in for a name the file does not state.
+          name: entry.title ?? nameOfPath(entry.path),
           preferFileName: true,
           description: '',
-          source: { name: this._sourceName, url: entry.url, filename: entry.name },
+          source: { name: this._sourceName, url: entry.url, filename: entry.name, ...attributionOf(entry) },
           expect: entry.form,
         };
         if (entry.form.layout === 'folder') {

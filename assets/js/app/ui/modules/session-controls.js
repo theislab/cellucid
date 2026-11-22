@@ -12,7 +12,7 @@
  * @module ui/modules/session-controls
  */
 
-import { getNotificationCenter } from '../../notification-center.js';
+import { notices } from '../../../utils/notices.js';
 import { beginOpening } from '../../../data/opening-progress.js';
 import { describeLoadFailure, describeSessionDataset } from '../../session/session-serializer.js';
 import {
@@ -164,7 +164,7 @@ export function initSessionControls({
    */
   function showSessionStatus(message, isError = false, details = '') {
     if (destroyed) return;
-    const notifications = getNotificationCenter();
+    const notifications = notices;
     if (isError) {
       notifications.error(message, { category: 'session', details });
     } else {
@@ -186,7 +186,7 @@ export function initSessionControls({
     // connection clicked earlier and answering later leaves it in place.
     datasetChanges.recordAction();
     if (datasetChanges.settled) return true;
-    const notifications = getNotificationCenter();
+    const notifications = notices;
     const waitingId = notifications.loading(
       'Waiting for the dataset to finish loading before applying the session…',
       { category: 'session' }
@@ -332,7 +332,7 @@ export function initSessionControls({
    * one (`sessionLoad`) retires the offer.
    */
   function offerLocalReopen(session, datasetId, kept, operationGeneration, sessionLoad) {
-    localReopenOffer = getNotificationCenter().show({
+    localReopenOffer = notices.show({
       type: 'info',
       category: 'session',
       message: `This session was saved on "${kept.name}", opened from this computer.`,
@@ -377,7 +377,7 @@ export function initSessionControls({
     const operationGeneration = generation;
     // A newer session file replaces the offer of the last one's file.
     if (localReopenOffer !== null) {
-      getNotificationCenter().dismiss(localReopenOffer);
+      notices.dismiss(localReopenOffer);
       localReopenOffer = null;
     }
     const operation = (async () => {
@@ -441,7 +441,7 @@ export function initSessionControls({
     if (savedStates === null) return Promise.reject(new Error('Saved states are not available on this page.'));
     const operationGeneration = generation;
     if (localReopenOffer !== null) {
-      getNotificationCenter().dismiss(localReopenOffer);
+      notices.dismiss(localReopenOffer);
       localReopenOffer = null;
     }
     const sessionLoad = ++loadGeneration;

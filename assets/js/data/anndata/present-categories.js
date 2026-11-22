@@ -11,7 +11,7 @@
  * @module data/anndata/present-categories
  */
 
-import { allocateTypedArray } from '../sparse-column-index.js';
+import { allocateTypedArray } from '../../utils/large-arrays.js';
 import { isGroup } from '../../formats/store.js';
 import { child, elementBytes } from './elements.js';
 

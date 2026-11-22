@@ -1,11 +1,12 @@
 /**
- * A large page's violin hands the vendored Plotly the calcdata entry its box
- * calc would build (`_precomputedViolin`, plotlyViolinBox in
- * plotly-box-statistics.js), so Plotly no longer builds a record per value. This
- * spec draws the application's violin traces twice in the real engine — once
- * through Plotly's own calc (the precomputed entry removed) and once through the
- * precomputed one — for every option that changes the calc or the drawing, and
- * requires the same calcdata statistics, density, autorange and SVG. The one
+ * Every violin hands the vendored Plotly the calcdata entry its box calc would
+ * build (`_precomputedBox`, plotlyBoxCalc in plotly-box-statistics.js), so
+ * Plotly never builds a record per value: a page the workers compute and one
+ * the page's thread computes. This spec draws the application's violin traces
+ * twice in the real engine — once through Plotly's own calc (the precomputed
+ * entry removed) and once through the precomputed one — for every option that
+ * changes the calc or the drawing, and requires the same calcdata statistics,
+ * density, autorange and SVG. The one
  * deliberate difference is the documented cap on identical outliers
  * (COINCIDENT_OUTLIER_COPIES), so the fixtures here have none above it, and a
  * last case checks the cap itself.
@@ -27,19 +28,27 @@ test('the precomputed violin calc draws exactly what Plotly computes', async ({ 
       return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * random());
     };
     // Continuous with far outliers on both sides; quantized with many ties but
-    // no outlier value repeated more than the cap.
+    // no outlier value repeated more than the cap, as many values as a worker
+    // plans (`WORKER_MIN_VALUES`).
+    const { WORKER_MIN_VALUES } = await import('/assets/js/app/analysis/plots/types/violinplot.js');
     const continuous = Float32Array.from({ length: 30000 }, () => Math.fround(normal() * 2 + 5));
     for (let i = 0; i < 40; i++) continuous[i * 7] = Math.fround(30 + i);
-    const quantized = Float32Array.from({ length: 25000 }, () => (
+    const quantized = Float32Array.from({ length: WORKER_MIN_VALUES }, () => (
       random() < 0.5 ? 0 : Math.fround(Math.round(random() * 200) * (3.1 / 254))
     ));
     for (let i = 0; i < 12; i++) quantized[i * 11] = Math.fround(9 + i);
+    // The continuous page is planned on the page's thread and its grid summed
+    // by the workers; the quantized one planned by a worker, its few runs
+    // summed on the page's thread; and a smaller page beside them.
+    const small = Float32Array.from({ length: 6000 }, () => Math.fround(normal() * 0.7 - 2));
+    for (let i = 0; i < 9; i++) small[i * 13] = Math.fround(4 + i);
     const variableInfo = { key: 'G1', name: 'G1', kind: 'continuous' };
     const definition = (await import('/assets/js/app/analysis/plots/types/violinplot.js')).default;
     const host = document.getElementById('plot-host');
     const pages = [
       { pageId: 'c', pageName: 'Continuous', values: continuous, cellCount: continuous.length, variableInfo },
       { pageId: 'q', pageName: 'Quantized', values: quantized, cellCount: quantized.length, variableInfo },
+      { pageId: 's', pageName: 'Small', values: small, cellCount: small.length, variableInfo },
     ];
     const optionSets = [
       {},
@@ -69,7 +78,7 @@ test('the precomputed violin calc draws exactly what Plotly computes', async ({ 
         return { div, result };
       };
       const fast = await draw(traces);
-      const raw = await draw(traces.map(({ _precomputedViolin, ...trace }) => trace));
+      const raw = await draw(traces.map(({ _precomputedBox, ...trace }) => trace));
       const mismatches = [];
       fast.result.calc.forEach((entry, index) => {
         const reference = raw.result.calc[index];

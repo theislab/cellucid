@@ -12,11 +12,11 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 
 import { getNotificationCenter } from '../assets/js/app/notification-center.js';
-import { requireAnnDataLaunchDefaults } from '../assets/js/data/base-anndata-adapter.js';
+import { mountedObsKeys, requireAnnDataLaunchDefaults } from '../assets/js/data/base-anndata-adapter.js';
 import { AnnDataFileSource } from '../assets/js/data/anndata-file-source.js';
 import { AnnDataReaderClient } from '../assets/js/data/anndata-reader-client.js';
 import { storedObsm } from './helpers/stored-obsm.mjs';
-import { normalizePositions } from '../assets/js/rendering/gl-utils.js';
+import { normalizePositions } from '../assets/js/data/position-layout.js';
 
 function silenceNotifications(t) {
   const notifications = getNotificationCenter();
@@ -196,3 +196,11 @@ for (const format of ['H5AD', 'Zarr ZIP']) {
     }
   });
 }
+
+test('a launch that names the file\'s columns shows a mounted column of a modality beside them, by the name the cells show it by', () => {
+  const results = [
+    { elements: [{ slot: 'obs', key: 'leiden', modality: null }, { slot: 'obsm', key: 'X_umap', modality: null }] },
+    { elements: [{ slot: 'obs', key: 'total_counts', modality: 'rna' }, { slot: 'obsm', key: 'X_pca', modality: 'rna' }, { slot: 'var', key: 'highly_variable', modality: 'rna' }] },
+  ];
+  assert.deepEqual(mountedObsKeys(results), ['leiden', 'rna:total_counts']);
+});

@@ -23,8 +23,8 @@ import test from 'node:test';
 
 import { createHistoryStore, SAVED_STATE_SCHEMA } from '../assets/js/app/history/autosave-store.js';
 import {
-  createAutosave, keepAsSavedState, keepSavedStatesWhenSpaceIsLow, keepsContent, listSavedStates, openSavedState, removeSavedStates,
-  renameSavedState, savedStateLockName, savedStatesStorage,
+  createAutosave, keepAsSavedState, keepsContent, listSavedStates, openSavedState, removeSavedStates,
+  renameSavedState, savedStateLockName,
 } from '../assets/js/app/history/autosave.js';
 import { HEADER, recordsHistory, user } from './helpers/history-records.mjs';
 import { manualSchedule, memoryDatabase, recorder, sharedLocks } from './helpers/memory-history-database.mjs';
@@ -362,14 +362,6 @@ test('switched off, nothing is written; a saved state of another layout is liste
   assert.deepEqual(await listSavedStates(null), []);
 });
 
-test('the browser\'s figures and its promise to keep the storage, asked on demand only', async () => {
-  const storage = { estimate: async () => ({ usage: 10, quota: 100 }), persisted: async () => false, persist: async () => true };
-  assert.deepEqual(await savedStatesStorage({ storage }), { usage: 10, quota: 100, persisted: false });
-  assert.equal(await keepSavedStatesWhenSpaceIsLow({ storage }), true);
-  assert.equal(await savedStatesStorage({}), null);
-  assert.equal(await keepSavedStatesWhenSpaceIsLow({}), false);
-});
-
 test('a retired autosave writes what changed with its own header, then lets its saved state go', async () => {
   const database = memoryDatabase();
   const locks = sharedLocks();
@@ -383,7 +375,7 @@ test('a retired autosave writes what changed with its own header, then lets its 
   assert.equal(history.trackers[0].steps.length, 3);
 });
 
-/** An autosave over `store` written when the test says (independent review of H2). */
+/** An autosave over `store` that writes when the test says. */
 async function autosaveOver(store) {
   const writes = manualSchedule();
   const history = await recordsHistory();

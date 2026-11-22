@@ -76,7 +76,7 @@ function lineText(step) {
 /**
  * Show every sign-in step of the page.
  *
- * @param {{notifications: Object, documentRef?: Document, steps?: import('../data/sources/auth/sign-in.js').SignInSteps}} options
+ * @param {{notifications: import('../utils/notices.js').NoticeCards, documentRef?: Document, steps?: import('../data/sources/auth/sign-in.js').SignInSteps}} options
  * @returns {() => void} Stop showing them
  */
 export function showSourceSignIn({ notifications, documentRef = document, steps = getSignInSteps() }) {

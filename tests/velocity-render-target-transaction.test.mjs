@@ -339,14 +339,9 @@ test('multiview velocity targets receive deterministic equal byte shares and exp
   assert.ok(live.bytes <= BigInt(byteBudget / 2));
   assert.ok(snapshot.bytes <= BigInt(byteBudget / 2));
   assert.ok(overlay._residentFBOBytes <= BigInt(byteBudget));
-  assert.equal(
-    overlay.getRenderTargetStatus('live').rasterScale,
-    live.rasterScale,
-  );
-  assert.equal(
-    overlay.getRenderTargetStatus('snap_1').byteBudget,
-    byteBudget / 2,
-  );
+  // The targets kept are the ones each view draws into.
+  assert.equal(overlay._fboByView.get('live'), live);
+  assert.equal(overlay._fboByView.get('snap_1'), snapshot);
 });
 
 test('velocity stages immutable complete targets and restores hostile caller state', () => {
@@ -506,12 +501,12 @@ test('velocity allocation failure stages a lower-cost target and reports its act
     ),
     true,
   );
-  const status = overlay.getRenderTargetStatus('live');
-  assert.equal(status.degraded, true);
-  assert.equal(status.qualityTier, 1);
-  assert.equal(status.rasterScale, replacement.rasterScale);
-  assert.equal(status.bytes, replacement.bytes);
-  assert.equal(status.byteBudget, 256 * 1024 * 1024);
+  // The view draws into the lower tier now.
+  const kept = overlay._fboByView.get('live');
+  assert.equal(kept.qualityTier, 1);
+  assert.equal(kept.rasterScale, replacement.rasterScale);
+  assert.equal(kept.bytes, replacement.bytes);
+  assert.equal(kept.targetByteBudget, 256 * 1024 * 1024);
 });
 
 test('exhausted velocity quality tiers preserve the published target and caller state', () => {

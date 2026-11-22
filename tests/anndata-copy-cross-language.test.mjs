@@ -18,6 +18,8 @@
  * checkout; skipped, saying why, where it has not, and a failure where
  * `CELLUCID_REQUIRE_VIEWERS=1` (the CI job with those packages) asks for it.
  */
+// Its Python checks (`helpers/anndata-copy-python.mjs`) run Python in a child process.
+import './helpers/process-of-its-own.mjs';
 import assert from 'node:assert/strict';
 import { closeSync, ftruncateSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -31,6 +33,7 @@ import { openZipArchive } from '../assets/js/formats/zip/index.js';
 import { createByteReader } from '../assets/js/formats/io/byte-reader.js';
 import { bytesByteSource } from '../assets/js/formats/io/byte-source.js';
 import { copyToMemory, memorySink, openSource } from './helpers/anndata-copy.mjs';
+import { openDatasetStore } from '../assets/js/data/anndata/open.js';
 import { PYTHON, SKIP, compareInPython, python } from './helpers/anndata-copy-python.mjs';
 
 const FIXTURES = new URL('./fixtures/', import.meta.url);
@@ -116,6 +119,57 @@ test('anndata, mudata and cellucid-python read the copies as the AnnData they co
     assert.deepEqual(nfd.added[decomposed], Array.from({ length: cells }, (_, cell) => cell / 4), 'anndata reads the NFD-named column\'s values');
     const ready = checked.find(entry => entry.name === 'cellucid-ready/ready');
     assert.ok(ready.identity[0] !== null, 'the dataset id survives the copy');
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+test('anndata reads the copy of an input that stores no embedding, its obsm an empty group', { skip: SKIP }, async () => {
+  const folder = mkdtempSync(path.join(tmpdir(), 'cellucid-copy-no-embedding-'));
+  try {
+    const archive = async name => openZipArchive(createByteReader(bytesByteSource(new Uint8Array(readFileSync(new URL(name, FIXTURES))), { name })));
+    const fileOf = async (zip, entry) => new File([(await (await archive(zip)).entry(entry).read()).slice()], entry.split('/').at(-1), { lastModified: 1 });
+    const rds = await archive('rds/corpus.zip');
+    const mtx = new Map();
+    for (const entry of rds.entries) {
+      if (entry.path.startsWith('mtx/noembedding/') && !entry.path.endsWith('/')) {
+        mtx.set(`noembedding/${entry.path.slice('mtx/noembedding/'.length)}`, new File([(await entry.read()).slice()], entry.path.split('/').at(-1)));
+      }
+    }
+    // A Loom file, a Cell Ranger .h5, a MatrixMarket folder, a Seurat object and a
+    // SummarizedExperiment, none of which holds an embedding.
+    const sources = [
+      ['loom', { file: await fileOf('loom/loompy-3.0.8.zip', 'no-embedding.loom') }],
+      ['tenx', { file: await fileOf('tenx/tenx.zip', 'v3-gex.h5') }],
+      ['mtx', { files: mtx, rootName: 'noembedding' }],
+      ['seurat', { file: await fileOf('rds/corpus.zip', 'rds/seurat5_noembedding.rds') }],
+      ['se', { file: await fileOf('rds/corpus.zip', 'rds/se.rds') }],
+    ];
+    const cases = [];
+    for (const [name, source] of sources) {
+      const opened = await openDatasetStore({ source }, { decodedChunkCacheBytes: 1 << 26, transcoding: { memory: true } });
+      const { bytes, result } = await copyToMemory(opened.root);
+      const copy = path.join(folder, `${name}.copy.zarr.zip`);
+      writeFileSync(copy, bytes);
+      const obs = (await openSource({ file: new File([bytes], `${name}.zarr.zip`) })).root.get('obs');
+      cases.push({ name, copy, mudata: result.layout === 'mudata', cells: obs.get(obs.attrs._index).shape[0] });
+    }
+    const read = python(String.raw`
+import json, sys
+import anndata, mudata, zarr
+out = []
+for case in json.load(sys.stdin):
+    store = zarr.storage.ZipStore(case["copy"], mode="r")
+    data = mudata.read_zarr(store) if case["mudata"] else anndata.read_zarr(store)
+    # Each modality's obsm, and the MuData's own but for the cells each modality has (mudata's masks, by modality name).
+    parts = [*data.mod.values()] if case["mudata"] else [data]
+    keys = [key for part in parts for key in part.obsm.keys()]
+    if case["mudata"]: keys += [key for key in data.obsm.keys() if key not in data.mod]
+    out.append({"name": case["name"], "obsm": sorted(keys), "cells": data.n_obs})
+print(json.dumps(out))
+`, cases);
+    assert.deepEqual(read, cases.map(({ name, cells }) => ({ name, obsm: [], cells })));
+    assert.ok(cases.some(item => item.mudata) && cases.some(item => !item.mudata), 'objects of one assay and of several');
   } finally {
     rmSync(folder, { recursive: true, force: true });
   }

@@ -6,15 +6,21 @@
  * 8192, and a 3-D position gather from 22.4M points).
  */
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import {
   LINEAR_TEXEL_GLSL,
-  linearTexelOf,
   planLinearTexture,
   writeLinearTextureRows,
 } from '../assets/js/rendering/linear-texture.js';
+import { viewerInNode } from './helpers/viewer-in-node.mjs';
+
+/** The texel of item `index` under `plan`, as `[x, y, layer]`: rows of `width`, `rowsPerLayer` rows a layer. */
+function linearTexelOf(plan, index) {
+  const row = Math.floor(index / plan.width);
+  const layer = Math.floor(row / plan.rowsPerLayer);
+  return [index - row * plan.width, row - layer * plan.rowsPerLayer, layer];
+}
 
 /** The GLSL `linearTexel`, transcribed with the same integer operations. */
 function glslLinearTexel(index, widthShift, rowsPerLayer) {
@@ -133,25 +139,51 @@ test('row writes place every item at its texel across layer boundaries, partial 
   }
 });
 
-test('every per-cell texture of the point renderer, its permute pass, the velocity overlay and figure export is a linear texture', () => {
-  const sources = [
-    'assets/js/rendering/high-perf-renderer.js',
-    'assets/js/rendering/high-perf/gpu-permute.js',
-    'assets/js/rendering/shaders/high-perf-shaders.js',
-    // The velocity overlay's per-cell textures (field, positions, visibility,
-    // spawn table): linear too, so no MAX_TEXTURE_SIZE^2 cap on cells.
-    'assets/js/rendering/overlays/shared/packed-texture.js',
-  ].map(path => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8'));
-  for (const source of sources) {
-    assert.doesNotMatch(source, /texStorage2D|texImage2D\(\s*gl\.TEXTURE_2D,\s*0,\s*gl\.(R8|R32UI)/);
-    assert.doesNotMatch(source, /usampler2D u_|sampler2D u_alphaTex/);
+test('on a GPU whose largest texture holds fewer texels than there are cells, every per-cell texture is a layered linear texture within its limits', async t => {
+  // 64 × 64 = 4,096 texels a layer, 10,000 cells: a 2D texture a cell would
+  // not fit, and a 3-D position gather needs 30,000 words. (WebGL 2 promises
+  // 2,048; a small limit stands in for cells past MAX_TEXTURE_SIZE², which
+  // Node cannot hold.)
+  const limits = { MAX_TEXTURE_SIZE: 64, MAX_ARRAY_TEXTURE_LAYERS: 64 };
+  const harness = await viewerInNode(t, { limits, extensions: ['EXT_color_buffer_float', 'OES_texture_float_linear'] });
+  const { viewer, context } = harness;
+  const cells = 10_000;
+  harness.publishCells(cells, 3);
+  // The point renderer's level of detail and culling, a highlight, a recolor
+  // gathered into the draw order, a kept view and the vector field.
+  viewer.setAdaptiveLOD(true);
+  viewer.setFrustumCulling(true);
+  viewer.setVectorFieldData('velocity', 'X_umap', { cellCount: cells, components: 3, maxMagnitude: 0.02, vectors: new Float32Array(cells * 3).fill(0.01) });
+  viewer.setActiveVectorField('velocity');
+  viewer.setVectorFieldOverlayEnabled(true);
+  viewer.start();
+  for (let frame = 0; frame < 4; frame++) {
+    harness.frame();
+    await harness.tasks();
   }
-  assert.doesNotMatch(sources.at(-1), /texImage2D|texSubImage2D|TEXTURE_BINDING_2D\b/);
-  const velocity = readFileSync(new URL('../assets/js/rendering/overlays/velocity/velocity-shaders.js', import.meta.url), 'utf8');
-  for (const sampler of ['u_velocityTex', 'u_positionTex', 'u_spawnTableTex', 'u_alphaTex']) {
-    assert.match(velocity, new RegExp(`sampler2DArray ${sampler};`), sampler);
+  harness.highlightEvery(7);
+  viewer.updateColors(new Uint8Array(cells * 4).fill(120));
+  harness.keepView();
+  viewer.setViewLayout('grid', 'live');
+  for (let frame = 0; frame < 20; frame++) {
+    harness.frame();
+    await harness.tasks();
   }
-  assert.doesNotMatch(velocity, /TexWidth|u_spawnTableWidth/);
+  assert.deepEqual(harness.reported, [], 'nothing refused');
+  const { TEXTURE_2D_ARRAY } = harness.gl;
+  const allocations = context.calls.filter(([name]) => /^tex(Storage|Image)[23]D$/.test(name));
+  const layered = allocations.filter(([name, target]) => name === 'texStorage3D' && target === TEXTURE_2D_ARRAY);
+  // The point renderer's alpha, its draw-order gather and the vector field's
+  // per-cell textures are each layered to hold every cell.
+  assert.ok(layered.filter(([, , , , width, rows, layers]) => width * rows * layers >= cells && layers > 1).length >= 3, JSON.stringify(layered.map(call => call.slice(4, 7))));
+  for (const [, , , , width, height, depth] of layered) {
+    assert.ok(width <= 64 && height <= 64 && depth <= 64, `${width}×${height}×${depth} within the limits`);
+  }
+  // No texture holds a texel a cell in one 2D image (the colormaps, the
+  // backdrop and the trails are not per cell, and are smaller).
+  for (const [name, target, , , width, height] of allocations) {
+    if (name.endsWith('2D')) assert.ok(width * height < cells, `${name} of ${target}: ${width}×${height} is no per-cell image`);
+  }
 });
 
 test('a point draw leaves no per-point texture bound, so a texture deleted later is never rebound', async () => {

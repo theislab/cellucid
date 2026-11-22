@@ -12,18 +12,23 @@
  */
 
 import { upperFirst } from '../../../utils/text-case.js';
-import { STRUCTURES } from '../structures.js';
+import { isObjectRecord } from '../../../utils/exact-record.js';
+import { STRUCTURES, namingElement } from '../structures.js';
 import {
-  COMPUTED_HELP, COMPUTED_TIP, INPUT_KINDS, INPUT_KIND_WORDS, METHODS_GUIDE_PAGE, METHOD_FAMILIES, SHARED_OPTIONS, STATUS_HELP, STATUS_TIP, methodTipKey,
+  COMPUTED_HELP, COMPUTED_TIP, INPUT_KINDS, METHODS_GUIDE_PAGE, METHOD_FAMILIES, SHARED_OPTIONS, STATUS_HELP, STATUS_TIP, citesOf, methodTipKey, parameterGrid, referenceOf, resolvedParams,
 } from './define-method.js';
+import { HIGHLY_VARIABLE_GENES } from './highly-variable-genes.js';
 import { LEIDEN } from './leiden.js';
 import { NEIGHBORS } from './neighbors.js';
+import { PCA } from './pca.js';
+import { QC_FLAGS_METHOD } from './qc-flags.js';
+import { QC_METRICS_METHOD } from './qc-metrics.js';
 import { UMAP } from './umap.js';
 
 export { METHOD_FAMILIES };
 
 /** Every method, in the order its family's row offers it. */
-export const METHODS = Object.freeze([NEIGHBORS, UMAP, LEIDEN]);
+export const METHODS = Object.freeze([QC_METRICS_METHOD, QC_FLAGS_METHOD, HIGHLY_VARIABLE_GENES, PCA, NEIGHBORS, UMAP, LEIDEN]);
 
 const BY_ID = new Map(METHODS.map(method => [method.id, method]));
 if (BY_ID.size !== METHODS.length) throw new TypeError('Two methods of METHODS have one id.');
@@ -39,9 +44,6 @@ export function methodOf(id) {
   return method;
 }
 
-/** Whether a method of that id is offered. */
-export const isMethod = id => BY_ID.has(id);
-
 /**
  * The method of a result nobody computed here: an embedding or a graph a
  * notebook pushed (`embedding.push`, `graph.push`,
@@ -50,14 +52,21 @@ export const isMethod = id => BY_ID.has(id);
  * it says only what a reader of a result asks of its method: its id and
  * title, the outputs a result of it may hold (a result holds one of them),
  * a label for each value its recipe records, the numbers it answers, and
- * that nothing is to be known before relying on it or differs from scanpy
- * (its values are the notebook's own).
+ * that nothing is to be known before relying on it, plotted or ranked, or
+ * differs from scanpy (its values are the notebook's own). It stands for
+ * nothing (`reference`).
  */
+const PUSHED_OUTPUTS = Object.freeze([
+  Object.freeze({ role: 'embedding', slot: 'obsm', structure: 'obsm.embedding', final: true, when: null, writtenWhen: null, each: null, cellTotals: false }),
+  Object.freeze({ role: 'graph', slot: 'obsp', structure: 'obsp.connectivities', final: true, when: null, writtenWhen: null, each: null, cellTotals: false }),
+]);
+
 export const PUSHED_METHOD = Object.freeze({
   id: 'pushed',
   title: 'pushed array',
   family: null,
   scanpy: null,
+  reference: null,
   kernel: null,
   options: Object.freeze({
     keys: Object.freeze([]),
@@ -68,21 +77,22 @@ export const PUSHED_METHOD = Object.freeze({
     defaults: () => ({}),
   }),
   inputs: Object.freeze([]),
-  outputs: Object.freeze([
-    Object.freeze({ role: 'embedding', slot: 'obsm', structure: 'obsm.embedding', final: true }),
-    Object.freeze({ role: 'graph', slot: 'obsp', structure: 'obsp.connectivities', final: true }),
-  ]),
+  outputs: PUSHED_OUTPUTS,
+  superset: Object.freeze(PUSHED_OUTPUTS.map(({ role, slot, structure, final }) => Object.freeze({ role, slot, structure, final, family: role, value: null }))),
   recorded: Object.freeze({ dimensions: 'Dimensions', arrays: 'Pushed arrays (their digests)' }),
   summary: Object.freeze([
-    Object.freeze({ key: 'cells', label: 'Cells', type: 'integer', unit: null }),
-    Object.freeze({ key: 'edges', label: 'Stored entries', type: 'integer', unit: null }),
+    Object.freeze({ key: 'cells', label: 'Cells', type: 'integer', unit: null, length: null, when: null, cellValue: false }),
+    Object.freeze({ key: 'edges', label: 'Stored entries', type: 'integer', unit: null, length: null, when: null, cellValue: false }),
   ]),
   /** @returns {string[]} */
-  diagnostics: () => [],
+  notes: () => [],
+  diagnostics: Object.freeze([]),
+  ranked: null,
   /** The scanpy line of a result: none, a pushed array stands for no scanpy call. @returns {string} */
   code: () => '',
   differsFromScanpy: Object.freeze([]),
   cite: Object.freeze([]),
+  refusals: Object.freeze({}),
 });
 
 /** Every method a result may be of: the ones Compute offers, and a pushed array's. */
@@ -98,15 +108,28 @@ export function resultMethodOf(id) {
   return id === PUSHED_METHOD.id ? PUSHED_METHOD : methodOf(id);
 }
 
-// What one method says of another holds: the method that makes an input exists, writes the output
-// named in the slot the input is read from, and has every option handed on to it.
+// What one method says of another holds: a result read is of a method there is, by roles it writes at every
+// parameter the reader takes; the method that makes an input exists, writes the output named in the slot the
+// input is read from (for a result, the element the result is named by), and has every option handed on to it.
 for (const method of METHODS) {
   for (const input of method.inputs) {
+    if (input.kind === 'result') {
+      const of = BY_ID.get(input.of);
+      if (of === undefined) throw new TypeError(`Method '${method.id}': its input '${input.role}' reads a result of '${input.of}', which METHODS does not list.`);
+      for (const params of parameterGrid(method)) {
+        const { required = [], optional = [] } = input.reads(params) ?? {};
+        const unknown = [...required, ...optional].find(role => !of.superset.some(output => output.role === role));
+        if (unknown !== undefined) throw new TypeError(`Method '${method.id}': its input '${input.role}' reads the role '${unknown}' of a result of '${of.id}', which writes no output of that role.`);
+      }
+    }
     if (input.makes === null) continue;
     const maker = BY_ID.get(input.makes.method);
-    const output = maker?.outputs.find(entry => entry.role === input.makes.output);
-    if (output === undefined || STRUCTURES[output.structure].slot !== INPUT_KINDS[input.kind]) {
-      throw new TypeError(`Method '${method.id}': its input '${input.role}' is made by '${input.makes.method}' as its output '${input.makes.output}', which is no ${input.kind} that method writes.`);
+    const output = maker?.superset.find(entry => entry.role === input.makes.output);
+    const fits = output !== undefined && (input.kind === 'result'
+      ? namingElement(maker.superset).role === output.role
+      : STRUCTURES[output.structure].slot === INPUT_KINDS[input.kind].slot);
+    if (!fits) {
+      throw new TypeError(`Method '${method.id}': its input '${input.role}' is made by '${input.makes.method}' as its output '${input.makes.output}', which is no ${INPUT_KINDS[input.kind].words} that method writes.`);
     }
     const unknown = input.makes.pass.find(key => !maker.options.keys.includes(key));
     if (unknown !== undefined) throw new TypeError(`Method '${method.id}': its input '${input.role}' hands the option '${unknown}' on to '${maker.id}', which has none of that name.`);
@@ -124,27 +147,91 @@ export function familiesWithMethods() {
 export function requiresSentence(method) {
   return method.inputs
     .filter(input => input.makes !== null)
-    .map(input => `Computes ${methodOf(input.makes.method).title} first when there is no ${INPUT_KIND_WORDS[input.kind]}.`)
+    .map(input => `Computes ${methodOf(input.makes.method).title} first when there is no ${INPUT_KINDS[input.kind].words}.`)
     .join(' ');
 }
 
-/** What to cite for a method, as one line: each reference with its DOI. What a step's outcome holds as `cite`. */
-export function citeText(method) {
-  return method.cite.map(entry => `${entry.text} doi:${entry.doi}`).join(' ');
+/**
+ * What a method stands for at a recipe's params, as code names it:
+ * `sc.pp.neighbors`, `sc.experimental.pp.highly_variable_genes`,
+ * `scry::devianceFeatureSelection`, or a paper's words; null for one that
+ * stands for nothing (a pushed array).
+ *
+ * @param {Object} method
+ * @param {Object} params - The recipe's
+ * @returns {string|null}
+ */
+export function referenceWords(method, params) {
+  const reference = referenceOf(method, params);
+  if (reference === null) return null;
+  if (Object.hasOwn(reference, 'paper')) return reference.words;
+  return reference.package === 'scanpy' ? `sc.${reference.function}` : `${reference.package}::${reference.function}`;
 }
 
-/** One line of what a method is, for an agent's tool and a list: what it computes, the scanpy function, what it writes, what it needs first. */
+/**
+ * What to cite for a recipe of a method, each reference with its DOI: the
+ * cites of the recipe (`citesOf`), each a line (`compute.result`, the
+ * Computed details).
+ *
+ * @param {Object} method
+ * @param {Object} params - The recipe's (`resolvedParams`)
+ * @returns {string[]}
+ */
+export function citeLines(method, params) {
+  return citesOf(method, params).map(entry => `${entry.text} doi:${entry.doi}`);
+}
+
+/**
+ * What to cite for a recipe of a method as one line, the references apart
+ * by "; ": what a step's outcome holds as `cite`, which the methods text,
+ * the pseudocode's `# Cite:` and the report say with the step.
+ *
+ * @param {Object} method
+ * @param {Object} params - The recipe's (`resolvedParams`)
+ */
+export function citeText(method, params) {
+  return citeLines(method, params).join('; ');
+}
+
+/**
+ * What a method's step answers of the recipe it ran, beside its numbers:
+ * the recipe's params (`resolved`: every Automatic choice as it was taken,
+ * the total its values are normalized to; the choices, numbers and lists,
+ * not a record such as the cells' totals source), which its label is said
+ * from again, and what to cite for that recipe. The run's outcome and the
+ * golden history's take it from here.
+ *
+ * @param {Object} method
+ * @param {Object} asked - The step's params
+ * @param {Object} recipe - The recipe's params (`kernel.resolve`)
+ * @returns {{resolved: Record<string, unknown>, cite: string}}
+ */
+export function recipeOutcome(method, asked, recipe) {
+  // A value of a record (the cells' totals source) is the recipe's to say: an answer holds choices, numbers and lists.
+  const said = Object.entries(recipe).filter(([, value]) => !isObjectRecord(value));
+  return { resolved: Object.fromEntries(said.map(([key, value]) => [key, structuredClone(value)])), cite: citeText(method, resolvedParams(method, asked, recipe)) };
+}
+
+/**
+ * One line of what a method is, for an agent's tool and a list: what it
+ * computes, what it stands for, what it writes, what it needs first. What
+ * it stands for is the scanpy function it is declared against: what a run
+ * stands for can follow the data (an Automatic choice is resolved by each
+ * run), and this line is said before there is any. A method scanpy has no
+ * function for names its reference at its defaults.
+ */
 export function methodSentence(method) {
   const needs = requiresSentence(method);
-  return `${upperFirst(method.does)} (sc.${method.scanpy}): ${method.writes}.${needs === '' ? '' : ` ${needs}`}`;
+  const standsFor = method.scanpy === null ? referenceWords(method, method.options.defaults()) : `sc.${method.scanpy}`;
+  return `${upperFirst(method.does)} (${standsFor}): ${method.writes}.${needs === '' ? '' : ` ${needs}`}`;
 }
 
 /** The heading the options every method has stand under in the guide. */
 export const SHARED_OPTIONS_HEADING = 'Options every method has';
 
 /** The headings of the guide a family's row and the Computed row link to. */
-export const FAMILY_ROWS_HEADING = 'Running a method';
-export const COMPUTED_HEADING = 'The Computed list';
+const FAMILY_ROWS_HEADING = 'Running a method';
+const COMPUTED_HEADING = 'The Computed list';
 
 /** The heading of a method's section in the guide (`METHODS_GUIDE_PAGE`): its title, as a heading. */
 export const guideHeading = method => upperFirst(method.title);

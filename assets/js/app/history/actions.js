@@ -14,8 +14,8 @@ import { createBy, createNote, FRESH_START_BRANCH_NAME, HISTORY_SENTENCES, idNum
 import { branchOf, branchSteps, isOnPath, orderedDomains, pathBetween, pathTo, setStepNotes, stepOf, valuesAt } from './tree.js';
 import { applyBranchDelete, archiveBranch, bookmarked, branchNamed, checkedName, createGroupOver, extendGroup, groupNamed, lockBranch, planBranchDelete, removeGroup, renameBranch, renameGroup, setBookmark, setMainBranch, squashableRun, squashRun, stepNamed, authorsOf } from './branches.js';
 import { purgeEntries } from './journal.js';
-import { staleOnPath, staleReasons } from './provenance.js';
-import { describeStep, historyPage, historySummary } from './describe.js';
+import { staleOnPath, staleReasons, stalenessOptions } from './provenance.js';
+import { describeStep, historyPage, historySummary, reportAsSent, stepOfReader, trackerAsSent } from './describe.js';
 import { readReplayPlan, replayPlanOf } from './replay.js';
 import { ActionRefused } from '../actions/dispatcher.js';
 import { quoteName } from '../actions/targets/names.js';
@@ -24,9 +24,9 @@ import { awaitWithSignal } from '../../utils/abort.js';
 
 const refuse = (message, code, type = null) => new ActionRefused(message, { code, type });
 
-/** Why a branch got no verdict: the first step that could not run (`replaySteps` `failures`), in one sentence. */
-function unverifiedSentence(branch, { step, error }) {
-  return `${joinFailure(`${quoteName(branch.name)} was not verified, because step ${idNumber(step.id)} (${quoteName(step.label)}) could not run`, sayFailure(error))}`;
+/** Why a branch got no verdict: the first step that could not run (`replaySteps` `failures`, its label as its reader reads it), in one sentence. */
+function unverifiedSentence(branch, { step, error }, label) {
+  return `${joinFailure(`${quoteName(branch.name)} was not verified, because step ${idNumber(step.id)} (${quoteName(label)}) could not run`, sayFailure(error))}`;
 }
 
 /**
@@ -38,6 +38,18 @@ export function createHistoryActions(h) {
     appendRecord, beginTracker, byOf, carryTurn, catalog, dataset, domains, exclusive, journaled, jumpNow, liveTrackers, notify, now, off, openSaved, parts, pool, prune, putBack, replayAsBranch, replaySteps, requireStarted, restoreEntry, restoreTo, sameCanonical, settleBeforeMove, show, startTracker, trackerNamed, trackerOf, trackers, use, useTrackerNow, withoutOff,
   } = h;
 
+  /**
+   * What a history read is said from for its reader: `tracker` itself, or,
+   * for an agent while the dataset is set to names and summaries only
+   * (`meta.summariesOnly`), each step as the data guard lets it out
+   * (`describe.js` `trackerAsSent`).
+   */
+  const readerTracker = (tracker, meta) => (meta?.summariesOnly === true ? trackerAsSent(tracker, catalog) : tracker);
+  /** A step's label as `meta`'s reader reads it (`readerTracker`). */
+  const readerLabel = (step, meta) => (meta?.summariesOnly === true ? stepOfReader(step, catalog).label : step.label);
+  /** A replay's report as `meta`'s reader reads it: each entry's label that of the step it replayed in `source` (`readerTracker`). */
+  const readerReport = (report, source, meta) => (meta?.summariesOnly === true ? reportAsSent(report, id => source(id) ?? null, catalog) : report);
+
   /** Whether a kept view's branch has moved on since it was kept (or is gone). */
   function branchMoved(read) {
     const tracker = trackers.get(read.tracker);
@@ -45,14 +57,8 @@ export function createHistoryActions(h) {
     return branch === undefined || branch.tip !== read.tip;
   }
 
-  /** What staleness asks (`provenance.js` `staleOnPath`): a branch moved on, an action's captured inputs, whether it prepares, the part of a value a step made or read. */
-  const staleness = {
-    branchMoved,
-    capturedOf: type => (catalog.has(type) ? catalog.get(type).captures : []),
-    prepares: type => catalog.has(type) && catalog.get(type).prepares,
-    partOf: parts.which,
-    samePart: parts.same,
-  };
+  /** What staleness asks (`provenance.js` `stalenessOptions`), over this history's trackers and parts. */
+  const staleness = stalenessOptions({ catalog, parts, branchMoved });
 
   /** The dry run of a branch delete in the result's words. */
   function describeBranchDelete(tracker, plan) {
@@ -90,11 +96,11 @@ export function createHistoryActions(h) {
   }
 
   const handlers = {
-    'history.get': params => {
+    'history.get': (params, { meta }) => {
       const tracker = trackerOf(params, 'history.get');
       const branch = params.branch === undefined ? null : branchNamed(tracker, params.branch);
       try {
-        return historyPage(tracker, { ...params, branch }, { trackers: liveTrackers(), active: h.active, catalog });
+        return historyPage(readerTracker(tracker, meta), { ...params, branch }, { trackers: liveTrackers(), active: h.active, catalog });
       } catch (error) {
         if (error instanceof RangeError) throw refuse(error.marked ?? error.message, 'no-target', 'history.get');
         throw error;
@@ -106,17 +112,17 @@ export function createHistoryActions(h) {
         trackers: liveTrackers(), active: h.active, pending: h.pending, stale: staleOnPath(tracker, tracker.headId, staleness).length,
       });
     },
-    'history.step': async params => {
-      const tracker = trackerOf(params, 'history.step');
+    'history.step': async (params, { meta }) => {
+      const tracker = readerTracker(trackerOf(params, 'history.step'), meta);
       const step = stepNamed(tracker, params.step);
       const stale = staleOnPath(tracker, tracker.headId, staleness).find(entry => entry.step.id === step.id) ?? null;
       return describeStep(tracker, step, { catalog, stale, onPath: isOnPath(tracker, step.id, tracker.headId) });
     },
-    'history.diff': async params => {
+    'history.diff': async (params, { meta }) => {
       requireStarted('history.diff');
       const ta = params.a.tracker === undefined ? h.active : trackerNamed(params.a.tracker);
       const tb = params.b.tracker === undefined ? h.active : trackerNamed(params.b.tracker);
-      const result = await h.api.diff({ tracker: ta.id, step: params.a.step }, { tracker: tb.id, step: params.b.step });
+      const result = await h.api.diff({ tracker: ta.id, step: params.a.step }, { tracker: tb.id, step: params.b.step }, { withheld: meta?.summariesOnly === true });
       return {
         a: { tracker: { id: ta.id, name: ta.name }, step: params.a.step },
         b: { tracker: { id: tb.id, name: tb.name }, step: params.b.step },
@@ -124,8 +130,8 @@ export function createHistoryActions(h) {
         domains: result.domains.map(entry => ({ domain: entry.domain, name: domainName(entry.domain), lines: entry.lines })),
       };
     },
-    'history.stale': params => {
-      const tracker = trackerOf(params, 'history.stale');
+    'history.stale': (params, { meta }) => {
+      const tracker = readerTracker(trackerOf(params, 'history.stale'), meta);
       return {
         tracker: { id: tracker.id, name: tracker.name },
         stale: staleOnPath(tracker, tracker.headId, staleness).map(entry => ({
@@ -135,10 +141,14 @@ export function createHistoryActions(h) {
         })),
       };
     },
-    'history.search': params => {
+    'history.search': (params, { meta }) => {
       const tracker = trackerOf(params, 'history.search');
       const { tracker: _ref, ...criteria } = params;
-      return { tracker: { id: tracker.id, name: tracker.name }, steps: h.api.search(criteria, tracker.id), total: tracker.steps.size };
+      return {
+        tracker: { id: tracker.id, name: tracker.name },
+        steps: h.api.search(criteria, tracker.id, { withheld: meta?.summariesOnly === true }),
+        total: tracker.steps.size,
+      };
     },
     'history.undo': async (params, { meta, signal }) => {
       requireStarted('history.undo');
@@ -257,8 +267,10 @@ export function createHistoryActions(h) {
       if (!isOnPath(tracker, step.id, end)) throw refuse(`Step ${idNumber(step.id)} is not on the branch shown; show a step after it first.`, 'refused', 'history.branch.without');
       const later = pathBetween(tracker, step.id, end);
       const taken = [...tracker.branches.values()].map(branch => branch.name);
-      const name = params.name === undefined ? suffixedName(`Without "${step.label}"`, 'more', taken) : checkedName('branch', params.name);
-      return replayAsBranch(tracker, step.parent, later, name, { signal, meta });
+      // A name is said to every reader as it was made: from the label as the data guard lets it out.
+      const name = params.name === undefined ? suffixedName(`Without "${stepOfReader(step, catalog).label}"`, 'more', taken) : checkedName('branch', params.name);
+      const made = await replayAsBranch(tracker, step.parent, later, name, { signal, meta });
+      return { ...made, report: readerReport(made.report, id => tracker.steps.get(id), meta) };
     }, { signal }),
     'history.branch.apply': (params, { meta, signal }) => exclusive(async () => {
       const tracker = trackerOf(params, 'history.branch.apply');
@@ -267,7 +279,8 @@ export function createHistoryActions(h) {
       const own = branchSteps(tracker, branch.id).filter(step => step.parent !== null);
       const taken = [...tracker.branches.values()].map(each => each.name);
       const name = params.name === undefined ? suffixedName(`${branch.name} applied`, 'more', taken) : checkedName('branch', params.name);
-      return replayAsBranch(tracker, tracker.headId, own, name, { signal, meta });
+      const made = await replayAsBranch(tracker, tracker.headId, own, name, { signal, meta });
+      return { ...made, report: readerReport(made.report, id => tracker.steps.get(id), meta) };
     }, { signal }),
     'history.verify': (params, { meta, signal }) => exclusive(async () => {
       const source = trackerOf(params, 'history.verify');
@@ -306,7 +319,7 @@ export function createHistoryActions(h) {
         if (failures.length > 0) {
           // The step's own failure goes with it (`reason`, not `cause`: the sentence says it once): a
           // problem inside Cellucid keeps its words under Details.
-          throw Object.assign(refuse(unverifiedSentence(branch, failures[0]), 'unavailable', 'history.verify'), { reason: failures[0].error });
+          throw Object.assign(refuse(unverifiedSentence(branch, failures[0], readerLabel(failures[0].step, meta)), 'unavailable', 'history.verify'), { reason: failures[0].error });
         }
         const expected = valuesAt(source, branch.tip);
         const got = valuesAt(scratch, scratch.headId);
@@ -330,7 +343,7 @@ export function createHistoryActions(h) {
             // An owner describes values whole: both are in memory while it does.
             const loaded = await pool.load([expected[id], got[id]]);
             try {
-              lines = await owner.describe(pool.get(expected[id]), pool.get(got[id]), {});
+              lines = await owner.describe(pool.get(expected[id]), pool.get(got[id]), { withheld: meta?.summariesOnly === true });
             } finally {
               loaded();
             }
@@ -590,7 +603,10 @@ export function createHistoryActions(h) {
     },
     'history.journal.undo': (params, { meta, signal }) => exclusive(async () => {
       const tracker = trackerOf(params, 'history.journal.undo', { removed: true });
-      return restoreEntry(tracker, params.entry, { meta, signal });
+      const restored = await restoreEntry(tracker, params.entry, { meta, signal });
+      // A restore as new replays the steps its entry removed.
+      const removed = new Map((tracker.journal.find(entry => entry.id === restored.entry)?.before.steps ?? []).map(step => [step.id, step]));
+      return { ...restored, report: readerReport(restored.report, id => removed.get(id), meta) };
     }, { signal }),
     'history.journal.empty': (params, { signal }) => exclusive(async () => {
       requireStarted('history.journal.empty');
@@ -618,7 +634,8 @@ export function createHistoryActions(h) {
       const mapping = params.mapping ?? null;
       const result = await h.api.replay({ ...plan, name: params.name ?? plan.name, mapping }, { signal, meta });
       const tracker = trackers.get(result.tracker);
-      return { tracker: { id: tracker.id, name: tracker.name }, report: result.report };
+      const replayed = new Map(plan.steps.map(step => [step.id, step]));
+      return { tracker: { id: tracker.id, name: tracker.name }, report: readerReport(result.report, id => replayed.get(id), meta) };
     },
   };
 

@@ -13,7 +13,7 @@
 
 import { formatError } from './errors.js';
 import { formatCountOf } from '../../utils/format-units.js';
-import { allocateTypedArray } from '../../data/sparse-column-index.js';
+import { allocateTypedArray } from '../../utils/large-arrays.js';
 
 /** The library's default collection size, for callers that cannot count. */
 const DEFAULT_COLLECTION_BYTES = 4096;

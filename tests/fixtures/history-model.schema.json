@@ -30,6 +30,35 @@
       ],
       "type": "object"
     },
+    "AnalysisProvenance": {
+      "additionalProperties": false,
+      "description": "The cells an analysis result written into an object was computed on.",
+      "properties": {
+        "cells": {
+          "description": "How many cells.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "gene_sample": {
+          "description": "Computed on the cells genes were read for (a cell-major file's gene sample).",
+          "type": "boolean"
+        },
+        "scope": {
+          "description": "The digest of the open cells it was computed among (cell-identity.js digest); null when every cell was open.",
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "cells",
+        "scope",
+        "gene_sample"
+      ],
+      "type": "object"
+    },
     "AppStamp": {
       "additionalProperties": false,
       "description": "What wrote a session file.",
@@ -51,6 +80,33 @@
       ],
       "type": "object"
     },
+    "AppliedAnalysis": {
+      "additionalProperties": false,
+      "description": "One analysis result an apply or a copy wrote into an object as scanpy keeps it, recorded in uns['cellucid']['analyses'] (JSON text: a list of these; misc / metadata in R).",
+      "properties": {
+        "key": {
+          "description": "Its key in uns (rank_genes_groups, rank_genes_groups_2, ...).",
+          "minLength": 1,
+          "type": "string"
+        },
+        "kind": {
+          "description": "markers: a Marker genes result, written as scanpy's rank_genes_groups.",
+          "enum": [
+            "markers"
+          ]
+        },
+        "provenance": {
+          "$ref": "#/$defs/AnalysisProvenance",
+          "description": "The cells it was computed on."
+        }
+      },
+      "required": [
+        "kind",
+        "key",
+        "provenance"
+      ],
+      "type": "object"
+    },
     "AppliedComputed": {
       "additionalProperties": false,
       "description": "One computed result an apply or a copy wrote into an object, recorded in uns['cellucid']['computed'] (JSON text: a list of these; misc / metadata in R).",
@@ -61,7 +117,7 @@
           "type": "string"
         },
         "keys": {
-          "description": "The elements of it the object holds, each as slot/key (obs/leiden, obsm/X_umap).",
+          "description": "The elements of it the object holds, each as slot/key (obs/leiden, obsm/X_umap, raw.var/highly_variable), <modality>:slot/key for a modality's (rna:obsm/X_pca).",
           "items": {
             "minLength": 1,
             "type": "string"
@@ -140,7 +196,7 @@
       "description": "One change an apply makes to an AnnData, a Seurat object or a SingleCellExperiment.",
       "properties": {
         "cells": {
-          "description": "The cells it marks or labels (a computed element: the cells it was computed on).",
+          "description": "The cells it marks or labels; a computed element on an axis (cells or genes): the cells it was computed on; an analysis result: the cells it was computed on.",
           "minimum": 0,
           "type": [
             "integer",
@@ -197,16 +253,17 @@
             "field-deleted",
             "gene-set",
             "column-colors",
+            "analysis-result",
             "presentation"
           ]
         },
         "name": {
-          "description": "The column, gene set or domain it writes or reports; a computed element as slot/key (obsm/X_umap).",
+          "description": "The column, gene set or domain it writes or reports; a computed element as slot/key (obsm/X_umap), <modality>:slot/key for a modality's; an analysis result as uns/<key> (uns/rank_genes_groups).",
           "minLength": 1,
           "type": "string"
         },
         "note": {
-          "description": "Why, when not applied or replaced.",
+          "description": "Why, when not applied or replaced; for a computed element or an analysis result written, the cells it was computed on when they are not every cell.",
           "minLength": 1,
           "type": [
             "string",
@@ -527,7 +584,7 @@
     },
     "CellOrder": {
       "additionalProperties": false,
-      "description": "The cell-order digest of a dataset (session-context.js).",
+      "description": "The cell-order digest of a dataset (session-context.js): over an embedding the file stores, or, when the data mapping enables none, over the cells' obs names.",
       "properties": {
         "digest": {
           "description": "16 lower-case hex digits.",
@@ -535,14 +592,24 @@
           "type": "string"
         },
         "dimension": {
-          "description": "Its dimension.",
+          "description": "Its dimension; null: over the obs names.",
           "maximum": 3,
           "minimum": 1,
-          "type": "integer"
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "embedding": {
-          "$ref": "#/$defs/CellOrderEmbedding",
-          "description": "The embedding it is over."
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CellOrderEmbedding"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The embedding it is over; null: over the obs names."
         }
       },
       "required": [
@@ -550,11 +617,14 @@
         "dimension",
         "digest"
       ],
-      "type": "object"
+      "type": "object",
+      "x-invariants": [
+        "embedding and dimension are both set (a digest over a stored embedding) or both null (over the obs names)."
+      ]
     },
     "CellOrderEmbedding": {
       "additionalProperties": false,
-      "description": "The embedding a cell-order digest is over.",
+      "description": "The stored embedding a cell-order digest is over.",
       "properties": {
         "columns": {
           "description": "Its 0-based columns.",
@@ -600,7 +670,7 @@
     },
     "ComputedElement": {
       "additionalProperties": false,
-      "description": "One element of a computed result a session file names, with its values when the file carries them: on the rows of the result's scope (the cells it was computed on, in ascending original position).",
+      "description": "One element of a computed result a session file names, with its values when the file carries them: on the rows of the result's scope (the cells it was computed on, in ascending original position); an element of a gene axis on every gene of that axis.",
       "properties": {
         "arrays": {
           "description": "Its arrays by part (codes, values, mask, indptr, indices, data, or the path of one inside an uns record), each the digest of an array chunk of the file. Null when the file does not carry its values.",
@@ -622,7 +692,7 @@
           ]
         },
         "modality": {
-          "description": "The modality a var or varm element is of; null otherwise.",
+          "description": "The modality the element is of (an obs, var, obsm, varm or uns element of one modality's computation, under mod/<modality>/); null otherwise.",
           "minLength": 1,
           "type": [
             "string",
@@ -637,12 +707,14 @@
           ]
         },
         "slot": {
-          "description": "Where it is in an AnnData.",
+          "description": "Where it is in an AnnData (raw.var and raw.varm: the genes of raw.X).",
           "enum": [
             "obs",
             "var",
+            "raw.var",
             "obsm",
             "varm",
+            "raw.varm",
             "obsp",
             "uns"
           ]
@@ -849,6 +921,38 @@
       "required": [],
       "type": "object"
     },
+    "ExpressionTarget": {
+      "additionalProperties": false,
+      "description": "The total normalized values scale each cell to: fixed, 10,000; or the median of the cells' totals, a number taken when chosen and kept (a state put back onto another subsample keeps it).",
+      "properties": {
+        "cells": {
+          "description": "The cells a median was taken over (their totals above 0); null for fixed.",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "rule": {
+          "description": "fixed (10,000) or median.",
+          "enum": [
+            "fixed",
+            "median"
+          ]
+        },
+        "sum": {
+          "description": "The total: exactly 10,000 for fixed; for median the median of the cells' totals above 0, above 0.",
+          "minimum": 0,
+          "type": "number"
+        }
+      },
+      "required": [
+        "rule",
+        "sum",
+        "cells"
+      ],
+      "type": "object"
+    },
     "ExpressionValues": {
       "additionalProperties": false,
       "description": "The expression values the genes were shown and analyzed in at a step (its `expression` value: the Data mapping's Expression values): the transform asked, which never changes the values an object stores.",
@@ -858,13 +962,18 @@
           "type": "boolean"
         },
         "normalize": {
-          "description": "Each cell scaled to 10,000 total counts (scanpy's normalize_total(target_sum=1e4)).",
+          "description": "Each cell scaled to the target total (scanpy's normalize_total(target_sum=<target>)).",
           "type": "boolean"
+        },
+        "target": {
+          "$ref": "#/$defs/ExpressionTarget",
+          "description": "The total each cell is scaled to, held while normalize is off."
         }
       },
       "required": [
         "normalize",
-        "log1p"
+        "log1p",
+        "target"
       ],
       "type": "object"
     },
@@ -1953,6 +2062,13 @@
             "null"
           ]
         },
+        "stale": {
+          "description": "Every step stale at its tracker's head, tracker by tracker in the order of trackers, then in path order: the web app's reading, written with the file (a reader that cannot compare values by part takes it as it is).",
+          "items": {
+            "$ref": "#/$defs/StaleStep"
+          },
+          "type": "array"
+        },
         "trackers": {
           "description": "Its trackers.",
           "items": {
@@ -1973,7 +2089,8 @@
         "genes",
         "computed",
         "activeTracker",
-        "trackers"
+        "trackers",
+        "stale"
       ],
       "type": "object",
       "x-invariants": [
@@ -1982,7 +2099,8 @@
         "No tracker keeps a paused draft (a file squashes it first).",
         "What scope leaves out is not held: no conversation without chats, no journal without journal, no note or bookmark without notes.",
         "scope.content steps has results recompute.",
-        "scope.content state holds one tracker of one branch: the root and one squashed step (cause share), shown, with no turn, group, note, journal or conversation, and names nobody (every by the person or the opening)."
+        "scope.content state holds one tracker of one branch: the root and one squashed step (cause share), shown, with no turn, group, note, journal or conversation, and names nobody (every by the person or the opening).",
+        "stale names steps of its trackers, tracker by tracker in their order, each once, in path order."
       ]
     },
     "Skipped": {
@@ -2001,6 +2119,7 @@
             "field-deleted",
             "gene-set",
             "column-colors",
+            "analysis-result",
             "presentation"
           ]
         },
@@ -2066,6 +2185,107 @@
         "count is set exactly for steps and clear (the steps it replaced); paused and share leave it null.",
         "by names each author once, in the order they first acted; it is empty exactly for share.",
         "carried is empty but for cause steps."
+      ]
+    },
+    "StaleInput": {
+      "additionalProperties": false,
+      "description": "One input a stale step read that changed, as the history that wrote the file told it.",
+      "properties": {
+        "cause": {
+          "description": "The step since which it is not what the step read (before the step when it changed while the step's result was computed); null for history, and when that step is no longer in the history.",
+          "pattern": "^s(0|[1-9][0-9]*)$",
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-id": "step"
+        },
+        "during": {
+          "description": "It changed while the step's result was computed: its cause comes before the step.",
+          "type": "boolean"
+        },
+        "input": {
+          "description": "The input: a state domain, or history (the branch a kept view of a branch shows).",
+          "enum": [
+            "cells",
+            "computed",
+            "mapping",
+            "expression",
+            "field-overlays",
+            "gene-sets",
+            "views",
+            "active-field",
+            "filters",
+            "colors",
+            "visibility",
+            "highlights",
+            "camera",
+            "camera-path",
+            "settings",
+            "analysis",
+            "layout",
+            "history"
+          ]
+        },
+        "reason": {
+          "description": "Why, in a sentence, as the web app says it (\"Filters changed at step 23 (…).\").",
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "input",
+        "cause",
+        "during",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "StaleStep": {
+      "additionalProperties": false,
+      "description": "A step whose result no longer matches what it read, at its tracker's head in the file: what the web app's history computed when it wrote the file (each input compared by the part its domain's owner names), which a reader takes as it is.",
+      "properties": {
+        "cause": {
+          "description": "The step it is stale from: the earliest of its inputs' causes; null when none of them is in the history.",
+          "pattern": "^s(0|[1-9][0-9]*)$",
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-id": "step"
+        },
+        "inputs": {
+          "description": "The inputs that changed, in the order of x-readInputs.",
+          "items": {
+            "$ref": "#/$defs/StaleInput"
+          },
+          "type": "array"
+        },
+        "step": {
+          "description": "The step, on the path from the root to the tracker's head.",
+          "pattern": "^s(0|[1-9][0-9]*)$",
+          "type": "string",
+          "x-id": "step"
+        },
+        "tracker": {
+          "description": "Its tracker.",
+          "pattern": "^t-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "type": "string",
+          "x-id": "tracker"
+        }
+      },
+      "required": [
+        "tracker",
+        "step",
+        "cause",
+        "inputs"
+      ],
+      "type": "object",
+      "x-invariants": [
+        "step is an applied step on the path from its tracker's root to its head.",
+        "inputs is not empty; each is an input the step read (a key of its reads), once, in the order of x-readInputs.",
+        "Each input's cause is null or a step on that path other than the step: before it exactly when during, else after it; history's is null and never during.",
+        "cause is the input cause that comes first on the path, or null when every input's is."
       ]
     },
     "Start": {
@@ -2772,7 +2992,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "description": "The records of a Cellucid history (app/history/model.js): what a session file and a saved state hold, and what Python and R read.",
   "title": "Cellucid history model",
-  "version": 2,
+  "version": 4,
   "x-constants": {
     "firstBranch": "b0",
     "firstBranchName": "Main",

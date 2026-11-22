@@ -44,13 +44,9 @@ import { AnnDataFormatError, child } from './elements.js';
 import { readIntegers } from './values.js';
 import { SUBSAMPLE_SPEC_VERSION, rankOf, rankOrder } from '../subsample.js';
 import { formatCountOf } from '../../utils/format-units.js';
-import { allocateTypedArray } from '../sparse-column-index.js';
+import { allocateTypedArray } from '../../utils/large-arrays.js';
 import { SharedWork } from '../../utils/abort.js';
-
-/** The obs column holding each row's original position. */
-export const PRIORITY_ORIGINAL_COLUMN = 'cellucid_original_position';
-/** The varm array of each gene's stored values within each prefix level. */
-export const PREFIX_COUNTS_KEY = 'cellucid_prefix_counts';
+import { PREFIX_COUNTS_KEY, PRIORITY_ORIGINAL_COLUMN } from './reserved-names.js';
 
 /**
  * The prefix sizes `varm['cellucid_prefix_counts']` counts at, ascending:

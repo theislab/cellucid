@@ -11,7 +11,7 @@ import test from 'node:test';
 
 import { captureCellSubsetRecord, decodeCellSubsetRecord } from '../assets/js/app/session/cell-subset-record.js';
 import { cellSetDigest } from '../assets/js/data/cell-identity.js';
-import { subsampleBlocks } from '../assets/js/data/subsample.js';
+import { createSubsampleCache } from '../assets/js/data/subsample.js';
 
 function managerWith(subset) {
   const annData = { getCellSubset: () => subset };
@@ -24,7 +24,7 @@ function managerWith(subset) {
 }
 
 const SPEC = Object.freeze({ method: 'blocks', nObs: 100000, k: 12345, seed: 9, blockSize: 64 });
-const KEPT = subsampleBlocks(SPEC.nObs, SPEC.k, SPEC.seed, SPEC.blockSize);
+const KEPT = createSubsampleCache().blocks(SPEC.nObs, SPEC.k, SPEC.seed, SPEC.blockSize);
 
 test('a subsample is recorded and read back exactly', () => {
   const record = captureCellSubsetRecord(managerWith({ nObs: SPEC.nObs, kept: KEPT, spec: SPEC }));

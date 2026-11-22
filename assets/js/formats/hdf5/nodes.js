@@ -27,7 +27,7 @@ import { decodeElements, decodeField, heapAddresses, rowHeapNeeds } from './deco
 import { IncompleteCollectionError, collectionLoads, withCollections } from './heaps.js';
 import { CHUNK_GROUP_BYTES } from './context.js';
 import { throwIfAborted } from '../../utils/abort.js';
-import { allocateTypedArray } from '../../data/sparse-column-index.js';
+import { allocateTypedArray } from '../../utils/large-arrays.js';
 import { filterName } from './filters.js';
 import { DatasetReader } from './read-plan.js';
 import { Hdf5UnsupportedError } from './errors.js';
@@ -250,7 +250,7 @@ Hdf5Tree.prototype.nodeAs = function nodeAs(node, path) {
  * into than a load read is completed for it, only its remaining bytes
  * fetched (`IncompleteCollectionError`, `collectionLoads` `held`).
  */
-export class HeapStream {
+class HeapStream {
   /**
    * @param {import('./context.js').FileContext} file
    * @param {Object} type - The elements' datatype
@@ -438,7 +438,7 @@ export class HeapStream {
   }
 }
 
-export class Hdf5Array extends Hdf5Node {
+class Hdf5Array extends Hdf5Node {
   constructor(tree, info, path, name) {
     super(tree, info, path, name);
     this.kind = 'array';
@@ -720,7 +720,7 @@ export class Hdf5Array extends Hdf5Node {
   }
 }
 
-export class Hdf5CompoundArray extends Hdf5Array {
+class Hdf5CompoundArray extends Hdf5Array {
   /**
    * One member of the selected elements, as its own values: a typed array
    * for numbers (an array member's values follow one another per element),

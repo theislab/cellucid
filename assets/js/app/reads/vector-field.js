@@ -34,9 +34,10 @@ import { categoryDisplayName, listNames, quoteName } from '../actions/targets/na
 import { resolveCategory, resolveField } from '../actions/targets/fields.js';
 import { resolveViewName, viewNameOf } from '../actions/targets/views.js';
 import { formatCountOf } from '../../utils/format-units.js';
-import { PLACES, placePath } from '../ui/place-names.js';
-import { readShownVectorFieldId } from '../ui/modules/figure-export/utils/overlay-fidelity.js';
-import { NO_DATASET_OPEN } from '../ui/no-dataset.js';
+import { PLACES, placePath } from '../../words/place-names.js';
+import { readShownVectorFieldId } from '../exports/figure/overlay-fidelity.js';
+import { positionsOf, positionsRefusal } from '../dataset/positions-availability.js';
+import { cbrt } from '../../numerics/det-math.js';
 
 /** Below this coherence a group's arrows point every way: no heading is said. */
 const ALIGNED = 0.2;
@@ -45,11 +46,23 @@ const SHOWN_SHARE = 0.02;
 
 const round2 = value => Math.round(value * 100) / 100;
 
-/** A 2-D direction in words, as drawn (x right, y up). */
+/** tan(π/8): where a direction turns from along an axis to along a diagonal. */
+const TAN_PI_8 = Math.SQRT2 - 1;
+
+/**
+ * A 2-D direction in words, as drawn (x right, y up): the nearest of the
+ * eight compass directions, found by comparing |y| with |x| · tan(π/8) and
+ * |x| with |y| · tan(π/8), so no angle (and no engine's own `atan2`) is
+ * needed for an eighth of a turn.
+ */
 export function headingWords(x, y) {
-  const names = ['right', 'up and right', 'up', 'up and left', 'left', 'down and left', 'down', 'down and right'];
-  const angle = Math.atan2(y, x);
-  return names[((Math.round(angle / (Math.PI / 4)) % 8) + 8) % 8];
+  const ax = Math.abs(x);
+  const ay = Math.abs(y);
+  const rightward = x > 0 || Object.is(x, 0);
+  if (ay <= TAN_PI_8 * ax || (ax === 0 && ay === 0)) return rightward ? 'right' : 'left';
+  if (ax <= TAN_PI_8 * ay) return y > 0 ? 'up' : 'down';
+  if (y > 0) return rightward ? 'up and right' : 'up and left';
+  return rightward ? 'down and right' : 'down and left';
 }
 
 /**
@@ -76,7 +89,12 @@ function nearestCells(positions, dimension, cells, k) {
   const spread = extents.filter(extent => extent > widest * 1e-6);
   let volume = 1;
   for (const extent of spread) volume *= extent;
-  const size = spread.length === 0 ? 1 : Math.pow((volume * Math.max(1, k / 2)) / n, 1 / spread.length);
+  // The side of a grid cell holding about k / 2 points: the d-th root of its
+  // volume, over the one to three axes an embedding spreads along.
+  const cellVolume = (volume * Math.max(1, k / 2)) / n;
+  const size = spread.length === 0 ? 1
+    : spread.length === 1 ? cellVolume
+      : spread.length === 2 ? Math.sqrt(cellVolume) : cbrt(cellVolume);
   const span = extents.map(extent => Math.max(1, Math.floor(extent / size) + 1));
   const cellOf = (i, a) => Math.min(span[a] - 1, Math.floor((positions[i * dimension + a] - lo[a]) / size));
   const keyOf = coords => coords.reduce((key, c, a) => key * span[a] + c, 0);
@@ -159,7 +177,7 @@ export function summarizeFlow({ positions, vectors, dimension, codes, categoryCo
   const speeds = new Float64Array(cells.length);
   cells.forEach((i, row) => {
     let s = 0;
-    for (let a = 0; a < dimension; a++) s += vectors[i * dimension + a] ** 2;
+    for (let a = 0; a < dimension; a++) s += vectors[i * dimension + a] * vectors[i * dimension + a];
     speeds[row] = Math.sqrt(s);
   });
   let sum = 0;
@@ -209,7 +227,8 @@ export function summarizeFlow({ positions, vectors, dimension, codes, categoryCo
     if (wanted !== null && !wanted.has(code)) continue;
     if (count[code] === 0) { empty++; continue; }
     const mean = Array.from(unitSums[code], value => value / count[code]);
-    const coherence = Math.hypot(...mean);
+    // A mean of unit vectors: its length is at most 1, so the squares need no rescaling.
+    const coherence = Math.sqrt(mean.reduce((squares, value) => squares + value * value, 0));
     const direction = coherence > 0 ? mean.map(value => round2(value / coherence)) : mean.map(() => 0);
     const towards = [];
     if (flowing[code] > 0) {
@@ -237,13 +256,17 @@ export function summarizeFlow({ positions, vectors, dimension, codes, categoryCo
  */
 export function createVectorFieldReads({ state, viewer }) {
   async function summary({ by, vector_field: fieldName, view, categories, neighbors = 30, visible_only: visibleOnly = false }, { signal }) {
-    if (!(state.pointCount > 0)) throw new ActionRefused(NO_DATASET_OPEN, { code: 'unavailable' });
+    const cells = state.pointCount > 0;
+    if (!cells) throw new ActionRefused(positionsRefusal('no-dataset', 'summarize a vector field'), { code: 'unavailable' });
     const available = state.getAvailableVectorFields();
     if (available.length === 0) {
       throw new ActionRefused('This dataset has no vector field (a per-cell vector array in obsm, bound to an embedding).', { code: 'unavailable' });
     }
     const viewId = view === undefined ? state.getActiveViewId() : resolveViewName(viewer, view);
     const layoutKey = state.getViewLayoutKey(viewId);
+    // A vector field is bound to an embedding: a view with none shows no field.
+    const refusal = positionsRefusal(positionsOf({ cells, layout: layoutKey !== null }), 'summarize a vector field');
+    if (refusal !== null) throw new ActionRefused(refusal, { code: 'unavailable' });
     const dimensionManager = state.getDimensionManager();
     // Named as views_state and dataset_summary name embeddings ("UMAP", "PCA 1,2").
     const embeddingOf = key => {

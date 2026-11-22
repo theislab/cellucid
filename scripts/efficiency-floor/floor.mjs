@@ -362,7 +362,7 @@ function rowMembership(rows, nRows) {
   return kept;
 }
 
-/** The kept rows' rows of a graph and its entries between kept cells (`readInducedGraph`). */
+/** The kept rows' rows of a graph and its entries between kept cells (`graph-lines.js` `inducedGraphLines`). */
 export function graphSpans(layout, group, rows, { nRows, allValues = false }) {
   const indptr = layout.content(`${group}/indptr`);
   const indices = layout.content(`${group}/indices`);

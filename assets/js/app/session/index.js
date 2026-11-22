@@ -7,7 +7,7 @@
 
 import { SessionSerializer } from './session-serializer.js';
 
-export { SAVE_DEFAULTS, SHARE_DEFAULTS, STATE_DEFAULTS } from './share-scope.js';
+export { SAVE_DEFAULTS } from './share-scope.js';
 
 /**
  * Create the page's session files owner.

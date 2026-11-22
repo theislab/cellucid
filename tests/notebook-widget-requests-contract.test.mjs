@@ -9,14 +9,16 @@
  * gathered into the next. Driven here with a fake output, frame and kernel
  * model.
  */
+// It asks git which commit each sibling checkout is at.
+import './helpers/process-of-its-own.mjs';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
 
+import { runChild } from './helpers/sync-child.mjs';
 import { until } from './helpers/until.mjs';
 
 // Both shipped copies, each with the checkout it was read from. The
@@ -39,11 +41,8 @@ const APP = 'https://www.cellucid.com';
 /** The commit a sibling checkout is at, with its date, or why it is unknown. */
 function checkoutOf(repository) {
   const directory = ROOTS[repository];
-  try {
-    return execFileSync('git', ['-C', directory, 'log', '-1', '--format=%h committed %cI'], { encoding: 'utf8' }).trim();
-  } catch {
-    return 'commit unknown (not a git checkout)';
-  }
+  const run = runChild('git', ['-C', directory, 'log', '-1', '--format=%h committed %cI'], { encoding: 'utf8' });
+  return run.status === 0 ? run.stdout.trim() : 'commit unknown (not a git checkout)';
 }
 
 // Messages cross the page's port after no fixed time (later on Windows):

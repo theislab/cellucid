@@ -50,12 +50,14 @@ test('without access a read sends only Range to the resource URL', async () => {
 
 test('parallel reads share one target; the display URL is never fetched', async () => {
   const { calls, fetchImpl } = host();
+  // The target is answered 5 ms later on a virtual clock: every read asks while it is pending.
+  const time = virtualTime();
   let asked = 0;
   const access = {
     target: async ({ refresh }) => {
       asked += 1;
       assert.equal(refresh, false);
-      await new Promise(resolve => setTimeout(resolve, 5));
+      await time.sleep(5);
       return { url: `https://dl.example.org/x?tempauth=${SECRET}`, headers: { Authorization: `Bearer ${SECRET}` } };
     },
   };

@@ -19,6 +19,7 @@ import { createCellIdentity } from '../assets/js/data/cell-identity.js';
 import { EmbeddingLoadError } from '../assets/js/data/data-mapping-candidates.js';
 import { cellsSteady, cellWorkRunning, trackCellWork } from '../assets/js/data/open-cells-work.js';
 import { resetShownCells, shownMsPerCell } from '../assets/js/data/opening-cost.js';
+import { settle } from './helpers/virtual-time.mjs';
 
 const N_OBS = 10_000;
 
@@ -224,7 +225,8 @@ test('work on the open cells under way ends on them first; work started meanwhil
   const read = new Promise(resolve => { reading = resolve; });
   source.hold = () => { reading(); return new Promise(resolve => { release = resolve; }); };
   const resized = resizer.resize({ annData: source, cellSubset: { mode: 'subsample', method: 'uniform', seed: 1, k: 400 } });
-  await new Promise(resolve => setTimeout(resolve, 10));
+  // Idle: a resize that did not wait for the job would have asked by now.
+  await settle();
   assert.equal(source.requests.length, 0, 'nothing read while the job runs');
   finishJob();
   await read;
@@ -302,7 +304,8 @@ test('the view\'s legend and Color by menu are drawn once the resize has colored
   const resize = state.resizeOpenCells;
   state.resizeOpenCells = change => ({ ...resize(change), resumeActive: { source: 'obs', index: 0 } });
   state.activeFieldSource = null;
-  state.ensureFieldLoaded = async () => { await new Promise(resolve => setTimeout(resolve, 5)); };
+  // A field read that answers on a later task: the colors wait for it, then the surfaces.
+  state.ensureFieldLoaded = async () => { await new Promise(resolve => setImmediate(resolve)); };
   state.setActiveField = index => drawn.push(`colored by ${index}`);
   await resizer.resize({ annData: source, cellSubset: { mode: 'subsample', method: 'uniform', seed: 1, k: 800 } });
   assert.deepEqual(drawn, ['colored by 0', 'surfaces']);

@@ -35,6 +35,7 @@ import { chooseFiles } from './helpers/file-input.mjs';
 import { keptCollected, workersKeepFiles } from './helpers/origin-storage.mjs';
 import { openCollapsedPanels, openSessionSectionsOnLoad } from './helpers/panels.mjs';
 import { waitForPageAtRest, whenActionsDone } from './helpers/dataset-ready.mjs';
+import { waitForHistory } from './helpers/state-history.mjs';
 import { act, headOf, installComputed, move, moveTo } from './helpers/computed.mjs';
 import { saveAnnDataCopy } from './helpers/anndata-copy-file.mjs';
 import { clickLoadSession } from './helpers/session-buttons.mjs';
@@ -63,10 +64,7 @@ async function openApp(page) {
   await openCollapsedPanels(page);
   await chooseFiles(page.locator('#user-data-file-input'), FIXTURE);
   await expect.poll(() => page.evaluate(() => window._cellucidState.pointCount)).toBe(CELLS);
-  await page.waitForFunction(() => {
-    const history = window._cellucidHistories?.current();
-    return history?.dataset?.name === 'data-mapping-full' && history.active != null;
-  });
+  await waitForHistory(page, { dataset: 'data-mapping-full' });
   await whenActionsDone(page);
   await waitForPageAtRest(page);
   await installComputed(page);

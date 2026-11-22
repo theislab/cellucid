@@ -25,7 +25,7 @@ import { FUZZY_GRAPH } from '../assets/js/numerics/programs/fuzzy-graph.js';
 import { NEIGHBOR_EXACT } from '../assets/js/numerics/programs/neighbor-exact.js';
 import { NEIGHBOR_SEARCH } from '../assets/js/numerics/programs/neighbor-search.js';
 import { makeStream } from '../assets/js/numerics/rng.js';
-import { twin } from '../assets/js/numerics/wasm/neighbors-twin.js';
+import { twin } from './helpers/neighbors-twin.mjs';
 import { assertCostsRise, assertSymmetricGraph, costOf, float32Steps, graphReference, unpacked, unpackedMatrix } from './helpers/numerics-fixtures.mjs';
 
 const REFERENCE = graphReference().weights;

@@ -49,7 +49,7 @@ function publishedScene(obs) {
       setData() {},
     },
   };
-  viewContextViewerSyncMethods.initScene.call(state, new Float32Array(6), obs);
+  viewContextViewerSyncMethods.initScene.call(state, { positions: new Float32Array(6), pointCount: 3 }, obs);
   return state;
 }
 

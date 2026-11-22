@@ -38,7 +38,7 @@ import {
 } from '../dataset-lifecycle-errors.js';
 import { yieldToMacrotask } from '../../utils/yield-macrotask.js';
 import { createWorkerColumnStoreFactory } from '../column-store-placement.js';
-import { abortReason, awaitWithSignal, cancelled } from '../../utils/abort.js';
+import { abortReason, awaitWithSignal, cancelled, SharedWorks } from '../../utils/abort.js';
 import { residencyBudgetBytes, setWorkingSet } from '../memory-budget.js';
 import { isGroup } from '../../formats/store.js';
 import {
@@ -72,13 +72,14 @@ import {
   carriedSegments,
   PassRates,
 } from './prefix-column-index.js';
-import { PRIORITY_ORIGINAL_COLUMN } from './priority-layout.js';
+import { PRIORITY_ORIGINAL_COLUMN } from './reserved-names.js';
+import { modalityKey } from './element-slots.js';
 import { keptIndexGroup, keptIndexPrefix, orderKey } from './kept-column-index.js';
 import { plannedHostLink, pricingLink } from '../host-link-memory.js';
 import { plannedLink } from '../../formats/io/link.js';
 import { formatCountOf } from '../../utils/format-units.js';
 import { readUnsCellucid, launchExpressionOf, readUnsTitle } from './uns.js';
-import { prefixEndRow, startPrefixReads } from './prefix-reads.js';
+import { NO_PREFIX_READS, prefixEndRow, startPrefixReads } from './prefix-reads.js';
 import { applyMixin } from '../../utils/apply-mixin.js';
 import { AnnDataReaderStoredOutlierMethods } from './reader/stored-outliers.js';
 import { AnnDataReaderNameMethods } from './reader/names.js';
@@ -103,6 +104,21 @@ import { AnnDataReaderMountedMethods } from './reader/mounted.js';
  * own part only.
  */
 let readersMade = 0;
+
+/**
+ * Hold `read` under `key` of `reads` until it fails: a read an opening makes
+ * ahead of need of what the store holds whatever cells are open (a CSC
+ * matrix's column pointers). It runs on no caller's signal, so neither the
+ * opening's end nor a cancelled read stops it for the reads after it (the
+ * store's close does); one that fails is forgotten, and the read that needs
+ * it then reads it itself.
+ */
+function readAhead(reads, key, read) {
+  reads.set(key, read);
+  read.catch(() => {
+    if (reads.get(key) === read) reads.delete(key);
+  });
+}
 
 /**
  * Reads one AnnData dataset. One instance reads one store; it lives in the
@@ -132,13 +148,20 @@ export class AnnDataReader {
      */
     this._decodedChunkBytes = null;
     /**
-     * Work on the reader thread someone waits for running now (a graph's
-     * extraction), and what waits for there to be none: an index built
-     * ahead of need takes the reader thread only between them
-     * (`_yieldToForeground`). Only work that never waits for an index counts.
+     * Work on the reader thread someone waits for running now, by what it
+     * is: an extraction the page waits for (`_inForeground`: a graph's), and
+     * a computation's requests (`_forComputation`: its reads, its matrix
+     * pass, its result stored and mounted); and what waits for some of them
+     * to end (`_untilNone`). Work nobody waits for (an index built ahead of
+     * need, a built index being kept) takes the reader thread only while
+     * neither runs (`_backgroundTurn`); a computation's own parts make way
+     * for an extraction only (`yieldToForeground`). Only work that never
+     * waits for an index counts: an index nobody waits for would otherwise
+     * wait for the work that waits for it.
      */
     this._foreground = 0;
-    this._foregroundIdle = [];
+    this._computing = 0;
+    this._untilNoneWaiting = [];
     /** @type {Object|null} The store root, in the current layout */
     this._root = null;
     /** @type {Object|null} The store as opened (closed with the reader) */
@@ -200,7 +223,9 @@ export class AnnDataReader {
     /**
      * Column pointers of a CSC matrix being read ahead of its first gene, by
      * element: `X`'s are read while the dataset opens, beside its indexes,
-     * so the first gene shown is one round trip.
+     * so the first gene shown is one round trip. They are the store's, not
+     * an opening's (`readAhead`): read on no caller's signal, carried to
+     * another opening of the store, and forgotten if the read fails.
      * @type {Map<string, Promise<ArrayLike<number>>>}
      */
     this._pointerReads = new Map();
@@ -218,10 +243,11 @@ export class AnnDataReader {
     /**
      * Whether each 64-bit integer obs column holds identifiers past 2^53
      * among every cell of the dataset (`_holdsIdentifiers`), by key: decided
-     * once, whatever cells are open.
-     * @type {Map<string, Promise<boolean>>}
+     * once, whatever cells are open, by every read that asks meanwhile
+     * together (`SharedWorks`).
+     * @type {SharedWorks}
      */
-    this._identifierColumns = new Map();
+    this._identifierColumns = new SharedWorks({ keep: true });
     /**
      * The expression matrix genes are read from by default, as a path below
      * the store root (`subsample-plan.js` `defaultExpressionPath`): what the
@@ -232,9 +258,9 @@ export class AnnDataReader {
     /**
      * The prefix counts an opening of a priority-ordered file's first rows
      * reads as it opens (`startPrefixReads`), by matrix path.
-     * @type {Map<string, Promise<{counts: Float64Array, levelRows: number}|null>>}
+     * @type {import('./prefix-reads.js').PrefixReads}
      */
-    this._prefixReads = new Map();
+    this._prefixReads = NO_PREFIX_READS;
     /**
      * The row pointers of the store's CSR matrices, by path, read whole:
      * they do not depend on the cells open, so another opening of the same
@@ -304,10 +330,11 @@ export class AnnDataReader {
     /**
      * Open rows of a matrix in store order (`_storeOrderMatrix`), made for
      * the check of a run kept in store order and not yet taken by the
-     * segment that uses them, by matrix element and rows.
-     * @type {Map<string, Promise<{order: Uint32Array, matrix: Object, pointers: Float64Array}>>}
+     * segment that uses them, by matrix element and rows: made once for
+     * every read that asks meanwhile (`SharedWorks`).
+     * @type {SharedWorks}
      */
-    this._storeOrdered = new Map();
+    this._storeOrdered = new SharedWorks({ keep: true });
     /** @type {Set<Promise<void>>} Runs of built indexes being kept (`_keepRun`). */
     this._keeping = new Set();
     /**
@@ -318,11 +345,11 @@ export class AnnDataReader {
     this._keptRunDirectories = new Map();
     /**
      * The prefix counts of each level of a priority-ordered file's
-     * gene-major X, read once per opening (`_prefixLevelCounts`), by matrix
-     * and level.
-     * @type {Map<string, Promise<Object|null>>}
+     * gene-major X, read once per opening (`_prefixLevelCounts`) for every
+     * read that asks meanwhile (`SharedWorks`), by matrix and level.
+     * @type {SharedWorks}
      */
-    this._levelCounts = new Map();
+    this._levelCounts = new SharedWorks({ keep: true });
     /**
      * What reading a matrix by its rows costs, priced once per merge gap
      * (`_readsNoMoreThanRows`), by matrix node.
@@ -377,6 +404,14 @@ export class AnnDataReader {
     this._scopes = new Map();
     /** The original position of each file row of a priority-ordered file (null: a file in its own order), read with the first mount. */
     this._storedOriginals = undefined;
+    /**
+     * Each modality a mounted per-cell element is of: its rows as stored
+     * (the original position of each one's cell, their count, the stored
+     * rows' cell map onto them) and on the open cells, made from those
+     * (`reader/mounted.js`).
+     * @type {Map<string, {stored: Object, open: Object|null}>}
+     */
+    this._modalityRows = new Map();
     /** Counts the mounts applied: a snapshot says which it is of. */
     this._mountGeneration = 0;
     /** One mount is applied at a time (`mount`). */
@@ -446,33 +481,96 @@ export class AnnDataReader {
     }
   }
 
-  /** Run `work` as an operation someone waits for (see `_yieldToForeground`). */
-  async _inForeground(work) {
-    this._foreground++;
+  /** Run `work` as an extraction the page waits for (see `_backgroundTurn`). */
+  _inForeground(work) {
+    return this._holding('_foreground', work);
+  }
+
+  /**
+   * Run `work` as a computation's request (the reader worker's method table
+   * runs each through it): work nobody waits for gives it the reader
+   * thread, the decode workers and the link while it runs
+   * (`_backgroundTurn`), so what a run waits for is its own work only.
+   */
+  _forComputation(work) {
+    return this._holding('_computing', work);
+  }
+
+  /**
+   * Hold the reader for a computation under way between its requests (the
+   * worker holds one for each result being written, from its claim to its
+   * record or its abort): work nobody waits for waits until it is let go,
+   * so the gaps between a run's requests are its own too. Returns what lets
+   * it go (once; again does nothing).
+   *
+   * @returns {() => void}
+   */
+  _holdComputation() {
+    this._computing++;
+    let held = true;
+    return () => {
+      if (!held) return;
+      held = false;
+      this._computing--;
+      this._wakeWaiting();
+    };
+  }
+
+  /** Run `work` counted in `counter` (`_foreground`, `_computing`) while it runs. @private */
+  async _holding(counter, work) {
+    this[counter]++;
     try {
       return await work();
     } finally {
-      if (--this._foreground === 0) {
-        const waiting = this._foregroundIdle;
-        this._foregroundIdle = [];
-        for (const resolve of waiting) resolve();
-      }
+      this[counter]--;
+      this._wakeWaiting();
     }
   }
 
   /**
-   * Where an index built ahead of need yields between parts of its work:
-   * after a macrotask, and, while no read waits for the index (`waited`),
-   * until no extraction someone waits for runs (`_inForeground`). The
-   * index's work is the reader thread's, so a graph's extraction running
-   * beside it takes turns with it and takes longer. Reads are not counted:
-   * one may wait for the index itself.
+   * Have everything waiting at `_untilNone` look at its condition again:
+   * held work ended, or a read began to wait for work that was waiting
+   * (`_indexOptions` `onWaiting`).
    */
-  async _yieldToForeground(waited) {
+  _wakeWaiting() {
+    const waiting = this._untilNoneWaiting;
+    this._untilNoneWaiting = [];
+    for (const resolve of waiting) resolve();
+  }
+
+  /** Resolves once `busy()` is false, looked at again each time `_wakeWaiting` is called. @private */
+  async _untilNone(busy) {
+    while (busy()) await new Promise(resolve => this._untilNoneWaiting.push(resolve));
+  }
+
+  /**
+   * Yield to what the page waits for: resolves after a task, and once no
+   * extraction someone waits for runs on this thread. What a computation's
+   * long work (a read, a pass, a result being stored) awaits between its
+   * parts; work nobody waits for waits for the computation in turn
+   * (`_backgroundTurn`).
+   *
+   * @returns {Promise<void>}
+   */
+  async yieldToForeground() {
     await yieldToMacrotask();
-    while (!waited && this._foreground > 0) {
-      await new Promise(resolve => this._foregroundIdle.push(resolve));
-    }
+    await this._untilNone(() => this._foreground > 0);
+  }
+
+  /**
+   * Where work nobody waits for (an index built ahead of need, or on with
+   * no gene waiting for it; a built index being kept in this browser)
+   * yields between parts of its work: after a macrotask, and then until no
+   * extraction the page waits for and no computation's request runs. Its
+   * reads already sent finish; it sends no more until then. Once a read
+   * waits for it (`waited()`, looked at again as one begins to wait) it goes
+   * on whatever runs: it is then work someone waits for.
+   *
+   * @param {() => boolean} [waited]
+   */
+  async _backgroundTurn(waited = () => false) {
+    await yieldToMacrotask();
+    await this._untilNone(() => !waited() && (this._foreground > 0 || this._computing > 0));
   }
 
   /** Refuse an opening a later `open` or `close` superseded. @private */
@@ -493,7 +591,7 @@ export class AnnDataReader {
    *   cellSubset?: Object|null, carry?: AnnDataReader|null,
    *   keptIndexes?: {identity: Object, about?: {name: string|null, host: string|null}|null, tab?: string, onStore?: ((store: {directory: string, state: string}) => (void|Promise<void>))|null, environment?: Object}|null,
    *   hostLink?: Object|null, held?: {rows: number, fitCells: number, bytes: number}|null,
-   *   drawn?: boolean, signal?: AbortSignal|null}} options
+   *   signal?: AbortSignal|null}} options
    *   `cellSubset`: the cells to open (`subsample-plan.js` `resolveCellSubset`);
    *   every cell when null.
    *   `hostLink`: what the opening's host delivered on earlier visits
@@ -535,11 +633,10 @@ export class AnnDataReader {
    *   them (`subsample-plan.js` `geneSampleOf`), nor does a growth
    *   (`growGeneSample`); `fitCells` the share sized to this device and
    *   `bytes` the matrix's, for what the page says of it.
-   *   `drawn`: the opening is to be drawn (the app's): a store whose `obsm`
-   *   holds no array of cell coordinates is refused before its cells are
-   *   resolved (`_requireEmbedding`).
+   *   A store whose `obsm` holds no array of cell coordinates opens as any
+   *   other: its cells, fields and genes, with nothing to draw.
    */
-  async open(store, { format, name, decodedChunkBytes = residencyBudgetBytes('decodedBlocks'), decodedBudget = null, link = null, activity = null, cellSubset = null, carry = null, keptIndexes = null, hostLink = null, held = null, drawn = false, signal = null }) {
+  async open(store, { format, name, decodedChunkBytes = residencyBudgetBytes('decodedBlocks'), decodedBudget = null, link = null, activity = null, cellSubset = null, carry = null, keptIndexes = null, hostLink = null, held = null, signal = null }) {
     if (!isGroup(store)) throw new TypeError('An AnnData reader opens a store root group.');
     const requestId = ++this._openRequestId;
     const candidate = new AnnDataReader();
@@ -596,7 +693,7 @@ export class AnnDataReader {
         // of the same store reads only the rows they do not hold.
         candidate._knownRowPointers = carry._root?.knownRowPointers?.() ?? new Map();
         for (const [element, pointers] of carry._pointerReads) {
-          if (!element.startsWith('mod/')) candidate._pointerReads.set(element, pointers);
+          if (!element.startsWith('mod/')) readAhead(candidate._pointerReads, element, pointers);
         }
         // What was read of the store whatever its cells: the gene names of
         // each var axis (the var index among them), and each categorical
@@ -611,13 +708,8 @@ export class AnnDataReader {
         // What opening reads of the store's tree (`ANNDATA_OPENING_PATHS`);
         // the rest loads when a reading needs it (`_ready`), never before.
         await candidate._ready(ANNDATA_OPENING_PATHS, options);
-        // A root that is no AnnData store is refused as one first, not for
-        // a part it would have (an embedding).
+        // A root that is no AnnData store is refused as one.
         candidate._requireAnnDataRoot();
-        // An opening to be drawn of a store with nothing to draw is refused
-        // here, before its cells are resolved (pricing them reads the
-        // matrix's structure).
-        if (drawn) await candidate._requireEmbedding(options);
         await candidate._openCells(cellSubset, options);
         // The open cells' original positions (a priority-ordered file) are
         // read beside the structure, not before it.
@@ -682,7 +774,7 @@ export class AnnDataReader {
     this._decodedChunks = null;
     this._releaseCurrentState();
     for (const key of ['_root', '_store', '_format', '_name', '_nObs', '_nVars', '_obsKeys', '_notes', '_cache', '_matrices', '_decodedChunkBytes', '_title', '_cellucid', '_link', '_pointerReads', '_modalities', '_defaultModality', '_cellSubset', '_expression', '_fullRoot', '_indptrs', '_indptrPrefixes', '_knownRowPointers', '_carried', '_graphShares', '_prefixReads', '_keptIndexes', '_keptRuns', '_decodedChunks', '_hostLink', '_held', '_grownShareRows', '_subsampleCache', '_geneSamplesSeen', '_cellRowsPart', '_categoryCodings', '_restricted', '_passRates',
-      '_baseRoot', '_baseFullRoot', '_baseObsKeys', '_mounted', '_mountedResults', '_scopes', '_storedOriginals', '_mountGeneration', '_resultsSeen', '_resultsDamaged', '_mountOwner', '_computedMapsPart']) {
+      '_baseRoot', '_baseFullRoot', '_baseObsKeys', '_mounted', '_mountedResults', '_scopes', '_modalityRows', '_storedOriginals', '_mountGeneration', '_resultsSeen', '_resultsDamaged', '_mountOwner', '_computedMapsPart']) {
       this[key] = candidate[key];
     }
     // The computed store is the caller's to set; a mount taken over brings the one it was opened from.
@@ -897,7 +989,7 @@ export class AnnDataReader {
       chunks: this._decodedChunks,
       meter: this._passRates.view,
     });
-    this._prefixReads = startPrefixReads(full, resolution, readOptions);
+    this._prefixReads = startPrefixReads(full, resolution, { activity: readOptions.activity ?? null });
     this._cellSubset = {
       ...resolution,
       rows,
@@ -1017,11 +1109,9 @@ export class AnnDataReader {
         if (sparse.format === 'csc' && !this._pointerReads.has(element)) {
           // A gene of a CSC matrix reads its range of the pointers first:
           // read them now, beside the indexes, and the first gene is one
-          // round trip. A failure reaches the first gene read, not opening.
-          // (An earlier opening of the store read them already: `carry`.)
-          const pointers = readIntegers(sparse.indptrArray, 0, nVars + 1, 'Sparse X indptr', readOptions);
-          pointers.catch(() => {});
-          this._pointerReads.set(element, pointers);
+          // round trip. (An earlier opening of the store read them already:
+          // `carry`.) The store's, on no signal of the opening (`readAhead`).
+          readAhead(this._pointerReads, element, readIntegers(sparse.indptrArray, 0, nVars + 1, 'Sparse X indptr', { activity: readOptions.activity ?? null }));
         }
       } else {
         validateArrayEncoding(X, format, 'Dense X', 'array');
@@ -1030,9 +1120,10 @@ export class AnnDataReader {
       }
     }
     // The title (one small read) is read beside the indexes: dataset
-    // metadata then never waits a round trip for it.
-    this._title = carry?._title ?? readUnsTitle(root, readOptions);
-    this._title.catch(() => {});
+    // metadata then never waits a round trip for it. It is the store's: read
+    // on no signal of the opening (the store's close stops it) and carried
+    // to another opening of the store; a title that cannot be read is no title.
+    this._title = carry?._title ?? readUnsTitle(root, { activity: readOptions.activity ?? null });
     // What the file says about itself for Cellucid is part of opening it: a
     // malformed entry refuses the file, so it is read with the indexes. (Of
     // the open cells: a subsample's view gathers its per-cell entries.)
@@ -1085,7 +1176,7 @@ export class AnnDataReader {
     // Only a verified record (`priority-layout.js`): one that does not
     // describe the cells leaves the column an ordinary one.
     const priorityOrdered = this._cellSubset?.prioritySeed != null;
-    const positions = new Set([PRIORITY_ORIGINAL_COLUMN, ...[...(this._modalities?.keys() ?? [])].map(name => `${name}:${PRIORITY_ORIGINAL_COLUMN}`)]);
+    const positions = new Set([PRIORITY_ORIGINAL_COLUMN, ...[...(this._modalities?.keys() ?? [])].map(name => modalityKey(name, PRIORITY_ORIGINAL_COLUMN))]);
     this._obsKeys = obsColumns.filter(key => !(priorityOrdered && positions.has(key)));
     for (const [frame, frameLabel, length] of otherVarFrames) {
       readable(frame, validateDataFrame(frame, format, frameLabel).columnOrder, frameLabel, length);
@@ -1408,8 +1499,8 @@ export class AnnDataReader {
     this._identifierColumns.clear();
     setWorkingSet(this._cellRowsPart, 0);
     this._expression = null;
-    this._prefixReads = new Map();
-    this._levelCounts = new Map();
+    this._prefixReads = NO_PREFIX_READS;
+    this._levelCounts.clear();
     this._keptRunDirectories = new Map();
     this._rowsCosts = new WeakMap();
     try {

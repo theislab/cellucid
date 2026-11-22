@@ -6,8 +6,7 @@
  * @module app/agent/connect/model
  */
 
-import { formatAgo } from '../../ui/modules/state/model.js';
-import { formatRemaining } from '../../../utils/format-units.js';
+import { formatRemaining, formatAgo } from '../../../utils/format-units.js';
 import { lowerFirst } from '../../../utils/text-case.js';
 
 /** The agents connected, each named once, in the order the list gives them. */

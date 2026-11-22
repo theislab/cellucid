@@ -21,8 +21,9 @@ import { openZarr } from '../assets/js/formats/zarr/index.js';
 import { AnnDataReader } from '../assets/js/data/anndata/reader.js';
 import { ZARR_FORMAT } from '../assets/js/data/anndata/elements.js';
 import { createMulberry32 } from '../assets/js/app/utils/random-utils.js';
-import { priorityOrder, subsampleBlocks, subsampleUniform } from '../assets/js/data/subsample.js';
+import { createSubsampleCache, priorityOrder, subsampleUniform } from '../assets/js/data/subsample.js';
 import { firstSegmentRows, segmentBounds } from '../assets/js/data/anndata/prefix-column-index.js';
+import { until } from './helpers/until.mjs';
 
 const N_OBS = 2400;
 const N_VARS = 1100;
@@ -139,7 +140,7 @@ for (const layout of ['csr', 'dense']) {
         assertSameReading(reading, await readAll(fresh), `${layout} ${method} k=${k}`);
         // Open cell i is original position order[i]; its gene values are the stored ones.
         const order = reading.order;
-        const kept = method === 'uniform' ? subsampleUniform(N_OBS, k, 9) : subsampleBlocks(N_OBS, k, 9, 40);
+        const kept = method === 'uniform' ? subsampleUniform(N_OBS, k, 9) : createSubsampleCache().blocks(N_OBS, k, 9, 40);
         assert.deepEqual(order, priorityOrder({ method, seed: 9, ...extra }, kept));
         reading.genes.forEach((column, g) => {
           for (let i = 0; i < k; i++) assert.equal(column[i], values[order[i] * N_VARS + GENES[g]]);
@@ -209,10 +210,7 @@ for (const layout of ['csr', 'dense']) {
     }
     for (let i = 0; i < k; i++) assert.equal(column[i], values[order[i] * N_VARS + gene]);
     // Once every segment is built, a gene is answered at once, whole.
-    for (let wait = 0; (await reader.geneReadPlan('X')).built !== true; wait++) {
-      assert.ok(wait < 500, 'the index is built');
-      await new Promise(resolve => setTimeout(resolve, 10));
-    }
+    await until(async () => (await reader.geneReadPlan('X')).built === true, 'every segment to be built');
     const again = [];
     sameBits(await reader.getMatrixColumn('X', gene, { onPartial: part => again.push(part) }), column, 'built');
     assert.equal(again.length, 0);
@@ -286,18 +284,18 @@ test('the Dataset box says how much of its neighbour graph a subsample keeps', a
 });
 
 test('a gene\'s notice says when its first colors come', async () => {
-  const { describeGeneReadPlan } = await import('../assets/js/data/gene-read-plan.js');
+  const { geneReadPlanText } = await import('./helpers/gene-read-plan-text.mjs');
   const plan = {
     label: 'X', cellMajor: true, built: false, bytesPerSecond: null,
     scan: { storedBytes: 64e6, valueBytes: 80e6 }, index: null,
   };
-  const fresh = describeGeneReadPlan({ ...plan, progressive: { cells: 228_000, done: 0, next: 7_125, nextStoredBytes: 2e6 } });
+  const fresh = geneReadPlanText({ ...plan, progressive: { cells: 228_000, done: 0, next: 7_125, nextStoredBytes: 2e6 } });
   assert.match(fresh, /^61 MB · 228,000 cells to read\.$/m);
   assert.match(fresh, /^First colors: on 7,125 of 228,000 cells \(1\.9 MB\)\. A sample of the open cells/m);
-  const raised = describeGeneReadPlan({ ...plan, progressive: { cells: 228_000, done: 22_800, next: 45_600, nextStoredBytes: 5e6 } });
+  const raised = geneReadPlanText({ ...plan, progressive: { cells: 228_000, done: 22_800, next: 45_600, nextStoredBytes: 5e6 } });
   assert.match(raised, /^61 MB · 205,200 cells to read\.$/m);
   assert.match(raised, /^Indexed already: 22,800 open cells\. Their colors show at once/m);
-  assert.doesNotMatch(describeGeneReadPlan({ ...plan, progressive: null }), /colors/i);
+  assert.doesNotMatch(geneReadPlanText({ ...plan, progressive: null }), /colors/i);
 });
 
 test('reading the open file again with other cells keeps its reader; a failed reading leaves the cells open before', async t => {

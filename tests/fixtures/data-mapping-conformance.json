@@ -1,6 +1,6 @@
 {
-  "_about": "Shared conformance cases for the Cellucid data mapping. The same file is kept byte-for-byte in cellucid-python (tests/fixtures/data_mapping_conformance.json), cellucid-r (tests/testthat/fixtures/data_mapping_conformance.json) and the web app (tests/fixtures/data-mapping-conformance.json); each repository pins its SHA-256. Every 'expected' value is the canonical output of the reference rule; an 'error' value is the stable reason code, not a message. Version 5 adds the 'modality' key, present only in the mapping of a dataset of several modalities (feature spaces over the same cells), with defaultModality (the modality a dataset opens with) and mappingModality (a mapping's modality checked against the dataset's). Version 7 adds MuData namespaces: an obsm key '<modality>:<key>' is read within its modality's namespace (vectorFieldKeys entries name their embeddingKey; embeddingSlots cases may name the modality the dataset opens with, whose representations follow the dataset's own); defaultExpression reads raw when it holds more genes than X or X is scaled, and says why (reason); and defaultGraph, the neighbor graph a dataset opens with. Version 8: defaultGraph takes the connectivities of the MuData modality a dataset opens with ('<modality>:connectivities', a MuData modality's own graph, as scanpy and prepare() write it) after the dataset's own. Version 9: every width is treated alike: the default rule names its UMAP's widths and every slot it leaves empty takes the best-ranked array of exactly that width (guessed), so X_umap beside X_umap_3d names both 2d and 3d; only a file naming no slot falls back to a wide array in 2d.",
-  "version": 9,
+  "_about": "Shared conformance cases for the Cellucid data mapping. The same file is kept byte-for-byte in cellucid-python (tests/fixtures/data_mapping_conformance.json), cellucid-r (tests/testthat/fixtures/data_mapping_conformance.json) and the web app (tests/fixtures/data-mapping-conformance.json); each repository's tests compare its bytes with the web app's. Every 'expected' value is the canonical output of the reference rule; an 'error' value is the stable reason code, not a message. Version 5 adds the 'modality' key, present only in the mapping of a dataset of several modalities (feature spaces over the same cells), with defaultModality (the modality a dataset opens with) and mappingModality (a mapping's modality checked against the dataset's). Version 7 adds MuData namespaces: an obsm key '<modality>:<key>' is read within its modality's namespace (vectorFieldKeys entries name their embeddingKey; embeddingSlots cases may name the modality the dataset opens with, whose representations follow the dataset's own); defaultExpression reads raw when it holds more genes than X or X is scaled, and says why (reason); and defaultGraph, the neighbor graph a dataset opens with. Version 8: defaultGraph takes the connectivities of the MuData modality a dataset opens with ('<modality>:connectivities', a MuData modality's own graph, as scanpy and prepare() write it) after the dataset's own. Version 9: every width is treated alike: the default rule names its UMAP's widths and every slot it leaves empty takes the best-ranked array of exactly that width (guessed), so X_umap beside X_umap_3d names both 2d and 3d; only a file naming no slot falls back to a wide array in 2d. Version 10: a mapping may enable no embedding (nothing drawn, every default null), and mappingReport lists the facts of a valid mapping a person or an agent is told ('no_embedding' when it enables none); a mapping that enables an embedding and names no default is refused 'no_default', and a default with nothing enabled 'default_not_enabled'. noEmbeddingDetail is what obsm holds when none of it is an embedding, or null when it holds nothing.",
+  "version": 10,
   "makeUniqueNames": [
     {
       "name": "already unique names come back unchanged",
@@ -1398,7 +1398,7 @@
       }
     },
     {
-      "name": "Scanpy's X_umap is taken before a SingleCellExperiment's X_UMAP",
+      "name": "Scanpy's X_umap is taken before the same name in capitals, X_UMAP",
       "obsm": [
         {
           "key": "X_UMAP",
@@ -3094,9 +3094,8 @@
       ]
     }
   ],
-  "nothingPlottable": [
+  "noEmbeddingDetail": [
     {
-      "nObs": 10000,
       "obsm": [
         {
           "key": "X_df",
@@ -3117,10 +3116,9 @@
           "defect": "not representable as float32 at cell 17"
         }
       ],
-      "expected": "Cellucid found nothing to plot. It needs an obsm array with one row per cell (10,000) and at least one numeric column. obsm holds: X_df (table), spatial (10,000 \u00d7 2, not representable as float32 at cell 17). Add a 2-D embedding to obsm (for example with sc.tl.umap in Scanpy), then open the data again."
+      "expected": "obsm holds: X_df (table), spatial (10,000 \u00d7 2, not representable as float32 at cell 17)."
     },
     {
-      "nObs": 1234567,
       "obsm": [
         {
           "key": "X_sparse",
@@ -3149,12 +3147,11 @@
           "defect": "has 9,800 rows, the dataset has 1,234,567 cells"
         }
       ],
-      "expected": "Cellucid found nothing to plot. It needs an obsm array with one row per cell (1,234,567) and at least one numeric column. obsm holds: X_sparse (sparse 1,234,567 \u00d7 30), labels (1,234,567, not a numeric array), X_short (9,800 \u00d7 2, has 9,800 rows, the dataset has 1,234,567 cells). Add a 2-D embedding to obsm (for example with sc.tl.umap in Scanpy), then open the data again."
+      "expected": "obsm holds: X_sparse (sparse 1,234,567 \u00d7 30), labels (1,234,567, not a numeric array), X_short (9,800 \u00d7 2, has 9,800 rows, the dataset has 1,234,567 cells)."
     },
     {
-      "nObs": 5,
       "obsm": [],
-      "expected": "Cellucid found nothing to plot. It needs an obsm array with one row per cell (5) and at least one numeric column. obsm holds: nothing. Add a 2-D embedding to obsm (for example with sc.tl.umap in Scanpy), then open the data again."
+      "expected": null
     }
   ],
   "dataMapping": [
@@ -4113,11 +4110,11 @@
         ]
       },
       "expected": {
-        "error": "no_embedding"
+        "error": "no_default"
       }
     },
     {
-      "name": "nothing enabled",
+      "name": "a default with nothing enabled",
       "value": {
         "kind": "anndata",
         "embeddings": {
@@ -4162,7 +4159,81 @@
         ]
       },
       "expected": {
-        "error": "no_embedding"
+        "error": "default_not_enabled"
+      }
+    },
+    {
+      "name": "nothing enabled and nothing named: shown with nothing drawn",
+      "value": {
+        "kind": "anndata",
+        "embeddings": {
+          "enabled": [],
+          "defaults": {
+            "1d": null,
+            "2d": null,
+            "3d": null
+          }
+        },
+        "knn": "connectivities",
+        "geneNames": "column:gene_symbols",
+        "expression": "layer:log1p",
+        "log1p": {},
+        "highlyVariable": null,
+        "latent": "X_scvi",
+        "vectorFields": []
+      },
+      "expected": {
+        "kind": "anndata",
+        "embeddings": {
+          "enabled": [],
+          "defaults": {
+            "1d": null,
+            "2d": null,
+            "3d": null
+          }
+        },
+        "knn": "connectivities",
+        "geneNames": "column:gene_symbols",
+        "expression": "layer:log1p",
+        "log1p": {},
+        "highlyVariable": null,
+        "latent": "X_scvi",
+        "vectorFields": []
+      }
+    },
+    {
+      "name": "a vector field with nothing enabled",
+      "value": {
+        "kind": "anndata",
+        "embeddings": {
+          "enabled": [],
+          "defaults": {
+            "1d": null,
+            "2d": null,
+            "3d": null
+          }
+        },
+        "knn": "connectivities",
+        "geneNames": "column:gene_symbols",
+        "expression": "layer:log1p",
+        "log1p": {},
+        "highlyVariable": null,
+        "latent": "X_scvi",
+        "vectorFields": [
+          {
+            "key": "velocity_umap",
+            "embedding": {
+              "key": "X_umap",
+              "columns": [
+                0,
+                1
+              ]
+            }
+          }
+        ]
+      },
+      "expected": {
+        "error": "vector_not_enabled"
       }
     },
     {
@@ -6625,6 +6696,112 @@
       "expected": {
         "error": "modality"
       }
+    }
+  ],
+  "mappingReport": [
+    {
+      "name": "a mapping that enables no embedding",
+      "value": {
+        "kind": "anndata",
+        "embeddings": {
+          "enabled": [],
+          "defaults": {
+            "1d": null,
+            "2d": null,
+            "3d": null
+          }
+        },
+        "knn": "connectivities",
+        "geneNames": "column:gene_symbols",
+        "expression": "layer:log1p",
+        "log1p": {},
+        "highlyVariable": null,
+        "latent": "X_scvi",
+        "vectorFields": []
+      },
+      "expected": [
+        "no_embedding"
+      ]
+    },
+    {
+      "name": "a mapping that enables an embedding",
+      "value": {
+        "kind": "anndata",
+        "embeddings": {
+          "enabled": [
+            {
+              "key": "X_pca",
+              "columns": [
+                3,
+                1
+              ]
+            },
+            {
+              "key": "X_tsne",
+              "columns": [
+                0,
+                1
+              ]
+            },
+            {
+              "key": "X_umap_3d",
+              "columns": [
+                0,
+                1,
+                2
+              ]
+            }
+          ],
+          "defaults": {
+            "1d": null,
+            "2d": {
+              "key": "X_pca",
+              "columns": [
+                3,
+                1
+              ]
+            },
+            "3d": {
+              "key": "X_umap_3d",
+              "columns": [
+                0,
+                1,
+                2
+              ]
+            }
+          }
+        },
+        "knn": "connectivities",
+        "geneNames": "column:gene_symbols",
+        "expression": "layer:log1p",
+        "log1p": {},
+        "highlyVariable": null,
+        "latent": "X_scvi",
+        "vectorFields": [
+          {
+            "key": "velocity_pca",
+            "embedding": {
+              "key": "X_pca",
+              "columns": [
+                3,
+                1
+              ]
+            }
+          },
+          {
+            "key": "velocity_umap_3d",
+            "embedding": {
+              "key": "X_umap_3d",
+              "columns": [
+                0,
+                1,
+                2
+              ]
+            }
+          }
+        ]
+      },
+      "expected": []
     }
   ],
   "defaultModality": [

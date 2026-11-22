@@ -23,21 +23,13 @@ import { failureDetails, pointToDetails, sayFailure } from '../utils/errors.js';
 import { keepAboveModals } from './ui/components/app-dialog.js';
 import { isPlainRecord, requireKeys } from '../utils/exact-record.js';
 import { formatBytes, formatDuration, formatPercent, countNoun } from '../utils/format-units.js';
+import { NOTICE_AFTER_MS, receiveNotices } from '../utils/notices.js';
+import { applyMixin } from '../utils/apply-mixin.js';
+import { mediaMatches, onMediaChange } from '../utils/media-query.js';
+import { PHONE_LAYOUT_QUERY } from './sidebar-metrics.js';
 
-/**
- * The one rule for work in progress: a loading or progress card appears only
- * once its work has run this long (about the longest wait that still feels
- * like the flow of using the app), and work that ends before then ends
- * without a card at all, the change on screen being its answer. A card the
- * person never saw is not followed by a success card either, unless its
- * publisher says the outcome is news the person asked for and cannot see
- * otherwise (`complete(id, message, { announce: true })`: a file saved, a
- * field created, a session file restored, a dataset opened over another). A
- * failure is always shown. Every
- * publisher of progress waits the same (`read-progress-notifications.js`,
- * `jobs/cancellable-job.js`).
- */
-export const NOTICE_AFTER_MS = 1000;
+/** Cards on screen at once on the phone layout, where each covers the foot of the plot. */
+const PHONE_CARDS = 2;
 
 /**
  * The element that reads how far up the card stack reaches: the phone
@@ -315,8 +307,8 @@ class NotificationCenter {
     // the dataset would open uncolored.
     this._dismissed = new Set();
     this.notificationId = 0;
-    // Cards on screen at once: five, and two on a phone, where each covers
-    // the foot of the plot (`init`). A card retired early to make room is kept
+    // Cards on screen at once beside the plot: five; on the phone layout
+    // `PHONE_CARDS` (`_cardsOnScreen`). A card retired early to make room is kept
     // in `overflowMessages` and listed behind the "earlier messages" control,
     // so no message is lost to the cap.
     this.maxNotifications = 5;
@@ -340,16 +332,16 @@ class NotificationCenter {
     this.downloadTrackers = new Map();
 
     // Bind methods
-    this.init = this.init.bind(this);
+    this._init = this._init.bind(this);
     this.show = this.show.bind(this);
     this.dismiss = this.dismiss.bind(this);
   }
 
   /**
-   * Initialize the notification center
-   * Creates the DOM container if it doesn't exist
+   * Place the cards on the page: their container, the live region a screen
+   * reader announces them from (`placeNoticeCards`, or the first notice).
    */
-  init() {
+  _init() {
     if (this.initialized) return;
     if (
       typeof document !== 'object' ||
@@ -374,16 +366,12 @@ class NotificationCenter {
     document.body.appendChild(this.container);
     this._publishStackBlockSize();
     this._holdStackUnderPointer();
-    // The phone layout (layouts/_responsive.css: the sidebar a full-screen
-    // sheet below 721 px) keeps two cards on screen.
-    const phone = document.defaultView?.matchMedia?.('(max-width: 720px)') ?? null;
-    if (phone !== null) {
-      const fit = () => {
-        this.maxNotifications = phone.matches ? 2 : 5;
-        this._evictNonActiveUntil(this.maxNotifications);
-      };
-      fit();
-      phone.addEventListener?.('change', fit);
+    // A window narrowed to the phone layout keeps its cap at once, not at the next card.
+    const view = document.defaultView;
+    if (typeof view?.matchMedia === 'function') {
+      onMediaChange(view, PHONE_LAYOUT_QUERY, phone => {
+        if (phone) this._evictNonActiveUntil(this._cardsOnScreen());
+      });
     }
     try {
       // Over an open dialog the cards live inside it; outside it they would
@@ -426,7 +414,7 @@ class NotificationCenter {
     if (typeof View?.ResizeObserver !== 'function') return;
     const container = this.container;
     const publish = () => {
-      const reader = document.querySelector(STACK_SIZE_READER);
+      const reader = /** @type {HTMLElement|null} */ (document.querySelector(STACK_SIZE_READER));
       if (reader === null) return;
       const box = container.getBoundingClientRect();
       const covered = box.height > 0
@@ -621,14 +609,14 @@ class NotificationCenter {
     el.innerHTML = html;
 
     if (progressBarWidth) {
-      const progressBar = el.querySelector('.notification-progress-bar');
+      const progressBar = /** @type {HTMLElement|null} */ (el.querySelector('.notification-progress-bar'));
       if (progressBar === null) {
         throw new Error('Notification progress bar was not created.');
       }
       progressBar.style.width = progressBarWidth;
     }
 
-    const cancelBtn = el.querySelector('[data-role="cancel"]');
+    const cancelBtn = /** @type {HTMLButtonElement|null} */ (el.querySelector('[data-role="cancel"]'));
     if (cancelBtn !== null) {
       cancelBtn.addEventListener('click', () => {
         void this._runCancelHandler(cancelBtn, onCancel);
@@ -710,7 +698,7 @@ class NotificationCenter {
   show(options) {
     assertNotificationOptions(options, { partial: true });
     options = withDetailsPointer(options);
-    if (!this.initialized) this.init();
+    if (!this.initialized) this._init();
 
     const id = options.id ?? this._generateId();
     const existingNotif = this.notifications.get(id);
@@ -772,8 +760,21 @@ class NotificationCenter {
   }
 
   /**
+   * How many cards fit on screen now: `maxNotifications`, or `PHONE_CARDS` on
+   * the phone layout, asked of the layout when a card is placed
+   * (`utils/media-query.js`: a kept list would say the width that was until
+   * the browser's next rendering update).
+   * @private
+   */
+  _cardsOnScreen() {
+    const view = this.container?.ownerDocument?.defaultView ?? null;
+    const phone = typeof view?.matchMedia === 'function' && mediaMatches(view, PHONE_LAYOUT_QUERY);
+    return phone ? Math.min(PHONE_CARDS, this.maxNotifications) : this.maxNotifications;
+  }
+
+  /**
    * Put a card on screen, with its enter animation, first making room for it
-   * under the cap (`maxNotifications` cards on screen): the oldest settled
+   * under the cap (`_cardsOnScreen` cards): the oldest settled
    * card on screen retires to the earlier messages; if every card on screen
    * is work in progress, the cap is exceeded for now rather than orphan the
    * work's id. Only cards on screen count: a held-back card of work in
@@ -787,7 +788,7 @@ class NotificationCenter {
       clearTimeout(notification.revealTimer);
       notification.revealTimer = null;
     }
-    this._evictNonActiveUntil(this.maxNotifications - 1, notification);
+    this._evictNonActiveUntil(this._cardsOnScreen() - 1, notification);
     const el = notification.element;
     el.hidden = false;
     requestAnimationFrame(() => {
@@ -808,19 +809,6 @@ class NotificationCenter {
     requireNonEmptyString(id, 'Notification id');
     const notification = this.notifications.get(id);
     if (notification !== undefined && notification.element.hidden) this._reveal(notification);
-  }
-
-  /**
-   * Whether the card is on screen: a card of work in progress is held back
-   * until its work has run NOTICE_AFTER_MS.
-   *
-   * @param {string} id
-   * @returns {boolean}
-   */
-  isShown(id) {
-    requireNonEmptyString(id, 'Notification id');
-    const notification = this.notifications.get(id);
-    return notification !== undefined && !notification.element.hidden;
   }
 
   /**
@@ -1081,7 +1069,7 @@ class NotificationCenter {
     }
     notif.options = nextOptions;
     if (TERMINAL_NOTIFICATION_TYPES.has(nextType)) {
-      this._evictNonActiveUntil(this.maxNotifications);
+      this._evictNonActiveUntil(this._cardsOnScreen());
     }
   }
 
@@ -1535,17 +1523,10 @@ class NotificationCenter {
     requireNonEmptyString(icon, 'Notification icon');
     CategoryIcons[category] = icon;
   }
-
-  /**
-   * Get all registered categories
-   * @returns {Object} Map of category -> icon
-   */
-  getCategories() {
-    return { ...CategoryIcons };
-  }
 }
 
-Object.assign(NotificationCenter.prototype, downloadTrackingMethods, benchmarkNotificationMethods);
+applyMixin(NotificationCenter.prototype, downloadTrackingMethods);
+applyMixin(NotificationCenter.prototype, benchmarkNotificationMethods);
 
 // =========================================================================
 // Singleton accessor
@@ -1561,6 +1542,20 @@ export function getNotificationCenter() {
   }
   return instance;
 }
+
+/**
+ * Place the page's cards now, before anything publishes (`main.js`, as the
+ * page starts): the live region a screen reader announces the cards from is
+ * on the page before its first card, so the first is announced too.
+ */
+export function placeNoticeCards() {
+  getNotificationCenter()._init();
+}
+
+// These cards show every notice of the page (`utils/notices.js`), from
+// whichever layer publishes it: every public method of the center is one of
+// the channel's (`NoticeCards`).
+receiveNotices(getNotificationCenter);
 
 // Export types for external use
 export { NotificationType };

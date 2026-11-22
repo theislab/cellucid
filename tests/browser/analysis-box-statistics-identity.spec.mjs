@@ -1,11 +1,14 @@
 /**
- * A box plot that draws points hands Plotly precomputed statistics and only the
- * drawn points (assets/js/app/analysis/plots/plotly-box-statistics.js) instead
- * of every value. This spec draws each fixture twice in the real engine — once
- * through the application's box definition, once as the raw-value trace
- * (every value handed to Plotly) — and requires the same calcdata (every statistic compared with
- * `Object.is`, every drawn point), the same box, whisker and point geometry,
- * the same autorange and the same hover text. Outliers are drawn without
+ * Every box plot hands Plotly the calcdata entry its raw-value box calc would
+ * build, with the records of only the drawn points
+ * (assets/js/app/analysis/plots/plotly-box-statistics.js, the bundle's
+ * `_precomputedBox`), whatever its points, notches and mean. This spec draws
+ * each fixture twice in the real engine — once through the application's box
+ * definition, once as the raw-value trace (every value handed to Plotly, in
+ * input order, at a position array) — and requires the same calcdata (every
+ * statistic compared with `Object.is`, every drawn point), the same box,
+ * whisker, notch and point geometry, the same autorange and the same hover
+ * text. Outliers are drawn without
  * jitter, so identical outliers land on one spot and the application draws at
  * most `COINCIDENT_OUTLIER_COPIES` of them: its points are the raw trace's
  * points with every run of an identical outlier cut to that many copies. The
@@ -68,9 +71,15 @@ test('precomputed box statistics draw exactly the raw-value box', async ({ page 
       { showPoints: 'outliers', showMean: true },
       { showPoints: 'outliers', notched: true },
       { showPoints: 'none' },
+      { showPoints: 'none', notched: true, showMean: true },
+      { showPoints: 'all', jitter: 30, notched: true },
       { showPoints: 'outliers', orientation: 'horizontal' },
+      // A log axis leaves out the values that are not positive: the
+      // autorange is the raw calc's over the positive ones.
+      { showPoints: 'outliers', logScale: true },
+      { showPoints: 'none', notched: true, logScale: true },
     ];
-    const statKeys = ['pos', 'min', 'max', 'q1', 'med', 'q3', 'lf', 'uf', 'mean', 'lo', 'uo', 'ln', 'un'];
+    const statKeys = ['pos', 'min', 'max', 'q1', 'med', 'q3', 'lf', 'uf', 'mean', 'sd', 'lo', 'uo', 'ln', 'un'];
     const host = document.getElementById('plot-host');
     host.style.width = '1200px';
     host.style.height = '440px';
@@ -92,6 +101,7 @@ test('precomputed box statistics draw exactly the raw-value box', async ({ page 
       ));
     };
     let cappedStacks = 0;
+    let traces = 0;
     for (const [name, values] of Object.entries(fixtures)) {
       for (const variant of variants) {
         const options = { ...definition.defaultOptions, ...variant };
@@ -100,17 +110,13 @@ test('precomputed box statistics draw exactly the raw-value box', async ({ page 
           { pageId: 'b', pageName: `${name} B`, values: values.map(v => v * 0.5 + 0.25), cellCount: values.length, variableInfo },
         ];
         const fresh = definition.buildTraces(pageData, options, null);
-        const precomputed = fresh.filter(trace => Array.isArray(trace.q1)).length;
-        if ((variant.showPoints === 'none' || variant.notched) && precomputed > 0) {
-          failures.push(`${name} ${JSON.stringify(variant)} must hand Plotly the values`);
-        }
-        precomputedTraces += precomputed;
+        traces += fresh.length;
+        precomputedTraces += fresh.filter(trace => trace._precomputedBox !== undefined).length;
         // The raw-value trace: every value handed to Plotly, the reference the precomputed box must equal.
         const raw = fresh.map((trace, index) => {
           const copy = { ...trace };
-          for (const key of ['q1', 'median', 'q3', 'lowerfence', 'upperfence', 'mean', 'sd', 'notchspan']) delete copy[key];
-          // Plotly's own SVG points.
-          delete copy._cellucidPointLayer;
+          // Plotly's own calc and its own SVG points.
+          for (const key of ['_precomputedBox', '_cellucidPointLayer', 'x0', 'y0']) delete copy[key];
           const numeric = Array.from(pageData[index].values).filter(Number.isFinite);
           const vertical = options.orientation !== 'horizontal';
           copy[vertical ? 'y' : 'x'] = numeric;
@@ -130,19 +136,23 @@ test('precomputed box statistics draw exactly the raw-value box', async ({ page 
             failures.push(`${label} trace ${t} has no calcdata (mine ${Object.keys(a)}; raw ${Object.keys(b)})`);
             continue;
           }
-          // Raw-value mode leaves `sd` NaN unless the mean ± σ marker is
-          // drawn; precomputed mode always carries it. It is read only for
-          // that marker and its hover row.
-          for (const key of options.showMean ? [...statKeys, 'sd'] : statKeys) {
+          for (const key of statKeys) {
             if (!Object.is(a[key], b[key])) failures.push(`${label} trace ${t} ${key}: ${a[key]} vs ${b[key]}`);
           }
-          // A raw-value box (no points, or notched) is drawn by Plotly from
-          // every value, uncapped.
-          const uncapped = options.showPoints === 'all' || !Array.isArray(fresh[t].q1);
-          const pa = drawnOf(a);
-          const pb = capped(b.pts2.map(p => [p.v, p.x, p.y]), b.pts2.map(p => p.v), uncapped);
-          if (JSON.stringify(pa) !== JSON.stringify(pb)) failures.push(`${label} trace ${t} drawn points differ (${pa.length} vs ${pb.length})`);
-          if (b.pts2.length > pb.length) cappedStacks++;
+          if (a._vals === undefined) failures.push(`${label} trace ${t}: the precomputed calc was not taken`);
+          if (JSON.stringify(mine._fullData[t]._extremes) !== JSON.stringify(theirs._fullData[t]._extremes)) {
+            failures.push(`${label} trace ${t} extremes differ`);
+          }
+          // A box without points draws none; the raw calc's records of the
+          // outliers it does not draw are not kept.
+          if (options.showPoints !== 'none') {
+            const pa = drawnOf(a);
+            const pb = capped(b.pts2.map(p => [p.v, p.x, p.y]), b.pts2.map(p => p.v), options.showPoints === 'all');
+            if (JSON.stringify(pa) !== JSON.stringify(pb)) failures.push(`${label} trace ${t} drawn points differ (${pa.length} vs ${pb.length})`);
+            if (b.pts2.length > pb.length) cappedStacks++;
+          } else if (a.pts2.length > 0) {
+            failures.push(`${label} trace ${t} keeps ${a.pts2.length} records it does not draw`);
+          }
         }
         for (const axis of ['xaxis', 'yaxis']) {
           const ra = JSON.stringify(mine._fullLayout[axis].range);
@@ -154,15 +164,17 @@ test('precomputed box statistics draw exactly the raw-value box', async ({ page 
         if (JSON.stringify(geometry(mine)) !== JSON.stringify(geometry(theirs))) failures.push(`${label} box geometry differs`);
         // Point elements are drawn trace by trace, in drawn-point order: the
         // raw trace's SVG translations, and the axis pixels of the layer's.
+        // A value with no pixel (not positive, on a log axis) is a path
+        // Plotly leaves untranslated, and the layer draws none.
         const points = div => [...div.querySelectorAll('.boxlayer .trace')].flatMap((node, t) => {
           const drawn = [...node.querySelectorAll('.point')].map(point => point.getAttribute('transform'));
-          const uncapped = options.showPoints === 'all' || !Array.isArray(fresh[t].q1);
-          return capped(drawn, div.calcdata[t][0].pts2.map(p => p.v), uncapped);
+          return capped(drawn, div.calcdata[t][0].pts2.map(p => p.v), options.showPoints === 'all').filter(at => at !== null);
         });
-        // A box without points keeps its outliers' records but draws none.
-        const layerPoints = div => (options.showPoints === 'none' ? [] : div.calcdata).flatMap(cd => drawnOf(cd[0]).map(([, x, y]) => (
-          `translate(${div._fullLayout.xaxis.c2p(x)},${div._fullLayout.yaxis.c2p(y)})`
-        )));
+        const layerPoints = div => (options.showPoints === 'none' ? [] : div.calcdata).flatMap(cd => drawnOf(cd[0]).flatMap(([, x, y]) => {
+          const px = div._fullLayout.xaxis.c2p(x);
+          const py = div._fullLayout.yaxis.c2p(y);
+          return Number.isFinite(px) && Number.isFinite(py) ? [`translate(${px},${py})`] : [];
+        }));
         if (mine.querySelector('.boxlayer path.point')) failures.push(`${label} draws SVG points`);
         if (JSON.stringify(layerPoints(mine)) !== JSON.stringify(points(theirs))) failures.push(`${label} point geometry differs`);
         const hoverText = div => {
@@ -186,9 +198,9 @@ test('precomputed box statistics draw exactly the raw-value box', async ({ page 
         for (const div of divs) { Plotly.purge(div); div.remove(); }
       }
     }
-    return { failures, precomputedTraces, cappedStacks };
+    return { failures, traces, precomputedTraces, cappedStacks };
   });
   expect(report.failures).toEqual([]);
-  expect(report.precomputedTraces, 'the fixtures must exercise the precomputed path').toBeGreaterThan(30);
+  expect(report.precomputedTraces, 'every box is handed its precomputed entry').toBe(report.traces);
   expect(report.cappedStacks, 'the fixtures must exercise the outlier cap').toBeGreaterThan(0);
 });

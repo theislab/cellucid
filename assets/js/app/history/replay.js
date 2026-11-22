@@ -14,7 +14,7 @@
  * recorded (a key the file here already stores is never replaced). From that
  * step on, the replay's later steps name what this replay made, never the
  * file's array of the recorded name: the mapping the replay applies gains
- * `arrays: [{slot, from, to}]` as its steps land (`mappingWithArrays`). The
+ * `arrays: [{slot, modality?, from, to}]` as its steps land (`mappingWithArrays`). The
  * pairs hold for the steps after the one that made them and are worked out
  * again by every replay, so they are no part of the mapping a tracker keeps
  * or a person gives.
@@ -34,6 +34,7 @@ import { HISTORY_ID_PATTERNS, nameKey, OUTSIDE_CHANGE_TYPE, REPLAY_OUTCOMES } fr
 import { formatCountOf } from '../../utils/format-units.js';
 import { awaitWithSignal } from '../../utils/abort.js';
 import { namesMapped } from '../actions/param-names.js';
+import { presentedRef } from '../../data/anndata/element-slots.js';
 
 /**
  * The plan of a replay from a saved history (`history.snapshot()`'s shape, a
@@ -91,10 +92,13 @@ export function replayPlanOf(saved, { tracker: trackerRef = null, branch: branch
 
 /**
  * Read a saved history whole, every chunk or record checked, and give its
- * plan (`replayPlanOf`). Its values are read to be checked and then dropped.
+ * plan (`replayPlanOf`) with what wrote it (`stamps`, null when the source
+ * says nothing: `history.replay` flags the steps it recorded with an action
+ * this catalogue cannot replay as recorded). Its values are read to be
+ * checked and then dropped.
  *
  * @param {{readEager: () => Promise<{history: object}>, readRest: () => Promise<unknown>,
- *   cancel: (reason: unknown) => Promise<void>}} source - `SavedHistorySource`
+ *   cancel: (reason: unknown) => Promise<void>, stamps?: {app: object, actions: object[]|null}}} source - `SavedHistorySource`
  * @param {{signal?: AbortSignal|null, tracker?: string|null, branch?: string|null, saved?: string|null, file?: string|null}} [options]
  */
 export async function readReplayPlan(source, { signal = null, ...choice } = {}) {
@@ -103,7 +107,8 @@ export async function readReplayPlan(source, { signal = null, ...choice } = {}) 
     const eager = await awaitWithSignal(source.readEager(), signal);
     const rest = await awaitWithSignal(source.readRest(), signal);
     // Parameters that name arrays only the rest holds come with it (`history-file.js` `assembleHistory`).
-    return replayPlanOf(assembleHistory(eager, rest).history, choice);
+    // What wrote it goes with the plan: the steps it recorded with an action this catalogue cannot replay are flagged.
+    return { ...replayPlanOf(assembleHistory(eager, rest).history, choice), stamps: source.stamps ?? null };
   } catch (error) {
     await Promise.resolve(source.cancel?.(error)).catch(() => {});
     throw error;
@@ -114,7 +119,7 @@ export async function readReplayPlan(source, { signal = null, ...choice } = {}) 
  * The parameters of an action that name a step of the history (`history.step.revert`'s
  * `step`): in a replay each names the step the replay made of it (`stepParamsIn`).
  */
-export function stepParamsOf(definition) {
+function stepParamsOf(definition) {
   const out = [];
   for (const [key, schema] of Object.entries(definition.params?.properties ?? {})) {
     if (schema?.type === 'string' && schema.pattern === HISTORY_ID_PATTERNS.step.source) out.push(key);
@@ -186,29 +191,39 @@ function lookup(list, from) {
 
 /**
  * The stored arrays a step's action said it made (its outcome's `arrays`),
- * each as `{slot, key}` in the order the action lists them, which its
+ * each as `{slot, key}`, with `modality` for a modality's own element (as
+ * the action names it), in the order the action lists them, which its
  * parameters fix: the same action with the same parameters lists the same
  * outputs in the same order on any dataset. Null when it names none, or
  * names them in another form.
  *
  * @param {unknown} outcome - an action's outcome, or a step's recorded one
- * @returns {Array<{slot: string, key: string}>|null}
+ * @returns {Array<{slot: string, key: string, modality?: string}>|null}
  */
 export function arraysOfOutcome(outcome) {
   const arrays = /** @type {{arrays?: unknown}|null|undefined} */ (outcome)?.arrays;
   if (!Array.isArray(arrays) || arrays.length === 0) return null;
   const named = arrays.every(entry => entry !== null && typeof entry === 'object'
-    && typeof entry.slot === 'string' && entry.slot !== '' && typeof entry.key === 'string' && entry.key !== '');
-  return named ? arrays.map(entry => ({ slot: entry.slot, key: entry.key })) : null;
+    && typeof entry.slot === 'string' && entry.slot !== '' && typeof entry.key === 'string' && entry.key !== ''
+    && (entry.modality === undefined || entry.modality === null || (typeof entry.modality === 'string' && entry.modality !== '')));
+  return named ? arrays.map(entry => (typeof entry.modality === 'string' ? { slot: entry.slot, key: entry.key, modality: entry.modality } : { slot: entry.slot, key: entry.key })) : null;
 }
+
+/** Whether a pair of the mapping (`{slot, modality, from, to}`, `modality` left out for the dataset's) is of the element `{slot, modality}`. */
+const pairOf = (pair, slot, modality) => pair.slot === slot && (pair.modality ?? null) === modality;
 
 /**
  * The mapping a replay applies from here on, once a step has landed:
- * `mapping` with a pair `{slot, from, to}` for each array the step made
- * under another key than its source step did (`recorded`, `made`: the two
- * outcomes, compared output by output), and without the pair of a recorded
- * key it made under that same key (the name means here what it meant
- * there). The same object when nothing changes; null stays null then.
+ * `mapping` with a pair `{slot, modality, from, to}` for each array the
+ * step made under another key than its source step did (`recorded`,
+ * `made`: the two outcomes, compared output by output, each of one slot of
+ * one modality), named as a later step's parameters name it, as the cells
+ * present it (`element-slots.js` `presentedRef`, which `param-names.js`
+ * `namesMapped` reads: `modality` left out for the dataset's own and for a
+ * modality's per-cell element, whose key holds it), and without the
+ * pair of a recorded key it made under that same key (the name means here
+ * what it meant there). The same object when nothing changes; null stays
+ * null then.
  *
  * @param {object|null} mapping
  * @param {unknown} recorded - the source step's outcome
@@ -218,16 +233,19 @@ export function arraysOfOutcome(outcome) {
 export function mappingWithArrays(mapping, recorded, made) {
   const from = arraysOfOutcome(recorded);
   const to = arraysOfOutcome(made);
-  // Outputs that do not line up (another count, another slot) say nothing of which became which.
-  if (from === null || to === null || from.length !== to.length || from.some((entry, index) => entry.slot !== to[index].slot)) return mapping;
+  // Outputs that do not line up (another count, another slot or modality) say nothing of which became which.
+  if (from === null || to === null || from.length !== to.length
+    || from.some((entry, index) => entry.slot !== to[index].slot || (entry.modality ?? null) !== (to[index].modality ?? null))) return mapping;
   let arrays = mapping?.arrays ?? [];
   let changed = false;
-  from.forEach((entry, index) => {
-    const at = arrays.findIndex(pair => pair.slot === entry.slot && pair.from === entry.key);
-    const same = entry.key === to[index].key;
-    if (same ? at === -1 : at !== -1 && arrays[at].to === to[index].key) return;
+  from.forEach((recordedEntry, index) => {
+    const entry = presentedRef(recordedEntry);
+    const toKey = presentedRef(to[index]).key;
+    const at = arrays.findIndex(pair => pairOf(pair, entry.slot, entry.modality) && pair.from === entry.key);
+    const same = entry.key === toKey;
+    if (same ? at === -1 : at !== -1 && arrays[at].to === toKey) return;
     arrays = arrays.filter((_, position) => position !== at);
-    if (!same) arrays.push({ slot: entry.slot, from: entry.key, to: to[index].key });
+    if (!same) arrays.push(entry.modality === null ? { slot: entry.slot, from: entry.key, to: toKey } : { slot: entry.slot, modality: entry.modality, from: entry.key, to: toKey });
     changed = true;
   });
   return changed ? { fields: [], categories: [], genes: [], ...mapping, arrays } : mapping;
@@ -250,7 +268,7 @@ export function mappingWithArrays(mapping, recorded, made) {
  * @param {{params: object}} definition
  * @param {object} params
  * @param {{fields?: Array<{from: string, to: string}>, categories?: Array<{field: string, from: string, to: string}>,
- *   genes?: Array<{from: string, to: string}>, arrays?: Array<{slot: string, from: string, to: string}>}} mapping
+ *   genes?: Array<{from: string, to: string}>, arrays?: Array<{slot: string, modality?: string, from: string, to: string}>}} mapping
  */
 export function mapParams(definition, params, mapping) {
   const fields = mapping?.fields ?? [];
@@ -261,7 +279,8 @@ export function mapParams(definition, params, mapping) {
   return namesMapped(definition, params, {
     mapGene: key => lookup(genes, key),
     mapCategory: (field, label) => (field === null ? label : categories.find(entry => entry.field === field && entry.from === label)?.to ?? label),
-    mapArray: (slot, key) => arrays.find(entry => entry.slot === slot && entry.from === key)?.to ?? (slot === 'obs' ? lookup(fields, key) : null),
+    mapArray: (slot, key, modality = null) => arrays.find(entry => pairOf(entry, slot, modality ?? null) && entry.from === key)?.to
+      ?? (slot === 'obs' && (modality ?? null) === null ? lookup(fields, key) : null),
   });
 }
 
@@ -343,25 +362,3 @@ export function summarizeReplay(report) {
   return { total, ...counts, text, tone: counts.unmatched + counts.stopped + counts.skipped > 0 ? 'warning' : 'success' };
 }
 
-/**
- * Where a tracker's steps were replayed from, and which of them did not
- * match here, read from the tracker itself (its `start`); null for a tracker
- * no replay started.
- *
- * @param {{start: object, steps: Map<string, object>}} tracker - live
- * @returns {{dataset: string, tracker: string, replayed: number,
- *   unmatched: Array<{id: string, label: string, note: string}>}|null}
- */
-export function replayedFrom(tracker) {
-  if (tracker?.start?.kind !== 'replay' || tracker.start.from === null) return null;
-  const link = tracker.start.from;
-  const replayed = [...tracker.steps.values()].filter(step => step.replayOf !== null);
-  return {
-    dataset: link.dataset?.name ?? link.dataset?.id ?? 'another dataset',
-    tracker: link.tracker?.name ?? 'a tracker',
-    replayed: replayed.length,
-    unmatched: replayed
-      .filter(step => step.status === 'unapplicable')
-      .map(step => ({ id: step.id, label: step.label, note: step.reason ?? 'It could not be applied here.' })),
-  };
-}

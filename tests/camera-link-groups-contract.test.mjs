@@ -1,297 +1,253 @@
 /**
- * The per-view camera model of `rendering/viewer.js`.
+ * The per-view camera model of `rendering/viewer.js`, asked of the real
+ * viewer (`helpers/viewer-in-node.mjs`).
  *
  * Every view owns a camera state, navigation mode included. The focused view
- * is drawn from the global camera scalars and, with "Link cameras" on, so is
- * every other view that shows the same representation (layout) -- never a view
- * of another representation, since one camera cannot serve a 3D and a 2D view
+ * is drawn from the global camera and, with "Link cameras" on, so is every
+ * other view that shows the same representation (layout) -- never a view of
+ * another representation, since one camera cannot serve a 3D and a 2D view
  * or two embeddings of different shape. With one shared camera, a 2D view's
  * planar default would make every linked 3D view planar ("the camera sticks
- * to planar").
- *
- * The viewer needs a WebGL2 context to construct, so these tests run the
- * viewer's own camera-follower functions, cut verbatim from its source, over a
- * small in-memory environment that stands in for the closure they read. The
- * render loop and the presentation path are then checked to read the same
- * follower set.
+ * to planar"). The panes drawn and the state presented to figure export read
+ * the same link.
  */
 
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
-const viewerSource = readFileSync(
-  new URL('../assets/js/rendering/viewer.js', import.meta.url),
-  'utf8'
-);
+import { viewerInNode } from './helpers/viewer-in-node.mjs';
 
-/** The text of one brace-delimited definition starting at `signature`. */
-function cut(signature, { from = 0 } = {}) {
-  const start = viewerSource.indexOf(signature, from);
-  assert.ok(start >= 0, `viewer.js must define ${signature.trim()}`);
-  assert.ok(signature.endsWith('{'), 'a signature ends with its body brace');
-  let depth = 0;
-  // The body brace is the signature's last character; a destructured
-  // parameter before it is not the body.
-  for (let index = start + signature.length - 1; index < viewerSource.length; index++) {
-    const character = viewerSource[index];
-    if (character === '{') depth += 1;
-    else if (character === '}') {
-      depth -= 1;
-      if (depth === 0) return viewerSource.slice(start, index + 1);
-    }
-  }
-  throw new Error(`Unbalanced definition: ${signature}`);
-}
-
-const FUNCTIONS = [
-  '  function viewExists(viewId) {',
-  '  function computeCameraFollowers() {',
-  '  function persistFocusedCamera() {',
-  '  function refreshCameraFollowers() {',
-  '  function unifyLinkedCameras() {',
-  '  function transferViewFocus(nextViewId, { saveOutgoing }) {',
-  '  function getViewNavigationMode(viewId) {',
-].map(signature => cut(signature)).join('\n');
-const METHODS = [
-  '    setCamerasLocked(locked) {',
-  '    getCameraLinkGroups() {',
-].map(signature => cut(signature)).join(',\n')
-  // The viewer's own flag, read from the stand-in environment.
-  .replace(/\bliveViewHidden\b/g, 'env.liveViewHidden');
-
-function camera(seed, navigationMode = 'orbit') {
-  return {
-    navigationMode,
-    orbit: {
-      radius: seed + 2,
-      targetRadius: seed + 2,
-      theta: seed / 10,
-      phi: 1,
-      target: [seed, 0, 0],
-    },
-    freefly: { position: [seed, 0, 3], yaw: 0, pitch: 0 },
-  };
-}
+const POINTS = 600;
 
 /**
- * The viewer's camera closure, over `views`: `[viewId, layoutKey, camera]` in
- * presentation order (the live view first). The live view starts focused,
- * with cameras linked, as the viewer does.
+ * A viewer with the live view on `X_umap_3d` and one kept view for each
+ * further entry of `layouts` (`[layoutKey, dimension]`), each kept view
+ * switched to its layout, laid out as a grid with the live view focused and
+ * cameras linked (the viewer's start). Answers the harness and the view ids
+ * in presentation order.
  */
-function createCameraModel(views) {
-  const env = {
-    layoutKeys: new Map(views.map(([viewId, layoutKey]) => [viewId, layoutKey])),
-    stored: new Map(views.map(([viewId, , state]) => [viewId, structuredClone(state)])),
-    global: structuredClone(views[0][2]),
-    snapshots: views.slice(1).map(([id]) => ({ id })),
-    modeChanges: [],
-    published: [],
-    liveViewHidden: false,
-  };
-  const factory = new Function('env', `
-    const LIVE_VIEW_ID = 'live';
-    let focusedViewId = 'live';
-    let camerasLocked = true;
-    let cameraFollowers = new Set(['live']);
-    let navigationMode = env.global.navigationMode;
-    let velocityTheta = 0, velocityPhi = 0, velocityPanX = 0, velocityPanY = 0, velocityPanZ = 0;
-    const freeflyVelocity = [0, 0, 0];
-    const vec3 = { set(target, x, y, z) { target[0] = x; target[1] = y; target[2] = z; } };
-    const viewLayoutKeys = env.layoutKeys;
-    const snapshotViews = env.snapshots;
-    const snapshotViewsById = new Map(env.snapshots.map(snapshot => [snapshot.id, snapshot]));
-    const getCurrentCameraStateInternal = () => structuredClone({ ...env.global, navigationMode });
-    const getStoredViewCameraState = viewId => structuredClone(env.stored.get(viewId));
-    const setViewCameraState = (viewId, state) => { env.stored.set(viewId, structuredClone(state)); };
-    const applyCameraStateTemporarily = state => {
-      env.global = structuredClone(state);
-      navigationMode = state.navigationMode;
-    };
-    const assertCameraState = state => state;
-    const assertKnownViewId = viewId => {
-      if (viewId !== 'live' && !snapshotViewsById.has(viewId)) throw new RangeError('unknown ' + viewId);
-      return viewId;
-    };
-    const assertNavigationMode = mode => mode;
-    const getViewCameraState = viewId => cameraFollowers.has(viewId)
-      ? getCurrentCameraStateInternal()
-      : getStoredViewCameraState(viewId);
-    const updateViewTitleActiveState = () => {};
-    const navigationModeChangeHandler = (viewId, mode) => env.modeChanges.push([viewId, mode]);
-    const publishPresentedViewStateChange = (reason, viewId) => env.published.push([reason, viewId]);
-    ${FUNCTIONS}
-    const api = { ${METHODS} };
-    return {
-      api,
-      transferViewFocus,
-      getViewNavigationMode,
-      refreshCameraFollowers,
-      persistFocusedCamera,
-      get followers() { return [...cameraFollowers].sort(); },
-      get focused() { return focusedViewId; },
-      get navigationMode() { return navigationMode; },
-      setGlobal(state) { env.global = structuredClone(state); navigationMode = state.navigationMode; },
-      showLayout(viewId, layoutKey) { env.layoutKeys.set(viewId, layoutKey); },
-    };
-  `);
-  const model = factory.call({}, env);
-  model.refreshCameraFollowers();
-  return { env, model };
+async function viewsOf(t, layouts) {
+  const harness = await viewerInNode(t, { width: 900, height: 600 });
+  const { viewer } = harness;
+  const { positions } = harness.publishCells(POINTS, 3, 'X_umap_3d');
+  const ids = ['live'];
+  for (const [layoutKey, dimension] of layouts) {
+    const id = harness.keepView(layoutKey);
+    if (layoutKey !== 'X_umap_3d') {
+      const own = new Float32Array(POINTS * dimension);
+      for (let cell = 0; cell < POINTS; cell++) {
+        for (let axis = 0; axis < dimension; axis++) own[cell * dimension + axis] = positions[cell * 3 + axis] * 0.5;
+      }
+      viewer.setViewPositions(id, own, dimension);
+    }
+    viewer.setViewEmbedding(id, { dimension, layoutKey });
+    ids.push(id);
+  }
+  viewer.setViewLayout('grid', 'live');
+  viewer.start();
+  harness.frame();
+  return { harness, viewer, ids };
 }
 
-test('linked cameras group views by representation, never across representations', () => {
-  const { model } = createCameraModel([
-    ['live', 'X_umap_3d', camera(1)],
-    ['snap_1', 'X_umap_3d', camera(2)],
-    ['snap_2', 'X_umap_2d', camera(3, 'planar')],
-    ['snap_3', 'X_pca_3d', camera(4)],
-  ]);
-  // Linked: the focused view and the other view of its embedding follow the
-  // live camera; the 2D view and the other 3D embedding keep their own.
-  assert.deepEqual(model.followers, ['live', 'snap_1']);
-  assert.deepEqual(model.api.getCameraLinkGroups(), [['live', 'snap_1']]);
+/** The camera of `viewId` as the viewer holds it, turned to `theta` (a marker) and in `mode` when given. */
+function turned(viewer, viewId, theta, mode = null) {
+  const state = viewer.getViewCameraState(viewId);
+  return { ...state, navigationMode: mode ?? state.navigationMode, orbit: { ...state.orbit, theta } };
+}
 
-  // Unlinked: only the focused view follows the live camera.
-  model.api.setCamerasLocked(false);
-  assert.deepEqual(model.followers, ['live']);
-  assert.deepEqual(model.api.getCameraLinkGroups(), []);
-  assert.throws(() => model.api.setCamerasLocked('true'), /exact boolean/);
+const thetaOf = (viewer, viewId) => viewer.getViewCameraState(viewId).orbit.theta;
+
+/** Focus `viewId`, as a click on its pane does. */
+const focus = (viewer, viewId) => viewer.setViewLayout('grid', viewId);
+
+/**
+ * The model-view matrix each pane's points are drawn with in one frame, by
+ * pane (its viewport's left edge), copied when set: what the render loop
+ * drew each pane from.
+ */
+function paneMatrices(harness, panes) {
+  const { gl, context } = harness;
+  const byPane = new Map();
+  let modelView = null;
+  const setMatrix = gl.uniformMatrix4fv;
+  gl.uniformMatrix4fv = function (location, transpose, data) {
+    if (location?.name === 'u_modelViewMatrix') modelView = { program: location.program, matrix: Array.from(data) };
+    return setMatrix.call(this, location, transpose, data);
+  };
+  const drawsBefore = context.draws.length;
+  const seen = [];
+  const drawArrays = gl.drawArrays;
+  gl.drawArrays = function (...args) {
+    seen.push(modelView);
+    return drawArrays.apply(this, args);
+  };
+  try {
+    harness.frame();
+  } finally {
+    gl.uniformMatrix4fv = setMatrix;
+    gl.drawArrays = drawArrays;
+  }
+  const draws = context.draws.slice(drawsBefore).filter(draw => draw.name === 'drawArrays');
+  draws.forEach((draw, index) => {
+    // A point draw: its program is the one the model-view matrix was set on.
+    const set = seen[index];
+    if (set !== null && set.program === draw.program && !byPane.has(draw.viewport[0])) byPane.set(draw.viewport[0], set.matrix);
+  });
+  assert.equal(byPane.size, panes, 'every pane drawn');
+  return [...byPane.entries()].sort((a, b) => a[0] - b[0]).map(([, matrix]) => matrix);
+}
+
+test('linked cameras group views by representation, never across representations', async t => {
+  const { viewer, ids } = await viewsOf(t, [['X_umap_3d', 3], ['X_umap_2d', 2], ['X_pca_3d', 3]]);
+  const [live, sameShape, flat, otherShape] = ids;
+  assert.deepEqual(viewer.getCameraLinkGroups(), [[live, sameShape]]);
+
+  // The focused view's turn reaches the other view of its embedding only.
+  viewer.setCameraState(turned(viewer, live, 0.9));
+  assert.equal(thetaOf(viewer, sameShape), 0.9);
+  assert.notEqual(thetaOf(viewer, flat), 0.9);
+  assert.notEqual(thetaOf(viewer, otherShape), 0.9);
+
+  // Unlinked: no group, and a turn of the focused view reaches no other.
+  viewer.setCamerasLocked(false);
+  assert.deepEqual(viewer.getCameraLinkGroups(), []);
+  viewer.setCameraState(turned(viewer, live, 1.4));
+  assert.equal(thetaOf(viewer, sameShape), 0.9);
+  assert.throws(() => viewer.setCamerasLocked('true'), /exact boolean/);
 });
 
-test('every view navigates by its own mode: a 2D view never makes a 3D view planar', () => {
-  const { env, model } = createCameraModel([
-    ['live', 'X_umap_3d', camera(1, 'orbit')],
-    ['snap_1', 'X_umap_2d', camera(2, 'planar')],
-  ]);
+test('every view navigates by its own mode: a 2D view never makes a 3D view planar', async t => {
+  const { viewer, ids } = await viewsOf(t, [['X_umap_2d', 2]]);
+  const [live, flat] = ids;
+  const modeChanges = [];
+  viewer.setNavigationModeChangeHandler((viewId, mode) => modeChanges.push([viewId, mode]));
+  viewer.setViewCameraState(flat, turned(viewer, flat, 0.3, 'planar'));
+  viewer.setCameraState(turned(viewer, live, 0.6, 'orbit'));
+  modeChanges.length = 0;
   // Linking is on, but the two views show different representations.
-  assert.deepEqual(model.followers, ['live']);
-  assert.equal(model.getViewNavigationMode('live'), 'orbit');
-  assert.equal(model.getViewNavigationMode('snap_1'), 'planar');
+  assert.deepEqual(viewer.getCameraLinkGroups(), []);
+  assert.equal(viewer.getViewNavigationMode(live), 'orbit');
+  assert.equal(viewer.getViewNavigationMode(flat), 'planar');
 
   // Focusing the 2D view loads its camera and its mode; the 3D view keeps
   // orbiting in its own stored camera.
-  model.transferViewFocus('snap_1', { saveOutgoing: true });
-  assert.equal(model.focused, 'snap_1');
-  assert.equal(model.navigationMode, 'planar');
-  assert.equal(model.getViewNavigationMode('live'), 'orbit');
-  assert.deepEqual(env.modeChanges, [['snap_1', 'planar']]);
+  focus(viewer, flat);
+  assert.equal(viewer.getFocusedViewId(), flat);
+  assert.equal(viewer.getCameraState().navigationMode, 'planar');
+  assert.equal(viewer.getViewNavigationMode(live), 'orbit');
+  assert.deepEqual(modeChanges, [[flat, 'planar']]);
 
   // And back: the 3D view orbits again, from where it was.
-  model.transferViewFocus('live', { saveOutgoing: true });
-  assert.equal(model.navigationMode, 'orbit');
-  assert.deepEqual(env.global.orbit, camera(1).orbit);
-  assert.equal(model.getViewNavigationMode('snap_1'), 'planar');
-  assert.deepEqual(env.modeChanges, [['snap_1', 'planar'], ['live', 'orbit']]);
+  focus(viewer, live);
+  assert.equal(viewer.getCameraState().navigationMode, 'orbit');
+  assert.equal(viewer.getCameraState().orbit.theta, 0.6);
+  assert.equal(viewer.getViewNavigationMode(flat), 'planar');
+  assert.deepEqual(modeChanges, [[flat, 'planar'], [live, 'orbit']]);
 });
 
-test('a focus change stores the live camera in every linked view, then loads the incoming one', () => {
-  const { env, model } = createCameraModel([
-    ['live', 'X_umap_3d', camera(1)],
-    ['snap_1', 'X_umap_3d', camera(2)],
-    ['snap_2', 'X_pca_3d', camera(3)],
-  ]);
-  // The user turns the linked pair.
-  model.setGlobal(camera(9));
-  model.transferViewFocus('snap_2', { saveOutgoing: true });
-  assert.deepEqual(env.stored.get('live'), camera(9));
-  assert.deepEqual(env.stored.get('snap_1'), camera(9), 'the linked view keeps what it showed');
-  assert.deepEqual(env.global, camera(3), 'the incoming view brings its own camera');
-  assert.deepEqual(model.followers, ['snap_2']);
+test('a focus change stores the live camera in every linked view, then loads the incoming one', async t => {
+  const { viewer, ids } = await viewsOf(t, [['X_umap_3d', 3], ['X_pca_3d', 3]]);
+  const [live, linked, other] = ids;
+  viewer.setViewCameraState(other, turned(viewer, other, 0.3));
+  // The person turns the linked pair.
+  viewer.setCameraState(turned(viewer, live, 0.9));
+  focus(viewer, other);
+  assert.equal(thetaOf(viewer, live), 0.9);
+  assert.equal(thetaOf(viewer, linked), 0.9, 'the linked view keeps what it showed');
+  assert.equal(viewer.getCameraState().orbit.theta, 0.3, 'the incoming view brings its own camera');
 
-  // Focusing either view of the linked pair draws both from the live camera.
-  model.transferViewFocus('snap_1', { saveOutgoing: true });
-  assert.deepEqual(model.followers, ['live', 'snap_1']);
-  assert.deepEqual(env.global, camera(9));
+  // A turn of the other embedding reaches neither of the pair.
+  viewer.setCameraState(turned(viewer, other, 1.7));
+  assert.equal(thetaOf(viewer, live), 0.9);
+  assert.equal(thetaOf(viewer, linked), 0.9);
+
+  // Focusing either view of the linked pair draws both from the global camera.
+  focus(viewer, linked);
+  assert.equal(viewer.getCameraState().orbit.theta, 0.9);
+  viewer.setCameraState(turned(viewer, linked, 2.1));
+  assert.equal(thetaOf(viewer, live), 2.1);
+  assert.equal(thetaOf(viewer, other), 1.7);
 });
 
-test('removing the focused view keeps its linked views on the live camera, and drops its own', () => {
-  const { env, model } = createCameraModel([
-    ['live', 'X_umap_3d', camera(1)],
-    ['snap_1', 'X_umap_3d', camera(2)],
-  ]);
-  model.transferViewFocus('snap_1', { saveOutgoing: true });
-  model.setGlobal(camera(7));
-  assert.deepEqual(env.stored.get('live'), camera(1), 'not stored until focus moves');
-  // `saveOutgoing: false` is the removal of the focused pane.
-  env.stored.set('snap_1', camera(0));
-  model.transferViewFocus('live', { saveOutgoing: false });
-  assert.deepEqual(env.stored.get('live'), camera(7));
-  assert.deepEqual(env.global, camera(7), 'the linked live view keeps the shared camera');
-  assert.deepEqual(env.stored.get('snap_1'), camera(0), 'the removed pane is not saved');
+test('removing the focused view keeps its linked views on the global camera, and drops its own', async t => {
+  const { viewer, ids } = await viewsOf(t, [['X_umap_3d', 3]]);
+  const [live, kept] = ids;
+  focus(viewer, kept);
+  viewer.setCameraState(turned(viewer, kept, 0.7));
+  viewer.removeSnapshotView(kept);
+  assert.equal(viewer.getFocusedViewId(), live);
+  assert.equal(viewer.getCameraState().orbit.theta, 0.7, 'the linked live view keeps the shared camera');
+  assert.equal(thetaOf(viewer, live), 0.7);
 });
 
-test('linking gives each group of one representation one camera; unlinking keeps every view as it is', () => {
-  const { env, model } = createCameraModel([
-    ['live', 'X_umap_3d', camera(1)],
-    ['snap_1', 'X_pca_2d', camera(2, 'planar')],
-    ['snap_2', 'X_pca_2d', camera(3, 'free')],
-    ['snap_3', 'X_umap_3d', camera(4)],
-  ]);
-  model.api.setCamerasLocked(false);
-  model.setGlobal(camera(8));
-  // Unlinking stored the live camera in the views that followed it.
-  assert.deepEqual(model.followers, ['live']);
+test('linking gives each group of one representation one camera; unlinking keeps every view as it is', async t => {
+  const { viewer, ids } = await viewsOf(t, [['X_pca_2d', 2], ['X_pca_2d', 2], ['X_umap_3d', 3]]);
+  const [live, flatFirst, flatSecond, sameShape] = ids;
+  const published = [];
+  viewer.onPresentedViewStateChanged(event => published.push(event.reason));
+  viewer.setCamerasLocked(false);
+  viewer.setViewCameraState(flatFirst, turned(viewer, flatFirst, 0.2, 'planar'));
+  viewer.setViewCameraState(flatSecond, turned(viewer, flatSecond, 0.4, 'free'));
+  viewer.setViewCameraState(sameShape, turned(viewer, sameShape, 0.6));
+  viewer.setCameraState(turned(viewer, live, 0.8));
+  published.length = 0;
 
-  model.api.setCamerasLocked(true);
-  // The focused group follows the live camera; the other group takes the
+  viewer.setCamerasLocked(true);
+  // The focused group follows the global camera; the other group takes the
   // camera of its first view, mode included.
-  assert.deepEqual(model.followers, ['live', 'snap_3']);
-  assert.deepEqual(env.stored.get('snap_2'), camera(2, 'planar'));
-  assert.deepEqual(env.published.map(([reason]) => reason), ['camera-lock', 'camera-lock']);
+  assert.deepEqual(viewer.getCameraLinkGroups(), [[live, sameShape], [flatFirst, flatSecond]]);
+  assert.equal(thetaOf(viewer, sameShape), 0.8);
+  assert.equal(thetaOf(viewer, flatSecond), 0.2);
+  assert.equal(viewer.getViewNavigationMode(flatSecond), 'planar');
+  assert.deepEqual(published, ['camera-lock']);
   // Linking twice publishes nothing.
-  model.api.setCamerasLocked(true);
-  assert.equal(env.published.length, 2);
+  viewer.setCamerasLocked(true);
+  assert.deepEqual(published, ['camera-lock']);
 
   // Unlinking leaves each view with exactly what it showed.
-  model.setGlobal(camera(5));
-  model.api.setCamerasLocked(false);
-  assert.deepEqual(env.stored.get('snap_3'), camera(5));
-  assert.deepEqual(env.stored.get('live'), camera(5));
+  viewer.setCameraState(turned(viewer, live, 1.5));
+  viewer.setCamerasLocked(false);
+  assert.equal(thetaOf(viewer, sameShape), 1.5);
+  assert.equal(thetaOf(viewer, live), 1.5);
+  viewer.setCameraState(turned(viewer, live, 2.5));
+  assert.equal(thetaOf(viewer, sameShape), 1.5);
 });
 
-test('a hidden live view is in no link group', () => {
-  const { env, model } = createCameraModel([
-    ['live', 'X_umap_3d', camera(1)],
-    ['snap_1', 'X_umap_3d', camera(2)],
-  ]);
-  assert.deepEqual(model.api.getCameraLinkGroups(), [['live', 'snap_1']]);
-  env.liveViewHidden = true;
-  assert.deepEqual(model.api.getCameraLinkGroups(), []);
+test('a hidden live view is in no link group', async t => {
+  const { viewer, ids } = await viewsOf(t, [['X_umap_3d', 3]]);
+  assert.deepEqual(viewer.getCameraLinkGroups(), [ids]);
+  focus(viewer, ids[1]);
+  viewer.setLiveViewHidden(true);
+  assert.deepEqual(viewer.getCameraLinkGroups(), []);
 });
 
-test('the render loop, interaction and presentation read the one follower set', () => {
-  // No camera decision anywhere reads the link toggle directly: it is folded
-  // into `cameraFollowers` once, on change.
-  const reads = [...viewerSource.matchAll(/\bcamerasLocked\b/g)].length;
-  const definitionAndOwners = [
-    cut('  function computeCameraFollowers() {'),
-    cut('  function unifyLinkedCameras() {'),
-    cut('    setCamerasLocked(locked) {'),
-    cut('    getCameraLinkGroups() {'),
-  ].join('\n');
-  const owned = [...definitionAndOwners.matchAll(/\bcamerasLocked\b/g)].length;
-  const declaration = 1;
-  const getter = [...viewerSource.matchAll(/getCamerasLocked\(\) \{ return camerasLocked; \}/g)].length;
-  const presentationKey = [...viewerSource.matchAll(/layoutKey = JSON\.stringify\(\{\s*camerasLocked,/g)].length;
-  const viewEmbeddingJoin = [...viewerSource.matchAll(/if \(camerasLocked && layoutChanged && vid !== focusedViewId\)/g)].length;
-  assert.equal(
-    reads,
-    owned + declaration + getter + presentationKey + viewEmbeddingJoin,
-    'every other read of camerasLocked would be a second camera rule'
-  );
+/**
+ * Two matrices of one camera. The focused camera's matrix and a stored
+ * camera's are each made in float32 from the same state, and agree to its
+ * rounding; another camera differs by far more.
+ */
+function sameCamera(a, b) {
+  return a.every((value, index) => Math.abs(value - b[index]) <= 1e-6);
+}
 
-  for (const [label, pattern] of [
-    ['render loop', /const followsCamera = cameraFollowers\.has\(view\.id\);/],
-    ['per-pane camera distance', /const followsCamera = cameraFollowers\.has\(vid\);/],
-    ['interaction viewport', /if \(!cameraFollowers\.has\(clickedViewId\) && viewCount > 1\)/],
-    ['presented view state', /const followsFocusedCamera = cameraFollowers\.has\(owner\.viewId\);/],
-  ]) {
-    assert.match(viewerSource, pattern, label);
-  }
-  assert.doesNotMatch(
-    viewerSource,
-    /settleSharedNavigationOwnership|Locked mode: non-active views use active view's matrix/,
-    'there is no shared camera or shared mode'
-  );
+test('the panes drawn and the state presented read the one link', async t => {
+  const { harness, viewer, ids } = await viewsOf(t, [['X_umap_3d', 3], ['X_pca_3d', 3]]);
+  const [live, kept, other] = ids;
+  const presentedEye = viewId => viewer.getPresentedViewState(viewId).renderState.cameraPosition;
+  const apart = (a, b) => Math.hypot(...presentedEye(a).map((value, axis) => value - presentedEye(b)[axis]));
+  viewer.setViewCameraState(other, turned(viewer, other, -1.2));
+  viewer.setCameraState(turned(viewer, live, 0.9));
+  const [linkedLive, linkedKept, linkedOther] = paneMatrices(harness, 3);
+  assert.deepEqual(linkedKept, linkedLive, 'linked panes are drawn from one camera');
+  assert.ok(!sameCamera(linkedOther, linkedLive), 'a pane of another representation from its own, linked or not');
+  assert.deepEqual(presentedEye(kept), presentedEye(live), 'figure export is given the camera the panes share');
+  assert.ok(apart(other, live) > 0.5, 'and the other representation\'s own');
+
+  viewer.setCamerasLocked(false);
+  viewer.setCameraState(turned(viewer, live, 2.4));
+  const [ownLive, ownKept, ownOther] = paneMatrices(harness, 3);
+  assert.ok(!sameCamera(ownKept, ownLive), 'an unlinked pane is drawn from its own camera');
+  assert.ok(sameCamera(ownKept, linkedKept), 'which is what it showed when unlinked');
+  assert.ok(sameCamera(ownOther, linkedOther));
+  assert.ok(apart(kept, live) > 0.5, 'and the camera each pane shows once unlinked');
 });

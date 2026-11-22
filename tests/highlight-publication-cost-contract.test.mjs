@@ -18,8 +18,10 @@
  */
 
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import test from 'node:test';
+
+import { connectivityEdgesFromPairs } from './helpers/connectivity-edges.mjs';
+import { viewerInNode } from './helpers/viewer-in-node.mjs';
 
 import { HighPerfRenderer } from '../assets/js/rendering/high-perf-renderer.js';
 import {
@@ -357,35 +359,40 @@ test('a no-op filter change uploads zero highlight bytes through the composed pa
   );
 });
 
-test('the live transparency publication gates the highlight invalidation', async () => {
-  // The viewer factory needs a real WebGL context, so its sequencing is
-  // asserted on the source: an unconditional call here is the defect.
-  const source = await readFile(
-    new URL('../assets/js/rendering/viewer.js', import.meta.url),
-    'utf8',
-  );
-  const start = source.indexOf('updateTransparency(alphaArray) {');
-  assert.notEqual(start, -1, 'live updateTransparency must exist');
-  const end = source.indexOf('updatePositions(positions, dimensionLevel) {', start);
-  assert.notEqual(end, -1);
-  const body = source.slice(start, end);
-
-  assert.match(
-    body,
-    /alphaGenerationMoved\s*=\s*hpRenderer\.updateAlphas\(alphaArray\)/,
-    'the live path must keep the result of the alpha publication'
-  );
-  assert.match(
-    body,
-    /if\s*\(alphaGenerationMoved\)\s*\{\s*highlightTools\.handleTransparencyChange\(LIVE_VIEW_ID\);/,
-    'handleTransparencyChange must run only when the alpha generation moved'
-  );
-  // Shown connectivity edges are re-selected only after a successful
-  // publication that moved the generation.
-  assert.match(
-    body,
-    /transparencyArray\.set\(alphaArray\);[\s\S]*if\s*\(alphaGenerationMoved && edgeLayer\.hasView\(LIVE_VIEW_ID\)\)/,
-  );
+test('the live transparency publication gates the highlight invalidation and the shown edges', async t => {
+  const invalidated = [];
+  const own = HighlightTools.prototype.handleTransparencyChange;
+  HighlightTools.prototype.handleTransparencyChange = function (viewId) {
+    invalidated.push(viewId);
+    return own.call(this, viewId);
+  };
+  t.after(() => { HighlightTools.prototype.handleTransparencyChange = own; });
+  const harness = await viewerInNode(t);
+  const { viewer } = harness;
+  const pointCount = 64;
+  const { transparency } = harness.publishCells(pointCount, 3);
+  harness.highlightEvery(4);
+  const sources = Array.from({ length: pointCount - 1 }, (_, cell) => cell);
+  viewer.setupEdgesV2(connectivityEdgesFromPairs(sources, sources.map(cell => cell + 1), pointCount));
+  viewer.setShowConnectivity(true);
+  viewer.setEdgeVisibleTarget(10);
+  viewer.start();
+  harness.frame();
+  const revision = () => viewer.getEdgeSelectionStatsForView('live').visibilityRevision;
+  const shown = revision();
+  // A filter interaction that moved no cell across the visible boundary.
+  viewer.updateTransparency(new Uint8Array(transparency));
+  assert.deepEqual(invalidated, [], 'no highlight is repacked');
+  assert.equal(revision(), shown, 'the shown edges stay');
+  // One that hid a cell: the highlight and the edges follow, once.
+  const oneHidden = new Uint8Array(transparency);
+  oneHidden[8] = 0;
+  viewer.updateTransparency(oneHidden);
+  assert.deepEqual(invalidated, ['live']);
+  assert.equal(revision(), shown + 1);
+  viewer.updateTransparency(new Uint8Array(oneHidden));
+  assert.deepEqual(invalidated, ['live']);
+  assert.equal(revision(), shown + 1);
 });
 
 // --- How many times a selection may be walked and copied ----------

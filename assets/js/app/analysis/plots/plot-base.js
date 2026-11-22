@@ -145,14 +145,6 @@ export class BasePlot {
   }
 
   /**
-   * Create common hover label configuration
-   * @returns {Object} Hover label config for Plotly
-   */
-  static getHoverLabel() {
-    return { ...COMMON_HOVER_STYLE };
-  }
-
-  /**
    * Create base Plotly layout with common styling
    * @param {Object} options - Layout options
    * @returns {Object} Plotly layout object
@@ -195,46 +187,6 @@ export class BasePlot {
       throw new TypeError('Plot pageData[0].variableInfo.name is required');
     }
     return geneValueLabel(name, info.values ?? null);
-  }
-
-  /**
-   * Standard render wrapper with error handling
-   *
-   * @param {Function} buildTraces - Function that builds Plotly traces
-   * @param {Function} buildLayout - Function that builds Plotly layout
-   * @param {Object[]} pageData - Page data array
-   * @param {Object} options - Plot options
-   * @param {HTMLElement} container - Container element
-   * @param {Object} layoutEngine - Layout engine
-   * @param {string} plotName - Plot name for error messages
-   * @returns {Promise<Object>} Plotly figure
-   */
-  static async renderPlot(buildTraces, buildLayout, pageData, options, container, layoutEngine, plotName) {
-    const traces = buildTraces(pageData, options, layoutEngine);
-    const layout = buildLayout(pageData, options, layoutEngine);
-    const config = BasePlot.getPlotlyConfig();
-    const Plotly = await BasePlot.loadPlotly();
-    return await Plotly.newPlot(container, traces, layout, config);
-  }
-
-  /**
-   * Standard update wrapper
-   *
-   * @param {Function} buildTraces - Function that builds Plotly traces
-   * @param {Function} buildLayout - Function that builds Plotly layout
-   * @param {Object} figure - Existing Plotly figure
-   * @param {Object[]} pageData - Page data array
-   * @param {Object} options - Plot options
-   * @param {Object} layoutEngine - Layout engine
-   * @param {string} plotName - Plot name for error messages
-   * @returns {Promise<Object>} Updated Plotly figure
-   */
-  static async updatePlot(buildTraces, buildLayout, figure, pageData, options, layoutEngine, plotName) {
-    const traces = buildTraces(pageData, options, layoutEngine);
-    const layout = buildLayout(pageData, options, layoutEngine);
-    const config = BasePlot.getPlotlyConfig();
-    const Plotly = await BasePlot.loadPlotly();
-    return Plotly.react(figure, traces, layout, config);
   }
 
   // ===========================================================================
@@ -308,24 +260,6 @@ export class BasePlot {
         pageCount: pageData.length,
         exportDate: new Date().toISOString()
       }
-    };
-  }
-
-  /**
-   * Get the plot definition object (for registration)
-   * @returns {Object} Plot type definition
-   */
-  toDefinition() {
-    return {
-      id: this.id,
-      name: this.name,
-      description: this.description,
-      supportedTypes: this.supportedTypes,
-      supportedLayouts: this.supportedLayouts,
-      defaultOptions: this.defaultOptions,
-      optionSchema: this.optionSchema,
-      render: this.render.bind(this),
-      exportCSV: this.exportCSV.bind(this)
     };
   }
 }

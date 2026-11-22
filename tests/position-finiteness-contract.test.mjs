@@ -20,7 +20,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { normalizePositions } from '../assets/js/rendering/gl-utils.js';
+import { normalizePositions } from '../assets/js/data/position-layout.js';
 
 test('the collapse this guard prevents is real, not hypothetical', () => {
   // Executed against the real normalizePositions so the invariant is anchored

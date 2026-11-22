@@ -9,7 +9,7 @@
 
 import { parseRangeInput } from '../core/numeric-input-contract.js';
 import { formatMultiplier, formatWithUnit } from '../components/display-format.js';
-import { defineControlReadout } from '../core/control-readout.js';
+import { defineControlReadout } from '../../utils/control-readout.js';
 
 /** Slider position → viewer value and readout, for each speed slider. */
 const SLIDERS = Object.freeze({
@@ -79,7 +79,7 @@ const REQUIRED_DOM_KEYS = Object.freeze([
  * @param {string} owner - Panel name used in validation messages.
  * @returns {{ value: number, text: string }}
  */
-export function readNavigationSlider(kind, rawValue, owner) {
+function readNavigationSlider(kind, rawValue, owner) {
   const slider = SLIDERS[kind];
   if (!slider) throw new TypeError(`Unknown navigation slider "${kind}"`);
   const raw = parseRangeInput(rawValue, {
@@ -115,7 +115,7 @@ export function wireNavigationSettings({ viewer, dom, listen, isDestroyed, owner
   }
 
   const sliderUpdater = (kind, input, display, apply) => {
-    // Its readout of any position, for the history as for the row (`core/control-readout.js`).
+    // Its readout of any position, for the history as for the row (`app/utils/control-readout.js`).
     const readout = defineControlReadout(input, raw => readNavigationSlider(kind, raw, owner).text);
     return () => {
       if (isDestroyed()) return;
@@ -177,7 +177,6 @@ export function wireNavigationSettings({ viewer, dom, listen, isDestroyed, owner
 
   return {
     showPanels,
-    applyInvertLook,
     updateOrbitKeySpeed,
     updatePlanarPanSpeed,
     updateLookSensitivity,

@@ -19,7 +19,8 @@ import { resetMemoryModel, workingSetBytes } from '../assets/js/data/memory-budg
 import { HEADER } from './helpers/history-records.mjs';
 import { setup } from './helpers/history-fixtures.mjs';
 import { memoryDatabase, recorder } from './helpers/memory-history-database.mjs';
-import { until } from './helpers/settles.mjs';
+import { until } from './helpers/until.mjs';
+import { settle } from './helpers/virtual-time.mjs';
 
 const CHROME = { pressed: { 'highlight-mode': 'highlight-mode-lasso' } };
 
@@ -114,18 +115,19 @@ test('a session load under way holds the offer to continue: made once it settled
   const continued = notice => /Continue where you left off/.test(notice.message ?? '');
 
   // A load that loads no history (refused, canceled): the offer comes once it settled.
-  let settle;
-  later.holdOffersUntil(new Promise(resolve => { settle = resolve; }));
+  let loadSettled;
+  later.holdOffersUntil(new Promise(resolve => { loadSettled = resolve; }));
   const second = later.open({ id: 'demo', name: 'Demo' });
-  // The opening never waits for the load: the load waits for the opening it caused (a wait here deadlocked the app).
-  const begun = later.begin(second);
-  const returned = await Promise.race([begun.then(() => true), new Promise(resolve => setTimeout(() => resolve(false), 200))]);
-  assert.equal(returned, true, 'begin returns while a session load holds the offer');
-  for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
+  // The opening never waits for the load: the load waits for the opening it
+  // caused (a wait here deadlocked the app, and a begin that waited would
+  // finish no test, which the runner's stall bound fails).
+  await later.begin(second);
+  // Idle: an offer made without waiting for the load would be shown by now.
+  await settle();
   assert.equal(notifications.shown.filter(continued).length, 0, 'nothing offered while the load is under way');
-  settle();
+  loadSettled();
   await until(() => notifications.shown.filter(continued).length > 0, 'the offer once the load settled');
-  for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
+  await settle();
   assert.equal(notifications.shown.filter(continued).length, 1, 'offered once it settled');
 
   // A load that puts a history in place: no offer.
@@ -140,7 +142,7 @@ test('a session load under way holds the offer to continue: made once it settled
   await third.load(eager.history, { values: eager.values, rest: () => source.readRest() });
   loadDone();
   await begun3;
-  for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
+  await settle();
   assert.equal(notifications.shown.filter(continued).length, 0, 'the person chose the history shown');
   assert.throws(() => later.holdOffersUntil(null), /needs a promise/);
   await later.destroy();
@@ -165,11 +167,11 @@ test('the welcome comes first: "Continue where you left off?" is offered once it
   holdStartupFor(new Promise(resolve => { close = resolve; }));
   const second = later.open({ id: 'demo', name: 'Demo' });
   await later.begin(second);
-  for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
+  await settle();
   assert.equal(notifications.shown.filter(continued).length, 0, 'nothing offered while the welcome is up');
   close();
   await until(() => notifications.shown.filter(continued).length > 0, 'the offer once the welcome closed');
-  for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
+  await settle();
   assert.equal(notifications.shown.filter(continued).length, 1, 'offered once the welcome closed');
   // With no welcome up, nothing waits.
   assert.equal(await Promise.race([afterWelcome().then(() => 'now'), new Promise(resolve => setImmediate(() => resolve('later')))]), 'now');

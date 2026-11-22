@@ -145,6 +145,18 @@ function makeMappingState({ failLoads = {}, failMoveFor = null, obsm = { X_umap:
       this.viewContexts.get(viewId).followsDefault = followsDefault;
       moves.push([viewId, layoutKey, followsDefault]);
     },
+    // The real one retires every kept view (they need a layout) and leaves
+    // the live view showing none.
+    async clearViewRepresentation(viewId) {
+      for (const id of [...this.viewContexts.keys()]) {
+        if (id === 'live') continue;
+        this.viewContexts.delete(id);
+        manager.removeView(id);
+      }
+      manager.setViewLayout(viewId, null);
+      this.viewContexts.get(viewId).followsDefault = true;
+      moves.push([viewId, null, true]);
+    },
   };
   installDataMappingMethods(state, { mapping: null });
   state.publishDatasetMapping({ mapping: candidates.defaults, candidates, origin: 'default' });
@@ -260,6 +272,49 @@ test('a view showing a representation that is turned off moves to its dimension\
   assert.equal(state.viewFollowsDefault('snapshot-2'), true);
 });
 
+// A file with no vector field: a mapping of no embedding binds none.
+const NO_VECTORS = { X_umap: 2, X_tsne: 2, X_pca: 6 };
+
+test('a mapping that enables no embedding empties the live view and retires the kept views', async () => {
+  const { state, manager, moves, loads } = makeMappingState({ obsm: NO_VECTORS });
+  const empty = { ...anndataMapping({ enabled: [], defaults: {} }), vectorFields: [] };
+  // The live view goes to no layout and each kept view is retired: three views change.
+  assert.equal(state.previewRepresentationMoves(empty), 3);
+  assert.equal(await state.applyDataMapping(empty, { origin: 'user' }), true);
+  assert.deepEqual(moves, [['live', null, true]]);
+  assert.deepEqual(loads, []);
+  assert.deepEqual([...state.viewContexts.keys()], ['live']);
+  assert.equal(manager.getViewLayout('live'), null);
+  assert.deepEqual(manager.getEnabledLayoutKeys(), []);
+  assert.equal(manager.getDefaultDimension(), null);
+});
+
+test('the first embedding a mapping enables becomes what the empty view shows', async () => {
+  const { state, manager, moves, loads } = makeMappingState({ obsm: NO_VECTORS });
+  const empty = { ...anndataMapping({ enabled: [], defaults: {} }), vectorFields: [] };
+  await state.applyDataMapping(empty, { origin: 'user' });
+  moves.length = 0;
+  const first = anndataMapping({ enabled: [TSNE], defaults: { '2d': TSNE } });
+  assert.equal(state.previewRepresentationMoves({ ...first, vectorFields: [] }), 1);
+  assert.equal(await state.applyDataMapping({ ...first, vectorFields: [] }, { origin: 'user' }), true);
+  assert.deepEqual(moves, [['live', manager.resolveRepresentation(TSNE), true]]);
+  assert.deepEqual(loads, [manager.resolveRepresentation(TSNE)]);
+  assert.equal(state.viewFollowsDefault('live'), true);
+});
+
+test('a failure after the empty view took its first layout takes it back to none', async () => {
+  const { state, manager } = makeMappingState({ obsm: NO_VECTORS });
+  await state.applyDataMapping({ ...anndataMapping({ enabled: [], defaults: {} }), vectorFields: [] }, { origin: 'user' });
+  // A group staged with the embeddings fails to commit: everything is put back.
+  state._stageMappingGroups = async () => ({ changed: true, commit: async () => { throw new Error('the graph could not be read'); }, rollback: async () => [] });
+  await assert.rejects(
+    state.applyDataMapping({ ...anndataMapping({ enabled: [UMAP], defaults: { '2d': UMAP } }), vectorFields: [] }, { origin: 'user' }),
+    /the graph could not be read/
+  );
+  assert.equal(manager.getViewLayout('live'), null);
+  assert.deepEqual(manager.getEnabledLayoutKeys(), []);
+});
+
 test('an embedding that fails its load check changes nothing and stays unusable', async () => {
   const { state, manager, moves } = makeMappingState({ failLoads: { X_pca: 'NaN at cell 2' } });
   const pca = { key: 'X_pca', columns: [0, 1] };
@@ -334,12 +389,12 @@ test('a mapping the panel cannot apply is refused with its reason', async () => 
     state.describeEmbeddingRefusal({ key: 'X_gone', columns: [0, 1] }),
     'this dataset does not have'
   );
-  // The shape itself is validated before any of this: nothing enabled, no
-  // default, a default that is not enabled, a vector field bound to an
-  // embedding that is off.
+  // The shape itself is validated before any of this: a default with
+  // nothing enabled, an enabled embedding and no default, a default that is
+  // not enabled, a vector field bound to an embedding that is off.
   for (const [mapping, code] of [
-    [anndataMapping({ enabled: [], defaults: { '2d': UMAP } }), 'no_embedding'],
-    [anndataMapping({ enabled: [UMAP], defaults: {} }), 'no_embedding'],
+    [anndataMapping({ enabled: [], defaults: { '2d': UMAP } }), 'default_not_enabled'],
+    [anndataMapping({ enabled: [UMAP], defaults: {} }), 'no_default'],
     [anndataMapping({ enabled: [UMAP], defaults: { '2d': TSNE } }), 'default_not_enabled'],
     [anndataMapping({ enabled: [TSNE], defaults: { '2d': TSNE } }), 'vector_not_enabled'],
   ]) {

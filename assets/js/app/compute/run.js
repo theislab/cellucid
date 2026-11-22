@@ -29,8 +29,37 @@
  * looked at is remembered at the action's first stage, and judged in the
  * handler. A result held back lands as one not asked to be shown; its
  * outcome says so (`shown: false`) and the run's notification offers Show.
+ * An embedding a view that showed none takes at its landing (the first one
+ * computed for a file with no embedding) is shown whether or not it was
+ * asked: the outcome says `shown: true`, and no Show is offered.
+ *
+ * **What a run reads** is handed over by the reader, one fill a kind of
+ * input (`INPUT_KINDS`): a latent space's rows, a graph's, a labeling's
+ * codes, a gene column's flags, the gene families of the genes, the
+ * elements of a result read; each fill's answer (a labeling's categories,
+ * the cells a column has no value for) is the kernel's to read beside its
+ * arrays (`filled`).
  * A step applied again in its place, or replayed in the history that holds
  * it, shows what its record says it showed.
+ *
+ * **The expression matrix** is read as a stream while its programs run (a
+ * pass, `data/anndata/reader/matrix-pass.js`): when the chain opens, the
+ * reader says the entries of each of its majors, which the stream is cut
+ * by (`price.js` `passesOf`), and fills it block by block during the step,
+ * with the scope row of each pass row beside it where the pass is in
+ * another order than the scope. A pass over the genes a selection marks
+ * reads that column's var positions first (`resolve.js` `selectedGenes`),
+ * which a program that is told its genes is handed too (`positions`); a
+ * plan whose pass reads a selection an earlier plan of the run makes opens
+ * its chain once that one is stored, with every plan after it. The cells'
+ * stored totals the values normalise by (the recipe's `totals`) are read
+ * beside the matrix. What the reader read (its entries, the whole numbers
+ * a float32 rounds) is the kernel's in `filled`, and a run that read
+ * values it cannot compute from (`kernel.ended`) is refused with them, no
+ * result landing. A pass whose store was read again since its cut was
+ * made ends the run, as any read of cells read again does. Its result's record says what making it
+ * again costs (`made.remakeMs`, the price with nothing kept), which is how
+ * the computed store weighs it against others when it makes room.
  *
  * **One chain a run.** When a run's first method starts, the queue's
  * ticket opens one engine chain for every method the run was forecast to
@@ -59,17 +88,46 @@ import { ActionRefused } from '../actions/dispatcher.js';
 import { awaitWithSignal, cancellationKind, isCancellation, onAbort, throwIfAborted } from '../../utils/abort.js';
 import { formatCountOf } from '../../utils/format-units.js';
 import { upperFirst } from '../../utils/text-case.js';
-import { PLACES, placePath } from '../ui/place-names.js';
+import { PLACES, placePath } from '../../words/place-names.js';
 import { openChain } from '../worker-pool/kernel-run.js';
-import { arraysOf, emptyFill } from './chain.js';
-import { indexOf } from './computed-value.js';
+import { fillHandoff } from '../../numerics/engine/handoff.js';
+import { ELEMENT_SLOTS, geneAxisOfSlot, matrixPath, matrixValue, presentedRef } from '../../data/anndata/element-slots.js';
+import { canonicalEmbeddingId, defaultColumns, expressionMatrixName } from '../../data/data-mapping.js';
+import { arraysOf, arraysRead, emptyFill } from './chain.js';
+import { elementKey, indexOf } from './computed-value.js';
 import { elementsOf, summaryOf } from './methods/define-method.js';
-import { METHODS, PUSHED_METHOD, citeText, methodOf } from './methods/index.js';
-import { chainOf, noteBeside, noteLanded, priceOfPlans, pricePlans } from './price.js';
-import { planSignature } from './resolve.js';
+import { METHODS, PUSHED_METHOD, methodOf, recipeOutcome } from './methods/index.js';
+import { notCountsSentence } from './methods/shared.js';
+import { chainOf, fillKindOf, matrixRoleOf, noteAction, noteFill, noteLanded, noteStored, passGenesOf, priceOfPlans, pricePlans, remakeMsOf } from './price.js';
+import { showsElement } from './landing.js';
+import { planSignature, selectedGenes } from './resolve.js';
+import { STRUCTURES } from './structures.js';
 
 /** The method an action type is of, or null. */
 const methodOfAction = type => METHODS.find(method => method.action === type) ?? null;
+
+/**
+ * Where one engine chain of a run's plans stops: before the first plan
+ * whose pass reads the genes of a selection an earlier plan of the chain
+ * makes (its cut needs that selection's genes, which are known once it is
+ * stored). The plans from there on wait for a chain of their own (`later`),
+ * a feed from a plan before it read from the store instead.
+ *
+ * @param {Array<import('./resolve.js').MethodPlan>} plans - Of one chain, in order; a feed names an earlier one by its index
+ * @returns {{now: Array<import('./resolve.js').MethodPlan>, later: Array<import('./resolve.js').MethodPlan>}}
+ */
+export function chainSplit(plans) {
+  const passFed = plan => matrixRoleOf(plan) !== null && [...passGenesOf(plan).values()].some(({ genes }) => genes !== null && plan.feeds[genes] !== undefined);
+  const cut = plans.findIndex((plan, at) => at > 0 && passFed(plan));
+  if (cut < 0) return { now: plans, later: [] };
+  return {
+    now: plans.slice(0, cut),
+    later: plans.slice(cut).map(plan => ({
+      ...plan,
+      feeds: Object.fromEntries(Object.entries(plan.feeds).filter(([, feed]) => feed.method >= cut).map(([role, feed]) => [role, { ...feed, method: feed.method - cut }])),
+    })),
+  };
+}
 
 /** `text` ending as a sentence does. */
 const sentence = text => (/[.!?]$/.test(text) ? text : `${text}.`);
@@ -92,10 +150,12 @@ function refusal(words, code, cause) {
  *   pushes: ReturnType<typeof import('./pushes.js').createPushes>,
  *   landing: ReturnType<typeof import('./landing.js').createLanding>,
  *   showLater: (id: string) => void,
+ *   activeLayout: () => (string|null),
  * }} owners - `pushes`: who stores an array a notebook pushed again (`make` hands a result of the method `pushed` to it);
- *   `showLater(id)`: shows the result `id` as its row's buttons do (what the notification of a run not shown offers)
+ *   `showLater(id)`: shows the result `id` as its row's buttons do (what the notification of a run not shown offers);
+ *   `activeLayout()`: the embedding the view in focus shows (its canonical id), null when it shows none
  */
-export function createComputeRun({ actions, computed, queue, resolver, getAdapter, getHistory, pushes, landing, showLater }) {
+export function createComputeRun({ actions, computed, queue, resolver, getAdapter, getHistory, pushes, landing, showLater, activeLayout }) {
   /**
    * The runs whose first action answered what it requires and whose ticket
    * is not ended: `{meta, signal, method, plans, ticket}`. The dispatches of
@@ -110,11 +170,40 @@ export function createComputeRun({ actions, computed, queue, resolver, getAdapte
   const waiting = new Map();
   /** What the person looked at when a dispatch with Show when done was asked (`landing.js` `attention`), by its meta. */
   const asks = new WeakMap();
+  /**
+   * What a dispatch spends of its own (`ActionTime`), by its meta, measured from its first stage to its result landed
+   * so that a price counts it (`price.js` `noteAction`).
+   */
+  const actionTimes = new WeakMap();
 
   const runOfChain = chain => {
     if (chain === null) return null;
     for (const run of runs) if (run.meta.chain === chain) return run;
     return null;
+  };
+
+  // -------------------------------------------------------------------------
+  // What a dispatch spends of its own
+
+  /**
+   * What a dispatch of a method spends besides what is not its own or is
+   * priced apart: from its first stage to its result landed (what a person
+   * waits for from Run; its step is recorded after), less its wait
+   * for its turn, the actions it needs first (each measures its own), a
+   * result made inside it, the wait for the pool's workers to start, its
+   * steps on the chain (their fills among them), storing and landing. What
+   * is left is its stages, spent by every run whatever its size: its plans
+   * resolved, its result claimed, the reader's plan of its pass and the
+   * positions of the genes it reads, its answer read, the history's
+   * reading of its inputs. `beforeChainMs`: what of it came before it
+   * opened its chain (null: it ran on a chain an earlier action opened).
+   *
+   * @typedef {{from: number, apartMs: number, needsFrom: number|null, beforeChainMs: number|null, computed: boolean}} ActionTime
+   */
+
+  /** A dispatch's time from `from` to now, counted as not its own (`ActionTime`); none for a run with no dispatch. */
+  const apart = (time, from) => {
+    if (time !== null) time.apartMs += performance.now() - from;
   };
 
   // -------------------------------------------------------------------------
@@ -127,13 +216,50 @@ export function createComputeRun({ actions, computed, queue, resolver, getAdapte
     if (engine !== null) await engine.chain.close();
   }
 
-  /** Open one chain for `plans` (each computes; a feed names an earlier one of them). */
-  async function openEngine(held, plans) {
-    const planned = chainOf(plans.map(plan => ({ ...plan, reuse: false })));
+  /**
+   * Open one chain for `plans` (each computes; a feed names an earlier one
+   * of them). A plan that reads the matrix is cut by its majors, which the
+   * reader says first, at the genes of each pass (`selected`: the var
+   * positions of each gene selection it reads). The genes of a selection
+   * an earlier plan of the chain makes are not known before that plan is
+   * stored: the chain stops before such a plan, and it waits with the plans
+   * after it (`held.forecast`), its feeds from the plans before read from
+   * the store.
+   */
+  async function openEngine(held, plans, signal, owner, time) {
+    const adapter = getAdapter();
+    const { now, later } = chainSplit(plans);
+    held.forecast = later;
+    const opened = await Promise.all(now.map(async plan => {
+      const role = matrixRoleOf(plan);
+      if (role === null) return { ...plan, reuse: false };
+      const path = matrixPath(/** @type {any} */ (plan.inputs[role]));
+      const genes = plan.facts.geneCount;
+      /** @type {Record<string, Int32Array|null>} By gene selection read: its var positions (null: every gene). */
+      const selected = {};
+      for (const input of plan.method.inputs.filter(each => each.kind === 'genes')) {
+        const read = plan.inputs[input.role];
+        selected[input.role] = read.key === null ? null : await selectedGenes(adapter, read, genes, signal);
+      }
+      const majors = {};
+      for (const [key, pass] of passGenesOf(plan)) {
+        majors[key] = await adapter.matrixPassMajors(path, { scope: plan.scope.digest, genes: pass.genes === null ? null : selected[pass.genes], signal, owner });
+      }
+      // The selection's genes are what the chain is cut by: a plan made for another count is cut by these.
+      const marked = Object.values(selected).find(positions => positions !== null);
+      const shape = marked === undefined ? plan.shape : { ...plan.shape, genesSelected: marked.length };
+      return { ...plan, shape, reuse: false, majors, selected };
+    }));
+    const planned = chainOf(opened);
+    const opening = performance.now();
+    if (time !== null) time.beforeChainMs = opening - time.from - time.apartMs;
     const chain = await openChain(planned.steps);
+    // What it waited for the pool's workers to start is the chain's price's `startMs`, not the dispatch's own.
+    apart(time, opening);
     held.engine = {
       chain,
-      entries: plans.map((plan, at) => ({ signature: planSignature(plan), plan, steps: planned.methods[at] })),
+      plans: opened,
+      entries: opened.map((plan, at) => ({ signature: planSignature(plan), plan, at, steps: planned.methods[at] })),
       outputs: new Map(),
     };
   }
@@ -164,7 +290,7 @@ export function createComputeRun({ actions, computed, queue, resolver, getAdapte
    *
    * @returns {Promise<Object>} The result's record
    */
-  async function computeAndStore(ticket, plan, write, signal, { store = true } = {}) {
+  async function computeAndStore(ticket, plan, write, signal, { store = true, time = null } = {}) {
     const adapter = getAdapter();
     const { held } = ticket;
     const signature = planSignature(plan);
@@ -181,77 +307,183 @@ export function createComputeRun({ actions, computed, queue, resolver, getAdapte
           // A making of it that waits behind this run is run inside it: neither then waits for the other.
           waiting.get(id)?.(ticket);
           inside.set(id, ticket);
+          const making = performance.now();
           try {
             await computed.make(id, { signal });
           } finally {
             inside.delete(id);
+            apart(time, making);
           }
         }
         await closeEngine(held);
       }
-      await openEngine(held, follows ? forecast : [{ ...plan, feeds: {} }]);
+      await openEngine(held, follows ? forecast : [{ ...plan, feeds: {} }], signal, ticket.owner, time);
       entry = held.engine.entries.shift();
     }
-    const { chain, outputs } = held.engine;
+    const { chain, outputs, plans: opened } = held.engine;
     const startedAt = performance.now();
-    let engineMs = 0;
     let made = null;
     const summaries = [];
+    /** What each fill answered (a labeling's categories, the cells a result read has no value for), by input role and part. */
+    const filled = {};
     for (const at of entry.steps.steps) {
       /** @type {Record<string, (target: object, stop: AbortSignal|null) => Promise<unknown>>} */
       const inputs = {};
       /** The parts of each graph this step is handed, filled by one read of it. */
       const graphs = new Map();
+      /**
+       * By kind of fill (`fillKindOf`): the step's fills of it under way, timed together from the first asked to the
+       * last answered, as the price counts them (`price.js` `besideMs`): a step asks for its inputs at once.
+       * @type {Map<string, {elements: number, from: number, pending: number}>}
+       */
+      const timing = new Map();
+      const timed = (kind, elements, read) => {
+        let batch = timing.get(kind);
+        if (batch === undefined) timing.set(kind, batch = { elements: 0, from: performance.now(), pending: 0 });
+        batch.elements += elements;
+        batch.pending++;
+        return read().then(answer => {
+          if (--batch.pending === 0) {
+            timing.delete(kind);
+            noteFill(kind, batch.elements, performance.now() - batch.from);
+          }
+          return answer;
+        });
+      };
       for (const fill of entry.steps.fills.filter(each => each.step === at)) {
         const input = plan.inputs[fill.role];
-        if (input.slot === 'obsm') {
-          inputs[fill.input] = (target, stop) => {
-            ticket.say(`Reading ${input.key}`);
-            return adapter.fillObsmRows(input.key, {
+        const kind = plan.method.inputs.find(each => each.role === fill.role)?.kind;
+        const answered = answer => {
+          filled[fill.role] = { ...filled[fill.role], [fill.part]: answer };
+          return answer;
+        };
+        const reading = (target, stop, what, read) => {
+          ticket.say(`Reading ${what}`);
+          return timed(fillKindOf(kind, fill.part, input.from), target.length, () => read(target, stop)).then(answered);
+        };
+        switch (kind) {
+          case 'latent':
+            inputs[fill.input] = (target, stop) => reading(target, stop, input.key, () => adapter.fillObsmRows(input.key, {
               scope: plan.scope.digest, ...(input.columns === null ? {} : { columns: input.columns }), target, signal: stop, owner: ticket.owner,
-            });
-          };
-        } else {
-          let graph = graphs.get(fill.role);
-          if (graph === undefined) {
-            graph = { targets: {}, filled: null };
-            graphs.set(fill.role, graph);
+            }));
+            break;
+          case 'graph': {
+            let graph = graphs.get(fill.role);
+            if (graph === undefined) {
+              graph = { targets: {}, filled: null };
+              graphs.set(fill.role, graph);
+            }
+            const held = graph;
+            inputs[fill.input] = (target, stop) => {
+              held.targets[fill.part] = target;
+              // The engine asks for a step's inputs in one task: every part is named before the read starts.
+              held.filled ??= Promise.resolve().then(() => {
+                ticket.say(`Reading ${input.key}`);
+                const elements = Object.values(held.targets).reduce((sum, part) => sum + part.length, 0);
+                return timed(kind, elements, () => adapter.fillGraph(input.key, { scope: plan.scope.digest, targets: held.targets, signal: stop, owner: ticket.owner }));
+              }).then(answered);
+              return held.filled;
+            };
+            break;
           }
-          const reading = graph;
-          inputs[fill.input] = (target, stop) => {
-            reading.targets[fill.part] = target;
-            // The engine asks for a step's inputs in one task: every part is named before the read starts.
-            reading.filled ??= Promise.resolve().then(() => {
-              ticket.say(`Reading ${input.key}`);
-              return adapter.fillGraph(input.key, { scope: plan.scope.digest, check: 'symmetric', targets: reading.targets, signal: stop, owner: ticket.owner });
-            });
-            return reading.filled;
-          };
+          case 'labeling':
+            // No labeling read: every cell is in one group, and the kernel is handed none.
+            inputs[fill.input] = input.key === null ? emptyFill : (target, stop) => reading(target, stop, input.key, () => adapter.fillObsValues(input.key, {
+              scope: plan.scope.digest, as: 'codes', target, signal: stop, owner: ticket.owner,
+            }));
+            break;
+          case 'genes':
+            if (fill.part === 'positions') {
+              // The var positions of the genes it reads, as the chain was cut by them (every gene's when none is read).
+              const positions = entry.plan.selected?.[fill.role] ?? Int32Array.from({ length: entry.plan.facts.geneCount }, (_, gene) => gene);
+              inputs[fill.input] = (target, stop) => fillHandoff(target, positions, stop).then(() => answered(positions));
+              break;
+            }
+            // Every gene read: the kernel is handed no column.
+            inputs[fill.input] = input.key === null ? emptyFill : (target, stop) => reading(target, stop, input.key, () => adapter.fillVarFlags(input.key, {
+              modality: input.modality, axis: geneAxisOfSlot(input.slot), target, signal: stop, owner: ticket.owner,
+            }));
+            break;
+          case 'families':
+            inputs[fill.input] = (target, stop) => reading(target, stop, 'the gene names', () => adapter.fillGeneFamilies({
+              modality: input.modality, axis: geneAxisOfSlot(input.slot), names: input.key, patterns: input.patterns, target, signal: stop, owner: ticket.owner,
+            }));
+            break;
+          case 'result': {
+            // Each element of the result read is a part, by its role in the method that made it.
+            const key = input.keys[fill.part];
+            inputs[fill.input] = key === undefined ? emptyFill : (target, stop) => reading(target, stop, key, () => adapter.fillObsValues(key, {
+              scope: plan.scope.digest, as: 'values', target, signal: stop, owner: ticket.owner,
+            }));
+            break;
+          }
+          case 'expression': {
+            const path = matrixPath(input);
+            const what = expressionMatrixName(matrixValue(/** @type {any} */ (input)));
+            if (fill.part === 'order') {
+              inputs[fill.input] = (target, stop) => reading(target, stop, `the order of ${what}`, () => adapter.fillPassOrder(path, {
+                scope: plan.scope.digest, target, signal: stop, owner: ticket.owner,
+              }));
+            } else if (fill.part === 'totals') {
+              // The cells' totals its values normalise by, from the obs field its recipe names.
+              const { key } = plan.resolved.params.totals;
+              inputs[fill.input] = (target, stop) => reading(target, stop, key, () => adapter.fillObsValues(key, {
+                scope: plan.scope.digest, as: 'values', target, signal: stop, owner: ticket.owner,
+              }));
+            } else {
+              // The stream's blocks are its traversals of the cut's blocks.
+              const pass = entry.steps.passes[fill.pass];
+              const { blocks } = pass.cut.integers;
+              // Its traversals are the step's time (`kernel-run.js` `stepTime`), not a fill's.
+              inputs[fill.input] = (target, stop) => {
+                ticket.say(`Reading ${what}`);
+                return adapter.streamMatrix(path, {
+                  scope: plan.scope.digest, genes: pass.genes, plan: pass.cut, traversals: blocks === 0 ? 1 : target.wire.blocks / blocks,
+                  storeKey: pass.storeKey, target, signal: stop, owner: ticket.owner,
+                }).then(answered);
+              };
+            }
+            break;
+          }
+          default:
+            throw new TypeError(`Method '${plan.method.id}': its input '${fill.role}' is of kind '${String(kind)}', which no fill hands over.`);
         }
       }
       for (const empty of entry.steps.empties.filter(each => each.step === at)) inputs[empty.input] = emptyFill;
       const ran = await chain.run(at, { inputs, signal, onProgress: () => ticket.say(upperFirst(plan.method.title)) });
+      if (time !== null) {
+        time.apartMs += ran.made.ms;
+        time.computed = true;
+      }
       outputs.set(at, ran.outputs);
       summaries.push(ran.summary);
-      engineMs += ran.made.ms;
       made = ran.made;
     }
     if (!store) return null;
-    ticket.say('Storing the result');
     const context = {
-      resolved: plan.resolved, shape: plan.shape, keys: plan.keys, summaries,
+      resolved: plan.resolved, shape: entry.plan.shape, keys: plan.keys, summaries, filled, varAxis: plan.varAxis, modality: plan.modality,
       inputs: Object.fromEntries(Object.entries(plan.inputs).map(([role, input]) => [role, { key: input.key, columns: input.columns }])),
       arrays: arraysOf(entry.steps, at => outputs.get(at)),
+      read: await arraysRead(entry.steps, at => outputs.get(at), signal),
     };
+    // Values it could not compute from: refused with what was read, and nothing lands.
+    const unreadable = plan.method.kernel.ended?.(context) ?? null;
+    if (unreadable !== null) {
+      const role = matrixRoleOf(plan);
+      throw new ActionRefused(notCountsSentence(expressionMatrixName(matrixValue(/** @type {any} */ (plan.inputs[role]))), unreadable), { code: 'not-counts' });
+    }
+    ticket.say('Storing the result');
     const stored = [];
     try {
+      const storingAt = performance.now();
       for (const spec of elementsOf(plan.method, context)) stored.push(await adapter.computedPut(write, spec, { signal }));
-      const about = Object.fromEntries(plan.method.outputs.map((output, at) => [output.role, stored[at].about]));
+      const about = Object.fromEntries(plan.outputs.map((output, at) => [output.role, stored[at].about]));
       const record = await adapter.computedFinish(write, {
         recipe: plan.recipe, method: plan.method.id, summary: summaryOf(plan.method, { ...context, about }),
-        made: { ms: performance.now() - startedAt, workers: made.workers, transport: made.transport, memoryBits: made.memoryBits },
+        made: { ms: performance.now() - startedAt, workers: made.workers, transport: made.transport, memoryBits: made.memoryBits, ...remakeOf(opened, entry.at, chain.price.peakBytes) },
       });
-      noteBeside(plan.method.id, plan.shape.cells, performance.now() - startedAt - engineMs);
+      noteStored(stored.length, stored.reduce((sum, element) => sum + element.bytes, 0), performance.now() - storingAt);
+      apart(time, storingAt);
       return record;
     } catch (error) {
       if (isCancellation(error) || signal?.aborted) throw error;
@@ -259,12 +491,24 @@ export function createComputeRun({ actions, computed, queue, resolver, getAdapte
     }
   }
 
+  /**
+   * What making a result again costs, where the price knows it better than the run's own time does (a pass): priced
+   * with the memory of the chain that made it (`ownBytes`, open still) as given back, as it will be by then.
+   */
+  function remakeOf(plans, at, ownBytes) {
+    const ms = remakeMsOf(plans, at, { ownBytes });
+    return ms === null ? {} : { remakeMs: ms };
+  }
+
   /** What ended a run's work, as the one sentence its action is refused with; a cancellation of the run's own is kept as it is. */
   function ended(error, plan, signal) {
     if (error instanceof ActionRefused) return error;
     if (isCancellation(error)) {
-      // The run's own Stop, its dataset closed: said by whoever stopped it.
-      if (signal?.aborted || cancellationKind(error) !== 'superseded') return error;
+      // The run's own Stop, its dataset closed: said by whoever stopped it. The data under it read again or its
+      // caches given back (the reader's generation moved: `released`; a pass's store replaced: `superseded`):
+      // nothing asks a run again, so it says so.
+      const kind = cancellationKind(error);
+      if (signal?.aborted || (kind !== 'superseded' && kind !== 'released')) return error;
       return refusal(`${upperFirst(plan.method.title)} stopped: the cells were read again while it was computed. Run it again.`, 'superseded', error);
     }
     return refusal(`${upperFirst(plan.method.title)} stopped before it finished: ${sentence(error?.message ?? String(error))} Nothing was added; run it again.`, 'failed', error);
@@ -274,7 +518,7 @@ export function createComputeRun({ actions, computed, queue, resolver, getAdapte
    * The result of `plan`, kept: found under its recipe, else computed and
    * stored. Stopped or failed, what it wrote is taken back.
    */
-  async function keptResult(ticket, plan, signal, index) {
+  async function keptResult(ticket, plan, signal, index, time) {
     const adapter = getAdapter();
     if (adapter === null) throw new ActionRefused('The dataset this was started on is no longer open.', { code: 'unavailable' });
     ticket.begin(index);
@@ -288,7 +532,7 @@ export function createComputeRun({ actions, computed, queue, resolver, getAdapte
       return claim.record;
     }
     try {
-      const record = await computeAndStore(ticket, plan, claim.write, signal);
+      const record = await computeAndStore(ticket, plan, claim.write, signal, { time });
       ticket.done(index);
       return record;
     } catch (error) {
@@ -297,17 +541,33 @@ export function createComputeRun({ actions, computed, queue, resolver, getAdapte
     }
   }
 
-  /** A result as the `computed` value holds one, from its plan and its kept record. */
+  /** A result as the `computed` value holds one, from its plan and its kept record: each element its recipe writes, where it is. */
   function mountedResult(plan, record, asked) {
     return {
       id: plan.id, method: plan.method.id, asked, recipe: plan.recipe,
-      elements: plan.method.outputs.map(output => {
-        const kept = record.elements.find(element => element.slot === output.slot && element.key === plan.keys[output.role]);
-        if (kept === undefined) throw new TypeError(`The kept result ${plan.id} holds no ${output.slot}['${plan.keys[output.role]}'].`);
-        return { slot: kept.slot, key: kept.key, modality: kept.modality ?? null, role: kept.role, structure: output.structure, digest: kept.digest, about: kept.about };
+      elements: plan.outputs.map(output => {
+        const modality = ELEMENT_SLOTS[output.slot].modality ? plan.modality : null;
+        const kept = record.elements.find(element => element.slot === output.slot && element.key === plan.keys[output.role] && (element.modality ?? null) === modality);
+        if (kept === undefined) throw new TypeError(`The kept result ${plan.id} holds no ${elementKey({ slot: output.slot, key: plan.keys[output.role], modality })}.`);
+        return { slot: kept.slot, key: kept.key, modality, role: kept.role, structure: output.structure, digest: kept.digest, about: kept.about };
       }),
       summary: record.summary ?? null,
     };
+  }
+
+  /**
+   * Whether the view in focus shows an embedding the result wrote (what a
+   * landing does to a view that showed none: the first embedding computed
+   * becomes its view). Such a result is shown, asked or not.
+   */
+  function showsEmbeddingOf(result) {
+    const layout = activeLayout();
+    if (layout === null) return false;
+    return result.elements.some(element => {
+      if (STRUCTURES[element.structure]?.lands !== 'embedding') return false;
+      const width = Number(element.about?.shape?.[1]);
+      return Number.isSafeInteger(width) && canonicalEmbeddingId(presentedRef(element).key, defaultColumns(width), { width }) === layout;
+    });
   }
 
   // -------------------------------------------------------------------------
@@ -347,6 +607,7 @@ export function createComputeRun({ actions, computed, queue, resolver, getAdapte
   // needed first failed (the action asked for then never starts), or when it is stopped before it starts.
   const unsubscribe = actions.subscribe(event => {
     if (event.kind !== 'done' && event.kind !== 'failed') return;
+    actionTimes.delete(event.meta);
     const own = alone.get(event.meta);
     if (own !== undefined) {
       alone.delete(event.meta);
@@ -432,6 +693,9 @@ export function createComputeRun({ actions, computed, queue, resolver, getAdapte
     const version = actions.catalog.get(method.action).version;
     return {
       async requires(params, { signal, meta }) {
+        /** @type {ActionTime} */
+        const time = { from: performance.now(), apartMs: 0, needsFrom: null, beforeChainMs: null, computed: false };
+        actionTimes.set(meta, time);
         settleScopes();
         if (params.show === true && meta.rewrite === null) asks.set(meta, landing.attention());
         const plans = await resolver.runPlans(method, params, { signal });
@@ -443,10 +707,17 @@ export function createComputeRun({ actions, computed, queue, resolver, getAdapte
         run.removeAbort = onAbort(signal, () => endRun(run, signal.reason));
         // An action it needs first that ends before it starts tells nobody: once nothing prepares, the run is over.
         void actions.whenPrepared().then(() => endRun(run));
+        // The actions it needs run next, each measuring its own.
+        time.needsFrom = performance.now();
         return first.map(plan => ({ type: plan.method.action, params: plan.params }));
       },
 
       async plan(params, { signal, meta }) {
+        const time = actionTimes.get(meta);
+        if (time !== undefined && time.needsFrom !== null) {
+          apart(time, time.needsFrom);
+          time.needsFrom = null;
+        }
         settleScopes();
         const plans = await resolver.runPlans(method, params, { signal, asIs: true });
         const plan = plans[plans.length - 1];
@@ -463,7 +734,7 @@ export function createComputeRun({ actions, computed, queue, resolver, getAdapte
           asked: { type: method.action, v: version, params },
           again: meta.rewrite !== null,
           // Its result is shown already with every element it writes and its values are here: nothing is to be computed.
-          shown: plan.reuse && mounted !== undefined && mounted.elements.length === method.outputs.length ? mounted : null,
+          shown: plan.reuse && mounted !== undefined && mounted.elements.length === plan.outputs.length ? mounted : null,
         };
       },
 
@@ -473,11 +744,15 @@ export function createComputeRun({ actions, computed, queue, resolver, getAdapte
           if (planned.shown !== null) return { result: planned.shown, made: true };
           const ticket = ticketOf(meta, planned);
           const both = AbortSignal.any([signal, ticket.signal]);
+          const time = actionTimes.get(meta) ?? null;
           try {
+            const turnFrom = performance.now();
             await awaitWithSignal(ticket.turn(), both);
+            // Its wait behind other runs is theirs.
+            apart(time, turnFrom);
             const index = stepOf(ticket, planned);
             ticket.passed(index);
-            const record = await working(ticket, keptResult(ticket, planned, both, index));
+            const record = await working(ticket, keptResult(ticket, planned, both, index, time));
             return { result: mountedResult(planned, record, planned.asked), made: true };
           } catch (error) {
             // Its ticket ends with its dispatch (the events above); a run stopped while it waits has left already.
@@ -494,21 +769,38 @@ export function createComputeRun({ actions, computed, queue, resolver, getAdapte
       async handler(params, { planned, prepared, signal, heavy, meta }) {
         const startedAt = performance.now();
         const asked = params.show === true;
-        const shown = asked && prepared.made && showsAtLanding(meta);
-        await computed.land({ result: prepared.result }, { show: shown, signal, heavy });
-        noteLanded(performance.now() - startedAt);
+        const showing = asked && prepared.made && showsAtLanding(meta);
+        await computed.land({ result: prepared.result }, { show: showing, signal, heavy });
+        noteLanded(prepared.result.elements.length, performance.now() - startedAt, showing ? prepared.result.elements.filter(showsElement).length : 0);
+        // Landed: what the dispatch spent of its own until the person has its result is what the next price counts.
+        const time = actionTimes.get(meta) ?? null;
+        apart(time, startedAt);
+        if (time?.computed === true) noteAction(performance.now() - time.from - time.apartMs, time.beforeChainMs);
+        // A view that showed no embedding shows the first one computed: shown, though not asked.
+        const shown = showing || showsEmbeddingOf(prepared.result);
         // Held back from someone doing something else: the run's notification offers what its row does.
         if (asked && prepared.made && !shown) ticketWith(meta)?.offer({ label: 'Show', run: () => showLater(planned.id) });
         const summary = prepared.result.summary ?? {};
+        // The fields its labelings read, one left to Automatic as it resolved: what the data guard holds the run's
+        // numbers to once it ran (`agent/bridge/data-guard.js` `SHAPED_INPUTS`).
+        const labelings = method.inputs.filter(input => input.kind === 'labeling')
+          .map(input => prepared.result.recipe.inputs.find(read => read.role === input.role)?.key)
+          .filter(key => typeof key === 'string');
         return {
           result: planned.id,
           name: planned.name,
-          arrays: method.outputs.map(output => ({ slot: output.slot, key: planned.keys[output.role] })),
+          // A modality's own element names its modality (as `param-names.js` `arraysNamed` names one); the dataset's does not.
+          arrays: planned.outputs.map(output => {
+            const modality = ELEMENT_SLOTS[output.slot].modality ? planned.modality : null;
+            return modality === null ? { slot: output.slot, key: planned.keys[output.role] } : { slot: output.slot, key: planned.keys[output.role], modality };
+          }),
           ...summary,
-          notes: prepared.result.summary === null ? [] : method.diagnostics(summary),
+          // How its inputs were resolved (an Automatic choice made without a fact it needed), then its numbers' own.
+          notes: [...planned.notes, ...(prepared.result.summary === null ? [] : method.notes(summary))],
           ...(planned.followed.length === 0 ? {} : { followed: planned.followed.join(' ') }),
-          ...(asked ? { shown } : {}),
-          cite: citeText(method),
+          ...(labelings.length === 0 ? {} : { labelings }),
+          ...(asked || shown ? { shown } : {}),
+          ...recipeOutcome(method, params, prepared.result.recipe.params),
         };
       },
     };

@@ -8,8 +8,8 @@
  *
  * The rule here is blanket: any button in index.html whose rendered content
  * carries no letters or digits has to name itself with `aria-label` or
- * `aria-labelledby`. The one control named at runtime instead is listed
- * explicitly, with the module that names it asserted to do so.
+ * `aria-labelledby`. The controls named at runtime instead are listed
+ * explicitly, with the module that names each.
  */
 
 import assert from 'node:assert/strict';
@@ -21,12 +21,16 @@ const SIDEBAR_CONTROLS_URL = new URL(
   '../assets/js/app/ui/modules/sidebar-controls.js',
   import.meta.url
 );
+const EMPTY_VIEW_URL = new URL('../assets/js/app/ui/modules/empty-view.js', import.meta.url);
 
 /**
- * Controls whose name is published by application code rather than by markup,
- * because the name changes with their state.
+ * Controls whose name is published by application code rather than by markup:
+ * the sidebar toggle's, because the name changes with its state; the empty
+ * view's Compute one, because its words have one home (`app/compute/no-embedding.js`)
+ * and its module writes them as it starts, before the view can be shown
+ * (`positions-availability-contract.test.mjs` holds that it does).
  */
-const RUNTIME_NAMED = new Map([['sidebar-toggle', SIDEBAR_CONTROLS_URL]]);
+const RUNTIME_NAMED = new Map([['sidebar-toggle', SIDEBAR_CONTROLS_URL], ['empty-view-compute', EMPTY_VIEW_URL]]);
 
 const [indexSource, sidebarControlsSource] = await Promise.all([
   readFile(INDEX_URL, 'utf8'),
@@ -82,6 +86,7 @@ test('a control named at runtime is named by the module that owns it', () => {
       null,
       `${id} is named at runtime, so a stale markup name would fight the module`
     );
+    assert.ok(iconOnly.includes(button), `${id} is named at runtime, so words in its markup would be a second copy of the module's`);
   }
   // The sidebar toggle's name changes with the sidebar, so it is published
   // together with aria-expanded rather than frozen in markup.

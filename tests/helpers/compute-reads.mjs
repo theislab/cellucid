@@ -2,8 +2,8 @@
  * What a computation's reads (`data/anndata/reader/compute-reads.js`) are
  * asked for in contract tests, through the reader worker's method table as
  * the page's client calls it: the arrays a kernel run would hand the reader
- * (in shared memory, or over a port received the way a run's worker
- * receives an input), and the stores real writers made with what anndata,
+ * (over a port received the way a run's first member receives an input),
+ * and the stores real writers made with what anndata,
  * mudata and scipy read from them (`tests/fixtures/graph-csr/`, made by its
  * `generate.py`).
  */
@@ -45,11 +45,13 @@ const picked = file => new File([readFileSync(path.join(FIXTURES, file))], file)
  * read from the file.
  *
  * @param {import('node:test').TestContext} t
- * @param {string} file - A file of `tests/fixtures/graph-csr/`
+ * @param {string} file - A file of `tests/fixtures/graph-csr/`, or the name of `source`
  * @param {Object|null} [cellSubset] - The cells to open (every cell when null)
+ * @param {{post?: (message: Object) => void, source?: Object|null}} [options] - `post`: told what the worker posts before
+ *   a reply (a pass's pieces); `source`: what is opened in place of the fixture file (a folder a person picked)
  */
-export async function openFixture(t, file, cellSubset = null) {
-  const handle = createAnnDataReaderHandler({ post: () => {} });
+export async function openFixture(t, file, cellSubset = null, { post = () => {}, source = null } = {}) {
+  const handle = createAnnDataReaderHandler({ post });
   let next = 1;
   const request = (method, ...args) => {
     const id = next++;
@@ -64,7 +66,7 @@ export async function openFixture(t, file, cellSubset = null) {
     releaseTargets();
     await call('close');
   });
-  const opened = await call('open', { source: { file: picked(file) }, cellSubset });
+  const opened = await call('open', { source: source ?? { file: picked(file) }, cellSubset });
   return { call, request, cancel: id => handle({ cancel: id }), opened, expected: EXPECTED.stores[file] };
 }
 
@@ -107,35 +109,18 @@ export function releaseTargets() {
 }
 
 /**
- * An array for a read to fill, as a kernel run hands one over.
+ * An array for a read to fill, as a kernel run hands one over: one end of a
+ * channel, the other received as a run's first member receives an input
+ * (`numerics/engine/member.js` `Intake.place`: a piece at its offset, or
+ * each of its rows at the row it names). `taken()` resolves the array as
+ * filled, at the length its sender ended with.
  *
- * - `'shared'`: a region of shared memory, a little into its buffer, with
- *   bytes around it that a fill must leave as they are;
- * - `'port'`: one end of a channel, the other received as a run's worker
- *   receives an input (`numerics/engine/member.js` `place`: a piece at its
- *   offset, or each of its rows at the row it names).
- *
- * `taken()` resolves the array as filled, at the length its sender ended
- * with (`length` where it is in shared memory).
- *
- * @param {'shared'|'port'} transport
  * @param {string} type - `f32`, `f64`, `i32`
  * @param {number} length
  * @param {number} [row]
  */
-export function target(transport, type, length, row = 1) {
+export function target(type, length, row = 1) {
   const Type = handoffType({ type });
-  if (transport === 'shared') {
-    const before = 64;
-    const buffer = new SharedArrayBuffer(before + length * Type.BYTES_PER_ELEMENT + 64);
-    new Uint8Array(buffer).fill(0xa5);
-    const handoff = { type, length, row, shared: { buffer, byteOffset: before } };
-    return {
-      handoff,
-      taken: async () => new Type(buffer, before, length).slice(),
-      untouched: () => new Uint8Array(buffer, 0, before).every(byte => byte === 0xa5) && new Uint8Array(buffer, before + length * Type.BYTES_PER_ELEMENT).every(byte => byte === 0xa5),
-    };
-  }
   const { port1, port2 } = new MessageChannel();
   const whole = new Type(length);
   let pieces = 0;
@@ -152,18 +137,17 @@ export function target(transport, type, length, row = 1) {
   return {
     handoff: { type, length, row, port: port1 },
     taken: async () => whole.subarray(0, await received),
-    untouched: () => true,
     pieces: () => pieces,
   };
 }
 
 /** The four arrays of a graph for `fillGraph`, each with room for `entries` entries of a graph over `n` cells. */
-export function graphTargets(transport, n, entries, { diagonal = false } = {}) {
+export function graphTargets(n, entries, { diagonal = false } = {}) {
   const made = {
-    indptr: target(transport, 'i32', n + 1),
-    indices: target(transport, 'i32', entries),
-    data: target(transport, 'f32', entries),
-    ...(diagonal ? { diagonal: target(transport, 'f32', n) } : {}),
+    indptr: target('i32', n + 1),
+    indices: target('i32', entries),
+    data: target('f32', entries),
+    ...(diagonal ? { diagonal: target('f32', n) } : {}),
   };
   return {
     targets: Object.fromEntries(Object.entries(made).map(([name, { handoff }]) => [name, handoff])),
@@ -175,6 +159,5 @@ export function graphTargets(transport, n, entries, { diagonal = false } = {}) {
       if (diagonal) out.diagonal = await made.diagonal.taken();
       return out;
     },
-    untouched: () => Object.values(made).every(one => one.untouched()),
   };
 }

@@ -185,6 +185,17 @@ test('smoke mode on one page: cancelled, completed, left, and with an empty filt
       error: 0,
       framebufferIsDefault: true,
     });
+    // Figure export draws the point layer only: with smoke on screen an export
+    // is refused, naming the mode, as the person's dialog would block it.
+    const exportRefusal = await page.evaluate(async () => {
+      try {
+        await window._cellucidActions.dispatch('figure.export', {});
+        return null;
+      } catch (error) {
+        return error.message;
+      }
+    });
+    expect(exportRefusal).toMatch(/Volumetric smoke cloud render mode not exported: .*Set "Render mode" to Points/);
     await renderMode.selectOption('points');
     await page.evaluate(() => new Promise(resolve => {
       requestAnimationFrame(() => requestAnimationFrame(resolve));
@@ -224,6 +235,8 @@ test('smoke mode on one page: cancelled, completed, left, and with an empty filt
     // antialiasing below them governs the drawing buffer in both modes.
     await expect(page.locator('#points-performance-controls')).toBeHidden();
     await expect(page.locator('#hp-antialias')).toBeVisible();
+    // Start-up's retirement of the deferred controls hands it back usable.
+    await expect(page.locator('#hp-antialias')).toBeEnabled();
     expect(await page.evaluate(
       () => window._cellucidViewer.hasSmokeVolume(),
     )).toBe(false);

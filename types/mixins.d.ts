@@ -20,7 +20,6 @@ import type { DataStateFieldMethods } from '../assets/js/app/state/managers/fiel
 import type { DataStateColorMethods } from '../assets/js/app/state/managers/color-manager.js';
 import type { DataStateFilterMethods } from '../assets/js/app/state/managers/filter-manager.js';
 import type { highlightStateMethods } from '../assets/js/app/state/managers/highlight-manager.js';
-import type { highlightAccessorMethods } from '../assets/js/app/state/managers/highlight-accessors.js';
 import type { colorOutlierMethods } from '../assets/js/app/state/managers/color-outliers.js';
 import type { viewContextCoreMethods } from '../assets/js/app/state/managers/view-context-core.js';
 import type { viewContextViewerSyncMethods } from '../assets/js/app/state/managers/view-context-viewer-sync.js';
@@ -46,19 +45,22 @@ import type { AnnDataReaderRowPointerMethods } from '../assets/js/data/anndata/r
 import type { AnnDataReaderMatrixMethods } from '../assets/js/data/anndata/reader/matrices.js';
 import type { AnnDataReaderGeneSegmentMethods } from '../assets/js/data/anndata/reader/gene-segments.js';
 import type { AnnDataReaderMountedMethods } from '../assets/js/data/anndata/reader/mounted.js';
+import type { downloadTrackingMethods } from '../assets/js/app/notification-center/download-tracking.js';
+import type { benchmarkNotificationMethods } from '../assets/js/app/notification-center/benchmark-notifications.js';
 
 type HighlightStateMethods = typeof highlightStateMethods;
-type HighlightAccessorMethods = typeof highlightAccessorMethods;
 type ColorOutlierMethods = typeof colorOutlierMethods;
 type ViewContextCoreMethods = typeof viewContextCoreMethods;
 type ViewContextViewerSyncMethods = typeof viewContextViewerSyncMethods;
+type DownloadTrackingMethods = typeof downloadTrackingMethods;
+type BenchmarkNotificationMethods = typeof benchmarkNotificationMethods;
 
-// `data-state.js`: its groups, and the highlight bag (the accessors merged in).
+// `data-state.js`: its groups, and the highlight bag.
 declare module '../assets/js/app/state/core/data-state.js' {
   interface DataState extends DataStateViewMethods, DataStateMappingMethods, DataStateMappingGroupMethods,
     DataStateVarAxisMethods, DataStateLatentSpaceMethods, DataStateOutlierQuantileMethods, DataStateOpenCellsMethods,
     DataStateExpressionMethods, DataStateFieldMethods, DataStateColorMethods, DataStateFilterMethods,
-    HighlightStateMethods, HighlightAccessorMethods {}
+    HighlightStateMethods {}
 }
 
 // `field-manager.js`: the field groups of `field/`.
@@ -82,4 +84,9 @@ declare module '../assets/js/data/anndata/reader.js' {
     AnnDataReaderMatrixRowMethods, AnnDataReaderGeneColumnMethods, AnnDataReaderCellSubsetMethods,
     AnnDataReaderGeneSampleMethods, AnnDataReaderKeptIndexMethods, AnnDataReaderRowPointerMethods,
     AnnDataReaderMatrixMethods, AnnDataReaderGeneSegmentMethods, AnnDataReaderMountedMethods {}
+}
+
+// `notification-center.js`: the download and benchmark cards' bags.
+declare module '../assets/js/app/notification-center.js' {
+  interface NotificationCenter extends DownloadTrackingMethods, BenchmarkNotificationMethods {}
 }

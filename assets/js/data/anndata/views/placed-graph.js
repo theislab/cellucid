@@ -32,7 +32,7 @@
 import { normalizeSelection, numericDtype } from '../../../formats/store.js';
 import { sharedOnce } from '../../../utils/abort.js';
 import { formatCountOf } from '../../../utils/format-units.js';
-import { allocateTypedArray } from '../../sparse-column-index.js';
+import { allocateTypedArray } from '../../../utils/large-arrays.js';
 import { AnnDataFormatError, encodingType } from '../elements.js';
 import { readIntegers } from '../values.js';
 import { gatheredArray } from './cell-subset.js';

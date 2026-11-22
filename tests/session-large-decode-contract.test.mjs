@@ -11,9 +11,7 @@ import test from 'node:test';
 import {
   decodeCellSet,
 } from '../assets/js/app/session/codecs/cell-set.js';
-import {
-  encodeUvarints,
-} from '../assets/js/app/session/codecs/varint.js';
+import { encodeUvarints } from './helpers/uvarints.mjs';
 import { createFieldOverlaysDomain } from '../assets/js/app/state/domains/field-overlays.js';
 import { DataState } from '../assets/js/app/state/core/data-state.js';
 import { createCellIdentity } from '../assets/js/data/cell-identity.js';

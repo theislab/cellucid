@@ -43,11 +43,6 @@ export function whileWaitingOnPerson(promise) {
   return promise;
 }
 
-/** Whether the page waits on the person now. */
-export function isWaitingOnPerson() {
-  return open > 0;
-}
-
 /**
  * Be told whenever the page starts or stops waiting on the person; the
  * listener hears the current state at once.

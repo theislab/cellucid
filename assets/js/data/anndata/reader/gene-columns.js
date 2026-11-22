@@ -10,7 +10,8 @@
  * @module data/anndata/reader/gene-columns
  */
 
-import { allocateTypedArray, sparseColumnOf, sparseColumnOfDense } from '../../sparse-column-index.js';
+import { allocateTypedArray } from '../../../utils/large-arrays.js';
+import { sparseColumnOf, sparseColumnOfDense } from '../../sparse-column-index.js';
 import { AnnDataFormatError } from '../elements.js';
 import { readPrefixCounts, requirePrefixRows } from '../priority-layout.js';
 import { formatCountOf } from '../../../utils/format-units.js';
@@ -282,19 +283,19 @@ export class AnnDataReaderGeneColumnMethods {
   /**
    * The prefix counts of one level of a priority-ordered file's gene-major
    * X (`readPrefixCounts`), read once per opening; null without counts.
+   * Every read that asks meanwhile waits for the one read on its own
+   * signal (`SharedWorks`): one cancelled never fails the others.
    * @this {import('../reader.js').AnnDataReader}
    * @private
    */
   _prefixLevelCounts(matrix, level, readOptions) {
-    const key = `${matrix.key}:${level}`;
-    let read = this._levelCounts.get(key);
-    if (read === undefined) {
-      const group = matrix.key === 'X' ? this._fullRoot ?? this._root : null;
-      read = group === null ? Promise.resolve(null) : readPrefixCounts(group, level, matrix.sourceVars, { signal: readOptions.signal ?? null, activity: readOptions.activity ?? null }, { levelRows: this._cellSubset.levels[level] });
-      read.catch(() => this._levelCounts.delete(key));
-      this._levelCounts.set(key, read);
-    }
-    return read;
+    const group = matrix.key === 'X' ? this._fullRoot ?? this._root : null;
+    if (group === null) return Promise.resolve(null);
+    const levelRows = this._cellSubset.levels[level];
+    return this._levelCounts.run(`${matrix.key}:${level}`, options => readPrefixCounts(group, level, matrix.sourceVars, options, { levelRows }), {
+      signal: readOptions.signal ?? null,
+      activity: readOptions.activity ?? null,
+    });
   }
 
   /**

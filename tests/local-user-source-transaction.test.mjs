@@ -94,7 +94,6 @@ test('a chosen .h5ad is adopted under the id it states', async t => {
   assert.deepEqual(await source.listDatasets(), [metadata]);
   assert.ok(source.getAdoptionIdentity() > initialAdoption);
   assert.throws(() => source.getBaseUrl('other'), /not found/);
-  assert.equal(source.requiresManualReconnect(), true);
 });
 
 test('a chosen Zarr store folder is read in the browser, hidden metadata files included', async t => {

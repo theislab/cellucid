@@ -19,6 +19,15 @@
  * were asked to be read for (null: never asked on these open cells, the
  * opening's own sample).
  *
+ * **The part a step reads** (`partRead`, `part`): the open cells (`open`)
+ * decide every step's cells; how many cells genes were read for (`genes`)
+ * decides only the genes' values as the app shows them. So a computation's
+ * step, whose values are its source's, and a highlight of the visible cells
+ * that no gene's values decide (`expression.js` `expressionPartRead`) read
+ * `open` alone, unless a gene's range filter decides the visible cells they
+ * took (`params.js` `visibleCellsByGene`). Every other step reads the whole
+ * value.
+ *
  * Restore reads the dataset again on the recorded cells when they differ
  * from the open ones, the way `cells.open` does (`reopen`: what was made is
  * kept by original cell position, the views carried), so the history keeps
@@ -33,6 +42,32 @@
 import { askedCellsOf } from '../../../data/cell-subset-policy.js';
 import { formatCountOf } from '../../../utils/format-units.js';
 import { awaitWithSignal, throwIfAborted } from '../../../utils/abort.js';
+import { isComputationStep } from './expression.js';
+import { tookVisibleCells, visibleCellsByGene } from '../../actions/definitions/params.js';
+
+/**
+ * Which part of the value a step read: `{part: 'open'}` where the genes'
+ * values as shown decide nothing it took (a computation's step; a highlight
+ * of the visible cells by a category, with no gene's range filter), undefined
+ * (the whole value) for any other.
+ * @param {{type: string|null, outcome?: {followed?: unknown}|null, found: (domain: string) => any, genes?: string[]}} of
+ */
+function cellsPartRead(of) {
+  if (visibleCellsByGene(of.found)) return undefined;
+  if (isComputationStep(of.type)) return { part: 'open' };
+  const shownGenes = typeof of.outcome?.followed === 'string' || !tookVisibleCells(of.found) || (of.genes ?? []).length > 0;
+  return shownGenes ? undefined : { part: 'open' };
+}
+
+/**
+ * That part of a value: the open cells.
+ * @param {{open: unknown}|null|undefined} value
+ * @param {{part: 'open'}} which
+ */
+function cellsPart(value, which) {
+  if (which.part !== 'open') throw new RangeError(`The open cells have no part '${String(which.part)}'.`);
+  return value?.open;
+}
 
 /** The parts of a subsample's specification that reproduce its cells. */
 const SPEC_KEYS = Object.freeze([
@@ -104,6 +139,8 @@ export function createCellsDomain({ openCells }) {
   }
   return {
     capture,
+    partRead: cellsPartRead,
+    part: cellsPart,
     // `heavy`: the running action's `ctx.heavy` (a history move of an agent): asked before the
     // cells' totals of normalized values are summed for the cells read. `signal`: the move's
     // (its Stop): the reading is canceled and the restore throws why, promptly; the

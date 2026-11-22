@@ -15,7 +15,7 @@
  * | dense `obsm`, dense `X` / layers / `raw/X`, stored outlier quantiles | the kept rows | `gatheredArray` |
  * | CSR `X` / layers / `raw/X` / `obsm` | a CSR matrix of the kept rows: `indptr` recomputed from the stored one (read when the matrix is first read, the kept rows' only: invariant 4); `indices` and `data` the kept rows' entry ranges, one after another | `gatheredArray` over entry runs |
  * | CSC `X` / layers / `raw/X` | the stored matrix with `cellRows` set: the reader reads a gene's entries and keeps those of kept cells (`reader/matrices.js`, `_cellsOf`) | a gene's own entries |
- * | `obsp` graphs | as stored; the reader reads the induced subgraph (`graph-lines.js` `inducedGraphLines`, `readInducedGraph`) | the open rows' entry runs, or the whole graph streamed, whichever costs less; open columns renumbered |
+ * | `obsp` graphs | as stored; the reader reads the induced subgraph (`graph-lines.js` `inducedGraphLines`, `readInducedDenseGraph`) | the open rows' entry runs, or the whole graph streamed, whichever costs less; open columns renumbered |
  * | each modality | its rows the kept cells measured, its cell map renumbered to them | as the root's |
  * | `var`, `varm`, `varp`, the rest of `uns` | as stored | — |
  *
@@ -34,10 +34,10 @@
  *   `readInSourceOrder(selection)` reads many view rows in the stored
  *   array's order (`values.js` `readRowsInStoreOrder`).
  * - `keptEntries(pointers, rows)` — a CSR matrix's kept entry runs and row
- *   pointers; `keptValueCount`, `keptChunkShare` — what a subsample's gene
+ *   pointers; `keptValueStats`, `keptChunkShare` — what a subsample's gene
  *   index holds and reads.
  * - an `obsp` graph on the kept cells: `graph-lines.js` (`inducedGraphLines`,
- *   `readInducedGraph`).
+ *   `readInducedDenseGraph`).
  * - `CellRows` — kept rows with their runs and inverse.
  *
  * What a reader opened is `AnnDataReader.cellSubset` (`../subsample-plan.js`,
@@ -89,9 +89,10 @@ import { isArrayNode, isGroup, normalizeSelection, numericDtype } from '../../..
 import { AnnDataFormatError, attributeValue, elementBytes, encodingType } from '../elements.js';
 import { SLAB_BYTES } from '../values.js';
 import { valueArray, viewGroup } from './view-nodes.js';
-import { allocateTypedArray } from '../../sparse-column-index.js';
+import { allocateTypedArray } from '../../../utils/large-arrays.js';
 import { DecodedChunks } from '../decoded-chunks.js';
 import { orderByKey, sortUint32 } from '../../../utils/radix-order.js';
+import { onAbort, SharedWork, SharedWorks } from '../../../utils/abort.js';
 
 /**
  * Told the work a view does of its own over a matrix, as it does it (the
@@ -327,7 +328,7 @@ export class CellRows {
    * The kept rows ascending (`CellRows`; these rows when they ascend
    * already), made once: what their pointers are read for
    * (`readKeptRowPointers`), what counts their stored values and the chunks
-   * those lie in (`keptValueCount`, `keptChunkShare`), and the rows of a
+   * those lie in (`keptValueStats`, `keptChunkShare`), and the rows of a
    * pass in store order (`byRow`). Each walks them forward, in sequence.
    */
   ascending() {
@@ -337,7 +338,11 @@ export class CellRows {
       for (let i = 1; ascends && i < kept.length; i++) ascends = kept[i] > kept[i - 1];
       // Every row of the axis (distinct, as kept rows are) in another order
       // (every cell opened in a `blocks` order): ascending they are 0 … n − 1.
-      this._ascending = ascends ? this : new CellRows(kept.length === this.nOriginal ? everyRow(kept.length) : ascendingRows(kept), this.nOriginal);
+      // A lookup made of the ascending rows (their runs) is held with these
+      // rows, and told as theirs.
+      this._ascending = ascends ? this : new CellRows(kept.length === this.nOriginal ? everyRow(kept.length) : ascendingRows(kept), this.nOriginal, {
+        onHeld: this._onHeld === null ? null : () => { if (this._ascending !== null) this._onHeld?.(this.byteLength, this); },
+      });
       this._onHeld?.(this.byteLength, this);
     }
     return this._ascending;
@@ -1509,6 +1514,15 @@ export function gatheredArray(real, runs, { path = real.path, mergeGapBytes, chu
       return out;
     },
     /**
+     * Whether `readInSourceOrder` hands view rows `[a, b)` out whole, in
+     * one slab (read row by row, `rowWaves`), rather than a wave at a time:
+     * what a read of them holds (`reader/fill-held.js`).
+     *
+     * @param {number} a
+     * @param {number} b
+     */
+    handsOutWhole: (a, b) => readsRowByRow(a, b),
+    /**
      * Rows `selection` names, a slab at a time in source order (`waves`):
      * each `{values, runs}`, its value rows `[runs.offsets[r],
      * runs.offsets[r + 1])` the rows of the selection from `runs.starts[r]`
@@ -1793,7 +1807,7 @@ function coversRows(pointers, rows) {
  * @param {RowPointers} b
  * @returns {RowPointers}
  */
-export function unitedRowPointers(a, b) {
+function unitedRowPointers(a, b) {
   if (a === null) return b;
   const ranges = [];
   for (const pointers of [a, b]) {
@@ -1988,10 +2002,13 @@ export async function cellSubsetView(root, { nObs, kept, rows: given = null, mer
     // here so the reader counts what they hold (`heldBuffers`) for as long
     // as they live, and no longer.
     held: new Set(),
-    pointerReads: new Map(),
+    // Every kept row's pointers being read, by matrix: one read for every
+    // read that asks meanwhile, each waiting on its own signal (`SharedWorks`).
+    pointerReads: new SharedWorks(),
     // Some rows' pointers by matrix (`readRowPointers` given `rows`), with
     // those an earlier view of the store read (`known`), until every kept
-    // row's are read; and the reads of first rows under way, by row count.
+    // row's are read; and the reads of first rows under way, by matrix and
+    // row count (`SharedWork`, as every kept row's).
     partial: new Map(),
     prefixReads: new Map(),
     // The most first rows whose pointers are known held, by matrix (held
@@ -2057,33 +2074,34 @@ export async function cellSubsetView(root, { nObs, kept, rows: given = null, mer
     );
     if (rows !== null) {
       if (heldCover(key, rows)) return Promise.resolve();
-      // A read of the first rows waits for one of at least as many already asked for.
-      const reads = ctx.prefixReads.get(key) ?? new Map();
-      const asked = typeof rows === 'number' ? [...reads].find(([count]) => count >= rows) : undefined;
-      if (asked !== undefined) return asked[1];
-      const reading = read(someRows(entry.rows, rows), options).then(pointers => {
+      const readSome = readOptions => read(someRows(entry.rows, rows), readOptions).then(pointers => {
         if (ctx.indptrs.has(key)) return;
         ctx.partial.set(key, unitedRowPointers(pointersHeld(key), pointers));
         if (typeof rows === 'number' && rows > (ctx.coveredFirst.get(key) ?? 0)) ctx.coveredFirst.set(key, rows);
       });
-      if (typeof rows === 'number') {
-        ctx.prefixReads.set(key, reads);
-        reads.set(rows, reading);
-        reading.then(() => reads.delete(rows), () => reads.delete(rows));
-      }
-      return reading;
+      // Rows listed are one read's own.
+      if (typeof rows !== 'number') return readSome(options);
+      // A read of the first rows waits for one of at least as many already
+      // asked for, on its own signal; one every waiter left, or that failed,
+      // is not joined: the next read asks anew.
+      let reads = ctx.prefixReads.get(key);
+      if (reads === undefined) ctx.prefixReads.set(key, (reads = new Map()));
+      const asked = [...reads].find(([count, work]) => count >= rows && !work.abandoned)?.[1];
+      if (asked !== undefined) return asked.join(options.signal ?? null);
+      const work = new SharedWork(signal => readSome({ ...options, signal }));
+      const forget = () => {
+        if (reads.get(rows) === work) reads.delete(rows);
+      };
+      reads.set(rows, work);
+      work.promise.then(forget, forget);
+      onAbort(work.signal, forget);
+      return work.join(options.signal ?? null);
     }
-    let reading = ctx.pointerReads.get(key);
-    if (reading === undefined) {
-      reading = read(entry.rows, options).then(pointers => {
-        ctx.indptrs.set(key, pointers);
-        ctx.partial.delete(key);
-      });
-      ctx.pointerReads.set(key, reading);
-      // A failed or canceled read is tried again by the next read of the matrix.
-      reading.catch(() => ctx.pointerReads.delete(key));
-    }
-    return reading;
+    // A read that failed, or that every waiter left, is read anew by the next read of the matrix.
+    return ctx.pointerReads.run(key, readOptions => read(entry.rows, readOptions).then(pointers => {
+      ctx.indptrs.set(key, pointers);
+      ctx.partial.delete(key);
+    }), options);
   };
   /**
    * Whether the row pointers of the CSR matrix at `path` that `rows` (as
@@ -2285,7 +2303,7 @@ export function keptChunkShare(pointers, rows, chunkElements, nnz = pointers[poi
 }
 
 /**
- * `keptValueCount` and `keptChunkShare` of the same rows in one walk:
+ * The stored values of the kept rows and their chunk share, in one walk:
  * `values`, the kept rows' stored values; `chunkShare`, the share of the
  * index chunks (`chunkElements` entries each; null: not counted) they lie in.
  * Over the rows ascending (a view presents them in priority order; rows
@@ -2407,14 +2425,3 @@ export function estimatedChunkShare(rows, nRows, nnz, chunkElements) {
   return keptChunkShare({ at }, rows, chunkElements, nnz);
 }
 
-/**
- * The stored values of the kept rows of a CSR matrix, from its row
- * pointers: what a column index of the subsample holds.
- *
- * @param {Float64Array|RowPointers} pointers - The stored `indptr`, or the kept rows' pointers
- * @param {Uint32Array} kept - In any order (ascending: no sorted copy is made)
- * @returns {number}
- */
-export function keptValueCount(pointers, kept) {
-  return keptValueStats(pointers, kept, null).values;
-}

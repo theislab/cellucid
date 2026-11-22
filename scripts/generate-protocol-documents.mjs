@@ -6,7 +6,13 @@
  * - `tests/fixtures/viewer-protocol.json`: the viewer protocol
  *   (`assets/js/data/viewer-protocol.js` `viewerProtocolJson`);
  * - `tests/fixtures/computed-structures.json`: what each kind of computed
- *   element is (`assets/js/app/compute/structures.js` `structuresJson`).
+ *   element is (`assets/js/app/compute/structures.js` `structuresJson`);
+ * - `tests/fixtures/rank-genes-groups-names.json`: a Marker genes result's
+ *   test and correction in scanpy's words
+ *   (`assets/js/app/analysis/shared/rank-genes-groups.js` `scanpyNamesJson`);
+ * - `tests/fixtures/reduced-dim-names.json`: the reducedDim names scater
+ *   gives `X_pca`, `X_umap` and `X_tsne`
+ *   (`assets/js/data/anndata/transcode/sce.js` `reducedDimNamesJson`).
  *
  *   node scripts/generate-protocol-documents.mjs           # write them
  *   node scripts/generate-protocol-documents.mjs --check   # exit 1 when one is stale
@@ -19,7 +25,9 @@ import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { scanpyNamesJson } from '../assets/js/app/analysis/shared/rank-genes-groups.js';
 import { structuresJson } from '../assets/js/app/compute/structures.js';
+import { reducedDimNamesJson } from '../assets/js/data/anndata/transcode/sce.js';
 import { inputFormatsJson } from '../assets/js/data/input-formats.js';
 import { viewerProtocolJson } from '../assets/js/data/viewer-protocol.js';
 
@@ -30,6 +38,8 @@ export const PROTOCOL_DOCUMENTS = Object.freeze([
   Object.freeze({ file: 'tests/fixtures/input-formats.json', render: inputFormatsJson }),
   Object.freeze({ file: 'tests/fixtures/viewer-protocol.json', render: viewerProtocolJson }),
   Object.freeze({ file: 'tests/fixtures/computed-structures.json', render: structuresJson }),
+  Object.freeze({ file: 'tests/fixtures/rank-genes-groups-names.json', render: scanpyNamesJson }),
+  Object.freeze({ file: 'tests/fixtures/reduced-dim-names.json', render: reducedDimNamesJson }),
 ]);
 
 async function main() {

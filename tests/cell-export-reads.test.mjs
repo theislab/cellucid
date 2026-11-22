@@ -4,7 +4,7 @@
  *
  * - `AnnDataReader.readMatrixRows`: one read of every cell, its parts handed
  *   out in the cells' order, the next part read before one is handed out;
- *   the same rows as `getMatrixRows` (which gathers its parts).
+ *   the same rows on every read.
  * - `pipelined`: a read that arrived frees its request's worth at once, so
  *   a slow read at the head never holds the link below its concurrency.
  * - `AnnDataReader.readObsNames({cells})`: listed cells' names, in their
@@ -36,6 +36,7 @@ import { ReadActivity } from '../assets/js/formats/io/activity.js';
 import { toWire, fromWire } from '../assets/js/utils/error-wire.js';
 
 import { until } from './helpers/until.mjs';
+import { matrixRows } from './helpers/matrix-rows.mjs';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 
@@ -48,7 +49,8 @@ function csrTree({ nObs = 400, nVars = 50, perRow = 5, chunk = 64, compressed = 
     indptr[cell + 1] = (cell + 1) * perRow;
     for (let k = 0; k < perRow; k++) {
       indices[cell * perRow + k] = (cell * 7 + k * 3) % nVars;
-      data[cell * perRow + k] = cell + k / 10;
+      // No value is 0: a stored zero is no entry of a row.
+      data[cell * perRow + k] = cell + 1 + k / 10;
     }
     // Ascending within the row, as a CSR matrix keeps them.
     const row = indices.subarray(cell * perRow, (cell + 1) * perRow);
@@ -99,15 +101,15 @@ test('readMatrixRows hands every cell\'s row out part by part, in the cells\' or
   const secondChunks = new Set();
   for (let i = 0; i < second.count; i++) secondChunks.add(`X/data/${Math.floor((cells[second.first + i] * 5) / 64)}`);
   assert.ok([...secondChunks].some(key => asked.has(key)), 'the next part is read while one is handed out');
-  // The same rows as every cell read alone.
-  const rows = await reader.getMatrixRows('X', cells);
+  // The same rows as a second read of them, each cell's own row.
+  const rows = await matrixRows(reader, 'X', cells);
   for (const part of parts) {
     for (let i = 0; i < part.count; i++) {
       const want = rows[part.first + i];
       assert.deepEqual(Array.from(part.genes.subarray(part.pointers[i], part.pointers[i + 1])), Array.from(want.genes));
       assert.deepEqual(Array.from(part.values.subarray(part.pointers[i], part.pointers[i + 1])), Array.from(want.values));
       const cell = cells[part.first + i];
-      assert.equal(want.values[0], cell, `cell ${cell}'s own row`);
+      assert.equal(want.values[0], cell + 1, `cell ${cell}'s own row`);
       for (let k = 1; k < want.genes.length; k++) assert.ok(want.genes[k] > want.genes[k - 1], 'genes ascending');
     }
   }

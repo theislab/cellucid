@@ -32,6 +32,15 @@ import { requireDistinctElementKeys, requireElementKey } from './names.js';
 const encoding = (type, version) => ({ 'encoding-type': type, 'encoding-version': version });
 
 /**
+ * Whether an `uns` value is one of the leaves JSON has no form for: a plain
+ * record whose one key is `name` (`$records`, `$frame`).
+ */
+export function isLeaf(value, name) {
+  return value !== null && typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype
+    && Object.keys(value).length === 1 && Object.hasOwn(value, name);
+}
+
+/**
  * One array of a column as an array spec: its values in hand (a typed
  * array), or `{region, dtype}`, bytes a writer over a space already keeps
  * (`transcode/zarr-writer.js`).
@@ -130,12 +139,21 @@ export class AnnDataElementWriter {
   /**
    * A JSON-like value under `uns`: a record becomes a dict, a string or
    * number a scalar, a list of strings a string array, a list of numbers an
-   * array. `null` is no value (left out: a transcoder's optional key);
-   * anything else uns cannot hold (a mixed or nested list, a class
-   * instance, a BigInt) is refused, never left out unsaid.
+   * array; two leaves name what JSON cannot: `{$recordBytes: {rows, dtype,
+   * bytes}}` a record array, its records packed (`records`; `write/changes.js`
+   * packs a copy's `{$records}` so), `{$frame: {index, columns}}` a data frame
+   * of numeric columns (`dataframe`). `null` is no value (left out: a
+   * transcoder's optional key); anything else uns cannot hold (a mixed or
+   * nested list, a class instance, a BigInt) is refused, never left out
+   * unsaid.
    */
   async unsValue(path, value) {
     if (value === null || value === undefined) return;
+    if (isLeaf(value, '$recordBytes')) return this.records(path, value.$recordBytes);
+    if (isLeaf(value, '$frame')) {
+      const { index, columns } = value.$frame;
+      return this.dataframe(path, { index, columns: columns.map(({ name, values }) => ({ name, column: { kind: 'numbers', values } })) });
+    }
     if (typeof value === 'string') return this.string(path, value);
     if (typeof value === 'number' || typeof value === 'boolean') return this.number(path, value);
     if (Array.isArray(value)) {
@@ -152,6 +170,18 @@ export class AnnDataElementWriter {
     this.dict(path);
     for (const [key, item] of Object.entries(value)) await this.unsValue(`${path}/${key}`, item);
     return undefined;
+  }
+
+  /**
+   * A record array (`encoding-type: rec-array`), as anndata writes one to
+   * Zarr: `rows` records of a structured dtype (NumPy's field list), packed
+   * (`write/records.js` `packRecords`).
+   *
+   * @param {string} path
+   * @param {{rows: number, dtype: Array, bytes: Uint8Array}} records
+   */
+  async records(path, { rows, dtype, bytes }) {
+    await this.array(path, { values: bytes, dtype, shape: [rows], attrs: encoding('rec-array', '0.2.0') });
   }
 
   /**

@@ -31,7 +31,7 @@
  * @module app/jobs/cancellable-job
  */
 
-import { NOTICE_AFTER_MS, getNotificationCenter } from '../notification-center.js';
+import { NOTICE_AFTER_MS, notices } from '../../utils/notices.js';
 import { describeReadProgress, getReadActivityLog } from '../../data/read-activity-log.js';
 import { formatBytes, formatDuration, formatRemaining, formatCount } from '../../utils/format-units.js';
 import { trackCellWork } from '../../data/open-cells-work.js';
@@ -131,7 +131,7 @@ export class CancellableJob {
    * @param {boolean} [options.successNotice=false] - Whether success before
    *   the progress notification appeared gets a notification of its own
    *   (true where nothing else tells the outcome: a file saved)
-   * @param {Object} [options.notifications] - Notification center
+   * @param {import('../../utils/notices.js').NoticeCards} [options.notifications] - Where its notices are published (`utils/notices.js`)
    * @param {Object} [options.log] - Read activity log
    */
   constructor({
@@ -144,7 +144,7 @@ export class CancellableJob {
     notifyAfterMs = NOTICE_AFTER_MS,
     failureNotice = true,
     successNotice = false,
-    notifications = getNotificationCenter(),
+    notifications = notices,
     log = getReadActivityLog(),
   }) {
     if (typeof title !== 'string' || title.length === 0) throw new TypeError('A job needs a title.');
@@ -336,7 +336,7 @@ export class CancellableJob {
     const more = details === '' ? {} : { details, duration: 0 };
     if (action !== null) {
       if (this._notificationId !== null) this._closeNotification(id => this._notifications.dismiss(id));
-      return this._notifications.success(message, { category: this.category, action, ...more, duration: 0 }) ?? null;
+      return this._notifications.success(message, { category: this.category, action, ...more, duration: 0 });
     }
     if (this._notificationId !== null) {
       this._closeNotification(id => this._notifications.complete(id, message, more));
@@ -446,7 +446,7 @@ export class CancellableJob {
       },
     });
     // The job has already run as long as work in progress waits to be shown.
-    this._notifications.reveal?.(this._notificationId);
+    this._notifications.reveal(this._notificationId);
   }
 
   /** @private */

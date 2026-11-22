@@ -46,10 +46,12 @@
  * @module analysis/stats/limma
  */
 
-import { normalSurvival, gammaLn } from '../operations/math-utils.js';
+import { medianInPlace, quantileLinear } from '../../../numerics/order-stats.js';
+import { exp, log } from '../../../numerics/det-math.js';
+import { logmdigamma, tTwoSidedP, trigamma, trigammaInverse } from '../../../numerics/special.js';
 
 // ============================================================================
-// Means and order statistics as R computes them
+// The mean as R computes it
 // ============================================================================
 
 /** R's `mean()`: the sum over n, then one correcting pass. */
@@ -61,187 +63,6 @@ export function rMean(values, count = values.length) {
   let t = 0;
   for (let i = 0; i < count; i++) t += values[i] - s;
   return s + t / count;
-}
-
-/** R's `median()`. */
-export function rMedian(values) {
-  const sorted = Float64Array.from(values).sort();
-  const n = sorted.length;
-  if (n === 0) return NaN;
-  const half = n >> 1;
-  return n % 2 === 1 ? sorted[half] : (sorted[half - 1] + sorted[half]) / 2;
-}
-
-/**
- * R's `quantile(x, probs, type = 7)` of values already sorted ascending.
- *
- * @param {Float64Array} sorted
- * @param {number} prob
- * @returns {number}
- */
-export function rQuantile7(sorted, prob) {
-  const n = sorted.length;
-  const index = 1 + Math.max(n - 1, 0) * prob;
-  const lo = Math.floor(index);
-  const hi = Math.ceil(index);
-  const qs = sorted[lo - 1];
-  if (!(index > lo && sorted[hi - 1] !== qs)) return qs;
-  const h = index - lo;
-  return (1 - h) * qs + h * sorted[hi - 1];
-}
-
-// ============================================================================
-// Polygamma functions
-// ============================================================================
-
-// Bernoulli numbers B2..B16 for the asymptotic series.
-const BERNOULLI = [1 / 6, -1 / 30, 1 / 42, -1 / 30, 5 / 66, -691 / 2730, 7 / 6, -3617 / 510];
-const ASYMPTOTIC_FROM = 12;
-
-/** ψ(x), x > 0. */
-export function digamma(x) {
-  if (!(x > 0)) return NaN;
-  let shift = 0;
-  while (x < ASYMPTOTIC_FROM) {
-    shift -= 1 / x;
-    x += 1;
-  }
-  const inverseSquare = 1 / (x * x);
-  let series = 0;
-  let power = inverseSquare;
-  for (let k = 1; k <= BERNOULLI.length; k++) {
-    series += BERNOULLI[k - 1] / (2 * k) * power;
-    power *= inverseSquare;
-  }
-  return shift + Math.log(x) - 1 / (2 * x) - series;
-}
-
-/** ψ′(x), x > 0. */
-export function trigamma(x) {
-  if (!(x > 0)) return NaN;
-  let shift = 0;
-  while (x < ASYMPTOTIC_FROM) {
-    shift += 1 / (x * x);
-    x += 1;
-  }
-  const inverseSquare = 1 / (x * x);
-  let series = 0;
-  let power = inverseSquare / x;
-  for (let k = 1; k <= BERNOULLI.length; k++) {
-    series += BERNOULLI[k - 1] * power;
-    power *= inverseSquare;
-  }
-  return shift + 1 / x + inverseSquare / 2 + series;
-}
-
-/** ψ″(x), x > 0 (R's `psigamma(x, deriv = 2)`). */
-export function tetragamma(x) {
-  if (!(x > 0)) return NaN;
-  let shift = 0;
-  while (x < ASYMPTOTIC_FROM) {
-    shift -= 2 / (x * x * x);
-    x += 1;
-  }
-  const inverseSquare = 1 / (x * x);
-  let series = 0;
-  let power = inverseSquare * inverseSquare;
-  for (let k = 1; k <= BERNOULLI.length; k++) {
-    series += (2 * k + 1) * BERNOULLI[k - 1] * power;
-    power *= inverseSquare;
-  }
-  return shift - inverseSquare - inverseSquare / x - series;
-}
-
-/** limma's `logmdigamma`: log(x) − ψ(x) without the cancellation, x > 0. */
-export function logmdigamma(x) {
-  if (!(x > 0)) return NaN;
-  if (x < 5) {
-    return Math.log(x / (x + 5)) + logmdigamma(x + 5) + 1 / x + 1 / (x + 1) + 1 / (x + 2) + 1 / (x + 3) + 1 / (x + 4);
-  }
-  const y = 1 / (x * x);
-  const tail = y * (-1 / 12 + y * (1 / 120 + y * (-1 / 252 + y * (1 / 240 + y * (-1 / 132 + y * (691 / 32760 + y * (-1 / 12 + (3617 * y) / 8160)))))));
-  return 1 / (2 * x) - tail;
-}
-
-/** limma's `trigammaInverse`: the y with ψ′(y) = x, by its Newton steps. */
-export function trigammaInverse(x) {
-  if (Number.isNaN(x)) return NaN;
-  if (x < 0) return NaN;
-  if (x > 1e7) return 1 / Math.sqrt(x);
-  if (x < 1e-6) return 1 / x;
-  let y = 0.5 + 1 / x;
-  for (let iteration = 1; ; iteration++) {
-    const tri = trigamma(y);
-    const dif = (tri * (1 - tri / x)) / tetragamma(y);
-    y += dif;
-    if (-dif / y < 1e-8 || iteration > 50) break;
-  }
-  return y;
-}
-
-// ============================================================================
-// Student's t, as R's pt
-// ============================================================================
-
-/**
- * The regularized incomplete beta I_x(a, b) by its continued fraction
- * (modified Lentz), on the side where it converges; `complement` is 1 − x,
- * passed exactly.
- */
-function regularizedBeta(x, complement, a, b) {
-  if (x <= 0) return 0;
-  if (complement <= 0) return 1;
-  if (x > (a + 1) / (a + b + 2)) return 1 - regularizedBeta(complement, x, b, a);
-  const front = Math.exp(gammaLn(a + b) - gammaLn(a) - gammaLn(b) + a * Math.log(x) + b * Math.log(complement)) / a;
-  const tiny = 1e-300;
-  let c = 1;
-  let d = 1 - ((a + b) * x) / (a + 1);
-  if (Math.abs(d) < tiny) d = tiny;
-  d = 1 / d;
-  let h = d;
-  for (let m = 1; m <= 100_000; m++) {
-    const m2 = 2 * m;
-    let aa = (m * (b - m) * x) / ((a + m2 - 1) * (a + m2));
-    d = 1 + aa * d;
-    if (Math.abs(d) < tiny) d = tiny;
-    c = 1 + aa / c;
-    if (Math.abs(c) < tiny) c = tiny;
-    d = 1 / d;
-    h *= d * c;
-    aa = (-(a + m) * (a + b + m) * x) / ((a + m2) * (a + m2 + 1));
-    d = 1 + aa * d;
-    if (Math.abs(d) < tiny) d = tiny;
-    c = 1 + aa / c;
-    if (Math.abs(c) < tiny) c = tiny;
-    d = 1 / d;
-    const delta = d * c;
-    h *= delta;
-    if (Math.abs(delta - 1) < 1e-16) break;
-  }
-  return front * h;
-}
-
-/**
- * `2 * pt(-abs(t), df)`, as R computes `pt`: the incomplete beta for finite
- * df up to 4e5, the normal approximation R takes beyond (Abramowitz &
- * Stegun 26.7.8), the normal at infinite df.
- *
- * @param {number} t
- * @param {number} df
- * @returns {number}
- */
-export function studentTwoSidedP(t, df) {
-  if (Number.isNaN(t) || !(df > 0)) return NaN;
-  const x = Math.abs(t);
-  if (x === Infinity) return 0;
-  if (df === Infinity) return 2 * normalSurvival(x);
-  if (df > 4e5) {
-    const value = 1 / (4 * df);
-    return 2 * normalSurvival((x * (1 - value)) / Math.sqrt(1 + x * x * 2 * value));
-  }
-  // The upper tail of I(x²/(df + x²); ½, df/2), that is I(df/(df + x²); df/2, ½).
-  const squared = x * x;
-  return regularizedBeta(df / (df + squared), squared / (df + squared), df / 2, 0.5);
 }
 
 // ============================================================================
@@ -503,7 +324,7 @@ function naturalSplineBasis(x, df) {
   const interiorCount = Math.max(df - 2, 0);
   const knots = [];
   const by = 1 / (interiorCount + 1);
-  for (let i = 1; i <= interiorCount; i++) knots.push(rQuantile7(sorted, i * by));
+  for (let i = 1; i <= interiorCount; i++) knots.push(quantileLinear(sorted, sorted.length, i * by));
   if (knots.length > 0) {
     const [low, high] = boundary;
     if (knots.includes(low)) {
@@ -557,7 +378,7 @@ function naturalSplineBasis(x, df) {
  * @param {Float64Array|null} covariate
  * @returns {{scale: Float64Array|number, df2: number, splineDf: number}}
  */
-export function fitFDist(x, df1, covariate = null) {
+function fitFDist(x, df1, covariate = null) {
   const n = x.length;
   if (n === 0) return { scale: NaN, df2: NaN, splineDf: 0 };
   if (n === 1) return { scale: x[0], df2: 0, splineDf: 0 };
@@ -591,19 +412,19 @@ export function fitFDist(x, df1, covariate = null) {
     }
   }
   for (let i = 0; i < nok; i++) okX[i] = Math.max(okX[i], 0);
-  let m = rMedian(okX);
+  let m = medianInPlace(Float64Array.from(okX), nok);
   if (m === 0) m = 1;
   const e = new Float64Array(nok);
   for (let i = 0; i < nok; i++) {
     okX[i] = Math.max(okX[i], 1e-5 * m);
-    e[i] = Math.log(okX[i]) + logmdigamma(okDf[i] / 2);
+    e[i] = log(okX[i]) + logmdigamma(okDf[i] / 2);
   }
   let emean;
   let evar;
   if (covariate === null) {
     emean = rMean(e);
     let squares = 0;
-    for (let i = 0; i < nok; i++) squares += (e[i] - emean) ** 2;
+    for (let i = 0; i < nok; i++) squares += (e[i] - emean) * (e[i] - emean);
     evar = squares / (nok - 1);
   } else {
     const spline = naturalSplineBasis(okCovariate, splineDf);
@@ -618,7 +439,7 @@ export function fitFDist(x, df1, covariate = null) {
     const qr = householderQr(design, nok, splineDf);
     const effects = applyQt(qr, Float64Array.from(e));
     const residualSquares = new Float64Array(nok - qr.rank);
-    for (let i = qr.rank; i < nok; i++) residualSquares[i - qr.rank] = effects[i] ** 2;
+    for (let i = qr.rank; i < nok; i++) residualSquares[i - qr.rank] = effects[i] * effects[i];
     evar = rMean(residualSquares);
     // The coefficients (aliased columns 0), then the trend at every gene.
     const inverse = inverseUpperTriangle(qr);
@@ -640,11 +461,11 @@ export function fitFDist(x, df1, covariate = null) {
   if (evar > 0) {
     const df2 = 2 * trigammaInverse(evar);
     const shift = logmdigamma(df2 / 2);
-    const scale = covariate === null ? Math.exp(emean - shift) : emean.map(value => Math.exp(value - shift));
+    const scale = covariate === null ? exp(emean - shift) : emean.map(value => exp(value - shift));
     return { scale, df2, splineDf };
   }
   return {
-    scale: covariate === null ? rMean(okX) : emean.map(value => Math.exp(value)),
+    scale: covariate === null ? rMean(okX) : emean.map(value => exp(value)),
     df2: Infinity,
     splineDf
   };
@@ -658,7 +479,7 @@ export function fitFDist(x, df1, covariate = null) {
  * @param {Float64Array|null} covariate - The trend's covariate (Amean), or null
  * @returns {{dfPrior: number, varPrior: Float64Array, varPost: Float64Array, splineDf: number}}
  */
-export function squeezeVar(variance, df, covariate = null) {
+function squeezeVar(variance, df, covariate = null) {
   const n = variance.length;
   if (n === 0) throw new RangeError('No variances to moderate');
   if (n < 3) return { dfPrior: 0, varPrior: Float64Array.from(variance), varPost: Float64Array.from(variance), splineDf: 0 };
@@ -702,7 +523,7 @@ export function eBayes(fit, { trend = true } = {}) {
   for (let i = 0; i < n; i++) {
     t[i] = fit.coefficient[i] / fit.stdevUnscaled[i] / Math.sqrt(squeezed.varPost[i]);
     dfTotal[i] = Math.min(fit.dfResidual[i] + squeezed.dfPrior, dfPooled);
-    pValue[i] = studentTwoSidedP(t[i], dfTotal[i]);
+    pValue[i] = tTwoSidedP(t[i], dfTotal[i]);
   }
   return {
     t,

@@ -28,9 +28,9 @@
  *   ulp each); Wilcoxon p within 1e-12 relative (the normal tail in
  *   float64 by other special-function code, as `analysis-scanpy-rank-genes-parity`
  *   states); Welch t within 1e-10 (centered against raw moments) and its p
- *   within 3e-10: the app's incomplete beta (`tCDF`) stops its continued
- *   fraction once a factor is within 1e-10 of 1, so its relative error is a
- *   few 1e-10 (1.1e-10 against SciPy's `stdtr`);
+ *   within 1e-12 (the incomplete beta of `numerics/special.js` runs its
+ *   continued fraction until a step changes nothing; 2.3e-13 against
+ *   SciPy's `stdtr` here);
  * - the sparse block DE and markers read (`getMatrixCellSubset`, the
  *   groups' cells of every gene, in order and reversed, all of them and those
  *   among the first half of the open cells, which a priority file reads from
@@ -304,7 +304,7 @@ async function checkOpening(view, opening, { label, stored, allCategories = true
       const welch = twoSampleDifferential(geneSampleOf(sideA, 0), geneSampleOf(sideB, 1), 'ttest', { foldChange: LOG1P });
       if (want.t !== undefined) {
         close(welch.score, want.t, 1e-10, `${gl} t`);
-        close(welch.pValue, want.pT, 3e-10, `${gl} Welch p`);
+        close(welch.pValue, want.pT, 1e-12, `${gl} Welch p`);
       }
     }
   }

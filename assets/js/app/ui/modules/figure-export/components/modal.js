@@ -8,7 +8,7 @@
 
 import { createElement } from '../../../../utils/dom-utils.js';
 import { wireAppDialog } from '../../../components/app-dialog.js';
-import { createDomId } from '../../../components/dom-id.js';
+import { createDomId } from '../../../../utils/dom-id.js';
 
 /** Whether a figure export dialog is open: one at a time. */
 let active = false;

@@ -1,7 +1,16 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import { infoTipText } from './helpers/info-tip-text.mjs';
+import { getActions } from '../assets/js/app/actions/index.js';
+import { initCinematicCamera } from '../assets/js/app/ui/modules/cinematic-camera/index.js';
+import { cameraStateForOrbitPose } from '../assets/js/rendering/camera-state-contract.js';
+import {
+  createCinematicDom,
+  createStubNavigation,
+  createStubViewer,
+  destroyMounted,
+  installModuleEnvironment,
+  mountCinematicCamera,
+} from './helpers/cinematic-camera-harness.mjs';
 
 const keyframeModule = await import(
   '../assets/js/app/ui/modules/cinematic-camera/keyframe-store.js'
@@ -10,23 +19,12 @@ const { createPlaybackController } = await import(
   '../assets/js/app/ui/modules/cinematic-camera/playback-controller.js'
 );
 const { prefersReducedMotion } = await import('../assets/js/utils/reduced-motion.js');
-const { interpolateCameraState } = await import(
+const { createCameraPathPlan, interpolatePlannedCameraState } = await import(
   '../assets/js/app/ui/modules/cinematic-camera/interpolation-engine.js'
 );
+/** A camera state on the path at `t`, as the playback makes it: the path planned once, then read at `t`. */
+const interpolateCameraState = (keyframes, t, options) => interpolatePlannedCameraState(createCameraPathPlan(keyframes, options), t);
 
-const cameraModuleSource = await readFile(
-  new URL('../assets/js/app/ui/modules/cinematic-camera/index.js', import.meta.url),
-  'utf8'
-);
-const uiCoordinatorSource = await readFile(
-  new URL('../assets/js/app/ui/core/ui-coordinator.js', import.meta.url),
-  'utf8'
-);
-const mainSource = await readFile(
-  new URL('../assets/js/app/main.js', import.meta.url),
-  'utf8'
-);
-const indexHtml = await readFile(new URL('../index.html', import.meta.url), 'utf8');
 
 function keyframe(id, offset = 0) {
   return {
@@ -691,37 +689,64 @@ test('an explicit stop resets a scrubbed idle path to its first keyframe', () =>
   controller.destroy();
 });
 
-test('camera paths default to idle, start autoplay only once a session is loaded, and reset with datasets', () => {
-  const restoreStart = cameraModuleSource.indexOf('function restorePath');
-  const restoreEnd = cameraModuleSource.indexOf('\n  function destroy', restoreStart);
-  assert.ok(restoreStart >= 0 && restoreEnd > restoreStart);
+test('camera paths default to idle, start autoplay only when asked once a session is loaded, and reset with datasets', async () => {
+  const environment = installModuleEnvironment();
+  try {
+    const module = mountCinematicCamera();
+    const controller = module.camera.getPlaybackController();
+    assert.equal(controller.getState(), 'STOPPED', 'a new page plays nothing');
+    assert.equal(module.dom.autoplayCheckbox.checked, false, 'autoplay is off by default');
+    assert.equal(module.camera.startAutoplay(), false, 'autoplay off: a loaded session plays nothing');
+    assert.equal(controller.getState(), 'STOPPED');
 
-  const restoreBody = cameraModuleSource.slice(restoreStart, restoreEnd);
-  assert.doesNotMatch(
-    restoreBody,
-    /playbackController\.play\s*\(|startAutoplay\s*\(/,
-    'restoring a path (a history step, a session load) never starts playback'
-  );
-  assert.match(
-    mainSource,
-    /onLoaded: \(\) => \{ ui\?\.cinematicCamera\?\.startAutoplay\(\); \}/,
-    'a loaded session starts the path it was saved with Autoplay on'
-  );
-  assert.doesNotMatch(
-    cameraModuleSource,
-    /^\s*transportBar\.create\(\);\s*$/m,
-    'the top transport must not mount unconditionally'
-  );
-  assert.match(cameraModuleSource, /dataSourceManager\.onDatasetChange\(handleDatasetChange\)/);
-  assert.match(cameraModuleSource, /dataSourceManager\.offDatasetChange\(handleDatasetChange\)/);
-  assert.doesNotMatch(cameraModuleSource, /dataSourceManager\?\./);
-  assert.match(uiCoordinatorSource, /initCinematicCamera\(\{[\s\S]*?dataSourceManager/);
-  assert.match(infoTipText(indexHtml, 'cinematic-playback-info-tooltip'), /Autoplay starts a ready path at once; it is off by default/);
-  assert.match(
-    indexHtml,
-    /id="cinematic-loop"[\s\S]*?Loop playback[\s\S]*?id="cinematic-autoplay"[\s\S]*?Autoplay/
-  );
-  assert.match(cameraModuleSource, /function startAutoplay\(\)/);
+    // A path put back with Autoplay on (a history step, a session's state)
+    // is a setting: it does not play.
+    const camera = index => cameraStateForOrbitPose({ navigationMode: 'orbit', target: [index, 0, 0], radius: 3, theta: 0.2 * index, phi: 0.75 });
+    await getActions().dispatch('camera-path.keyframe.add', { camera: camera(0), label: 'One' });
+    await getActions().dispatch('camera-path.keyframe.add', { camera: camera(1), label: 'Two' });
+    const saved = { ...module.camera.exportPath(), autoplay: true };
+    await getActions().dispatch('camera-path.clear', {});
+    module.camera.restorePath(saved);
+    assert.equal(module.dom.autoplayCheckbox.checked, true);
+    assert.equal(controller.getState(), 'STOPPED', 'a restore never plays');
+    // The session's load (`main.js`'s `onLoaded`) starts it.
+    assert.equal(module.camera.startAutoplay(), true);
+    assert.equal(controller.getState(), 'PLAYING', 'a loaded session plays its ready path');
+    controller.stop({ resetCamera: false });
+
+    // A dataset change resets the path; once the module is gone, it no
+    // longer listens.
+    assert.equal(module.dataSourceManager.listenerCount(), 1);
+    module.dataSourceManager.announce();
+    assert.equal(module.camera.getKeyframeStore().getCount(), 0, 'a new dataset starts with no path');
+    destroyMounted();
+    assert.equal(module.dataSourceManager.listenerCount(), 0);
+    environment.drainFrames();
+  } finally {
+    destroyMounted();
+    environment.restore();
+  }
+});
+
+test('the Camera Path requires the dataset lifecycle it resets with', () => {
+  const environment = installModuleEnvironment();
+  try {
+    for (const dataSourceManager of [undefined, null, {}, { onDatasetChange() {} }]) {
+      assert.throws(
+        () => initCinematicCamera({
+          viewer: createStubViewer(),
+          dom: createCinematicDom(),
+          navigation: createStubNavigation(),
+          dataSourceManager,
+          focusedRepresentation: () => null,
+          representationNameOf: () => null,
+        }),
+        /dataset/i,
+      );
+    }
+  } finally {
+    environment.restore();
+  }
 });
 
 test('top transport remains unmounted until two valid sidebar keyframes exist', async () => {
@@ -774,13 +799,11 @@ test('top transport remains unmounted until two valid sidebar keyframes exist', 
       /reveal/
     );
     transport.updateVisibility({ reveal: false });
-    assert.equal(transport.isMounted(), false);
-    assert.equal(createElementCalls, 0);
+    assert.equal(createElementCalls, 0, 'no bar is built');
 
     assert.equal(store.importAll({ keyframes: [keyframe('one')], nextIndex: 2 }), true);
     transport.updateVisibility({ reveal: false });
-    assert.equal(transport.isMounted(), false);
-    assert.equal(createElementCalls, 0);
+    assert.equal(createElementCalls, 0, 'no bar is built');
 
     assert.equal(
       store.importAll({

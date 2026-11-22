@@ -146,9 +146,9 @@ test('defineAction: version and upgrade, checked; upgradeParams runs the upgrade
 
 test('a parameter renamed to its US spelling: a step recorded with the British name replays under the new one', () => {
   const transform = ACTION_DEFINITIONS.find(definition => definition.type === 'expression.transform.set');
-  assert.equal(transform.version, 2);
+  assert.equal(transform.version, 3);
   assert.deepEqual(upgradeParams(transform, 1, { normalise: true, log1p: false }), { normalize: true, log1p: false });
   assert.deepEqual(upgradeParams(transform, 1, { log1p: true }), { log1p: true }, 'a step that named log1p alone is the same step');
-  assert.deepEqual(upgradeParams(transform, 2, { normalize: false }), { normalize: false });
+  assert.deepEqual(upgradeParams(transform, 2, { normalize: false }), { normalize: false }, 'a version 2 step named no target: it keeps the one set');
   assert.equal(transform.params.properties.normalise, undefined, 'the current schema holds no British name');
 });

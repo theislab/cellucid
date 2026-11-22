@@ -30,6 +30,8 @@ import { UNSAFE_INTEGERS_AS_TEXT } from '../assets/js/data/anndata/values.js';
 import { createByteReader } from '../assets/js/formats/io/byte-reader.js';
 import { blobByteSource, bytesByteSource } from '../assets/js/formats/io/byte-source.js';
 import { openZipArchive } from '../assets/js/formats/zip/index.js';
+import { graphOnCells } from './helpers/graph-on-cells.mjs';
+import { matrixRows } from './helpers/matrix-rows.mjs';
 
 const ROOT = new URL('./fixtures/anndata/', import.meta.url);
 const INDEX = JSON.parse(readFileSync(new URL('index.json', ROOT), 'utf8'));
@@ -316,7 +318,7 @@ async function readMatrix(reader, element, [nRows, nCols], where) {
   // Cell rows give the same values.
   const cells = Array.from({ length: nRows }, (_, i) => i);
   if (nRows > 0 && nCols > 0) {
-    const rows = await reader.getMatrixRows(element, cells);
+    const rows = await matrixRows(reader, element, cells);
     rows.forEach((row, cell) => {
       const values = new Float32Array(nCols);
       row.genes.forEach((gene, i) => { values[gene] = row.values[i]; });
@@ -368,21 +370,15 @@ async function checkEmbedding(reader, key, matrix, where) {
 }
 
 async function checkGraph(reader, key, matrix, where) {
-  const graph = await reader.getConnectivities(key);
+  // As the drawn edges and a computation read it: by line (a CSC graph's are its columns).
+  const graph = await graphOnCells(reader, key);
   assert.ok(graph !== null, `${where}: present`);
   const [nRows, nCols] = matrix.shape;
+  assert.deepEqual(graph.shape, [nRows, nCols], `${where}: shape`);
   const dense = new Float64Array(nRows * nCols);
-  if (graph.format === 'dense') {
-    dense.set(Array.from(graph.data, Number));
-  } else {
-    const csr = graph.format === 'csr';
-    const outer = csr ? nRows : nCols;
-    for (let i = 0; i < outer; i++) {
-      for (let entry = Number(graph.indptr[i]); entry < Number(graph.indptr[i + 1]); entry++) {
-        const j = Number(graph.indices[entry]);
-        const at = csr ? i * nCols + j : j * nCols + i;
-        dense[at] += Number(graph.data[entry]);
-      }
+  for (let i = 0; i < nRows; i++) {
+    for (let entry = graph.indptr[i]; entry < graph.indptr[i + 1]; entry++) {
+      dense[i * nCols + graph.indices[entry]] += graph.data[entry];
     }
   }
   if (matrix.values) assertNumbers(dense, matrix.values, numberOf, where);

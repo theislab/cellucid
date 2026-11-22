@@ -16,7 +16,7 @@
 
 import { codeBooleanColumn, codeDiscoveredColumn } from '../../discovered-categories.js';
 import { decodeAnnDataBooleanFlags } from '../../anndata-value-kinds.js';
-import { allocateTypedArray } from '../../sparse-column-index.js';
+import { allocateTypedArray } from '../../../utils/large-arrays.js';
 import { isGroup } from '../../../formats/store.js';
 import {
   AnnDataFormatError,
@@ -60,6 +60,7 @@ import {
   mergedCoding,
   positionsAmong,
 } from '../present-categories.js';
+import { log } from '../../../numerics/det-math.js';
 
 /**
  * Obs columns whose categories are found among the open cells, coded as
@@ -167,35 +168,29 @@ export class AnnDataReaderFieldMethods {
    * Whether the 64-bit integer obs column `key`, as stored (every cell, not
    * only the open ones), holds a value past 2^53 (`holdsUnsafeIntegers`):
    * read once a reader, slab by slab, stopping at the first such value; a
-   * nullable column's missing values passed over.
+   * nullable column's missing values passed over. Every read that asks
+   * meanwhile waits for the one scan on its own signal (`SharedWorks`): one
+   * cancelled never fails the others.
    * @this {import('../reader.js').AnnDataReader}
    * @private
    */
   _holdsIdentifiers(key, readOptions) {
-    let decided = this._identifierColumns.get(key);
-    if (decided === undefined) {
-      decided = (async () => {
-        const obs = (this._fullRoot ?? this._root).get('obs');
-        await obs.load([key], readOptions);
-        const item = obs.get(key);
-        let values = item;
-        let mask = null;
-        if (isGroup(item) && encodingType(item) === 'nullable-integer') {
-          const contract = nullableContract(item, key, 'nullable-integer', this._format, null);
-          values = contract.valuesArray;
-          mask = await readBooleanMask(contract.maskArray, contract.valuesLength, `Nullable mask for '${key}'`, readOptions);
-        }
-        for await (const slab of readRowSlabs(values, 0, values.shape[0], readOptions)) {
-          if (holdsUnsafeIntegers(slab.values, mask === null ? null : mask.subarray(slab.rowStart, slab.rowEnd))) return true;
-        }
-        return false;
-      })();
-      this._identifierColumns.set(key, decided);
-      decided.catch(() => {
-        if (this._identifierColumns.get(key) === decided) this._identifierColumns.delete(key);
-      });
-    }
-    return decided;
+    return this._identifierColumns.run(key, async own => {
+      const obs = (this._fullRoot ?? this._root).get('obs');
+      await obs.load([key], own);
+      const item = obs.get(key);
+      let values = item;
+      let mask = null;
+      if (isGroup(item) && encodingType(item) === 'nullable-integer') {
+        const contract = nullableContract(item, key, 'nullable-integer', this._format, null);
+        values = contract.valuesArray;
+        mask = await readBooleanMask(contract.maskArray, contract.valuesLength, `Nullable mask for '${key}'`, own);
+      }
+      for await (const slab of readRowSlabs(values, 0, values.shape[0], own)) {
+        if (holdsUnsafeIntegers(slab.values, mask === null ? null : mask.subarray(slab.rowStart, slab.rowEnd))) return true;
+      }
+      return false;
+    }, { signal: readOptions.signal ?? null, activity: readOptions.activity ?? null });
   }
 
   /** The obs frame, checked to hold the column `key`. @this {import('../reader.js').AnnDataReader} @private */
@@ -517,7 +512,7 @@ export class AnnDataReaderFieldMethods {
     // waits for the codes, no request or byte more -- and the present ones
     // picked.
     const chunks = chunkCount(categorical.categories);
-    const whole = chunks !== null && rows > chunks * Math.log(chunks) && coding.stored.length < coding.count
+    const whole = chunks !== null && rows > chunks * log(chunks) && coding.stored.length < coding.count
       ? Promise.all([
         readCategories(categorical.categories, key, format, readOptions),
         readObsFieldColors(this._root, key, readOptions),

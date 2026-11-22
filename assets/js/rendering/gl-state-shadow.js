@@ -92,42 +92,66 @@ function createShadow(gl) {
     if (tracked.has(capability)) capabilities.set(capability, false);
   });
   wrap('activeTexture', unit => { known.set('activeTexture', unit); });
+  // The setters run in every pass of every frame, so each writes the value
+  // it keeps in place and allocates nothing (`rendering/README.md`); the
+  // getters answer copies, so no reader holds a kept value.
+  const kept = (key, make) => {
+    let value = known.get(key);
+    if (value === undefined) {
+      value = make();
+      known.set(key, value);
+    }
+    return value;
+  };
+  const writeFour = (value, a, b, c, d) => {
+    value[0] = a;
+    value[1] = b;
+    value[2] = c;
+    value[3] = d;
+  };
   wrap('viewport', (x, y, width, height) => {
-    known.set('viewport', Int32Array.of(x, y, width, height));
+    writeFour(kept('viewport', () => new Int32Array(4)), x, y, width, height);
   });
   wrap('scissor', (x, y, width, height) => {
-    known.set('scissorBox', Int32Array.of(x, y, width, height));
+    writeFour(kept('scissorBox', () => new Int32Array(4)), x, y, width, height);
   });
   wrap('colorMask', (red, green, blue, alpha) => {
-    known.set('colorMask', [Boolean(red), Boolean(green), Boolean(blue), Boolean(alpha)]);
+    writeFour(kept('colorMask', () => new Array(4)), Boolean(red), Boolean(green), Boolean(blue), Boolean(alpha));
   });
   wrap('clearColor', (red, green, blue, alpha) => {
-    known.set('clearColor', [Math.fround(red), Math.fround(green), Math.fround(blue), Math.fround(alpha)]);
+    writeFour(kept('clearColor', () => new Array(4)), Math.fround(red), Math.fround(green), Math.fround(blue), Math.fround(alpha));
   });
-  wrap('blendFunc', (source, destination) => {
-    known.set('blendFunc', { srcRgb: source, dstRgb: destination, srcAlpha: source, dstAlpha: destination });
-  });
-  wrap('blendFuncSeparate', (srcRgb, dstRgb, srcAlpha, dstAlpha) => {
-    known.set('blendFunc', { srcRgb, dstRgb, srcAlpha, dstAlpha });
-  });
-  wrap('blendEquation', mode => {
-    known.set('blendEquation', { rgb: mode, alpha: mode });
-  });
-  wrap('blendEquationSeparate', (rgb, alpha) => {
-    known.set('blendEquation', { rgb, alpha });
-  });
+  const writeBlendFunc = (srcRgb, dstRgb, srcAlpha, dstAlpha) => {
+    const value = kept('blendFunc', () => ({ srcRgb: 0, dstRgb: 0, srcAlpha: 0, dstAlpha: 0 }));
+    value.srcRgb = srcRgb;
+    value.dstRgb = dstRgb;
+    value.srcAlpha = srcAlpha;
+    value.dstAlpha = dstAlpha;
+  };
+  wrap('blendFunc', (source, destination) => { writeBlendFunc(source, destination, source, destination); });
+  wrap('blendFuncSeparate', writeBlendFunc);
+  const writeBlendEquation = (rgb, alpha) => {
+    const value = kept('blendEquation', () => ({ rgb: 0, alpha: 0 }));
+    value.rgb = rgb;
+    value.alpha = alpha;
+  };
+  wrap('blendEquation', mode => { writeBlendEquation(mode, mode); });
+  wrap('blendEquationSeparate', writeBlendEquation);
   wrap('depthMask', flag => { known.set('depthMask', Boolean(flag)); });
   // Generic (constant) vertex attribute values, as `getVertexAttrib(location,
   // CURRENT_VERTEX_ATTRIB)` answers them: typed by the setter that gave them.
-  wrap('vertexAttrib4f', (location, x, y, z, w) => {
-    known.set(`generic${location}`, Float32Array.of(x, y, z, w));
-  });
-  wrap('vertexAttribI4i', (location, x, y, z, w) => {
-    known.set(`generic${location}`, Int32Array.of(x, y, z, w));
-  });
-  wrap('vertexAttribI4ui', (location, x, y, z, w) => {
-    known.set(`generic${location}`, Uint32Array.of(x, y, z, w));
-  });
+  const writeGeneric = (Type, location, x, y, z, w) => {
+    const key = `generic${location}`;
+    let value = known.get(key);
+    if (!(value instanceof Type)) {
+      value = new Type(4);
+      known.set(key, value);
+    }
+    writeFour(value, x, y, z, w);
+  };
+  wrap('vertexAttrib4f', (location, x, y, z, w) => { writeGeneric(Float32Array, location, x, y, z, w); });
+  wrap('vertexAttribI4i', (location, x, y, z, w) => { writeGeneric(Int32Array, location, x, y, z, w); });
+  wrap('vertexAttribI4ui', (location, x, y, z, w) => { writeGeneric(Uint32Array, location, x, y, z, w); });
 
   const shadow = Object.freeze({
     /** @private Used by `primeGlState` only. */

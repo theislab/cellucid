@@ -12,13 +12,15 @@
  *   converted, so fetching and decoding overlap with conversion.
  * - **Exact conversions.** Values become float32 (expression, continuous
  *   fields), int32 (codes, indices) or exact numbers (64-bit pointers) with
- *   range checks, written straight into one output allocated once.
+ *   range checks, written straight into one output allocated once. This
+ *   thread's time converting is the read's (its activity's `spent`: what a
+ *   matrix pass prices its reader's intake by).
  *
  * @module data/anndata/values
  */
 
 import { HOST_LITTLE_ENDIAN } from '../../formats/io/byte-order.js';
-import { allocateTypedArray } from '../sparse-column-index.js';
+import { allocateTypedArray } from '../../utils/large-arrays.js';
 import { AnnDataFormatError, elementBytes } from './elements.js';
 
 /** Decoded bytes per slab. A scheduling choice, not a limit on what is read. */
@@ -29,7 +31,7 @@ export const SLAB_BYTES = 32 * 1024 * 1024;
  * Rows per slab of an array whose rows hold `rowElements` elements, aligned
  * down to whole chunk rows.
  */
-export function slabRows(array, rowElements) {
+function slabRows(array, rowElements) {
   const bytesPerRow = Math.max(1, rowElements * elementBytes(array));
   let rows = Math.max(1, Math.floor(SLAB_BYTES / bytesPerRow));
   const chunkRows = Number(array?.chunks?.[0]);
@@ -284,7 +286,7 @@ export function axisPositionWriter(bound) {
 }
 
 /** Write `values` as exact numbers (64-bit integers checked against the safe range). */
-export function writeExactNumbers(values, output, offset, label) {
+function writeExactNumbers(values, output, offset, label) {
   const length = values.length;
   if (is64BitIntegers(values)) {
     const words = wordsOf(values);
@@ -327,14 +329,16 @@ export async function readConvertedRange(array, start, end, OutputType, label, w
   for await (const { values, runs } of readRowsInStoreOrder(array, start, end, options)) {
     const rows = slabRowCount(runs);
     if (!values || values.length !== rows) throw lengthMismatch(label);
+    const convertedAt = performance.now();
     if (runs.rows === undefined && runs.count === 1) {
       write(values, output, runs.starts[0] - start, label);
-      continue;
+    } else {
+      // Rows in the store's order: converted together, then put in place.
+      const converted = allocateTypedArray(OutputType, rows, label);
+      write(values, converted, 0, label);
+      scatterRows(converted, 1, runs, output, start);
     }
-    // Rows in the store's order: converted together, then put in place.
-    const converted = allocateTypedArray(OutputType, rows, label);
-    write(values, converted, 0, label);
-    scatterRows(converted, 1, runs, output, start);
+    options.activity?.spent?.(performance.now() - convertedAt);
   }
   return output;
 }
@@ -374,7 +378,7 @@ function writeFloat64(values, output, offset) {
  * so does a view presenting such integers as float64 (a MuData modality's
  * column placed on the cells, `wideIntegers`).
  */
-export function exactIntegersNeedFloat64(array) {
+function exactIntegersNeedFloat64(array) {
   const kind = array?.dtype?.kind;
   return ((kind === 'int' || kind === 'uint') && array.dtype.bytes > 2) || array?.wideIntegers === true;
 }
@@ -419,7 +423,10 @@ export async function readIntegers(array, start, end, label, options = {}) {
 export async function readNumbers(array, start, end, label, options = {}) {
   const values = await array.read([[start, end]], options);
   if (!values || values.length !== end - start) throw lengthMismatch(label);
-  return asNumbers(values, label);
+  const convertedAt = performance.now();
+  const numbers = asNumbers(values, label);
+  options.activity?.spent?.(performance.now() - convertedAt);
+  return numbers;
 }
 
 /**

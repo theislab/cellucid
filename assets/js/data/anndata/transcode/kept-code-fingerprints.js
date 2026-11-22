@@ -11,19 +11,27 @@
  */
 export const KEPT_CODE_FINGERPRINTS = Object.freeze({
   /** Converted stores. */
-  store: '022c84750e748052',
+  store: '3d9a7d886d4fb713',
   /** Gene indexes. */
-  index: '131ff67c29dd46c1',
+  index: '8ba0b946dc4ba163',
   /** Files downloaded whole. */
-  download: 'be6a5890fab00d31',
+  download: '9d2d71d628635067',
   /** The downloaded parts of files. */
-  parts: '2c805f400aeb84cd',
+  parts: '11520c53b4e28609',
   /** Computed results, as they are laid out. */
-  computed: 'fd92f14a8e9482a6',
+  computed: '12a63be12d85dcad',
+  /** What the method highly-variable-genes computes. */
+  'compute:highly-variable-genes': 'e8204703c879c02d',
   /** What the method leiden computes. */
-  'compute:leiden': '5876fa6848b9d599',
+  'compute:leiden': 'ca901517f6fd262e',
   /** What the method neighbors computes. */
-  'compute:neighbors': 'ef16a758304a6df8',
+  'compute:neighbors': '842112a828aa6a4b',
+  /** What the method pca computes. */
+  'compute:pca': '0a665688bbcc5438',
+  /** What the method qc-flags computes. */
+  'compute:qc-flags': '64b3617f2f0f80a7',
+  /** What the method qc-metrics computes. */
+  'compute:qc-metrics': '9ec40a3bec5a496d',
   /** What the method umap computes. */
-  'compute:umap': '5184c8e9cc7178ae',
+  'compute:umap': 'f3794b321e738603',
 });

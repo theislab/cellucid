@@ -13,7 +13,7 @@
  * form) or as the model's lists in id order.
  *
  * The history's runtime state that is not a record is read through the
- * history object, each by one name (as the core, H1, provides them):
+ * history object, each by one name (as the history core provides them):
  * `pending()` ("Branch here" waiting for the next change, `{name, from}`),
  * `stale()` (the results stale at the step shown: `[{step, cause,
  * inputs}]`), `pausedChanges()` (while paused, what a move would ask about:
@@ -30,9 +30,8 @@
  * **Plans.** What a destructive operation would do is stated before it is
  * done, by the core's own dry runs, read from the history object:
  * `branchDeletePlan(branch, {withSubBranches})` (`{branches, steps,
- * first, last, results, kept_views, replays, absorbed_by, head}`),
- * `deletePlan(step)` (`{reapply, ms}`) and `turnUndoPlan(turn)`
- * (`{first, own, since, contiguous, otherBranches}`). Why a menu item
+ * first, last, results, kept_views, replays, absorbed_by, head}`) and
+ * `deletePlan(step)` (`{reapply, ms}`). Why a menu item
  * is not offered is pure, from the records and the history's own sentences:
  * {@link revertProblem}, {@link squashProblem} and
  * {@link groupRange}.
@@ -258,7 +257,7 @@ export function revertProblem(view, stepId, domainName) {
  * @param {string} to
  * @returns {{steps: object[], problem: string|null}}
  */
-export function stepRun(view, from, to) {
+function stepRun(view, from, to) {
   const first = view.step(from);
   const last = view.step(to);
   if (first === undefined || last === undefined || first.parent === null) {

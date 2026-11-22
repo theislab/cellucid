@@ -430,6 +430,7 @@ test('highlight OOM is report-once, pane-local, and recovers on a semantic gener
   );
 
   const proof = await page.evaluate(async () => {
+    const { keptViewConfig } = await import('/tests/browser/helpers/viewer-payloads.mjs');
     const viewer = window._cellucidViewer;
     const state = window._cellucidState;
     const ui = window._cellucidUi;
@@ -453,19 +454,7 @@ test('highlight OOM is report-once, pane-local, and recovers on a semantic gener
     viewer.setAdaptiveLOD(false);
     viewer.setForceLOD(0);
     viewer.setFrustumCulling(false);
-    const snapshot = ui.publishSnapshotView({
-      label: 'Highlight OOM later pane',
-      fieldKey: payload.fieldKey,
-      fieldKind: payload.fieldKind,
-      colors: payload.colors,
-      transparency: payload.transparency,
-      centroidPositions: payload.centroidPositions,
-      centroidColors: payload.centroidColors,
-      dimensionLevel: payload.dimensionLevel,
-      sourceViewId: 'live',
-      meta: { filtersText: payload.filtersText },
-      cameraState: viewer.getViewCameraState('live'),
-    });
+    const snapshot = ui.publishSnapshotView(keptViewConfig(payload, viewer, { label: 'Highlight OOM later pane' }));
     viewer.setHighlightRenderFailureHandler((error, viewId) => {
       reports.push({
         message: error.message,

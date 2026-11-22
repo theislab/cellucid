@@ -15,7 +15,7 @@
 
 import { getActions } from './index.js';
 import { ActionRefused } from './dispatcher.js';
-import { getNotificationCenter } from '../notification-center.js';
+import { notices } from '../../utils/notices.js';
 import { getOpeningProgress } from '../../data/opening-progress.js';
 import { isCancellation } from '../../utils/abort.js';
 import { failureDetails, failureSentence, isReported, sayFailure } from '../../utils/errors.js';
@@ -51,7 +51,7 @@ export function reportActionFailure(error, { failure = null, category = 'filter'
   if (!(error instanceof ActionRefused)) console.error(error);
   try {
     getOpeningProgress().untilNextOpening(
-      getNotificationCenter().error(sayDispatchFailure(error, failure), { category, ...failureDetails(error) })
+      notices.error(sayDispatchFailure(error, failure), { category, ...failureDetails(error) })
     );
   } catch (notificationError) {
     // A page being torn down has nowhere to say it; the console has it.

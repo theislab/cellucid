@@ -7,13 +7,14 @@
  * The form is the options schema's (`options/signature-options.js`): the
  * gene sets (`ui/components/gene-set-editor.js`), the pages, Run; scoring
  * and display under More options. Typing never runs: a change after a run
- * dims the result with "Stale · Run". Genes the dataset does not have are
- * left out of the score and named in the result ("2 not found").
+ * dims the result and its line says "Out of date". Genes the dataset does
+ * not have are left out of the score and named behind the result line's (i)
+ * ("2 not found").
  *
  * @module analysis-types/gene-signature-ui
  */
 
-import { PLACES, placePath } from '../../../ui/place-names.js';
+import { PLACES, placePath } from '../../../../words/place-names.js';
 import { formatCount, formatCountOf } from '../../../../utils/format-units.js';
 import { FormBasedAnalysisUI } from './base/form-based-analysis.js';
 import { isFiniteNumber } from '../../shared/number-utils.js';
@@ -40,7 +41,7 @@ import { createFieldGroups } from './field-groups.js';
 import { missingCategoryCode } from '../../../../data/categorical-storage-contract.js';
 import { fieldCategoryCss } from '../../../utils/category-state.js';
 import { failureDetails, sayFailure } from '../../../../utils/errors.js';
-import { RAW_VALUES, describeValues, isValuesRecord, transformWords } from '../../../../data/expression-transform.js';
+import { RAW_VALUES, describeValues, isValuesRecord } from '../../../../data/expression-transform.js';
 
 /** A category's group id in a result scored by a field ("Group by"). */
 const categoryGroupId = name => `category:${name}`;
@@ -95,15 +96,21 @@ export class GeneSignatureUI extends FormBasedAnalysisUI {
 
   /** The mapped matrix's values; UCell ranks within each cell, which they leave unchanged. @override */
   _valuesRead(options) {
-    if (options.method === 'ucell') return { transform: RAW_VALUES, note: 'Values: as stored (UCell ranks within each cell: normalizing and log1p change no rank)' };
+    if (options.method === 'ucell') {
+      return {
+        transform: RAW_VALUES,
+        note: {
+          text: 'Values: as stored',
+          detail: `As stored: UCell ranks the genes within each cell, and normalizing and log1p change no rank, whatever ${placePath(PLACES.dataMapping, PLACES.expressionValues)} says.`,
+        },
+      };
+    }
     return super._valuesRead(options);
   }
 
   /** Its values line, though it has no "Expression matrix" option (it reads the mapped one). @override */
-  _valuesNote(options) {
-    const read = this._valuesRead(options);
-    if (read === null) return null;
-    return read.note ?? `Values: ${transformWords(read.transform)} (${placePath(PLACES.dataMapping, PLACES.expressionValues)})`;
+  _showsValuesLine() {
+    return true;
   }
 
   _getTitle() {
@@ -401,35 +408,36 @@ export class GeneSignatureUI extends FormBasedAnalysisUI {
     return rendered;
   }
 
-  /** Chips above the plot: genes not found, constant genes, the shown set. */
+  /**
+   * What the result line says of a signature (`_showResultSummary`): the
+   * genes scored, in words of a known length that fit the narrowest panel,
+   * amber when a gene asked for is not in the dataset; behind its (i), the
+   * genes not found and those constant in every cell, each left out. Above
+   * the plot, the sets to show one by one when there are several.
+   */
   _renderResultHeader(result) {
     const container = this._resultContainer;
     container.querySelector(':scope > .analysis-result-header')?.remove();
-    const header = document.createElement('div');
-    header.className = 'analysis-result-header';
-    // Chips sit in one wrapping row, each its own width.
-    const chips = document.createElement('div');
-    chips.className = 'analysis-result-chips';
     const { raw } = result;
     const notFound = [
       ...raw.sets.flatMap(set => set.unmatched),
       ...raw.unscored.flatMap(set => set.unmatched)
     ];
-    if (notFound.length > 0) {
-      const chip = document.createElement('span');
-      chip.className = 'analysis-chip analysis-chip-warning';
-      chip.textContent = `${formatCount(notFound.length)} not found`;
-      chip.title = `Not in this dataset, left out of the score: ${notFound.join(', ')}`;
-      chips.appendChild(chip);
-    }
     const constant = raw.sets.flatMap(set => set.constantGenes);
-    if (constant.length > 0) {
-      const chip = document.createElement('span');
-      chip.className = 'analysis-chip';
-      chip.textContent = `${formatCount(constant.length)} constant`;
-      chip.title = `The same in every cell, so without a z-score; left out: ${constant.join(', ')}`;
-      chips.appendChild(chip);
-    }
+    const facts = [];
+    if (notFound.length > 0) facts.push({ label: `${formatCount(notFound.length)} not found`, value: `Not in this dataset, left out of the score: ${notFound.join(', ')}.` });
+    if (constant.length > 0) facts.push({ label: `${formatCount(constant.length)} constant`, value: `The same in every cell, so without a z-score; left out: ${constant.join(', ')}.` });
+    const scored = raw.sets.reduce((sum, set) => sum + set.genes.length, 0);
+    this._showResultSummary({
+      text: `${formatCountOf(scored, 'gene')} · ${formatCountOf(raw.sets.length, 'set')}`,
+      tone: notFound.length > 0 ? 'warning' : 'muted',
+      facts,
+    });
+    const header = document.createElement('div');
+    header.className = 'analysis-result-header';
+    // The sets, one button each, in one wrapping row.
+    const sets = document.createElement('div');
+    sets.className = 'analysis-result-sets';
     if (raw.sets.length > 1 && this._options?.layout === 'each') {
       raw.sets.forEach((set, index) => {
         const button = document.createElement('button');
@@ -443,17 +451,17 @@ export class GeneSignatureUI extends FormBasedAnalysisUI {
           this._recordPersonChange('view', { view: { set: set.name } });
           this._trackInteractiveTask(this._redrawForDisplay(), 'Gene signature set');
         });
-        chips.appendChild(button);
+        sets.appendChild(button);
       });
     }
-    if (chips.childElementCount > 0) header.appendChild(chips);
+    if (sets.childElementCount > 0) header.appendChild(sets);
     if (header.childElementCount > 0) container.prepend(header);
   }
 
   _renderModalStats(container) {
     const pageData = this._lastResult?.data;
     if (!pageData || pageData.length === 0) {
-      container.innerHTML = '<p class="empty-state">Statistics not available</p>';
+      container.replaceChildren();
       return;
     }
     renderSummaryStats(container, pageData, 'Signature score');
@@ -504,9 +512,6 @@ export class GeneSignatureUI extends FormBasedAnalysisUI {
         section.appendChild(controls);
       }
       container.appendChild(section);
-    }
-    if (container.childElementCount === 0) {
-      container.innerHTML = '<p class="empty-state">No annotations available</p>';
     }
   }
 
@@ -647,7 +652,7 @@ export class GeneSignatureUI extends FormBasedAnalysisUI {
    * reads the result (`describeResult`).
    * @override
    */
-  _resultTable(result, top) {
+  _resultTable(result, top, { withheld }) {
     const sets = result?.raw?.sets ?? [];
     const rows = [];
     for (const set of sets) {
@@ -663,7 +668,7 @@ export class GeneSignatureUI extends FormBasedAnalysisUI {
       columns: ['gene_set', result?.raw?.groupBy === null ? 'page' : 'group', 'cells_scored', 'mean_score', 'median_score'],
       rows: rows.slice(0, top),
       total: rows.length,
-      about: this._resultAbout(result)
+      about: this._resultAbout(result, withheld)
     };
   }
 
@@ -674,7 +679,7 @@ export class GeneSignatureUI extends FormBasedAnalysisUI {
    * the pages share cells), so a reader can say whether a difference between
    * pages holds, not only compare means.
    */
-  _resultAbout(result) {
+  _resultAbout(result, withheld) {
     const raw = result?.raw;
     if (!raw) return null;
     const testsOf = set => {
@@ -695,7 +700,7 @@ export class GeneSignatureUI extends FormBasedAnalysisUI {
       group_by: raw.groupBy === null ? 'pages (the highlight pages chosen)' : raw.groupBy,
       values: raw.method === 'ucell'
         ? 'as stored: UCell ranks the genes within each cell, which library-size scaling and log1p leave unchanged'
-        : describeValues(raw.values, { counts: raw.counts }),
+        : describeValues(raw.values, { counts: raw.counts, withheld }),
       sets: raw.sets.map(set => ({
         name: String(set.name),
         genes: set.genes.length,

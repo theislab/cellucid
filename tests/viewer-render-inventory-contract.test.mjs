@@ -1,33 +1,14 @@
+/**
+ * The viewer's render inventory keeps one stable record per view, written in
+ * place each frame; retiring it lets go of everything dataset-sized it held.
+ * That a frame makes nothing is `render-hot-path-allocation-contract`'s.
+ */
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 
 import {
   retireRenderViewRecord,
 } from '../assets/js/rendering/viewer.js';
-
-test('viewer render inventory uses stable live and weak snapshot records', async () => {
-  const viewerSource = await readFile(
-    new URL(
-      '../assets/js/rendering/viewer.js',
-      import.meta.url,
-    ),
-    'utf8',
-  );
-  assert.match(
-    viewerSource,
-    /const _liveRenderViewRecord = \{/,
-  );
-  assert.match(
-    viewerSource,
-    /const _snapshotRenderViewRecordPool = new WeakMap\(\)/,
-  );
-  assert.doesNotMatch(
-    viewerSource,
-    /_renderAllViews\.push\(\s*\{/,
-    'the hot render inventory must not allocate one descriptor literal per view per frame',
-  );
-});
 
 test('stable live render record releases every dataset-sized reference at terminal retirement', () => {
   const colors = new Uint8Array(4_000_000);

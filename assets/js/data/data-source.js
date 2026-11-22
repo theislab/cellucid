@@ -11,7 +11,7 @@ import {
 } from './metadata-load-contract.js';
 import { compareCodePoints } from './data-mapping.js';
 import { parseMappingEmbeddingPath } from './data-mapping-candidates.js';
-import { StateValidator } from '../app/utils/state-validator.js';
+import { validateFieldKey } from './field-key.js';
 import { getTransferLog } from './transfer-log.js';
 import {
   BYTE_SOURCE_FAILURES,
@@ -31,8 +31,8 @@ import { ResponseClock } from '../formats/io/link.js';
 import { realmHosts, retryAfterMilliseconds } from '../formats/io/hosts.js';
 import { isObjectRecord, requireObjectKeys } from '../utils/exact-record.js';
 import { formatCountOf } from '../utils/format-units.js';
-import { publicLink } from './sources/link-credentials.js';
-import { textWithPublicLinks } from './sources/link-text.js';
+import { publicLink } from '../formats/io/link-credentials.js';
+import { textWithPublicLinks } from '../formats/io/link-text.js';
 import { throwIfAborted } from '../utils/abort.js';
 
 /**
@@ -463,24 +463,7 @@ export const DataSourceErrorCode = {
   // for a re-export, the other says the export is fine and the browser is not.
   TOO_LARGE: 'TOO_LARGE',
   VALIDATION_ERROR: 'VALIDATION_ERROR',
-  UNSUPPORTED: 'UNSUPPORTED',
-  // An AnnData object none of whose obsm arrays can be plotted. The message
-  // lists what obsm holds and why each entry was not used.
-  NO_PLOTTABLE_EMBEDDING: 'NO_PLOTTABLE_EMBEDDING'
-};
-
-/**
- * User-friendly error messages
- */
-export const ERROR_MESSAGES = {
-  [DataSourceErrorCode.NOT_FOUND]: 'Dataset not found. Check that the directory exists.',
-  [DataSourceErrorCode.FILE_NOT_FOUND]: 'Dataset file not found.',
-  [DataSourceErrorCode.INVALID_FORMAT]: 'Invalid dataset format.',
-  [DataSourceErrorCode.PERMISSION_DENIED]: 'Cannot access directory. Please grant permission.',
-  [DataSourceErrorCode.NETWORK_ERROR]: 'Failed to load dataset. Check your connection.',
-  [DataSourceErrorCode.TOO_LARGE]: 'Dataset is larger than Cellucid opens in a browser.',
-  [DataSourceErrorCode.VALIDATION_ERROR]: 'Dataset validation failed.',
-  [DataSourceErrorCode.UNSUPPORTED]: 'This operation is not supported.'
+  UNSUPPORTED: 'UNSUPPORTED'
 };
 
 /** Error details with the links they name (`input`, `url`) in public form. */
@@ -497,7 +480,7 @@ function publicDetails(details) {
  * Custom error class for data source operations.
  *
  * A failure names a link by its public form (`textWithPublicLinks`,
- * `sources/link-text.js`) in its message and in `details.input` and
+ * `formats/io/link-text.js`) in its message and in `details.input` and
  * `details.url`: what is shown and logged never holds a link's access key,
  * whichever site raised it.
  */
@@ -516,19 +499,12 @@ export class DataSourceError extends Error {
     this.details = publicDetails(details);
   }
 
-  /**
-   * Get a user-friendly error message
-   * @returns {string}
-   */
-  getUserMessage() {
-    return ERROR_MESSAGES[this.code] || this.message;
-  }
 }
 
 /**
  * A failure whose message is written for the person who asked for the data:
  * it says what is wrong with *their* data and what to do (a link that names
- * two files, a file with nothing to plot, an AnnData file too old to read).
+ * two files, a file with no cells, an AnnData file too old to read).
  * It is shown as it is, never replaced by a generic cause. The mark is a
  * detail, so it survives the AnnData reader worker's error serialization.
  *
@@ -942,7 +918,7 @@ function validateIdentityStats(stats, sourceType) {
 
 function requireDisplayIdentity(value, label, sourceType) {
   try {
-    StateValidator.validateFieldKey(value);
+    validateFieldKey(value);
   } catch (error) {
     throw invalidDatasetIdentity(
       `${label} ${JSON.stringify(value)} cannot be displayed exactly: ${error.message}`,
@@ -984,6 +960,10 @@ function validateEmbeddingSource(source, dimension, label, sourceType) {
  *   an item of that dimension;
  * - `default_dimension` is a key of `defaults`.
  *
+ * A dataset that stores no embedding (it opens with nothing drawn) has
+ * exactly `{items: {}, defaults: {}, default_dimension: null}`: the same
+ * rules, over no item.
+ *
  * @param {unknown} embeddings
  * @param {string} [sourceType]
  */
@@ -996,11 +976,8 @@ function validateIdentityEmbeddings(embeddings, sourceType) {
     sourceType
   );
   const items = embeddings.items;
-  if (!isObjectRecord(items) || Object.keys(items).length === 0) {
-    throw invalidDatasetIdentity(
-      'embeddings.items must be a non-empty object',
-      sourceType
-    );
+  if (!isObjectRecord(items)) {
+    throw invalidDatasetIdentity('embeddings.items must be an object', sourceType);
   }
   const dimensions = [];
   let previous = null;
@@ -1074,6 +1051,16 @@ function validateIdentityEmbeddings(embeddings, sourceType) {
         { value: id }
       );
     }
+  }
+  if (expectedSlots.length === 0) {
+    if (embeddings.default_dimension !== null) {
+      throw invalidDatasetIdentity(
+        'embeddings.default_dimension must be null when the dataset has no embedding',
+        sourceType,
+        { value: embeddings.default_dimension }
+      );
+    }
+    return;
   }
   if (
     !Number.isSafeInteger(embeddings.default_dimension) ||
@@ -1335,7 +1322,7 @@ export function validateDatasetSummary(summary, sourceType) {
  *
  * Optional:
  * - `isAvailable(): Promise<boolean>`, `hasDataset(datasetId)`, `refresh()`,
- *   `requiresManualReconnect()`, `onDeactivate()`.
+ *   `onDeactivate()`.
  * - `getAnnDataSource(datasetId)` -- the `AnnDataFileSource` a wrapper
  *   source reads `datasetId` from (`anndata-provider.js`).
  * - `getStateDescriptor(datasetId)` -- the default view a catalog names for a

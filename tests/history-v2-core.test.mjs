@@ -18,6 +18,7 @@ import { createHistory } from '../assets/js/app/history/history.js';
 import { validateHistory } from '../assets/js/app/history/model.js';
 import { mappingWith, mapParams, replayPlanOf } from '../assets/js/app/history/replay.js';
 import { pathTo, valuesAt } from '../assets/js/app/history/tree.js';
+import { turnUndoPlan } from '../assets/js/app/history/turns.js';
 import { CATEGORY_FIELD, CATEGORY_LABEL } from '../assets/js/app/actions/definitions/params.js';
 import { schemaProblem } from '../assets/js/app/actions/schema.js';
 import { plainSentence } from '../assets/js/app/actions/targets/names.js';
@@ -307,6 +308,19 @@ test('squash refuses a run another branch starts inside, naming it and how far a
   void s2;
 });
 
+test('squash refuses a run that cuts a group, naming it; inside one group or over whole groups it squashes', async () => {
+  const { history, act, step } = await makePage();
+  const s1 = await step('a.set', { v: 1 });
+  const s2 = await step('b.inc');
+  const s3 = await step('b.inc');
+  await act('history.group.create', { from: s2.id, to: s3.id, name: 'QC' });
+  await assert.rejects(act('history.squash', { from: s1.id, to: s2.id }),
+    error => error.code === 'cuts-group' && /QC/.test(error.message));
+  await act('history.squash', { from: s1.id, to: s3.id });
+  assert.equal(history.active.groups.size, 0, 'a group the squash covers goes with it');
+  valid(history);
+});
+
 test('clear, keep the state: a branch "Fresh start" with one squashed step from the dataset as opened; every branch stays', async () => {
   const { page, history, act, step } = await makePage();
   await step('a.set', { v: 4 });
@@ -453,7 +467,7 @@ test('undo a turn others interleaved with: only its own steps go (to Recently de
   await step('a.set', { v: 2 }, agent);
   await step('b.inc');
   await step('c.derive', {}, agent);
-  const plan = history.turnUndoPlan('turn-4');
+  const plan = turnUndoPlan(history.active, 'turn-4');
   assert.deepEqual([plan.contiguous, plan.own.length, plan.since], [false, 2, 3]);
   const result = await act('history.turn.undo', { turn: 'turn-4', only_own: true });
   assert.equal(result.removed, 2);

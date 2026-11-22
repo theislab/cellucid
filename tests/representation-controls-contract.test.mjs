@@ -19,6 +19,8 @@ import {
   representationOptionTitle,
 } from '../assets/js/app/ui/modules/representation-controls.js';
 import { representationOptionText } from '../assets/js/data/representation-names.js';
+import { noDatasetOpenTo } from '../assets/js/words/no-dataset.js';
+import { noEmbeddingTo } from '../assets/js/app/compute/no-embedding.js';
 
 function createDeferred() {
   let reject;
@@ -147,10 +149,11 @@ function captureNotifications(t) {
   return events;
 }
 
-function createState({ layoutKey = 'X_umap_2d', representations = REPRESENTATIONS } = {}) {
+function createState({ layoutKey = 'X_umap_2d', representations = REPRESENTATIONS, pointCount = 40 } = {}) {
   const listeners = new Map();
   const calls = [];
   const state = {
+    pointCount,
     activeViewId: 'snap_1',
     layouts: new Map([['live', 'X_umap_3d'], ['snap_1', layoutKey]]),
     representations,
@@ -460,6 +463,36 @@ test('keys 1, 2 and 3 step through a dimension and say where they are in the cyc
     'No 1D embedding is on. Turn one on in Session › Data mapping.',
     { category: 'dimension', duration: 2200 },
   ]]);
+});
+
+test('with no dataset, or no embedding on, the keys and the actions say which, in the positions rule\'s words', async t => {
+  const { dom } = installDom(t);
+  const events = captureNotifications(t);
+  const cases = [
+    { pointCount: 0, representations: [], message: noDatasetOpenTo('switch dimensions') },
+    { pointCount: 40, representations: [], message: noEmbeddingTo('switch dimensions') },
+  ];
+  for (const { pointCount, representations, message } of cases) {
+    const { calls, state } = createState({ pointCount, representations });
+    const controls = initRepresentationControls({
+      state,
+      viewer: VIEWER,
+      dom,
+      callbacks: { viewLabel: () => null, onViewBadgesMaybeChanged() {} },
+    });
+    t.after(() => controls.destroy());
+    events.length = 0;
+    await controls.cycle(2);
+    assert.deepEqual(events, [['info', message, { category: 'dimension', duration: 2200 }]]);
+    for (const type of ['view.embedding.default', 'view.embedding.cycle']) {
+      await assert.rejects(getActions().dispatch(type, { view: 'View 1', dimension: 2 }), {
+        name: 'ActionRefused', code: 'unavailable', message,
+      });
+    }
+    assert.deepEqual(calls, [], 'nothing reached the state');
+    // The next case provides the same actions.
+    await controls.destroy();
+  }
 });
 
 test('the picker follows every representation change and mapping change', t => {

@@ -1,122 +1,115 @@
+/**
+ * A frame of the viewer allocates nothing on its hot path
+ * (`rendering/README.md`): per-cell and per-pane data live in typed arrays and
+ * records owned by the viewer's generation, and a frame writes into them.
+ *
+ * Held here by what a script can see made: every typed array, buffer, view and
+ * array an array's own method makes while a frame runs, across the frames a
+ * person sees (one pane and a grid with a kept view, 3-D and 2-D, orbit and
+ * free-fly, levels of detail and culling, centroids and highlights), with the
+ * camera moving so every frame draws. An array or object literal is made
+ * where no script can see it, so it is not counted: those are held by the
+ * folder's rule and by review (`helpers/arrays-made.mjs`).
+ */
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 
-function extractSourceRange(source, startMarker, endMarker) {
-  const start = source.indexOf(startMarker);
-  const end = source.indexOf(endMarker, start + startMarker.length);
-  assert.notEqual(start, -1, `missing source marker: ${startMarker}`);
-  assert.notEqual(end, -1, `missing source marker: ${endMarker}`);
-  return source.slice(start, end);
+import { viewerInNode } from './helpers/viewer-in-node.mjs';
+
+/**
+ * Every array made by `frames` frames whose camera steps along one path,
+ * drawn a second time: the first time over the path builds the stores, the
+ * trees, the draw orders and the scratch the culled ranges grow to
+ * (`point-store-segments.js` grows its scratch as needed and reuses it), so
+ * the second is the steady state a person orbiting a dataset sees.
+ */
+function steadyFrames(harness, frames = 24) {
+  const { viewer } = harness;
+  viewer.start();
+  for (let index = 0; index < 4; index++) harness.frame();
+  const start = viewer.getCameraState();
+  const step = index => {
+    const state = viewer.getCameraState();
+    if (state.navigationMode === 'free') {
+      state.freefly.yaw = start.freefly.yaw + 0.02 * (index + 1);
+    } else {
+      state.orbit.theta = start.orbit.theta + 0.02 * (index + 1);
+    }
+    viewer.setCameraState(state);
+  };
+  for (let index = 0; index < frames; index++) {
+    step(index);
+    harness.frame();
+  }
+  viewer.setCameraState(start);
+  harness.frame();
+  return harness.framesMake(frames, step);
 }
 
-test('default-grid rendering owns immutable plane descriptors outside the per-pane hot path', async () => {
-  const source = await readFile(
-    new URL('../assets/js/rendering/viewer.js', import.meta.url),
-    'utf8',
-  );
-  const drawGridSource = extractSourceRange(
-    source,
-    'function drawGrid()',
-    '// Smoothstep helper for smooth transitions',
-  );
+const SCENES = {
+  'one 3-D pane': harness => { harness.publishCells(4000, 3); },
+  'one 2-D pane': harness => { harness.publishCells(4000, 2); },
+  'free-fly': harness => {
+    harness.publishCells(4000, 3);
+    harness.viewer.setNavigationMode('free');
+  },
+  'a grid of the live view and a kept view, with centroids': harness => {
+    harness.publishCells(4000, 3);
+    harness.publishCentroids(8);
+    harness.viewer.setShowCentroidPoints(true, 'live');
+    harness.keepView();
+    harness.viewer.setViewLayout('grid', 'live');
+  },
+  'levels of detail and culling': harness => {
+    harness.publishCells(40_000, 3);
+    harness.viewer.setFrustumCulling(true);
+    harness.viewer.setAdaptiveLOD(true);
+  },
+  'a highlight': harness => {
+    harness.publishCells(4000, 3);
+    harness.highlightEvery(7);
+  },
+};
 
-  assert.match(
-    source,
-    /const gridPlaneDescriptors = Object\.freeze\(\[/,
-    'grid plane descriptors must be allocated once with the viewer generation',
-  );
-  assert.doesNotMatch(
-    drawGridSource,
-    /\bconst\s+viewDir\s*=\s*\[/,
-    'drawGrid must not allocate a direction array for every pane and frame',
-  );
-  assert.doesNotMatch(
-    drawGridSource,
-    /\bconst\s+planes\s*=\s*\[/,
-    'drawGrid must not allocate plane objects and normals for every pane and frame',
-  );
-  assert.match(drawGridSource, /\bviewDirX\b/);
-  assert.match(drawGridSource, /\bviewDirY\b/);
-  assert.match(drawGridSource, /\bviewDirZ\b/);
-});
+for (const [scene, setUp] of Object.entries(SCENES)) {
+  test(`a steady frame makes no array: ${scene}`, async t => {
+    const harness = await viewerInNode(t);
+    setUp(harness);
+    assert.deepEqual(steadyFrames(harness), {});
+    // The scene drew what it was set up with, and reported no error.
+    assert.ok(harness.context.draws.length > 0);
+    assert.deepEqual(harness.reported, []);
+    if (scene === 'a highlight') assert.ok(harness.viewer.getHighlightedCount() > 0);
+  });
+}
 
-test('custom snapshot fog derives scalar bounds while the render hot path stays allocation-free', async () => {
-  const source = await readFile(
-    new URL(
-      '../assets/js/rendering/high-perf-renderer.js',
-      import.meta.url,
-    ),
-    'utf8',
-  );
-  const fogScalarSource = extractSourceRange(
-    source,
-    '_writeFogRange(cameraPosition, overrideBounds, target)',
-    '/**\n   * Return one pane',
-  );
-  const autoFogSource = extractSourceRange(
-    source,
-    'autoComputeFogRange(cameraPosition, overrideBounds = null)',
-    '/**\n   * Extract frustum planes',
-  );
-
-  assert.doesNotMatch(
-    fogScalarSource,
-    /\bsphere\s*=\s*\{/,
-    'custom snapshot fog must not allocate a sphere object per pane and frame',
-  );
-  assert.doesNotMatch(
-    fogScalarSource,
-    /\bcenter\s*:\s*\[/,
-    'custom snapshot fog must not allocate a center array per pane and frame',
-  );
-  for (const scalar of ['centerX', 'centerY', 'centerZ', 'radius']) {
-    assert.match(
-      fogScalarSource,
-      new RegExp(`\\b${scalar}\\b`),
-      `fog derivation must retain scalar ${scalar} ownership`,
-    );
-  }
-  assert.match(
-    autoFogSource,
-    /this\._writeFogRange\(\s*cameraPosition,\s*overrideBounds,\s*this\s*\)/,
-  );
-  assert.doesNotMatch(
-    autoFogSource,
-    /Object\.freeze|\bnew\s+|\{\s*fogNear\s*:|\[\s*this\.fogNear/,
-    'per-pane automatic fog must write directly into renderer-owned scalars',
-  );
-  assert.doesNotMatch(
-    fogScalarSource,
-    /requireNumericVector|requireFiniteNumber|Object\.freeze/,
-    'trusted render inputs must not be revalidated or allocated per pane',
-  );
-});
-
-test('canvas sizing returns one generation-owned view instead of a per-frame tuple', async () => {
-  const source = await readFile(
-    new URL('../assets/js/rendering/gl-utils.js', import.meta.url),
-    'utf8',
-  );
-  const trackerSource = extractSourceRange(
-    source,
-    'export function createCanvasResizeObserver(canvas, onChange = null)',
-    'export function normalizePositions(positions, dimension = 3)',
-  );
-
-  assert.match(
-    trackerSource,
-    /const cachedSizeView = Object\.freeze\(\{/,
-    'the tracker must own one stable read-only size view',
-  );
-  assert.match(
-    trackerSource,
-    /return cachedSizeView;/,
-    'render-loop reads must reuse the generation-owned size view',
-  );
-  assert.doesNotMatch(
-    trackerSource,
-    /return\s*\[\s*cachedWidth\s*,\s*cachedHeight\s*\]/,
-    'getSize must not allocate a fresh tuple at frame cadence',
-  );
+test('canvas sizing returns one generation-owned view instead of a per-frame tuple', async t => {
+  const { createCanvasResizeObserver } = await import('../assets/js/rendering/gl-utils.js');
+  const saved = { window: globalThis.window, ResizeObserver: globalThis.ResizeObserver };
+  let resized = null;
+  globalThis.window = {
+    devicePixelRatio: 2,
+    matchMedia: () => ({ addEventListener() {}, removeEventListener() {} }),
+  };
+  globalThis.ResizeObserver = class {
+    constructor(callback) { resized = callback; }
+    observe() {}
+    disconnect() {}
+  };
+  t.after(() => Object.assign(globalThis, saved));
+  let rect = { left: 0, top: 0, right: 300, bottom: 200 };
+  const canvas = { clientWidth: 300, clientHeight: 200, width: 0, height: 0, getBoundingClientRect: () => rect };
+  const tracker = createCanvasResizeObserver(canvas);
+  const first = tracker.getSize();
+  assert.ok(Object.isFrozen(first), 'the size view is read-only');
+  assert.deepEqual({ ...first }, { cssHeight: 200, cssWidth: 300, height: 400, width: 600 });
+  assert.equal(tracker.getSize(), first, 'a frame reads the same view, not a new tuple');
+  // A resize updates the one view in place; the drawing buffer follows on the next read.
+  rect = { left: 0, top: 0, right: 320, bottom: 180 };
+  resized([{ contentRect: { width: 320, height: 180 } }]);
+  const after = tracker.getSize();
+  assert.equal(after, first);
+  assert.deepEqual({ ...after }, { cssHeight: 180, cssWidth: 320, height: 360, width: 640 });
+  assert.deepEqual([canvas.width, canvas.height], [640, 360]);
+  tracker.disconnect();
 });

@@ -1,5 +1,5 @@
 /**
- * `revealSidebar` opens the sidebar for a control outside it that leads to
+ * `revealInSidebar` opens the sidebar for a control outside it that leads to
  * one inside it (Data mapping's way to its checklist, a gene sample's way to
  * Genes read for), from the first frame on.
  *
@@ -15,7 +15,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 
-import { revealInSidebar, revealSidebar } from '../assets/js/app/ui/modules/sidebar-controls.js';
+import { revealInSidebar } from '../assets/js/app/ui/modules/sidebar-controls.js';
 
 function fakeDocument({ peek, hidden }) {
   const stored = new Map();
@@ -54,7 +54,7 @@ function fakeDocument({ peek, hidden }) {
 
 test('before the sidebar controls are wired, a phone panel starts open instead of as its peek bar', () => {
   const { documentOwner, stored, clicks } = fakeDocument({ peek: true, hidden: false });
-  revealSidebar(documentOwner);
+  revealInSidebar(documentOwner, () => {});
   assert.equal('phoneSheet' in documentOwner.documentElement.dataset, false);
   // Kept for the tab, as opening it from the bar is.
   assert.equal(stored.get('cellucid:phone-sheet'), 'open');
@@ -64,15 +64,15 @@ test('before the sidebar controls are wired, a phone panel starts open instead o
 test('once wired, a closed sidebar opens through its toggle, and an open one is left alone', async () => {
   const closed = fakeDocument({ peek: false, hidden: true });
   let resolved = false;
-  const shown = revealSidebar(closed.documentOwner).then(() => { resolved = true; });
+  const shown = revealInSidebar(closed.documentOwner, () => {}).then(() => { resolved = true; });
   assert.deepEqual(closed.clicks, ['sidebar-toggle']);
   assert.equal(closed.stored.size, 0);
   // A second reveal while the first waits shares it: one toggle press.
-  void revealSidebar(closed.documentOwner);
+  void revealInSidebar(closed.documentOwner, () => {});
   assert.deepEqual(closed.clicks, ['sidebar-toggle']);
 
   const open = fakeDocument({ peek: false, hidden: false });
-  await revealSidebar(open.documentOwner);
+  await revealInSidebar(open.documentOwner, () => {});
   assert.deepEqual(open.clicks, []);
 
   // The reveal resolves only once the sidebar is shown (until then it is
@@ -89,7 +89,6 @@ test('every way into the sidebar opens it first and its sections after, through 
   for (const file of ['ui/modules/data-mapping-controls.js', 'ui/modules/gene-read-control.js', 'ui/onboarding/keyboard-shortcuts.js']) {
     const source = await readFile(new URL(`../assets/js/app/${file}`, import.meta.url), 'utf8');
     assert.match(source, /revealInSidebar\(ownerDocument, /, file);
-    assert.doesNotMatch(source, /revealSidebar\(/, `${file} opens nothing before the sidebar is shown`);
     assert.doesNotMatch(source, /getElementById\('sidebar-toggle'\)\?\.click\(\)/, file);
   }
 });

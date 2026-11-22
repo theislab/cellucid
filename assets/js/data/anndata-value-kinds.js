@@ -9,7 +9,7 @@
  * @module data/anndata-value-kinds
  */
 
-import { allocateTypedArray } from './sparse-column-index.js';
+import { allocateTypedArray } from '../utils/large-arrays.js';
 
 /**
  * Kinds admitted where values are coordinates (embeddings). A boolean is
@@ -55,6 +55,22 @@ export function decodeAnnDataBoolean(value, errorMessage) {
   if (numeric === 1) return true;
   if (numeric === 0) return false;
   throw new Error(errorMessage);
+}
+
+/**
+ * Values as the flags a boolean column stores, one byte each: 1 where a
+ * value is true (truthy), 0 elsewhere. A loop: `Uint8Array.from` with a
+ * mapping function calls it once a value, the most of what storing a
+ * flag column of every cell takes (measured: 40_decisions_compute.md).
+ *
+ * @param {ArrayLike<unknown>} values
+ * @param {string} [label] - What the flags are, for a refused allocation
+ * @returns {Uint8Array}
+ */
+export function booleanFlags(values, label = 'Boolean flags') {
+  const flags = allocateTypedArray(Uint8Array, values.length, label);
+  for (let i = 0; i < values.length; i++) flags[i] = values[i] ? 1 : 0;
+  return flags;
 }
 
 /** A boolean column's flag for a cell without a value (`decodeAnnDataBooleanFlags`). */

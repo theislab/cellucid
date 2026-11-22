@@ -143,6 +143,7 @@ test('cinematic-camera destroy cancels and fences DOM and list-frame owners', ()
       }
     }, undefined, null);
     const retainedSaveListener = dom.saveBtn.listeners('click')[0];
+    const [retainedDatasetListener] = datasetListeners;
     const [[frameId, retainedFrame]] = frames;
     viewerCalls.length = 0;
 
@@ -167,7 +168,7 @@ test('cinematic-camera destroy cancels and fences DOM and list-frame owners', ()
     navigationCalls.length = 0;
     retainedSaveListener();
     retainedFrame(16);
-    camera.resetCameraPath();
+    retainedDatasetListener();
     camera.startAutoplay();
 
     assert.deepEqual(viewerCalls, []);

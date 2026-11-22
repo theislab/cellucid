@@ -190,7 +190,12 @@ test('a cell near the camera is drawn whole at the cap, picked and in the figure
 
   await test.step('every shader quality draws and picks a cell near the camera whole', async () => {
     await dispatch(page, 'camera.set', { view, camera: await cameraOnTheLine(page, 1) });
-    for (const quality of ['full', 'sculpted', 'light', 'ultralight']) {
+    // The menu offers exactly the qualities the viewer draws, the default first.
+    const offered = await page.locator('#hp-shader-quality option').evaluateAll(options => options.map(option => option.value));
+    const accepted = await page.evaluate(async () => [...(await import('/assets/js/rendering/shader-quality.js')).SHADER_QUALITIES]);
+    expect(offered).toEqual(accepted);
+    expect(offered[0]).toBe('full');
+    for (const quality of offered) {
       await dispatch(page, 'setting.set', { setting: 'hp-shader-quality', value: quality });
       const frame = await screen(page);
       // A disc covers pi/4 of its square; Ultra-light draws the square.

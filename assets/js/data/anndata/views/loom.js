@@ -29,8 +29,9 @@
  * assumed: a file whose column attributes have as many rows as the matrix
  * (loomR's orientation) is read without transposing. A file without a
  * two-dimensional `/matrix` breaks the format (`AnnDataFormatError`, said
- * in the Loom format's terms); one with no embedding is refused with what
- * to do (`noEmbeddingRefusal`).
+ * in the Loom format's terms); one with no embedding opens with an empty
+ * `obsm`, and the opening says where a Loom file keeps one
+ * (`embeddingHintOf`).
  *
  * @module data/anndata/views/loom
  */
@@ -38,7 +39,7 @@
 import { isArrayNode, isGroup, numericDtype, stringDtype } from '../../../formats/store.js';
 import { AnnDataFormatError, attributeValue, elementBytes } from '../elements.js';
 import { SLAB_BYTES, axisPositionWriter, readConvertedRange, readNumbers } from '../values.js';
-import { LayoutRefusal, noEmbeddingRefusal } from './refusal.js';
+import { LayoutRefusal } from './refusal.js';
 import { isClusteringColumn } from '../transcode/tables.js';
 import {
   computedArray,
@@ -51,10 +52,10 @@ import {
   viewGroup,
 } from './view-nodes.js';
 import { sharedOnce } from '../../../utils/abort.js';
-import { allocateTypedArray, copyTypedArray } from '../../sparse-column-index.js';
+import { allocateTypedArray, copyTypedArray } from '../../../utils/large-arrays.js';
 
 /** How the AnnData reader names a Loom file in messages. */
-export const LOOM_FORMAT = Object.freeze({ storage: 'HDF5', file: 'Loom' });
+const LOOM_FORMAT = Object.freeze({ storage: 'HDF5', file: 'Loom' });
 
 const OBS_INDEX_KEYS = Object.freeze(['CellID', 'obs_names', 'cell_names']);
 const VAR_INDEX_KEYS = Object.freeze(['Gene', 'var_names', 'gene_names', 'Accession']);
@@ -79,7 +80,7 @@ const STACK_PATTERNS = Object.freeze([
  * (`loomView`), not read as some other format and refused for that one's
  * parts.
  */
-export function isLoomRoot(root) {
+function isLoomRoot(root) {
   if (!isGroup(root) || attributeValue(root, 'encoding-type') !== undefined) return false;
   return isGroup(root.get('col_attrs')) || isGroup(root.get('row_attrs'));
 }
@@ -465,13 +466,6 @@ export function loomView(root, { name }) {
       obsm.set(key, () => stackedArray(joinPath('/obsm', key), [memberArray(embeddingsX, field), memberArray(embeddingsY, other)]));
     }
   }
-  if (obsm.size === 0) {
-    throw noEmbeddingRefusal(
-      `${name} is a Loom file that`,
-      'A Loom file keeps an embedding as cell attributes (an n × 2 X_umap, or _X and _Y); this one has none.'
-    );
-  }
-
   // var: the index and every other one-value-per-gene attribute.
   const varIndexKey = VAR_INDEX_KEYS.find(key => rowAttrs.get(key)?.shape.length === 1 && rowAttrs.get(key).dtype.kind === 'string') ?? null;
   const varColumns = new Map();
@@ -533,7 +527,7 @@ export function loomView(root, { name }) {
  * shape and type, so a Loom file's tree is read whole (its objects are few
  * and flat; only a graph's three arrays could wait).
  */
-export const LOOM_OPENING_PATHS = Object.freeze(['']);
+const LOOM_OPENING_PATHS = Object.freeze(['']);
 
 /** The Loom entry of `LAYOUT_VIEWS`. */
 export const LOOM_VIEW = Object.freeze({

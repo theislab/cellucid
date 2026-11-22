@@ -39,14 +39,14 @@
  */
 
 import { formatCells, formatCountOf, formatCompactCount } from '../../../../utils/format-units.js';
-import { createDomId } from '../../../ui/components/dom-id.js';
+import { createDomId } from '../../../utils/dom-id.js';
 import { createInfoTip } from '../../../ui/components/controls.js';
 import { StyleManager } from '../../../../utils/style-manager.js';
 import { expandPagesWithDerived } from '../../shared/page-derivation-utils.js';
 import { deriveRestOfColor } from '../../shared/color-utils.js';
 import { getPageColor } from '../../core/plugin-contract.js';
 import { isPlainRecord, requireExactKeys } from '../../../../utils/exact-record.js';
-import { PLACES } from '../../../ui/place-names.js';
+import { PLACES } from '../../../../words/place-names.js';
 import { isHexColor } from '../../../../utils/hex-color.js';
 
 /** What the Dynamic chip does: its hover title and part of its accessible name. */
@@ -941,37 +941,11 @@ export class PageSelectorComponent {
   }
 
   /**
-   * Set selected page IDs (switches to manual mode if dynamic mode is supported)
-   * @param {string[]} pageIds
-   */
-  setSelectedPages(pageIds) {
-    const pages = this._getPages();
-    const nextSelection = this._requireSelection(
-      pageIds,
-      pages,
-      'Selected pages'
-    );
-    if (this.supportsDynamicMode && pageIds.length > 0) {
-      this._isDynamicMode = false;
-    }
-    this._selectedPages = nextSelection;
-    this.render();
-  }
-
-  /**
    * Check if currently in dynamic mode
    * @returns {boolean}
    */
   isDynamicMode() {
     return this._isDynamicMode;
-  }
-
-  /**
-   * Get current page mode
-   * @returns {'dynamic'|'manual'}
-   */
-  getMode() {
-    return this._isDynamicMode ? PAGE_MODE.DYNAMIC : PAGE_MODE.MANUAL;
   }
 
   /**
@@ -989,37 +963,6 @@ export class PageSelectorComponent {
     const shouldBeDynamic = mode === PAGE_MODE.DYNAMIC;
     if (this._isDynamicMode !== shouldBeDynamic) {
       this._setDynamicModeInternal(shouldBeDynamic);
-    }
-  }
-
-  /**
-   * Select all base pages (not derived, matching button behavior)
-   * Switches to manual mode if dynamic mode is supported
-   */
-  selectAll() {
-    if (this.supportsDynamicMode) {
-      this._isDynamicMode = false;
-    }
-    const pages = this._getPages();
-    this._selectedPages = new Set(this._getSelectionCandidates(pages));
-    this.render();
-    this._notifySelectionChange();
-    if (this.supportsDynamicMode) {
-      this._notifyModeChange();
-    }
-  }
-
-  /**
-   * Deselect all pages
-   * Switches to dynamic mode if supported, otherwise clears selection
-   */
-  deselectAll() {
-    this._selectedPages.clear();
-    if (this.supportsDynamicMode) {
-      this._setDynamicModeInternal(true);
-    } else {
-      this.render();
-      this._notifySelectionChange();
     }
   }
 
@@ -1103,20 +1046,6 @@ export class PageSelectorComponent {
       if (this.supportsDynamicMode) {
         this._notifyModeChange();
       }
-    }
-  }
-
-  /**
-   * Set a new label
-   * @param {string} label
-   */
-  setLabel(label) {
-    if (typeof label !== 'string' || label.length === 0 || label.endsWith(':')) {
-      throw new TypeError('Page selector label must be non-empty text without a trailing colon');
-    }
-    this.label = label;
-    if (this._labelEl) {
-      this._labelEl.textContent = label;
     }
   }
 

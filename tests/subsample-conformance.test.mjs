@@ -18,12 +18,10 @@ import {
   allocate,
   countFromFraction,
   countFromShare,
+  createSubsampleCache,
   priorityOrder,
   rankOf,
   requireSubsampleSpec,
-  subsampleBlocks,
-  subsampleSpatial,
-  subsampleStratified,
   subsampleUniform,
 } from '../assets/js/data/subsample.js';
 import {
@@ -39,15 +37,15 @@ const FIXTURE = JSON.parse(FIXTURE_BYTES.toString('utf8'));
 function run(item) {
   switch (item.method) {
     case 'uniform': return subsampleUniform(item.nObs, item.k, item.seed);
-    case 'blocks': return subsampleBlocks(item.nObs, item.k, item.seed, item.blockSize);
+    case 'blocks': return createSubsampleCache().blocks(item.nObs, item.k, item.seed, item.blockSize);
     case 'stratified':
       // A null code is NaN: no category.
-      return subsampleStratified(Float64Array.from(item.codes, code => (code === null ? Number.NaN : code)), item.nCategories, item.k, item.seed, {
+      return createSubsampleCache().stratified(null, Float64Array.from(item.codes, code => (code === null ? Number.NaN : code)), item.nCategories, item.k, item.seed, {
         allocation: item.allocation,
         minPerCategory: item.minPerCategory,
       });
     case 'spatial':
-      return subsampleSpatial(Float32Array.from(item.coordinates, value => (value === null ? Number.NaN : Number(value))),
+      return createSubsampleCache().spatial(null, Float32Array.from(item.coordinates, value => (value === null ? Number.NaN : Number(value))),
         item.dimensions, item.k, item.seed, { gridSize: item.gridSize });
     default: throw new Error(`unknown method ${item.method}`);
   }
@@ -111,11 +109,11 @@ test('the first m cells of a priority order are the subsample of size m (uniform
     for (const seed of [0, 11, 0xffffffff]) {
       const k = 3000;
       const spec = requireSubsampleSpec({ method, nObs: 5000, k, seed, ...extra });
-      const kept = method === 'uniform' ? subsampleUniform(5000, k, seed) : subsampleBlocks(5000, k, seed, 37);
+      const kept = method === 'uniform' ? subsampleUniform(5000, k, seed) : createSubsampleCache().blocks(5000, k, seed, 37);
       const order = priorityOrder(spec, kept);
       assert.deepEqual(Array.from(order).sort((a, b) => a - b), Array.from(kept));
       for (const m of [1, 36, 37, 38, 999, 2999]) {
-        const smaller = method === 'uniform' ? subsampleUniform(5000, m, seed) : subsampleBlocks(5000, m, seed, 37);
+        const smaller = method === 'uniform' ? subsampleUniform(5000, m, seed) : createSubsampleCache().blocks(5000, m, seed, 37);
         assert.deepEqual(Array.from(order.subarray(0, m)).sort((a, b) => a - b), Array.from(smaller), `${method} seed ${seed} m ${m}`);
       }
     }
@@ -142,7 +140,7 @@ test('uniform and blocks are nested: a smaller subsample is inside a larger one 
     }
     previous = null;
     for (const k of [3, 50, 600, 4999]) {
-      const kept = new Set(subsampleBlocks(5000, k, seed, 37));
+      const kept = new Set(createSubsampleCache().blocks(5000, k, seed, 37));
       if (previous !== null) for (const p of previous) assert.ok(kept.has(p));
       previous = kept;
     }
@@ -155,17 +153,17 @@ test('every method keeps exactly k ascending cells, and every cell from k = n on
   for (const k of [1, 2, 350, 699]) {
     for (const kept of [
       subsampleUniform(700, k, 3),
-      subsampleBlocks(700, k, 3, 13),
-      subsampleStratified(codes, 5, k, 3, { allocation: 'balanced' }),
-      subsampleStratified(codes, 5, k, 3, { allocation: 'proportional' }),
-      subsampleSpatial(coordinates, 2, k, 3, { gridSize: 6 }),
+      createSubsampleCache().blocks(700, k, 3, 13),
+      createSubsampleCache().stratified(null, codes, 5, k, 3, { allocation: 'balanced' }),
+      createSubsampleCache().stratified(null, codes, 5, k, 3, { allocation: 'proportional' }),
+      createSubsampleCache().spatial(null, coordinates, 2, k, 3, { gridSize: 6 }),
     ]) {
       assert.equal(kept.length, k);
       for (let i = 1; i < kept.length; i++) assert.ok(kept[i] > kept[i - 1]);
     }
   }
   assert.equal(subsampleUniform(700, 700, 1), null);
-  assert.equal(subsampleBlocks(700, 900, 1, 4), null);
+  assert.equal(createSubsampleCache().blocks(700, 900, 1, 4), null);
 });
 
 test('allocations are exact and within every stratum', () => {
@@ -185,8 +183,8 @@ test('requests outside the specification are refused', () => {
   assert.throws(() => subsampleUniform(10, 3, 2 ** 32), /seed/);
   assert.throws(() => countFromFraction(0, 10), /fraction/);
   assert.throws(() => countFromFraction(1.5, 10), /fraction/);
-  assert.throws(() => subsampleStratified(Int32Array.from([0, 1, 5]), 3, 1, 0), /outside/);
-  assert.throws(() => subsampleStratified(Int32Array.from([0, 1, 2, 0]), 3, 2, 0, { minPerCategory: 1 }), /cannot hold/);
+  assert.throws(() => createSubsampleCache().stratified(null, Int32Array.from([0, 1, 5]), 3, 1, 0), /outside/);
+  assert.throws(() => createSubsampleCache().stratified(null, Int32Array.from([0, 1, 2, 0]), 3, 2, 0, { minPerCategory: 1 }), /cannot hold/);
   assert.throws(() => requireSubsampleSpec({ method: 'uniform', nObs: 10, k: 10, seed: 0 }), /no subsample/);
   assert.throws(() => requireSubsampleSpec({ method: 'blocks', nObs: 10, k: 3, seed: 0 }), /blockSize/);
   assert.throws(() => requireSubsampleSpec({ method: 'uniform', nObs: 10, k: 3, seed: 0, extra: 1 }), /no 'extra'/);

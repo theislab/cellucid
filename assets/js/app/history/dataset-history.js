@@ -40,8 +40,8 @@ import { createHistory } from './history.js';
 import { createValuePool } from './value-pool.js';
 import { readReplayPlan } from './replay.js';
 import {
-  collectSavedStates, createAutosave, keepAsSavedState, keepSavedStatesWhenSpaceIsLow, listSavedStates, onSavedStatesChange,
-  openSavedState, poolStorage, removeSavedStates, renameSavedState, savedStatesStorage,
+  collectSavedStates, createAutosave, keepAsSavedState, listSavedStates, onSavedStatesChange,
+  openSavedState, poolStorage, removeSavedStates, renameSavedState,
 } from './autosave.js';
 import { defaultHistoryStore } from './autosave-store.js';
 import { historySettings, offDomainsOf, onHistorySettingsChange } from './history-settings.js';
@@ -51,16 +51,16 @@ import { NO_PAGE_CHROME } from '../session/history-file.js';
 import { appStamp } from '../session/app-stamp.js';
 import { pageVersion } from '../utils/page-version.js';
 import { getActionCatalog } from '../actions/index.js';
-import { PLACES, placePath } from '../ui/place-names.js';
+import { PLACES, placePath } from '../../words/place-names.js';
 import { registerResidentHolder, residencyBudgetBytes, setWorkingSet } from '../../data/memory-budget.js';
 import { afterWelcome } from '../../utils/startup-sequence.js';
-import { NO_DATASET_OPEN, noDatasetOpenTo } from '../ui/no-dataset.js';
+import { NO_DATASET_OPEN, noDatasetOpenTo } from '../../words/no-dataset.js';
 
 /**
  * @param {{
  *   dispatcher: ReturnType<typeof import('../actions/dispatcher.js').createActionDispatcher>,
  *   domains: ReturnType<typeof import('../actions/domains.js').createDomainRegistry>,
- *   notifications: {show: Function, warning: Function},
+ *   notifications: import('../../utils/notices.js').NoticeCards,
  *   header: () => Promise<object>,
  *   loadSavedHistory: (open: () => Promise<object>, options: {label: string}) => Promise<void>,
  *   openSavedState: (id: string, options?: {heavy?: Function|null, signal?: AbortSignal|null}) => Promise<{opened: boolean, problem: string|null, code: string|null}>,
@@ -511,8 +511,6 @@ export function createDatasetHistories({
         }
       },
       subscribe: listener => onSavedStatesChange(listener),
-      storage: () => savedStatesStorage(),
-      keepWhenSpaceIsLow: () => keepSavedStatesWhenSpaceIsLow(),
     }),
     destroy() {
       stopSettings();

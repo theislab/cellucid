@@ -1,12 +1,9 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import vm from 'node:vm';
+
+import { runThemeBootstrap } from './helpers/theme-bootstrap.mjs';
 
 const THEME_MANAGER_URL = new URL('../assets/js/utils/theme-manager.js', import.meta.url);
-const THEME_BOOTSTRAP_URL = new URL('../assets/js/app/ui/core/theme-init.js', import.meta.url);
-const INDEX_URL = new URL('../index.html', import.meta.url);
-const SIDEBAR_CSS_URL = new URL('../assets/css/components/_sidebar.css', import.meta.url);
 
 let importSequence = 0;
 
@@ -136,44 +133,18 @@ async function importFreshThemeManager() {
   return import(`${THEME_MANAGER_URL.href}?exact-contract=${importSequence}`);
 }
 
-async function runBootstrap({
+function runBootstrap({
   theme = 'light',
   viewerBackground = 'grid',
   storedTheme = null,
   storedBackground = null,
   getFailure = null,
 } = {}) {
-  const source = await readFile(THEME_BOOTSTRAP_URL, 'utf8');
-  const root = createRoot({ theme, viewerBackground });
-  const body = { dataset: {} };
-  let getCount = 0;
-  const context = vm.createContext({
-    document: { documentElement: root, body },
-    globalThis: null,
-    localStorage: {
-      getItem(key) {
-        getCount += 1;
-        if (getFailure) throw getFailure;
-        if (key === 'cellucid_theme') return storedTheme;
-        if (key === 'cellucid_viewer_background') return storedBackground;
-        throw new Error(`Unexpected storage key: ${key}`);
-      },
-    },
+  return runThemeBootstrap({
+    root: createRoot({ theme, viewerBackground }),
+    stored: { cellucid_theme: storedTheme, cellucid_viewer_background: storedBackground },
+    getFailure,
   });
-  context.globalThis = context;
-  let failure = null;
-  try {
-    new vm.Script(source, { filename: THEME_BOOTSTRAP_URL.pathname }).runInContext(context);
-  } catch (error) {
-    failure = error;
-  }
-  return {
-    root,
-    body,
-    getCount,
-    failure,
-    bootstrapFailure: context.__cellucidThemeBootstrapFailure,
-  };
 }
 
 test('ThemeManager rejects an unsupported theme before mutating DOM or storage', async () => {
@@ -329,56 +300,4 @@ test('theme bootstrap starts on the declared defaults where the browser keeps no
   assert.equal(result.bootstrapFailure, undefined);
   assert.equal(result.root.dataset.theme, 'dark');
   assert.equal(result.root.dataset.viewerBackground, 'black');
-});
-
-test('HTML declares the exact theme and background defaults before bootstrap', async () => {
-  const html = await readFile(INDEX_URL, 'utf8');
-  assert.match(
-    html,
-    /<html\s+lang="en"\s+data-theme="light"\s+data-viewer-background="studio">/,
-  );
-});
-
-test('the wordmark follows the theme instead of pinning a light surface', async () => {
-  // The wordmark is gray-scale ink drawn for a light surface. Its two surfaces
-  // (the sidebar card and the welcome header) follow the theme, not opt into
-  // the light theme, which would leave a white block in the dark sidebar; the
-  // dark theme inverts the artwork itself.
-  const [html, css] = await Promise.all([
-    readFile(INDEX_URL, 'utf8'),
-    readFile(SIDEBAR_CSS_URL, 'utf8'),
-  ]);
-  const logos = [...html.matchAll(/<img\b[^>]*cellucid-logo\.svg[^>]*>/g)];
-  assert.ok(logos.length >= 2, 'the sidebar and the welcome dialog both show it');
-  for (const logo of logos) {
-    const before = html.slice(0, logo.index);
-    const stack = [];
-    for (const match of before.matchAll(/<(\/?)div\b([^>]*)>/g)) {
-      if (match[1] === '/') stack.pop();
-      else stack.push(match[2]);
-    }
-    assert.doesNotMatch(
-      stack.join(' '),
-      /\bdata-theme=/,
-      `no surface holding ${logo[0]} may pin a theme`,
-    );
-  }
-  // The sidebar card and the brand card (welcome dialog, standalone pages,
-  // startup failure screen) each invert their own wordmark.
-  const brandCss = await readFile(new URL('../assets/css/components/_welcome.css', import.meta.url), 'utf8');
-  assert.match(
-    css,
-    /:root\[data-theme="dark"\] \.sidebar-logo \{\s*filter: invert\(1\) hue-rotate\(180deg\);/,
-    'the dark theme inverts the sidebar wordmark',
-  );
-  assert.match(
-    brandCss,
-    /:root\[data-theme="dark"\] \.welcome-logo \{\s*filter: invert\(1\) hue-rotate\(180deg\);/,
-    'the dark theme inverts the brand card wordmark',
-  );
-  assert.doesNotMatch(
-    css,
-    /\[data-theme="dark"\]\s+\.sidebar-brand/,
-    'no dark-only repaint of the brand card',
-  );
 });

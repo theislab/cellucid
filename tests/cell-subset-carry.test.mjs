@@ -15,6 +15,7 @@ import { createDataState } from '../assets/js/app/state/core/data-state.js';
 import { createDimensionManager } from '../assets/js/data/dimension-manager.js';
 import { createCellIdentity } from '../assets/js/data/cell-identity.js';
 import { captureCarried, describeCarried, restoreCarried, takeInNewCells } from '../assets/js/app/cell-subset-carry.js';
+import { sceneOf as liveScene } from './helpers/scene.mjs';
 
 const N = 60;
 
@@ -42,7 +43,7 @@ async function sceneOf(kept, openOrder = null, fieldsOf = () => []) {
   state.initVarData({ fields: [] });
   manager.setViewLayout('live', 'X_umap');
   const identity = createCellIdentity({ nObs: N, kept: Uint32Array.from(kept), openOrder: openOrder === null ? null : Uint32Array.from(openOrder) });
-  state.initScene(manager.getResidentPositions('X_umap'), { fields: fieldsOf(identity.toOriginal(Uint32Array.from({ length: n }, (_, i) => i))) });
+  state.initScene(liveScene(state, manager.getResidentPositions('X_umap')), { fields: fieldsOf(identity.toOriginal(Uint32Array.from({ length: n }, (_, i) => i))) });
   state.setCellIdentity(identity);
   for (let index = 0; index < state.obsData.fields.length; index++) await state.ensureFieldLoaded(index);
   return state;

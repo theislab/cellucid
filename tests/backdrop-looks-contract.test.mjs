@@ -1,27 +1,28 @@
 /**
  * The backdrop looks: their table, the data-derived tints,
- * the readability band, and the idle-cost rules the renderer must keep.
+ * the readability band, the contact shadow's window, and the idle-cost rules
+ * the renderer must keep.
  *
- * Every assertion is about produced numbers or the source text of the GL
- * owner, never about a function merely running.
+ * Every assertion is about produced numbers or what the GL owner asks of
+ * the viewer, never about a function merely running.
  */
 
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 
 import {
   BACKDROP_LOOKS,
+  BACKDROP_LOOK_FADE_SECONDS,
   BACKDROP_LOOK_IDS,
-  DARK_BAND_MAX_LSTAR,
-  LIGHT_BAND_MIN_LSTAR,
+  SHADOW_FADE_BAND,
   extractDominantColors,
   linearLuminance,
-  lstarOfSrgb,
-  resolveShadowWindow,
   shapeBackdropTint,
 } from '../assets/js/rendering/backdrops/backdrop-looks.js';
 import { BACKDROP_LOOK_PROGRAMS } from '../assets/js/rendering/backdrops/backdrop-look-shaders.js';
+import { prefersReducedMotion } from '../assets/js/utils/reduced-motion.js';
+import { createBackdropLookRenderer } from '../assets/js/rendering/backdrops/backdrop-look-renderer.js';
+import { resolveStudioPaneGeometry } from '../assets/js/rendering/studio-backdrop.js';
 import { LOOK_VIEWER_BACKGROUNDS } from '../assets/js/rendering/viewer-backgrounds.js';
 import { getCategoryColor } from '../assets/js/data/palettes.js';
 import {
@@ -29,7 +30,16 @@ import {
   resolveBackdropLookPlacement,
 } from '../assets/js/app/ui/modules/figure-export/components/backdrop-look-export.js';
 
-const read = (relativePath) => readFile(new URL(`../${relativePath}`, import.meta.url), 'utf8');
+/** Large areas of a dark look stay at or below this CIE L*, those of a light look at or above the other. */
+const DARK_BAND_MAX_LSTAR = 24;
+const LIGHT_BAND_MIN_LSTAR = 86;
+
+/** CIE L* of an sRGB 0..1 triple. */
+function lstarOfSrgb(rgb) {
+  const linear = rgb.map(c => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+  const y = linearLuminance(linear);
+  return y > 0.008856 ? 116 * Math.cbrt(y) - 16 : 903.3 * y;
+}
 
 test('six looks: three families, each with a light and a dark twin', () => {
   assert.deepEqual([...BACKDROP_LOOK_IDS].sort(), [...LOOK_VIEWER_BACKGROUNDS].sort());
@@ -89,15 +99,6 @@ test('a tint keeps its hue at unit luminance, whatever the data color', () => {
   for (const c of grey) assert.ok(Math.abs(c - 1) < 1e-6);
 });
 
-test('the shadow window covers the data and its cast shadow', () => {
-  const geometry = { flat: false, stageX: 0.2, stageZ: -0.1, centerY: 0, extentX: 1, extentY: 0.8, extentZ: 0.6, floorY: -0.92 };
-  const window = resolveShadowWindow(geometry);
-  assert.equal(window.centerU, 0.2);
-  assert.ok(window.halfSize > 1.25 + 0.35);
-  const flat = resolveShadowWindow({ ...geometry, flat: true });
-  assert.equal(flat.centerV, 0);
-});
-
 test('every draw program declares the uniforms the renderer binds', () => {
   for (const key of ['draw:nebula', 'draw:atelier', 'draw:abyss', 'draw:aurora']) {
     const fs = BACKDROP_LOOK_PROGRAMS[key].fs;
@@ -148,21 +149,273 @@ test('a figure draws the look only on the viewer\'s own paper', () => {
   assert.equal(figureDrawsBackdropLook(look, { viewerPaper: true }, { backdrop: { look: null } }), false);
 });
 
-test('the scene redraws while a look fades and never for its tints or its bakes alone', async () => {
-  const viewer = await read('assets/js/rendering/viewer.js');
-  // A look's fade changes the base layer under the highlights, so it is one of
-  // the causes the pulse's kept base is redrawn for (pulse-layer-cache.js).
-  const sceneWide = viewer.slice(viewer.indexOf('function baseLayerAnimationActive()'));
-  assert.match(sceneWide.slice(0, sceneWide.indexOf('\n  }\n')), /backdropLooks\.frameCause\(\) !== null/);
-  const renderer = await read('assets/js/rendering/backdrops/backdrop-look-renderer.js');
-  const frameCause = renderer.slice(renderer.indexOf('function frameCause()'));
-  const body = frameCause.slice(0, frameCause.indexOf('\n  }\n'));
-  assert.match(body, /'backdrop-fade'/);
-  assert.doesNotMatch(body, /tint/);
-  // Only the family on screen keeps its bake; leaving the looks releases all.
-  assert.match(renderer, /evictFamiliesExcept\(family\);/);
-  assert.match(renderer, /evictFamiliesExcept\(null\);/);
-  // A change of the reduced-motion setting is honored at once.
-  assert.match(renderer, /const stopReducedMotionWatch = onReducedMotionChange\(onReducedMotion\);/);
-  assert.match(renderer, /stopReducedMotionWatch\(\);/);
+/**
+ * The person's reduced-motion preference as the platform states it
+ * (`utils/reduced-motion.js` reads `matchMedia`): `set` changes it and
+ * announces the change, as the system setting does; `listeners` says who
+ * still listens.
+ */
+function reducedMotionMedia() {
+  const listeners = new Set();
+  const media = {
+    matches: false,
+    addEventListener: (type, listener) => { if (type === 'change') listeners.add(listener); },
+    removeEventListener: (type, listener) => { if (type === 'change') listeners.delete(listener); },
+  };
+  return {
+    media,
+    listeners,
+    set(reduced) {
+      media.matches = reduced;
+      for (const listener of [...listeners]) listener({ matches: reduced });
+    },
+  };
+}
+
+/** A pane of `source`'s cells as the viewer hands it to `draw` (`viewer.js`). */
+function paneOf(bounds, dimensionLevel) {
+  return {
+    viewId: 'live', invMvp: new Float32Array(16), mvp: new Float32Array(16), projection: new Float32Array(16),
+    eye: new Float32Array(3), pixelRatio: 1, glowCenterX: 0, viewportWidth: 1, viewportHeight: 1,
+    planar: dimensionLevel < 3 ? 1 : 0, geometry: resolveStudioPaneGeometry(bounds, dimensionLevel, {}),
+  };
+}
+
+test('a look asks for frames while it fades in and for none for its tints or its pane bakes; only the family on screen keeps what it holds', async () => {
+  const preference = reducedMotionMedia();
+  const platformMatchMedia = Object.getOwnPropertyDescriptor(globalThis, 'matchMedia');
+  globalThis.matchMedia = () => preference.media;
+  // Cells of three colors on a cube: the data the tints and Atelier's contact shadow are baked from.
+  const cells = 64;
+  const positions = Float32Array.from({ length: cells * 3 }, (_, i) => ((i * 37) % 19) / 9.5 - 1);
+  const colors = new Uint8Array(cells * 4);
+  for (let cell = 0; cell < cells; cell++) colors.set(cell % 3 === 0 ? [255, 153, 0, 255] : cell % 3 === 1 ? [0, 183, 131, 255] : [173, 80, 224, 255], cell * 4);
+  const source = { positions, dimension: 3, visibility: new Float32Array(cells).fill(1), colors, generation: 1 };
+  const asked = { frames: 0, ambient: 0 };
+  /** Wakes a wait below: whatever lands asks the viewer for one frame. */
+  let landed = () => {};
+  const renderer = createBackdropLookRenderer(quietGl(), {
+    invalidate: () => { asked.frames++; landed(); },
+    requestFrame: () => { asked.ambient++; },
+    prefersReducedMotion,
+    readViewSource: () => source,
+  });
+  const listening = preference.listeners.size;
+  const until = async (done) => {
+    while (!done()) await new Promise(resolve => { landed = resolve; });
+  };
+  const diagnostics = () => renderer.getDiagnostics();
+  try {
+    assert.equal(listening, 1, 'the renderer listens for a change of the reduced-motion setting');
+
+    // Nothing is drawn of a look until its bake lands, so nothing fades and no frame is owed meanwhile.
+    renderer.setLook('atelier');
+    assert.equal(renderer.frameCause(), null, 'a look baking owes no frame');
+    renderer.advance(1);
+    assert.equal(diagnostics().opacity, 0, 'a look does not fade in before its bake lands');
+    await renderer.whenReady();
+    assert.ok(asked.frames > 0, 'the bake landing asks for a frame');
+    // Then it fades in over BACKDROP_LOOK_FADE_SECONDS, owing every frame of the fade and none after it.
+    const step = BACKDROP_LOOK_FADE_SECONDS / 2;
+    assert.equal(renderer.frameCause(), 'backdrop-fade');
+    renderer.advance(step);
+    assert.equal(diagnostics().opacity, 0.5);
+    assert.equal(renderer.frameCause(), 'backdrop-fade');
+    renderer.advance(step);
+    assert.equal(diagnostics().opacity, 1);
+    assert.equal(renderer.frameCause(), null, 'a look faded in owes no frame');
+
+    // A pane's tints and Atelier's contact shadow are baked from its cells in idle slices: each landing asks for
+    // one frame (the tints apply at once, with no crossfade), and none of them makes the look owe frames.
+    const before = asked.frames;
+    const pane = paneOf({ min: [-1, -1, -1], max: [1, 1, 1] }, 3);
+    renderer.draw(pane);
+    assert.equal(renderer.frameCause(), null);
+    const defaultTints = renderer.getExportState('live').tints;
+    await until(() => renderer.getExportState('live').shadow !== null && renderer.getExportState('live').tints !== defaultTints);
+    assert.notDeepEqual(renderer.getExportState('live').tints, defaultTints, 'the tints are the cells\' colors');
+    assert.equal(renderer.frameCause(), null, 'a landed tint or shadow owes no frame of its own');
+    assert.ok(asked.frames > before);
+    assert.equal(asked.ambient, 0, 'no frame is asked for without ambient motion');
+
+    // Another family: Atelier's bake is let go with the pane's contact shadow maps, and the next look bakes and
+    // fades in.
+    assert.ok(diagnostics().textureBytes > 0, 'the contact shadow is held while Atelier is on screen');
+    renderer.setLook('abyss');
+    assert.equal(diagnostics().families.atelier.ready, false, 'the family off screen keeps no bake');
+    assert.equal(diagnostics().textureBytes, 0, 'nor the pane\'s shadow maps');
+    assert.equal(renderer.getExportState('live').shadow, null);
+    await renderer.whenReady();
+    assert.equal(renderer.frameCause(), 'backdrop-fade');
+    renderer.advance(BACKDROP_LOOK_FADE_SECONDS);
+    assert.equal(renderer.frameCause(), null);
+    // Its twin shares the bake: it appears at once, with nothing baked again and nothing to fade.
+    const bakes = diagnostics().jobHistory.filter(job => job.name === 'bake abyss').length;
+    renderer.setLook('abyss-dark');
+    assert.equal(diagnostics().opacity, 1);
+    assert.equal(renderer.frameCause(), null);
+    assert.equal(diagnostics().jobsQueued, 0);
+    assert.equal(diagnostics().jobHistory.filter(job => job.name === 'bake abyss').length, bakes);
+
+    // The reduced-motion setting turned on while a look fades: the look is shown whole at once, owing no frame.
+    // Abyss's sky and its motes' vertex buffer are let go with its family: their bytes are no longer held.
+    const abyssBytes = diagnostics().families.abyss.bytes;
+    const motesBytes = diagnostics().families.abyss.motesBytes;
+    const withAbyss = diagnostics().textureBytes;
+    assert.ok(abyssBytes > 0);
+    assert.ok(motesBytes > 0, 'the motes hold a vertex buffer');
+    assert.equal(withAbyss, abyssBytes + motesBytes, 'Abyss holds its sky, its tile and its motes, and nothing else is held');
+    renderer.setLook('aurora');
+    assert.equal(diagnostics().families.abyss.ready, false);
+    assert.equal(diagnostics().textureBytes, withAbyss - abyssBytes - motesBytes);
+    await renderer.whenReady();
+    assert.equal(renderer.frameCause(), 'backdrop-fade');
+    const beforeReduced = asked.frames;
+    preference.set(true);
+    assert.equal(diagnostics().opacity, 1);
+    assert.equal(renderer.frameCause(), null);
+    assert.equal(asked.frames, beforeReduced + 1, 'the change asks for the one frame that shows it');
+    // And a look chosen under it appears in the first frame drawn once its bake lands.
+    renderer.setLook('nebula');
+    await renderer.whenReady();
+    renderer.advance(1 / 240);
+    assert.equal(diagnostics().opacity, 1);
+    assert.equal(renderer.frameCause(), null);
+
+    // No look on screen: everything every look held is let go.
+    const nebulaBytes = diagnostics().families.nebula.bytes;
+    assert.ok(nebulaBytes > 0);
+    assert.equal(diagnostics().textureBytes, nebulaBytes);
+    renderer.setLook(null);
+    assert.ok(Object.values(diagnostics().families).every(family => family.ready === false));
+    assert.equal(diagnostics().textureBytes, 0, 'leaving the looks holds nothing');
+
+    // Atelier again bakes the pane's shadow again from its cells; the shadow map goes with its pane.
+    renderer.setLook('atelier');
+    await renderer.whenReady();
+    renderer.draw(pane);
+    await until(() => renderer.getExportState('live').shadow !== null);
+    assert.ok(diagnostics().textureBytes > 0);
+    renderer.forgetView('live');
+    assert.equal(diagnostics().textureBytes, 0, 'the shadow map goes with its pane');
+  } finally {
+    renderer.dispose();
+    preference.set(false);
+    if (platformMatchMedia === undefined) delete globalThis.matchMedia;
+    else Object.defineProperty(globalThis, 'matchMedia', platformMatchMedia);
+  }
+  assert.equal(preference.listeners.size, listening - 1, 'a disposed renderer stops listening');
+});
+
+/**
+ * A WebGL2 context that draws nothing: each constant is a number of its own,
+ * each call answers as a working context does (programs link with no
+ * uniforms, a fence has passed), so the renderer runs its CPU bakes in Node.
+ */
+function quietGl() {
+  const constants = new Map();
+  const answers = {
+    getExtension: () => null,
+    getParameter: name => {
+      if (name === gl.ALIASED_POINT_SIZE_RANGE) return [1, 64];
+      if (name === gl.VIEWPORT || name === gl.SCISSOR_BOX) return [0, 0, 1, 1];
+      if (name === gl.COLOR_WRITEMASK) return [true, true, true, true];
+      if (name === gl.COLOR_CLEAR_VALUE) return [0, 0, 0, 0];
+      return 0;
+    },
+    getProgramParameter: (_program, name) => (name === gl.ACTIVE_UNIFORMS ? 0 : true),
+    getShaderParameter: () => true,
+    clientWaitSync: () => gl.ALREADY_SIGNALED,
+    isEnabled: () => false,
+    getVertexAttrib: () => new Float32Array(4),
+  };
+  const own = {};
+  const gl = new Proxy(own, {
+    get(object, key) {
+      if (key in object) return object[key];
+      if (typeof key !== 'string') return undefined;
+      if (/^[A-Z0-9_]+$/.test(key)) {
+        if (!constants.has(key)) constants.set(key, 0x1000 + constants.size);
+        return constants.get(key);
+      }
+      return answers[key] ?? (() => ({}));
+    },
+    set(object, key, value) {
+      object[key] = value;
+      return true;
+    },
+  });
+  return gl;
+}
+
+/**
+ * The Atelier contact shadow a pane of these cells bakes (`bakeShadow`): its
+ * export state's map and window, and the geometry it was baked for.
+ */
+async function bakedShadow({ positions, dimension, visibility, bounds, dimensionLevel }) {
+  const source = { positions, dimension, visibility, colors: null, generation: 1 };
+  /** Wakes the wait below: the renderer asks for a frame whenever a bake lands. */
+  let landed = () => {};
+  const renderer = createBackdropLookRenderer(quietGl(), {
+    invalidate: () => landed(), requestFrame() {}, prefersReducedMotion: () => true, readViewSource: () => source,
+  });
+  try {
+    renderer.setLook('atelier');
+    const pane = paneOf(bounds, dimensionLevel);
+    const { geometry } = pane;
+    // A draw queues the pane's bakes, which run in idle slices, each asking for a frame as it lands.
+    renderer.draw(pane);
+    for (;;) {
+      const shadow = renderer.getExportState('live')?.shadow ?? null;
+      if (shadow !== null) return { shadow, geometry };
+      await new Promise(resolve => { landed = resolve; });
+    }
+  } finally {
+    renderer.dispose();
+  }
+}
+
+test('the contact shadow\'s map is centered on the stage and holds the whole shadow of every cell, the highest too, short of the band the draw fades', async () => {
+  const shapes = [
+    // A cube, a wide low cloud and a tall narrow one off the origin: the highest cells cast the longest shadows.
+    [{ min: [-1, -1, -1], max: [1, 1, 1] }, 3],
+    [{ min: [-1, -0.3, -1], max: [1, 0.3, 1] }, 3],
+    [{ min: [0.2, -1.6, -0.9], max: [0.6, 1.4, -0.5] }, 3],
+    // Flat embeddings: the shadow falls on the paper behind them.
+    [{ min: [-2.5, 0.4, 0], max: [1.5, 1.2, 0] }, 2],
+    [{ min: [-1, -1, 0], max: [1, 1, 0] }, 2],
+  ];
+  for (const [bounds, dimension] of shapes) {
+    // A cell at each corner of the stage, shown one at a time.
+    const corners = [];
+    for (const x of [bounds.min[0], bounds.max[0]]) {
+      for (const y of [bounds.min[1], bounds.max[1]]) {
+        for (const z of dimension === 3 ? [bounds.min[2], bounds.max[2]] : [0]) corners.push(dimension === 3 ? [x, y, z] : [x, y]);
+      }
+    }
+    const positions = new Float32Array(corners.flat());
+    for (const [shown, corner] of corners.entries()) {
+      const visibility = new Float32Array(corners.length);
+      visibility[shown] = 1;
+      const { shadow, geometry } = await bakedShadow({ positions, dimension, visibility, bounds, dimensionLevel: dimension });
+      const what = `${dimension}-D, the cell at ${corner.join(', ')} of ${JSON.stringify(bounds)}`;
+      assert.deepEqual(shadow.window.slice(0, 2), dimension === 3 ? [geometry.stageX, geometry.stageZ] : [geometry.stageX, geometry.centerY], `${what}: centered on the stage`);
+      let cast = 0;
+      for (let i = 0; i < shadow.size * shadow.size; i++) if (shadow.packed[i * 2] !== 0) cast++;
+      assert.ok(cast > 0, `${what}: its cast shadow is on the map`);
+      // Whole: nothing of the cast shadow or the occlusion lies in the band at the map's edges the draw fades out.
+      const inside = index => {
+        const st = (index + 0.5) / shadow.size;
+        return st >= SHADOW_FADE_BAND && st <= 1 - SHADOW_FADE_BAND;
+      };
+      let cut = 0;
+      for (let row = 0; row < shadow.size; row++) {
+        for (let column = 0; column < shadow.size; column++) {
+          const at = (row * shadow.size + column) * 2;
+          if ((shadow.packed[at] !== 0 || shadow.packed[at + 1] !== 0) && !(inside(row) && inside(column))) cut++;
+        }
+      }
+      assert.equal(cut, 0, `${what}: texels of its shadow in the faded band`);
+    }
+  }
 });

@@ -73,7 +73,7 @@ import { sameJson } from '../../utils/same-json.js';
 import { formatCount, formatCountOf } from '../../../utils/format-units.js';
 import { awaitWithSignal, cancelled } from '../../../utils/abort.js';
 import { transformKey } from '../../../data/expression-transform.js';
-import { shownTransformOf } from './expression-values.js';
+import { shownLoaderParts, shownTransformOf } from './expression-values.js';
 
 /** The groups beside the embeddings, in the order a transaction applies them. */
 const MAPPING_GROUPS = Object.freeze([
@@ -159,13 +159,20 @@ function formatGeneCount(count) {
 /**
  * Whether one expression choice holds counts (an integer dtype, or whole
  * non-negative first values: `holdsCounts` in the reader), as the catalog
- * says; false when it was not probed.
+ * says: true or false once the catalog has read its values
+ * (`BaseAnnDataAdapter.completeMappingCandidates`), null while it has not
+ * (the opening's catalog, before it is completed, or one whose values could
+ * not be read) and for a matrix the catalog does not list: not known yet,
+ * never taken for "no counts".
+ *
+ * @returns {boolean|null}
  */
 function expressionHoldsCounts(scope, expression) {
-  if (expression === 'X') return scope.X?.counts === true;
-  if (expression === 'raw') return scope.raw?.X?.counts === true;
-  const key = expression.slice('layer:'.length);
-  return scope.layers.find(layer => layer.key === key)?.counts === true;
+  let matrix;
+  if (expression === 'X') matrix = scope.X;
+  else if (expression === 'raw') matrix = scope.raw?.X;
+  else matrix = scope.layers.find(layer => layer.key === expression.slice('layer:'.length));
+  return typeof matrix?.counts === 'boolean' ? matrix.counts : null;
 }
 
 /**
@@ -175,7 +182,7 @@ function expressionHoldsCounts(scope, expression) {
  * (`modalityScope`).
  */
 function describeExpression(scope, expression) {
-  const counts = expressionHoldsCounts(scope, expression) ? ' · counts' : '';
+  const counts = expressionHoldsCounts(scope, expression) === true ? ' · counts' : '';
   const genes = expression === 'raw' ? ` · ${formatGeneCount(scope.raw.n_vars)}` : '';
   return `${expressionMatrixName(expression)}${genes}${counts}`;
 }
@@ -736,6 +743,26 @@ export class DataStateMappingGroupMethods {
    * @returns {Promise<{geneList: Object, varFieldLoader: Function}>}
    */
   async mappingVarLoaderOf(mapping) {
+    const url = this._mappingGeneListUrl(mapping);
+    const geneList = await loadGeneList(url, {});
+    const varFieldLoader = createVarFieldLoader(url, {
+      pointCount: geneList.n_points,
+      mapping: varLoaderMappingOf(mapping),
+    });
+    return { geneList, varFieldLoader };
+  }
+
+  /**
+   * Where the gene list `mapping` maps is read (its modality, matrix and
+   * gene names: `var/{axis}/{names}` under the dataset base), found from
+   * the candidates without a read.
+   *
+   * @this {import('../core/data-state.js').DataState}
+   * @private
+   * @param {Object} mapping - With an expression matrix
+   * @returns {string}
+   */
+  _mappingGeneListUrl(mapping) {
     const runtime = this._requireMappingRuntime();
     const candidates = this.getMappingCandidates();
     const axisRoute = expressionAxisRoute(candidates, mapping.expression, mapping.modality ?? null);
@@ -743,13 +770,83 @@ export class DataStateMappingGroupMethods {
     if (axisRoute === null || namesRoute === null) {
       throw new RangeError('This dataset does not have the expression matrix or gene names this mapping names.');
     }
-    const url = `${runtime.getBaseUrl()}${mappingGeneListPath(axisRoute, namesRoute)}`;
-    const geneList = await loadGeneList(url, {});
-    const varFieldLoader = createVarFieldLoader(url, {
-      pointCount: geneList.n_points,
+    return `${runtime.getBaseUrl()}${mappingGeneListPath(axisRoute, namesRoute)}`;
+  }
+
+  /**
+   * The gene loader shown now, made anew for `mapping`, which maps the same
+   * gene list as the mapping shown and other highly variable genes: the
+   * loader of the same list (read nothing), shown in the same values over
+   * the same cells' totals. What it marks is read when first asked.
+   *
+   * @this {import('../core/data-state.js').DataState}
+   * @param {Object} mapping
+   * @returns {Function}
+   */
+  _markingVarLoaderOf(mapping) {
+    const base = createVarFieldLoader(this._mappingGeneListUrl(mapping), {
+      pointCount: this.pointCount,
       mapping: varLoaderMappingOf(mapping),
     });
-    return { geneList, varFieldLoader };
+    const shown = shownLoaderParts(this.varFieldLoader);
+    return shown === null ? base : this.shownVarLoader(base, shown.transform, { lineage: shown.lineage });
+  }
+
+  /**
+   * The gene loader replaced by `loader`, over the same var axis: no gene,
+   * value or view changes, nothing is dropped.
+   *
+   * @this {import('../core/data-state.js').DataState}
+   * @param {Function} loader
+   * @returns {{dropped: string[], commit: () => void, rollback: () => void}}
+   */
+  _stageVarLoader(loader) {
+    const previous = this.varFieldLoader;
+    return {
+      dropped: [],
+      commit: () => this.setVarFieldLoader(loader),
+      rollback: () => this.setVarFieldLoader(previous),
+    };
+  }
+
+  /**
+   * The gene list `next` maps, read (with its values' cells' totals where
+   * they are shown normalized) and staged to replace the var axis
+   * (`var-axis.js` `stageVarAxisReplacement`). `sameMatrix`: `next` maps the
+   * matrix shown; `transform`, `unitsChanged`: the values it is shown in,
+   * and whether they are in other units than now.
+   *
+   * @this {import('../core/data-state.js').DataState}
+   */
+  async _stageGeneList(next, current, { heavy, transform, unitsChanged, sameMatrix }) {
+    let geneList;
+    let varFieldLoader;
+    // X and every layer share var; raw has its own axis.
+    let sameAxis = true;
+    if (next.expression === null) {
+      // No expression matrix: an empty gene list, as a dataset without genes
+      // is published.
+      geneList = { n_points: this.pointCount, fields: [] };
+      varFieldLoader = null;
+      sameAxis = false;
+    } else {
+      ({ geneList, varFieldLoader } = await this.mappingVarLoaderOf(next));
+      sameAxis = next.modality === current.modality && current.expression !== null
+        && (current.expression === 'raw') === (next.expression === 'raw');
+    }
+    // A matrix keeps its cells' totals in this dataset (`matrixLineage`).
+    const lineage = varFieldLoader === null ? null : this.matrixLineage(next, geneList.fields);
+    if (transform.normalize && lineage !== null) await this.cellTotalsForChange({ base: varFieldLoader, lineage, heavy });
+    return this.stageVarAxisReplacement({
+      geneList,
+      varFieldLoader,
+      sameAxis,
+      // A gene's values carried over only in the units they were read in.
+      sameMatrix: sameMatrix && !unitsChanged,
+      transform,
+      lineage,
+      unitsChanged,
+    });
   }
 
   /**
@@ -899,14 +996,16 @@ export class DataStateMappingGroupMethods {
   /**
    * Whether the expression matrix `mapping` maps holds counts (an integer
    * dtype, or whole non-negative first values, as its menu says
-   * "· counts"); false with none, or when not probed.
+   * "· counts"); false when it maps none; null while it is not known
+   * (`expressionHoldsCounts`: the catalog has not read its values).
    *
    * @this {import('../core/data-state.js').DataState}
    * @param {Object|null} mapping
-   * @returns {boolean}
+   * @returns {boolean|null}
    */
   mappingMatrixHoldsCounts(mapping) {
-    if (mapping?.expression == null || this.getMappingCandidates() === null) return false;
+    if (mapping?.expression == null) return false;
+    if (this.getMappingCandidates() === null) return null;
     return this.withMappingModality(mapping.modality ?? null, () => expressionHoldsCounts(this._expressionScope(), mapping.expression));
   }
 
@@ -1114,46 +1213,32 @@ const GROUP_STAGES = Object.freeze({
    * values of a matrix whose cells' totals are not kept yet read them first
    * (asked for as heavy work by `heavy`, `cellTotalsForChange`), so the
    * change, not a later read, sums the matrix.
+   *
+   * A change of the highly variable genes alone (a person's choice, a
+   * computed gene selection landing) leaves every gene, every value and
+   * the var axis as they are: the gene list shown is kept, not read again
+   * or published anew, and only its loader is made anew for the column
+   * (`_markingVarLoaderOf`). The analyses are then told, as when the column
+   * they name is made again (`highlyVariableGenesChanged`), and the
+   * Analysis panel stays as it stands. What they computed from is reset
+   * (`resetGeneAnalysis`: their windows close, their rows and caches are
+   * made anew) only when the genes, their values or the matrix's log1p
+   * change.
    */
   async genes(next, current, { heavy = null, expression = undefined } = {}) {
     const runtime = this._requireMappingRuntime();
-    let geneList;
-    let varFieldLoader;
-    let sameMatrix;
-    // X and every layer share var; raw has its own axis.
-    let sameAxis = true;
-    if (next.expression === null) {
-      // No expression matrix: an empty gene list, as a dataset without genes
-      // is published.
-      geneList = { n_points: this.pointCount, fields: [] };
-      varFieldLoader = null;
-      sameMatrix = false;
-      sameAxis = false;
-    } else {
-      ({ geneList, varFieldLoader } = await this.mappingVarLoaderOf(next));
-      const sameModality = next.modality === current.modality;
-      sameMatrix = sameModality && next.expression === current.expression;
-      sameAxis = sameModality && current.expression !== null
-        && (current.expression === 'raw') === (next.expression === 'raw');
-    }
     // The expression transform asked (with the mapping, or now), as the new
-    // matrix takes it; a matrix keeps its cells' totals in this dataset
-    // (`matrixLineage`).
+    // matrix takes it.
     const asked = expression ?? this.getExpressionTransform();
     const transform = this.shownTransformFor(next, asked);
     const unitsChanged = transformKey(transform) !== transformKey(shownTransformOf(this.varFieldLoader));
-    const lineage = varFieldLoader === null ? null : this.matrixLineage(next, geneList.fields);
-    if (transform.normalize && lineage !== null) await this.cellTotalsForChange({ base: varFieldLoader, lineage, heavy });
-    const step = await this.stageVarAxisReplacement({
-      geneList,
-      varFieldLoader,
-      sameAxis,
-      // A gene's values carried over only in the units they were read in.
-      sameMatrix: sameMatrix && !unitsChanged,
-      transform,
-      lineage,
-      unitsChanged,
-    });
+    const sameMatrix = next.expression !== null && next.modality === current.modality && next.expression === current.expression;
+    const onlyMarkedGenes = sameMatrix && !unitsChanged && next.geneNames === current.geneNames && sameJson(next.log1p, current.log1p);
+    // The gene list is kept only where it is shown: one that could not be read is read again.
+    const listShown = this.varFieldLoader !== null && !this.areGenesPending() && this.getGeneListFailure() === null;
+    const step = onlyMarkedGenes && listShown
+      ? this._stageVarLoader(this._markingVarLoaderOf(next))
+      : await this._stageGeneList(next, current, { heavy, transform, unitsChanged, sameMatrix });
     const askedBefore = this.getExpressionTransform();
     return {
       commit: () => {
@@ -1163,11 +1248,14 @@ const GROUP_STAGES = Object.freeze({
           this._expressionTransform = asked;
           this.emit('expression:changed', { asked, shown: transform, dropped: step.dropped });
         }
-        runtime.resetGeneAnalysis();
+        if (onlyMarkedGenes) this.highlyVariableGenesChanged();
+        else runtime.resetGeneAnalysis();
       },
       rollback: () => {
         step.rollback();
         this._expressionTransform = askedBefore;
+        // The genes marked before are the marked ones again: told as their change was.
+        if (onlyMarkedGenes) this.highlyVariableGenesChanged();
       },
     };
   },

@@ -70,9 +70,8 @@ import {
   verifySessionFingerprint,
 } from './session-context.js';
 import { assertNonEmptyString, assertSafeInteger, requireMethod } from './schema-contract.js';
-import { downloadBlob } from '../utils/download.js';
 import { sameJson } from '../utils/same-json.js';
-import { getNotificationCenter } from '../notification-center.js';
+import { notices } from '../../utils/notices.js';
 import { useOpenCells } from '../../data/open-cells-work.js';
 import { requireExactKeys } from '../../utils/exact-record.js';
 import { abortReason, awaitWithSignal, cancellationKind, cancelled, isCancellation, onAbort, throwIfAborted, requireSignal } from '../../utils/abort.js';
@@ -213,7 +212,7 @@ function computedShownBy(eager) {
   const active = eager.history.trackers.find(tracker => tracker.id === eager.history.activeTracker);
   const hash = active === undefined ? undefined : valuesAtStep(active.steps, active.headId)[COMPUTED];
   const value = hash === undefined ? null : eager.values.get(hash) ?? null;
-  return { results: (value?.results ?? []).map(result => ({ elements: result.elements.map(({ slot, key }) => ({ slot, key })) })) };
+  return { results: (value?.results ?? []).map(result => ({ elements: result.elements.map(({ slot, key, modality }) => ({ slot, key, modality: modality ?? null })) })) };
 }
 
 /**
@@ -564,6 +563,7 @@ export class SessionSerializer {
           snapshot: whole.snapshot,
           shown: history.shownHashes(),
           valueOf: whole.valueOf,
+          staleAt: history.staleAt,
           choice,
           computed: adapter === null ? null : computedSource(adapter),
           signal,
@@ -578,16 +578,6 @@ export class SessionSerializer {
         whole.release();
       }
     }), { signal });
-  }
-
-  /**
-   * Download what the person chose of the open dataset's history as a `.cellucid-session` file.
-   * @param {string} filename
-   * @param {{choice?: object}} [options]
-   */
-  async downloadSession(filename, options = {}) {
-    assertNonEmptyString(filename, 'Session download filename');
-    downloadBlob(await this.createSessionBundle(options), filename);
   }
 
   /**
@@ -787,7 +777,7 @@ export class SessionSerializer {
     const undoable = added.filter(tracker => tracker.journal !== null);
     const own = this._getHistory()?.trackers().filter(tracker => !undoable.some(each => each.id === tracker.id)).length ?? 0;
     if (undoable.length === 0 || own === 0 || !this._dispatcher) return null;
-    const notifications = getNotificationCenter();
+    const notifications = notices;
     const what = undoable.length === 1 ? `"${undoable[0].name}"` : formatCountOf(undoable.length, 'tracker');
     return {
       title: `Loaded ${what} beside yours`,
@@ -820,7 +810,7 @@ export class SessionSerializer {
 
   /** @private */
   async _restore(openSource, { label, totalBytes, controller, startingView, refreshUi, importFile, heavy = null, stampOf = null }) {
-    const notifications = getNotificationCenter();
+    const notifications = notices;
     const line = restoreLine(notifications, {
       label, totalBytes, startingView,
       onCancel: () => controller.abort(cancelled('user', 'Session restore was canceled by the user.')),
@@ -930,7 +920,9 @@ export class SessionSerializer {
       if (importFile === null) {
         ({ unrestored } = await history.load(eager.history, { values: eager.values, signal: controller.signal, rest, heavy: loadHeavy }));
       } else {
-        loaded = await history.importTrackers(eager.history, { file: importFile, values: eager.values, signal: controller.signal, rest, heavy: loadHeavy });
+        loaded = await history.importTrackers(eager.history, {
+          file: importFile, values: eager.values, signal: controller.signal, rest, heavy: loadHeavy, stamps: source.stamps ?? null,
+        });
         ({ unrestored } = loaded);
       }
       chrome?.apply();
@@ -955,6 +947,8 @@ export class SessionSerializer {
         });
       }
       for (const note of chrome?.notes ?? []) notifications.info(note);
+      // Steps of an action this catalogue cannot replay as recorded: shown, their values restored, never replayed.
+      for (const { reason, steps } of loaded?.foreign ?? []) notifications.info(`${formatCountOf(steps, 'step')}: ${reason}`, { category: 'session' });
       // Analysis results the file left out are computed again, as steps (`recompute-results.js`).
       const recomputed = await recomputeLeftOutResults({ history, dispatcher: this._dispatcher, signal: controller.signal });
       for (const { tone, text } of recomputeSentences(recomputed)) notifications[tone](text, { category: 'session' });

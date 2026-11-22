@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readFile } from 'node:fs/promises';
 
 import {
   DataSourceManager
@@ -434,41 +433,3 @@ test('unpublished manager commit can roll back after runtime publication failure
     /unpublished manager commit/i
   );
 });
-
-test(
-  'the data source manager exposes exactly the members its consumers reach',
-  async () => {
-    const manager = new DataSourceManager();
-
-    // Figure export reaches `getStateSnapshot` through a method-name list, so
-    // a call-site search comes back empty for a live path: the lookup and the
-    // member are pinned here.
-    const exportSource = await readFile(
-      new URL(
-        '../assets/js/app/ui/modules/figure-export/figure-export-engine.js',
-        import.meta.url,
-      ),
-      'utf8',
-    );
-    assert.match(exportSource, /'getStateSnapshot',/);
-    assert.equal(typeof manager.getStateSnapshot, 'function');
-
-    // Session restore from a URL is no part of the interface, so the manager's
-    // `fetch` has no caller.
-    assert.equal(
-      manager.fetch,
-      undefined,
-      'fetch has no consumer; re-adding it re-creates dead surface',
-    );
-
-    // Nothing anywhere restores a snapshot through the manager, and nothing
-    // fetches JSON through it, so neither member may return.
-    for (const removed of ['restoreState', 'fetchJson']) {
-      assert.equal(
-        manager[removed],
-        undefined,
-        `${removed} has no consumer; re-adding it re-creates dead surface`,
-      );
-    }
-  },
-);

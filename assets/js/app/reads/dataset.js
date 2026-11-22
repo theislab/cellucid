@@ -20,7 +20,8 @@ import { categoryDisplayName, quoteName } from '../actions/targets/names.js';
 import { formatCountOf } from '../../utils/format-units.js';
 import { hexOfBytes, hexOfRgb01 } from '../../utils/hex-color.js';
 import { describeValues, transformWords } from '../../data/expression-transform.js';
-import { NO_DATASET_OPEN } from '../ui/no-dataset.js';
+import { NO_DATASET_OPEN } from '../../words/no-dataset.js';
+import { mappingReport } from '../../data/data-mapping.js';
 
 /** A category's color as `#rrggbb`, without making the field's color state. */
 function categoryHex(field, index) {
@@ -95,6 +96,7 @@ export function createDatasetReads({ state, viewer, dataSourceManager }) {
     return {
       normalize: asked.normalize,
       log1p: asked.log1p,
+      target: { rule: asked.target.rule, sum: asked.target.sum, cells: asked.target.cells },
       shown: transformWords(state.getShownExpressionTransform()),
       offered: offer.offered,
       reason: offer.reason,
@@ -104,10 +106,14 @@ export function createDatasetReads({ state, viewer, dataSourceManager }) {
     };
   }
 
-  /** A gene's values in words, as a read names them (null for an obs field). */
-  function geneValuesWords() {
+  /**
+   * A gene's values in words, as a read names them (null for an obs field);
+   * `withheld`: for an agent while the dataset is set to names and summaries
+   * only, a median target without its sum (`describeValues`).
+   */
+  function geneValuesWords({ withheld = false } = {}) {
     const record = state.shownValuesRecord?.() ?? null;
-    return describeValues(record, { counts: state.expressionTransformOffer?.().offered === true });
+    return describeValues(record, { counts: state.expressionTransformOffer?.().offered === true, withheld });
   }
 
   /** The modality shown and every modality, for a dataset of several; nulls with one. */
@@ -163,6 +169,9 @@ export function createDatasetReads({ state, viewer, dataSourceManager }) {
         values: expressionValues(),
       },
       embeddings,
+      // What an agent is told of the mapping: no embedding on means no view
+      // draws the cells until one is computed (`app/compute/no-embedding.js`).
+      mapping_notes: state.getDataMapping?.() == null ? [] : mappingReport(state.getDataMapping()),
       // Per-cell vectors the vector field overlay draws (RNA velocity, drift): an agent
       // told of no such field would say a scVelo sample has no velocity.
       vector_fields: (state.getAvailableVectorFields?.() ?? []).map(field => field.label),
@@ -296,7 +305,7 @@ export function createDatasetReads({ state, viewer, dataSourceManager }) {
    * view filtered to one lineage of a hundred-type field gave a hundred empty
    * groups, the bulk of the answer, on every later call of the turn.
    */
-  async function fieldSummary({ field: ref, by, top, visible_only: visibleOnly, categories: named, within }, { signal }) {
+  async function fieldSummary({ field: ref, by, top, visible_only: visibleOnly, categories: named, within }, { signal, meta }) {
     requireCells();
     if (by.source !== 'obs') throw new ActionRefused('Cells are grouped by a categorical obs field.', { code: 'wrong-kind' });
     const kept = within === undefined ? null : await withinCells(within, signal);
@@ -321,7 +330,7 @@ export function createDatasetReads({ state, viewer, dataSourceManager }) {
     const sample = resolved.source === 'var' ? (state.getGeneSample?.() ?? null) : null;
     // A gene's values as shown (Data mapping › Expression values): those
     // its field holds, the coloring's and the analyses'.
-    const geneValues = resolved.source === 'var' && field.kind !== FieldKind.CATEGORY ? geneValuesWords() : null;
+    const geneValues = resolved.source === 'var' && field.kind !== FieldKind.CATEGORY ? geneValuesWords({ withheld: meta?.summariesOnly === true }) : null;
     const valueOf = i => field.values[i];
     // The groups summarized, in the field's order: those named, else those with cells.
     const listed = [];

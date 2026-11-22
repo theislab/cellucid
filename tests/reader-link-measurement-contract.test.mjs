@@ -4,8 +4,9 @@
  * backgroundConcurrency, protocol}` posted by the reader worker whenever it
  * changes and kept by the client (`linkMeasurement()`), null before the first
  * measurement; a local file has no round trip (latency 0) and reports how
- * fast its chunks decode, which the decode pool measures
- * (`decodePoolStats().decodedBytesPerMs`).
+ * fast its chunks decode, every decoder together, from the rate the decode
+ * pool measures each decoder at (`decodePoolStats().decodedBytesPerMs`,
+ * `progressive-open.js` `decodingRate`).
  */
 import './helpers/anndata-reader-in-process.mjs';
 import assert from 'node:assert/strict';
@@ -20,16 +21,19 @@ import { pricingLink } from '../assets/js/data/host-link-memory.js';
 import { linkReadMs } from '../assets/js/data/anndata/subsample-plan.js';
 import { LOCAL_POLICY, REMOTE_POLICY } from '../assets/js/formats/io/byte-source.js';
 import { until } from './helpers/until.mjs';
+import { onClock, virtualTime } from './helpers/virtual-time.mjs';
 
 test('the decode pool measures decoded bytes per millisecond', async () => {
-  await decodeChunkBytes({
+  // A decode of 1 MiB that takes 5 ms on a virtual clock the pool times it with.
+  const time = virtualTime();
+  await onClock(time.now, () => decodeChunkBytes({
     kind: 'zarr',
     description: {},
     input: new Uint8Array(4),
     size: 1 << 20,
     revive: data => new Error(data.message),
-    inThread: () => new Promise(resolve => setTimeout(() => resolve(new Uint8Array(1 << 20)), 5)),
-  });
+    inThread: () => time.sleep(5).then(() => new Uint8Array(1 << 20)),
+  }));
   const rate = decodePoolStats().decodedBytesPerMs;
   assert.ok(Number.isFinite(rate) && rate > 0, `a measured rate, got ${rate}`);
 });
@@ -49,6 +53,8 @@ test('a remote link is reported as measured, and not before', () => {
     bytesPerMs: 500,
     backgroundConcurrency: 5,
     protocol: null,
+    // No pass has measured the host's time a request of one yet.
+    passRequestMs: null,
     // What the measurement rests on (`host-link-memory.js` weighs it).
     deliveredBytes: 60_000,
     // The time a request was in flight: the rate it sustained rests on it.
@@ -59,6 +65,17 @@ test('a remote link is reported as measured, and not before', () => {
   now = 220;
   link.end(again, 100);
   assert.equal(linkMeasurementOf(source, link).loadedLatencyMs, 100);
+  // A pass's requests keep the background concurrency under way: what they took the host is reported, for the page to
+  // keep for the host's next visits.
+  const pass = Array.from({ length: link.backgroundConcurrency }, () => link.begin({ background: true }));
+  for (let i = 0; i < RECENT_REQUESTS; i++) {
+    now += 30;
+    link.end(pass.shift(), 100, undefined, true);
+    pass.push(link.begin({ background: true }));
+  }
+  for (const started of pass) link.end(started, 100, undefined, true);
+  assert.ok(link.passRequestMs > 0);
+  assert.equal(linkMeasurementOf(source, link).passRequestMs, link.passRequestMs);
 });
 
 test('a read is priced at the link\'s round trip under load, not its shortest; large reads sharing the bandwidth do not lengthen it', () => {
@@ -200,7 +217,7 @@ test('a remembered host link seeds the first guess only: the visit\'s own measur
   const clock = { now: 0 };
   const meter = new LinkMeter(REMOTE_POLICY, { clock: () => clock.now });
   // Remembered: a fast day on this host (same round trip, 50x the rate), resting on a long read.
-  const remembered = { latencyMs: 300, loadedLatencyMs: 320, bytesPerMs: 50_000, evidenceBytes: 5e9 };
+  const remembered = { latencyMs: 300, loadedLatencyMs: 320, loadedEvidenceBytes: 5e9, bytesPerMs: 50_000, evidenceBytes: 5e9 };
   let now = wave(meter, 0, { n: 1, bytes: 1_000, rtt: 300, rate: 1_000 }, clock);
   now = wave(meter, now, { n: 2, bytes: 1_000, rtt: 300, rate: 1_000 }, clock);
   // Only round trips measured yet: the record's rate stands.
@@ -326,6 +343,76 @@ test('connection setup is no part of the round trip under load, and a host that 
     link.end(started, 200);
   }
   assert.equal(link.loadedRequestMs, 0);
+});
+
+test('a pass to a host that answers one request at a time is measured at its time a request, its background concurrency under way and none waiting; it stands once the pass is over, and a host of this machine\'s pass is priced at it', () => {
+  // A server on this machine (HTTP/1.1, six connections) that takes 0.4 ms of its own a request, one at a time: a
+  // matrix pass keeps the link's background concurrency (five) of requests of background work under way, each begun
+  // as one ends, and none waiting behind them.
+  const SERVICE_MS = 0.4;
+  const BYTES = 12_500;
+  let now = 0;
+  const link = new LinkMeter(REMOTE_POLICY, { clock: () => now });
+  link.noteProtocol('http/1.1');
+  // The opening: a large read measures the link's delivery (1 GB/s), a small one its round trip (1.2 ms).
+  const opening = (ms, bytes) => {
+    const started = link.begin();
+    now += ms;
+    link.end(started, bytes);
+  };
+  opening(10, 10_000_000);
+  opening(1.2, 100);
+  const depth = link.backgroundConcurrency;
+  assert.equal(depth, 5);
+  // A page's reads that keep as many under way measure nothing of a pass: an opening's burst is timed by what else
+  // the reader thread does as it comes.
+  const burst = [];
+  for (let i = 0; i < depth; i++) burst.push(link.begin());
+  for (let i = 0; i < 4 * RECENT_REQUESTS; i++) {
+    now += 3 * SERVICE_MS;
+    link.end(burst.shift(), BYTES);
+    burst.push(link.begin());
+  }
+  for (const started of burst) link.end(started, BYTES);
+  assert.equal(link.passRequestMs, null, 'no pass yet');
+  const pass = { background: true };
+  const inFlight = [];
+  for (let i = 0; i < depth; i++) inFlight.push(link.begin(pass));
+  link.waiting(0);
+  const transferMs = BYTES / link.bytesPerMs;
+  for (let i = 0; i < 4 * RECENT_REQUESTS; i++) {
+    // The server answers the oldest, then turns to the next.
+    now += SERVICE_MS;
+    link.end(inFlight.shift(), BYTES, undefined, true);
+    inFlight.push(link.begin(pass));
+    if (i + 1 < RECENT_REQUESTS) assert.equal(link.passRequestMs, null, 'not before a window of ends');
+  }
+  assert.ok(Math.abs(link.passRequestMs - (SERVICE_MS - transferMs)) < 1e-9, `a request of the pass took the host ${link.passRequestMs} ms, its time less its bytes' transfer`);
+  // The pass ends (its requests drain): what it measured stands for the next pass's price.
+  const measured = link.passRequestMs;
+  while (inFlight.length > 0) {
+    now += SERVICE_MS;
+    link.end(inFlight.shift(), BYTES, undefined, true);
+  }
+  assert.ok(Math.abs(link.passRequestMs - measured) < 1e-9, `${link.passRequestMs} ms a request once the pass is over`);
+  // Priced as a host of this machine: at rest (its shortest round trip, no time a request under load), at the time a
+  // request of its pass took.
+  const priced = pricingLink(link.snapshot(), { origin: 'http://127.0.0.1:8765', thisMachine: true });
+  assert.deepEqual([priced.loadedLatencyMs, priced.requestCostMs, priced.passRequestMs], [priced.latencyMs, 0, link.passRequestMs]);
+  // What stands is what every end of the stretch measured, not its last window alone: a pass whose host took twice
+  // the time a request over its first half.
+  const slower = [];
+  for (let i = 0; i < depth; i++) slower.push(link.begin(pass));
+  for (let i = 0; i < 2 * RECENT_REQUESTS; i++) {
+    now += i < RECENT_REQUESTS ? 2 * SERVICE_MS : SERVICE_MS;
+    link.end(slower.shift(), BYTES, undefined, true);
+    slower.push(link.begin(pass));
+  }
+  while (slower.length > 0) {
+    now += SERVICE_MS;
+    link.end(slower.shift(), BYTES, undefined, true);
+  }
+  assert.ok(link.passRequestMs > measured + SERVICE_MS / 4, `the whole pass stands: ${link.passRequestMs} ms a request`);
 });
 
 test('on a host whose throughput is per connection, a plan\'s long requests are split so every connection works, and it ends sooner', async () => {

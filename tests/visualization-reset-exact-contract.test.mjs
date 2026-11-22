@@ -295,7 +295,8 @@ test('visualization reset restores every captured value without defaults or coer
     }));
 
     mutateControls(harness);
-    reset.resetVisualizationToDefaults();
+    // What the reset button and an agent dispatch (`display.reset`).
+    await getActions().dispatch('display.reset', {});
 
     assert.equal(harness.renderDom.backgroundSelect.value, 'grid-dark');
     assert.equal(harness.renderDom.renderModeSelect.value, 'smoke');
@@ -374,6 +375,7 @@ test('visualization reset restores every captured value without defaults or coer
 
     // The button is the `display.reset` action: everything above, as one step.
     harness.calls.length = 0;
+    dispatched.length = 0;
     harness.cameraDom.resetBtn.dispatch('click');
     await new Promise(resolve => setTimeout(resolve, 0));
     assert.deepEqual(dispatched, [['display.reset', {}]]);
@@ -401,7 +403,7 @@ test('visualization reset restores every captured value without defaults or coer
   }
 });
 
-test('capturing invalid reset state fails visibly instead of repairing it', () => {
+test('capturing invalid reset state fails visibly instead of repairing it', async () => {
   const previousDocument = globalThis.document;
   globalThis.document = { addEventListener() {} };
   try {
@@ -421,8 +423,8 @@ test('capturing invalid reset state fails visibly instead of repairing it', () =
       resetOptions(invalidDimensionHarness)
     );
     try {
-      assert.throws(
-        () => invalidDimensionReset.resetVisualizationToDefaults(),
+      await assert.rejects(
+        getActions().dispatch('display.reset', {}),
         /exactly 1, 2, or 3/i
       );
     } finally {
@@ -477,7 +479,6 @@ test('visualization reset destruction detaches and fences retained reset intents
     retainedButtonListener({ target: harness.cameraDom.resetBtn });
     // R (the shortcut table's `camera.reset`) is withdrawn with it.
     pressKey('r', { tagName: 'DIV' });
-    reset.resetVisualizationToDefaults();
     reset.captureInitialState();
 
     assert.deepEqual(harness.calls, []);
@@ -489,7 +490,7 @@ test('visualization reset destruction detaches and fences retained reset intents
   }
 });
 
-test('reset applies the navigation mode the focused dimension implies', () => {
+test('reset applies the navigation mode the focused dimension implies', async () => {
   const previousDocument = globalThis.document;
   globalThis.document = { addEventListener() {} };
   try {
@@ -509,7 +510,7 @@ test('reset applies the navigation mode the focused dimension implies', () => {
 
       harness.cameraDom.navigationModeSelect.value = 'free';
       harness.calls.length = 0;
-      reset.resetVisualizationToDefaults();
+      await getActions().dispatch('display.reset', {});
       reset.destroy();
 
       assert.equal(
@@ -535,7 +536,7 @@ test('reset applies the navigation mode the focused dimension implies', () => {
   }
 });
 
-test('a large dataset opens at a negative slider position and is still captured', () => {
+test('a large dataset opens at a negative slider position and is still captured', async () => {
   // The point-size slider is the one range control whose domain is not 0-100.
   // Its position is the exponent of a logarithmic size curve and runs below zero
   // so the curve reaches the sizes millions of cells need: 18,142,044 cells open
@@ -561,7 +562,7 @@ test('a large dataset opens at a negative slider position and is still captured'
     reset.captureInitialState();
 
     harness.renderDom.pointSizeInput.value = '42.5';
-    reset.resetVisualizationToDefaults();
+    await getActions().dispatch('display.reset', {});
     assert.equal(
       harness.renderDom.pointSizeInput.value,
       String(openingPosition),
@@ -573,7 +574,7 @@ test('a large dataset opens at a negative slider position and is still captured'
       harness.renderDom.pointSizeInput.value = String(position);
       reset.captureInitialState();
       harness.renderDom.pointSizeInput.value = '7';
-      reset.resetVisualizationToDefaults();
+      await getActions().dispatch('display.reset', {});
       assert.equal(harness.renderDom.pointSizeInput.value, String(position));
     }
   } finally {

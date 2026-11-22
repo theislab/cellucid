@@ -13,7 +13,6 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   inactiveFieldBytes,
-  indexedFieldCount,
   releaseInactiveFieldsOverBudget,
 } from '../assets/js/app/state/managers/field/residency.js';
 import { hasCategoryFilter, hasOutlierFilter, hasRangeFilter } from '../assets/js/app/state/managers/filter-manager.js';
@@ -105,15 +104,29 @@ function geneState({ cached = 6, reads = null } = {}) {
   };
 }
 
+/** `fields` behind a list that counts each field read off it by position. */
+function countingFields(fields, walked) {
+  return new Proxy(fields, {
+    get(target, key, receiver) {
+      if (typeof key === 'string' && /^\d+$/.test(key)) walked.count += 1;
+      return Reflect.get(target, key, receiver);
+    },
+  });
+}
+
 test('a memory report reads the cached genes, not every gene: the inventory is indexed once', () => {
   const reads = { count: 0 };
+  const walked = { count: 0 };
   const state = geneState({ cached: 6, reads });
-  const before = indexedFieldCount();
+  state.varData.fields = countingFields(state.varData.fields, walked);
+  state.obsData.fields = countingFields(state.obsData.fields, walked);
   inactiveFieldBytes(state);
-  assert.equal(indexedFieldCount() - before, GENES + 2, 'the first report indexes each inventory once');
+  assert.ok(walked.count >= GENES + 2, 'the first report indexes each inventory');
+  const first = walked.count;
   reads.count = 0;
   for (let report = 0; report < 500; report++) inactiveFieldBytes(state);
-  assert.equal(indexedFieldCount() - before, GENES + 2, 'later reports index nothing again');
+  // One more walk of the inventory reads every one of its fields: the 500 later reports together read fewer.
+  assert.ok(walked.count - first < GENES, `later reports index nothing again: ${walked.count - first} fields read`);
   // Each report asks the inactive cached genes only (5 of 6: the active one is in use already).
   assert.ok(reads.count <= 500 * 5, `${reads.count} reads of a gene's loading state for 500 reports`);
   assert.equal(inactiveFieldBytes(state), referenceInactiveBytes(state));

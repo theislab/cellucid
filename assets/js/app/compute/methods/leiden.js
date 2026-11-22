@@ -42,6 +42,7 @@ export const LEIDEN = defineMethod({
     { role: 'leiden', structure: 'uns.record', final: true },
   ],
   name: {
+    form: 'named',
     base: params => (params.resolution === USUAL_RESOLUTION ? USUAL_NAME : `${USUAL_NAME}_r${String(params.resolution)}`),
     keys: base => ({ labels: base, leiden: base }),
   },
@@ -55,9 +56,10 @@ export const LEIDEN = defineMethod({
     { key: 'smallest', label: 'Smallest cluster', type: 'integer', unit: 'cells' },
     { key: 'edgeless', label: 'Cells in no cluster', type: 'integer' },
   ],
-  diagnostics: summary => (summary.edgeless > 0
+  notes: summary => (summary.edgeless > 0
     ? [`${formatCountOf(summary.edgeless, 'cell')} with no edge to another of the cells clustered ${summary.edgeless === 1 ? 'is' : 'are'} in no cluster.`]
     : []),
+  diagnostics: [],
   describe: (params, outcome, quote = PLAIN_QUOTE) => {
     const at = params.resolution === USUAL_RESOLUTION || params.resolution === undefined ? '' : ` at resolution ${formatSignificant(params.resolution, 6)}`;
     const name = typeof outcome?.name === 'string' ? `: ${quote.bare(outcome.name)}` : '';

@@ -375,6 +375,7 @@ export async function withFakeDOM(run) {
     document: globalThis.document,
     HTMLElement: globalThis.HTMLElement,
     HTMLDialogElement: globalThis.HTMLDialogElement,
+    MutationObserver: globalThis.MutationObserver,
     requestAnimationFrame: globalThis.requestAnimationFrame,
     ResizeObserver: globalThis.ResizeObserver,
     window: globalThis.window,
@@ -433,6 +434,12 @@ export async function withFakeDOM(run) {
     disconnect() {}
   }
 
+  // The view's panes are offered by its owner's ask (`offerPanes`); a fake DOM reports no mutation.
+  class FakeMutationObserver {
+    observe() {}
+    disconnect() {}
+  }
+
   const window = {
     Plotly: {
       purge() {},
@@ -459,6 +466,7 @@ export async function withFakeDOM(run) {
   globalThis.HTMLElement = FakeElement;
   globalThis.HTMLDialogElement = FakeDialog;
   globalThis.ResizeObserver = FakeResizeObserver;
+  globalThis.MutationObserver = FakeMutationObserver;
   globalThis.requestAnimationFrame = () => 1;
   globalThis.cancelAnimationFrame = () => {};
   globalThis.window = window;

@@ -69,7 +69,7 @@ import huggingface from './providers/huggingface.js';
 import onedrive from './providers/onedrive.js';
 import zenodo from './providers/zenodo.js';
 import { openableNamesText } from '../input-formats.js';
-import { publicLink } from './link-credentials.js';
+import { publicLink } from '../../formats/io/link-credentials.js';
 
 const PROVIDER_ID = /^[a-z][a-z0-9-]*$/;
 const PRIVATE_MODES = new Set(['none', 'link', 'sign-in']);
@@ -266,7 +266,7 @@ const SERVER_ADDRESS_WITHOUT_SCHEME = /^(?:(?:localhost|127(?:\.[0-9]{1,3}){3}|\
  * @param {{isScheme?: (name: string) => boolean}} [options]
  * @returns {string}
  */
-export function pastedLink(input, { isScheme = () => false } = {}) {
+function pastedLink(input, { isScheme = () => false } = {}) {
   let text = String(input).trim();
   for (const [open, close] of LINK_WRAPPERS) {
     if (text.length > 2 && text.startsWith(open) && text.endsWith(close)) {

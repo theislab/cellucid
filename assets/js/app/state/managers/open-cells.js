@@ -52,7 +52,7 @@ import { withCategoriesVisible } from '../../utils/category-state.js';
 import { withoutCategoryCellLimits } from './category-cell-sample.js';
 import { categoricalStorageForCodes } from '../../../data/categorical-storage-contract.js';
 import { growFieldCategories } from './field/category-growth.js';
-import { carryCategoryCodesProof } from './category-codes.js';
+import { carryCategoryCodesProof } from '../../../data/category-codes.js';
 import { requireCellPriority } from '../../../data/cell-priority.js';
 import { getFieldRegistry } from '../../utils/field-registry.js';
 import { formatCountOf } from '../../../utils/format-units.js';
@@ -112,6 +112,20 @@ function movedCellArray(array, order, width = 1) {
     for (let w = 0; w < width; w++) out[j * width + w] = array[from + w];
   }
   return out;
+}
+
+/**
+ * The positions of the layout the live view shows for `n` cells, as the
+ * state publishes them: `dimension` values a cell, or null with no layout.
+ */
+function requireShownLayoutPositions(positions, n, dimension) {
+  if (dimension === null) {
+    if (positions !== null) throw new TypeError('The live view shows no layout: the open cells have no positions.');
+    return;
+  }
+  if (!(positions instanceof Float32Array) || positions.length !== n * dimension) {
+    throw new TypeError(`The shown layout's positions hold ${formatCountOf(dimension, 'value')} for each of the ${formatCountOf(n, 'open cell')}.`);
+  }
 }
 
 /** A cell list moved to the cells' new positions (`positionOf`), ascending. */
@@ -187,7 +201,7 @@ function mergedCells(a, b) {
  * @param {Uint32Array} cells
  * @returns {ArrayBufferView|null}
  */
-export function derivedCodes(field, source, cells) {
+function derivedCodes(field, source, cells) {
   const n = field.codes.length;
   if (source.codes.length !== n || !Array.isArray(source.categories) || cells.length === 0) return null;
   const { missingValue: fieldMissing } = categoricalStorageForCodes(field.codes, `User-defined field "${field.key}"`);
@@ -250,12 +264,13 @@ export class DataStateOpenCellsMethods {
    *   n: number,
    *   identity: import('../../../data/cell-identity.js').CellIdentity,
    *   priority: {seed: number|null, originals: Uint32Array|null},
-   *   positions: Float32Array,
+   *   positions: Float32Array|null,
    *   obs?: Map<string, {values?: Float32Array, codes?: ArrayBufferView, categories?: ReadonlyArray<string|boolean>, palette?: number[][]}>,
    *   var?: Map<string, {values: Float32Array}>,
    * }} change
    *   `positions`: the shown layout's positions for the `n` cells (the
-   *   dimension manager's, resized first); `obs` / `var`: the added rows of
+   *   dimension manager's, resized first), null while the live view shows
+   *   no layout; `obs` / `var`: the added rows of
    *   loaded fields by cache key (growing only), a text or boolean column's
    *   with its grown categories and their colors when its added cells
    *   hold labels it had not shown (`category-growth.js`).
@@ -277,9 +292,7 @@ export class DataStateOpenCellsMethods {
     }
     if (identity?.n !== n) throw new TypeError(`A cell identity of the ${formatCountOf(n, 'open cell')} is required.`);
     const exactPriority = requireCellPriority(priority, n);
-    if (!(positions instanceof Float32Array) || positions.length !== n * this.positionsDimension) {
-      throw new TypeError(`The shown layout's positions hold ${formatCountOf(this.positionsDimension, 'value')} for each of the ${formatCountOf(n, 'open cell')}.`);
-    }
+    requireShownLayoutPositions(positions, n, this.positionsDimension);
     const grown = n > from;
     const outcome = { from, to: n, released: [], extended: [], droppedGroups: [], resetRanges: [], resetFilters: [], resumeActive: null };
 
@@ -380,8 +393,9 @@ export class DataStateOpenCellsMethods {
    * @this {import('../core/data-state.js').DataState}
    * @param {{identity: import('../../../data/cell-identity.js').CellIdentity,
    *   priority: {seed: number|null, originals: Uint32Array|null},
-   *   positions: Float32Array, order: Uint32Array}} change - `positions`: the
-   *   shown layout's, reordered first (`DimensionManager.reorderCells`)
+   *   positions: Float32Array|null, order: Uint32Array}} change - `positions`: the
+   *   shown layout's, reordered first (`DimensionManager.reorderCells`); null
+   *   while the live view shows no layout
    * @returns {{from: number, to: number, released: string[], extended: string[], droppedGroups: string[], resetRanges: string[], resetFilters: string[], resumeActive: null}}
    */
   reorderOpenCells({ identity, priority, positions, order }) {
@@ -392,9 +406,7 @@ export class DataStateOpenCellsMethods {
     }
     if (identity?.n !== n) throw new TypeError(`A cell identity of the ${formatCountOf(n, 'open cell')} is required.`);
     const exactPriority = requireCellPriority(priority, n);
-    if (!(positions instanceof Float32Array) || positions.length !== n * this.positionsDimension) {
-      throw new TypeError(`The shown layout's positions hold ${formatCountOf(this.positionsDimension, 'value')} for each of the ${formatCountOf(n, 'open cell')}.`);
-    }
+    requireShownLayoutPositions(positions, n, this.positionsDimension);
     const positionOf = new Uint32Array(n);
     for (let j = 0; j < n; j++) positionOf[order[j]] = j;
     const outcome = { from: n, to: n, released: [], extended: [], droppedGroups: [], resetRanges: [], resetFilters: [], resumeActive: null };
@@ -512,6 +524,7 @@ export class DataStateOpenCellsMethods {
       transparency: this.categoryTransparency,
       dimensionLevel: this.positionsDimension,
       layoutKey,
+      pointCount: this.pointCount,
     }, { capacity: capacity === null ? null : Math.max(capacity, this.pointCount) });
     this.viewer.setCellPriority(this.cellPriority);
     const field = this.getActiveField?.() ?? null;

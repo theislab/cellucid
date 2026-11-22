@@ -44,11 +44,11 @@
 
 import { formatCountOf } from '../../utils/format-units.js';
 import { POW_TABLE, exp, highWord, log } from '../det-math.js';
-import { symmetricEigen } from '../linalg/sym-eigen.js';
+import { symmetricEigen, symmetricEigenWorkLength } from '../linalg/sym-eigen.js';
 import { defineProgram } from '../program.js';
 import { key3 } from '../rng.js';
 import { exampleGraph, graphBuffers, graphShapeOf } from './graph-input.js';
-import { exampleLatent, rowUnitOf, rowsOf } from './neighbor-exact.js';
+import { exampleLatent, rowUnitOf, unitRowEnd, unitRowFirst } from './neighbor-exact.js';
 
 const { TWO_POW, INV_C, LOG_INV_C, EXP_PART, LN2_HI, LN2_LO, LN2_64_HI, LN2_64_LO, INV_LN2_64 } = POW_TABLE;
 
@@ -94,8 +94,8 @@ function vertexUnitOf(n) {
   return vertices;
 }
 
-/** The vertices `[from, to)` of unit `u` of an epoch. */
-const verticesOf = (S, u) => [u * S.vertexUnit, Math.min(S.n, (u + 1) * S.vertexUnit)];
+/** The first vertex of unit `u` of an epoch; unit `u + 1`'s is past its last. */
+const vertexFirst = (S, u) => Math.min(S.n, u * S.vertexUnit);
 
 /** Points of the curve fit, and steps of it at most (umap-learn fits 300 points; the fit settles in tens of steps). */
 const CURVE_POINTS = 300;
@@ -201,6 +201,9 @@ export const UMAP_LAYOUT = defineProgram({
     latent: { type: 'f32', length: S.n * S.d, role: 'input', row: S.d },
     ...graphBuffers(S),
     moments: { type: 'f64', length: S.rowUnits * S.moments, role: 'state' },
+    // The start's solve: the ranges' sums added, and the work of its eigen problem (`symmetricEigenWorkLength`).
+    sums: { type: 'f64', length: S.moments, role: 'scratch' },
+    eigen: { type: 'f64', length: symmetricEigenWorkLength(S.d), role: 'scratch' },
     // The latent's mean, then one component a dimension.
     basis: { type: 'f64', length: S.d * (1 + S.dim), role: 'state' },
     pos0: { type: 'f32', length: S.n * S.dim, role: 'state' },
@@ -213,11 +216,14 @@ export const UMAP_LAYOUT = defineProgram({
     // A range of rows: how many are finite, their sums and the sums of their products.
     moments: {
       units: S => S.rowUnits,
-      writes: (S, a, u) => [['moments', u * S.moments, (u + 1) * S.moments]],
+      scratch: [],
+      sends: (S, b) => b.moments,
+      writes: (S, a, u, P, into) => into.write('moments', u * S.moments, (u + 1) * S.moments),
       run(c, u) {
         const { d } = c.S;
         const { latent, moments } = c.v;
-        const [from, to] = rowsOf(c.S, u);
+        const from = unitRowFirst(c.S, u);
+        const to = unitRowEnd(c.S, u);
         const count = u * c.S.moments;
         const sums = count + 1;
         const products = sums + d;
@@ -240,12 +246,14 @@ export const UMAP_LAYOUT = defineProgram({
     // One unit: the ranges' sums added in range order, the covariance, its leading eigenvectors.
     solve: {
       units: () => 1,
-      writes: S => [['basis', 0, S.d * (1 + S.dim)]],
+      scratch: ['eigen', 'sums'],
+      sends: (S, b) => b.basis,
+      writes: (S, a, u, P, into) => into.write('basis', 0, S.d * (1 + S.dim)),
       partial: 1,
       run(c) {
         const { d, dim, rowUnits } = c.S;
-        const { moments, basis } = c.v;
-        const total = new Float64Array(c.S.moments);
+        const { moments, basis, sums: total, eigen } = c.v;
+        total.fill(0);
         for (let u = 0; u < rowUnits; u++) {
           for (let at = 0; at < total.length; at++) total[at] += moments[u * total.length + at];
         }
@@ -253,27 +261,27 @@ export const UMAP_LAYOUT = defineProgram({
         c.part[0] = placed;
         if (placed === 0) return;
         for (let t = 0; t < d; t++) basis[t] = total[1 + t] / placed;
-        const covariance = new Float64Array(d * d);
+        // The covariance is built where the eigen problem reduces it (its upper triangle, which is all it reads: the
+        // first d² of its work), and its vectors are answered over it.
         let pair = 1 + d;
         for (let t = 0; t < d; t++) {
           for (let other = t; other < d; other++) {
-            covariance[t * d + other] = placed > 1 ? (total[pair] - placed * basis[t] * basis[other]) / (placed - 1) : 0;
+            eigen[t * d + other] = placed > 1 ? (total[pair] - placed * basis[t] * basis[other]) / (placed - 1) : 0;
             pair++;
           }
         }
+        symmetricEigen(eigen, d, eigen);
         // A latent of fewer dimensions than the layout leaves the layout's last ones flat.
-        const { vectors } = symmetricEigen(covariance, d);
-        basis.set(vectors.subarray(0, Math.min(dim, d) * d), d);
+        for (let x = 0; x < Math.min(dim, d) * d; x++) basis[d + x] = eigen[x];
       },
     },
 
     // A range of rows onto the components, in float32; and the extremes of each dimension.
     project: {
       units: S => S.rowUnits,
-      writes: (S, a, u) => {
-        const [from, to] = rowsOf(S, u);
-        return [['pos0', from * S.dim, to * S.dim]];
-      },
+      scratch: [],
+      sends: (S, b) => b.pos0,
+      writes: (S, a, u, P, into) => into.write('pos0', unitRowFirst(S, u) * S.dim, unitRowEnd(S, u) * S.dim),
       partial: 7,
       merged: 7,
       merge(parts, units, out) {
@@ -293,7 +301,8 @@ export const UMAP_LAYOUT = defineProgram({
       run(c, u) {
         const { d, dim } = c.S;
         const { latent, basis, pos0 } = c.v;
-        const [from, to] = rowsOf(c.S, u);
+        const from = unitRowFirst(c.S, u);
+        const to = unitRowEnd(c.S, u);
         const { part } = c;
         for (let t = 1; t < 7; t += 2) {
           part[t] = Infinity;
@@ -324,14 +333,14 @@ export const UMAP_LAYOUT = defineProgram({
     // Each dimension stretched to [0, START_SPAN], in place: the call's arguments are its least and its span's factor.
     stretch: {
       units: S => S.rowUnits,
-      writes: (S, a, u) => {
-        const [from, to] = rowsOf(S, u);
-        return [['pos0', from * S.dim, to * S.dim]];
-      },
+      scratch: [],
+      sends: (S, b) => b.pos0,
+      writes: (S, a, u, P, into) => into.write('pos0', unitRowFirst(S, u) * S.dim, unitRowEnd(S, u) * S.dim),
       run(c, u, a) {
         const { dim } = c.S;
         const { pos0 } = c.v;
-        const [from, to] = rowsOf(c.S, u);
+        const from = unitRowFirst(c.S, u);
+        const to = unitRowEnd(c.S, u);
         for (let i = from; i < to; i++) {
           for (let axis = 0; axis < dim; axis++) pos0[i * dim + axis] = (pos0[i * dim + axis] - a[2 * axis]) * a[2 * axis + 1];
         }
@@ -341,7 +350,9 @@ export const UMAP_LAYOUT = defineProgram({
     // The graph's largest weight.
     weightMost: {
       units: S => S.vertexUnits,
-      writes: () => [],
+      scratch: [],
+      sends: () => 0,
+      writes: () => {},
       partial: 1,
       merged: 1,
       merge(parts, units, out) {
@@ -349,7 +360,8 @@ export const UMAP_LAYOUT = defineProgram({
       },
       run(c, u) {
         const { indptr, data } = c.v;
-        const [from, to] = verticesOf(c.S, u);
+        const from = vertexFirst(c.S, u);
+        const to = vertexFirst(c.S, u + 1);
         let most = 0;
         for (let e = indptr[from], end = indptr[to]; e < end; e++) {
           if (data[e] > most) most = data[e];
@@ -361,11 +373,10 @@ export const UMAP_LAYOUT = defineProgram({
     // One epoch of a range of vertices: `a` is the epoch and the graph's largest weight.
     epoch: {
       units: S => S.vertexUnits,
-      weight: (S, a, u) => verticesOf(S, u)[1] - verticesOf(S, u)[0],
-      writes: (S, a, u) => {
-        const [from, to] = verticesOf(S, u);
-        return [[a[0] & 1 ? 'pos1' : 'pos0', from * S.dim, to * S.dim]];
-      },
+      scratch: [],
+      sends: (S, b) => Math.max(b.pos0, b.pos1),
+      weight: (S, a, u) => vertexFirst(S, u + 1) - vertexFirst(S, u),
+      writes: (S, a, u, P, into) => into.write(a[0] & 1 ? 'pos1' : 'pos0', vertexFirst(S, u) * S.dim, vertexFirst(S, u + 1) * S.dim),
       partial: 1,
       run(c, u, call) {
         // Read by index: an engine compiles this loop far worse when the call's arguments are destructured.
@@ -376,7 +387,8 @@ export const UMAP_LAYOUT = defineProgram({
         const { indptr, indices, data } = c.v;
         const before = epoch & 1 ? c.v.pos0 : c.v.pos1;
         const after = epoch & 1 ? c.v.pos1 : c.v.pos0;
-        const [from, to] = verticesOf(c.S, u);
+        const from = vertexFirst(c.S, u);
+        const to = vertexFirst(c.S, u + 1);
         const three = dim === 3;
         // The learning rate of this epoch. Times an `alpha` of 1 it is the same double as without it.
         const rate = alpha * (1 - epoch / epochs);
@@ -484,17 +496,23 @@ export const UMAP_LAYOUT = defineProgram({
   // The start in latent values (each read with its row's others, then once more); the epochs in entries scanned.
   work: S => [
     { phase: 'moments', count: (S.n * S.d * (S.d + 1)) / 2 },
+    // The spread's eigenvectors, of a d × d matrix.
+    { phase: 'solve', count: S.d * S.d * S.d },
     { phase: 'project', count: S.n * S.d * S.dim },
+    { phase: 'stretch', count: S.n * S.dim },
+    { phase: 'weightMost', count: S.entriesMost },
     { phase: 'epoch', count: (S.epochs - 1) * S.entriesMost },
   ],
 
-  // One worker's nanoseconds for one count of each phase's work, by how a run's arrays cross threads, for a price
-  // before this machine has run the program: the middle of the three engines (measured: developer doc 40). The
-  // first run's own rates take their place.
+  // One worker's nanoseconds for one count of each phase's work, as one of a gang of every worker the pool runs takes
+  // it (the gang's time a count, times its workers), for a price before this machine has run the program: the
+  // geometric mean of what Suo and the PBMC, the datasets of workflow 1 at either end of its sizes, measured in
+  // Chromium, so the first price of either is off by the same factor at most; a phase only one of them reaches, its
+  // own (developer doc 40). The first run's own rates take their place.
   // Handed over, an epoch also costs what its positions take to reach the other workers.
   rates: {
-    shared: { moments: 3, project: 5.2, epoch: 55 },
-    handed: { moments: 3, project: 5.2, epoch: 100 },
+    shared: { moments: 3.2, solve: 98, project: 8.7, stretch: 87, weightMost: 7.4, epoch: 76 },
+    handed: { moments: 3.7, solve: 110, project: 11, stretch: 110, weightMost: 10, epoch: 110 },
   },
 
   examples: [

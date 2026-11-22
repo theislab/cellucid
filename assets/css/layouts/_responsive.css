@@ -38,7 +38,7 @@
   /* The selection bar belongs to the plot: while the sidebar covers the
      whole screen it would float over the menu and catch the swipes meant to
      scroll it. */
-  body:has(#sidebar:not(.hidden)) .select-bar {
+  :root:not([data-sidebar="hidden"]) .select-bar {
     display: none;
   }
 
@@ -73,7 +73,8 @@
   /* The plot comes first: the panel waits as a bar at the foot of the screen
      (the peek state). Before the panel's code runs, the head's viewport
      bootstrap marks the root (`data-phone-sheet="peek"`) so the first frame
-     is never covered; the controls then hold the state as `#sidebar.hidden`. */
+     is never covered; the controls then hold the state as `#sidebar.hidden`,
+     published on the root as `data-sidebar` (`sidebar-controls.js`). */
   :root[data-phone-sheet="peek"] #sidebar {
     transform: translateX(calc(-1 * (var(--sidebar-width) + var(--space-5))));
     opacity: 0;
@@ -86,7 +87,7 @@
      a floating window is kept clear of it (`dockable-accordions.js`
      `floatingArea`), so the one way back to the panel is never covered. */
   :root[data-phone-sheet="peek"] body,
-  body:has(#sidebar.hidden) {
+  :root[data-sidebar="hidden"] body {
     --phone-bar-space: calc(var(--phone-sheet-bar-height) + env(safe-area-inset-bottom, 0px));
   }
 
@@ -117,7 +118,7 @@
   }
 
   /* Open, the panel is the screen; the bar and the plot's own toggle go. */
-  :root:not([data-phone-sheet="peek"]) body:has(#sidebar:not(.hidden)) .phone-sheet-bar {
+  :root:not([data-phone-sheet="peek"]):not([data-sidebar="hidden"]) .phone-sheet-bar {
     display: none;
   }
 

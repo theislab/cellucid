@@ -49,7 +49,7 @@ export const GAPI_SCRIPT_URL = 'https://apis.google.com/js/api.js';
 const PAGE_WAIT_MS = 10_000;
 
 /** What the window says when no page answers it. */
-export const NO_PAGE_TEXT =
+const NO_PAGE_TEXT =
   'This window cannot reach the Cellucid page that opened it. Close it, and open the file in Cellucid in its own tab (www.cellucid.com).';
 
 /**

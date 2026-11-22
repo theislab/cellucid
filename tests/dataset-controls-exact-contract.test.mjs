@@ -216,7 +216,6 @@ class FakeDatasetManager {
     this.activeSourceType = null;
     this.activeMetadata = null;
     this.datasetListeners = [];
-    this.sourceListeners = [];
     this.switchError = null;
   }
 
@@ -254,10 +253,6 @@ class FakeDatasetManager {
     this.datasetListeners = this.datasetListeners.filter(
       candidate => candidate !== listener
     );
-  }
-
-  onSourcesChange(listener) {
-    this.sourceListeners.push(listener);
   }
 
   registerSource() {}
@@ -467,7 +462,7 @@ function makeHarness(catalog) {
       await state.setFieldLoader(null);
       await state.setVarFieldLoader(null);
       state.varData = null;
-      await state.initScene(new Float32Array(), {
+      await state.initScene({ positions: null, pointCount: 0 }, {
         fields: [],
         count: 0
       });
@@ -507,6 +502,18 @@ function dispatchDatasetSelection(harness, value) {
   const listener = harness.select.listeners.get('change');
   assert.equal(typeof listener, 'function');
   listener({ currentTarget: harness.select });
+}
+
+/**
+ * A person chooses a listed dataset in the picker (its change event); resolves
+ * once the work the choice started without waiting on the test has run.
+ */
+async function chooseDataset(harness, datasetId, sourceType = 'local-demo') {
+  const value = `dataset:${sourceType}:${datasetId}`;
+  harness.select.value = value;
+  assert.equal(harness.select.value, value, `the picker offers ${value}`);
+  dispatchDatasetSelection(harness, value);
+  await settleDatasetEvent();
 }
 
 function captureDatasetUi(harness) {
@@ -575,10 +582,8 @@ test('dataset teardown drains a rejected reload without publishing stale UI', as
   assert.equal(drained, true);
   assert.deepEqual(captureDatasetUi(harness), terminalUi);
   assert.deepEqual(harness.callbackCalls, terminalCallbacks);
-  await assert.rejects(
-    controls.selectDataset('target', 'local-demo'),
-    /unavailable after destroy/
-  );
+  assert.equal(harness.select.listeners.has('change'), false, 'a destroyed picker takes no choice');
+  await assert.rejects(controls.clearDataset(), /unavailable after destroy/);
 });
 
 test('dataset controls require their exact top-level contract', async () => {
@@ -811,7 +816,8 @@ test('selection reloads in place and None clears every exact runtime owner', asy
   });
   assert.deepEqual(await controls.catalogReady, { status: 'ready' });
 
-  assert.equal(await controls.selectDataset('local', 'local-demo'), true);
+  await chooseDataset(harness, 'local');
+  assert.equal(harness.manager.getCurrentDatasetId(), 'local');
   assert.equal(harness.reloads.length, 1);
   assert.deepEqual(
     {
@@ -1145,10 +1151,8 @@ test('terminal switch and malformed event failures are not guessed or hidden', a
   assert.deepEqual(await controls.catalogReady, { status: 'ready' });
 
   harness.manager.switchError = new Error('switch rejected');
-  assert.equal(
-    await controls.selectDataset('broken', 'local-demo'),
-    false
-  );
+  await chooseDataset(harness, 'broken');
+  assert.notEqual(harness.manager.getCurrentDatasetId(), 'broken');
   assert.equal(harness.reloads.length, 1);
   assert.equal(harness.card.state === 'loading', false);
   // One notification, one sentence; the raw text is its Details. What to do
@@ -1529,7 +1533,7 @@ test('a choice overtaken by a change made outside the controls puts the select b
   });
   assert.deepEqual(await controls.catalogReady, { status: 'ready' });
 
-  const selecting = controls.selectDataset('target', 'local-demo');
+  const selecting = chooseDataset(harness, 'target');
   // The choice is presented while it loads, under its own transaction.
   assert.equal(harness.select.value, 'dataset:local-demo:target');
   assert.equal(harness.card.state, 'loading');
@@ -1543,7 +1547,7 @@ test('a choice overtaken by a change made outside the controls puts the select b
   reload.reject(
     cancelled('superseded', 'A newer dataset change began.')
   );
-  await assert.rejects(selecting, isCancellation);
+  await selecting;
 
   assert.equal(harness.select.value, 'dataset:local-demo:current');
   assert.equal(harness.card.state === 'loading', false);
@@ -1682,7 +1686,9 @@ test('a listing that settles after a failed switch keeps the switch\'s notice', 
     sourceType: 'local-demo'
   }), 'ready');
 
-  assert.equal(await controls.selectDataset('garcia', 'local-demo', 'dataset-dropdown'), false);
+  // Not listed yet, so not in the picker: a session or an agent opens it.
+  assert.equal(await controls.openDatasetSource({ kind: 'sample', dataset: 'garcia' }), false);
+  assert.equal(harness.manager.getCurrentDatasetId(), 'suo');
   const { notice, messageEl } = harness.catalogNotice();
   assert.equal(notice.hidden, false);
   const explanation = messageEl.textContent;
@@ -1775,6 +1781,7 @@ test('a dataset is named by the name the Dataset box shows for it, never by its 
     };
     const reloads = [];
     let fail = false;
+    let inPlace = true;
     harness.manager.getSource = type => ({
       getType: () => type,
       getAnnDataSource: () => ({ reopenCells: async () => ({}) }),
@@ -1786,7 +1793,7 @@ test('a dataset is named by the name the Dataset box shows for it, never by its 
       dataSourceManager: harness.manager,
       datasetChanges: harness.datasetChanges,
       clearDataset: harness.clearDataset,
-      resizeOpenCells: async () => ({ inPlace: true }),
+      resizeOpenCells: async () => ({ inPlace }),
       reloadDataset: async selection => {
         reloads.push(selection);
         if (fail) throw new Error('the host answered 503');
@@ -1804,10 +1811,10 @@ test('a dataset is named by the name the Dataset box shows for it, never by its 
     // Read again with other cells.
     assert.deepEqual(await controls.reopenOpenDataset({ mode: 'all' }), { shown: true, inPlace: true });
     assert.equal(labels.at(-1), `Reading ${name} again…`);
-    // A failure names it too (opened again after None).
-    await controls.clearDataset();
+    // A failure names it too (read again from the file, which fails).
     fail = true;
-    await controls.selectDataset(id, sourceType, 'dataset-dropdown');
+    inPlace = false;
+    assert.deepEqual(await controls.reopenOpenDataset({ mode: 'all' }), { shown: false, inPlace: false });
     const said = harness.statuses.map(status => status.message).join(' ');
     assert.match(said, new RegExp(`"${name.replace(/[()]/g, '\\$&')}" could not be opened|Could not open "${name.replace(/[()]/g, '\\$&')}"`));
     for (const text of [...labels, said]) {
@@ -1876,10 +1883,11 @@ test('a change the person stops while it is the newest puts the Dataset box and 
     callbacks: harness.callbacks
   });
   assert.deepEqual(await controls.catalogReady, { status: 'ready' });
-  assert.equal(await controls.selectDataset('shown', 'local-demo'), true);
+  await chooseDataset(harness, 'shown');
+  assert.equal(harness.manager.getCurrentDatasetId(), 'shown');
   keep = true;
   const before = harness.statuses.length;
-  await controls.selectDataset('other', 'local-demo').catch(() => false);
+  await chooseDataset(harness, 'other').catch(() => false);
   assert.equal(harness.card.state, 'ready');
   assert.equal(harness.card.name, 'Shown data');
   assert.equal(harness.select.value, 'dataset:local-demo:shown');
@@ -1889,4 +1897,57 @@ test('a change the person stops while it is the newest puts the Dataset box and 
   assert.equal(harness.select.value, 'dataset:local-demo:shown');
   assert.equal(harness.statuses.slice(before).some(status => /newer dataset selection/.test(status.message)), false);
   assert.equal(harness.card.name, 'Shown data');
+});
+
+test('while a choice opens, a late write of the dataset it replaces leaves the Dataset box saying what opens; the choice shows its own once published, and the dataset shown again once it fails', async t => {
+  // The dataset shown finishes its own opening after a choice began (its interface's last
+  // step, `refreshDatasetUI`), or grows its open cells in place (`refreshOpenCells`): the box
+  // keeps saying what is opening, so a choice that then fails or stops is seen to end.
+  const current = makeIdentity('current', 'Current', 12);
+  const target = makeIdentity('target', 'Target', 24);
+  const broken = makeIdentity('broken', 'Broken', 36);
+  const harness = makeHarness([
+    { sourceType: 'local-demo', datasets: [current, target, broken], error: null }
+  ]);
+  t.after(harness.browser.restore);
+  const { initDatasetControls } = await import(moduleUrl);
+  const reloads = new Map([['target', createDeferred()], ['broken', createDeferred()]]);
+  const controls = initDatasetControls({
+    dom: harness.dom,
+    datasetCard: harness.card,
+    dataSourceManager: harness.manager,
+    datasetChanges: harness.datasetChanges,
+    clearDataset: harness.clearDataset,
+    resizeOpenCells: async () => ({ inPlace: false }),
+    reloadDataset: selection => (selection.datasetId === 'current' ? harness.reloadDataset(selection) : reloads.get(selection.datasetId).promise),
+    callbacks: harness.callbacks
+  });
+  assert.deepEqual(await controls.catalogReady, { status: 'ready' });
+  await chooseDataset(harness, 'current');
+  assert.equal(harness.manager.getCurrentDatasetId(), 'current');
+  assert.equal(harness.card.name, 'Current');
+
+  const opening = chooseDataset(harness, 'target');
+  assert.deepEqual([harness.card.state, harness.card.name], ['loading', 'Loading Target…']);
+  controls.refreshDatasetUI(current);
+  controls.refreshOpenCells(current);
+  assert.deepEqual([harness.card.state, harness.card.name, harness.card.cells], ['loading', 'Loading Target…', '']);
+  // Its own dataset published: shown at once, before the rest of its opening ends.
+  await harness.manager.switchToDataset('local-demo', 'target', { loadMethod: 'dataset-dropdown' });
+  assert.deepEqual([harness.card.state, harness.card.name], ['ready', 'Target']);
+  controls.refreshDatasetUI(target);
+  assert.deepEqual([harness.card.state, harness.card.name], ['ready', 'Target']);
+  reloads.get('target').resolve(true);
+  await opening;
+  assert.deepEqual([harness.card.state, harness.card.name, harness.select.value], ['ready', 'Target', 'dataset:local-demo:target']);
+
+  // A choice that fails after such a late write: the box shows the dataset still open, and the failure is said.
+  const failing = chooseDataset(harness, 'broken');
+  controls.refreshDatasetUI(target);
+  assert.deepEqual([harness.card.state, harness.card.name], ['loading', 'Loading Broken…']);
+  const before = harness.statuses.length;
+  reloads.get('broken').reject(new Error('The file is not an AnnData file.'));
+  await failing;
+  assert.deepEqual([harness.card.state, harness.card.name, harness.select.value], ['ready', 'Target', 'dataset:local-demo:target']);
+  assert.deepEqual(harness.statuses.slice(before).map(status => [status.message, status.isError]), [['Could not open "Broken".', true]]);
 });

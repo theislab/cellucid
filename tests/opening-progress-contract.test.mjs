@@ -15,7 +15,7 @@ import {
 } from '../assets/js/data/opening-progress.js';
 import { TransferLog } from '../assets/js/data/transfer-log.js';
 import { createHostBook } from '../assets/js/formats/io/hosts.js';
-import { until } from './helpers/settles.mjs';
+import { until } from './helpers/until.mjs';
 
 /** A read activity log that reports what the test records. */
 function fakeLog() {
@@ -79,11 +79,11 @@ test('a failure is said by the outermost layer; a superseded layer leaves the op
   const failing = harness();
   const ui = failing.progress.begin({ title: 'zenodo:1' });
   const activation = failing.progress.begin({ title: 'record 1' });
-  activation.fail(new Error('Cellucid found nothing to plot.'));
+  activation.fail(new Error('This AnnData has no cells.'));
   assert.equal(failing.seen.at(-1).state, 'running', 'an inner failure reaches the layer around it');
-  ui.fail('The linked data could not be opened: Cellucid found nothing to plot.');
+  ui.fail('The linked data could not be opened: This AnnData has no cells.');
   assert.equal(failing.seen.at(-1).state, 'failed');
-  assert.equal(failing.seen.at(-1).error, 'The linked data could not be opened: Cellucid found nothing to plot.');
+  assert.equal(failing.seen.at(-1).error, 'The linked data could not be opened: This AnnData has no cells.');
 
   // A layer whose failure is said where it happened only lets go.
   const explained = harness();

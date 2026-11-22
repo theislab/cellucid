@@ -97,7 +97,7 @@ const FRAMES_TO_JUDGE = 10;
 const CLEAN_CHAINS_TO_RAISE = 2;
 
 /** Where the count is kept across visits. */
-export const GANG_WORKERS_STORAGE_KEY = 'cellucid:gang-workers:v1';
+const GANG_WORKERS_STORAGE_KEY = 'cellucid:gang-workers:v1';
 
 /**
  * What the frames taught: the most workers a gang takes (null: every worker

@@ -31,13 +31,32 @@
  */
 
 import { rememberPhoneSheet } from '../core/phone-sheet-memory.js';
-import { clampSidebarWidthPx } from '../../sidebar-metrics.js';
+import { clampSidebarWidthPx, PHONE_LAYOUT_QUERY, SIDEBAR_COMPACT_QUERY } from '../../sidebar-metrics.js';
 import { StyleManager } from '../../../utils/style-manager.js';
 import { computeLeftOcclusionRatio } from '../../../rendering/viewport-center.js';
 import { ActionRefused } from '../../actions/dispatcher.js';
+import { mediaMatches, onMediaChange } from '../../../utils/media-query.js';
 
 /** The sidebar a reveal is waiting for, and the promise every caller gets. */
 let pendingReveal = null;
+
+/**
+ * Bring something in the sidebar into view, in the one order the history
+ * keeps whole: the sidebar shown first (its step, `layout.sidebar.show`),
+ * then `open` (the panels and sections to open, the control to focus) once
+ * it is. Every way to a control inside the sidebar from outside it takes
+ * this path (Genes read for, Data mapping, `?`), so none opens a section in
+ * the moment the sidebar's action starts. Resolves with what `open`
+ * returns; a refused show leaves it pending (`showSidebar`).
+ *
+ * @template T
+ * @param {Document} ownerDocument
+ * @param {() => T} open
+ * @returns {Promise<T>}
+ */
+export function revealInSidebar(ownerDocument, open) {
+  return showSidebar(ownerDocument).then(() => open());
+}
 
 /**
  * Open the sidebar for a control outside it that leads to one inside it
@@ -65,28 +84,6 @@ let pendingReveal = null;
  * @param {Document} ownerDocument
  * @returns {Promise<void>}
  */
-export function revealSidebar(ownerDocument) {
-  return showSidebar(ownerDocument);
-}
-
-/**
- * Bring something in the sidebar into view, in the one order the history
- * keeps whole: the sidebar shown first (its step, `layout.sidebar.show`),
- * then `open` (the panels and sections to open, the control to focus) once
- * it is. Every way to a control inside the sidebar from outside it takes
- * this path (Genes read for, Data mapping, `?`), so none opens a section in
- * the moment the sidebar's action starts. Resolves with what `open`
- * returns; a refused show leaves it pending, as `revealSidebar`.
- *
- * @template T
- * @param {Document} ownerDocument
- * @param {() => T} open
- * @returns {Promise<T>}
- */
-export function revealInSidebar(ownerDocument, open) {
-  return showSidebar(ownerDocument).then(() => open());
-}
-
 function showSidebar(ownerDocument) {
   const root = ownerDocument.documentElement;
   if (root.dataset.phoneSheet === 'peek') {
@@ -163,7 +160,10 @@ export function initSidebarControls({ dom, onViewportOcclusionChange, actions })
   if (typeof sidebar.getAnimations !== 'function') {
     throw new Error('Sidebar controls require Web Animations getAnimations().');
   }
-  const responsiveResizeMedia = ownerWindow.matchMedia('(max-width: 900px)');
+  // Whether the window is narrow is asked when a press, a move or an action
+  // decides on it, never kept: a kept media query list says the layout that
+  // was until the browser's next rendering update (utils/media-query.js).
+  const compact = () => mediaMatches(ownerWindow, SIDEBAR_COMPACT_QUERY);
   let destroyed = false;
   const occlusionGeometry = {
     canvasLeft: 0,
@@ -241,6 +241,11 @@ export function initSidebarControls({ dom, onViewportOcclusionChange, actions })
     // A hidden sidebar is off screen: none of its controls may take focus,
     // be tabbed to, or be reached by assistive technology until it reopens.
     sidebar.inert = isHidden;
+    // The layers placed beside the sidebar read its state on the root
+    // (`:root[data-sidebar]`), never through `body:has(#sidebar…)`: a `:has()`
+    // on the body restyles every element after any `:has()` in the page on
+    // each element added anywhere (assets/css/README.md).
+    ownerDocument.documentElement.dataset.sidebar = isHidden ? 'hidden' : 'shown';
     sidebarToggle.classList.toggle('sidebar-open', !isHidden);
     sidebarToggle.textContent = isHidden ? '☰' : '✕';
     sidebarToggle.setAttribute('aria-expanded', isHidden ? 'false' : 'true');
@@ -270,10 +275,7 @@ export function initSidebarControls({ dom, onViewportOcclusionChange, actions })
   syncSidebarToggleState();
   publishViewportOcclusion();
 
-  // The phone layout (layouts/_responsive.css): the open sidebar is a sheet
-  // over the whole screen.
-  const phoneLayout = ownerWindow.matchMedia('(max-width: 720px)');
-  const onPhone = () => phoneLayout.matches;
+  const onPhone = () => mediaMatches(ownerWindow, PHONE_LAYOUT_QUERY);
   // Whether this tab left the phone panel open or as the peek bar, kept for
   // the next load of the tab (session storage: never in the address).
   const rememberSheet = () => {
@@ -327,8 +329,7 @@ export function initSidebarControls({ dom, onViewportOcclusionChange, actions })
     void actions.dispatch('layout.sidebar.show', { shown });
   };
   // Wider than the phone layout again, the sidebar is as it was chosen.
-  const handlePhoneLayoutChange = () => showChosen();
-  phoneLayout.addEventListener('change', handlePhoneLayoutChange);
+  const stopPhoneLayoutWatch = onMediaChange(ownerWindow, PHONE_LAYOUT_QUERY, () => showChosen());
   const requestToggle = () => requestShown(!isShown());
   sidebarToggle.addEventListener('click', requestToggle);
 
@@ -400,7 +401,9 @@ export function initSidebarControls({ dom, onViewportOcclusionChange, actions })
     if (!(event instanceof MouseEvent)) {
       throw new TypeError('Sidebar resize start requires a MouseEvent.');
     }
-    if (responsiveResizeMedia.matches) {
+    // The stylesheet hides the handle on a narrow window: a press that reached
+    // it is refused only when the window is narrow now.
+    if (compact()) {
       event.preventDefault();
       return;
     }
@@ -425,7 +428,7 @@ export function initSidebarControls({ dom, onViewportOcclusionChange, actions })
   const handleSidebarResizeMove = (event) => {
     if (destroyed) return;
     if (!isResizing) return;
-    if (responsiveResizeMedia.matches) {
+    if (compact()) {
       finishSidebarResize();
       return;
     }
@@ -434,14 +437,10 @@ export function initSidebarControls({ dom, onViewportOcclusionChange, actions })
   ownerDocument.addEventListener('mousemove', handleSidebarResizeMove);
 
   ownerDocument.addEventListener('mouseup', finishSidebarResize);
-  const handleResponsiveResizeChange = event => {
-    if (destroyed) return;
-    if (event.matches) finishSidebarResize();
-  };
-  responsiveResizeMedia.addEventListener(
-    'change',
-    handleResponsiveResizeChange
-  );
+  // A window narrowed during a drag ends it, without waiting for the next move.
+  const stopCompactWatch = onMediaChange(ownerWindow, SIDEBAR_COMPACT_QUERY, narrow => {
+    if (!destroyed && narrow) finishSidebarResize();
+  });
 
   const geometryObserver = new ResizeObserver(publishViewportOcclusion);
   geometryObserver.observe(sidebar);
@@ -450,7 +449,7 @@ export function initSidebarControls({ dom, onViewportOcclusionChange, actions })
   const removeShowAction = actions.provide('layout.sidebar.show', ({ shown }) => (choose(shown) ? { shown } : null));
   const removeWidthAction = actions.provide('layout.sidebar.width', ({ width }) => {
     if (destroyed) return null;
-    if (responsiveResizeMedia.matches) {
+    if (compact()) {
       throw new ActionRefused('On a window this narrow the sidebar takes the width the screen gives it; widen the window to set it.', {
         code: 'refused',
       });
@@ -461,7 +460,6 @@ export function initSidebarControls({ dom, onViewportOcclusionChange, actions })
   });
 
   return {
-    syncSidebarToggleState,
     /**
      * Whether the sidebar is shown (as chosen: on the phone layout, not
      * whether its sheet is open), and its width (the one a person or an
@@ -489,9 +487,6 @@ export function initSidebarControls({ dom, onViewportOcclusionChange, actions })
       }
       updateSidebarWidth(width);
     },
-    disconnectGeometryObserver() {
-      geometryObserver.disconnect();
-    },
     destroy() {
       if (destroyed) return;
       destroyed = true;
@@ -518,11 +513,8 @@ export function initSidebarControls({ dom, onViewportOcclusionChange, actions })
         handleSidebarResizeMove
       );
       ownerDocument.removeEventListener('mouseup', finishSidebarResize);
-      responsiveResizeMedia.removeEventListener(
-        'change',
-        handleResponsiveResizeChange
-      );
-      phoneLayout.removeEventListener('change', handlePhoneLayoutChange);
+      stopCompactWatch();
+      stopPhoneLayoutWatch();
       geometryObserver.disconnect();
     },
   };

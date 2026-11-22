@@ -6,7 +6,8 @@
  * process, on its main thread: a routed 16 MiB fixture holds WebKit's page
  * for a long task on the dataset's first gene read while Chromium shows
  * nothing, though no application code runs then (a bare worker fetch of such
- * a body does it). Served over HTTP the same file holds it for none. A routed
+ * a body does it). Served over HTTP the same file holds it for none (a
+ * fixture written for the spec, or the datasets repository's own host). A routed
  * dataset makes the harness the long task such a spec reports
  * (`helpers/served-fixture.mjs`; measured: 38_decisions_testing_and_hosted_runners.md).
  */
@@ -36,7 +37,8 @@ test('a spec measuring main-thread holds reads its dataset over HTTP', async () 
   );
   for (const { name, source } of specs) {
     assert.doesNotMatch(source, /\.route\(|fulfillFile|serveSyntheticCatalog|serveAnnData/, `${name} routes its data`);
-    assert.match(source, /writeServedFixture/, `${name} serves its dataset with writeServedFixture`);
+    // Over HTTP: a fixture of its own (`served-fixture.mjs`), or the datasets repository's host (`datasets-host.mjs`).
+    assert.match(source, /writeServedFixture|serveDatasets/, `${name} serves its dataset over HTTP`);
   }
 });
 

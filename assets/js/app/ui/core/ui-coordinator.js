@@ -30,6 +30,8 @@ import { FieldSource } from '../../utils/field-constants.js';
 import { initViewControls } from '../modules/view-controls.js';
 import { initRepresentationControls } from '../modules/representation-controls.js';
 import { initDataMappingControls } from '../modules/data-mapping-controls.js';
+import { initEmptyView } from '../modules/empty-view.js';
+import { positionsOf } from '../../dataset/positions-availability.js';
 import { modalityScope } from '../../../data/data-mapping-candidates.js';
 import { initDatasetControls } from '../modules/dataset-controls.js';
 import { initDatasetCard } from '../modules/dataset-card.js';
@@ -39,7 +41,7 @@ import { initMyDatasets } from '../modules/my-datasets/index.js';
 import { installDatasetOpenActions } from '../modules/dataset-open-action.js';
 import { initAgentConnect } from '../../agent/connect/index.js';
 import { geneCostFacts, initSubsampleControl } from '../modules/subsample-control.js';
-import { getNotificationCenter } from '../../notification-center.js';
+import { notices } from '../../../utils/notices.js';
 import { initSessionControls } from '../modules/session-controls.js';
 import { requestOfOpenCells } from '../../../data/cell-subset-policy.js';
 import { initGeneReadControl, readGenesForMoreCellsSaid } from '../modules/gene-read-control.js';
@@ -281,6 +283,10 @@ export function initUI({
   let viewControls = null;
   let cinematicCamera = null;
   let destroyed = false;
+  // Whether the runtime has cells (a dataset or synthetic benchmark data,
+  // rather than the empty runtime None leaves), as each runtime publication
+  // tells it (`publishCellPresence`).
+  let cellsPresent = false;
 
   const statsDisplay = initStatsDisplay({ dom: dom.stats });
   const renderControls = initRenderControls({
@@ -357,6 +363,12 @@ export function initUI({
     state,
     root: dom.dataMapping.root,
     onSummary: text => sessionSections.setSummary('dataMapping', text),
+  });
+  // A dataset open with no embedding shown: the live view's one line and its way on.
+  const emptyView = initEmptyView({
+    viewer,
+    dom: dom.emptyView,
+    getAdapter: () => activeAnnDataSource()?.getAdapter?.() ?? null,
   });
 
   const scheduleFrame = typeof requestAnimationFrame === 'function'
@@ -503,7 +515,7 @@ export function initUI({
     state,
     dom: dom.cellExports,
     getAnnDataSource: activeAnnDataSource,
-    notifications: getNotificationCenter(),
+    notifications: notices,
     // The buttons' exports as actions (`cells.export`, `field.export`).
     actions: getActions(),
   });
@@ -597,7 +609,7 @@ export function initUI({
     actions: getActions(),
     // The chat attaches the highlighted cells as a reference (agent/chat/selection.js).
     state,
-    notify: sentence => getNotificationCenter().info(sentence, { category: 'session' }),
+    notify: sentence => notices.info(sentence, { category: 'session' }),
   });
 
   const sessionControls = initSessionControls({
@@ -775,7 +787,7 @@ export function initUI({
   const agentConnect = dom.agentConnect.section === null
     ? null
     : initAgentConnect(dom.agentConnect, {
-      actions: getActions(), dataSourceManager, notifications: getNotificationCenter(),
+      actions: getActions(), dataSourceManager, notifications: notices,
       // Each connection's tool list says what the person's permission settings make of each kind.
       permissionFor: question => agents.presence.permissionFor(question),
     });
@@ -790,7 +802,7 @@ export function initUI({
     state,
     getCellSubset: () => activeAnnDataSource()?.getCellSubset?.() ?? null,
     reopen: (cellSubset, how) => datasetControls.reopenOpenDataset(cellSubset, how),
-    notify: text => getNotificationCenter().info(text, { category: 'data' }),
+    notify: text => notices.info(text, { category: 'data' }),
     representation: key => activeAnnDataSource()?.subsampleRepresentation?.(key) ?? Promise.resolve(null),
     // What a gene of the matrix genes are read from costs now (Details): its first gene's read plan.
     geneCost: async () => {
@@ -860,6 +872,7 @@ export function initUI({
     const result = refreshDatasetControls(...args);
     shareDialog?.refresh();
     dataMappingControls.datasetPublished();
+    publishPositions();
     subsampleControl.refresh();
     refreshSubsamplingSummary();
     return result;
@@ -950,11 +963,15 @@ export function initUI({
     'field:changed',
     handleFieldChanged
   );
-  const handleRepresentationChanged = ({ viewId, dimension }) => {
+  const handleRepresentationChanged = ({ viewId, layoutKey, dimension }) => {
     if (viewId === state.activeViewId) {
-      renderControls.applyViewDimensionAntialiasing(dimension);
+      if (dimension !== null) renderControls.applyViewDimensionAntialiasing(dimension);
       publishStatsLine();
     }
+    // The live view left its last layout: the kept views were retired with
+    // it (`planRepresentationMoves`), and the view controls follow.
+    if (viewId === 'live' && layoutKey === null) viewControls?.syncFromStateAndViewer?.();
+    if (viewId === 'live') publishPositions();
     viewControls?.renderSplitViewBadges?.();
   };
   const unsubscribeDimension = state.on(
@@ -1167,6 +1184,7 @@ export function initUI({
       () => velocityOverlayControls.destroy(),
       () => representationControls.destroy(),
       () => dataMappingControls.destroy(),
+      () => emptyView.destroy(),
       () => datasetControls.destroy(),
       () => datasetCard.destroy(),
       () => keptStoresLine.destroy(),
@@ -1195,10 +1213,9 @@ export function initUI({
   });
 
   /**
-   * Publish whether the runtime has cells: a dataset or synthetic benchmark
-   * data, rather than the empty runtime None leaves. Keeping a view, exporting
-   * a figure and saving a session all act on cells, so without them they are
-   * unavailable and say why.
+   * Publish whether the runtime has cells. Keeping a view, exporting a
+   * figure, Select mode and a camera path act on placed cells, so without
+   * them they are unavailable and say why (`publishPositions`).
    *
    * @param {boolean} present
    */
@@ -1208,8 +1225,35 @@ export function initUI({
     }
     // A retired UI has no controls left to gate.
     if (destroyed) return;
-    viewControls.setCellsPresent(present);
-    figureExportControls.setCellsPresent?.(present);
+    cellsPresent = present;
+    publishPositions();
+  }
+
+  /**
+   * Every part that needs the live view's positions, each told the state by
+   * its `setPositions` (`app/dataset/positions-availability.js`). A page without
+   * the Figure export panel has no export to gate (`initFigureExport`
+   * answers `{}`).
+   */
+  function positionsConsumers() {
+    const figureExport = 'setPositions' in figureExportControls ? figureExportControls : null;
+    return [viewControls, figureExport, highlightControls, cinematicCamera, emptyView]
+      .filter(consumer => consumer !== null);
+  }
+
+  /**
+   * Publish the state of the live view's positions, decided once here from
+   * the runtime's cells and the live view's layout (`positionsOf`): without
+   * cells what needs positions says to open a dataset, with cells and no
+   * layout it says to compute an embedding (`app/compute/no-embedding.js`), and
+   * the empty view shows. Told at each runtime publication, each dataset
+   * publication and each change of the live view's layout, so a part reads
+   * one state and never combines the two facts itself.
+   */
+  function publishPositions() {
+    if (destroyed) return;
+    const positions = positionsOf({ cells: cellsPresent, layout: viewer.hasLayout('live') });
+    for (const consumer of positionsConsumers()) consumer.setPositions(positions);
   }
 
   /**
@@ -1226,7 +1270,8 @@ export function initUI({
    * belongs to no dataset.
    *
    * @param {number} cellCount
-   * @param {1|2|3} dimension The dimension the dataset opens in.
+   * @param {1|2|3|null} dimension The dimension the dataset opens in, null
+   *   on no layout (the first layout's dimension decides antialiasing).
    * @returns {{pointSize: number, antialiasing: boolean}}
    */
   function applyDatasetRenderDefaults(cellCount, dimension) {

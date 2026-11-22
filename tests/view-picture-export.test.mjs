@@ -12,6 +12,8 @@ import test from 'node:test';
 
 import { createViewReads } from '../assets/js/app/reads/views.js';
 import { getActionCatalog } from '../assets/js/app/actions/index.js';
+import { noEmbeddingTo } from '../assets/js/app/compute/no-embedding.js';
+import { noDatasetOpenTo } from '../assets/js/words/no-dataset.js';
 
 function pngBytes(width, height) {
   const bytes = new Uint8Array(33);
@@ -41,6 +43,8 @@ function setUp({ figure = { width: 1572, height: 1199 }, plot = null, renderExpo
     },
   };
   const viewer = {
+    // Every view shows a layout (a file with no embedding is another test's).
+    hasLayout: () => true,
     getLiveViewLabel: () => 'cell_type',
     getSnapshotViews: () => [{ id: 'v2', label: 'Sox9' }],
     getLiveViewHidden: () => false,
@@ -57,7 +61,7 @@ function setUp({ figure = { width: 1572, height: 1199 }, plot = null, renderExpo
       return { blob: new Blob([pngBytes(figure.width, figure.height)]), notes: [], plot, asked: { width: figure.width }, dpi: 300 };
     }),
   };
-  const reads = createViewReads({ state, viewer, documentRef, getFigureExport: () => figureExport });
+  const reads = createViewReads({ state, viewer, documentRef, getFigureExport: () => figureExport, shownCaption: () => null });
   return { reads, drawn, calls };
 }
 
@@ -165,4 +169,26 @@ test('the catalog offers the export picture, and the figure actions point to it'
   assert.match(catalog.get('figure-export.set').summary, /view\.picture with source "export"/);
   assert.match(catalog.get('figure.export').summary, /view\.picture with source "export"/);
   assert.deepEqual(picture.result.properties.view.type, ['string', 'null']);
+});
+
+// An agent with no dataset open, or on a file that stores no embedding, gets a refusal that says why
+// and the way on (open a dataset; compute an embedding), for every source, not an empty or broken picture.
+test('no dataset, or no view showing an embedding yet: every source of a picture is refused, saying the way on', async () => {
+  const { calls } = setUp();
+  const signal = new AbortController().signal;
+  for (const [pointCount, message] of [[0, noDatasetOpenTo('take a picture')], [3696, noEmbeddingTo('take a picture')]]) {
+    const refusing = createViewReads({
+      state: { pointCount, getActiveViewId: () => 'live' },
+      viewer: { hasLayout: () => false },
+      documentRef: { getElementById: () => null },
+      getFigureExport: () => { throw new Error('nothing is drawn for a picture of no positions'); },
+      shownCaption: () => null,
+    });
+    for (const source of ['figure', 'screen', 'export']) {
+      await assert.rejects(refusing.picture({ source, width: 800, height: 800, legend: true }, { signal }), {
+        name: 'ActionRefused', code: 'unavailable', message,
+      });
+    }
+  }
+  assert.equal(calls.length, 0);
 });

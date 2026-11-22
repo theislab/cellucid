@@ -19,6 +19,7 @@ import { jsonResponse, serveAnnDataServer } from './anndata-server.mjs';
 import { dismissWelcome } from './welcome.mjs';
 import { openCollapsedPanels } from './panels.mjs';
 import { clickSaveSession, clickLoadSession } from './session-buttons.mjs';
+import { notificationsShown } from './what-pages-said.mjs';
 
 export const fixturesDirectory = path.join(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -87,8 +88,9 @@ export function startUrl() {
 }
 
 /**
- * Record what the user is shown: every dataset name the panel publishes and
- * every notification with the type it ends in.
+ * Record what the user is shown: every dataset name the panel publishes. The
+ * notifications are the one record of what the page published
+ * (`what-pages-said.mjs`); `readRecord` reads both.
  */
 export async function observePage(page) {
   const productErrors = [];
@@ -101,10 +103,7 @@ export async function observePage(page) {
     productErrors.push(`page: ${error.stack || error.message}`);
   });
   await page.addInitScript(() => {
-    const record = window.__datasetLoadRecord = {
-      names: [],
-      notifications: new Map(),
-    };
+    const record = window.__datasetLoadRecord = { names: [] };
     document.addEventListener('DOMContentLoaded', () => {
       const name = document.getElementById('dataset-name');
       new MutationObserver(() => {
@@ -115,65 +114,29 @@ export async function observePage(page) {
         childList: true,
         subtree: true,
       });
-      // The notification center is the application's own element: its code
-      // starts at DOMContentLoaded (the page boot, renderPageBoot in
-      // scripts/generate-web-asset-inventory.mjs), after this listener, so
-      // the recorder attaches when the center is appended to the body.
-      // A notification is known by the id it was published with. Dismissing
-      // one takes the id off its element while it animates out, and keyed by
-      // its current id, that exiting card would count as a second
-      // notification with the same text, and "announced once" would count
-      // two when a card's seconds run out before the check.
-      const publishedIds = new WeakMap();
-      // A card is held hidden for its first second (NOTICE_AFTER_MS in
-      // notification-center.js) and one that settles quietly in that time
-      // is never shown: only what came on screen is recorded.
-      const capture = center => {
-        for (const node of center.querySelectorAll('.notification')) {
-          if (node.hidden) continue;
-          if (!publishedIds.has(node)) publishedIds.set(node, node.id);
-          const id = publishedIds.get(node);
-          const type = node.dataset.type;
-          const text = node.querySelector('.notification-content')
-            ?.textContent.replace(/\s+/g, ' ').trim() ?? '';
-          record.notifications.set(`${id}|${type}|${text}`, {
-            id,
-            text,
-            type,
-          });
-        }
-      };
-      const watchCenter = center => {
-        capture(center);
-        new MutationObserver(() => capture(center)).observe(center, {
-          attributes: true,
-          characterData: true,
-          childList: true,
-          subtree: true,
-        });
-      };
-      const present = document.getElementById('notification-center');
-      if (present !== null) {
-        watchCenter(present);
-        return;
-      }
-      const appended = new MutationObserver(() => {
-        const center = document.getElementById('notification-center');
-        if (center === null) return;
-        appended.disconnect();
-        watchCenter(center);
-      });
-      appended.observe(document.body, { childList: true });
     });
   });
   return productErrors;
 }
 
+/**
+ * The dataset names the panel published, and each notification as it came on
+ * screen: `{id, type, text}` once for every type and words it showed. A
+ * notification is known by the id it was published with (one leaving gives
+ * its id up, and keyed by its current id an exiting card would count as a
+ * second one with the same words). A card held back for its first second
+ * (`NOTICE_AFTER_MS` in notification-center.js) says nothing while it is held,
+ * and one that settles quietly in that time was never shown.
+ */
 export async function readRecord(page) {
-  return page.evaluate(() => ({
-    names: [...window.__datasetLoadRecord.names],
-    notifications: [...window.__datasetLoadRecord.notifications.values()],
-  }));
+  const names = await page.evaluate(() => [...window.__datasetLoadRecord.names]);
+  const notifications = new Map();
+  for (const notice of await notificationsShown(page)) {
+    for (const { type, text, held } of notice.states) {
+      if (!held) notifications.set(`${notice.id}|${type}|${text}`, { id: notice.id, type, text });
+    }
+  }
+  return { names, notifications: [...notifications.values()] };
 }
 
 /**

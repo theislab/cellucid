@@ -12,7 +12,10 @@ test('a module that fails to download says so instead of starting forever', asyn
   // dependency, not only main.js itself, reaches the watch. Its URL names its
   // bytes (index.html, CELLUCID_MODULE_VERSIONS).
   await page.route('**/assets/js/utils/deadline.js?v=*', route => route.abort());
-  await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
+  // Opened from an agent's approval link and a GitHub sign-in's callback at once.
+  await page.goto(`${DATASET_URL}#view=2&cellucid_connect=ABCD-EFGH&cellucid_github_auth=1&cellucid_github_token=SECRET`, {
+    waitUntil: 'domcontentloaded',
+  });
 
   const status = page.locator('#data-source-status');
   await expect(status).toHaveText(
@@ -34,6 +37,18 @@ test('a module that fails to download says so instead of starting forever', asyn
   await expect(failure.locator('.welcome-title')).toHaveText('Cellucid could not load');
   await expect(failure.locator('.welcome-details-text')).toContainText('did not download');
   await expect(failure.getByRole('link', { name: 'Try again' })).toBeVisible();
+  // No module ran, and the head's classic scripts still took the connect code and the sign-in's answer out of the
+  // address, each to its own reader: the connect code first, which takes only its own part, then the sign-in's
+  // whole fragment, which the module that adopts it would have put back without its own fields.
+  expect(await page.evaluate(() => ({
+    hash: window.location.hash,
+    connect: window.cellucidConnectFragment,
+    signIn: window.cellucidGitHubAuthFragment,
+  }))).toEqual({
+    hash: '',
+    connect: 'ABCD-EFGH',
+    signIn: '#view=2&cellucid_github_auth=1&cellucid_github_token=SECRET',
+  });
 });
 
 const ANALYSIS_CODE = '**/assets/js/app/analysis/comparison-module.js?v=*';
@@ -166,3 +181,39 @@ for (const [what, pattern, started] of CASES) {
     }
   });
 }
+
+// A worker's script is a load the page's leaving stops too (`workers/worker-script.js` `startWorker`): WebKit fails
+// a worker still loading its code as the navigation starts, while the page it leaves still runs.
+test('a page reloaded while a plot\'s worker loads its code says nothing of the load its leaving stopped', async ({ page }) => {
+  const errors = consoleErrors(page);
+  const pageErrors = [];
+  page.on('pageerror', error => pageErrors.push(error.message));
+  await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
+  await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
+  // The point worker's code is held until the page is left, so the reload begins while it loads.
+  let release;
+  const released = new Promise(resolve => { release = resolve; });
+  let asked;
+  const requested = new Promise(resolve => { asked = resolve; });
+  await page.route(/\/point-raster-worker\.js/, async route => {
+    asked();
+    await released;
+    await route.continue().catch(() => {});
+  });
+  // A box plot with its points, drawn by the application's own plot code: its point worker starts.
+  await page.evaluate(async () => {
+    const box = (await import('/assets/js/app/analysis/plots/types/boxplot.js')).default;
+    const values = Float32Array.from({ length: 4000 }, (_, i) => Math.sin(i) * 3 + 1);
+    const div = document.createElement('div');
+    div.style.cssText = 'position:fixed;left:0;top:0;width:600px;height:420px';
+    document.body.appendChild(div);
+    const pageData = [{ pageId: 'a', pageName: 'A', values, cellCount: values.length, variableInfo: { key: 'G', name: 'G', kind: 'continuous' } }];
+    void box.render(pageData, { ...box.defaultOptions, showPoints: 'all' }, div, null).catch(error => console.error(`point-raster-worker: ${error.message}`));
+  });
+  await requested;
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  release();
+  await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
+  expect(pageErrors).toEqual([]);
+  expect(errors.filter(text => text.includes('point-raster-worker'))).toEqual([]);
+});

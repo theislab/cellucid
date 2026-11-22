@@ -14,7 +14,7 @@
  */
 
 import { categoricalStorageForCodes, categoricalStorageForCount } from '../../../../data/categorical-storage-contract.js';
-import { allocateTypedArray } from '../../../../data/sparse-column-index.js';
+import { allocateTypedArray } from '../../../../utils/large-arrays.js';
 import { applyPendingCategoryState } from './pending-categories.js';
 import { carriedCategoryState } from '../../../utils/category-state.js';
 

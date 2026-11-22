@@ -11,9 +11,6 @@ import {
   PlotPluginRegistry,
 } from '../assets/js/app/analysis/core/plugin-contract.js';
 import {
-  getTypedFormValues,
-} from '../assets/js/app/analysis/shared/analysis-utils.js';
-import {
   PlotRegistry,
 } from '../assets/js/app/analysis/shared/plot-registry-utils.js';
 
@@ -230,16 +227,6 @@ test('option merging rejects malformed records with descriptive errors', () => {
     mergeOptions(defaults, overrides),
     { exact: 'override' },
   );
-});
-
-test('form schema consumers reject malformed definitions descriptively', () => {
-  const emptyForm = { querySelector: () => null };
-  for (const definition of [null, [], 'not-a-definition']) {
-    assert.throws(
-      () => getTypedFormValues(emptyForm, { broken: definition }),
-      /Field broken configuration must be an object/,
-    );
-  }
 });
 
 test('plugin registration rejects malformed schemas without storing a plugin', t => {
@@ -480,51 +467,3 @@ test('the plot registry ignores inherited optional contract fields', () => {
   );
 });
 
-test('typed form parsing ignores inherited config type and default values', () => {
-  const elements = new Map([
-    ['inheritedWithElement', {
-      type: 'number',
-      value: '42.8',
-    }],
-    ['ownBoolean', {
-      checked: true,
-      type: 'checkbox',
-      value: 'false',
-    }],
-    ['ownInteger', {
-      type: 'number',
-      value: 'not-an-integer',
-    }],
-  ]);
-  const form = {
-    querySelector(selector) {
-      const match = /^\[name="([^"]+)"\]$/.exec(selector);
-      return match ? elements.get(match[1]) ?? null : null;
-    },
-  };
-  const inheritedWithElement = Object.create({
-    default: 99,
-    type: 'int',
-  });
-  const inheritedWithoutElement = Object.create({
-    default: 'inherited-default',
-    type: 'string',
-  });
-
-  const values = getTypedFormValues(form, {
-    inheritedWithElement,
-    inheritedWithoutElement,
-    ownBoolean: { default: false, type: 'boolean' },
-    ownDefault: { default: 'own-default', type: 'string' },
-    ownInteger: { default: 12, type: 'int' },
-  });
-
-  assert.deepEqual(values, {
-    inheritedWithElement: '42.8',
-    inheritedWithoutElement: undefined,
-    ownBoolean: true,
-    ownDefault: 'own-default',
-    ownInteger: 12,
-  });
-  assert.equal(Object.hasOwn(values, 'inheritedWithoutElement'), true);
-});

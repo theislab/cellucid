@@ -58,14 +58,16 @@
  * showing the 3D embedding; with camera path keyframes. A control walked in
  * an earlier scene is not walked again. The walk is split into parts, a
  * test each (`PARTS`: a section of the sidebar each, then everything outside
- * them), spread over the spec files, a share each, filled by weight
+ * them; a part too long for one test in pieces, a test each, `PIECES`),
+ * spread over the spec files, a share each, filled by weight
  * (`control-walk-parts.mjs`). Playwright shards by test
  * count, so in a shard of the whole suite these few long tests would fall
  * together: CI runs the walk in a job of its own, a share a job
  * (`CELLUCID_CONTROL_WALK=only` and `--shard=<k>/<n>`, a file each; the
  * browser job's shards set it `apart`: `playwright.config.mjs`,
  * `.github/workflows/test.yml`). One part is walked alone with
- * `--grep "<section id>"`, and a few controls of a long part alone with
+ * `--grep "<section id>"` (every piece of it, when it is walked in pieces),
+ * and a few controls of a long part alone with
  * `CELLUCID_CONTROL_WALK_KEYS` (their keys as the report prints them, apart
  * by commas: `#analysis-header-clustering,#analysis-header-computed`): only
  * those are walked of what a scene shows, with what each opens, and the
@@ -90,14 +92,16 @@ import { waitForDatasetReady, waitForPageAtRest } from './dataset-ready.mjs';
 import { takeSteps, waitForHistory } from './state-history.mjs';
 import { chooseFiles } from './file-input.mjs';
 import {
-  GRAPH_AND_VECTORS, LEFT_OUT, OUTSIDE_SECTIONS, PARTS, SECTIONS, WALK_TESTS, readWalkWeights, recordWalkWeight, recordsWalkWeights,
-  walkShares,
+  COUNTS, GRAPH_AND_VECTORS, LEFT_OUT, OUTSIDE_SECTIONS, PARTS, PART_TESTS, SECTIONS, WALK_TESTS, readWalkWeights, recordWalkWeight,
+  recordsWalkWeights, walkShares,
 } from './control-walk-parts.mjs';
 
 const FIXTURE_URL = `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui`;
 /** 300 cells with three neighbor graphs and vector fields (`fixtures/README.md`). */
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const GRAPH_AND_VECTORS_FILE = path.join(HERE, '..', 'fixtures', 'data-mapping-full.h5ad');
+/** 600 cells of counts with no embedding and no latent space (`scripts/generate-counts-fixtures.py`). */
+const COUNTS_FILE = path.join(HERE, '..', 'fixtures', 'compute-counts.h5ad');
 const CELLS = 120;
 /** The section a control is in (its outermost), or OUTSIDE_SECTIONS. */
 function sectionOf(control) {
@@ -239,7 +243,7 @@ async function installWalker(page) {
   await page.evaluate(async () => {
     const { getActions, getStateDomains } = await import('/assets/js/app/actions/index.js');
     const { stateFingerprint } = await import('/assets/js/app/state/domains/fingerprint.js');
-    const { isGeneratedDomId } = await import('/assets/js/app/ui/components/dom-id.js');
+    const { isGeneratedDomId } = await import('/assets/js/app/utils/dom-id.js');
     const { historySettings, setHistorySetting } = await import('/assets/js/app/history/history-settings.js');
 
     const INTERACTIVE = [
@@ -470,11 +474,13 @@ async function installWalker(page) {
     }
 
     /**
-     * The reads a computation's run makes of the open dataset (its latent space, its graph): a run the walk holds
+     * The reads a computation's run makes of the open dataset (its latent space, its graph, the expression matrix
+     * streamed, an obs column, the genes' families or a gene column; those that name their run's owner): a run the
+     * walk holds
      * waits at its first until the walk lets it go, so what is shown only while a run is under way (its Cancel)
      * stands still to be walked. Compute's specs hold a run the same way (`compute-rows.spec.mjs`).
      */
-    const RUN_READS = ['fillObsmRows', 'fillGraph'];
+    const RUN_READS = ['fillObsmRows', 'fillGraph', 'streamMatrix', 'fillObsValues', 'fillGeneFamilies', 'fillVarFlags'];
     let held = null;
     async function openAdapter() {
       const { getDataSourceManager } = await import('/assets/js/data/data-source-manager.js');
@@ -498,9 +504,12 @@ async function installWalker(page) {
           const own = adapter[read];
           held.reads[read] = own;
           adapter[read] = async (...args) => {
+            // A run's reads name the run that owns them (`owner`); a price, a plan or a plot reads as itself.
+            const options = args.find(arg => arg !== null && typeof arg === 'object' && 'signal' in arg) ?? null;
+            if (options?.owner === undefined || options.owner === null) return own.apply(adapter, args);
             reached();
             // A stopped run's read ends at once, as the dataset's own does: Cancel is judged by what it does.
-            const signal = args[1]?.signal ?? null;
+            const signal = options.signal ?? null;
             await Promise.race([gate, new Promise(resolve => {
               if (signal?.aborted) resolve();
               signal?.addEventListener('abort', () => resolve(), { once: true });
@@ -575,11 +584,20 @@ async function installWalker(page) {
         if (search !== null && !search.hidden) search.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
       },
       /**
-       * Every setting of the control inventory: whether its control is
-       * shown now, its section, and the keys it is met by (its own, and
-       * those of the controls it holds: a group of pressed buttons).
+       * The keys of the controls shown now that lie inside an element one
+       * of `selectors` matches (a piece of a part, `PIECES`).
        */
-      async settings() {
+      keysWithin(selectors) {
+        return controls().filter(([element]) => selectors.some(selector => element.closest(selector) !== null)).map(([, key]) => key);
+      },
+      /**
+       * Every setting of the control inventory: whether its control is
+       * shown now, its section, whether it lies inside an element one of
+       * `selectors` matches (a piece of a part), and the keys it is met by
+       * (its own, and those of the controls it holds: a group of pressed
+       * buttons).
+       */
+      async settings(selectors = []) {
         const { outcome } = await getActions().dispatch('settings.list', {});
         const keyOf = new Map(controls());
         return outcome.settings.map(setting => {
@@ -593,6 +611,7 @@ async function installWalker(page) {
             id: setting.id,
             shown: element !== null && shown(element),
             section: element?.closest('details.accordion-section')?.id ?? null,
+            inside: element !== null && selectors.some(selector => element.closest(selector) !== null),
             keys: [...keys],
           };
         });
@@ -1346,16 +1365,24 @@ function createWalk(page) {
     if (path.length === 0) lastTopEntry = entry;
   }
 
-  /** Walk every control the scene shows in `part` (`PARTS`), and what each opens. */
-  async function walkScene(scene, part) {
+  /**
+   * Walk every control the scene shows in `part` (`PARTS`), and what each
+   * opens; with `within`, only those inside an element one of these CSS
+   * selectors matches; with `without`, only those inside none.
+   */
+  async function walkScene(scene, part, { within = null, without = null } = {}) {
     await page.evaluate(name => window.__walk.save(name), scene);
     sceneFingerprint = (await settle(page)).fingerprint;
     lastTopEntry = null;
     const surface = await discover(page);
     const known = new Set(surface.filter(item => item.enabled).map(item => item.key));
+    const inside = new Set(within === null && without === null ? []
+      : await page.evaluate(selectors => window.__walk.keysWithin(selectors), within ?? without));
     for (const control of surface) {
       if (visited.has(control.key)) continue;
       if (partOfSection(sectionOf(control)) !== part) continue;
+      if (within !== null && !inside.has(control.key)) continue;
+      if (without !== null && inside.has(control.key)) continue;
       if (ONLY_KEYS !== null && !ONLY_KEYS.includes(control.key)) continue;
       await walkControl(scene, control, [], known);
     }
@@ -1457,9 +1484,16 @@ function line(entry) {
   return `${entry.outcome.padEnd(9)} ${entry.scene.padEnd(12)} ${entry.key}${entry.key.startsWith('#') ? ` "${entry.name}"` : ''}${via}${entry.detail ? ` — ${entry.detail}` : ''}`;
 }
 
-/** Declare the walk of one part (`PARTS`) with the spec file's `test`. */
-function declarePartTest(test, part) {
-  const where = part === OUTSIDE_SECTIONS ? 'outside the sidebar sections' : `of ${part}`;
+/**
+ * Declare the walk of one part (`PARTS`), or of one piece of it (`PIECES`),
+ * with the spec file's `test`.
+ *
+ * @param {import('@playwright/test').TestType<any, any>} test
+ * @param {(typeof PART_TESTS)[number]} partTest
+ */
+function declarePartTest(test, partTest) {
+  const { part, piece, within, without } = partTest;
+  const where = `${part === OUTSIDE_SECTIONS ? 'outside the sidebar sections' : `of ${part}`}${piece === null ? '' : ` (${piece})`}`;
   test(`every control ${where} that changes state makes exactly one step, and undo puts the state back exactly`, async ({ page }, testInfo) => {
     keepPartAlive(testInfo);
     await openFixture(page);
@@ -1500,13 +1534,14 @@ function declarePartTest(test, part) {
     try {
       for (const [scene, prepare] of scenes) {
         await takeSteps(page, await prepare());
-        await walk.walkScene(scene, part);
+        await walk.walkScene(scene, part, { within, without });
       }
       // The control inventory: a setting of this part shown now that the
       // walk never met is one the discovery missed; one shown in no scene is
       // reported.
-      const settings = (ONLY_KEYS !== null ? [] : await page.evaluate(() => window.__walk.settings()))
+      const settings = (ONLY_KEYS !== null ? [] : await page.evaluate(selectors => window.__walk.settings(selectors), within ?? without ?? []))
         .filter(setting => partOfSection(setting.section ?? OUTSIDE_SECTIONS) === part)
+        .filter(setting => (within !== null ? setting.inside : without !== null ? !setting.inside : true))
         .filter(setting => !walk.met(setting));
       missed = settings.filter(setting => setting.shown).map(setting => setting.id);
       notShown = settings.filter(setting => !setting.shown).map(setting => ({
@@ -1526,7 +1561,7 @@ function declarePartTest(test, part) {
       await testInfo.attach('control-walk.json', { body: JSON.stringify(report, null, 1), contentType: 'application/json' });
       PROGRESS.onProgress = null;
     }
-    if (recordsWalkWeights() && ONLY_KEYS === null) recordWalkWeight(part, walk.report);
+    if (recordsWalkWeights() && ONLY_KEYS === null) recordWalkWeight(partTest.name, walk.report);
 
     expect(walk.report.length, `the page shows controls ${where}`).toBeGreaterThan(0);
     const failed = walk.report.filter(entry => entry.outcome === 'failed');
@@ -1571,10 +1606,66 @@ function declareGraphAndVectorsTest(test) {
   });
 }
 
-/** Declare the test `name` of the walk (`WALK_TESTS`): a part, or the graph and vectors. */
+/**
+ * What a file of counts with no embedding shows: Compute's Prepare row with
+ * its four methods' forms and Normalized to, the Computed list with a QC
+ * result, a gene selection and a PCA open on their diagnostics (Plot,
+ * Metric, Expand and the expanded view's PNG, SVG and CSV), and the empty
+ * view's Compute one. Each control makes one step or none (a method that
+ * computes what it needs first makes one group of steps), and undo puts the
+ * state back exactly.
+ */
+function declareCountsTest(test) {
+  test('the Prepare row\'s, the Computed list\'s and the empty view\'s controls on a file of counts make one undoable step each', async ({ page }, testInfo) => {
+    keepPartAlive(testInfo);
+    await openFixture(page);
+    await chooseFiles(page.locator('#user-data-file-input'), COUNTS_FILE);
+    await waitForDatasetReady(page, 600);
+    await waitForHistory(page);
+    await waitForPageAtRest(page);
+    await takeSteps(page, [
+      ['compute.qc-metrics', {}],
+      ['compute.pca', {}],
+      ['layout.section.open', { section: 'page-analysis-section', open: true }],
+      ['analysis.open', { analysis: 'computed' }],
+    ]);
+    await page.evaluate(() => window._cellucidCompute.queue.whenIdle());
+    // Each result's details open (page chrome), so their diagnostics' controls are in the scene.
+    for (const header of await page.locator('#analysis-panel-computed .compute-result-header').all()) await header.click();
+    await waitForPageAtRest(page);
+    await installWalker(page);
+    const walk = createWalk(page);
+    try {
+      await walk.walkScene('counts, computed', 'page-analysis-section', { within: ['#analysis-panel-computed'] });
+      await takeSteps(page, [['analysis.open', { analysis: 'prepare' }]]);
+      await waitForPageAtRest(page);
+      await walk.walkScene('counts, prepare', 'page-analysis-section', { within: ['#analysis-panel-prepare'] });
+      // A method that normalizes the counts shows Normalized to: gene selection by seurat's flavor, chosen as page chrome.
+      const prepare = page.locator('#analysis-panel-prepare');
+      await prepare.getByRole('combobox', { name: 'Method' }).selectOption('highly-variable-genes');
+      await prepare.getByRole('combobox', { name: 'Flavor' }).selectOption('seurat');
+      await prepare.locator('.compute-target').waitFor();
+      await waitForPageAtRest(page);
+      await walk.walkScene('counts, prepare normalizing', 'page-analysis-section', { within: ['#analysis-panel-prepare'] });
+      await walk.walkScene('counts, empty view', OUTSIDE_SECTIONS, { within: ['#empty-view'] });
+    } finally {
+      console.log(await timeReport(page, walk.report));
+      await testInfo.attach('control-walk-counts.json', { body: JSON.stringify(walk.report, null, 1), contentType: 'application/json' });
+      PROGRESS.onProgress = null;
+    }
+    expect(walk.report.length, 'the rows of a file of counts show controls').toBeGreaterThan(20);
+    for (const shown of ['Median', 'Expand', 'PNG', 'CSV', 'Compute one']) expect(walk.report.some(entry => entry.name === shown), `${shown} is walked`).toBe(true);
+    const failed = walk.report.filter(entry => entry.outcome === 'failed');
+    expect(failed.map(line), 'every control either changes nothing or makes one undoable step').toEqual([]);
+    if (recordsWalkWeights()) recordWalkWeight(COUNTS, walk.report);
+  });
+}
+
+/** Declare the test `name` of the walk (`WALK_TESTS`): a part or a piece of one, the graph and vectors, or the counts. */
 function declareWalkTest(test, name) {
   if (name === GRAPH_AND_VECTORS) declareGraphAndVectorsTest(test);
-  else declarePartTest(test, name);
+  else if (name === COUNTS) declareCountsTest(test);
+  else declarePartTest(test, PART_TESTS.find(item => item.name === name));
 }
 
 /**

@@ -19,7 +19,7 @@
  */
 
 import { countNoun, formatBytes, formatCount, formatCountOf, formatRemaining } from '../utils/format-units.js';
-import { PLACES, placePath } from '../app/ui/place-names.js';
+import { PLACES, placePath } from '../words/place-names.js';
 import { upperFirst } from '../utils/text-case.js';
 
 /** Where what is kept in this browser is listed and removed. */
@@ -236,7 +236,7 @@ export function geneReadPlanFacts(plan) {
   if (plan === null || plan === undefined || !plan.cellMajor || plan.built) return null;
   const stored = plan.scan?.storedBytes ?? null;
   // What the read fetches: none of what this browser keeps of the file from
-  // an earlier reading (`io/kept-parts.js`), which is read from this
+  // an earlier reading (`data/kept/kept-parts.js`), which is read from this
   // machine's disk.
   const fetched = plan.scan?.fetchBytes ?? stored;
   const kept = stored !== null && fetched !== null && fetched < stored ? stored - fetched : 0;
@@ -271,14 +271,3 @@ export function geneReadPlanFacts(plan) {
   return { summary, rows };
 }
 
-/**
- * `geneReadPlanFacts` as one text: the short line, then the rows (exported
- * for tests; the app shows the facts through `geneReadPlanFacts`).
- *
- * @param {Object|null} plan - `geneReadPlan`
- * @returns {string|null}
- */
-export function describeGeneReadPlan(plan) {
-  const facts = geneReadPlanFacts(plan);
-  return facts === null ? null : `${facts.summary}.\n${factsText(facts.rows)}`;
-}

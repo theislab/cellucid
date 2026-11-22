@@ -40,7 +40,7 @@ import {
 import {
   loadMetadataBatchAtomically,
 } from './metadata-load-contract.js';
-import { getNotificationCenter } from '../app/notification-center.js';
+import { notices } from '../utils/notices.js';
 import { validateDataMapping } from './data-mapping.js';
 import { ViewerChannel } from './viewer-channel.js';
 import { connectEmbeddedHost, isEmbeddedViewerAddress } from './viewer-embed.js';
@@ -628,7 +628,7 @@ function endedSentence(text) {
  * @param {unknown} data - The frame's parsed JSON object.
  * @returns {string|null}
  */
-export function describeViewerHostRequestId(data) {
+function describeViewerHostRequestId(data) {
   const requestId = isPlainRecord(data) ? data.requestId : undefined;
   try {
     return requireExactText(requestId, 'Viewer host requestId');
@@ -867,7 +867,6 @@ export class ViewerHostDataSource {
     return viewerHostWords(this._runtime).label;
   }
 
-
   _assertAlive() {
     if (this._destroyed) {
       throw new Error('Viewer host source has been destroyed.');
@@ -920,7 +919,7 @@ export class ViewerHostDataSource {
       }
     }
     try {
-      getNotificationCenter().error(failure.message, {
+      notices.error(failure.message, {
         category: 'connectivity',
         title: failure.title,
         duration: 0
@@ -1773,7 +1772,8 @@ export class ViewerHostDataSource {
   /**
    * Notify Python that viewer is ready with dataset info
    * @param {Object} info - Dataset info
-   * @param {number} info.dimensions - Embedding dimensions (1, 2, or 3)
+   * @param {number|null} info.dimensions - The dimension of the embedding
+   *   shown (1, 2, or 3), or null when none is (the dataset stores none).
    *   The cells open and in the dataset come from the cell identity.
    */
   async notifyReady(info) {
@@ -1786,13 +1786,15 @@ export class ViewerHostDataSource {
       'Viewer host ready info'
     );
     const identity = this._cellIdentity();
+    // Null: the viewer opened with no embedding shown (the dataset stores none).
     if (
       info.dimensions !== 1 &&
       info.dimensions !== 2 &&
-      info.dimensions !== 3
+      info.dimensions !== 3 &&
+      info.dimensions !== null
     ) {
       throw new TypeError(
-        'Viewer host ready dimensions must be exactly 1, 2, or 3'
+        'Viewer host ready dimensions must be exactly 1, 2, 3, or null'
       );
     }
     const event = {
@@ -2292,14 +2294,6 @@ export class ViewerHostDataSource {
       viewerId: this._config?.viewerId || null,
       status: this._connected ? 'connected' : 'disconnected'
     };
-  }
-
-  /**
-   * Requires manual reconnect (a viewer host is needed)
-   * @returns {boolean}
-   */
-  requiresManualReconnect() {
-    return true;
   }
 
   /**

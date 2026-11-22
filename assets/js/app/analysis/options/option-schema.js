@@ -19,15 +19,30 @@
  *             some categories of a categorical field, by name) | 'latent'
  *             (a latent space: an `obsm` key, or null for the one the data
  *             offers) | 'graph' (a neighbor graph: an `obsp` key, or null
- *             likewise). With a context, `context.cellsRefusal(value)`,
- *             `context.latentRefusal(key)` and `context.graphRefusal(key)`
+ *             likewise) | 'expression' (an expression matrix as Data mapping
+ *             names one: `"X"`, `"raw"`, `"layer:<name>"`, or null for
+ *             the counts, else the mapped matrix) | 'labeling' (a
+ *             categorical `obs` key as the page presents it, or null for
+ *             what `automatic` says: `'none'`, no labeling, or `'sample'`,
+ *             the sample field by its name) | 'genes' (a boolean column of
+ *             the genes the method reads, or null for the newest gene
+ *             selection) | 'result' (a computed result by an element it
+ *             wrote, `slot/key`, or null for the newest one). With a
+ *             context, `context.cellsRefusal(value)`,
+ *             `context.latentRefusal(key)`, `context.graphRefusal(key)`,
+ *             `context.matrixRefusal(value)`, `context.labelingRefusal(key)`,
+ *             `context.genesRefusal(key)` and `context.resultRefusal(name)`
  *             say why the open dataset has none such, or null
  *   label     sentence case, no colon
  *   tip       the (i) tip registry key (`ui/components/info-tips.js`)
  *   group     'essentials' (always shown) or the id of a declared group
  *   default   the value, or `(context) => value` when it depends on the data
- *   choices   select / segmented / flags: `[{value, label}]`, or
- *             `(context, record) => [{value, label}]`
+ *   choices   select / segmented / flags: `[{value, label, unusable?}]`,
+ *             or `(context, record) => [{value, label, unusable?}]`. A
+ *             choice the data rules out says why with `unusable(context,
+ *             record) => string|null` (a clause: "needs counts"): it stays
+ *             a choice, drawn disabled with its reason and refused with it
+ *   automatic labeling: what null means, `'none'` or `'sample'`
  *   min, max  number bounds (inclusive); `integer: true` for whole numbers;
  *             `above` a bound the value must be more than; `values` the
  *             only numbers allowed (2 or 3 dimensions)
@@ -40,8 +55,8 @@
  *   pages     select: `true` when its choices are the highlight pages (a
  *             page's id in the record; the actions name it by its name)
  *   names     select: the slot of the stored array the option's value is
- *             the key of (`'obs'`: a column of the cells; `'obsm'`,
- *             `'obsp'`), on an option whose choices are made from the
+ *             the key of (`'obs'`: a column of the cells; `'var'`: a
+ *             column of the genes; `'obsm'`, `'obsp'`), on an option whose choices are made from the
  *             dataset's fields or arrays. Its action parameter carries it
  *             (`x-array`), so a replay on another dataset follows a column
  *             made there under another key, and a step that sets or runs
@@ -69,6 +84,8 @@
  * @module analysis/options/option-schema
  */
 
+import { RESULT_NAME_PATTERN } from '../../actions/schema.js';
+import { expressionMatrixName } from '../../../data/data-mapping.js';
 import { isObjectRecord } from '../../../utils/exact-record.js';
 
 
@@ -85,11 +102,22 @@ const CELL_SCOPE = new RegExp(CELL_SCOPE_PATTERN, 'u');
 
 export const OPTION_KINDS = Object.freeze([
   'select', 'segmented', 'number', 'boolean', 'text', 'flags', 'groups', 'gene-sets', 'variable',
-  'cells', 'latent', 'graph',
+  'cells', 'latent', 'graph', 'expression', 'labeling', 'genes', 'result',
 ]);
 
 /** The slots an option's value may be the key of a stored array of (an entry's `names`). */
-export const OPTION_ARRAY_SLOTS = Object.freeze(['obs', 'obsm', 'obsp']);
+const OPTION_ARRAY_SLOTS = Object.freeze(['obs', 'var', 'obsm', 'obsp']);
+
+/**
+ * An expression matrix as an option names it (`X`, `raw`, `layer:<name>`),
+ * as the pattern of its action parameter.
+ */
+export const MATRIX_PATTERN = '^(X|raw|layer:.+)$';
+const MATRIX = new RegExp(MATRIX_PATTERN, 'u');
+const RESULT_NAME = new RegExp(RESULT_NAME_PATTERN, 'u');
+
+/** What null means for an option of kind `labeling` (its `automatic`): no labeling, or the sample field by its name. */
+const LABELING_AUTOMATIC = Object.freeze(['none', 'sample']);
 
 const ESSENTIALS = 'essentials';
 
@@ -154,6 +182,9 @@ function validateEntry(entry, groupIds, keys) {
         }
         requireText(choice.label, `Option "${key}" choice label`);
         requireAliases(choice, key);
+        if (choice.unusable !== undefined && typeof choice.unusable !== 'function') {
+          throw new TypeError(`Option "${key}" choice "${choice.value}" unusable is a function of the context, saying why the data rules it out`);
+        }
       }
     }
   }
@@ -185,6 +216,23 @@ function validateEntry(entry, groupIds, keys) {
   if (entry.nullable !== undefined && (entry.nullable !== true || !['number', 'text'].includes(entry.kind))) {
     throw new TypeError(`Option "${key}" nullable is true on a number or a text, or left out`);
   }
+  if ((entry.kind === 'labeling') !== LABELING_AUTOMATIC.includes(entry.automatic)) {
+    throw new TypeError(`Option "${key}" automatic says what a labeling left to Automatic is (${LABELING_AUTOMATIC.join(' or ')}), on a labeling only`);
+  }
+}
+
+/**
+ * Why the data rules a choice out (`unusable`), or null: always null with
+ * no context, since only the data can rule a choice out.
+ *
+ * @param {{unusable?: (context: object, record: object) => (string|null)}|undefined} choice
+ * @param {object} [context]
+ * @param {object} [record]
+ * @returns {string|null}
+ */
+export function choiceUnusable(choice, context, record) {
+  if (choice?.unusable === undefined || context === undefined) return null;
+  return choice.unusable(context, record) ?? null;
 }
 
 /**
@@ -238,9 +286,11 @@ function refuseValue(entry, value, record, context) {
     case 'segmented': {
       if (typeof value !== 'string') return `${label} must be one of its choices`;
       const choices = choicesOf(entry, context, record);
-      if (choices !== null && choiceNamed(choices, value) === undefined) {
-        return `${label} has no choice "${value}"`;
-      }
+      if (choices === null) break;
+      const choice = choiceNamed(choices, value);
+      if (choice === undefined) return `${label} has no choice "${value}"`;
+      const unusable = choiceUnusable(choice, context, record);
+      if (unusable !== null) return `${label}: ${unusable}`;
       break;
     }
     case 'flags': {
@@ -252,6 +302,10 @@ function refuseValue(entry, value, record, context) {
         const allowed = new Set(choices.map(choice => choice.value));
         const unknown = value.find(item => !allowed.has(item));
         if (unknown !== undefined) return `${label} has no choice "${unknown}"`;
+        for (const item of value) {
+          const unusable = choiceUnusable(choices.find(choice => choice.value === item), context, record);
+          if (unusable !== null) return `${label}: ${unusable}`;
+        }
       }
       break;
     }
@@ -289,6 +343,29 @@ function refuseValue(entry, value, record, context) {
       const what = entry.kind === 'latent' ? 'a latent space (an obsm key)' : 'a neighbor graph (an obsp key)';
       if (typeof value !== 'string' || value.length === 0) return `${label} must be ${what}, or left to the one the data offers`;
       const reason = (entry.kind === 'latent' ? context?.latentRefusal?.(value) : context?.graphRefusal?.(value)) ?? null;
+      if (reason !== null) return `${label}: ${reason}`;
+      break;
+    }
+    case 'expression': {
+      if (value === null) break;
+      if (typeof value !== 'string' || !MATRIX.test(value)) return `${label} must be X, raw or layer:<layer name>, or left to the counts`;
+      const reason = context?.matrixRefusal?.(value) ?? null;
+      if (reason !== null) return `${label}: ${reason}`;
+      break;
+    }
+    case 'labeling':
+    case 'genes': {
+      if (value === null) break;
+      const what = entry.kind === 'labeling' ? 'a categorical field (an obs key)' : 'a boolean column of the genes (a var key)';
+      if (typeof value !== 'string' || value.length === 0) return `${label} must be ${what}, or left to Automatic`;
+      const reason = (entry.kind === 'labeling' ? context?.labelingRefusal?.(value) : context?.genesRefusal?.(value)) ?? null;
+      if (reason !== null) return `${label}: ${reason}`;
+      break;
+    }
+    case 'result': {
+      if (value === null) break;
+      if (typeof value !== 'string' || !RESULT_NAME.test(value)) return `${label} must be a computed result as slot/key, or left to the newest one`;
+      const reason = context?.resultRefusal?.(value) ?? null;
       if (reason !== null) return `${label}: ${reason}`;
       break;
     }
@@ -523,7 +600,7 @@ export function defineOptions(spec) {
  * history step or a session holds is put back as it was, and the option is
  * the person's to change.
  */
-export function namesArrayGone(entry, value, context) {
+function namesArrayGone(entry, value, context) {
   return entry.names !== undefined && typeof value === 'string' && value !== '' &&
     typeof context?.holdsArray === 'function' && context.holdsArray(entry.names, value) === false;
 }
@@ -638,7 +715,14 @@ export function describeValue(entry, value) {
       return `${value.field}: ${value.categories.join(', ')}`;
     case 'latent':
     case 'graph':
+    case 'genes':
+    case 'result':
       return value === null ? 'Automatic' : value;
+    case 'expression':
+      return value === null ? 'Automatic' : expressionMatrixName(value);
+    case 'labeling':
+      if (value !== null) return value;
+      return entry.automatic === 'sample' ? 'Automatic' : 'None';
     default:
       return value === null ? 'None' : String(value);
   }

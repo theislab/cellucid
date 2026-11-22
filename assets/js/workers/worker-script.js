@@ -1,6 +1,6 @@
 /**
  * @fileoverview Where a worker's script comes from, and who hears when one
- * does not start.
+ * does not start (not while the page is being left: `startWorker`).
  *
  * Every worker the app starts, and every module a worker imports by URL, is
  * named in `assets/workers/scripts.js`, which the generator writes beside the
@@ -35,6 +35,7 @@
  */
 
 import { createListenerSet } from '../utils/listener-set.js';
+import { pageLeaving } from '../utils/page-leave.js';
 
 /**
  * Host names of this machine, as `URL.hostname` spells them. The page's own
@@ -148,10 +149,32 @@ function withHanded(script) {
   return address;
 }
 
+/** The `error` events `startWorker` held while the page was being left and passed on once it stayed. */
+const passedOn = new WeakSet();
+
+/** An `error` event like `event`, to be dispatched again: what an `ErrorEvent` says, or a plain one. */
+function againOf(event) {
+  if (typeof globalThis.ErrorEvent === 'function' && event instanceof globalThis.ErrorEvent) {
+    const { message, filename, lineno, colno, error } = event;
+    return new globalThis.ErrorEvent('error', { message, filename, lineno, colno, error, cancelable: true });
+  }
+  return new Event('error', { cancelable: true });
+}
+
 /**
  * Start a worker from `script` (an entry of `assets/workers/scripts.js`). Every entry is an
  * ES module, so `options.type` is `'module'`. The worker is handed what this
  * thread hands its workers (`handToWorkers`).
+ *
+ * Its `error` events follow the page's rule for a load that fails while the
+ * page is being left (`utils/page-leave.js`): WebKit fails a worker still
+ * loading its script as a navigation starts, while the page still runs. Such
+ * an event is held, before any listener of the caller hears it (this
+ * function's listener is the worker's first): once the page is left, nobody
+ * hears it and the worker is ended; once the page shows it stays, it is
+ * dispatched again, as the failure it is. Every other `error` reaches the
+ * caller's listeners as it comes. Each one the caller hears is told to the
+ * listeners of worker failures too (`onWorkerScriptFailure`).
  *
  * @param {URL} script
  * @param {WorkerOptions} options
@@ -160,7 +183,22 @@ function withHanded(script) {
 export function startWorker(script, options) {
   const worker = new globalThis.Worker(withHanded(script), options);
   worker.addEventListener('error', event => {
-    failureListeners.notify(event);
+    const leaving = passedOn.has(event) ? null : pageLeaving();
+    if (leaving === null) {
+      failureListeners.notify(event);
+      return;
+    }
+    event.stopImmediatePropagation();
+    event.preventDefault();
+    void leaving.then(left => {
+      if (left) {
+        worker.terminate();
+        return;
+      }
+      const again = againOf(event);
+      passedOn.add(again);
+      worker.dispatchEvent(again);
+    });
   });
   return worker;
 }

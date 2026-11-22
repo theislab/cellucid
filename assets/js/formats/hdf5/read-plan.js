@@ -38,7 +38,7 @@ import { Hdf5FormatError, Hdf5UnsupportedError } from './errors.js';
 import { selectionSize } from '../store.js';
 import { CHUNK_GROUP_BYTES } from './context.js';
 import { formatCountOf } from '../../utils/format-units.js';
-import { allocateTypedArray } from '../../data/sparse-column-index.js';
+import { allocateTypedArray } from '../../utils/large-arrays.js';
 
 /**
  * Stored bytes of neighboring chunks decoded as one group: a group's fetched
@@ -397,6 +397,7 @@ export class DatasetReader {
     const file = this.file.withActivity(activity);
     await Promise.all(windows.map(window => file.data(window.start, window.end - window.start, `Data of ${this.label}`, signal)
       .then(bytes => {
+        const placedAt = performance.now();
         const coords = window.coords.slice();
         let targetOffset = window.firstRun * runBytes;
         for (let run = 0; run < window.runs; run++) {
@@ -409,6 +410,8 @@ export class DatasetReader {
             coords[d] = 0;
           }
         }
+        // This thread's time placing the read's bytes (`activity.spent`).
+        activity?.spent?.(performance.now() - placedAt);
       })));
   }
 
@@ -475,8 +478,11 @@ export class DatasetReader {
     const chunkBytes = chunkDims.reduce((a, b) => a * b, 1) * layout.elementSize;
     const size = this.elementSize;
     const file = this.file;
+    // This thread's time placing each chunk is the read's (`activity.spent`).
     const place = (chunk, bytes) => {
+      const placedAt = performance.now();
       copyIntersection(bytes, chunk.coords.map((c, d) => c * chunkDims[d]), chunkDims, target, selection, size);
+      activity?.spent?.(performance.now() - placedAt);
     };
 
     // Chunks already decoded, chunks another read is fetching, chunks to
@@ -539,8 +545,7 @@ export class DatasetReader {
       bytes: 0,
       cache: chunks.length * chunkBytes <= file.cache.budget,
       keep: partial,
-      // A pass no one waits for (a gene index building) decodes behind every other read.
-      background: activity?.background === true,
+      // A pass no one waits for (a gene index building) decodes behind every other read (its activity's `background`).
       activity,
     };
     const fetcher = file.withActivity(activity);
@@ -655,7 +660,9 @@ export class DatasetReader {
       try {
         throwIfAborted(signal);
         const fetched = await fetcher.data(chunk.address + run.start, bytes, `Chunks of ${this.label}`, signal);
+        const placedAt = performance.now();
         copyIntersection(fetched, run.blockStart, run.blockShape, target, selection, size);
+        activity?.spent?.(performance.now() - placedAt);
       } finally {
         giveBack();
       }
@@ -678,14 +685,17 @@ export class DatasetReader {
     return slots.acquire(1, () => counts.activity?.background === true)
       .then(release => {
         giveBack = release;
-        return this.unfilterChunk(chunk, stored, chunkBytes, signal, counts.background === true);
+        return this.unfilterChunk(chunk, stored, chunkBytes, signal, counts.activity);
       })
       .finally(() => giveBack())
       .then(decoded => this.keepChunk(chunk, decoded, chunkBytes, counts));
   }
 
-  /** Undo the filters of one chunk, on a decode worker when it is large enough (`io/decode-pool.js`). */
-  async unfilterChunk(chunk, stored, chunkBytes, signal = null, background = false) {
+  /**
+   * Undo the filters of one chunk, on a decode worker when it is large
+   * enough (`io/decode-pool.js`), for the read `activity` (null: none).
+   */
+  async unfilterChunk(chunk, stored, chunkBytes, signal = null, activity = null) {
     const layout = this.layout;
     const chunkDims = layout.chunkDims;
     let mask = chunk.mask;
@@ -705,7 +715,7 @@ export class DatasetReader {
       size: chunkBytes,
       family: filterFamily(this.filters, mask, stored),
       signal,
-      background,
+      activity,
       revive: reviveHdf5Error,
       inThread: () => unfilter(stored, this.filters, mask, chunkBytes, label),
     });
@@ -719,8 +729,10 @@ export class DatasetReader {
     counts.bytes += decoded.length;
     // The cache keeps an owned copy: a view would hold a whole request buffer alive.
     if (counts.cache && counts.keep(chunk) && chunkBytes <= this.file.cache.budget) {
+      const keptAt = performance.now();
       if (decoded.byteOffset !== 0 || decoded.buffer.byteLength !== decoded.length) decoded = decoded.slice();
       this.file.cache.set(chunk.address, decoded, chunkBytes);
+      counts.activity?.spent?.(performance.now() - keptAt);
     }
     return decoded;
   }
@@ -786,7 +798,7 @@ export class DatasetReader {
    * the index is read. Asking what a whole matrix stores costs no request.
    *
    * `toFetch`: only the bytes still to fetch -- those neither kept in this
-   * browser from an earlier reading (`io/kept-parts.js`) nor cached by the
+   * browser from an earlier reading (`data/kept/kept-parts.js`) nor cached by the
    * file's byte reader (`ByteReader.bytesToFetch`). The index's leaves this
    * browser holds are read first (a read of this machine's disk:
    * `coverHeld`), so a chunk an earlier reading fetched counts nothing; a

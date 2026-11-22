@@ -8,6 +8,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { createFramingReads } from '../assets/js/app/reads/framing.js';
+import { noDatasetOpenTo } from '../assets/js/words/no-dataset.js';
+import { noEmbeddingTo } from '../assets/js/app/compute/no-embedding.js';
 
 const FOV = 45 * Math.PI / 180;
 
@@ -49,6 +51,8 @@ function scene({ dimension, groups, hidden = [] }) {
     describeViewEmbedding: () => ({ name: 'UMAP', dimension }),
   };
   const viewer = {
+    // Every view shows a layout (a file with no embedding is another test's).
+    hasLayout: () => true,
     getCameraParams: () => ({ fov: FOV }),
     getPresentedLayout: () => ({ panes: [{ viewId: 'live', visibleCssWidth: 1200, visibleCssHeight: 800 }] }),
     getViewCameraState: () => ({ navigationMode: dimension === 3 ? 'orbit' : 'planar', orbit: { theta: Math.PI / 4, phi: Math.PI / 4, radius: 3, targetRadius: 3, target: [0, 0, 0] } }),
@@ -135,6 +139,14 @@ test('categories named are framed each and together; hidden ones are said, never
     reads.framing({ categories: ['Beta'], fill: 0.8 }, { signal: null }),
     { name: 'ActionRefused', message: 'Categories are named with the field they belong to: give field too.' }
   );
+});
+
+test('with no dataset, or a view that places no cell, framing is refused with the way on', async () => {
+  const { state, viewer } = scene({ dimension: 2, groups: [{ label: 'a', center: [0, 0, 0], spread: [1, 1, 0], n: 50 }] });
+  for (const [pointCount, layout, message] of [[0, false, noDatasetOpenTo('frame cells')], [50, false, noEmbeddingTo('frame cells')]]) {
+    const reads = createFramingReads({ state: { ...state, pointCount }, viewer: { ...viewer, hasLayout: () => layout } });
+    await assert.rejects(reads.framing({}, {}), { name: 'ActionRefused', code: 'unavailable', message });
+  }
 });
 
 test('a shot through another population says so (foreground); from the other side it is clear', async () => {

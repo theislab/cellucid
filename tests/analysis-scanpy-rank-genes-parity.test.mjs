@@ -10,7 +10,10 @@
  *   subset of groups (the others stay in the rest); on negative (scaled)
  *   values; scores, log fold changes (log1p undone, scanpy's 1e-9), p-values,
  *   BH and Bonferroni adjusted p-values over every gene, and the fraction of
- *   cells with a non-zero value in the group and in the rest;
+ *   cells with a non-zero value in the group and in the rest; each case runs
+ *   the test and correction its scanpy names map to in the table a saved
+ *   `uns['rank_genes_groups']` is written by (`shared/rank-genes-groups.js`),
+ *   and the cases cover every row of it;
  * - `twoSampleDifferential` under the default `exact` convention against
  *   SciPy `mannwhitneyu` (exact when both sides are under 50 and untied, else
  *   asymptotic with tie and continuity correction).
@@ -43,6 +46,7 @@ import {
   benjaminiHochbergAdjusted,
   bonferroniAdjusted,
 } from '../assets/js/app/analysis/stats/statistical-tests.js';
+import { SCANPY_CORRECTIONS, SCANPY_METHODS } from '../assets/js/app/analysis/shared/rank-genes-groups.js';
 
 const FIXTURE_URL = new URL('./fixtures/analysis/scanpy-reference.json', import.meta.url);
 const FIXTURE_TEXT = readFileSync(FIXTURE_URL, 'utf8');
@@ -93,11 +97,23 @@ function assertRelative(actual, expected, tolerance, label) {
   );
 }
 
-const METHODS = { wilcoxon: 'wilcox', 't-test': 'ttest', 't-test_overestim_var': 'ttest_overestim_var' };
+/**
+ * scanpy's test and correction names as Cellucid's: the table a saved
+ * AnnData's `uns['rank_genes_groups']` is written by, read backwards. scanpy
+ * computed each case under its own name, so a row that names the wrong test
+ * or correction gives other numbers here.
+ */
+const backwards = table => Object.fromEntries(Object.entries(table).map(([ours, scanpys]) => [scanpys, ours]));
+const METHODS = backwards(SCANPY_METHODS);
+const CORRECTIONS = backwards(SCANPY_CORRECTIONS);
+/** scanpy's `corr_method` when a case names none. */
+const SCANPY_DEFAULT_CORRECTION = 'benjamini-hochberg';
+const ADJUSTED = { bh: benjaminiHochbergAdjusted, bonferroni: bonferroniAdjusted };
 
 /** Every gene through `groupMarkers` as the case's options say. */
 function runCase(options) {
   const method = METHODS[options.method];
+  assert.ok(method !== undefined, `scanpy's ${options.method} is no row of SCANPY_METHODS`);
   const pConvention = options.tie_correct === true ? 'normal_tie' : 'normal';
   const reference = options.reference === undefined ? -1 : GROUP_NAMES.indexOf(options.reference);
   const chosen = options.groups ?? GROUP_NAMES;
@@ -127,8 +143,9 @@ function runCase(options) {
       lanes[g].pctRef[i] = result.percentOutGroup[g];
     });
   });
-  const correct = options.corr_method === 'bonferroni' ? bonferroniAdjusted : benjaminiHochbergAdjusted;
-  for (const lane of lanes) lane.pvalsAdj = correct(lane.pvals).adjustedPValues;
+  const correction = CORRECTIONS[options.corr_method ?? SCANPY_DEFAULT_CORRECTION];
+  assert.ok(correction !== undefined, `scanpy's ${options.corr_method} is no row of SCANPY_CORRECTIONS`);
+  for (const lane of lanes) lane.pvalsAdj = ADJUSTED[correction](lane.pvals).adjustedPValues;
   return lanes;
 }
 
@@ -140,6 +157,12 @@ test('the fixture is the one the generator wrote', () => {
     GROUP_NAMES.map(name => obs.group.filter(group => group === name).length),
     [200, 160, 130, 97, 4, 9],
   );
+});
+
+test('scanpy computed a case under every test and correction a saved record can name', () => {
+  const cases = Object.values(REFERENCE.rank_genes_groups).map(({ options }) => options);
+  assert.deepEqual([...new Set(cases.map(options => options.method))].sort(), Object.values(SCANPY_METHODS).sort());
+  assert.deepEqual([...new Set(cases.map(options => options.corr_method ?? SCANPY_DEFAULT_CORRECTION))].sort(), Object.values(SCANPY_CORRECTIONS).sort());
 });
 
 for (const [name, { options, groups }] of Object.entries(REFERENCE.rank_genes_groups)) {

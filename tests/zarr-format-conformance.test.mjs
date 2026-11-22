@@ -44,11 +44,10 @@ async function openZip(store, options) {
 }
 
 /** A fetch serving a folder like a static web host (GET, HEAD, single ranges, 404). */
-function hostFetch(entries, { log = null, latencyMs = 0 } = {}) {
+function hostFetch(entries, { log = null } = {}) {
   return async (url, init = {}) => {
     const relative = decodeURIComponent(new URL(url).pathname.replace(/^\/host\//, ''));
     log?.push({ url: relative, range: init.headers?.Range ?? null, method: init.method ?? 'GET' });
-    if (latencyMs > 0) await new Promise(resolve => setTimeout(resolve, latencyMs));
     const bytes = entries.get(relative);
     if (bytes === undefined) return new Response(null, { status: 404 });
     if ((init.method ?? 'GET') === 'HEAD') {

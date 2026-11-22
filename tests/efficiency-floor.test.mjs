@@ -23,7 +23,7 @@
  * 10% blocks, 1% uniform. The same store as Zarr v3 with every array
  * sharded (four chunks a shard along the cells): its inner chunks are held
  * to the same floor, and each shard index is read once. A later visit of a
- * remote file whose parts this browser kept (`formats/io/kept-parts.js`):
+ * remote file whose parts this browser kept (`data/kept/kept-parts.js`):
  * its floor is nothing for what an earlier visit read, and a gene not read
  * before fetches no more than its own floor. A Zarr folder on a web host
  * fetches no object twice in a tab: a field read again, and a larger share
@@ -41,7 +41,7 @@ import './helpers/machine-at-rest.mjs';
 import { AnnDataReader } from '../assets/js/data/anndata/reader.js';
 import { ZARR_FORMAT } from '../assets/js/data/anndata/elements.js';
 import { openZarr } from '../assets/js/formats/zarr/index.js';
-import { blocksPriorityOrder, priorityOrder } from '../assets/js/data/subsample.js';
+import { createSubsampleCache, priorityOrder } from '../assets/js/data/subsample.js';
 import { SLAB_BYTES, readFloat32 } from '../assets/js/data/anndata/values.js';
 import { gatheredArray, runsOfPositions } from '../assets/js/data/anndata/views/cell-subset.js';
 import { numericDtype } from '../assets/js/formats/store.js';
@@ -49,6 +49,7 @@ import {
   annData, array, categorical, countingShardedStore, countingStore, dataFrame, dense, group, mapping, sparse, strings, zarrEntries,
 } from './helpers/anndata-store.mjs';
 import { until } from './helpers/until.mjs';
+import { matrixRows } from './helpers/matrix-rows.mjs';
 
 const N = 6000;
 const G = 40;
@@ -595,7 +596,7 @@ test('a gene sample of a CSR atlas opened whole reads its own rows\' pointers, i
   // open row's.
   const past = [sample.cells + 5, nObs - 3];
   const pastFloor = rowChunkKeys('X/indptr', past.map(i => Number(String(names[i]).slice(1))).map(r => [r, r + 2]), 256);
-  for (const read of [() => reader.getMatrixRows('X', past), () => reader.getMatrixCellSubset('X', past, [7, 11])]) {
+  for (const read of [() => matrixRows(reader, 'X', past), () => reader.getMatrixCellSubset('X', past, [7, 11])]) {
     const before = fetched.length;
     await read();
     const pointerChunks = ofArray(fetched.slice(before), 'indptr');
@@ -637,7 +638,7 @@ test('every cell opened in a cell order reads a field over many slabs in the sto
       return null;
     },
   });
-  const order = blocksPriorityOrder(nObs, 0, chunkRows);
+  const order = createSubsampleCache().blocksPriorityOrder(nObs, 0, chunkRows);
   const view = gatheredArray(real, runsOfPositions(order), { mergeGapBytes: () => 0 });
   const values = await readFloat32(view, 0, nObs, 'score');
   assert.equal(values.length, nObs);

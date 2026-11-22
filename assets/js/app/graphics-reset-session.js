@@ -37,7 +37,7 @@ const GRAPHICS_RESET_WORDS = Object.freeze({
  * @param {object} options
  * @param {{onGraphicsReset: Function}} options.viewer
  * @param {{createSessionBundle: (options: {choice: object}) => Promise<Blob>}} options.sessionSerializer
- * @param {{error: Function, info: Function}} options.notifications
+ * @param {import('../utils/notices.js').NoticeCards} options.notifications
  * @param {Document} [options.ownerDocument]
  * @returns {() => void} Stop following the viewer.
  */

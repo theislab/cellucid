@@ -16,14 +16,18 @@
  * value summary over groups an agent shaped by naming cells, are refused
  * before they run and again once they ran (the person may have turned the
  * switch on meanwhile), and what runs is sent without its single-cell
- * statistics and pictures (`data-guard.js`).
+ * statistics and pictures (`data-guard.js`): its step's label is said from
+ * its outcome without them (`stepAsSent`), and an action that says its
+ * words for its reader is told the switch (`meta.summariesOnly`).
  *
  * @module app/agent/bridge/tool-call
  */
 
 import { errorSentenceOf, toolErrorOf, toolResultOf } from './mcp-content.js';
 import { quoteName } from '../../actions/targets/names.js';
-import { shapedInputReads, shapedRefusal, summariesOnlyRefusal, unknownGroupsRefusal } from './data-guard.js';
+import {
+  SAID_FOR_THE_READER, saidBeforeRefusal, stepAsSent, shapedInputReads, shapedRefusal, summariesOnlyRefusal, unknownGroupsRefusal,
+} from './data-guard.js';
 import { outcomeAsJson } from '../../actions/outcome.js';
 import { dataScopeNow } from '../data-scope.js';
 import { ActionRefused } from '../../actions/dispatcher.js';
@@ -61,21 +65,26 @@ export async function runToolCall({ actions, tools, name, args, agent, turn, con
     return { result: toolErrorOf(`Cellucid has no tool ${quoteName(name)}.`, told), definition: null, step: null };
   }
   const params = args ?? {};
+  const before = scopeOf();
+  // An action that says its words for its reader withholds what the switch withholds (`data-guard.js` `SAID_FOR_THE_READER`).
   const meta = {
     origin: 'agent', agent, turn, connection, signal,
     model: turnMeta.model ?? null, conversation: turnMeta.conversation ?? null,
     message: turnMeta.message ?? null, turnLabel: turnMeta.turnLabel ?? null,
+    summariesOnly: before.summariesOnly === true,
   };
-  const before = scopeOf();
   const refused = summariesOnlyRefusal(definition, before) ?? shapedRefusal(definition, params, before);
   if (refused !== null) return { result: toolErrorOf(refused, told), definition, step: null, summariesOnly: true };
   try {
     const { outcome, step, unrecorded = null } = await actions.dispatch(definition.type, params, meta);
-    const made = step === null || step === undefined ? null : { id: step.id, label: step.label };
     // Switched on while it ran (or the dataset it ran on was): what it read is not sent.
     const after = scopeOf();
     const scope = { ...after, summariesOnly: before.summariesOnly === true || after.summariesOnly === true };
-    let late = summariesOnlyRefusal(definition, scope) ?? shapedRefusal(definition, params, scope);
+    // Its step's label as the switch lets it out: said from its outcome without what is withheld.
+    const sent = step === null || step === undefined ? null : { ...step, label: scope.summariesOnly ? stepAsSent(definition, step).label : step.label };
+    const made = sent === null ? null : { id: sent.id, label: sent.label };
+    let late = summariesOnlyRefusal(definition, scope) ?? shapedRefusal(definition, params, scope, [], outcome)
+      ?? (scope.summariesOnly && !meta.summariesOnly && SAID_FOR_THE_READER.has(definition.type) ? saidBeforeRefusal(definition) : null);
     if (late === null && scope.summariesOnly) {
       // The groups a summary is of, named by the reads that say them (an analysis's settings and pages).
       const inputs = [];
@@ -87,11 +96,11 @@ export async function runToolCall({ actions, tools, name, args, agent, turn, con
           late = unknownGroupsRefusal(definition);
         }
       }
-      late ??= shapedRefusal(definition, params, scope, inputs);
+      late ??= shapedRefusal(definition, params, scope, inputs, outcome);
     }
     if (late !== null) return { result: toolErrorOf(late, told), definition, step: made, summariesOnly: true };
     return {
-      result: await toolResultOf({ definition, outcome, step, unrecorded, summariesOnly: scope.summariesOnly, told }),
+      result: await toolResultOf({ definition, outcome, step: sent, unrecorded, summariesOnly: scope.summariesOnly, told }),
       definition,
       step: made,
       summariesOnly: scope.summariesOnly,

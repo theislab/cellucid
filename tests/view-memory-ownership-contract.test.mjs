@@ -177,7 +177,6 @@ test('filtering the live view leaves a kept view sharing its transparency untouc
     _pushTransparencyToViewer() {},
     _pushCentroidsToViewer() {},
     _syncActiveContext() {},
-    updateFilteredCount() {},
     updateFilterSummary() {},
     _notifyVisibilityChange() {},
   });

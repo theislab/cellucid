@@ -364,30 +364,8 @@ test('1D, 2D and 3D views each keep their own layout through switching, kept vie
 
   // LOD, frustum culling, picking and connectivity across the mixed panes.
   const interaction = await page.evaluate(async id => {
-    // An edge payload as the reader worker builds it: the symmetric CSR of
-    // the pairs (weights as given, largest 1) through its own extraction.
-    const { extractConnectivityEdges } = await import('/assets/js/data/connectivity-edges.js');
-    const edgePayloadOf = (sources, destinations, weights, nCells) => {
-      const indptr = new Int32Array(nCells + 1);
-      for (let edge = 0; edge < sources.length; edge++) {
-        indptr[sources[edge] + 1]++;
-        indptr[destinations[edge] + 1]++;
-      }
-      for (let cell = 0; cell < nCells; cell++) indptr[cell + 1] += indptr[cell];
-      const fill = indptr.slice(0, nCells);
-      const indices = new Int32Array(indptr[nCells]);
-      const data = new Float32Array(indptr[nCells]);
-      // Edges come ordered by source, so every row is written ascending.
-      for (let edge = 0; edge < sources.length; edge++) {
-        const s = sources[edge];
-        const d = destinations[edge];
-        indices[fill[d]] = s;
-        data[fill[d]++] = weights[edge];
-        indices[fill[s]] = d;
-        data[fill[s]++] = weights[edge];
-      }
-      return extractConnectivityEdges({ format: 'csr', shape: [nCells, nCells], indptr, indices, data }, nCells);
-    };
+    // An edge payload as the reader worker builds it (`viewer-payloads.mjs`).
+    const { edgePayloadOf } = await import('/tests/browser/helpers/viewer-payloads.mjs');
     const viewer = window._cellucidViewer;
     const renderer = viewer.getHPRenderer();
     const frames = async count => {

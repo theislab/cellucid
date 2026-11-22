@@ -295,6 +295,8 @@ export async function trimToPublishedDefault(source, publishedIdentity) {
       notes: false, chats: false, journal: false, times: 'exact', source: 'name',
     },
     history: { activeTracker: view.id, trackers: [view] },
+    // One root and no step: nothing that read anything.
+    stale: [],
     valueOf: hash => values.get(hash),
   });
 }

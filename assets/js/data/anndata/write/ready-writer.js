@@ -120,7 +120,7 @@ export class CellucidReadyWriter extends AnnDataElementWriter {
  * @param {ArrayBufferView} values
  * @param {number[]} shape
  */
-export async function writeValues(writer, values, shape) {
+async function writeValues(writer, values, shape) {
   if (shape.length === 0) {
     await writer.writeChunk([], new Uint8Array(values.buffer, values.byteOffset, values.BYTES_PER_ELEMENT));
     return;

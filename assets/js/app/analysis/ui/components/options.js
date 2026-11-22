@@ -8,7 +8,7 @@
 import { PlotRegistry } from '../../shared/plot-registry-utils.js';
 import { formatDecimal } from '../../../ui/components/display-format.js';
 import { createDecimalInput, readDecimalInput } from '../../../ui/components/controls.js';
-import { createDomId } from '../../../ui/components/dom-id.js';
+import { createDomId } from '../../../utils/dom-id.js';
 
 /**
  * Digits a readout needs to show every value a step can reach.
@@ -21,17 +21,6 @@ function stepDigits(step) {
   if (exponent) return Math.min(6, Number(exponent[1]));
   const fraction = text.split('.')[1];
   return fraction === undefined ? 0 : Math.min(6, fraction.length);
-}
-
-/**
- * The empty state an options panel shows when a plot has nothing to tune.
- * @param {HTMLElement} container
- */
-function appendNoOptions(container) {
-  const empty = document.createElement('p');
-  empty.className = 'empty-state';
-  empty.textContent = 'No customization options available.';
-  container.appendChild(empty);
 }
 
 /**
@@ -141,10 +130,9 @@ export function renderPlotOptions(container, plotTypeId, currentOptions = {}, on
       `Plot type ${plotTypeId} defaultOptions must be a non-null, non-array object`
     );
   }
-  if (Object.keys(optionSchema).length === 0) {
-    appendNoOptions(container);
-    return;
-  }
+  // A plot with nothing to tune leaves the container empty: the expanded view then offers no options column
+  // (`modal.js` `offerPanes`).
+  if (Object.keys(optionSchema).length === 0) return;
   const visibleOptions = PlotRegistry.getVisibleOptions(
     plotTypeId,
     currentOptions
@@ -367,9 +355,5 @@ export function renderPlotOptions(container, plotTypeId, currentOptions = {}, on
     }
 
     container.appendChild(optionRow);
-  }
-
-  if (container.children.length === 0) {
-    appendNoOptions(container);
   }
 }

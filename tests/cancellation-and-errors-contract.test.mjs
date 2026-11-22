@@ -9,19 +9,18 @@
  * over every module is `cancellation-guard-contract.test.mjs`.
  */
 import assert from 'node:assert/strict';
+import { getEventListeners } from 'node:events';
 import test from 'node:test';
 
 import {
   CANCEL_KINDS,
   SharedWork,
-  abortListenerCount,
   abortReason,
   awaitWithSignal,
   cancel,
   cancellationKind,
   cancelled,
   isCancellation,
-  isTransientCancellation,
 } from '../assets/js/utils/abort.js';
 import { fromWire, toWire } from '../assets/js/utils/error-wire.js';
 import { isReported, markReported, settleQuietly } from '../assets/js/utils/errors.js';
@@ -66,8 +65,6 @@ test('a cancellation has a kind, is made once, and is told apart by name alone',
   assert.equal(abortReason(timed.signal).name, 'TimeoutError');
   assert.equal(isCancellation(abortReason(timed.signal)), false);
   assert.throws(() => cancelled('later', 'x'), RangeError);
-  assert.equal(isTransientCancellation(cancelled('released', 'Memory went.')), true);
-  assert.equal(isTransientCancellation(cancelled('superseded', 'Newer.')), false);
 });
 
 // --- shared work ------------------------------------------------------
@@ -95,7 +92,7 @@ test('waiting on one signal from many places keeps one listener on it', async ()
   const controller = new AbortController();
   const tasks = Array.from({ length: 1000 }, () => new Promise(() => {}));
   const waits = tasks.map(task => awaitWithSignal(task, controller.signal));
-  assert.equal(abortListenerCount(controller.signal), 1);
+  assert.equal(getEventListeners(controller.signal, 'abort').length, 1);
   cancel(controller, 'user', 'Stopped.');
   const outcomes = await Promise.allSettled(waits);
   assert.ok(outcomes.every(outcome => cancellationKind(outcome.reason) === 'user'));

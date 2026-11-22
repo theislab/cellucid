@@ -1,0 +1,841 @@
+{
+  "about": "Values and what analysis-result-codec.js encodes them as (scripts/generate-history-golden.mjs).",
+  "cases": [
+    {
+      "name": "plain values",
+      "value": {
+        "text": "a",
+        "count": 3,
+        "share": 0.25,
+        "yes": true,
+        "none": null
+      },
+      "encoded": {
+        "$": "object",
+        "keys": [
+          "text",
+          "count",
+          "share",
+          "yes",
+          "none"
+        ],
+        "values": [
+          "a",
+          3,
+          0.25,
+          true,
+          null
+        ],
+        "nullPrototype": false
+      }
+    },
+    {
+      "name": "numbers JSON cannot hold",
+      "value": [
+        "NaN",
+        "Infinity",
+        "-Infinity",
+        "-0",
+        1
+      ],
+      "encoded": {
+        "$": "numbers",
+        "values": {
+          "$array": "float64",
+          "values": [
+            "NaN",
+            "Infinity",
+            "-Infinity",
+            "-0",
+            1
+          ]
+        }
+      }
+    },
+    {
+      "name": "undefined",
+      "value": {
+        "kept": {
+          "$undefined": true
+        },
+        "list": [
+          {
+            "$undefined": true
+          },
+          1
+        ]
+      },
+      "encoded": {
+        "$": "object",
+        "keys": [
+          "kept",
+          "list"
+        ],
+        "values": [
+          {
+            "$": "undefined"
+          },
+          {
+            "$": "array",
+            "items": [
+              {
+                "$": "undefined"
+              },
+              1
+            ]
+          }
+        ],
+        "nullPrototype": false
+      }
+    },
+    {
+      "name": "typed arrays of each element type",
+      "value": {
+        "f32": {
+          "$array": "float32",
+          "values": [
+            1.5,
+            "NaN"
+          ]
+        },
+        "f64": {
+          "$array": "float64",
+          "values": [
+            "-0",
+            2
+          ]
+        },
+        "i32": {
+          "$array": "int32",
+          "values": [
+            -3,
+            4
+          ]
+        },
+        "u32": {
+          "$array": "uint32",
+          "values": [
+            5
+          ]
+        },
+        "u8": {
+          "$array": "uint8",
+          "values": [
+            0,
+            255
+          ]
+        },
+        "u16": {
+          "$array": "uint16",
+          "values": [
+            65535
+          ]
+        },
+        "i8": {
+          "$array": "int8",
+          "values": [
+            -128,
+            127
+          ]
+        },
+        "i16": {
+          "$array": "int16",
+          "values": [
+            -32768
+          ]
+        },
+        "clamped": {
+          "$array": "uint8",
+          "values": [
+            7
+          ]
+        }
+      },
+      "encoded": {
+        "$": "object",
+        "keys": [
+          "f32",
+          "f64",
+          "i32",
+          "u32",
+          "u8",
+          "u16",
+          "i8",
+          "i16",
+          "clamped"
+        ],
+        "values": [
+          {
+            "$": "typed",
+            "type": "Float32Array",
+            "values": {
+              "$array": "float32",
+              "values": [
+                1.5,
+                "NaN"
+              ]
+            }
+          },
+          {
+            "$": "typed",
+            "type": "Float64Array",
+            "values": {
+              "$array": "float64",
+              "values": [
+                "-0",
+                2
+              ]
+            }
+          },
+          {
+            "$": "typed",
+            "type": "Int32Array",
+            "values": {
+              "$array": "int32",
+              "values": [
+                -3,
+                4
+              ]
+            }
+          },
+          {
+            "$": "typed",
+            "type": "Uint32Array",
+            "values": {
+              "$array": "uint32",
+              "values": [
+                5
+              ]
+            }
+          },
+          {
+            "$": "typed",
+            "type": "Uint8Array",
+            "values": {
+              "$array": "uint8",
+              "values": [
+                0,
+                255
+              ]
+            }
+          },
+          {
+            "$": "typed",
+            "type": "Uint16Array",
+            "values": {
+              "$array": "uint16",
+              "values": [
+                65535
+              ]
+            }
+          },
+          {
+            "$": "typed",
+            "type": "Int8Array",
+            "values": {
+              "$array": "int32",
+              "values": [
+                -128,
+                127
+              ]
+            }
+          },
+          {
+            "$": "typed",
+            "type": "Int16Array",
+            "values": {
+              "$array": "int32",
+              "values": [
+                -32768
+              ]
+            }
+          },
+          {
+            "$": "typed",
+            "type": "Uint8ClampedArray",
+            "values": {
+              "$array": "uint8",
+              "values": [
+                7
+              ]
+            }
+          }
+        ],
+        "nullPrototype": false
+      }
+    },
+    {
+      "name": "a long array of numbers, and of counts",
+      "value": {
+        "numbers": [
+          0,
+          0.125,
+          0.25,
+          0.375,
+          0.5,
+          0.625,
+          0.75,
+          0.875,
+          1,
+          1.125,
+          1.25,
+          1.375,
+          1.5,
+          1.625,
+          1.75,
+          1.875,
+          2,
+          2.125,
+          2.25,
+          2.375,
+          2.5,
+          2.625,
+          2.75,
+          2.875,
+          3,
+          3.125,
+          3.25,
+          3.375,
+          3.5,
+          3.625,
+          3.75,
+          3.875,
+          4,
+          4.125,
+          4.25,
+          4.375,
+          4.5,
+          4.625,
+          4.75,
+          4.875
+        ],
+        "counts": [
+          0,
+          3,
+          6,
+          9,
+          12,
+          15,
+          18,
+          21,
+          24,
+          27,
+          30,
+          33,
+          36,
+          39,
+          42,
+          45,
+          48,
+          51,
+          54,
+          57,
+          60,
+          63,
+          66,
+          69,
+          72,
+          75,
+          78,
+          81,
+          84,
+          87,
+          90,
+          93,
+          96,
+          99,
+          102,
+          105,
+          108,
+          111,
+          114,
+          117
+        ]
+      },
+      "encoded": {
+        "$": "object",
+        "keys": [
+          "numbers",
+          "counts"
+        ],
+        "values": [
+          {
+            "$": "numbers",
+            "values": {
+              "$array": "float64",
+              "values": [
+                0,
+                0.125,
+                0.25,
+                0.375,
+                0.5,
+                0.625,
+                0.75,
+                0.875,
+                1,
+                1.125,
+                1.25,
+                1.375,
+                1.5,
+                1.625,
+                1.75,
+                1.875,
+                2,
+                2.125,
+                2.25,
+                2.375,
+                2.5,
+                2.625,
+                2.75,
+                2.875,
+                3,
+                3.125,
+                3.25,
+                3.375,
+                3.5,
+                3.625,
+                3.75,
+                3.875,
+                4,
+                4.125,
+                4.25,
+                4.375,
+                4.5,
+                4.625,
+                4.75,
+                4.875
+              ]
+            }
+          },
+          {
+            "$": "counts",
+            "values": {
+              "$array": "uint32",
+              "values": [
+                0,
+                3,
+                6,
+                9,
+                12,
+                15,
+                18,
+                21,
+                24,
+                27,
+                30,
+                33,
+                36,
+                39,
+                42,
+                45,
+                48,
+                51,
+                54,
+                57,
+                60,
+                63,
+                66,
+                69,
+                72,
+                75,
+                78,
+                81,
+                84,
+                87,
+                90,
+                93,
+                96,
+                99,
+                102,
+                105,
+                108,
+                111,
+                114,
+                117
+              ]
+            }
+          }
+        ],
+        "nullPrototype": false
+      }
+    },
+    {
+      "name": "repeated labels",
+      "value": [
+        "B cell",
+        "T cell",
+        "NK",
+        "B cell",
+        "T cell",
+        "NK",
+        "B cell",
+        "T cell",
+        "NK",
+        "B cell",
+        "T cell",
+        "NK",
+        "B cell",
+        "T cell",
+        "NK",
+        "B cell",
+        "T cell",
+        "NK",
+        "B cell",
+        "T cell",
+        "NK",
+        "B cell",
+        "T cell",
+        "NK",
+        "B cell",
+        "T cell",
+        "NK",
+        "B cell",
+        "T cell",
+        "NK",
+        "B cell",
+        "T cell",
+        "NK",
+        "B cell",
+        "T cell",
+        "NK",
+        "B cell",
+        "T cell",
+        "NK",
+        "B cell"
+      ],
+      "encoded": {
+        "$": "labels",
+        "labels": [
+          "B cell",
+          "T cell",
+          "NK"
+        ],
+        "codes": {
+          "$array": "uint8",
+          "values": [
+            0,
+            1,
+            2,
+            0,
+            1,
+            2,
+            0,
+            1,
+            2,
+            0,
+            1,
+            2,
+            0,
+            1,
+            2,
+            0,
+            1,
+            2,
+            0,
+            1,
+            2,
+            0,
+            1,
+            2,
+            0,
+            1,
+            2,
+            0,
+            1,
+            2,
+            0,
+            1,
+            2,
+            0,
+            1,
+            2,
+            0,
+            1,
+            2,
+            0
+          ]
+        }
+      }
+    },
+    {
+      "name": "records, a key missing from some",
+      "value": [
+        {
+          "gene": "G0",
+          "score": 0
+        },
+        {
+          "gene": "G1",
+          "score": 0.5,
+          "note": "kept"
+        },
+        {
+          "gene": "G2",
+          "score": 1,
+          "note": "kept"
+        },
+        {
+          "gene": "G3",
+          "score": 1.5,
+          "note": "kept"
+        },
+        {
+          "gene": "G4",
+          "score": 2
+        },
+        {
+          "gene": "G5",
+          "score": 2.5,
+          "note": "kept"
+        },
+        {
+          "gene": "G6",
+          "score": 3,
+          "note": "kept"
+        },
+        {
+          "gene": "G7",
+          "score": 3.5,
+          "note": "kept"
+        },
+        {
+          "gene": "G8",
+          "score": 4
+        },
+        {
+          "gene": "G9",
+          "score": 4.5,
+          "note": "kept"
+        },
+        {
+          "gene": "G10",
+          "score": 5,
+          "note": "kept"
+        },
+        {
+          "gene": "G11",
+          "score": 5.5,
+          "note": "kept"
+        }
+      ],
+      "encoded": {
+        "$": "records",
+        "length": 12,
+        "keys": [
+          "gene",
+          "score",
+          "note"
+        ],
+        "present": [
+          null,
+          null,
+          {
+            "$array": "uint8",
+            "values": [
+              0,
+              1,
+              1,
+              1,
+              0,
+              1,
+              1,
+              1,
+              0,
+              1,
+              1,
+              1
+            ]
+          }
+        ],
+        "columns": [
+          {
+            "$": "array",
+            "items": [
+              "G0",
+              "G1",
+              "G2",
+              "G3",
+              "G4",
+              "G5",
+              "G6",
+              "G7",
+              "G8",
+              "G9",
+              "G10",
+              "G11"
+            ]
+          },
+          {
+            "$": "numbers",
+            "values": {
+              "$array": "float64",
+              "values": [
+                0,
+                0.5,
+                1,
+                1.5,
+                2,
+                2.5,
+                3,
+                3.5,
+                4,
+                4.5,
+                5,
+                5.5
+              ]
+            }
+          },
+          {
+            "$": "labels",
+            "labels": [
+              "kept"
+            ],
+            "codes": {
+              "$array": "uint8",
+              "values": [
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "keys that are names of their own",
+      "value": {
+        "$": "dollar",
+        "__proto__": "proto",
+        "constructor": "c"
+      },
+      "encoded": {
+        "$": "object",
+        "keys": [
+          "$",
+          "__proto__",
+          "constructor"
+        ],
+        "values": [
+          "dollar",
+          "proto",
+          "c"
+        ],
+        "nullPrototype": true
+      }
+    },
+    {
+      "name": "an object with no prototype",
+      "value": {
+        "a": 1
+      },
+      "encoded": {
+        "$": "object",
+        "keys": [
+          "a"
+        ],
+        "values": [
+          1
+        ],
+        "nullPrototype": true
+      }
+    },
+    {
+      "name": "one value reached twice",
+      "value": {
+        "first": {
+          "name": "shared",
+          "values": {
+            "$array": "float32",
+            "values": [
+              1,
+              2
+            ]
+          }
+        },
+        "second": {
+          "name": "shared",
+          "values": {
+            "$array": "float32",
+            "values": [
+              1,
+              2
+            ]
+          }
+        },
+        "list": [
+          {
+            "$array": "float32",
+            "values": [
+              1,
+              2
+            ]
+          },
+          {
+            "$array": "float32",
+            "values": [
+              1,
+              2
+            ]
+          }
+        ]
+      },
+      "encoded": {
+        "$": "object",
+        "keys": [
+          "first",
+          "second",
+          "list"
+        ],
+        "values": [
+          {
+            "$": "object",
+            "keys": [
+              "name",
+              "values"
+            ],
+            "values": [
+              "shared",
+              {
+                "$": "typed",
+                "type": "Float32Array",
+                "values": {
+                  "$array": "float32",
+                  "values": [
+                    1,
+                    2
+                  ]
+                }
+              }
+            ],
+            "nullPrototype": false
+          },
+          {
+            "$": "ref",
+            "id": 1
+          },
+          {
+            "$": "array",
+            "items": [
+              {
+                "$": "ref",
+                "id": 2
+              },
+              {
+                "$": "ref",
+                "id": 2
+              }
+            ]
+          }
+        ],
+        "nullPrototype": false
+      }
+    }
+  ]
+}

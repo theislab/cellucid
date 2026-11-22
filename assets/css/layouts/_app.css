@@ -61,7 +61,7 @@
   );
 }
 
-body:has(#sidebar.hidden) #view-title-layer {
+:root[data-sidebar="hidden"] #view-title-layer {
   --view-title-safe-left: calc(
     var(--space-2-5) + var(--sidebar-toggle-width) + var(--space-2)
   );

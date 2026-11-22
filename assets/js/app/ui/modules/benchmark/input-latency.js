@@ -16,7 +16,7 @@
  * @module app/ui/modules/benchmark/input-latency
  */
 
-import { percentileOfSorted } from './frame-recorder.js';
+import { quantileLinear } from '../../../../numerics/order-stats.js';
 
 /** Event types tracked, listened for in the capture phase on the window. */
 export const TRACKED_INPUT_TYPES = Object.freeze([
@@ -37,8 +37,8 @@ function summarizeType(record) {
     inputs: record.inputs,
     answered: record.answered,
     unanswered: record.unanswered,
-    p50Ms: sorted.length > 0 ? percentileOfSorted(sorted, sorted.length, 0.5) : null,
-    p95Ms: sorted.length > 0 ? percentileOfSorted(sorted, sorted.length, 0.95) : null,
+    p50Ms: sorted.length > 0 ? quantileLinear(sorted, sorted.length, 0.5) : null,
+    p95Ms: sorted.length > 0 ? quantileLinear(sorted, sorted.length, 0.95) : null,
     maxMs: sorted.length > 0 ? sorted[sorted.length - 1] : null
   };
 }

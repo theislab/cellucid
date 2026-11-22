@@ -54,9 +54,9 @@
 
 import { formatCountOf } from '../utils/format-units.js';
 import { fmix32, unfmix32 } from './cell-identity.js';
-import { allocateLargeArray } from '../utils/large-arrays.js';
+import { pow } from '../numerics/det-math.js';
+import { allocateLargeArray, allocateTypedArray } from '../utils/large-arrays.js';
 import { sortUint32 } from '../utils/radix-order.js';
-import { allocateTypedArray } from './sparse-column-index.js';
 
 /** The subsampling methods, in the order the interface offers them. */
 export const SUBSAMPLE_METHODS = Object.freeze(['uniform', 'blocks', 'stratified', 'spatial']);
@@ -380,50 +380,6 @@ export function subsampleUniform(nObs, k, seed) {
   return createSubsampleCache().uniform(nObs, k, seed);
 }
 
-/**
- * `blocks`: whole runs of `blockSize` neighboring cells in rank order of
- * their run number, the last one cut to its first cells.
- *
- * @param {number} nObs
- * @param {number} k
- * @param {number} seed
- * @param {number} blockSize
- * @returns {Uint32Array|null}
- */
-export function subsampleBlocks(nObs, k, seed, blockSize) {
-  return createSubsampleCache().blocks(nObs, k, seed, blockSize);
-}
-
-/**
- * The `blocks` subsample of `k` cells (`subsampleBlocks`) as its runs of
- * neighboring cells, `[starts[r], ends[r])` ascending and apart (blocks
- * next to one another make one run): what a price of its rows needs
- * (`subsample-plan.js` `rowChunks`), in a step a block, not a cell.
- *
- * @param {number} nObs
- * @param {number} k
- * @param {number} seed
- * @param {number} blockSize
- * @returns {{count: number, starts: Float64Array, ends: Float64Array}|null} Null when `k >= nObs` (every cell)
- */
-export function subsampleBlockRuns(nObs, k, seed, blockSize) {
-  return createSubsampleCache().blockRuns(nObs, k, seed, blockSize);
-}
-
-/**
- * Every cell of `nObs` in the priority order of the `blocks` subsample of
- * all of them: `priorityOrder({method: 'blocks', seed, blockSize}, every
- * cell)`, made a block at a time (no list of every cell to order first).
- *
- * @param {number} nObs
- * @param {number} seed
- * @param {number} blockSize
- * @returns {Uint32Array}
- */
-export function blocksPriorityOrder(nObs, seed, blockSize) {
-  return createSubsampleCache().blocksPriorityOrder(nObs, seed, blockSize);
-}
-
 /** Multiply two uint32 values and divide by a third, exactly: `[floor(a*b/c), (a*b) mod c]`. */
 function mulDiv(a, b, c) {
   const product = a * b;
@@ -541,20 +497,6 @@ function strataCells(ranked, quota, nObs) {
   return ascendingCells(out, nObs);
 }
 
-/**
- * `stratified`: `k` cells split over the categories of a field.
- *
- * @param {ArrayLike<number>} codes - One per cell: its category, `0..nCategories-1`, or negative / NaN for none
- * @param {number} nCategories
- * @param {number} k
- * @param {number} seed
- * @param {{allocation?: 'proportional'|'balanced', minPerCategory?: number}} [options]
- * @returns {Uint32Array|null}
- */
-export function subsampleStratified(codes, nCategories, k, seed, options = {}) {
-  return createSubsampleCache().stratified(null, codes, nCategories, k, seed, options);
-}
-
 /** Each cell's stratum of a `stratified` subsample (cells without a category last) and each stratum's size. */
 function categoryStrata(codes, nCategories) {
   const nObs = codes.length;
@@ -611,10 +553,10 @@ function stratumQuotas(sizes, k, allocation, minimum) {
  * @param {number} gridSize
  * @returns {{boxes: Float64Array, nBoxes: number}}
  */
-export function gridBoxes(coordinates, dimensions, gridSize) {
+function gridBoxes(coordinates, dimensions, gridSize) {
   if (![1, 2, 3].includes(dimensions)) throw new RangeError('A spatial subsample needs a 1-, 2- or 3-dimensional embedding.');
   requirePositiveInteger(gridSize, 'A grid size');
-  if (gridSize ** dimensions >= 2 ** 53) throw new RangeError(`A grid of ${gridSize} boxes per axis has more boxes than are numbered exactly.`);
+  if (pow(gridSize, dimensions) >= 2 ** 53) throw new RangeError(`A grid of ${gridSize} boxes per axis has more boxes than are numbered exactly.`);
   if (coordinates.length % dimensions !== 0) throw new RangeError('Embedding coordinates must be whole rows.');
   const n = coordinates.length / dimensions;
   const values = coordinates instanceof Float32Array ? coordinates : allocateLargeArray(Float32Array, coordinates.length);
@@ -633,7 +575,7 @@ export function gridBoxes(coordinates, dimensions, gridSize) {
       if (x > max[d]) max[d] = x;
     }
   }
-  const unplaced = gridSize ** dimensions;
+  const unplaced = pow(gridSize, dimensions);
   const boxes = allocateTypedArray(Float64Array, n, 'Subsample grid boxes');
   for (let cell = 0; cell < n; cell++) {
     if (placed[cell] === 0) {
@@ -657,21 +599,6 @@ export function gridBoxes(coordinates, dimensions, gridSize) {
     boxes[cell] = box;
   }
   return { boxes, nBoxes: unplaced + 1 };
-}
-
-/**
- * `spatial`: `k` cells split as `balanced` over the occupied boxes of a grid
- * over an embedding.
- *
- * @param {ArrayLike<number>} coordinates - Row-major float32 values, `dimensions` per cell
- * @param {number} dimensions
- * @param {number} k
- * @param {number} seed
- * @param {{gridSize?: number}} [options]
- * @returns {Uint32Array|null}
- */
-export function subsampleSpatial(coordinates, dimensions, k, seed, options = {}) {
-  return createSubsampleCache().spatial(null, coordinates, dimensions, k, seed, options);
 }
 
 /** Each cell's stratum of a `spatial` subsample (its occupied grid box, renumbered densely in box order) and each stratum's size. */
@@ -787,11 +714,9 @@ function blocksInRankOrder(nObs, k, blockSize, blocks) {
  * cell count, seed and settings, as far as the largest size asked. The
  * reader holds one for the opening's life, its later openings of the same
  * bytes (growth steps, Apply) take it over (`AnnDataReader.open`, `carry`),
- * and it goes when the reader closes. Its results are those of
- * `subsampleUniform`, `subsampleBlocks`, `subsampleBlockRuns`,
- * `blocksPriorityOrder`, `subsampleStratified` and `subsampleSpatial`, bit
- * for bit (each of those is this cache's, used once), and its priority
- * order of a selection it made is `priorityOrder`'s.
+ * and it goes when the reader closes. Its results are the same bit for
+ * bit in a cache made for one selection (`subsampleUniform` is one), and
+ * its priority order of a selection it made is `priorityOrder`'s.
  *
  * Memory is what the largest size asked needs (4 bytes a ranked item), as
  * for one selection of that size: nothing per cell of the file is kept for
@@ -912,7 +837,18 @@ class SubsampleCache {
     return { set, order, taken, last };
   }
 
-  /** `subsampleBlockRuns`. */
+  /**
+   * The `blocks` subsample of `k` cells (`blocks`) as its runs of
+   * neighboring cells, `[starts[r], ends[r])` ascending and apart (blocks
+   * next to one another make one run): what a price of its rows needs
+   * (`subsample-plan.js` `rowChunks`), in a step a block, not a cell.
+   *
+   * @param {number} nObs
+   * @param {number} k
+   * @param {number} seed
+   * @param {number} blockSize
+   * @returns {{count: number, starts: Float64Array, ends: Float64Array}|null} Null when `k >= nObs` (every cell)
+   */
   blockRuns(nObs, k, seed, blockSize) {
     const chosen = this._chosenBlocks(nObs, k, seed, blockSize);
     if (chosen === null) return null;
@@ -934,7 +870,16 @@ class SubsampleCache {
     return { count, starts: starts.slice(0, count), ends: ends.slice(0, count) };
   }
 
-  /** `subsampleBlocks`. */
+  /**
+   * `blocks`: whole runs of `blockSize` neighboring cells in rank order of
+   * their run number, the last one cut to its first cells.
+   *
+   * @param {number} nObs
+   * @param {number} k
+   * @param {number} seed
+   * @param {number} blockSize
+   * @returns {Uint32Array|null}
+   */
   blocks(nObs, k, seed, blockSize) {
     const runs = this.blockRuns(nObs, k, seed, blockSize);
     if (runs === null) return null;
@@ -945,7 +890,16 @@ class SubsampleCache {
     return out;
   }
 
-  /** `blocksPriorityOrder`. */
+  /**
+   * Every cell of `nObs` in the priority order of the `blocks` subsample of
+   * all of them: `priorityOrder({method: 'blocks', seed, blockSize}, every
+   * cell)`, made a block at a time (no list of every cell to order first).
+   *
+   * @param {number} nObs
+   * @param {number} seed
+   * @param {number} blockSize
+   * @returns {Uint32Array}
+   */
   blocksPriorityOrder(nObs, seed, blockSize) {
     requireUint32(nObs, 'A cell count');
     requirePositiveInteger(blockSize, 'A block size');
@@ -978,8 +932,17 @@ class SubsampleCache {
   }
 
   /**
-   * `subsampleStratified`; `name` files its strata in the cache for later
-   * sizes (`heldStrata`), null files nothing.
+   * `stratified`: `k` cells split over the categories of a field; `name`
+   * files its strata in the cache for later sizes (`heldStrata`), null
+   * files nothing.
+   *
+   * @param {string|null} name
+   * @param {ArrayLike<number>} codes - One per cell: its category, `0..nCategories-1`, or negative / NaN for none
+   * @param {number} nCategories
+   * @param {number} k
+   * @param {number} seed
+   * @param {{allocation?: 'proportional'|'balanced', minPerCategory?: number}} [options]
+   * @returns {Uint32Array|null}
    */
   stratified(name, codes, nCategories, k, seed, { allocation = 'proportional', minPerCategory = 0 } = {}) {
     const nObs = requireUint32(codes.length, 'A cell count');
@@ -992,7 +955,18 @@ class SubsampleCache {
     return this._strataSelection(name, strata, sizes, k, seed, allocation, minPerCategory);
   }
 
-  /** `subsampleSpatial`; `name` as for `stratified`. */
+  /**
+   * `spatial`: `k` cells split as `balanced` over the occupied boxes of a
+   * grid over an embedding; `name` as for `stratified`.
+   *
+   * @param {string|null} name
+   * @param {ArrayLike<number>} coordinates - Row-major float32 values, `dimensions` per cell
+   * @param {number} dimensions
+   * @param {number} k
+   * @param {number} seed
+   * @param {{gridSize?: number}} [options]
+   * @returns {Uint32Array|null}
+   */
   spatial(name, coordinates, dimensions, k, seed, { gridSize = DEFAULT_GRID_SIZE } = {}) {
     requirePositiveInteger(k, 'A subsample size');
     const { boxes } = gridBoxes(coordinates, dimensions, gridSize);

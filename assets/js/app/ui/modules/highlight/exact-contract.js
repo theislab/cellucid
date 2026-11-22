@@ -1,7 +1,7 @@
 import {
   CellSet,
   requireCellList
-} from '../../../utils/cell-set.js';
+} from '../../../../data/cell-set.js';
 import {
   ABANDONED_GESTURE_REASONS,
   ANNOTATION_ABANDONED_GESTURE_REASONS
@@ -119,7 +119,7 @@ export function requireCombineMode(mode, label) {
   return mode;
 }
 
-export function requireFieldSource(source) {
+function requireFieldSource(source) {
   if (source !== 'obs' && source !== 'var') {
     throw new TypeError(
       'Highlight field source must be exactly "obs" or "var".'
@@ -142,7 +142,7 @@ export function requireFiniteNumber(value, label) {
   return value;
 }
 
-export function requirePointCount(value, label) {
+function requirePointCount(value, label) {
   return requireSafeInteger(value, `${label} point count`, 0);
 }
 

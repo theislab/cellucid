@@ -53,7 +53,7 @@ export function keyframeHold(keyframe) {
  * @param {unknown} value
  * @returns {boolean}
  */
-export function isValidKeyframeRepresentation(value) {
+function isValidKeyframeRepresentation(value) {
   if (value === null) return true;
   if (
     typeof value !== 'object' ||

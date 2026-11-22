@@ -20,24 +20,45 @@
  */
 
 import { ActionRefused } from '../actions/dispatcher.js';
+import { visibleCellsFollow } from '../actions/definitions/params.js';
+import { captureViewFilters } from '../state/domains/filters.js';
 import { ANALYSIS_MODES, analysisModeNamed, analysisModeOfId } from './options/analysis-modes.js';
+import { readsVisibleCells } from './options/marker-options.js';
 import { viewKeysOf } from './options/analysis-views.js';
 import { analysisViewSizes } from './shared/analysis-view-sizes.js';
 import { listNames, quoteName } from '../actions/targets/names.js';
 import { describeProvenance } from './shared/result-provenance.js';
 import { expandPagesWithDerived } from './shared/page-derivation-utils.js';
 import { downloadBlob } from '../utils/download.js';
-import { PLACES } from '../ui/place-names.js';
+import { PLACES } from '../../words/place-names.js';
 
 /**
- * What an analysis reads of the data mapping, as its run's step says it
- * (`followed`, `state/domains/mapping.js`): the expression matrix with its
- * modality, gene names, log1p and highly variable genes, and the latent
- * space the outlier filters of "Visible cells" are measured in. The run is
- * compared by these alone, so an embedding turned on or a graph mapped
- * since (a layout or neighbors computed) leaves its result up to date.
+ * What an analysis's genes are read through of the data mapping
+ * (`state/domains/mapping.js` `MAPPING_ROLES`): the expression matrix with
+ * its modality, gene names, log1p and highly variable genes.
  */
-const MAPPING_ROLES_READ = 'modality geneNames expression log1p highlyVariable latent';
+const GENE_ROLES_READ = Object.freeze(['modality', 'geneNames', 'expression', 'log1p', 'highlyVariable']);
+
+/**
+ * The roles of the data mapping one run reads through, as its step says them
+ * (`followed`): its genes' roles, and, when its options take the visible
+ * cells, what those follow by the one rule of it (`visibleCellsFollow`: the
+ * latent space while an outlier filter of the view in focus hides cells by
+ * it, a gene's roles while a range filter on a gene is on), taken as the run
+ * starts, as its step takes the domains it reads. The run is compared by
+ * these alone, so an embedding turned on, a graph mapped, or a latent space
+ * mapped while no outlier filter measures cells in it leaves its result up
+ * to date.
+ *
+ * @param {object} options - The options the run is made with (`getOptions`)
+ * @param {object} state - The page's state (`DataState`): its mapping and the view in focus's filters
+ * @returns {string}
+ */
+function mappingRolesRead(options, state) {
+  if (!readsVisibleCells(options)) return GENE_ROLES_READ.join(' ');
+  const { roles } = visibleCellsFollow(state.getDataMapping(), captureViewFilters(state));
+  return [...new Set([...GENE_ROLES_READ, ...roles])].join(' ');
+}
 
 /**
  * The plot options a view change sets, as the step names them (the options column's labels:
@@ -181,15 +202,19 @@ export function installAnalysisActions({ actions, comparisonModule, dockable, se
    * read of a mode made for it reads it before it is unmade,
    * `ComparisonModule.readPanelUI`): its staleness is worked out from what
    * the result was computed on and the page now, both taken now, and
-   * resolves after (`resultState`).
+   * resolves after (`resultState`). Said for its reader (`meta`): for an
+   * agent while the dataset is set to names and summaries only, its values
+   * without a median target's sum (`agent/bridge/data-guard.js`
+   * `SAID_FOR_THE_READER`).
    */
-  function resultFacts(ui) {
+  function resultFacts(ui, meta) {
+    const withheld = meta?.summariesOnly === true;
     const provenance = ui.getResultProvenance?.() ?? null;
     return {
       has_result: (ui.getLastResult?.() ?? null) !== null,
       running: ui.isRunning(),
-      computed_on: provenance === null ? null : describeProvenance(provenance),
-      reasons: Promise.resolve(ui.getStaleReasons?.() ?? []),
+      computed_on: provenance === null ? null : describeProvenance(provenance, { withheld }),
+      reasons: Promise.resolve(ui.getStaleReasons?.({ withheld }) ?? []),
     };
   }
 
@@ -339,6 +364,7 @@ export function installAnalysisActions({ actions, comparisonModule, dockable, se
       const { mode, ui } = analysisAt(analysis, where);
       // Run shows the analysis it runs, as a person opens it to press its Run.
       showToDraw('analysis.run', mode, ui, where);
+      const followed = mappingRolesRead(ui.getOptions(), dataLayer.state);
       try {
         // A new result, or a throw: refused, failed, or stopped (said as such).
         await ui.runNow({ signal });
@@ -346,7 +372,7 @@ export function installAnalysisActions({ actions, comparisonModule, dockable, se
         if (error instanceof RangeError) throw new ActionRefused(error.marked ?? error.message, { code: 'refused', type: 'analysis.run' });
         throw error;
       }
-      return { rows: ui.describeResult(1)?.total ?? 0, followed: MAPPING_ROLES_READ };
+      return { rows: ui.describeResult(1)?.total ?? 0, followed };
     }),
     // What a run would take, for the agent presence's heavy work (measured runs of this analysis).
     actions.provideEstimate('analysis.run', ({ analysis, in: where }) => {
@@ -388,7 +414,7 @@ export function installAnalysisActions({ actions, comparisonModule, dockable, se
       entry.details.open = !collapsed;
       return { window };
     }),
-    actions.provide('analysis.list', async () => ({
+    actions.provide('analysis.list', async (params, { meta }) => ({
       open: rowOfId(comparisonModule.getOpenMode())?.name ?? null,
       analyses: await Promise.all([
         ...comparisonModule.listPanelUIs().map(({ modeId, ui }) => ({ modeId, ui, where: 'panel' })),
@@ -400,14 +426,14 @@ export function installAnalysisActions({ actions, comparisonModule, dockable, se
           title: mode.title,
           in: where,
           pages: pageNamesOf(ui.getSelectedPages()),
-          ...(await resultState(resultFacts(ui))),
+          ...(await resultState(resultFacts(ui, meta))),
         };
       })),
     })),
-    actions.provide('analysis.result', async ({ analysis, in: where, top }) => {
+    actions.provide('analysis.result', async ({ analysis, in: where, top }, { meta }) => {
       // Read now (a read is synchronous); the staleness resolves after.
       const { mode, table, facts } = readAnalysisAt(analysis, where, ({ mode: read, ui }) => ({
-        mode: read, table: ui.describeResult(top), facts: resultFacts(ui),
+        mode: read, table: ui.describeResult(top, { withheld: meta?.summariesOnly === true }), facts: resultFacts(ui, meta),
       }));
       if (table === null) {
         throw new ActionRefused(`${mode.title} has no result yet; run it first (analysis.run).`, { code: 'no-result', type: 'analysis.result' });
@@ -424,11 +450,11 @@ export function installAnalysisActions({ actions, comparisonModule, dockable, se
         computed_on: state.computed_on,
       };
     }),
-    actions.provide('analysis.export', async ({ analysis, in: where, all = false }) => {
+    actions.provide('analysis.export', async ({ analysis, in: where, all = false }, { meta }) => {
       // Taken now (a read of a mode the panel never made unmakes it after;
       // such a mode has no result, so nothing of it is used later).
       const { mode, ui, facts } = readAnalysisAt(analysis, where, ({ mode: read, ui: shown }) => ({
-        mode: read, ui: shown, facts: resultFacts(shown),
+        mode: read, ui: shown, facts: resultFacts(shown, meta),
       }));
       if (all && mode.name !== 'markers') {
         throw new ActionRefused(`"all" exports every gene of marker genes; ${mode.title} has one table.`, { code: 'refused', type: 'analysis.export' });
@@ -476,14 +502,14 @@ export function installAnalysisActions({ actions, comparisonModule, dockable, se
         const opened = where === 'panel' && shownBefore !== mode.id && comparisonModule.getOpenMode() === mode.id;
         return changed.length === 0 && !opened ? null : { changed: changed.join(', '), ...(opened ? { opened: true } : {}) };
       }),
-      actions.provide(`analysis.${mode.name}.get`, async ({ in: where }) => {
+      actions.provide(`analysis.${mode.name}.get`, async ({ in: where }, { meta }) => {
         // Read now (a read is synchronous); the staleness resolves after.
         const { facts, ...read } = readAnalysisAt(mode.name, where, ({ ui }) => ({
           analysis: mode.name,
           in: where,
           options: optionsWithPages(mode, ui.getOptions(), { toIds: false }),
           pages: pageNamesOf(ui.getSelectedPages()),
-          facts: resultFacts(ui),
+          facts: resultFacts(ui, meta),
         }));
         return { ...read, ...(await resultState(facts)) };
       }),

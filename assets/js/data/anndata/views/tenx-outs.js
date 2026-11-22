@@ -33,12 +33,12 @@ import { LayoutRefusal } from './refusal.js';
 import { TENX_H5_FORMAT, TENX_OPENING_PATHS, recognizeTenxRoot, tenxView } from './tenx-h5.js';
 import { encodingAttrs, joinPath, valueArray, viewGroup } from './view-nodes.js';
 import { formatCountOf } from '../../../utils/format-units.js';
-import { allocateTypedArray } from '../../sparse-column-index.js';
+import { allocateTypedArray } from '../../../utils/large-arrays.js';
 import { readTable } from '../transcode/tables.js';
 import { StringIndex } from '../../../utils/string-index.js';
 
 /** The matrix files of an `outs/` folder, preferred first: the filtered matrix of each Cell Ranger era. */
-export const OUTS_MATRIX_FILES = Object.freeze([
+const OUTS_MATRIX_FILES = Object.freeze([
   'filtered_feature_bc_matrix.h5',
   'sample_filtered_feature_bc_matrix.h5',
   'filtered_gene_bc_matrices_h5.h5',

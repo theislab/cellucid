@@ -27,7 +27,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { goldenSession } from '../scripts/generate-history-golden.mjs';
+import { readFileSync } from 'node:fs';
+
+import { HISTORY_GOLDEN_EXPECTED_PATH, goldenSession } from '../scripts/generate-history-golden.mjs';
 import { createBy, createTracker } from '../assets/js/app/history/model.js';
 import { hashValue } from '../assets/js/app/history/value-pool.js';
 import { EMPTY_COMPUTED, withResult } from '../assets/js/app/compute/computed-value.js';
@@ -35,7 +37,7 @@ import { recipeId } from '../assets/js/app/compute/recipe.js';
 import { DOMAIN_IDS } from '../assets/js/app/actions/domains.js';
 import { readBundle } from '../assets/js/app/session/bundle/reader.js';
 import { writeBundle } from '../assets/js/app/session/bundle/writer.js';
-import { namedComputed, openHistoryFile, readHistoryFile, readHistoryFileManifest, valuesAtStep, writeHistoryFile } from '../assets/js/app/session/history-file.js';
+import { namedComputed, openHistoryFile, readHistoryFile, readHistoryFileManifest, staleOf, valuesAtStep, writeHistoryFile } from '../assets/js/app/session/history-file.js';
 import { computedSource, keepCarried } from '../assets/js/app/session/session-serializer.js';
 import { SAVE_DEFAULTS, SHARE_DEFAULTS, STATE_DEFAULTS, carriedComputed, shareHistory } from '../assets/js/app/session/share-scope.js';
 import { createAnnDataReaderHandler } from '../assets/js/data/anndata-reader-worker.js';
@@ -45,13 +47,14 @@ import { opfsOnDisk } from './helpers/opfs-on-disk.mjs';
 import './helpers/anndata-reader-in-process.mjs';
 
 const bytesOf = async blob => new Uint8Array(await blob.arrayBuffer());
+const expected = JSON.parse(readFileSync(HISTORY_GOLDEN_EXPECTED_PATH, 'utf8'));
 
 /** The golden history written as its generator writes it. */
 async function goldenFile() {
   const session = await goldenSession();
   const history = { activeTracker: session.activeTracker, trackers: session.trackers };
   const blob = await writeHistoryFile({
-    header: session.header, app: session.app, actions: session.actions, scope: session.scope, history,
+    header: session.header, app: session.app, actions: session.actions, scope: session.scope, history, stale: session.stale,
     valueOf: hash => session.values.get(hash), computed: session.computed,
   });
   return { session, history, blob };
@@ -64,11 +67,12 @@ test('a file lists every computed result its values mount; the values it carries
   assert.deepEqual(results.map(result => result.id), [...results.map(result => result.id)].sort(), 'by id');
   const carried = results.filter(result => result.elements[0].arrays !== null);
   const recipes = results.filter(result => result.elements[0].arrays === null);
-  assert.equal(carried.length, 3);
+  // The golden's branch of computations (three carried, one not) and the branch that prepares the counts (four carried).
+  assert.equal(carried.length, 7);
   assert.equal(recipes.length, 1, 'the result the writing store did not hold travels as its recipe');
   assert.deepEqual(recipes[0].elements.map(({ slot, key, literals }) => [slot, key, literals]), [['obs', 'leiden_r0.5', null], ['uns', 'leiden_r0.5', null]]);
   assert.deepEqual(carried.flatMap(result => result.elements.map(element => `${element.slot}/${element.key}`)).sort(),
-    ['obs/leiden_2', 'obsm/X_umap_2', 'obsp/connectivities', 'obsp/distances', 'uns/leiden_2', 'uns/neighbors', 'uns/umap_2']);
+    Object.keys(expected.computed.elements).sort());
   // One scope, every result on it; its cells among the first chunks, the values with the rest (the head mounts none).
   const [scope] = Object.keys(scopes);
   assert.deepEqual(results.map(result => result.scope), results.map(() => scope));
@@ -76,8 +80,11 @@ test('a file lists every computed result its values mount; the values it carries
   assert.equal(chunkOf(scopes[scope]).priority, 'eager');
   assert.equal(chunkOf(scopes[scope]).encoding, 'cell-set');
   const named = carried.flatMap(result => result.elements.flatMap(element => Object.values(element.arrays)));
-  // Two graphs of three arrays each, a column's codes and an embedding's values; a record of JSON alone names none.
-  assert.equal(named.length, 8);
+  // An array chunk for each array of each element as the store holds it (a graph's three, a column's values, a
+  // nullable column's values and mask, a record's arrays); a record of JSON alone names none.
+  let arrays = 0;
+  for (const result of carried) for (const element of result.elements) arrays += Object.keys((await session.computed.read(result.id, element)).parts).length;
+  assert.equal(named.length, arrays);
   for (const digest of named) assert.equal(chunkOf(digest).priority, 'lazy');
 
   const file = await openHistoryFile(blob, { signal: null, onProgress: null });
@@ -103,7 +110,7 @@ test('a file lists every computed result its values mount; the values it carries
   const values = new Map([...eager.values, ...rest.values]);
   const read = new Map(rest.computed.results.map(result => [result.id, new Map(result.elements.map(element => [`${element.slot}/${element.key}`, element]))]));
   const again = await writeHistoryFile({
-    header: session.header, app: session.app, actions: session.actions, scope: session.scope, history, valueOf: hash => values.get(hash),
+    header: session.header, app: session.app, actions: session.actions, scope: session.scope, history, stale: staleOf(manifest), valueOf: hash => values.get(hash),
     computed: {
       results: results.map(result => ({
         id: result.id, scope: result.scope, shown: false, carry: result.elements[0].arrays !== null,
@@ -130,12 +137,14 @@ test('Results decides the results a person asked for, Intermediates what was com
   const methodOf = new Map();
   for (const value of session.values.values()) for (const result of value?.results ?? []) methodOf.set(result.id, result.method);
   const carriedOf = shared => Object.fromEntries(shared.computed.results.map(result => [`${methodOf.get(result.id)}${result.elements.some(element => element.key.includes('r0.5')) ? ' 0.5' : ''}`, result.carry]));
-  // Save keeps both; a Share keeps the results and leaves the neighbor graph to its recipe; either may be turned.
-  assert.deepEqual(carriedOf(await share(SAVE_DEFAULTS)), { neighbors: true, leiden: true, umap: true, 'leiden 0.5': true });
-  assert.deepEqual(carriedOf(await share({ ...SAVE_DEFAULTS, intermediates: 'recompute' })), { neighbors: false, leiden: true, umap: true, 'leiden 0.5': true });
-  assert.deepEqual(carriedOf(await share({ ...SAVE_DEFAULTS, results: 'recompute' })), { neighbors: true, leiden: false, umap: false, 'leiden 0.5': false });
+  // Save keeps both; a Share keeps the results and leaves the intermediates (the neighbor graph, PCA) to their
+  // recipes; either may be turned.
+  const finals = carry => ({ leiden: carry, umap: carry, 'leiden 0.5': carry, 'qc-metrics': carry, 'qc-flags': carry, 'highly-variable-genes': carry });
+  assert.deepEqual(carriedOf(await share(SAVE_DEFAULTS)), { neighbors: true, pca: true, ...finals(true) });
+  assert.deepEqual(carriedOf(await share({ ...SAVE_DEFAULTS, intermediates: 'recompute' })), { neighbors: false, pca: false, ...finals(true) });
+  assert.deepEqual(carriedOf(await share({ ...SAVE_DEFAULTS, results: 'recompute' })), { neighbors: true, pca: true, ...finals(false) });
   const everyBranch = { ...SHARE_DEFAULTS, branches: null };
-  assert.deepEqual(carriedOf(await share(everyBranch)), { neighbors: false, leiden: true, umap: true, 'leiden 0.5': true });
+  assert.deepEqual(carriedOf(await share(everyBranch)), { neighbors: false, pca: false, ...finals(true) });
   assert.equal((await share(everyBranch)).scope.intermediates, 'recompute');
   // The branches a Share holds by default (main and shown) hold no computation here.
   assert.deepEqual((await share(SHARE_DEFAULTS)).computed, { results: [], scopes: [] });
@@ -155,7 +164,9 @@ test('Results decides the results a person asked for, Intermediates what was com
     read: async () => { throw new Error('read for nothing'); },
     scopeCells: async () => Uint32Array.of(1, 2),
   });
-  assert.deepEqual(kept.results.map(result => [methodOf.get(result.id), result.carry]).sort(), [['leiden', true], ['leiden', true], ['neighbors', true], ['umap', false]]);
+  assert.deepEqual(kept.results.map(result => [methodOf.get(result.id), result.carry]).sort(), [
+    ['highly-variable-genes', true], ['leiden', true], ['leiden', true], ['neighbors', true], ['pca', true], ['qc-flags', true], ['qc-metrics', true], ['umap', false],
+  ]);
   assert.deepEqual(kept.results.find(result => methodOf.get(result.id) === 'umap').elements.map(element => element.key), ['X_umap_2', 'umap_2']);
   // A history that names a result needs somewhere to read its scope from; one that names none needs nothing.
   await assert.rejects(carriedComputed((await share(SAVE_DEFAULTS)).computed, null), /their dataset is not open/);
@@ -340,7 +351,8 @@ async function sessionOf(value, choice, source) {
         dataMapping: (await goldenSession()).header.datasetFingerprint.dataMapping,
       },
     },
-    app: { version: '0.9.7', catalog: 'c'.repeat(64) }, actions: [], scope, history, valueOf: hash => values.get(hash),
+    // One root: no step that read anything.
+    app: { version: '0.9.7', catalog: 'c'.repeat(64) }, actions: [], scope, history, stale: [], valueOf: hash => values.get(hash),
     computed: await carriedComputed(namedComputed(history, hash => values.get(hash), scope), source),
   });
   return { blob, values, history };

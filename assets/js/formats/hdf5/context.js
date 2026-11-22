@@ -230,4 +230,3 @@ export class FileContext {
   }
 }
 
-export { MiB };

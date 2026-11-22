@@ -7,7 +7,8 @@
  * dispatched; a change made outside the steps is skipped; a stop leaves the
  * steps applied before it and nothing half applied; the tracker in use
  * before keeps its steps. A session file is read whole and checked as a file,
- * never against the dataset shown.
+ * never against the dataset shown. An array a replayed step made under
+ * another key (a modality's own included) is named so by the steps after it.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -16,7 +17,8 @@ import { createActionCatalog, defineAction } from '../assets/js/app/actions/cata
 import { ActionRefused, createActionDispatcher } from '../assets/js/app/actions/dispatcher.js';
 import { createDomainRegistry } from '../assets/js/app/actions/domains.js';
 import { createHistory } from '../assets/js/app/history/history.js';
-import { readReplayPlan, replayPlanOf, replayedFrom, summarizeReplay } from '../assets/js/app/history/replay.js';
+import { computeActions } from '../assets/js/app/actions/definitions/compute.js';
+import { arraysOfOutcome, mapParams, mappingWithArrays, readReplayPlan, replayPlanOf, summarizeReplay } from '../assets/js/app/history/replay.js';
 import { openHistoryFile } from '../assets/js/app/session/history-file.js';
 import { SAVE_DEFAULTS, writeSharedHistory } from '../assets/js/app/session/share-scope.js';
 import { onAbort } from '../assets/js/utils/abort.js';
@@ -193,11 +195,6 @@ test('replaying on another dataset: a new tracker linked to the original, every 
   assert.deepEqual(report.map(entry => entry.step), [steps[0].id, steps[1].id, steps[2].id, null, steps[3].id]);
   // Each replayed step names the step it was made from.
   assert.deepEqual(steps.map(step => step.replayOf.step), [report[0].source, report[1].source, report[2].source, report[4].source]);
-  assert.deepEqual(replayedFrom(tree), {
-    dataset: 'Dataset A', tracker: 'Annotation', replayed: 4,
-    unmatched: [{ id: steps[1].id, label: 'Hid beta of cell_type', note: report[1].reason }, { id: steps[3].id, label: 'Colored by CD3E', note: report[4].reason }],
-  });
-  assert.equal(replayedFrom(b.history.trackers().find(t => t.name === 'Mine')), null);
   assert.deepEqual(summarizeReplay(report), {
     total: 5, applied: 2, unchanged: 0, unmatched: 2, skipped: 1, stopped: 0,
     text: 'Replayed 5 steps: 2 applied; 2 steps did not match; 1 change made outside the steps was skipped.', tone: 'warning',
@@ -309,7 +306,7 @@ test('a person\'s action waits until the replay ends, so it never lands between 
 test('a session file of another dataset is read whole, checked as a file, and replayed by name; nothing of its values is put back', async () => {
   const a = await recordedOnA();
   const { blob } = await writeSharedHistory({
-    snapshot: a.history.snapshot(), shown: a.history.shownHashes(), valueOf: hash => a.history.pool.get(hash),
+    snapshot: a.history.snapshot(), shown: a.history.shownHashes(), valueOf: hash => a.history.pool.get(hash), staleAt: a.history.staleAt,
     choice: SAVE_DEFAULTS, header: HEADER, catalog: a.dispatcher.catalog, version: '0.9.6',
     newTrackerId: () => 't-00000000-0000-4000-8000-0000000000ff', now: Date.parse(HEADER.createdAt),
   });
@@ -329,6 +326,42 @@ test('a session file of another dataset is read whole, checked as a file, and re
   const trackersBefore = b.history.trackers().length;
   await assert.rejects(async () => readReplayPlan(await openHistoryFile(new Blob([bytes]), { signal: null, onProgress: null })));
   assert.equal(b.history.trackers().length, trackersBefore);
+});
+
+test('a step of an action this catalogue cannot replay as recorded is shown, its values put back, and never dispatched: the import counts it, a replay of the file and a delete flag it', async () => {
+  const a = await recordedOnA();
+  const { blob } = await writeSharedHistory({
+    snapshot: a.history.snapshot(), shown: a.history.shownHashes(), valueOf: hash => a.history.pool.get(hash), staleAt: a.history.staleAt,
+    choice: SAVE_DEFAULTS, header: HEADER, catalog: a.dispatcher.catalog, version: '0.9.6',
+    newTrackerId: () => 't-00000000-0000-4000-8000-0000000000ff', now: Date.parse(HEADER.createdAt),
+  });
+  // The file as another build of 0.9.6 wrote it: color.by at the version this catalogue is at, with another parameters shape.
+  const opened = () => openHistoryFile(blob, { signal: null, onProgress: null });
+  const { manifest } = await opened();
+  const stamps = { app: manifest.app, actions: manifest.actions.map(stamp => (stamp.type === 'color.by' ? { ...stamp, params: 'f'.repeat(64) } : stamp)) };
+  const sentence = 'Recorded with another version (0.9.6): shown, not replayable.';
+  const colorings = entries => entries.filter(entry => entry.label.startsWith('Colored')).map(entry => [entry.outcome, entry.reason]);
+
+  // A replay of the file: each coloring is kept, flagged with the sentence; the others are applied.
+  const b = await openB();
+  b.calls.length = 0;
+  const { report } = await b.history.replay(await readReplayPlan({ ...(await opened()), stamps }));
+  assert.deepEqual(colorings(report), [['unmatched', sentence], ['unmatched', sentence]]);
+  assert.deepEqual(b.calls.map(([type]) => type), ['filter.hide', 'filter.hide']);
+
+  // Its import on its own dataset: every step shown, the head's values put back, the colorings counted.
+  const here = datasetPage({ id: 'dataset-a', name: 'Dataset A', fields: { ...A_FIELDS, CD3E: [] } });
+  await here.history.startTracker({ name: 'Mine' });
+  const file = await opened();
+  const eager = await file.readEager();
+  const imported = await here.history.importTrackers(eager.history, { file: 'annotation.cellucid-session', values: eager.values, rest: () => file.readRest(), stamps });
+  assert.deepEqual(imported.foreign, [{ reason: sentence, steps: 2 }]);
+  assert.deepEqual(here.state.colors, { by: 'CD3E' });
+  // The first coloring deleted: the coloring after it would be applied again, and is flagged instead.
+  here.calls.length = 0;
+  const deleted = await here.history.deleteStep('s1');
+  assert.deepEqual(deleted.flagged, [{ step: 's5', reason: sentence }]);
+  assert.deepEqual(here.calls, []);
 });
 
 test('reading a plan cancels its source on a failure and on a stop', async () => {
@@ -361,4 +394,25 @@ test('reading a plan cancels its source on a failure and on a stop', async () =>
   const plan = await readReplayPlan(source(null));
   assert.deepEqual(plan.steps, []);
   assert.equal(plan.name, 'Replay of T');
+});
+
+test('a modality\'s arrays a replayed step made under other keys are named so by the steps after it, as they name them', () => {
+  const remove = computeActions.find(definition => definition.type === 'compute.remove');
+  // A QC result of the modality rna, recorded under its usual keys and made here under the next number.
+  const recorded = { arrays: [{ slot: 'obs', key: 'total_counts', modality: 'rna' }, { slot: 'var', key: 'n_cells_by_counts', modality: 'rna' }, { slot: 'uns', key: 'qc' }] };
+  const made = { arrays: [{ slot: 'obs', key: 'total_counts_2', modality: 'rna' }, { slot: 'var', key: 'n_cells_by_counts_2', modality: 'rna' }, { slot: 'uns', key: 'qc_2' }] };
+  assert.deepEqual(arraysOfOutcome(made), made.arrays, 'kept as the step named them');
+  const mapping = mappingWithArrays(null, recorded, made);
+  assert.deepEqual(mapping.arrays, [
+    { slot: 'obs', from: 'rna:total_counts', to: 'rna:total_counts_2' },
+    { slot: 'var', modality: 'rna', from: 'n_cells_by_counts', to: 'n_cells_by_counts_2' },
+    { slot: 'uns', from: 'qc', to: 'qc_2' },
+  ], 'a column of the cells as the dataset presents it; a gene column with its modality');
+  assert.deepEqual(mapParams(remove, { result: 'obs/rna:total_counts' }, mapping), { result: 'obs/rna:total_counts_2' });
+  assert.deepEqual(mapParams(remove, { result: 'rna:var/n_cells_by_counts' }, mapping), { result: 'rna:var/n_cells_by_counts_2' });
+  // The dataset's own column of that name, and another modality's, are other arrays.
+  assert.deepEqual(mapParams(remove, { result: 'obs/total_counts' }, mapping), { result: 'obs/total_counts' });
+  assert.deepEqual(mapParams(remove, { result: 'adt:var/n_cells_by_counts' }, mapping), { result: 'adt:var/n_cells_by_counts' });
+  // Outputs of another modality say nothing of which became which.
+  assert.equal(mappingWithArrays(null, recorded, { arrays: made.arrays.map(entry => ({ ...entry, modality: entry.modality === undefined ? undefined : 'adt' })) }), null);
 });

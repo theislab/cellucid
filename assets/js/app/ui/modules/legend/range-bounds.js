@@ -16,6 +16,7 @@
  * @module ui/modules/legend/range-bounds
  */
 
+import { log10, pow } from '../../../../numerics/det-math.js';
 import { BOUND_FIGURES, formatSignificant, parseDecimalText } from '../../../../utils/format-units.js';
 
 /** Steps of a range slider's track: a thousandth of it. */
@@ -28,7 +29,7 @@ export const SLIDER_STEPS = 1000;
  */
 function snap(value, step) {
   if (value === 0 || !(step > 0)) return value;
-  const figures = Math.ceil(Math.log10(Math.abs(value) / step)) + 1;
+  const figures = Math.ceil(log10(Math.abs(value) / step)) + 1;
   return Number(value.toPrecision(Math.min(17, Math.max(1, figures))));
 }
 
@@ -66,8 +67,8 @@ export function createRangeScale({ min, max, positiveMin = null, log = false }) 
   }
   // The first step holds every value up to the smallest positive one (the
   // zeros of counts); the rest are log-spaced up to the maximum.
-  const low = Math.log10(positiveMin);
-  const decades = Math.log10(max) - low;
+  const low = log10(positiveMin);
+  const decades = log10(max) - low;
   const logSteps = SLIDER_STEPS - 1;
   return {
     log: true,
@@ -75,14 +76,14 @@ export function createRangeScale({ min, max, positiveMin = null, log = false }) 
       if (position <= 0) return min;
       if (position >= SLIDER_STEPS) return max;
       const exponent = low + ((position - 1) / logSteps) * decades;
-      const value = 10 ** exponent;
+      const value = pow(10, exponent);
       // One step multiplies the value by 10^(decades / logSteps).
-      const step = value * (10 ** (decades / logSteps) - 1);
+      const step = value * (pow(10, decades / logSteps) - 1);
       return Math.min(max, Math.max(positiveMin, snap(value, step)));
     },
     positionOf(value) {
       if (value < positiveMin) return 0;
-      return Math.min(SLIDER_STEPS, Math.max(1, 1 + Math.round(((Math.log10(value) - low) / decades) * logSteps)));
+      return Math.min(SLIDER_STEPS, Math.max(1, 1 + Math.round(((log10(value) - low) / decades) * logSteps)));
     }
   };
 }

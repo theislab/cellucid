@@ -34,7 +34,9 @@ import { clearPublishedSnapshotViews } from
 import { createViewsDomain } from
   '../assets/js/app/state/domains/views.js';
 import { getActions } from '../assets/js/app/actions/index.js';
-import { unavailableReasonOf } from '../assets/js/app/ui/core/control-availability.js';
+import { unavailableReasonOf } from '../assets/js/app/utils/control-availability.js';
+import { noDatasetOpenTo, openADatasetTo } from '../assets/js/words/no-dataset.js';
+import { noEmbeddingTo } from '../assets/js/app/compute/no-embedding.js';
 
 /* ------------------------------------------------------------------ *
  * A DOM small enough to read and complete enough to drive the module. *
@@ -560,8 +562,8 @@ function mountViewControls(t, owners) {
   });
   // The actions it implements are provided while it is mounted.
   t.after(() => controls.destroy());
-  // `ui-coordinator.js` `publishCellPresence()`: these owners carry cells.
-  controls.setCellsPresent(true);
+  // `ui-coordinator.js` `publishPositions()`: these owners carry cells the live view places.
+  controls.setPositions('shown');
 
   // `ui-coordinator.js` `scheduleVisibilityUiUpdate()`: one coalesced frame per
   // burst of visibility changes, and the frame renders the view badges.
@@ -592,17 +594,24 @@ async function keepView(dom) {
   await settle();
 }
 
-test('Keep view is offered only while the runtime has cells', t => {
+test('Keep view is offered only while the live view places cells, and says why not in the positions rule\'s words', async t => {
   const owners = createOwners();
   const { controls, dom } = mountViewControls(t, owners);
   assert.equal(dom.keepViewBtn.disabled, false);
 
-  controls.setCellsPresent(false);
-  assert.equal(dom.keepViewBtn.disabled, true);
-  assert.throws(() => controls.setCellsPresent(0), TypeError);
+  for (const [positions, title, refusal] of [
+    ['no-dataset', openADatasetTo('keep views'), noDatasetOpenTo('keep a view')],
+    ['no-embedding', noEmbeddingTo('keep views'), noEmbeddingTo('keep a view')],
+  ]) {
+    controls.setPositions(positions);
+    assert.equal(dom.keepViewBtn.disabled, true, positions);
+    assert.equal(dom.keepViewBtn.title, title, positions);
+    await assert.rejects(getActions().dispatch('view.keep', {}), { name: 'ActionRefused', code: 'unavailable', message: refusal });
+  }
+  assert.throws(() => controls.setPositions(false), TypeError);
   assert.equal(dom.keepViewBtn.disabled, true);
 
-  controls.setCellsPresent(true);
+  controls.setPositions('shown');
   assert.equal(dom.keepViewBtn.disabled, false);
 });
 

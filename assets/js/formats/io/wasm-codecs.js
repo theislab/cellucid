@@ -26,9 +26,9 @@
  *
  * Decoders besides Zarr's and hdf5plugin's Blosc, Zstandard and LZ4:
  * `bitshuffleChunk` (the HDF5 bitshuffle filter, 32008), `zstdStream` (a
- * Zstandard stream read piece by piece: R's zstd-compressed files),
- * `bloscZlib` (a Blosc frame of zlib streams, inflated by the page's DEFLATE
- * decoder), and `bitshuffleUntranspose` (bitshuffle's transpose alone).
+ * Zstandard stream read piece by piece: R's zstd-compressed files) and
+ * `bloscZlib` (a Blosc frame of zlib streams, inflated by the page's
+ * DEFLATE decoder).
  *
  * @module formats/io/wasm-codecs
  */
@@ -428,24 +428,6 @@ class Codecs {
       this.exports.codecs_bitshuffle_chunk(at, input.length, out, size, elemSize, blockElems, compression)
     ));
     if (written < 0) throw new WasmCodecError(`It could not be decoded: ${codeOf(written)}.`, codeOf(written));
-    return size === 0 ? new Uint8Array(0) : output;
-  }
-
-  /**
-   * Bitshuffle's inverse bit transpose of `count` elements of `typesize`
-   * bytes (`count` a multiple of 8): `input.length` must be
-   * `count * typesize`.
-   *
-   * @param {Uint8Array} input
-   * @param {number} count
-   * @param {number} typesize
-   * @returns {Uint8Array}
-   */
-  bitshuffleUntranspose(input, count, typesize) {
-    const size = count * typesize;
-    if (input.length !== size) throw new WasmCodecError(`${formatCountOf(input.length, 'byte')} are not ${formatCountOf(count, 'element')} of ${formatCountOf(typesize, 'byte')}.`, 'the wrong decoded size');
-    const { written, output } = this.call(input, size, (at, out) => this.exports.codecs_bitshuffle_untranspose(at, out, count, typesize));
-    if (written < 0) throw new WasmCodecError(`It could not be un-transposed: ${codeOf(written)}.`, codeOf(written));
     return size === 0 ? new Uint8Array(0) : output;
   }
 }

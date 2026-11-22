@@ -19,6 +19,7 @@ import { dismissWelcome } from './helpers/welcome.mjs';
 import { chooseFiles } from './helpers/file-input.mjs';
 import { keptCollected, workersKeepFiles } from './helpers/origin-storage.mjs';
 import { openCollapsedPanels, openSessionSectionsOnLoad } from './helpers/panels.mjs';
+import { waitForHistory } from './helpers/state-history.mjs';
 
 // A file a person picks (300 cells): its results are kept for later visits.
 const FIXTURE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'data-mapping-full.h5ad');
@@ -42,7 +43,7 @@ async function openApp(page) {
   await openCollapsedPanels(page);
   await chooseFiles(page.locator('#user-data-file-input'), FIXTURE);
   await expect.poll(() => page.evaluate(() => window._cellucidState.pointCount)).toBe(300);
-  await expect.poll(() => page.evaluate(() => window._cellucidHistories.current()?.active != null)).toBe(true);
+  await waitForHistory(page);
 }
 
 /**

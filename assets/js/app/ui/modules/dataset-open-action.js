@@ -67,7 +67,7 @@ import { openingCellsRequestOf } from '../../actions/targets/cells-to-open.js';
 import { cancelled, onAbort, throwIfAborted } from '../../../utils/abort.js';
 import { formatBytes } from '../../../utils/format-units.js';
 import { joinFailure } from '../../../utils/errors.js';
-import { PLACES, placePath } from '../place-names.js';
+import { PLACES, placePath } from '../../../words/place-names.js';
 import { isSeenAddress } from './seen-addresses.js';
 import { upperFirst } from '../../../utils/text-case.js';
 

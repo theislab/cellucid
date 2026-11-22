@@ -32,7 +32,7 @@ import { journalSaid } from '../assets/js/data/anndata/transcode/kept-journal.js
 import { keptCatalog } from '../assets/js/data/kept/catalog.js';
 import { collectKept, makeRoom, reconcileNames } from '../assets/js/data/kept/room.js';
 import { createComputedStore } from '../assets/js/data/kept/computed-store.js';
-import { keptPartsOf } from '../assets/js/formats/io/kept-parts.js';
+import { keptPartsOf } from '../assets/js/data/kept/kept-parts.js';
 import { minimalAnnData, openReader } from './helpers/anndata-store.mjs';
 import { createLocks, opfsOnDisk } from './helpers/opfs-on-disk.mjs';
 import { countingStorage } from './helpers/storage-calls.mjs';

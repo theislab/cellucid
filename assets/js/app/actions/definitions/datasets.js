@@ -34,7 +34,7 @@
 
 import { defineAction } from '../catalog.js';
 import { PLAIN_QUOTE } from '../targets/names.js';
-import { PLACES, placePath } from '../../ui/place-names.js';
+import { PLACES, placePath } from '../../../words/place-names.js';
 import { CELLS_TO_OPEN, cellsToOpenArguments, cellsToOpenWords, namesCellsToOpen } from './params.js';
 
 /** Where a name is looked for. */

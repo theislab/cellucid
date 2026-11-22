@@ -9,7 +9,7 @@
 
 import { NA_INTEGER, hostValues } from '../../../formats/rds/index.js';
 import { formatCountOf } from '../../../utils/format-units.js';
-import { allocateTypedArray } from '../../sparse-column-index.js';
+import { allocateTypedArray } from '../../../utils/large-arrays.js';
 
 /** bit64's NA: the smallest 64-bit integer. */
 const NA_INTEGER64 = -(2n ** 63n);
@@ -193,7 +193,7 @@ async function rowNamesOf(frame, context) {
  *
  * @param {Object} frame
  */
-export async function rowCountOf(frame, context) {
+async function rowCountOf(frame, context) {
   const value = attribute(frame, 'row.names');
   if (value?.kind === 'string') return value.length;
   if (value !== null) {

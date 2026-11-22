@@ -9,6 +9,7 @@
  */
 
 import { StateValidator } from '../../../utils/state-validator.js';
+import { validateFieldKey } from '../../../../data/field-key.js';
 import {
   ChangeType,
   FieldKind,
@@ -63,7 +64,7 @@ function requireIdentifier(value, label) {
 
 function requireField(field, label) {
   requireObjectRecord(field, label);
-  StateValidator.validateFieldKey(field.key);
+  validateFieldKey(field.key);
   if (
     field.kind !== FieldKind.CATEGORY
     && field.kind !== FieldKind.CONTINUOUS
@@ -141,10 +142,10 @@ function requireCategoryPayload(categories, codes, pointCount, label) {
 
 function requireOriginalKey(field) {
   if (Object.hasOwn(field, '_originalKey')) {
-    StateValidator.validateFieldKey(field._originalKey);
+    validateFieldKey(field._originalKey);
     return field._originalKey;
   }
-  StateValidator.validateFieldKey(field.key);
+  validateFieldKey(field.key);
   return field.key;
 }
 
@@ -299,22 +300,10 @@ export class FieldOverlayPublicMethods {
   }
 
   /** @this {import('../../core/data-state.js').DataState} */
-  isFieldDeleted(source, fieldIndex) {
-    const { field } = requireFieldAt(this, source, fieldIndex);
-    if (
-      Object.hasOwn(field, '_isDeleted')
-      && typeof field._isDeleted !== 'boolean'
-    ) {
-      throw new TypeError('Field deletion state must be exactly boolean');
-    }
-    return field._isDeleted === true;
-  }
-
-  /** @this {import('../../core/data-state.js').DataState} */
   renameField(source, fieldIndex, newKey) {
     const src = requireSource(source);
     const { fields, field } = requireFieldAt(this, src, fieldIndex);
-    StateValidator.validateFieldKey(newKey);
+    validateFieldKey(newKey);
 
     if (StateValidator.isDuplicateKey(newKey, fields, fieldIndex)) {
       throw new Error(`Visible field name "${newKey}" already exists`);
@@ -386,7 +375,7 @@ export class FieldOverlayPublicMethods {
     const src = requireSource(source);
     const { field } = requireFieldAt(this, src, fieldIndex);
     if (!Object.hasOwn(field, '_originalKey')) return true;
-    StateValidator.validateFieldKey(field._originalKey);
+    validateFieldKey(field._originalKey);
     return this.renameField(src, fieldIndex, field._originalKey);
   }
 
@@ -706,7 +695,7 @@ export class FieldOverlayPublicMethods {
     }
     const injected = matches.length === 1 ? matches[0] : null;
     const key = injected === null ? template.key : injected.key;
-    StateValidator.validateFieldKey(key);
+    validateFieldKey(key);
     if (
       fields.some(
         field => (
@@ -887,7 +876,7 @@ export class FieldOverlayPublicMethods {
       .map(candidate => candidate.key);
     let newKey;
     if (Object.hasOwn(options, 'newKey')) {
-      StateValidator.validateFieldKey(options.newKey);
+      validateFieldKey(options.newKey);
       if (existingKeys.includes(options.newKey)) {
         throw new Error(
           `Visible field name "${options.newKey}" already exists`
@@ -896,7 +885,7 @@ export class FieldOverlayPublicMethods {
       newKey = options.newKey;
     } else {
       newKey = makeUniqueLabel(`${field.key} (copy)`, existingKeys);
-      StateValidator.validateFieldKey(newKey);
+      validateFieldKey(newKey);
     }
     const userDefinedRegistry = requireUserDefinedOwner(this);
 
@@ -1051,7 +1040,8 @@ export class FieldOverlayPublicMethods {
         '_positiveStats'
       ]) {
         if (Object.hasOwn(field, key)) {
-          aliasField[key] = { ...requireObjectRecord(field[key], key) };
+          // The positive part's statistics are null where the field has no value above 0 (`color-manager.js`).
+          aliasField[key] = key === '_positiveStats' && field[key] === null ? null : { ...requireObjectRecord(field[key], key) };
         }
       }
       for (const key of [
@@ -1156,20 +1146,6 @@ export class FieldOverlayPublicMethods {
     return true;
   }
 
-  /** @this {import('../../core/data-state.js').DataState} */
-  isUserDefinedField(source, fieldIndex) {
-    const { field } = requireFieldAt(this, source, fieldIndex);
-    if (
-      Object.hasOwn(field, '_isUserDefined')
-      && typeof field._isUserDefined !== 'boolean'
-    ) {
-      throw new TypeError(
-        'User-defined field ownership flag must be exactly boolean'
-      );
-    }
-    return field._isUserDefined === true;
-  }
-
   /**
    * Create or update a user-defined categorical obs field by key.
    *
@@ -1208,7 +1184,7 @@ export class FieldOverlayPublicMethods {
     }
     const fields = requireInventory(this, FieldSource.OBS);
     const { key, categories, codes, meta } = options;
-    StateValidator.validateFieldKey(key);
+    validateFieldKey(key);
     requireCategoryPayload(
       categories,
       codes,
@@ -1377,7 +1353,7 @@ export class FieldOverlayPublicMethods {
       'User-defined continuous upsert options'
     );
     const { key, values, operation } = options;
-    StateValidator.validateFieldKey(key);
+    validateFieldKey(key);
     requireObjectRecord(operation, 'User-defined continuous operation');
     const registry = requireUserDefinedOwner(this);
     const fields = requireInventory(this, FieldSource.OBS);

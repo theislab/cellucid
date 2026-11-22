@@ -16,6 +16,7 @@ import { dismissWelcome } from './helpers/welcome.mjs';
 import { openCollapsedPanels, openSessionSectionsOnLoad } from './helpers/panels.mjs';
 import { chooseFiles } from './helpers/file-input.mjs';
 import { clickSaveSession, clickLoadSession } from './helpers/session-buttons.mjs';
+import { notificationsMark, notificationsShown } from './helpers/what-pages-said.mjs';
 
 // Cells to open, Genes read for and the data mapping are in the Session
 // panel's sections, collapsed by default: open, as a viewer who opened them.
@@ -184,6 +185,36 @@ for (const [format, input, file] of [
       expect(await mappingGroup(page, 'knn')).toBeNull();
       await expect(page.locator('#connectivity-controls')).toBeHidden();
       await expect(page.locator('#dataset-connectivity')).toHaveText('None');
+
+      // The KNN tool says the dataset has no graph once, however often it is asked (entering the mode, every
+      // Alt+drag), and once again when the mapping takes a graph away again: each graph the mapping sets is a
+      // fact of its own, though both are none.
+      const since = await notificationsMark(page);
+      const noGraphWarnings = async () => (await notificationsShown(page, { since }))
+        .filter(notice => notice.type === 'warning').length;
+      const knnMode = () => page.locator('.highlight-mode-btn[data-mode="knn"]').click();
+      await knnMode();
+      await expect.poll(noGraphWarnings).toBe(1);
+      const point = await findCellPoint(page);
+      for (let drag = 0; drag < 2; drag++) {
+        await page.mouse.move(point.x, point.y);
+        await page.keyboard.down('Alt');
+        await page.mouse.down();
+        await page.mouse.up();
+        await page.keyboard.up('Alt');
+      }
+      await page.locator('.highlight-mode-btn[data-mode="lasso"]').click();
+      await knnMode();
+      expect(await noGraphWarnings()).toBe(1);
+      await page.locator('#data-mapping-knn').selectOption('connectivities');
+      await apply(page);
+      expect(await mappingGroup(page, 'knn')).toBe('connectivities');
+      await page.locator('#data-mapping-knn').selectOption('');
+      await apply(page);
+      expect(await mappingGroup(page, 'knn')).toBeNull();
+      await page.locator('.highlight-mode-btn[data-mode="lasso"]').click();
+      await knnMode();
+      await expect.poll(noGraphWarnings).toBe(2);
       expect(errors).toEqual([]);
     });
   });

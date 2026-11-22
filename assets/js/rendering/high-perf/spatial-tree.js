@@ -229,17 +229,6 @@ export function countPlacedPoints(positions, dimensionLevel) {
 }
 
 /**
- * The padded bounds the tree is built in.
- *
- * @param {Float32Array} positions
- * @param {1|2|3} dimensionLevel
- * @returns {{minX: number, minY: number, minZ: number, maxX: number, maxY: number, maxZ: number}}
- */
-export function calculateSpatialBounds(positions, dimensionLevel) {
-  return calculateBounds({ positions, dimensionLevel, pointCount: positions.length / dimensionLevel });
-}
-
-/**
  * Build the tree over the points of `positions` (`dimensionLevel`
  * components per point) the embedding places: a cell it does not place has
  * NaN positions and is in no leaf; the bounds are the placed cells'.

@@ -8,7 +8,6 @@
 
 import { decompressed, readInOrder } from '../rds/stream.js';
 
-export { readInOrder };
 
 /**
  * The decompressed bytes of a text file, in pieces.

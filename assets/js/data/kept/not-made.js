@@ -14,9 +14,6 @@
 /** The code the refusal crosses a thread boundary with (`utils/error-wire.js` keeps `code` and `details`). */
 export const COMPUTED_NOT_MADE = 'COMPUTED_NOT_MADE';
 
-/** Why a result's values are not here. */
-export const NOT_MADE_REASONS = Object.freeze(['never', 'evicted', 'other-code', 'damaged']);
-
 /** A read of a computed element whose values are not in this browser now. */
 export class ComputedNotMade extends Error {
   /**

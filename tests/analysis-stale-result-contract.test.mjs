@@ -16,7 +16,9 @@
  *   so it is stale again where it is restored, never current; it is not
  *   exported (CSV, PNG, SVG, GMT refuse with a warning saying why) and not
  *   published to the derived results a notebook reads (withdrawn while
- *   stale, published again once current, also when the analysis is hidden).
+ *   stale, published again once current, also when the analysis is hidden);
+ * - nor is a choice of the form: "Only genes in: Highly variable" follows
+ *   the mapped column when another selection replaces it under its key.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -67,13 +69,14 @@ async function shownResult(Class) {
     _replicateBlocker: null,
     _resultContainer: null,
     _runRow: null,
-    _notifications: { warning: (text, options) => warnings.push({ text, options }) },
+    _notifications: { warning: (text, options) => warnings.push({ text, options }), error() {}, success() {} },
     _refreshOptionsContext: () => {},
     _updatePageSelectorCounts: () => {},
     _publishDerivedResults: value => published.push(value),
     _exportResult: () => ({ kind: 'test', version: 2, payload: {} }),
     tableFile: () => { throw new Error('a stale result reached the CSV writer'); },
   });
+  ui._plotPanel = ui._createPlotPanel();
   ui._resultInputs = { options: OPTIONS, provenance: await ui._currentProvenance(OPTIONS, [], null) };
   return { ui, state, published, warnings, result };
 }
@@ -120,14 +123,17 @@ test('a stale result is saved with what it was computed on, never exported or pu
   );
   assert.deepEqual(published, [null], 'withdrawn from the derived results');
   for (const format of ['CSV', 'PNG', 'SVG']) assert.equal(await ui._refuseStaleExport(format), true, format);
-  assert.equal(await ui._exportModalPNG(), undefined);
-  assert.equal(await ui._exportModalSVG(), undefined);
+  // The expanded view's buttons (its plot panel) refuse it the same way.
+  assert.equal(await ui._plotPanel.exportPNG(), undefined);
+  assert.equal(await ui._plotPanel.exportSVG(), undefined);
+  assert.equal(await ui._plotPanel.exportCSV(), undefined);
   assert.deepEqual(warnings.map(w => w.text), [
     'CSV not exported. The open cells changed since this result (4 cells then, 5 cells now). Run it again to export it.',
     'PNG not exported. The open cells changed since this result (4 cells then, 5 cells now). Run it again to export it.',
     'SVG not exported. The open cells changed since this result (4 cells then, 5 cells now). Run it again to export it.',
     'PNG not exported. The open cells changed since this result (4 cells then, 5 cells now). Run it again to export it.',
     'SVG not exported. The open cells changed since this result (4 cells then, 5 cells now). Run it again to export it.',
+    'CSV not exported. The open cells changed since this result (4 cells then, 5 cells now). Run it again to export it.',
   ]);
   // Withdrawn once, not again on every check.
   ui.onHighlightChanged();
@@ -212,4 +218,35 @@ test('another set of open cells drops what the analyses kept of the earlier cell
   composition.ui.onShown();
   composition.ui.onShown();
   assert.equal(resets, 1, 'once for each new set of open cells');
+});
+
+test('the "Highly variable" choice follows the mapped column when another selection replaces it under its key', async () => {
+  const ui = Object.create(GenesPanelUI.prototype);
+  // The gene loader as `data-loaders.js` makes it: the column read once, read again after it is forgotten.
+  let marks = ['CD3E', 'NKG7'];
+  let read = null;
+  const loader = {
+    highlyVariableGenes: () => (read ??= Promise.resolve(marks)),
+    forgetHighlyVariableGenes: () => { read = null; },
+  };
+  let refreshed = 0;
+  Object.assign(ui, {
+    dataLayer: { state: { varFieldLoader: loader } },
+    _isDestroyed: false,
+    _highlyVariable: { loader: null, marked: false },
+    _refreshOptionsContext: () => { refreshed++; },
+    _notifications: { error: () => { throw new Error('no read fails here'); } },
+  });
+  const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(ui._highlyVariableAvailable(), false);
+  await settle();
+  assert.equal(ui._highlyVariableAvailable(), true);
+  assert.equal(refreshed, 1);
+  // A selection by cut-offs that marks no gene takes the key: the state says the column changed.
+  marks = [];
+  loader.forgetHighlyVariableGenes();
+  ui._highlyVariableChanged();
+  await settle();
+  assert.equal(ui._highlyVariableAvailable(), false);
+  assert.equal(refreshed, 2);
 });

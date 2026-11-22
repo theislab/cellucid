@@ -130,7 +130,7 @@ export function readProvenanceSourceFile(meta) {
  * @param {any} meta
  * @returns {{open: number, of: number, method: string, digest: string}|null}
  */
-export function readProvenanceCells(meta) {
+function readProvenanceCells(meta) {
   const cells = meta?.datasetCells ?? null;
   if (cells === null) return null;
   const { open, of, method, digest } = cells;

@@ -298,7 +298,7 @@ function wrapWords(text, room, size, measure) {
 /**
  * The key's box: its lines, the swatch arrow and the color ramp, in plot
  * space, inside the plot's bottom-right corner. Its text keeps the figure's
- * size (a figure set in points, `utils/figure-size.js`), so on a plot
+ * size (a figure set in points, `app/exports/figure/figure-size.js`), so on a plot
  * narrower than the key's one line (a single-column figure: a plot of 35 mm)
  * the field's line wraps at its words to the plot's width instead of running
  * out of the plot and off the figure.

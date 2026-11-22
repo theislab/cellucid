@@ -1,13 +1,15 @@
+/**
+ * The startup owner (`app/startup-phase.js`): each network wait of the start
+ * is a step with a deadline that names its phase and its address. That every
+ * wait of the real start is such a step is walked in the browser
+ * (`browser/startup-failure.spec.mjs`, "a startup request that never answers
+ * names its phase and URL", one case for each kind of request).
+ */
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 
-import {
-  STARTUP_STALL_CODE,
-  STARTUP_STEP_DEADLINE_MS,
-  createStartupPhaseOwner,
-  onStartupStepDeadline,
-} from '../assets/js/app/startup-phase.js';
+import { STARTUP_STEP_DEADLINE_MS, onStartupStepDeadline } from '../assets/js/utils/startup-step-deadline.js';
+import { STARTUP_STALL_CODE, createStartupPhaseOwner } from '../assets/js/app/startup-phase.js';
 import { virtualTime } from './helpers/virtual-time.mjs';
 
 function fakeRoot() {
@@ -88,83 +90,6 @@ test('an ordinary failure is reported as itself, and retire aborts open steps', 
   startup.retire(reason);
   await assert.rejects(pending, reason);
   assert.equal(stepSignal.aborted, true);
-});
-
-test('every network await of the bootstrap runs through the startup owner', async () => {
-  const main = await readFile(
-    new URL('../assets/js/app/main.js', import.meta.url),
-    'utf8'
-  );
-  const bootstrapStart = main.indexOf('(async function bootstrap() {');
-  const uiStart = main.indexOf('    ui = initUI({', bootstrapStart);
-  assert.ok(bootstrapStart > 0 && uiStart > bootstrapStart);
-  const bootstrap = main.slice(bootstrapStart, uiStart);
-  for (const bare of [
-    /await fetch\(/,
-    /await githubAuthSession\./,
-    /await viewerHostSource\.(?:initialize|listDatasets)\(/,
-    /await remoteSource\.(?:connect|listDatasets)\(/,
-    /await dataSourceManager\.initialize\(/,
-    /await localDemoSource\./,
-    /await githubSource\./,
-    /await targetSource\./,
-    /await healthResponse\./,
-    /await loadDatasetGeneration\(/,
-  ]) {
-    assert.doesNotMatch(bootstrap, bare, `${bare} must be a startup step`);
-  }
-  // After the interface exists, the startup selection loads through the
-  // reload, whose network awaits run as deadline-bound startup steps: the
-  // dataset's own metadata and generation as `dataset`, the published
-  // default session a sample advertises as `session`. Their stall is rethrown
-  // to the startup failure surface instead of becoming a sample-view
-  // notification.
-  const afterUi = main.slice(uiStart, main.indexOf("startup.enter('ready');", uiStart));
-  assert.match(
-    afterUi,
-    /startupOutcome = await ui\.loadStartupDataset\(startupSelection\);/
-  );
-  // The startup selection's load is a dataset change (`app/dataset/reload.js`).
-  const changes = await readFile(
-    new URL('../assets/js/app/dataset/reload.js', import.meta.url),
-    'utf8'
-  );
-  const reload = changes.slice(
-    changes.indexOf('async function reloadActiveDatasetInPlace'),
-    changes.indexOf('async function clearActiveDatasetInPlace')
-  );
-  assert.match(
-    reload,
-    /const stagePhases = isStartupLoad \? startup : RELOAD_STAGE_PHASES;/
-  );
-  assert.match(
-    reload,
-    /selectionStage = await stagePhases\.step\(\s*'dataset',/
-  );
-  assert.match(
-    reload,
-    /requestStep: isStartupLoad\s*\? \(url, operation\) => startup\.step\('session', url, operation\)/
-  );
-  // The published sample view's restore (`app/dataset/published-state.js`).
-  const publishedState = await readFile(
-    new URL('../assets/js/app/dataset/published-state.js', import.meta.url),
-    'utf8'
-  );
-  assert.match(
-    publishedState,
-    /if \(classified !== null\) return classified;\n(?:\s+\/\/.*\n)+\s+if \(error\?\.code === STARTUP_STALL_CODE\) throw error;/
-  );
-  assert.match(main, /startup\.enter\('ui'\);\n    ui = initUI\(\{/);
-  // The render loop runs before the startup selection loads, and startup is
-  // published ready only once that load has settled.
-  const viewerStart = main.indexOf('    viewer.start();\n');
-  const startupLoad = main.indexOf(
-    'await ui.loadStartupDataset(startupSelection)',
-    viewerStart
-  );
-  const ready = main.indexOf("    startup.enter('ready');", startupLoad);
-  assert.ok(viewerStart > 0 && startupLoad > viewerStart && ready > startupLoad);
-  assert.match(main, /catch \(thrown\) \{\n    const startupError = normalizeStartupError\(thrown\);\n    startup\.retire\(startupError\);/);
 });
 
 test('a step that reports progress stalls only when progress stops, however long it takes', async () => {
@@ -258,7 +183,7 @@ test('waiting on the person stops the deadline; it starts over, whole, once the 
 });
 
 test('the page waits on the person while a sign-in step, the picker or a choice is open', async () => {
-  const { onWaitingOnPerson, whileWaitingOnPerson, isWaitingOnPerson } = await import('../assets/js/utils/person-wait.js');
+  const { onWaitingOnPerson, whileWaitingOnPerson } = await import('../assets/js/utils/person-wait.js');
   const heard = [];
   const stop = onWaitingOnPerson(waiting => heard.push(waiting));
   let answer;
@@ -267,20 +192,48 @@ test('the page waits on the person while a sign-in step, the picker or a choice 
   }));
   const second = whileWaitingOnPerson(Promise.reject(new Error('declined')));
   await assert.rejects(second, /declined/);
-  assert.equal(isWaitingOnPerson(), true, 'one wait is still open');
+  assert.deepEqual(heard, [false, true], 'one wait is still open');
   answer('picked');
   assert.equal(await first, 'picked');
   await Promise.resolve();
-  assert.equal(isWaitingOnPerson(), false);
   assert.deepEqual(heard, [false, true, false]);
   stop();
-  // Every wait on the person registers: the sign-in steps, Google's picker among them (held in
-  // source-sign-in-contract), and an R file's question which object to open.
-  const read = path => readFile(new URL(`../assets/js/${path}`, import.meta.url), 'utf8');
-  assert.match(await read('data/opening-progress.js'), /choose: \(\{ question, options \}\) => whileWaitingOnPerson\(/);
-  // The startup owner listens by default, and a data link's step says what it does.
-  assert.match(await read('app/startup-phase.js'), /const personWaits = options\.personWaits \?\? onWaitingOnPerson;/);
-  assert.match(await read('app/main.js'), /doing: 'opening the data link'/);
+});
+
+test('an opening\'s question to the person is a wait on the person, and the startup owner hears every such wait by itself', async () => {
+  const { onWaitingOnPerson, whileWaitingOnPerson } = await import('../assets/js/utils/person-wait.js');
+  const { OpeningProgress } = await import('../assets/js/data/opening-progress.js');
+  const { TransferLog } = await import('../assets/js/data/transfer-log.js');
+  const heard = [];
+  const stop = onWaitingOnPerson(waiting => heard.push(waiting));
+  try {
+    // A file of several objects asks which to open (the sign-in steps and Google's picker are held in
+    // source-sign-in-contract): the page waits on the person while it is asked.
+    const progress = new OpeningProgress({ log: { subscribe: () => () => {} }, transfers: new TransferLog({ console: null }) });
+    const shown = [];
+    progress.subscribe(view => shown.push(view));
+    const opening = progress.begin({ title: 'objects.rda' });
+    const answer = opening.choose({ question: 'Which object?', options: ['a', 'b'] });
+    while (!shown.at(-1)?.choice) await new Promise(resolve => setImmediate(resolve));
+    assert.equal(heard.at(-1), true, 'asked: the page waits on the person');
+    shown.at(-1).choice.choose(1);
+    assert.equal(await answer, 1);
+    await Promise.resolve();
+    assert.equal(heard.at(-1), false, 'answered: no longer waiting');
+    opening.end();
+
+    // A startup owner made with no listener of its own listens to the page's waits on the person: ten deadlines
+    // of the person's time are not a stall.
+    const time = virtualTime();
+    const startup = createStartupPhaseOwner({ root: fakeRoot(), deadlineMs: 40, after: time.after });
+    const result = await startup.step('catalog', 'gdrive:1', async () => {
+      await whileWaitingOnPerson(time.sleep(400));
+      return 'signed in';
+    });
+    assert.equal(result, 'signed in');
+  } finally {
+    stop();
+  }
 });
 
 test('a running step deadline is announced as the one measure of the wait', async () => {

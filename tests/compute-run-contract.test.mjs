@@ -7,26 +7,30 @@
  * - a method that needs another computes it first, each a step, the two one
  *   group, on one place of the queue and one chain; the result is the bytes
  *   the same programs give in one thread, on both transports;
- * - the same recipe again computes nothing and records nothing; a result
- *   whose values left this browser is made again when they are read, and a
- *   move of the history never computes;
- * - undo, redo, a branch and a delete across a computed step; a step
- *   applied again in its place lands and computes nothing;
+ * - the same recipe again computes nothing and records nothing;
  * - the keys a file stores are never replaced, a computed key is replaced
- *   or kept as asked, and the step says the arrays it wrote; replayed on
- *   another dataset a step computes there and later steps follow its names;
- * - what a step read is what it recorded: it is out of date when that
- *   changes and not when anything else does;
- * - Show when done shows a result only to someone still where they were
- *   when they asked: a step recorded meanwhile, or another view in focus,
- *   holds it back, and the run's notification offers Show; the landings of
- *   computations do not, and a step applied again in its place shows what
- *   its record says;
+ *   or kept as asked, and the step says the arrays it wrote;
  * - stopped while it waits, while it computes and while it lands, and
  *   failed in a worker, in a read and in the store: no step, nothing kept,
  *   the chain's memory given back, one sentence;
  * - the price says what the run then does, and a share never costs more
- *   than a larger one; the reads and the removal as the actions answer.
+ *   than a larger one; the reads and the removal as the actions answer;
+ * - a plan reads every kind of input: the matrix (the counts, else the
+ *   mapped one), a labeling named or the sample field, a gene column or
+ *   every gene, the gene families by the names the mapping names, and a
+ *   result named, found newest, found as the file's own keys or made
+ *   first; what is not there is refused with what is;
+ * - a method that reads the matrix reads it as a stream while its program
+ *   runs, by cells and by genes, on both transports: the bytes the same
+ *   program gives in one thread, a price made of its traversals that a
+ *   share never exceeds, a record that says what making it again costs,
+ *   and stopped while it waits for a block, nothing left of the run or of
+ *   the reader's pass; a program that traverses it more than once reads it
+ *   once where the room holds a traversal, and its price says which way.
+ *
+ * What the history makes of a computed step (undo, redo, a branch, out of
+ * date, a replay, Show when done) is `compute-history-contract.test.mjs`'s,
+ * on the same page.
  *
  * Without it a Compute action could leave a half-written result, a step
  * that names nothing, or a queue that never moves on.
@@ -34,49 +38,42 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { defineAction } from '../assets/js/app/actions/catalog.js';
-import { mappingActions } from '../assets/js/app/actions/definitions/mapping.js';
 import { ActionRefused } from '../assets/js/app/actions/dispatcher.js';
+import { runChain } from '../assets/js/app/compute/chain.js';
 import { indexOf } from '../assets/js/app/compute/computed-value.js';
+import { createLanding, showsElement } from '../assets/js/app/compute/landing.js';
+import { STRUCTURES } from '../assets/js/app/compute/structures.js';
+import {
+  STATED_ACTION, STATED_FILLS, STATED_LANDING, STATED_PASS_ENTRY_NS, STATED_PASS_INTAKE_NS, STATED_STORE, actionMs, forgetMeasured, landingMs, noteAction, noteFill, noteLanded, noteStored,
+  passesOf, priceOfPlans,
+} from '../assets/js/app/compute/price.js';
+import { defineMethod, outputsOf } from '../assets/js/app/compute/methods/define-method.js';
+import { chainSplit } from '../assets/js/app/compute/run.js';
+import { createResolver } from '../assets/js/app/compute/resolve.js';
+import { GENE_FAMILIES } from '../assets/js/app/analysis/shared/gene-sets.js';
 import { priceLine, queueLineParts } from '../assets/js/app/compute/ui/family-row.js';
 import { methodOf } from '../assets/js/app/compute/methods/index.js';
-import { replayPlanOf } from '../assets/js/app/history/replay.js';
-import { COMPUTE_PART } from '../assets/js/app/worker-pool/kernel-run.js';
-import { getWorkerPool } from '../assets/js/app/worker-pool/worker-pool.js';
-import { keptCatalog } from '../assets/js/data/kept/catalog.js';
-import { removeComputedResults } from '../assets/js/data/kept/computed-results.js';
-import { memoryReport } from '../assets/js/data/memory-budget.js';
-import { cancelled, isCancellation } from '../assets/js/utils/abort.js';
-import { DATASET_KEY, GROUPS, LATENT, openComputePage, plantedLatent } from './helpers/compute-page.mjs';
-import { runOnLatent } from './helpers/compute-run.mjs';
+import { COMPUTE_PART, measuredKernelNs } from '../assets/js/app/worker-pool/kernel-run.js';
+import { SLAB_BYTES } from '../assets/js/data/anndata/values.js';
+import { streamsFilling } from '../assets/js/data/anndata/reader/matrix-pass.js';
+import { SLOT_ENTRIES, passPlan } from '../assets/js/numerics/pass/cuts.js';
+import { KRYLOV_STEPS } from '../assets/js/numerics/programs/pca-krylov.js';
+import { loadPrograms } from '../assets/js/numerics/programs/index.js';
+import { getReadActivityLog } from '../assets/js/data/read-activity-log.js';
+import { linkReadMs } from '../assets/js/data/anndata/subsample-plan.js';
+import { heldMachine, holdMachine } from '../assets/js/utils/machine.js';
+import { array, sparse } from './helpers/anndata-store.mjs';
+import { memoryAllowanceBytes, memoryReport, setWorkingSet } from '../assets/js/data/memory-budget.js';
+import { awaitWithSignal, isCancellation } from '../assets/js/utils/abort.js';
+import {
+  DATASET_KEY, GROUPS, LATENT, heard, idOf, openComputePage, plantedDataset, plantedLatent, readElement, stepsOf,
+} from './helpers/compute-page.mjs';
+import { PASS_GENES, inlineFromCounts, openCountsPage, openPassPage, plantedCounts, readerParts } from './helpers/compute-counts.mjs';
+import { TOTALS_METHOD, runOnLatent } from './helpers/compute-run.mjs';
+import { EXAMPLE_SPEC } from './helpers/compute-example-method.mjs';
+import { closesSettled } from './helpers/engine-events.mjs';
+import { standStillClock } from './helpers/page-clock.mjs';
 import { until } from './helpers/until.mjs';
-import { historyProblem } from './history-fake-page.mjs';
-
-/** The steps of the history in use, oldest first, each as `[label, group's title or null]`. */
-function stepsOf(history) {
-  const tracker = history.snapshot().trackers.find(each => each.id === history.snapshot().activeTracker) ?? history.snapshot().trackers[0];
-  const groups = new Map(tracker.groups.map(group => [group.id, group.name]));
-  return tracker.steps.filter(step => step.parent !== null).map(step => [step.label, groups.get(step.group) ?? null]);
-}
-
-/** The queue's events as short words, one a change of what a run is doing. */
-function heard(compute) {
-  const events = [];
-  compute.queue.subscribe(event => {
-    const words = [event.kind, event.run.method, event.run.kind, event.outcome ?? ''].filter(word => word !== '').join(' ');
-    // Progress is told many times a run; every other event once.
-    if (event.kind !== 'progress' || events[events.length - 1] !== words) events.push(words);
-  });
-  return events;
-}
-
-/** The computed results this browser keeps of the open dataset, by id. */
-const keptIds = async page => (await keptCatalog(page.disk.environment).list()).filter(record => record.kind === 'computed').map(record => record.id).sort();
-
-/** One element of a mounted result, read whole from the computed store. */
-const readElement = (page, id, slot, key) => page.adapter.computedRead(id, { slot, key });
-
-const idOf = (page, name) => indexOf(page.computed.value()).byKey.get(name).result.id;
 
 for (const [transport, isolated] of [['shared', true], ['handed', false]]) {
   test(`${transport}: clusters with no graph compute neighbors first, each a step of one group, on one place of the queue; the values are one thread's`, async t => {
@@ -130,596 +127,326 @@ for (const [transport, isolated] of [['shared', true], ['handed', false]]) {
   });
 }
 
-test('a UMAP reads the graph a run made and starts from the latent space that graph was made from; a file\'s graph names its own', async t => {
-  const page = await openComputePage(t);
-  const { compute } = page;
-  const umap = await page.act('compute.umap', { maxiter: 20 });
-  assert.deepEqual(umap.arrays, [{ slot: 'obsm', key: 'X_umap' }, { slot: 'uns', key: 'umap' }]);
-  const recipe = indexOf(page.computed.value()).byId.get(umap.result).recipe;
-  assert.deepEqual(recipe.inputs.map(input => [input.role, input.key, Object.keys(input.from)[0]]), [['graph', 'connectivities', 'result'], ['rep', LATENT.key, 'file']]);
-  assert.equal(recipe.inputs[1].from.file, DATASET_KEY);
-  assert.ok(page.state.getDataMapping().embeddings.enabled.some(ref => ref.key === 'X_umap'), 'an embedding lands enabled in the data mapping');
-  assert.deepEqual(page.state.getDataMapping().embeddings.defaults['2d'], { key: 'X_umap_2d', columns: [0, 1] }, 'and what is shown stays');
-  // Three dimensions is a result of its own, beside the one in two.
-  const three = await page.act('compute.umap', { maxiter: 20, n_components: 3 });
-  assert.deepEqual(three.arrays[0], { slot: 'obsm', key: 'X_umap_3d' });
-  assert.deepEqual(compute.results().map(row => row.result), ['obsp/connectivities', 'obsm/X_umap', 'obsm/X_umap_3d']);
-  assert.deepEqual(compute.showActions(compute.results()[1]).map(action => [action.label, action.type]), [['Show', 'view.embedding.set']]);
-
-  // A dataset that stores a graph: nothing is needed first, and the start is the latent space its record names.
-  const stored = await openComputePage(t, { dataset: { graph: true } });
-  const price = await stored.compute.priceRun('compute.umap', { maxiter: 20 });
-  assert.deepEqual(price.steps.map(step => step.method), ['umap']);
-  const placed = await stored.act('compute.umap', { maxiter: 20 });
-  assert.deepEqual(indexOf(stored.computed.value()).byId.get(placed.result).recipe.inputs.map(input => [input.key, Object.keys(input.from)[0]]), [['connectivities', 'file'], [LATENT.key, 'file']]);
-  assert.equal(placed.cells, stored.n);
-});
-
-test('a key the file stores is never replaced; a computed key is replaced or kept as asked; a subset of the cells is its own result', async t => {
-  const page = await openComputePage(t, { dataset: { graph: true, labels: true } });
+test('a run is priced with the reader handing over each input it reads, storing what its kernel gives, landing its result and what its action spends of its own: as this machine measured them until this page measures its own', async t => {
+  const page = await openComputePage(t, { isolated: true });
   const { compute, n } = page;
-  const first = await page.act('compute.leiden', {});
-  assert.deepEqual(first.arrays[0], { slot: 'obs', key: 'leiden_2' }, 'the usual name takes the first number the file does not have');
-  await assert.rejects(page.act('compute.leiden', { key_added: 'leiden' }), error => error instanceof ActionRefused && error.code === 'key-taken');
-  // Another resolution under the same name replaces; with Keep both it stands beside.
-  const replaced = await page.act('compute.leiden', { resolution: 2, key_added: 'leiden_2' });
-  assert.deepEqual(compute.results().map(row => row.id), [replaced.result]);
-  const kept = await page.act('compute.leiden', { resolution: 3, key_added: 'leiden_2', if_exists: 'keep' });
-  assert.deepEqual(kept.arrays[0], { slot: 'obs', key: 'leiden_2_2' });
-  assert.equal(compute.results().length, 2);
-
-  // The cells the view shows: the graph is read for them alone, and the scope is named by its cells.
-  page.state.categoryTransparency = Uint8Array.from({ length: n }, (_, cell) => (cell % 2 === 0 ? 1 : 0));
-  const some = await page.act('compute.leiden', { cells: 'visible', key_added: 'half' });
-  assert.equal(some.cells, n / 2);
-  const recipe = indexOf(page.computed.value()).byId.get(some.result).recipe;
-  assert.equal(recipe.scope.n, n / 2);
-  assert.equal(typeof recipe.scope.cells, 'string');
-  await assert.rejects(page.act('compute.leiden', { cells: 'page:no such page' }), error => error instanceof ActionRefused && error.code === 'no-such-page');
-  page.state.categoryTransparency = new Uint8Array(n);
-  await assert.rejects(page.act('compute.leiden', { cells: 'visible', key_added: 'none' }), error => error instanceof ActionRefused && error.code === 'no-cells');
-  await assert.rejects(page.act('compute.leiden', { graph: 'no_graph' }), error => error instanceof ActionRefused && error.code === 'no-target' && error.missing.name === 'no_graph');
-  await assert.rejects(page.act('compute.umap', { min_dist: 5 }), error => error instanceof ActionRefused && error.code === 'bad-params');
-});
-
-test('replayed on another dataset, a step computes there under the names free there, and a later step that names an array reads the one the replay made', async t => {
-  const source = await openComputePage(t);
-  await source.act('compute.leiden', {});
-  await source.act('compute.umap', { graph: 'connectivities', maxiter: 10 });
-  const plan = replayPlanOf(source.history.snapshot());
-  assert.deepEqual(plan.steps.map(step => step.type), ['compute.neighbors', 'compute.leiden', 'compute.umap']);
-
-  // The other dataset stores a graph and a column under the names the source's steps wrote.
-  const page = await openComputePage(t, { dataset: { n: 400, graph: true, labels: true } });
-  await page.history.replay({ ...plan, name: 'Elsewhere' });
-  await page.compute.queue.whenIdle();
-  assert.deepEqual(page.compute.results().map(row => [row.result, row.cells]), [['obsp/neighbors_2_connectivities', 400], ['obs/leiden_2', 400], ['obsm/X_umap', 400]]);
-  const umap = page.compute.results()[2];
-  assert.equal(umap.asked.params.graph, 'neighbors_2_connectivities', 'the graph the source named is the one this replay made, never the file\'s of that name');
-  const recipe = indexOf(page.computed.value()).byId.get(umap.id).recipe;
-  assert.deepEqual(recipe.inputs.map(input => [input.key, Object.keys(input.from)[0]]), [['neighbors_2_connectivities', 'result'], [LATENT.key, 'file']]);
-  // Clusters left to the mapped graph read this dataset's own.
-  const leiden = indexOf(page.computed.value()).byKey.get('obs/leiden_2').result;
-  assert.deepEqual(leiden.recipe.inputs.map(input => [input.key, Object.keys(input.from)[0]]), [['connectivities', 'file']]);
-  assert.equal(historyProblem(page.history), null);
-});
-
-test('a latent row that is not finite is left out by the programs and counted, with the scope as it was asked; a price tells the reader of no scope', async t => {
-  const page = await openComputePage(t, { dataset: { broken: 3 } });
-  const { compute, n } = page;
-  // Prices of the cells shown, as a form asks them while filters move: the reader is told of none of the scopes.
-  const told = [];
-  const define = page.adapter.defineScope.bind(page.adapter);
-  page.adapter.defineScope = cells => { told.push(cells === null ? null : cells.length); return define(cells); };
-  for (const shown of [100, 200, 300]) {
-    page.state.categoryTransparency = Uint8Array.from({ length: n }, (_, cell) => (cell < shown ? 1 : 0));
-    assert.equal((await compute.priceRun('compute.leiden', { cells: 'visible' })).cells, shown);
-  }
-  assert.deepEqual(told, []);
-  page.state.categoryTransparency = new Uint8Array(n).fill(1);
-
-  const neighbors = await page.act('compute.neighbors', {});
-  assert.equal(neighbors.cells, n - 3);
-  assert.equal(neighbors.non_finite, 3);
-  assert.equal(neighbors.notes.length, 1, 'the result says what to know before relying on it');
-  assert.equal(indexOf(page.computed.value()).byId.get(neighbors.result).recipe.scope.cells, null, 'the scope is every cell, as asked');
-  const umap = await page.act('compute.umap', { maxiter: 10 });
-  assert.equal(umap.non_finite, 3);
-  assert.equal(umap.cells, n - 3);
-  const leiden = await page.act('compute.leiden', {});
-  assert.equal(leiden.edgeless, 3);
-  assert.equal(leiden.cells, n - 3);
-  // The price of a share is the plan of the run on it: the same recipe a run then has.
-  page.state.categoryTransparency = Uint8Array.from({ length: n }, (_, cell) => (cell % 2 === 0 ? 1 : 0));
-  const half = await page.act('compute.leiden', { cells: 'visible', key_added: 'half' });
-  assert.deepEqual((await compute.priceRun('compute.leiden', { cells: 'visible', key_added: 'half' })).steps.map(step => step.reuse), [true]);
-  assert.equal(half.cells + half.edgeless, n / 2);
-});
-
-test('undo, redo and a branch across computed steps present each state\'s results and compute nothing; values that left this browser are made again on first read', async t => {
-  const page = await openComputePage(t);
-  const { compute, history } = page;
-  const leiden = await page.act('compute.leiden', {});
-  await page.act('compute.umap', { maxiter: 10 });
-  const events = heard(compute);
-  const names = () => compute.results().map(row => row.result);
-  assert.deepEqual(names(), ['obsp/connectivities', 'obs/leiden', 'obsm/X_umap']);
-  await history.undo();
-  assert.deepEqual(names(), ['obsp/connectivities', 'obs/leiden']);
-  await history.undo();
-  await history.undo();
-  assert.deepEqual(names(), []);
-  assert.equal(page.state.getDataMapping().knn, null, 'the mapping is off a graph that left');
-  await history.redo();
-  await history.redo();
-  assert.deepEqual(names(), ['obsp/connectivities', 'obs/leiden']);
-  // A branch from here: another resolution beside the first, the UMAP's branch left behind.
-  await page.act('compute.leiden', { resolution: 0.5 });
-  assert.deepEqual(names(), ['obsp/connectivities', 'obs/leiden', 'obs/leiden_r0.5']);
-  assert.deepEqual(events.filter(words => words.startsWith('queued')), ['queued leiden action'], 'only the new resolution was computed');
-  assert.deepEqual(compute.results().map(row => row.state), ['ready', 'ready', 'ready']);
-
-  // Its bytes removed for room: listed as not made, and made again by whoever reads its values.
-  events.length = 0;
-  const record = (await keptCatalog(page.disk.environment).list()).find(each => each.id === leiden.result);
-  await page.computed.remove([]);
-  assert.deepEqual(await removeComputedResults([`result:${record.path}`], page.disk.environment), { removed: 0, held: 1 }, 'a result the tab presents is held');
-  await history.undo();
-  await history.undo();
-  assert.deepEqual(await removeComputedResults([`result:${record.path}`], page.disk.environment), { removed: 1, held: 0 });
-  await history.redo();
-  assert.deepEqual(events, [], 'a move computes nothing');
-  assert.deepEqual(compute.results().map(row => [row.result, row.state]), [['obsp/connectivities', 'ready'], ['obs/leiden', 'not-made']]);
-  await compute.make(leiden.result);
-  await compute.queue.whenIdle();
-  assert.deepEqual(events.filter(words => !words.startsWith('progress')), ['queued leiden make', 'started leiden make', 'ended leiden make done']);
-  assert.deepEqual(compute.results().map(row => row.state), ['ready', 'ready']);
-});
-
-test('a step is out of date when what it read changes, and a delete applies a computed step again without computing', async t => {
-  const page = await openComputePage(t, { extra: [], dataset: {} });
-  const { compute, history, state, n } = page;
-  // Half the cells shown: clusters of the visible cells read the filters, clusters of every cell do not.
+  const price = async (params = {}) => compute.priceRun('compute.neighbors', params);
+  await closesSettled();
+  const stated = await price();
+  // Its action's own stages, as stated: one action computes, and its price holds them once.
+  noteAction(STATED_ACTION.ms + 20, STATED_ACTION.beforeChainMs);
+  assert.ok(Math.abs((await price()).ms - stated.ms - 20) < 1e-6, 'what its action spends of its own');
+  noteAction(STATED_ACTION.ms - 20, STATED_ACTION.beforeChainMs);
+  const before = await price();
+  assert.ok(Math.abs(before.ms - stated.ms) < 1e-6, 'the median of the actions measured');
+  // Neighbors read one input, the latent space, and give a graph; nothing of them is measured here yet.
+  const latent = n * LATENT.width;
+  const statedFill = STATED_FILLS.read.readMs + (latent * STATED_FILLS.read.elementNs) / 1e6;
+  // Landing as this page measured it, for a result of as many elements: the price moves by what that changed. A
+  // landing of more elements measured beside it: a time a landing and a time an element, fitted to both.
+  const neighbors = methodOf('neighbors');
+  const elements = outputsOf(neighbors, neighbors.options.defaults()).length;
+  const statedLanding = STATED_LANDING.landingMs + elements * STATED_LANDING.elementMs;
+  noteLanded(elements, statedLanding + 300);
+  const landed = await price();
+  assert.ok(Math.abs(landed.ms - before.ms - 300) < 1e-6, `${landed.ms} against ${before.ms}`);
+  noteLanded(4 * elements, statedLanding + 300 + 3 * elements * 10);
+  const fitted = await price();
+  assert.ok(Math.abs(fitted.ms - landed.ms) < 1e-6, 'two sizes fitted: the measured landing of two elements is still its own');
+  // A result asked to be shown loads and draws each element it shows (Leiden's labels: one), at a time an element
+  // shown: as stated, then what this page's shown landings took beyond their mount.
+  const labels = async params => compute.priceRun('compute.leiden', params);
+  assert.ok(Math.abs((await labels({ show: true })).ms - (await labels({})).ms - STATED_LANDING.shownElementMs) < 1e-6, 'one element shown, as stated');
+  noteLanded(20, landingMs(20) + 14 * 30, 14);
+  assert.ok(Math.abs(landingMs(3, 2) - landingMs(3) - 60) < 1e-6, 'a time an element shown, as measured');
+  assert.ok(Math.abs((await labels({ show: true })).ms - (await labels({})).ms - 30) < 1e-6, 'one element shown, as measured');
+  assert.equal((await price({ show: true })).ms, (await price()).ms, 'a graph is not shown: it shows nothing to load and draw');
+  // A read of the latent's size as this page measured it, then the same with a store half as fast as stated.
+  // A fill of another kind (a pass's order, made from the scope's rows) says nothing of reading a latent space.
+  noteFill('expression:order', 10, 1);
+  noteFill('expression:order', 20, 2);
+  assert.equal((await price()).ms, landed.ms);
+  noteFill('latent', latent, statedFill + 500);
+  const read = await price();
+  assert.ok(Math.abs(read.ms - landed.ms - 500) < 1e-6, `${read.ms} against ${landed.ms}`);
+  // Storing as this page measured it: one result of four elements, at twice its stated time, says the page stores at
+  // half the stated speed; the store's stated part of the price is what that adds.
+  const statedStoreOf = (count, size) => count * STATED_STORE.elementMs + size / STATED_STORE.bytesPerMs;
+  const slower = 2 * statedStoreOf(4, 1e6);
+  noteStored(4, 1e6, slower);
+  const stored = await price();
+  const statedStore = stored.ms - read.ms;
+  assert.ok(statedStore > elements * STATED_STORE.elementMs, 'what its kernel gives, stored at half the speed, takes longer');
+  // A store of another shape measured beside it (ten elements of no bytes, each 3 ms): a time an element and a time a
+  // byte, fitted to both, whatever was stated. Its bytes are what the stated part said of them.
+  noteStored(10, 0, 30);
+  const bytes = (statedStore - elements * STATED_STORE.elementMs) * STATED_STORE.bytesPerMs;
+  const perByte = (slower - 4 * 3) / 1e6;
+  const fitted2 = await price();
+  assert.ok(Math.abs(fitted2.ms - (read.ms - statedStore) - (elements * 3 + bytes * perByte)) < 1e-6, 'the store\'s time is a time an element and a time a byte');
+  // The run, on a page clock that moves only by what the test makes take time: its result claimed in 200 ms, which
+  // is its action's own and comes before its chain opens, and its latent space read in 500 ms, which is its step's
+  // (a fill, measured as fills are). Its action measured is exactly its claim, before its chain.
+  const clock = standStillClock(t);
+  const claim = page.adapter.computedClaim.bind(page.adapter);
+  page.adapter.computedClaim = (...args) => {
+    clock.advance(200);
+    return claim(...args);
+  };
+  const fillRows = page.adapter.fillObsmRows.bind(page.adapter);
+  page.adapter.fillObsmRows = (...args) => {
+    clock.advance(500);
+    return fillRows(...args);
+  };
+  forgetMeasured();
   await page.act('compute.neighbors', {});
-  const setVisible = shown => { state.categoryTransparency = Uint8Array.from({ length: n }, (_, cell) => (shown(cell) ? 1 : 0)); };
-  setVisible(cell => cell < n / 2);
-  const all = await page.step('compute.leiden', { key_added: 'all_cells' });
-  const visible = await page.step('compute.leiden', { cells: 'visible', key_added: 'shown_cells' });
-  assert.deepEqual(Object.keys(all.reads).sort(), ['cells', 'computed', 'mapping']);
-  assert.deepEqual(Object.keys(visible.reads).sort(), ['cells', 'computed', 'filters', 'mapping', 'views', 'visibility']);
-  assert.equal(visible.outcome.cells, n / 2);
-  assert.deepEqual(history.stale().map(entry => entry.step.id), []);
-
-  // Neighbors again with other options replace the graph both were computed from: both are out of date, and say since when.
-  const replaced = await page.step('compute.neighbors', { n_neighbors: 10 });
-  const rows = Object.fromEntries(compute.results().map(row => [row.result, row]));
-  assert.equal(rows['obs/all_cells'].state, 'out-of-date');
-  assert.equal(rows['obs/shown_cells'].state, 'out-of-date');
-  assert.ok(rows['obs/all_cells'].staleReasons.some(reason => reason.includes(`step ${replaced.id.replace(/\D+/g, '')}`)), rows['obs/all_cells'].staleReasons.join(' '));
-  assert.equal(rows['obsp/connectivities'].state, 'ready');
-  const listed = await page.act('compute.list', {});
-  assert.deepEqual(listed.results.map(row => [row.result, row.stale]), [['obs/all_cells', true], ['obs/shown_cells', true], ['obsp/connectivities', false]]);
-  // Clusters asked for now find the graph up to date: nothing is needed first.
-  assert.deepEqual((await compute.priceRun('compute.leiden', { key_added: 'all_cells' })).steps.map(step => step.method), ['leiden']);
-
-  // The replacing step deleted: the steps below it are applied again in place, found under their recipes.
-  const events = heard(compute);
-  const before = await keptIds(page);
-  await history.undo();
-  const fresh = await page.step('compute.leiden', { resolution: 2, key_added: 'fine' });
-  await history.deleteStep(all.id);
-  assert.deepEqual(events.filter(words => words.startsWith('queued')), ['queued leiden action'], 'only the new clustering was computed; the delete computed nothing');
-  assert.ok(compute.results().some(row => row.result === 'obs/fine') && !compute.results().some(row => row.result === 'obs/all_cells'));
-  assert.ok((await keptIds(page)).length >= before.length);
-  assert.equal(typeof fresh.id, 'string');
-  // What a delete is said to cost is the landing of a computed step, never the time its programs took
-  // (this history's clock gives every step a recorded time of seconds).
-  const plan = history.deletePlan(visible.id);
-  assert.ok(plan.reapply.includes(fresh.id) && plan.ms < 1000, `${plan.reapply.length} steps to apply again, ${plan.ms} ms`);
-  assert.equal(compute.reapplyMs('a.set'), null);
+  page.adapter.computedClaim = claim;
+  page.adapter.fillObsmRows = fillRows;
+  const measured = actionMs();
+  assert.ok(Math.abs(measured.ms - 200) < 1e-6 && Math.abs(measured.beforeChainMs - 200) < 1e-6, `its own stages, apart from its step: ${JSON.stringify(measured)}`);
+  // Priced again at rest, a run of another option: what that action measured of its own is in it, once.
+  await closesSettled();
+  const again = await price({ n_neighbors: 7 });
+  noteAction(400, 400);
+  assert.ok(Math.abs((await price({ n_neighbors: 7 })).ms - again.ms - 100) < 1e-6, 'the median of the two actions measured');
+  // One action that waited long for something not its own (another action on its state) moves the next price little.
+  noteAction(60_000, 60_000);
+  assert.ok(Math.abs((await price({ n_neighbors: 7 })).ms - again.ms - 200) < 1e-6, 'the median of three');
+  // A graph a kept result holds is read from the computed store, a file's is decoded: each is priced and measured
+  // apart, and what one measured says nothing of the other.
+  const clusters = async () => compute.priceRun('compute.leiden', {});
+  const kept = await clusters();
+  const edges = kept.steps.at(-1).ms;
+  assert.ok(edges > 0);
+  noteFill('graph', 1e6, 1e6);
+  assert.equal((await clusters()).ms, kept.ms, 'a file\'s graph measured: the kept graph is priced as before');
+  const statedGraph = STATED_FILLS['graph:computed'];
+  const graphElements = 1000;
+  noteFill('graph:computed', graphElements, statedGraph.readMs + (graphElements * statedGraph.elementNs) / 1e6 + 40);
+  const measuredGraph = await clusters();
+  assert.ok(measuredGraph.ms > kept.ms, 'a kept graph measured slower than stated: the kept graph is priced slower');
 });
 
 /**
- * A compute page whose mapped graph can be chosen as a control does (`mapping.set`), with an action that changes
- * nothing a computation can (`theme.set`, the fake page's theme), and whose reads of the latent space a test
- * holds open: `hold()` answers `{reached, release}`, the next read waiting until released.
+ * Hold every fill the reader makes through `methods` of the page's adapter
+ * at its first piece: its array crosses a port the test relays, and the
+ * credit the computation grants for its pieces is kept back until
+ * `release()`, so each fill waits with what it holds counted, beside the
+ * chain's arena.
  */
-async function openShowPage(t, options = {}) {
-  let fake = null;
-  const page = await openComputePage(t, {
-    ...options,
-    extra: [...mappingActions, defineAction({
-      type: 'theme.set', title: 'Set the theme', summary: 'Set the theme.', group: 'T', touches: ['layout'], reads: [], effect: 'view',
-      params: { type: 'object', additionalProperties: false, required: ['v'], properties: { v: { type: 'string' } } },
-      describe: params => `theme ${params.v}`, code: params => `theme(${JSON.stringify(params.v)})`,
-    })],
-    provide: (dispatcher, { state }) => {
-      dispatcher.provide('mapping.set', ({ knn }) => state.applyDataMapping({ ...state.getDataMapping(), knn }));
-      dispatcher.provide('theme.set', ({ v }) => { fake.state.theme = v; });
-    },
-  });
-  fake = page.fake;
-  const fill = page.adapter.fillObsmRows.bind(page.adapter);
-  const hold = () => {
-    let release;
-    let reached;
-    const held = new Promise(resolve => { release = resolve; });
-    const reading = new Promise(resolve => { reached = resolve; });
-    page.adapter.fillObsmRows = async (...args) => {
-      page.adapter.fillObsmRows = fill;
-      reached();
-      await held;
-      return fill(...args);
+function holdFills(adapter, methods) {
+  const held = [];
+  let released = false;
+  const originals = Object.fromEntries(methods.map(name => [name, adapter[name]]));
+  for (const name of methods) {
+    adapter[name] = (key, options) => {
+      const { port1: near, port2: far } = new MessageChannel();
+      const { port } = options.target;
+      const credits = [];
+      port.onmessage = ({ data }) => {
+        if (released || data.credit === undefined) near.postMessage(data);
+        else credits.push(data);
+        if (data.done === true) {
+          near.close();
+          port.close();
+        }
+      };
+      near.onmessage = ({ data }) => port.postMessage(data, [data.values?.buffer, data.rows?.buffer].filter(buffer => buffer !== undefined));
+      held.push(() => { for (const data of credits.splice(0)) near.postMessage(data); });
+      return originals[name].call(adapter, key, { ...options, target: { ...options.target, port: far } });
     };
-    return { reached: reading, release };
+  }
+  return {
+    count: () => held.length,
+    release() {
+      released = true;
+      for (const name of methods) adapter[name] = originals[name];
+      for (const go of held) go();
+    },
   };
-  /** The graph the data mapping names: what Show when done changes for a result that is a graph. */
-  const mapped = () => page.state.getDataMapping().knn;
-  return { ...page, hold, mapped };
 }
 
-test('Show when done shows a result to someone still where they asked: a step recorded meanwhile or another view in focus holds it back and the run offers Show; landings of computations do not', async t => {
-  const page = await openShowPage(t);
-  const { compute, dispatcher, state, offers, hold, mapped } = page;
-  await page.act('compute.neighbors', {});
-  assert.equal(mapped(), 'connectivities');
+/** What the memory model counts now for a computation: the chain's arena and every fill of the reader under way. */
+function countedNow() {
+  const parts = Object.entries(memoryReport().workingSet).filter(([part]) => part === COMPUTE_PART || part.startsWith('compute read'));
+  return { parts, bytes: parts.reduce((sum, [, bytes]) => sum + bytes, 0) };
+}
 
-  // Nothing between the asking and the landing: shown, and nothing is offered.
-  const near = await page.act('compute.neighbors', { n_neighbors: 10, key_added: 'near', show: true });
-  assert.equal(near.shown, true);
-  assert.equal(mapped(), 'near_connectivities');
-  assert.equal((await page.act('compute.neighbors', { n_neighbors: 11, key_added: 'quiet' })).shown, undefined, 'a run not asked to show says nothing of it');
-  assert.equal(mapped(), 'near_connectivities');
-  assert.deepEqual(offers, []);
-
-  // The person does something else while it computes: the result lands and nothing shown changes.
-  let held = hold();
-  let running = page.act('compute.neighbors', { n_neighbors: 5, key_added: 'few', show: true });
-  await held.reached;
-  await page.act('a.set', { v: 1 });
-  held.release();
-  const few = await running;
-  await compute.queue.whenIdle();
-  assert.equal(few.shown, false);
-  assert.equal(mapped(), 'near_connectivities');
-  assert.ok(compute.results().some(row => row.result === 'obsp/few_connectivities' && row.state === 'ready'), 'it landed as any result does');
-  // Its row offers what shows it, and the run's notification the same, as one button.
-  const row = compute.results().find(each => each.result === 'obsp/few_connectivities');
-  assert.deepEqual(compute.showActions(row).map(shows => [shows.type, shows.params]), [['mapping.set', { knn: 'few_connectivities' }]]);
-  assert.deepEqual(offers.map(offer => [offer.message, offer.label]), [['Neighbors computed', 'Show']]);
-  offers[0].run();
-  await dispatcher.idle();
-  assert.equal(mapped(), 'few_connectivities', 'Show does what the row\'s button does');
-
-  // A step that changes nothing a landing can change (a theme, a row of the panel opened) is someone waiting.
-  held = hold();
-  running = page.act('compute.neighbors', { n_neighbors: 4, key_added: 'four', show: true });
-  await held.reached;
-  await page.act('theme.set', { v: 'dark' });
-  held.release();
-  assert.equal((await running).shown, true);
-  assert.equal(mapped(), 'four_connectivities');
-
-  // An agent's step meanwhile holds a person's result back as a person's own does.
-  held = hold();
-  running = page.act('compute.neighbors', { n_neighbors: 6, key_added: 'six', show: true });
-  await held.reached;
-  await page.act('a.set', { v: 2 }, { origin: 'agent', agent: 'Claude' });
-  held.release();
-  assert.equal((await running).shown, false);
-  assert.equal(mapped(), 'four_connectivities');
-
-  // Another view in focus when it lands: held back, though nothing was recorded.
-  held = hold();
-  running = page.act('compute.neighbors', { n_neighbors: 7, key_added: 'seven', show: true });
-  await held.reached;
-  const focus = state.getActiveViewId.bind(state);
-  state.getActiveViewId = () => 'another-view';
-  held.release();
-  assert.equal((await running).shown, false);
-  state.getActiveViewId = focus;
-  assert.equal(mapped(), 'four_connectivities');
-
-  // A gesture under way when it lands (a camera drag is a step only once it settles) is ended and recorded first.
-  let dragging = false;
-  const removeSettler = dispatcher.addSettler(() => {
-    if (!dragging) return null;
-    dragging = false;
-    page.fake.state.cam = 5;
-    return dispatcher.recordObserved('cam.set', { v: 5 }, {}, null, { person: true });
-  });
-  held = hold();
-  running = page.act('compute.neighbors', { n_neighbors: 9, key_added: 'nine', show: true });
-  await held.reached;
-  dragging = true;
-  held.release();
-  assert.equal((await running).shown, false);
-  assert.equal(mapped(), 'four_connectivities');
-  assert.deepEqual(stepsOf(page.history).slice(-2).map(([label]) => label.split(' ')[0]), ['cam', 'Computed'], 'the gesture is a step before the landing');
-  removeSettler();
-
-  // A selection gesture under way when it lands (a lasso being drawn is no step until it is let go) is not ended:
-  // the result is held back, nothing is recorded for the gesture, and the run offers Show.
-  held = hold();
-  offers.length = 0;
-  const stepsBefore = stepsOf(page.history).length;
-  running = page.act('compute.neighbors', { n_neighbors: 15, key_added: 'lasso', show: true });
-  await held.reached;
-  let lassoing = true;
-  page.viewer.isSelectionGestureActive = () => lassoing;
-  held.release();
-  assert.equal((await running).shown, false);
-  await compute.queue.whenIdle();
-  assert.equal(lassoing, true, 'the gesture is still under way');
-  assert.equal(mapped(), 'four_connectivities');
-  assert.equal(stepsOf(page.history).length, stepsBefore + 1, 'the landing is the one step recorded');
-  assert.deepEqual(offers.map(offer => [offer.message, offer.label]), [['Neighbors computed', 'Show']]);
-  // Let go, the person is where they were for the next run.
-  lassoing = false;
-  assert.equal((await page.act('compute.neighbors', { n_neighbors: 16, key_added: 'after', show: true })).shown, true);
-  assert.equal(mapped(), 'after_connectivities');
-  await page.act('mapping.set', { knn: 'four_connectivities' });
-
-  // The history moved off the step it was asked at and back: the person is where they were.
-  held = hold();
-  running = page.act('compute.neighbors', { n_neighbors: 8, key_added: 'eight', show: true });
-  await held.reached;
-  await page.history.undo();
-  await page.history.redo();
-  held.release();
-  assert.equal((await running).shown, true);
-  assert.equal(mapped(), 'eight_connectivities');
-
-  // A second run queued behind the first: the first's landing between is no one doing something else.
-  await compute.queue.whenIdle();
-  offers.length = 0;
-  held = hold();
-  const first = page.act('compute.neighbors', { n_neighbors: 12, key_added: 'first', show: true });
-  const second = page.act('compute.neighbors', { n_neighbors: 13, key_added: 'second', show: true });
-  await held.reached;
-  held.release();
-  assert.deepEqual([(await first).shown, (await second).shown], [true, true]);
-  assert.equal(mapped(), 'second_connectivities');
-
-  // An agent's call with show, nothing between: shown, as a person's.
-  const agent = await page.act('compute.neighbors', { n_neighbors: 14, key_added: 'agent', show: true }, { origin: 'agent', agent: 'Claude' });
-  assert.equal(agent.shown, true);
-  assert.equal(mapped(), 'agent_connectivities');
-  await compute.queue.whenIdle();
-  assert.deepEqual(offers, []);
-  assert.equal(historyProblem(page.history), null);
+test('a step\'s fills are counted beside its chain\'s arena while the reader holds them, each at what it holds, and the price holds them all', async t => {
+  const n = 300;
+  const page = await openComputePage(t, { dataset: { n, X: plantedCounts(n, 'csr').X, genes: [...PASS_GENES], latent: false } });
+  await page.act('compute.qc-metrics', {});
+  await page.compute.queue.whenIdle();
+  // QC flags read QC metrics' columns and the samples at once: every fill of its one step under way together.
+  const params = { groupby: 'cell_type' };
+  const price = await page.compute.priceRun('compute.qc-flags', params);
+  const fills = holdFills(page.adapter, ['fillObsValues']);
+  const running = page.act('compute.qc-flags', params);
+  await until(() => fills.count() > 1 && countedNow().parts.filter(([part]) => part.startsWith('compute read')).length === fills.count() && memoryReport().workingSet[COMPUTE_PART] > 0, 'every fill of the step to count what it holds, beside the arena');
+  const held = countedNow();
+  fills.release();
+  await running;
+  await page.compute.queue.whenIdle();
+  assert.ok(held.bytes <= price.peakBytes, `priced ${price.peakBytes} bytes at its peak, the memory model counted ${held.bytes}: ${JSON.stringify(held.parts)}`);
+  // A fill of a column of these few cells holds its rows, its slabs and its pieces, none past the column itself.
+  for (const [part, bytes] of held.parts) if (part !== COMPUTE_PART) assert.ok(bytes < 64 * n, `${part}: ${bytes} bytes for a column of ${n} cells`);
+  assert.deepEqual(countedNow().parts, [], 'nothing is counted once the run ended');
 });
 
-test('a run\'s own steps are no one doing something else, and a recorded step applied or replayed again shows what its record says it showed', async t => {
-  // A UMAP with no graph computes neighbors first, a step of its own between the asking and the landing.
-  const source = await openShowPage(t);
-  const placed = [];
-  // This page reads no positions (it has no loader of a published dataset): what a view is asked to show is kept.
-  source.state.setViewEmbeddingRef = async (view, ref) => { placed.push([view, ref.key]); };
-  const umap = await source.act('compute.umap', { maxiter: 10, show: true });
-  assert.equal(umap.shown, true);
-  assert.deepEqual(placed, [[source.state.getActiveViewId(), 'X_umap']]);
-  assert.deepEqual(stepsOf(source.history).length, 2);
-
-  // A graph shown, then one held back by a step between; each step records which it was.
-  const shown = await source.step('compute.neighbors', { n_neighbors: 10, key_added: 'near', show: true });
-  const held = source.hold();
-  const running = source.step('compute.neighbors', { n_neighbors: 5, key_added: 'few', show: true });
-  await held.reached;
-  const between = await source.step('a.set', { v: 1 });
-  held.release();
-  const back = await running;
-  assert.deepEqual([shown.outcome.shown, back.outcome.shown], [true, false]);
-  assert.equal(source.mapped(), 'near_connectivities');
-
-  // Replayed on another dataset, whose history holds none of these steps: each is asked as it was, with nothing between, and shown.
-  const plan = replayPlanOf(source.history.snapshot());
-  const other = await openShowPage(t, { dataset: { n: 400 } });
-  other.state.setViewEmbeddingRef = async () => {};
-  await other.history.replay({ ...plan, name: 'Elsewhere' });
-  await other.compute.queue.whenIdle();
-  assert.equal(other.mapped(), 'few_connectivities');
-
-  // The step between deleted: the held-back step below it is applied again in its place, and shows nothing now either.
-  await source.history.deleteStep(between.id);
-  await source.compute.queue.whenIdle();
-  assert.equal(source.mapped(), 'near_connectivities');
-  assert.ok(source.compute.results().some(row => row.result === 'obsp/few_connectivities'));
-
-  // Replayed in the history that holds them, the steps do what their records say they did: the held-back one shows nothing.
-  await source.history.replay({ ...replayPlanOf(source.history.snapshot()), name: 'Again' });
-  await source.compute.queue.whenIdle();
-  assert.equal(source.mapped(), 'near_connectivities');
-  assert.equal(historyProblem(source.history), null);
+test('a pass over a small matrix is priced and counted at what it holds, its reads bounded by the matrix, and the price holds what is counted', async t => {
+  const n = 300;
+  const page = await openComputePage(t, { dataset: { n, X: plantedCounts(n, 'csr').X, genes: [...PASS_GENES], latent: false } });
+  const price = await page.compute.priceRun('compute.qc-metrics', {});
+  // What the memory model counts each time a piece of the stream reaches the gang: the arena and the pass under way.
+  const seen = [];
+  const stream = page.adapter.streamMatrix.bind(page.adapter);
+  page.adapter.streamMatrix = (element, options) => {
+    const deliver = options.target.deliver;
+    options.target.deliver = (piece, transfer) => {
+      seen.push(countedNow());
+      deliver(piece, transfer);
+    };
+    return stream(element, options);
+  };
+  await page.act('compute.qc-metrics', {});
+  await page.compute.queue.whenIdle();
+  const passes = seen.filter(({ parts }) => parts.some(([part]) => part.startsWith('compute read matrix')));
+  assert.ok(passes.length > 0, 'the pass was counted while it ran');
+  const most = passes.reduce((top, each) => (each.bytes > top.bytes ? each : top));
+  assert.ok(most.bytes <= price.peakBytes, `priced ${price.peakBytes} bytes at its peak, the memory model counted ${most.bytes}: ${JSON.stringify(most.parts)}`);
+  // The matrix of these few cells and genes is a few kilobytes: no read of it holds slabs it does not have.
+  for (const [part, bytes] of most.parts) if (part.startsWith('compute read matrix')) assert.ok(bytes < 1024 * n, `${part}: ${bytes} bytes for a matrix of ${n} cells`);
+  assert.deepEqual(countedNow().parts, [], 'nothing is counted once the run ended');
 });
 
-test('stopped while it waits, while it computes and while it lands: no step, nothing kept, the chain closed, and the queue moves on', async t => {
+test('a run that waits for the keys the file stores, which a stopped price began reading, is answered', async t => {
   const page = await openComputePage(t);
-  const { compute, history, dispatcher } = page;
-  const events = heard(compute);
-  const before = stepsOf(history).length;
-
-  // The read of the latent space held open: the first run is computing, the second waits.
-  const fill = page.adapter.fillObsmRows.bind(page.adapter);
-  let release;
-  let reached;
-  const held = new Promise(resolve => { release = resolve; });
-  const reading = new Promise(resolve => { reached = resolve; });
-  page.adapter.fillObsmRows = async (...args) => { reached(); await held; return fill(...args); };
-  const first = page.act('compute.neighbors', {});
-  const second = page.act('compute.neighbors', { n_neighbors: 5, key_added: 'few' });
-  await reading;
-  assert.deepEqual(compute.queue.state().runs.map(run => [run.place, run.state]), [[1, 'running'], [2, 'queued']]);
-  assert.deepEqual((await page.act('compute.list', {})).queue.map(run => [run.run, run.state]), [[1, 'running'], [2, 'queued']]);
-  // The one that waits is stopped: it leaves at once.
-  assert.deepEqual(await page.act('compute.cancel', { run: 2 }), { stopped: true });
-  await assert.rejects(second, isCancellation);
-  assert.equal(compute.queue.state().runs.length, 1);
-  // The one that computes is stopped.
-  assert.deepEqual(await page.act('compute.cancel', {}), { stopped: true });
-  release();
-  await assert.rejects(first, isCancellation);
-  await compute.queue.whenIdle();
-  page.adapter.fillObsmRows = fill;
-  assert.deepEqual(await page.act('compute.cancel', {}), { stopped: false });
-  assert.equal(stepsOf(history).length, before);
-  assert.deepEqual(await keptIds(page), [], 'what was being written is taken back');
-  assert.equal(memoryReport().workingSet[COMPUTE_PART], undefined);
-  assert.deepEqual(events.filter(words => words.startsWith('ended')), ['ended neighbors action cancelled', 'ended neighbors action cancelled']);
-
-  // Stopped while it lands: what the landing changed is put back, and no step is recorded.
-  const stop = new AbortController();
-  const off = page.computed.subscribe(() => { if (page.computed.value().results.length > 0) stop.abort(cancelled('user', 'Stopped.')); });
-  await assert.rejects(dispatcher.dispatch('compute.neighbors', {}, { signal: stop.signal }), isCancellation);
-  off();
-  await compute.queue.whenIdle();
-  assert.deepEqual(compute.results(), []);
-  assert.equal(stepsOf(history).length, before);
-
-  // And the queue goes on: the next run computes.
-  const done = await page.act('compute.neighbors', {});
-  assert.equal(done.cells, page.n);
+  const resolver = createResolver({ state: page.state, computed: page.computed, getAdapter: () => page.adapter, datasetKey: () => DATASET_KEY, stateOf: () => 'ready' });
+  const method = methodOf('neighbors');
+  const params = method.options.defaults();
+  let open;
+  const gate = new Promise(resolve => { open = resolve; });
+  let asked = 0;
+  const stored = page.adapter.storedKeys.bind(page.adapter);
+  // The reads of a group's keys wait until the test lets them go, and stop with their signal as a read does.
+  page.adapter.storedKeys = async (slot, options) => {
+    asked++;
+    await awaitWithSignal(gate, options.signal ?? null);
+    return stored(slot, options);
+  };
+  const price = new AbortController();
+  // Both plans start together: the price asks first, the run joins what it asked.
+  const priced = resolver.runPlans(method, params, { signal: price.signal, pricing: true });
+  const planned = resolver.runPlans(method, params, { pricing: true });
+  await until(() => asked > 0, 'the price reads the stored keys');
+  price.abort();
+  open();
+  const [first, second] = await Promise.allSettled([priced, planned]);
+  assert.equal(first.status, 'rejected');
+  assert.ok(isCancellation(first.reason), 'the price stopped');
+  assert.equal(second.status, 'fulfilled', `the run is answered (${second.reason?.message ?? ''})`);
+  assert.equal(second.value.at(-1).method.id, 'neighbors');
 });
 
-test('the cells a run on a share of the cells told the reader are let go when it ends with no result (refused, stopped while it waits, stopped while it computes), and kept beside the result when it has one', async t => {
-  const page = await openComputePage(t, { dataset: { graph: true, labels: true } });
-  const { compute, dispatcher, n } = page;
-  /** The bytes of scope cells the dataset's computed store holds in memory, once nothing prepares and what was told is handed back. */
-  const settled = async () => {
-    await dispatcher.whenPrepared();
-    await until(() => memoryReport().workingSet['computed scopes'] === undefined, 'the cells told for runs that are over are let go');
-  };
-  const digests = [];
-  const define = page.adapter.defineScope.bind(page.adapter);
-  page.adapter.defineScope = async cells => {
-    const scope = await define(cells);
-    if (scope.digest !== null) digests.push(scope.digest);
-    return scope;
-  };
-  const share = modulus => { page.state.categoryTransparency = Uint8Array.from({ length: n }, (_, cell) => (cell % modulus === 0 ? 1 : 0)); };
+test('a matrix whose first values cannot be read once: the price says so and Run fails saying so, and the next price reads them again and resolves Automatic to the deviance', async t => {
+  const n = 300;
+  const counts = plantedCounts(n, 'csr');
+  const folder = plantedDataset({ n, X: counts.X, genes: [...PASS_GENES] });
+  // The first values of X: a host that stops answering for one read, then answers again.
+  const key = [...folder.files.keys()].find(name => /^X\/data\/(c\/)?0(\.0)?$/.test(name));
+  assert.ok(key !== undefined, [...folder.files.keys()].join(' '));
+  const original = folder.files.get(key);
+  let failing = 0;
+  const unanswered = () => Promise.reject(new Error('The host did not answer.'));
+  class Unanswered extends File {
+    arrayBuffer() {
+      if (failing === 0) return super.arrayBuffer();
+      failing--;
+      return unanswered();
+    }
 
-  // Refused once its cells were named: the key is one the file stores.
-  share(2);
-  await assert.rejects(page.act('compute.leiden', { cells: 'visible', key_added: 'leiden' }), error => error instanceof ActionRefused && error.code === 'key-taken');
-  assert.ok(digests.length >= 1, 'its plan told the reader the cells');
-  await settled();
-  assert.equal(await page.adapter.scopeCells(digests[0]), null, 'nothing knows them any more');
-
-  // Stopped while it waits behind another, and stopped while it computes: both on a share of the cells.
-  const fill = page.adapter.fillGraph.bind(page.adapter);
-  let release;
-  let reached;
-  const held = new Promise(resolve => { release = resolve; });
-  const reading = new Promise(resolve => { reached = resolve; });
-  page.adapter.fillGraph = async (...args) => { reached(); await held; return fill(...args); };
-  share(3);
-  digests.length = 0;
-  const first = page.act('compute.leiden', { cells: 'visible', key_added: 'thirds' });
-  // The first one's cells are read by its plan; the second is asked once it computes.
-  await reading;
-  share(5);
-  const second = page.act('compute.leiden', { cells: 'visible', key_added: 'fifths' });
-  await until(() => new Set(digests).size === 2, 'the second run\'s plan named its cells');
-  await until(() => compute.queue.state().runs.length === 2, 'the second run waits its turn');
-  assert.ok(memoryReport().workingSet['computed scopes'] > 0, 'held while the runs are under way');
-  assert.deepEqual(await page.act('compute.cancel', { run: 2 }), { stopped: true });
-  await assert.rejects(second, isCancellation);
-  assert.deepEqual(await page.act('compute.cancel', {}), { stopped: true });
-  release();
-  await assert.rejects(first, isCancellation);
-  await compute.queue.whenIdle();
-  page.adapter.fillGraph = fill;
-  await settled();
-  for (const digest of new Set(digests)) assert.equal(await page.adapter.scopeCells(digest), null);
-
-  // A run that has its result: the cells are kept beside it, none here.
-  share(2);
-  digests.length = 0;
-  const done = await page.act('compute.leiden', { cells: 'visible', key_added: 'half' });
-  assert.equal(done.cells, n / 2);
-  await settled();
-  assert.equal((await page.adapter.scopeCells(digests[0])).length, n / 2);
+    slice(...range) {
+      if (failing === 0) return super.slice(...range);
+      failing--;
+      return { arrayBuffer: unanswered };
+    }
+  }
+  folder.files.set(key, new Unanswered([await original.arrayBuffer()], original.name, { lastModified: original.lastModified }));
+  const page = await openComputePage(t, { source: folder });
+  const asked = { n_top_genes: 2 };
+  const unread = error => !(error instanceof ActionRefused) && !isCancellation(error) && /first values of X could not be read/.test(error.message) && /holds counts is not known/.test(error.message);
+  failing = 1;
+  await assert.rejects(page.compute.priceRun('compute.highly-variable-genes', asked), unread, 'the price says the read failed');
+  const price = await page.compute.priceRun('compute.highly-variable-genes', asked);
+  assert.equal(price.resolved.flavor, 'deviance', 'read again: counts, so Automatic is the deviance');
+  failing = 0;
+  // Run fails saying so, as long as the values cannot be read; it never guesses another flavour.
+  const fresh = await openComputePage(t, { source: { ...folder, files: new Map(folder.files) } });
+  failing = 1;
+  await assert.rejects(fresh.act('compute.highly-variable-genes', asked), error => unread(error) || unread(error?.cause));
+  await fresh.compute.queue.whenIdle();
+  assert.deepEqual(fresh.computed.value().results, [], 'nothing was computed');
+  const made = await fresh.act('compute.highly-variable-genes', asked);
+  assert.equal(indexOf(fresh.computed.value()).byId.get(made.result).recipe.params.flavor, 'deviance');
 });
 
-test('a worker that ends, a read that is superseded, a store that refuses, a dataset that closes: each ends the run with one sentence and leaves nothing', async t => {
-  const page = await openComputePage(t);
-  const { compute, history, dispatcher } = page;
-  const before = stepsOf(history).length;
-  const clean = async () => {
-    await compute.queue.whenIdle();
-    assert.equal(stepsOf(history).length, before);
-    assert.deepEqual(await keptIds(page), []);
-    assert.equal(memoryReport().workingSet[COMPUTE_PART], undefined);
-    assert.deepEqual(compute.results(), []);
+test('a landed result is mapped by what its elements are: a gene selection of the genes the mapping reads as its highly variable genes, a modality\'s embedding and latent space by the names the cells are shown them under', async () => {
+  const none = { '1d': null, '2d': null, '3d': null };
+  let mapping = { kind: 'anndata', modality: 'rna', expression: 'X', highlyVariable: null, latent: null, knn: null, embeddings: { enabled: [], defaults: none }, vectorFields: [] };
+  const applied = [];
+  const state = {
+    getDataMapping: () => mapping,
+    applyDataMapping: async next => { applied.push(next); mapping = next; },
+    getMappingCandidates: () => ({ obsm: [{ key: 'rna:X_umap', storage: 'dense', shape: [10, 2] }, { key: 'rna:X_pca', storage: 'dense', shape: [10, 50] }] }),
+    getActiveViewId: () => 'live',
+    getFields: () => [],
   };
-  const fill = page.adapter.fillObsmRows.bind(page.adapter);
+  const viewer = { isSelectionGestureActive: () => false, getLiveViewHidden: () => false, getSnapshotViews: () => [] };
+  const landing = createLanding({ state, viewer, statusOf: () => ({ made: true }), getHistory: () => null, catalog: { get: () => ({ touches: [] }) } });
+  const element = (slot, key, structure, modality = 'rna') => ({ slot, key, modality, structure, role: 'final' });
+  const result = elements => ({ id: 'r', method: 'm', elements });
+  const genes = (slot, key, modality = 'rna') => element(slot, key, 'var.selection', modality);
+  await landing.lands(result([element('obsm', 'X_umap', 'obsm.embedding'), element('obsm', 'X_pca', 'obsm.latent'), genes('var', 'highly_variable')]));
+  assert.deepEqual(applied.length, 1, 'the data mapping changes once a result');
+  assert.deepEqual([mapping.embeddings.enabled, mapping.embeddings.defaults['2d'], mapping.latent, mapping.highlyVariable],
+    [[{ key: 'rna:X_umap', columns: [0, 1] }], { key: 'rna:X_umap', columns: [0, 1] }, 'rna:X_pca', 'highly_variable']);
+  // Named already: another selection takes it only when asked to show.
+  await landing.lands(result([genes('var', 'hv_2')]));
+  assert.equal(mapping.highlyVariable, 'highly_variable');
+  await landing.lands(result([genes('var', 'hv_2')]), { show: true });
+  assert.equal(mapping.highlyVariable, 'hv_2');
+  // Of another modality, or of raw's genes while X is mapped: a gene column like any.
+  mapping = { ...mapping, highlyVariable: null };
+  await landing.lands(result([genes('var', 'hv_adt', 'adt'), genes('raw.var', 'hv_raw')]), { show: true });
+  assert.equal(mapping.highlyVariable, null);
+  mapping = { ...mapping, expression: 'raw' };
+  await landing.lands(result([genes('raw.var', 'hv_raw')]));
+  assert.equal(mapping.highlyVariable, 'hv_raw');
 
-  // A worker of the gang fails while the run's input is read.
-  page.adapter.fillObsmRows = async (...args) => {
-    const pool = getWorkerPool();
-    pool.workers[0].onerror({ message: 'the worker ended' });
-    return fill(...args);
-  };
-  await assert.rejects(page.act('compute.neighbors', {}), error => error instanceof ActionRefused && error.code === 'failed' && error.cause instanceof Error && !isCancellation(error.cause));
-  await clean();
+  // What a row offers: each as the page names it, the gene selection only where the mapping reads its genes.
+  const row = { elements: [element('obsm', 'X_umap', null), element('obsm', 'X_pca', null), element('obs', 'total_counts', null), genes('raw.var', 'hv_raw'), genes('var', 'hv')]
+    .map((each, i) => ({ ...each, lands: ['embedding', 'latent', 'color', 'genes', 'genes'][i] })) };
+  assert.deepEqual(landing.showActions(row).map(action => [action.label, action.type, action.params]), [
+    ['Show', 'view.embedding.set', { view: 'View 1', embedding: { key: 'rna:X_umap', columns: [0, 1] } }],
+    ['Use as latent space', 'mapping.set', { latent: 'rna:X_pca' }],
+    ['Color by', 'color.by', { field: { source: 'obs', key: 'rna:total_counts' } }],
+    ['Use as highly variable genes', 'mapping.set', { highly_variable: 'hv_raw' }],
+  ]);
 
-  // The cells are read again while the run's input is read.
-  page.adapter.fillObsmRows = async () => { throw cancelled('superseded', 'The cells were read again.'); };
-  await assert.rejects(page.act('compute.neighbors', {}), error => error instanceof ActionRefused && error.code === 'superseded' && isCancellation(error.cause));
-  await clean();
-  page.adapter.fillObsmRows = fill;
-
-  // The browser's storage refuses the result.
-  const put = page.adapter.computedPut.bind(page.adapter);
-  page.adapter.computedPut = async () => { throw new DOMException('The quota has been exceeded.', 'QuotaExceededError'); };
-  await assert.rejects(page.act('compute.neighbors', {}), error => error instanceof ActionRefused && error.code === 'not-stored' && error.cause?.name === 'QuotaExceededError');
-  await clean();
-  page.adapter.computedPut = put;
-
-  // Another dataset's history takes over while it computes: the run ends as a cancellation, said by nobody as a failure.
-  let reached;
-  let release;
-  const reading = new Promise(resolve => { reached = resolve; });
-  const held = new Promise(resolve => { release = resolve; });
-  page.adapter.fillObsmRows = async (...args) => { reached(); await held; return fill(...args); };
-  const running = page.act('compute.neighbors', {});
-  await reading;
-  const recorder = history.recorder ?? null;
-  dispatcher.setRecorder(null);
-  release();
-  await assert.rejects(running, error => isCancellation(error));
-  page.adapter.fillObsmRows = fill;
-  await compute.queue.whenIdle();
-  assert.deepEqual(await keptIds(page), []);
-  assert.equal(memoryReport().workingSet[COMPUTE_PART], undefined);
-  if (recorder !== null) dispatcher.setRecorder(recorder);
-});
-
-test('the reads and the removal: a result by any element it wrote, what was computed from it named before it goes', async t => {
-  const page = await openComputePage(t);
-  const { compute } = page;
-  await page.act('compute.leiden', {});
-  const read = await page.act('compute.result', { result: 'uns/leiden' });
-  assert.equal(read.result, 'obs/leiden');
-  assert.equal(read.method, 'leiden');
-  assert.equal(read.state, 'ready');
-  assert.ok(read.recipe.some(row => row.name === 'Resolution' && row.value === '1') && read.recipe.some(row => row.name === 'Seed'));
-  assert.deepEqual(read.elements.map(element => [element.slot, element.key, element.final, element.encoding]), [['obs', 'leiden', true, 'categorical'], ['uns', 'leiden', true, 'dict']]);
-  assert.equal(read.elements[0].categories.reduce((sum, category) => sum + category.cells, 0) + (read.elements[0].cells_without_value ?? 0), page.n);
-  assert.equal(read.scanpy, methodOf('leiden').code(methodOf('leiden').options.defaults()));
-  assert.equal(read.summary.clusters, read.elements[0].categories.length);
-  assert.deepEqual(compute.result('obs/leiden').summaryRows.map(row => row.key), methodOf('leiden').summary.map(entry => entry.key));
-  await assert.rejects(page.act('compute.result', { result: 'obs/none' }), error => error instanceof ActionRefused && error.code === 'no-target');
-
-  // The graph is what the clusters were computed from.
-  assert.deepEqual(compute.results()[0].dependants, ['obs/leiden']);
-  await assert.rejects(page.act('compute.remove', { result: 'obsp/connectivities' }), error => error instanceof ActionRefused && error.code === 'has-dependents' && error.message.includes('obs/leiden'));
-  assert.deepEqual(await page.act('compute.remove', { result: 'obs/leiden' }), { removed: 1, results: 'obs/leiden' });
-  assert.deepEqual(compute.results().map(row => row.result), ['obsp/connectivities']);
-  await page.history.undo();
-  assert.deepEqual(await page.act('compute.remove', { result: 'obsp/connectivities', with_dependents: true }), { removed: 2, results: 'obsp/connectivities, obs/leiden' });
-  assert.deepEqual(compute.results(), []);
-  assert.equal(page.state.getDataMapping().knn, null);
+  // Asked to be shown, a result of an element of every structure loads and draws exactly the elements the price
+  // counts as shown (`showsElement`): one rule says both.
+  const structures = Object.keys(STRUCTURES);
+  const every = structures.map((structure, i) => element(STRUCTURES[structure].slot, `e${i}`, structure));
+  const drawn = [];
+  mapping = { ...mapping, expression: 'X', embeddings: { enabled: [], defaults: none } };
+  state.getMappingCandidates = () => ({ obsm: every.filter(each => each.slot === 'obsm').map(each => ({ key: `rna:${each.key}`, storage: 'dense', shape: [10, 2] })) });
+  state.getFields = () => every.filter(each => each.slot === 'obs').map(each => ({ key: `rna:${each.key}` }));
+  state.setViewEmbeddingRef = async (view, ref) => { drawn.push(ref.key); };
+  state.ensureFieldLoaded = async index => { drawn.push(state.getFields()[index].key); };
+  state.setActiveField = () => {};
+  await landing.lands(result(every), { show: true });
+  assert.deepEqual(drawn.sort(), every.filter(showsElement).map(each => `rna:${each.key}`).sort());
+  assert.ok(every.some(showsElement) && !every.every(showsElement), 'some structures are shown and some are not');
 });
 
 test('what is read out of a run\'s line changes with its step and each quarter of its way, while what is shown moves with every share', () => {
@@ -729,6 +456,8 @@ test('what is read out of a run\'s line changes with its step and each quarter o
     const parts = queueLineParts({ state: 'running', title: 'UMAP', place: 1, progress: done / 100, remainingMs: (100 - done) * 1000, phase: null });
     heard.add(parts.announced);
     shown.add(parts.moving);
+    // A share that is a whole percent shows that percent (29%, not 28%: 0.29 × 100 falls just under 29 in binary).
+    assert.ok(parts.moving.startsWith(`${done}%`), `${done}%: ${parts.moving}`);
   }
   assert.equal(shown.size, 101);
   assert.equal(heard.size, 5);
@@ -755,6 +484,7 @@ test('the price is the run\'s own plan: it refuses only what Run would, says wha
   assert.ok(rowLine.length > 0 && !rowLine.includes(LATENT.key), rowLine);
 
   // 10, 25, 50 and 100% of the cells, by what the view shows.
+  await closesSettled();
   for (const method of ['neighbors', 'umap', 'leiden']) {
     let last = 0;
     for (const share of [0.1, 0.25, 0.5, 1]) {
@@ -786,4 +516,434 @@ test('the price is the run\'s own plan: it refuses only what Run would, says wha
   assert.deepEqual(whole.steps.map(step => step.reuse), [true, true]);
   assert.ok(whole.words.endsWith('computed already') && whole.ms === 0, whole.words);
   assert.deepEqual(page.computed.value().results, [], 'a price mounts nothing');
+});
+
+/**
+ * A resolver of the page, and the method that reads every kind of input
+ * (`helpers/compute-example-method.mjs`). The reader's facts of a matrix
+ * are its matrix pass's, which this page's reader does not hold: a fake
+ * answers them, and says what it was asked.
+ */
+function everyKind(page) {
+  const asked = [];
+  page.adapter.matrixPassFacts = async (path, { scope }) => {
+    asked.push({ path, scope });
+    return { orientation: 'cells', rows: page.n, varAxis: 'var', geneCount: 2, selected: 2, entries: 3 * page.n, entriesExact: true, holdsCounts: false };
+  };
+  const resolver = createResolver({ state: page.state, computed: page.computed, getAdapter: () => page.adapter, datasetKey: () => DATASET_KEY, stateOf: () => 'ready' });
+  const method = defineMethod(EXAMPLE_SPEC);
+  return { resolver, method, asked, plan: (params = {}, options = {}) => resolver.runPlans(method, { ...method.options.defaults(), ...params }, options) };
+}
+
+test('a plan reads every kind of input: the mapped matrix, every cell together, every gene, the families by the gene names, a result made first', async t => {
+  const page = await openComputePage(t);
+  const { plan, asked } = everyKind(page);
+  for (const pricing of [true, false]) {
+    const plans = await plan({}, { pricing });
+    assert.deepEqual(plans.map(each => [each.method.id, each.why]), [['neighbors', 'needs'], ['leiden', 'needs'], ['example-set', 'asked']], 'the result it reads is made first, with what that needs');
+    const [, leiden, last] = plans;
+    const mt = GENE_FAMILIES.mito.pattern;
+    // A result made first in the run has no values here yet: the reader would read it through the dataset's rows.
+    assert.deepEqual(last.inputs, {
+      matrix: { slot: 'X', key: null, modality: null, from: { file: DATASET_KEY }, columns: null, ownRows: false },
+      groups: { slot: 'obs', key: null, modality: null, from: { file: DATASET_KEY }, columns: null, ownRows: false },
+      genes: { slot: 'var', key: null, modality: null, from: { file: DATASET_KEY }, columns: null, ownRows: false },
+      families: { slot: 'var', key: null, modality: null, from: { file: DATASET_KEY }, columns: null, patterns: [{ family: 'mt', source: mt.source, flags: mt.flags }], ownRows: false },
+      metrics: { slot: 'obs', key: 'leiden', modality: null, from: { result: leiden.id }, columns: null, keys: { labels: 'leiden' }, ownRows: false },
+    });
+    assert.deepEqual(last.feeds, { metrics: { method: 1, output: 'labels' } }, 'read where the run makes it');
+    assert.deepEqual(last.shape, {
+      cells: page.n, expression: { genes: 2, selected: 2, entries: 3 * page.n, orientation: 'cells', holdsCounts: false, varAxis: 'var' },
+      target_sum: 10_000, totals: { source: 'summed' }, log1p: null, labeling: null, genesSelected: 2, families: 1, result: { roles: ['labels'] },
+    });
+    assert.equal(last.modality, null);
+    assert.equal(last.varAxis, 'var');
+    assert.ok(last.reads.includes('mapping') && last.reads.includes('computed'));
+    assert.ok(!last.reads.includes('expression'), 'a recipe that holds no target does not read the expression values');
+    assert.deepEqual(last.outputs.map(output => [output.role, output.slot]), [['pct.20', 'obs'], ['embedding', 'obsm']]);
+    assert.deepEqual(last.widths, { embedding: 2 });
+  }
+  assert.deepEqual(asked.map(each => each.path), ['X', 'X'], 'the reader is asked the facts of the matrix read');
+});
+
+test('a plan reads a labeling named or by its name, a result named or found, and refuses what is not there naming what is', async t => {
+  const page = await openComputePage(t, { dataset: { labels: true } });
+  const { plan } = everyKind(page);
+  // The file stores leiden: the file's own key is read, nothing is made.
+  const [own] = await plan({ groupby: 'cell_type' }, { pricing: true });
+  assert.equal(own.method.id, 'example-set');
+  assert.deepEqual(own.inputs.metrics, { slot: 'obs', key: 'leiden', modality: null, from: { file: DATASET_KEY }, columns: null, keys: { labels: 'leiden' }, ownRows: false });
+  assert.deepEqual(own.inputs.groups, { slot: 'obs', key: 'cell_type', modality: null, from: { file: DATASET_KEY }, columns: null, ownRows: false });
+  assert.deepEqual(own.shape.labeling, { categories: 4 });
+  // A field whose categories are not known yet (its values not read) is read for them before the plan sizes a run.
+  const field = page.state.obsData.fields.find(each => (each._originalKey ?? each.key) === 'cell_type');
+  const { categories, categoryCount } = field;
+  Object.assign(field, { categories: undefined, categoryCount: undefined });
+  const loaded = [];
+  const load = page.state.ensureFieldLoaded;
+  page.state.ensureFieldLoaded = async index => {
+    loaded.push(page.state.obsData.fields[index].key);
+    Object.assign(page.state.obsData.fields[index], { categories, categoryCount });
+  };
+  const [unread] = await plan({ groupby: 'cell_type' }, { pricing: true });
+  page.state.ensureFieldLoaded = load;
+  assert.deepEqual(loaded, ['cell_type']);
+  assert.deepEqual(unread.shape.labeling, { categories: 4 });
+  await assert.rejects(plan({ groupby: 'absent' }, { pricing: true }), /There is no obs field "absent".*"cell_type"/);
+  await assert.rejects(plan({ mask: 'hv' }, { pricing: true }), /There is no gene column "hv" in var/);
+  await assert.rejects(plan({ matrix: 'raw' }, { pricing: true }), /no expression matrix "raw"; its matrices are "X"/);
+  await assert.rejects(plan({ metrics: 'obs/leiden' }, { pricing: true }), /There is no computed Leiden clusters result "obs\/leiden": none was computed/);
+
+  // Computed, the newest result is read, and one named by its element: on its own rows, its values here and computed on
+  // the same cells; on the dataset's rows by a plan of other cells.
+  const made = await page.act('compute.leiden', {});
+  for (const metrics of [null, 'obs/leiden_2']) {
+    const plans = await plan({ metrics }, { pricing: true });
+    assert.deepEqual(plans.map(each => each.method.id), ['example-set']);
+    assert.deepEqual(plans[0].inputs.metrics, { slot: 'obs', key: 'leiden_2', modality: null, from: { result: made.result }, columns: null, keys: { labels: 'leiden_2' }, ownRows: true });
+  }
+  page.state.categoryTransparency = Uint8Array.from({ length: page.n }, (_, cell) => (cell % 2 === 0 ? 1 : 0));
+  const some = (await plan({ cells: 'visible' }, { pricing: true })).at(-1);
+  assert.equal(some.inputs.metrics.ownRows, false, 'read for other cells than its own');
+  page.state.categoryTransparency = new Uint8Array(page.n).fill(1);
+  await assert.rejects(plan({ metrics: 'obsp/connectivities' }, { pricing: true }), /There is no computed Leiden clusters result "obsp\/connectivities"; the Leiden clusters results are "obs\/leiden_2"/);
+});
+
+test('a step that reads the matrix is cut as its pass says: the order filled where the pass is permuted and empty where not, a later step\'s traversals read as later ones', () => {
+  const read = [];
+  const cut = passPlan({ orientation: 0, rows: 130, genes: 4, majorEntries: [100, 100, 100] });
+  const pass = permuted => ({ cut, rows: 130, permuted, storeKey: 'stored', readMs: traversal => { read.push(traversal); return traversal === 0 ? 9 : 1; } });
+  const stream = { X: { matrix: 'counts', order: 'scopeRow' } };
+  const method = {
+    id: 'two-passes', inputs: [{ role: 'counts', kind: 'expression' }], outputs: [],
+    kernel: {
+      chain: () => ({
+        steps: [0, 1].map(() => ({ program: { id: 'p' }, params: {}, inputLengths: { genes: 0 }, links: {}, streams: stream })),
+        takes: {}, gives: {},
+      }),
+    },
+  };
+  for (const permuted of [true, false]) {
+    const { steps, methods: [own] } = runChain([{ method, resolved: {}, shape: {}, passes: { counts: pass(permuted) } }]);
+    assert.deepEqual(steps.map(step => step.inputLengths), [0, 1].map(() => ({ genes: 0, scopeRow: permuted ? 130 : 0 })));
+    assert.deepEqual(steps.map(step => step.streams.X.integers), [cut.integers, cut.integers]);
+    assert.deepEqual(own.fills, [0, 1].flatMap(step => [{ role: 'counts', part: 'matrix', step, input: 'X', pass: 'counts' }, ...(permuted ? [{ role: 'counts', part: 'order', step, input: 'scopeRow', pass: 'counts' }] : [])]));
+    assert.deepEqual(own.empties, permuted ? [{ step: 0, input: 'genes' }, { step: 1, input: 'genes' }] : [0, 1].flatMap(step => [{ step, input: 'genes' }, { step, input: 'scopeRow' }]));
+    assert.equal(own.passes.counts.cut, cut);
+    read.length = 0;
+    assert.deepEqual([steps[0].streams.X.readMs(0), steps[1].streams.X.readMs(0)], [9, 1], 'the second step\'s first traversal is a later one');
+    assert.deepEqual(read, [0, 1]);
+  }
+  assert.throws(() => runChain([{ method, resolved: {}, shape: {} }]), /its stream 'X' reads the matrix of its input 'counts', of which the run has no pass/);
+});
+
+test('the first traversal of a versioned remote file writes what it fetches through to the kept parts, at the rate the reader measured, after it reads; a later one reads them', () => {
+  // The link the reader prices the source's reads at, as its facts carry it.
+  const link = { latencyMs: 20, bytesPerMs: 6000, concurrency: 5 };
+  const fetchBytes = 60e6;
+  const cost = (keepsBytesPerMs, keptBytes = 0) => ({
+    storedBytes: fetchBytes, fetchBytes, requests: 500, decodedBytes: 300e6, keptBytes, keepsBytes: keepsBytesPerMs === null ? 0 : fetchBytes, keepsBytesPerMs,
+    decodeBytesPerMs: null, repeats: keepsBytesPerMs === null ? 'fetch' : 'local',
+  });
+  // A method whose one step reads its matrix as a stream over every gene.
+  const streams = { X: { matrix: 'counts', order: 'scopeRow' } };
+  const planOf = (facts, remake = false) => ({
+    method: { inputs: [{ role: 'counts', kind: 'expression' }], kernel: { chain: () => ({ steps: [{ streams }] }) } }, resolved: {}, shape: {}, majors: null, remake,
+    facts: { orientation: 'cells', rows: 1000, selected: 50, entries: 2e5, largestMajor: 4000, storeKey: 'stored', held: null, costAt: [{ cells: 1000 }], link, ...facts },
+  });
+  const transferMs = linkReadMs({ bytes: fetchBytes, requests: 500 }, link);
+  // The reader's own work on the entries and on the decoded bytes it takes in, after their chunks are in (no pass
+  // measured yet: as the price states it).
+  const readerMs = (2e5 * STATED_PASS_ENTRY_NS.cells + 300e6 * STATED_PASS_INTAKE_NS) / 1e6;
+  // Written at 10 MB/s: 6 s of writes on the reader's thread after its 10 s of transfer. The second traversal reads
+  // this machine's disk.
+  const keeping = passesOf(planOf({ cost: cost(1e4) })).counts;
+  assert.equal(keeping.readMs(0), transferMs + readerMs + fetchBytes / 1e4);
+  assert.equal(keeping.readMs(1), readerMs);
+  // No write measured yet, or a file that keeps nothing: the transfer alone, every traversal for the latter.
+  assert.equal(passesOf(planOf({ cost: { ...cost(1e3), keepsBytesPerMs: null } })).counts.readMs(0), transferMs + readerMs);
+  const fetching = passesOf(planOf({ cost: cost(null) })).counts;
+  assert.deepEqual([fetching.readMs(0), fetching.readMs(1)], [transferMs + readerMs, transferMs + readerMs]);
+  // Made again once nothing kept is there: what the kept parts hold is fetched and written through again.
+  const remade = passesOf(planOf({ cost: { ...cost(1e4, 20e6), fetchBytes: 0, keepsBytes: 0 } }, true)).counts;
+  assert.equal(remade.readMs(0), linkReadMs({ bytes: 20e6, requests: 500 }, link) + readerMs + 20e6 / 1e4);
+});
+
+test('a traversal is priced at the longer of its fetches over the link the reader prices the source at and its decoding at the rate the reader\'s decoders decode, then the reader\'s work on its entries and on the decoded bytes it takes in; a source of this machine fetches nothing', t => {
+  t.after(() => holdMachine(null));
+  const link = { latencyMs: 2, bytesPerMs: 1e5, concurrency: 5 };
+  const cost = decodeBytesPerMs => ({ storedBytes: 6e7, fetchBytes: 6e7, requests: 4000, decodedBytes: 3e8, keptBytes: 0, keepsBytes: 0, keepsBytesPerMs: null, decodeBytesPerMs, repeats: 'fetch' });
+  const streams = { X: { matrix: 'counts', order: 'scopeRow' } };
+  const readMs = (facts, t = 0) => passesOf({
+    method: { inputs: [{ role: 'counts', kind: 'expression' }], kernel: { chain: () => ({ steps: [{ streams }] }) } }, resolved: {}, shape: {}, majors: null,
+    facts: { orientation: 'genes', rows: 1000, selected: 50, entries: 2e5, largestMajor: 4000, storeKey: 'stored', held: null, costAt: [{ cells: 1000 }], ...facts },
+  }).counts.readMs(t);
+  const transferMs = linkReadMs({ bytes: 6e7, requests: 4000 }, link);
+  // By genes the reader's thread copies what the decode workers cut, and takes in each decoded chunk (no pass measured
+  // yet: as the price states it): the decoded bytes' part is the thread's whichever way the pass reads.
+  const intakeMs = (3e8 * STATED_PASS_INTAKE_NS) / 1e6;
+  const readerMs = (2e5 * STATED_PASS_ENTRY_NS.genes) / 1e6 + intakeMs;
+  // The decoders' rate binds where it is slower than the link, and not where it is faster.
+  assert.equal(readMs({ link, cost: cost(3e8 / (4 * transferMs)) }), 4 * transferMs + readerMs);
+  assert.equal(readMs({ link, cost: cost(3e8 / (transferMs / 4)) }), transferMs + readerMs);
+  // A source of this machine fetches nothing: its decoding; before any chunk is decoded, nothing is said of it.
+  assert.equal(readMs({ link: null, cost: { ...cost(1e5), fetchBytes: 0 } }), 3e8 / 1e5 + readerMs);
+  assert.equal(readMs({ link: null, cost: { ...cost(null), fetchBytes: 0 } }), readerMs);
+  // Measured here, the reader's work an entry is what the passes by genes took an entry; the bytes it takes in as stated.
+  holdMachine({ passEntryNs: 50, passIntakeNs: null });
+  assert.equal(readMs({ link: null, cost: { ...cost(null), fetchBytes: 0 } }), (2e5 * 50) / 1e6 + intakeMs);
+  // Twice the decoded bytes, twice the reader's intake of them.
+  assert.equal(readMs({ link: null, cost: { ...cost(null), fetchBytes: 0, decodedBytes: 6e8 } }) - readMs({ link: null, cost: { ...cost(null), fetchBytes: 0 } }), intakeMs);
+  // And measured, its intake a decoded byte is what the passes took in a byte.
+  holdMachine({ passEntryNs: 50, passIntakeNs: 4 });
+  assert.equal(readMs({ link: null, cost: { ...cost(null), fetchBytes: 0 } }), (2e5 * 50) / 1e6 + (3e8 * 4) / 1e6);
+});
+
+for (const [transport, isolated] of [['shared', true], ['handed', false]]) {
+  for (const format of ['csr', 'csc']) {
+    test(`${transport}, ${format === 'csr' ? 'by cells' : 'by genes'}: a method that reads the matrix reads it in a pass while its program runs; its price counts the traversals and the reader's part, and its record what making it again costs`, async t => {
+      const page = await openPassPage(t, { isolated, format });
+      const { compute, n, totals, entries } = page;
+      const before = await page.price();
+      assert.deepEqual([before.passes, before.downloadBytes, before.keptBytes, before.keepsBytes], [1, 0, 0, 0], 'one traversal of a file of this computer');
+      assert.deepEqual(before.reads, { matrix: 'X', modality: null, orientation: format === 'csr' ? 'cells' : 'genes', values: null });
+      // The reader's part of a pass over this small matrix is what its reads can hold of it, never whole slabs.
+      assert.ok(before.peakBytes < 2 * SLAB_BYTES, `the reader's part of a pass over a small matrix is bounded by the matrix: ${before.peakBytes} bytes at its peak`);
+      assert.ok(before.ms > 0 && before.estimated === true, `before a run here, priced from the rates the pass program states: ${before.ms} ms`);
+
+      const outcome = await page.pass.act({});
+      assert.deepEqual([outcome.cells, outcome.entries, outcome.read], [n, entries, entries], 'every entry read once, in one traversal');
+      const total = await readElement(page, outcome.result, 'obs', 'pass_total');
+      assert.deepEqual([...total.parts.values], [...totals]);
+      const { record } = await page.adapter.computedClaim(outcome.result);
+      assert.ok(Number.isFinite(record.cost.ms) && record.cost.ms > 0, 'its remake is priced from what the run measured');
+      assert.equal(Object.hasOwn(record.made, 'remakeMs'), false);
+      // Measured once, the next price has a time; and the reader's pass and the chain are given back.
+      const after = await page.price({ key_added: 'again' });
+      assert.ok(after.ms > 0 && after.estimated === false, `priced from what the run measured: ${after.ms} ms`);
+      // Over a host, a pass that fetches at a pace no pass has measured of it (`facts.link.passRequestMs` null: none of
+      // this visit, none kept from an earlier one) is priced at the link's round trips, an estimate; at a measured pace
+      // it is not, and a host slower than its round trips is priced at its pace.
+      const plans = await page.pass.resolver.runPlans(TOTALS_METHOD, { ...TOTALS_METHOD.options.defaults(), key_added: 'again' }, { pricing: true });
+      const overHost = passRequestMs => priceOfPlans(plans.map(plan => (plan.facts == null ? plan : {
+        ...plan,
+        facts: {
+          ...plan.facts,
+          cost: { ...plan.facts.cost, fetchBytes: 4e6, requests: 400, readNs: null },
+          link: { latencyMs: 2, bytesPerMs: 1e5, requestCostMs: passRequestMs ?? 0, passRequestMs, concurrency: 5 },
+        },
+      })));
+      assert.deepEqual([overHost(null).estimated, overHost(0.4).estimated], [true, false], 'estimated where the host\'s pace is not known');
+      assert.ok(overHost(4).ms > overHost(null).ms, 'a host slower than its round trips is priced at its pace');
+      await compute.queue.whenIdle();
+      assert.equal(memoryReport().workingSet[COMPUTE_PART], undefined);
+      assert.deepEqual(readerParts(), []);
+      assert.equal(streamsFilling(), 0);
+
+      // A method that reads no matrix records what it took, as before.
+      const neighbors = await page.act('compute.neighbors', {});
+      const { record: kept } = await page.adapter.computedClaim(neighbors.result);
+      assert.equal(kept.cost.ms, kept.made.ms);
+    });
+
+  }
+}
+
+test('a pass\'s price never says more for a share of the cells than for a larger one, by cells and by genes', async t => {
+  for (const format of ['csr', 'csc']) {
+    const page = await openPassPage(t, { format, n: 640 });
+    const { state, n } = page;
+    holdMachine({ cores: 5, gangWorkers: null, passEntryNs: 20, kernelNs: Object.fromEntries([1, 2, 3].flatMap(workers => ['rows', 'cells'].map(phase => [`matrix-totals.${phase}@${workers}`, 5]))) });
+    let last = null;
+    for (const share of [0.1, 0.25, 0.5, 1]) {
+      state.categoryTransparency = Uint8Array.from({ length: n }, (_, cell) => (cell < n * share ? 1 : 0));
+      const price = await page.price({ cells: 'visible' });
+      assert.equal(price.cells, n * share);
+      assert.ok(price.ms > 0 && price.passes === 1);
+      if (last !== null) {
+        for (const part of ['ms', 'peakBytes', 'downloadBytes']) assert.ok(price[part] >= last[part], `${format}, ${share * 100}% of the cells: ${part} ${price[part]} under a smaller share's ${last[part]}`);
+      }
+      last = price;
+    }
+  }
+});
+
+test('seurat_v3 on a row-major file is priced over every gene, and said to be estimated, until its gene index counts the genes that hold an entry: then over those, as measured', async t => {
+  // Planted counts by cells whose last gene holds no entry: the loess fit runs over the others.
+  const n = 300;
+  const G = PASS_GENES.length;
+  const indptr = [0];
+  const indices = [];
+  const data = [];
+  for (let cell = 0; cell < n; cell++) {
+    for (let gene = 0; gene < G - 1; gene++) {
+      const counts = (cell + 3 * gene) % 5;
+      if (counts === 0) continue;
+      indices.push(gene);
+      data.push(counts);
+    }
+    indptr.push(indices.length);
+  }
+  const X = sparse({ format: 'csr', indptr: Int32Array.from(indptr), indices: Int32Array.from(indices), data: Float32Array.from(data), shape: [n, G] });
+  const page = await openCountsPage(t, { format: 'csr', X });
+  // Every phase of every program measured on every gang: nothing of the price rests on a stated rate.
+  const programs = await loadPrograms();
+  const kernelNs = Object.fromEntries(Object.values(programs).flatMap(program => Object.keys(program.phases).flatMap(phase => [1, 2, 3].map(workers => [`${program.id}.${phase}@${workers}`, 50]))));
+  holdMachine({ ...heldMachine(), kernelNs, passEntryNs: 5, passIntakeNs: 1 });
+  const v3 = { flavor: 'seurat_v3', key_added: 'v3' };
+  const before = await page.compute.priceRun('compute.highly-variable-genes', v3);
+  assert.equal(before.estimated, true, 'the genes that hold an entry are not known: the fit is priced over every gene, an estimate');
+  // QC metrics' work follows no such count: as measured.
+  assert.equal((await page.compute.priceRun('compute.qc-metrics', {})).estimated, false);
+  const built = new Promise(resolve => {
+    const off = getReadActivityLog().subscribe(activity => {
+      if (activity.kind !== 'index' || activity.status !== 'done') return;
+      off();
+      resolve();
+    });
+  });
+  page.client.prepareMatrix('X');
+  await built;
+  const after = await page.compute.priceRun('compute.highly-variable-genes', v3);
+  assert.equal(after.estimated, false, 'counted by the index: as measured');
+  assert.ok(after.ms < before.ms, `over the genes that hold an entry, the fit costs less: ${after.ms} ms against ${before.ms}`);
+});
+
+// ---------------------------------------------------------------------------
+// PCA, and what is computed from it in the same run
+// ---------------------------------------------------------------------------
+
+for (const [transport, isolated] of [['shared', true], ['handed', false]]) {
+  test(`${transport}: PCA reads the matrix once where the room holds a traversal, and its price says which way it goes: once, holding it, or on every traversal where the room is too small`, async t => {
+    const page = await openCountsPage(t, { isolated });
+    const { compute } = page;
+    // The planted counts are one block a traversal: their slots hold PCA's traversal at no cost, and it is read once.
+    const traversals = [];
+    const stream = page.adapter.streamMatrix.bind(page.adapter);
+    page.adapter.streamMatrix = (path, options) => {
+      traversals.push(options.traversals);
+      return stream(path, options);
+    };
+    const small = await compute.priceRun('compute.pca', {});
+    assert.deepEqual([small.passes, small.matrixReads], [1 + KRYLOV_STEPS + 3, 2], 'the totals, then PCA read once');
+    assert.ok(small.residentBytes > 0 && small.residentBytes < small.peakBytes);
+    await page.act('compute.pca', {});
+    await compute.queue.whenIdle();
+    assert.deepEqual(traversals, [1, 1], 'the reader fills one traversal of each pass');
+    const [pca] = inlineFromCounts(page.n);
+    const named = indexOf(page.computed.value()).byKey;
+    assert.deepEqual([...(await readElement(page, named.get('obsm/X_pca').result.id, 'obsm', 'X_pca')).parts.values], [...pca.elements[0].array.values], 'the values of one thread');
+    assert.equal(memoryReport().workingSet[COMPUTE_PART], undefined);
+    assert.equal(memoryReport().shares.analysis.heldBytes, 0, 'nothing of the run that held the matrix is kept');
+    page.adapter.streamMatrix = stream;
+
+    // A matrix of many blocks a traversal, as the reader's facts say: held where the room holds it, else read each time.
+    const facts = page.adapter.matrixPassFacts.bind(page.adapter);
+    page.adapter.matrixPassFacts = async (path, options) => {
+      const said = await facts(path, options);
+      return { ...said, entries: 5 * SLOT_ENTRIES, entriesExact: false };
+    };
+    const held = await compute.priceRun('compute.pca', { key_added: 'large' });
+    assert.deepEqual([held.passes, held.matrixReads], [1 + KRYLOV_STEPS + 3, 2]);
+    assert.ok(held.residentBytes >= 5 * SLOT_ENTRIES * 8, `the selected entries of a traversal, 8 bytes each: ${held.residentBytes}`);
+    // The least room that holds it (what the rest of the working set leaves of the allowance): one byte less is too small.
+    // Priced once the gang's workers have started again after the PCA run (`held` was priced as they did): what a
+    // run waits for them to start is part of its time, and the prices below are compared bit for bit.
+    await closesSettled();
+    t.after(() => setWorkingSet('elsewhere', 0));
+    const priceIn = room => {
+      setWorkingSet('elsewhere', memoryAllowanceBytes() - room);
+      return compute.priceRun('compute.pca', { key_added: 'large' });
+    };
+    let low = 0;
+    let high = held.peakBytes;
+    while (high - low > 1) {
+      const middle = Math.floor((low + high) / 2);
+      if ((await priceIn(middle)).matrixReads < held.passes) high = middle;
+      else low = middle;
+    }
+    const holding = await priceIn(high);
+    const tight = await priceIn(low);
+    assert.equal(holding.residentBytes, held.residentBytes);
+    assert.deepEqual([tight.passes, tight.matrixReads, tight.residentBytes, tight.limit, tight.workers], [held.passes, held.passes, 0, null, held.workers], 'read on every traversal, on the same workers');
+    // Reading on every traversal is never priced below holding the matrix: where a traversal's work outlasts its read,
+    // the two take the same time. So they are compared as priced in one state of the pool's workers, bit for bit;
+    // their times less a start would differ by how the subtraction rounds.
+    assert.deepEqual([tight.startMs, holding.startMs], [0, 0], 'neither waits for the workers to start');
+    assert.ok(tight.peakBytes < holding.peakBytes && tight.ms >= holding.ms, `${tight.peakBytes} bytes in ${tight.ms} ms against ${holding.peakBytes} in ${holding.ms}`);
+    assert.notEqual(tight.words, holding.words, 'its words say which way it goes');
+    // Where every traversal's work outlasts its read (a slower machine, or this one loaded), the two differ by their
+    // work alone: holding makes each value once, re-reading makes it in every traversal's readers. Held at a thousand
+    // times the rates the run measured, no read shows, and re-reading is still never priced below holding.
+    const machine = heldMachine();
+    t.after(() => holdMachine(machine));
+    holdMachine({ ...machine, kernelNs: Object.fromEntries(Object.entries(measuredKernelNs()).map(([key, ns]) => [key, 1000 * ns])) });
+    const [slowHolding, slowTight] = [await priceIn(high), await priceIn(low)];
+    assert.deepEqual([slowHolding.matrixReads, slowTight.matrixReads, slowTight.workers], [holding.matrixReads, tight.matrixReads, holding.workers]);
+    assert.ok(slowTight.ms - slowTight.startMs > slowHolding.ms - slowHolding.startMs, `re-read in ${slowTight.ms} ms against held in ${slowHolding.ms}`);
+  });
+}
+
+test('a run\'s chain stops before a plan whose pass reads a gene selection an earlier plan of it makes, and what follows is fed from there on', () => {
+  const pass = { streams: { X: { matrix: 'matrix', order: 'scopeRow', genes: 'mask' } } };
+  const reader = { id: 'reads', inputs: [{ role: 'matrix', kind: 'expression' }, { role: 'mask', kind: 'genes' }], kernel: { chain: () => ({ steps: [pass] }) } };
+  const plain = { id: 'plain', inputs: [], kernel: { chain: () => ({ steps: [{}] }) } };
+  const plan = (method, feeds = {}) => ({ method, feeds, resolved: {}, shape: {}, facts: method === reader ? {} : null });
+  const plans = [plan(plain), plan(reader, { mask: { method: 0, output: 'selection' } }), plan(plain, { rep: { method: 1, output: 'latent' }, graph: { method: 0, output: 'x' } })];
+  const { now, later } = chainSplit(plans);
+  assert.deepEqual(now, plans.slice(0, 1));
+  assert.deepEqual(later.map(each => each.feeds), [{}, { rep: { method: 0, output: 'latent' } }], 'the selection is read from the store; the latent is fed in the later chain');
+  // A selection stored already, or one the first plan of the chain reads: one chain.
+  assert.deepEqual(chainSplit([plan(reader), plan(plain, { rep: { method: 0, output: 'latent' } })]).later, []);
+});
+
+test('a latent a step of the run makes is read through a copy by neighbors, which permute it, and by a UMAP that reads fewer of its columns', () => {
+  const neighbors = methodOf('neighbors');
+  const umap = methodOf('umap');
+  const shape = { cells: 800, width: 10 };
+  for (const [method, options, fed, copied] of [
+    [neighbors, {}, null, false], [neighbors, {}, 10, true], [neighbors, { n_pcs: 4 }, 10, true],
+    [umap, {}, null, false], [umap, {}, 10, false], [umap, {}, 16, true],
+  ]) {
+    const resolved = method.kernel.resolve({ ...method.options.defaults(), ...options }, shape);
+    const { steps } = method.kernel.chain(resolved, shape, fed === null ? {} : { rep: { width: fed } });
+    const what = `${method.id} ${JSON.stringify(options)}, fed ${fed}`;
+    assert.equal(steps[0].program.id === 'latent-columns', copied, what);
+    if (copied) assert.deepEqual([steps[0].params, steps[0].inputLengths], [{ width: fed, columns: resolved.params.dimensions }, { from: shape.cells * fed }], what);
+  }
+});
+
+test('a latent space stored under a name no rule recognizes is the other way where Automatic plans PCA: the price, the line and compute.price offer it, and named it is read with nothing made first', async t => {
+  const n = 120;
+  const page = await openComputePage(t, { dataset: { n, X: plantedCounts(n, 'csr').X, genes: [...PASS_GENES], latent: 'X_custom' } });
+  const chain = ['highly-variable-genes', 'pca'];
+  const offered = { method: 'neighbors', option: 'use_rep', keys: ['X_custom'], instead: chain };
+  const automatic = await page.compute.priceRun('compute.neighbors', {});
+  assert.deepEqual(automatic.steps.map(step => [step.method, step.why]), [['highly-variable-genes', 'needs'], ['pca', 'needs'], ['neighbors', 'asked']]);
+  // The embedding the file also stores (two columns) is never a latent space, so it is not offered.
+  assert.deepEqual(automatic.passedOver, [offered]);
+  // The form's line says the other way in words of a known length; its (i) and the price's words name the array.
+  assert.equal(priceLine(automatic), 'Needs PCA or a latent space');
+  assert.ok(!priceLine(automatic).includes('X_custom'));
+  // With nothing passed over, the same two steps are counted: two titles beside the time do not fit the sidebar.
+  assert.match(priceLine({ ...automatic, passedOver: [] }), /^Needs 2 steps first · /);
+  assert.ok(automatic.words.includes('X_custom'), automatic.words);
+  const answered = await page.act('compute.price', { method: 'neighbors' });
+  assert.deepEqual(answered.passed_over, [{ method: 'neighbors', option: 'use_rep', keys: ['X_custom'], instead_of: chain }]);
+
+  // Named, it is what the run reads, and nothing is made first.
+  const named = await page.compute.priceRun('compute.neighbors', { use_rep: 'X_custom' });
+  assert.deepEqual(named.steps.map(step => [step.method, step.why]), [['neighbors', 'asked']]);
+  assert.deepEqual(named.passedOver, []);
+  assert.deepEqual((await page.act('compute.price', { method: 'neighbors', options: [{ option: 'use_rep', value: 'X_custom' }] })).passed_over, []);
+
+  // From a method that reads the graph, the option is the neighbors': the chain is counted, and the offer kept.
+  const leiden = await page.compute.priceRun('compute.leiden', {});
+  assert.deepEqual(leiden.steps.map(step => step.method), [...chain, 'neighbors', 'leiden']);
+  assert.deepEqual(leiden.passedOver, [offered]);
+  assert.match(priceLine(leiden), /^Needs 3 steps first · /);
+
+  // A UMAP of a stored graph that names no latent space it holds is refused, naming the array it could not take.
+  const graphed = await openComputePage(t, { dataset: { n, graph: true, latent: 'X_custom' } });
+  await assert.rejects(graphed.compute.priceRun('compute.umap', {}), error => error instanceof ActionRefused && error.code === 'no-input' && error.message.includes('X_custom'));
 });

@@ -149,12 +149,26 @@ test('an axis with a single category keeps its one label', () => {
   );
 });
 
-test('spreadTickIndices never leaves the far end unlabelled', () => {
-  // The documented contract of the helper itself: "`count` indices spread
-  // evenly across `length`, first and last included."
-  for (const count of [2, 3, 5, 7]) {
-    const indices = PlotFactory.spreadTickIndices(8, count);
-    assert.equal(indices[0], 0, `count ${count} lost the first index`);
-    assert.equal(indices.at(-1), 7, `count ${count} lost the last index`);
+test('spreadTickIndices keeps both ends and never puts two labels closer than the room each needs', () => {
+  // The helper's contract: at most `count` indices, first and last included,
+  // no gap under `length / count` categories (the spacing `count` labels take
+  // along the axis), and no more could be kept with such gaps. Rounding a
+  // fractional step broke the gaps: 50 principal components with room for 28
+  // labels drew PC5 beside PC6.
+  for (let length = 2; length <= 300; length++) {
+    for (let count = 2; count < length; count++) {
+      const indices = PlotFactory.spreadTickIndices(length, count);
+      const what = `${count} of ${length}`;
+      assert.equal(indices[0], 0, `${what}: the first is kept`);
+      assert.equal(indices.at(-1), length - 1, `${what}: the last is kept`);
+      assert.ok(indices.length <= count, `${what}: no more than fit`);
+      let smallest = Infinity;
+      for (let at = 1; at < indices.length; at++) smallest = Math.min(smallest, indices[at] - indices[at - 1]);
+      assert.ok(smallest >= length / count, `${what}: a gap of ${smallest} under ${length / count}`);
+      // One more label with gaps that wide would not fit between the ends.
+      assert.ok((indices.length) * Math.ceil(length / count) > length - 1, `${what}: as many as such gaps allow`);
+    }
   }
+  assert.deepEqual(PlotFactory.spreadTickIndices(8, 1), [0], 'a single label names the first');
+  assert.deepEqual(PlotFactory.spreadTickIndices(8, 8), [0, 1, 2, 3, 4, 5, 6, 7], 'room for every label keeps every one');
 });

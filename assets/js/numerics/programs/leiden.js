@@ -53,12 +53,40 @@
 
 import { formatCountOf } from '../../utils/format-units.js';
 import { exp } from '../det-math.js';
-import { defineProgram } from '../program.js';
-import { key3, makeStream } from '../rng.js';
+import { AGAIN, defineProgram } from '../program.js';
+import { below, draw, fmix32, key3, unit } from '../rng.js';
 import { exampleGraph, graphBuffers, graphShapeOf } from './graph-input.js';
 
 /** Numbers a resolution's last unit keeps for the plan: clusters, quality, vertices with no edge. */
 const STATS = 3;
+
+/**
+ * Where an iteration (`iterate`) stands between its steps, in its scratch
+ * `progress`, by these places: the stage its next step runs (`MOVE`,
+ * `REFINE`, `LEVEL_UP`), whether its level is above the graph, the level's
+ * vertices and the range of their ids, which of the two net arrays the last
+ * level was gathered into, where its entries begin and how many, the draws
+ * taken, the vertices clustered and their total strength, and a level's
+ * clusters and groups once it is refined.
+ */
+const AT_STAGE = 0;
+const AT_UPPER = 1;
+const AT_VERTICES = 2;
+const AT_RANGE = 3;
+const AT_TURN = 4;
+const AT_NET = 5;
+const AT_NET_ENTRIES = 6;
+const AT_DRAWN = 7;
+const AT_COUNT = 8;
+const AT_TOTAL = 9;
+const AT_CLUSTERS = 10;
+const AT_GROUPS = 11;
+const PROGRESS = 12;
+
+/** The stages of a level, a step each: the moves, the refinement, the next level gathered. */
+const MOVE = 0;
+const REFINE = 1;
+const LEVEL_UP = 2;
 
 /** @returns {never} */
 function refuse(words) {
@@ -67,21 +95,32 @@ function refuse(words) {
 
 const BITS = new DataView(new ArrayBuffer(8));
 
-/** The stream of one iteration at one resolution: keyed by the resolution's value, not by its place in a ladder. */
-function streamOf(seed, resolution, iteration) {
+/**
+ * The key of the draws of one iteration at one resolution: keyed by the
+ * resolution's value, not by its place in a ladder. Its draws are taken one
+ * after another, `draw(key, drawn)` for `drawn` 1, 2, …: the sequential
+ * stream `rng.js` `makeStream` makes of the same seed, counted in a number
+ * the unit keeps, so a run makes no stream.
+ */
+function streamKeyOf(seed, resolution, iteration) {
   BITS.setFloat64(0, resolution, true);
-  return makeStream(key3(seed ^ BITS.getUint32(0, true), BITS.getUint32(4, true), iteration));
+  return fmix32(key3(seed ^ BITS.getUint32(0, true), BITS.getUint32(4, true), iteration) >>> 0);
 }
 
-/** `count` vertices (those of `list`, or 0 … count − 1) into `into`, in a random order. */
-function shuffled(into, list, count, rng) {
+/**
+ * `count` vertices (those of `list`, or 0 … count − 1) into `into`, in a
+ * random order: the draws after the `drawn` already taken of `key`'s
+ * stream. Answers how many it has taken then.
+ */
+function shuffled(into, list, count, key, drawn) {
   for (let i = 0; i < count; i++) into[i] = list === null ? i : list[i];
   for (let i = count - 1; i > 0; i--) {
-    const j = rng.below(i + 1);
+    const j = below(draw(key, ++drawn), i + 1);
     const kept = into[i];
     into[i] = into[j];
     into[j] = kept;
   }
+  return drawn;
 }
 
 /**
@@ -186,9 +225,10 @@ function levelLoops() {
   /**
    * Refinement. `s.queue` holds the level's `count` vertices in the order
    * they are visited; `s.refined` is left holding each vertex's group, a
-   * vertex id of the level.
+   * vertex id of the level. Its draws are the ones after the `drawn` already
+   * taken of `key`'s stream (`streamKeyOf`); answers how many are taken then.
    */
-  function refine(count, clusters, start, index, weight, strength, s, perStrength, randomness, rng) {
+  function refine(count, clusters, start, index, weight, strength, s, perStrength, randomness, key, drawn) {
     const { queue, cluster, refined, refinedWeight, groupWeight: clusterWeight, toOwn, toRest, joined, edgeWeight, neighbour, chance, cumulative } = s;
     clusterWeight.fill(0, 0, clusters);
     for (let i = 0; i < count; i++) {
@@ -242,9 +282,9 @@ function levelLoops() {
         if (chance[at] >= 0) total += exp((chance[at] - most) / randomness);
         cumulative[at] = total;
       }
-      const drawn = rng.unit() * total;
+      const point = unit(draw(key, ++drawn)) * total;
       let chosen = 0;
-      while (chosen < found - 1 && !(chance[chosen] >= 0 && cumulative[chosen] > drawn)) chosen++;
+      while (chosen < found - 1 && !(chance[chosen] >= 0 && cumulative[chosen] > point)) chosen++;
       const group = neighbour[chosen];
       refined[vertex] = group;
       refinedWeight[group] += mine;
@@ -252,6 +292,7 @@ function levelLoops() {
       if (group !== vertex) joined[group] = 1;
       for (let at = 0; at < found; at++) edgeWeight[neighbour[at]] = 0;
     }
+    return drawn;
   }
 
   /**
@@ -307,7 +348,8 @@ const UPPER_LEVELS = levelLoops();
  * What is clustered: marks `s.cluster` (0 for a vertex with an edge inside
  * the scope, else −1), lists those vertices in `s.active` with their
  * strengths in `s.strength`, and marks the others −1 in `labels` (one a
- * vertex of the scope, from `base`). Answers `[clustered, total strength]`.
+ * vertex of the scope, from `base`). Answers how many are clustered; their
+ * total strength is `totalStrengthOf`.
  */
 function scopeOf(c, labels, base) {
   const { n, m, restricted, self } = c.S;
@@ -316,7 +358,6 @@ function scopeOf(c, labels, base) {
   cluster.fill(-1, 0, n);
   for (let p = 0; p < m; p++) cluster[restricted === 1 ? subset[p] : p] = 0;
   let count = 0;
-  let total = 0;
   for (let p = 0; p < m; p++) {
     const vertex = restricted === 1 ? subset[p] : p;
     let sum = 0;
@@ -334,10 +375,17 @@ function scopeOf(c, labels, base) {
     }
     if (self === 1) sum += selfWeight[vertex];
     strength[vertex] = sum;
-    total += sum;
     active[count++] = vertex;
   }
-  return [count, total];
+  return count;
+}
+
+/** The strengths of the `count` clustered vertices (`scopeOf`) summed in their order. */
+function totalStrengthOf(c, count) {
+  const { active, strength } = c.v;
+  let total = 0;
+  for (let i = 0; i < count; i++) total += strength[active[i]];
+  return total;
 }
 
 export const LEIDEN = defineProgram({
@@ -404,110 +452,139 @@ export const LEIDEN = defineProgram({
     netStrength1: { type: 'f64', length: S.n, role: 'scratch' },
     netIndex: { type: 'i32', length: S.entriesMost, role: 'scratch' },
     netWeight: { type: 'f64', length: S.entriesMost, role: 'scratch' },
+    // Where an iteration stands between its steps (`PROGRESS`).
+    progress: { type: 'f64', length: PROGRESS, role: 'scratch' },
   }),
 
   phases: {
     // One iteration of one resolution: `a` is the iteration.
     iterate: {
       units: S => S.resolutions,
-      writes: (S, a, u) => [['membership', u * S.m, (u + 1) * S.m]],
-      *run(c, u, a) {
+      scratch: ['active', 'carry', 'chance', 'cluster', 'cumulative', 'edgeWeight', 'groupSize', 'groupWeight', 'joined', 'neighbour', 'netIndex', 'netStart0', 'netStart1', 'netStrength0', 'netStrength1', 'netWeight', 'progress', 'queue', 'refined', 'refinedWeight', 'spare', 'stable', 'strength', 'toOwn', 'toRest', 'top'],
+      sends: (S, b) => b.membership,
+      writes: (S, a, u, P, into) => into.write('membership', u * S.m, (u + 1) * S.m),
+      // A stage of a level a step: its moves, its refinement, the next level (`PROGRESS` holds the rest between steps).
+      run(c, u, a) {
         const iteration = a[0];
         const { n, m, restricted } = c.S;
         const s = c.v;
-        const { indptr, indices, data, subset, membership, cluster, active, queue, spare, refined, top, carry, strength, netIndex, netWeight } = s;
+        const { indptr, indices, data, subset, membership, cluster, active, queue, spare, refined, top, carry, strength, netIndex, netWeight, progress } = s;
         const resolution = c.params.resolutions[u];
         const base = u * m;
-        const [count, total] = scopeOf(c, membership, base);
-        if (count === 0) return;
-        // The first iteration starts from every vertex alone; a later one from the clusters of the one before.
-        for (let p = 0; p < m; p++) {
-          const vertex = restricted === 1 ? subset[p] : p;
-          if (cluster[vertex] >= 0) cluster[vertex] = iteration === 0 ? vertex : membership[base + p];
-        }
-        top.fill(-1, 0, n);
-        const perStrength = resolution / total;
-        const rng = streamOf(c.params.seed, resolution, iteration);
-
-        // A level: its loops, its vertices (a list of the graph's, or all of 0 … vertices − 1), its rows.
-        let loops = FIRST_LEVEL;
-        /** @type {Int32Array|null} */
-        let list = active;
-        let vertices = count;
-        let range = n;
-        let start = indptr;
-        let index = indices;
-        /** @type {Float32Array|Float64Array} */
-        let weight = data;
-        let strengths = strength;
-        // Where the level's entries begin and how many they are, once it is a level above the graph.
-        let netAt = 0;
-        let netEntries = 0;
-        let turn = 0;
-        for (;;) {
-          shuffled(queue, list, vertices, rng);
-          loops.move(vertices, range, start, index, weight, strengths, s, perStrength);
-          yield;
-          const clusters = renumbered(cluster, list, vertices, range, spare);
-          if (clusters === vertices) break;
-          shuffled(queue, list, vertices, rng);
-          loops.refine(vertices, clusters, start, index, weight, strengths, s, perStrength, c.params.randomness, rng);
-          let groups = renumbered(refined, list, vertices, range, spare);
-          yield;
-          if (groups === vertices) {
-            // The refinement joined nothing: the clusters themselves become the next level's vertices.
-            for (let i = 0; i < vertices; i++) {
-              const vertex = list === null ? i : list[i];
-              refined[vertex] = cluster[vertex];
-            }
-            groups = clusters;
+        if (c.step === 0) {
+          const clustered = scopeOf(c, membership, base);
+          if (clustered === 0) return undefined;
+          progress[AT_COUNT] = clustered;
+          progress[AT_TOTAL] = totalStrengthOf(c, clustered);
+          // The first iteration starts from every vertex alone; a later one from the clusters of the one before.
+          for (let p = 0; p < m; p++) {
+            const vertex = restricted === 1 ? subset[p] : p;
+            if (cluster[vertex] >= 0) cluster[vertex] = iteration === 0 ? vertex : membership[base + p];
           }
-          // The next level's vertices start in the clusters their members are in.
+          top.fill(-1, 0, n);
+          // The first level: the graph's vertices, a list of them, and its rows.
+          progress[AT_STAGE] = MOVE;
+          progress[AT_UPPER] = 0;
+          progress[AT_VERTICES] = clustered;
+          progress[AT_RANGE] = n;
+          progress[AT_TURN] = 0;
+          progress[AT_NET] = 0;
+          progress[AT_NET_ENTRIES] = 0;
+          progress[AT_DRAWN] = 0;
+        }
+        const count = progress[AT_COUNT];
+        const perStrength = resolution / progress[AT_TOTAL];
+        const key = streamKeyOf(c.params.seed, resolution, iteration);
+        // The level: its loops, its vertices (a list of the graph's, or all of 0 … vertices − 1), its rows (the graph's,
+        // or those gathered into the net arrays of the turn before this one).
+        const upper = progress[AT_UPPER] === 1;
+        const loops = upper ? UPPER_LEVELS : FIRST_LEVEL;
+        const list = upper ? null : active;
+        const vertices = progress[AT_VERTICES];
+        const range = progress[AT_RANGE];
+        const turn = progress[AT_TURN];
+        const start = upper ? (turn === 1 ? s.netStart0 : s.netStart1) : indptr;
+        const index = upper ? netIndex : indices;
+        /** @type {Float32Array|Float64Array} */
+        const weight = upper ? netWeight : data;
+        const strengths = upper ? (turn === 1 ? s.netStrength0 : s.netStrength1) : strength;
+        if (progress[AT_STAGE] === MOVE) {
+          progress[AT_DRAWN] = shuffled(queue, list, vertices, key, progress[AT_DRAWN]);
+          loops.move(vertices, range, start, index, weight, strengths, s, perStrength);
+          progress[AT_STAGE] = REFINE;
+          return AGAIN;
+        }
+        if (progress[AT_STAGE] === REFINE) {
+          const clusters = renumbered(cluster, list, vertices, range, spare);
+          if (clusters === vertices) {
+            for (let p = 0; p < m; p++) {
+              if (membership[base + p] < 0) continue;
+              const vertex = restricted === 1 ? subset[p] : p;
+              membership[base + p] = list === null ? cluster[top[vertex]] : cluster[vertex];
+            }
+            return undefined;
+          }
+          let drawn = shuffled(queue, list, vertices, key, progress[AT_DRAWN]);
+          drawn = loops.refine(vertices, clusters, start, index, weight, strengths, s, perStrength, c.params.randomness, key, drawn);
+          progress[AT_DRAWN] = drawn;
+          progress[AT_CLUSTERS] = clusters;
+          progress[AT_GROUPS] = renumbered(refined, list, vertices, range, spare);
+          progress[AT_STAGE] = LEVEL_UP;
+          return AGAIN;
+        }
+        let groups = progress[AT_GROUPS];
+        if (groups === vertices) {
+          // The refinement joined nothing: the clusters themselves become the next level's vertices.
           for (let i = 0; i < vertices; i++) {
             const vertex = list === null ? i : list[i];
-            carry[refined[vertex]] = cluster[vertex];
+            refined[vertex] = cluster[vertex];
           }
-          for (let i = 0; i < count; i++) top[active[i]] = refined[list === null ? top[active[i]] : active[i]];
-          cluster.set(carry.subarray(0, groups));
-          // The next level is summed from this one where both fit the room of the entries side by side
-          // (it holds no more entries than this one), else from the graph, over this one.
-          const intoStart = turn === 0 ? s.netStart0 : s.netStart1;
-          const intoStrength = turn === 0 ? s.netStrength0 : s.netStrength1;
-          const beside = list === null && (netAt > 0 || 2 * netEntries <= netIndex.length);
-          const into = beside && netAt === 0 ? netEntries : 0;
-          const end = beside
-            ? loops.gather(vertices, null, refined, groups, start, index, weight, strengths, s, intoStart, intoStrength, into)
-            : FIRST_LEVEL.gather(count, active, top, groups, indptr, indices, data, strength, s, intoStart, intoStrength, into);
-          yield;
-          loops = UPPER_LEVELS;
-          list = null;
-          vertices = groups;
-          range = groups;
-          start = intoStart;
-          index = netIndex;
-          weight = netWeight;
-          strengths = intoStrength;
-          netAt = into;
-          netEntries = end - into;
-          turn = 1 - turn;
+          groups = progress[AT_CLUSTERS];
         }
-        for (let p = 0; p < m; p++) {
-          if (membership[base + p] < 0) continue;
-          const vertex = restricted === 1 ? subset[p] : p;
-          membership[base + p] = list === null ? cluster[top[vertex]] : cluster[vertex];
+        // The next level's vertices start in the clusters their members are in.
+        for (let i = 0; i < vertices; i++) {
+          const vertex = list === null ? i : list[i];
+          carry[refined[vertex]] = cluster[vertex];
         }
+        for (let i = 0; i < count; i++) top[active[i]] = refined[list === null ? top[active[i]] : active[i]];
+        for (let group = 0; group < groups; group++) cluster[group] = carry[group];
+        // The next level is summed from this one where both fit the room of the entries side by side
+        // (it holds no more entries than this one), else from the graph, over this one.
+        const intoStart = turn === 0 ? s.netStart0 : s.netStart1;
+        const intoStrength = turn === 0 ? s.netStrength0 : s.netStrength1;
+        const netAt = progress[AT_NET];
+        const beside = list === null && (netAt > 0 || 2 * progress[AT_NET_ENTRIES] <= netIndex.length);
+        const into = beside && netAt === 0 ? progress[AT_NET_ENTRIES] : 0;
+        const end = beside
+          ? loops.gather(vertices, null, refined, groups, start, index, weight, strengths, s, intoStart, intoStrength, into)
+          : FIRST_LEVEL.gather(count, active, top, groups, indptr, indices, data, strength, s, intoStart, intoStrength, into);
+        progress[AT_UPPER] = 1;
+        progress[AT_VERTICES] = groups;
+        progress[AT_RANGE] = groups;
+        progress[AT_NET] = into;
+        progress[AT_NET_ENTRIES] = end - into;
+        progress[AT_TURN] = 1 - turn;
+        progress[AT_STAGE] = MOVE;
+        return AGAIN;
       },
     },
 
     // A resolution's clusters named by falling size, and their quality.
     finish: {
       units: S => S.resolutions,
-      writes: (S, a, u) => [['membership', u * S.m, (u + 1) * S.m], ['stats', u * STATS, (u + 1) * STATS]],
+      scratch: ['active', 'cluster', 'groupSize', 'groupWeight', 'neighbour', 'spare', 'strength', 'top'],
+      sends: (S, b) => b.membership + b.stats,
+      writes: (S, a, u, P, into) => {
+        into.write('membership', u * S.m, (u + 1) * S.m);
+        into.write('stats', u * STATS, (u + 1) * STATS);
+      },
       run(c, u) {
         const { m, restricted, self } = c.S;
         const { indptr, indices, data, selfWeight, subset, membership, stats, cluster, strength, groupSize, spare: first, groupWeight } = c.v;
+        const { neighbour: atSize, top: label } = c.v;
         const base = u * m;
-        const [count, total] = scopeOf(c, membership, base);
+        const count = scopeOf(c, membership, base);
+        const total = totalStrengthOf(c, count);
         let clusters = 0;
         for (let p = 0; p < m; p++) clusters = Math.max(clusters, membership[base + p] + 1);
         groupSize.fill(0, 0, clusters);
@@ -518,9 +595,16 @@ export const LEIDEN = defineProgram({
           groupSize[id]++;
           first[id] = p;
         }
-        const order = Int32Array.from({ length: clusters }, (_, id) => id).sort((left, right) => groupSize[right] - groupSize[left] || first[left] - first[right]);
-        const label = new Int32Array(clusters);
-        order.forEach((id, rank) => { label[id] = rank; });
+        // Each cluster's label, its rank by falling size and equal sizes by the smaller first vertex: a counting sort
+        // by size of the clusters taken in the order of their first vertices (`atSize[m − size]`: where the next
+        // cluster of that size goes). A cluster no vertex is in would rank after every other; nothing reads its label.
+        atSize.fill(0, 0, m + 1);
+        for (let id = 0; id < clusters; id++) if (groupSize[id] > 0) atSize[m - groupSize[id] + 1]++;
+        for (let place = 1; place <= m; place++) atSize[place] += atSize[place - 1];
+        for (let p = 0; p < m; p++) {
+          const id = membership[base + p];
+          if (id >= 0 && first[id] === p) label[id] = atSize[m - groupSize[id]]++;
+        }
 
         // Q of the labels: the weight inside the clusters against what their strengths would give by chance.
         groupWeight.fill(0, 0, clusters);
@@ -553,10 +637,12 @@ export const LEIDEN = defineProgram({
     // One unit: resolution `a`'s numbers, for the plan.
     report: {
       units: () => 1,
-      writes: () => [],
+      scratch: [],
+      sends: () => 0,
+      writes: () => {},
       partial: STATS,
       run(c, u, a) {
-        c.part.set(c.v.stats.subarray(a[0] * STATS, (a[0] + 1) * STATS));
+        for (let i = 0; i < STATS; i++) c.part[i] = c.v.stats[a[0] * STATS + i];
       },
     },
   },
@@ -585,16 +671,20 @@ export const LEIDEN = defineProgram({
     return [
       { phase: 'iterate', count: S.iterations * S.resolutions * entries },
       { phase: 'finish', count: S.resolutions * entries },
+      { phase: 'report', count: S.resolutions * S.m },
     ];
   },
 
-  // One worker's nanoseconds for one count of each phase's work, by how a run's arrays cross threads, for a price
-  // before this machine has run the program: the middle of the three engines (measured: developer doc 40). The
-  // first run's own rates take their place.
-  // A resolution runs on one worker, so the transport changes nothing of it.
+  // One worker's nanoseconds for one count of each phase's work, as one of a gang of every worker the pool runs takes
+  // it (the gang's time a count, times its workers), for a price before this machine has run the program: the
+  // geometric mean of what Suo and the PBMC, the datasets of workflow 1 at either end of its sizes, measured in
+  // Chromium, so the first price of either is off by the same factor at most; a phase only one of them reaches, its
+  // own (developer doc 40). The first run's own rates take their place.
+  // A resolution runs on one worker, so the transport changes nothing of it: `report`, under the handed-over
+  // worker's clock step on the PBMC, is stated as on shared memory.
   rates: {
-    shared: { iterate: 360, finish: 9.3 },
-    handed: { iterate: 360, finish: 9.3 },
+    shared: { iterate: 210, finish: 11, report: 0.7 },
+    handed: { iterate: 210, finish: 11, report: 0.7 },
   },
 
   examples: [

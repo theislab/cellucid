@@ -80,7 +80,7 @@ import {
 import { writeFogUniforms } from '../../../../../rendering/shaders/fog-shaders.js';
 import { enterOpaquePointBlending } from '../../../../../rendering/high-perf/gl-point-draw-state.js';
 import { PointStore, SegmentedVertexArray } from '../../../../../rendering/high-perf/point-store-segments.js';
-import { assertNormalizedRect01 } from './crop.js';
+import { assertNormalizedRect01 } from '../../../../exports/figure/crop.js';
 import { POINT_SPRITE_MAX_PX, gpuPointSizeMax } from '../../../../../rendering/point-sprite.js';
 import {
   describeShaderQualities,
@@ -96,7 +96,8 @@ import {
 } from './lod-membership.js';
 import { allocateLargeArray } from '../../../../../utils/large-arrays.js';
 import { BENEATH_ALPHA_BYTE, UNREAD_ALPHA_BYTE, requireColorAlphaMeaning } from '../../../../../rendering/alpha-visibility.js';
-import { isUnplacedCell, positionsForGpu } from '../../../../../rendering/unplaced-positions.js';
+import { isUnplacedCell } from '../../../../../data/unplaced-cells.js';
+import { positionsForGpu } from '../../../../../rendering/unplaced-positions.js';
 
 /** @typedef {import('./lod-membership.js').FigurePointLayers} FigurePointLayers */
 const DEFAULT_ALPHA_THRESHOLD = POINT_VISIBILITY_THRESHOLD;

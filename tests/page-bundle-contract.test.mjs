@@ -5,6 +5,8 @@
 // every file it imports at startup, keep every module that reads its own
 // address out of the bundle, and keep the bundle apart from the sources.
 
+// esbuild builds the bundle in a child process of its own.
+import './helpers/process-of-its-own.mjs';
 import assert from 'node:assert/strict';
 import { readFile, readdir } from 'node:fs/promises';
 import { join, posix } from 'node:path';
@@ -112,7 +114,7 @@ test('a module imported at its own address imports nothing but other such module
   // copy in the bundle.
   const workerScript = 'assets/js/workers/worker-script.js';
   const text = `import { cancel } from '../utils/abort.js';\n${await readFile(join(ROOT, ...workerScript.split('/')), 'utf8')}`;
-  assert.deepEqual(externalImports(workerScript, text), ['assets/js/utils/abort.js', 'assets/js/utils/listener-set.js']);
+  assert.deepEqual(externalImports(workerScript, text), ['assets/js/utils/abort.js', 'assets/js/utils/listener-set.js', 'assets/js/utils/page-leave.js']);
   await assert.rejects(
     buildPageBundle({ rootDir: ROOT, externalBytes: new Map([[workerScript, Buffer.from(text)]]) }),
     /imports assets\/js\/utils\/abort\.js, which a deployed page would then ask for from the sources/

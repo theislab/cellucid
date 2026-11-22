@@ -17,11 +17,15 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import { openDatasetStore } from '../assets/js/data/anndata/open.js';
-import { allocateTypedArray } from '../assets/js/data/sparse-column-index.js';
 import { createByteReader } from '../assets/js/formats/io/byte-reader.js';
 import { bytesByteSource } from '../assets/js/formats/io/byte-source.js';
 import { openZipArchive } from '../assets/js/formats/zip/index.js';
-import { MEMORY_MAX_BYTES, allocateLargeArray, isMemoryBacked } from '../assets/js/utils/large-arrays.js';
+import {
+  MEMORY_MAX_BYTES,
+  allocateLargeArray,
+  isMemoryBacked,
+  allocateTypedArray,
+} from '../assets/js/utils/large-arrays.js';
 
 /** The engine modelled here grants one ArrayBuffer of at most this many bytes (a Chromium build's grant). */
 const CHROMIUM_ARRAY_BUFFER_BYTES = 2_145_386_496;

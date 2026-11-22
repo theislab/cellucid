@@ -149,19 +149,7 @@ test('a file published from another device still hydrates this device', (t) => {
   assert.equal(session.getMyVote('cell_type', 0, 'ghid_7_remote-suggestion'), null);
 });
 
-test('reloading the profile file applies the same own-file hydration gate', async () => {
-  const { readFile } = await import('node:fs/promises');
-  const controls = await readFile(
-    new URL(
-      '../assets/js/app/ui/modules/community-annotation-controls.js',
-      import.meta.url
-    ),
-    'utf8'
-  );
-  const merges = controls.match(/session\.mergeFromUserFiles\([\s\S]*?\}\);/g) ?? [];
-  assert.equal(merges.length, 1);
-  assert.match(merges[0], /hydrateFromOwnFile: [\s\S]*ownUserFileNeedsHydration\(/);
-
+test('the own-file hydration gate: a file this browser has not seen at its version is one to take in', () => {
   const session = createSession();
   try {
     session.setRemoteFileSha(MY_PATH, SHA_A);

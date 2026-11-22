@@ -18,7 +18,8 @@
  */
 
 import { defineAction } from '../catalog.js';
-import { arraysNamed } from '../param-names.js';
+import { arraysNamed, geneAxisModality, geneAxisSlot } from '../param-names.js';
+import { ARRAY_BY_SLOT, RESULT_NAME_PATTERN } from '../schema.js';
 import { PLAIN_QUOTE } from '../targets/names.js';
 import { ANALYSIS_MODES } from '../../analysis/options/analysis-modes.js';
 import { rowsOf } from '../../analysis/options/analysis-rows.js';
@@ -26,9 +27,10 @@ import { ACCORDION_SECTIONS } from '../../compute/rows.js';
 import {
   HEATMAP_VIEW_CHOICES, HEATMAP_VIEW_SWITCHES, MARKER_SHOW_CHOICES, viewKeysOf,
 } from '../../analysis/options/analysis-views.js';
-import { CELL_SCOPE_PATTERN, describeValue } from '../../analysis/options/option-schema.js';
-import { PLACES, placePath } from '../../ui/place-names.js';
-import { OBS_FIELD_KEY, VISIBLE_CELLS_READS, categoriesWords } from './params.js';
+import { CELL_SCOPE_PATTERN, MATRIX_PATTERN, describeValue } from '../../analysis/options/option-schema.js';
+import { ONLY_HIGHLY_VARIABLE, readsVisibleCells } from '../../analysis/options/marker-options.js';
+import { PLACES, placePath } from '../../../words/place-names.js';
+import { OBS_FIELD_KEY, VISIBLE_CELLS_READS, arraysOfVisibleCells, categoriesWords } from './params.js';
 import { formatCountOf } from '../../../utils/format-units.js';
 import { lowerFirst } from '../../../utils/text-case.js';
 
@@ -75,6 +77,30 @@ const WINDOW = Object.freeze({ type: 'integer', minimum: 1, description: 'A floa
  * actions that set those off read these too.
  */
 const RESULT_INPUTS = Object.freeze([...VISIBLE_CELLS_READS, 'highlights']);
+/**
+ * What of `RESULT_INPUTS` only the cells the view in focus shows are read
+ * through: its filters, its cells hidden by hand, and the view. An analysis
+ * reads the rest for its own values too (the open cells, the mapping, the
+ * expression values, the fields).
+ */
+const VIEW_SHOWN = Object.freeze(['filters', 'visibility', 'views']);
+
+/**
+ * The inputs a step of an analysis takes, of those its action declares
+ * (`reading`, `catalog.js`): what the view in focus shows only when the
+ * settings it computes on take the visible cells (`readsVisibleCells`: an
+ * analysis with options run, or copied into a window, on "Visible cells").
+ * An analysis that follows its settings (Quick, Detailed) computes on its
+ * pages and fields, never on them.
+ *
+ * @param {readonly string[]} declared - The action's `reads`
+ * @param {object|undefined} mode - An entry of `ANALYSIS_MODES`
+ * @param {any} settings - Its settings record as the step found it
+ */
+function inputsTaken(declared, mode, settings) {
+  const visible = mode !== undefined && mode.options !== null && readsVisibleCells(settings?.options);
+  return visible ? [...declared] : declared.filter(input => !VIEW_SHOWN.includes(input));
+}
 /**
  * What an analysis made on first use takes its opening settings from: the
  * field the view is colored by (its group-by), the fields, genes and pages
@@ -149,6 +175,16 @@ function optionParamShape(entry, description) {
       return { type: ['string', 'null'], minLength: 1, 'x-array': 'obsm', description };
     case 'graph':
       return { type: ['string', 'null'], minLength: 1, 'x-array': 'obsp', description };
+    // A matrix is no array a step remaps: a replay elsewhere keeps its name, and the matrix check refuses one that is not there.
+    case 'expression':
+      return { type: ['string', 'null'], pattern: MATRIX_PATTERN, description };
+    case 'labeling':
+      return { type: ['string', 'null'], minLength: 1, 'x-array': 'obs', description };
+    // `var`: a column of the gene axis the step reads (`param-names.js` `geneAxisSlot`).
+    case 'genes':
+      return { type: ['string', 'null'], minLength: 1, 'x-array': 'var', description };
+    case 'result':
+      return { type: ['string', 'null'], pattern: RESULT_NAME_PATTERN, 'x-array': ARRAY_BY_SLOT, description };
     case 'groups':
       return {
         description: `${description}: all, or the categories (or pages) by name`,
@@ -492,17 +528,29 @@ const FOLLOWED_PARAMS = new Map(ANALYSIS_MODES.filter(mode => mode.follows !== u
  * The stored arrays the settings of one analysis name, as a state holds
  * them (`settings` of the `analysis` value's record of it): an analysis
  * with options by the schema its `set` action writes them with, one that
- * follows its settings by what it says of them (`follows`).
+ * follows its settings by what it says of them (`follows`). Options that
+ * keep only the highly variable genes name the column the data mapping
+ * marks them with (`before('mapping')`), on the gene axis and of the
+ * modality it reads: a run on them goes stale when another selection is
+ * under that key. Options that read the visible cells name what those are
+ * read through (`params.js` `arraysOfVisibleCells`).
  *
  * @param {object} mode - An entry of `ANALYSIS_MODES`
  * @param {any} settings
- * @returns {Array<{slot: string, key: string}>}
+ * @param {(domain: string) => any} [before]
+ * @returns {Array<{slot: string, key: string, modality?: string|null}>}
  */
-function arraysOfSettings(mode, settings) {
+function arraysOfSettings(mode, settings, before = () => undefined) {
   if (settings === null || typeof settings !== 'object') return [];
   if (mode.options !== null) {
     const options = settings.options;
-    return options === null || typeof options !== 'object' ? [] : arraysNamed({ params: OPTIONS_SCHEMAS.get(mode.name) }, options);
+    if (options === null || typeof options !== 'object') return [];
+    const named = arraysNamed({ params: OPTIONS_SCHEMAS.get(mode.name) }, options);
+    if (readsVisibleCells(options)) named.push(...arraysOfVisibleCells(before));
+    const marked = options.onlyGenes === ONLY_HIGHLY_VARIABLE ? before('mapping')?.highlyVariable ?? null : null;
+    if (typeof marked !== 'string') return named;
+    const mapped = { params: { type: 'object', properties: {} } };
+    return [...named, { slot: geneAxisSlot(mapped, {}, before), key: marked, modality: geneAxisModality(mapped, {}, before) }];
   }
   // A settings record that lacks what the analysis says of it names nothing.
   const held = {};
@@ -538,7 +586,7 @@ function heldAt(value, mode, where = 'panel') {
  */
 function arraysRunOn(params, before) {
   const mode = ANALYSIS_MODES.find(each => each.name === params.analysis);
-  return mode === undefined ? [] : arraysOfSettings(mode, heldAt(before('analysis'), mode, params.in)?.settings);
+  return mode === undefined ? [] : arraysOfSettings(mode, heldAt(before('analysis'), mode, params.in)?.settings, before);
 }
 
 /**
@@ -554,7 +602,7 @@ function arraysRunOn(params, before) {
  */
 function arraysFollowed(name, where, before) {
   const mode = ANALYSIS_MODES.find(each => each.name === name);
-  return mode?.follows === undefined ? [] : arraysOfSettings(mode, heldAt(before('analysis'), mode, where)?.settings);
+  return mode?.follows === undefined ? [] : arraysOfSettings(mode, heldAt(before('analysis'), mode, where)?.settings, before);
 }
 
 /** `arraysFollowed` of the analysis a window shows (`analysis.window.copy`: the copy computes on its settings). */
@@ -630,9 +678,10 @@ function perAnalysisActions(mode) {
 export const analysisActions = Object.freeze([
   defineAction({
     type: 'analysis.open',
-    // 2: the rows of Compute (a family of methods, the list of what was computed) can be opened too.
-    version: 2,
-    upgrade: { 1: params => params },
+    // 2: the rows of Compute (a family of methods, the list of what was computed) can be opened too. 3: the
+    // Prepare row, once it has a method.
+    version: 3,
+    upgrade: { 1: params => params, 2: params => params },
     title: 'Open an analysis',
     summary: `Show an analysis or a row of Compute in the ${PANEL} panel, or open an analysis in a new floating window with the panel's settings.`,
     group: 'Analysis',
@@ -646,6 +695,8 @@ export const analysisActions = Object.freeze([
     touches: ['analysis', 'layout'],
     // Its opening settings, and Quick's and Detailed's first result.
     reads: [...RESULT_INPUTS, 'active-field'],
+    // Opened, an analysis with options computes nothing, and one that follows its settings never takes the visible cells.
+    reading: () => inputsTaken([...RESULT_INPUTS, 'active-field'], undefined, null),
     // Opened in the panel or copied into a window, an analysis that follows its settings computes on them.
     names: (params, before) => arraysFollowed(params.analysis, 'panel', before),
     effect: 'state',
@@ -681,6 +732,8 @@ export const analysisActions = Object.freeze([
     },
     touches: ['analysis'],
     reads: RESULT_INPUTS,
+    // Only an analysis that follows its settings computes on its pages chosen, never on the visible cells.
+    reading: () => inputsTaken(RESULT_INPUTS, undefined, null),
     names: (params, before) => arraysFollowed(params.analysis, params.in, before),
     effect: 'state',
     describe: (params, outcome, quote = PLAIN_QUOTE) => `Chose ${params.pages.length === 0 ? 'no pages' : params.pages.map(quote.bare).join(', ')} for ${titleOf(params.analysis)}${where(params, quote)}`,
@@ -698,6 +751,8 @@ export const analysisActions = Object.freeze([
     },
     touches: ['analysis'],
     reads: RESULT_INPUTS,
+    // It follows its settings: its pages and fields, never the visible cells.
+    reading: () => inputsTaken(RESULT_INPUTS, undefined, null),
     effect: 'state',
     coalesce: params => `${String(params.in)}:${['categorical', 'continuous'].filter(key => params[key] !== undefined).join(',')}`,
     describe: (params, outcome, quote = PLAIN_QUOTE) => {
@@ -736,6 +791,8 @@ export const analysisActions = Object.freeze([
     },
     touches: ['analysis'],
     reads: RESULT_INPUTS,
+    // It follows its settings: its pages and fields, never the visible cells.
+    reading: () => inputsTaken(RESULT_INPUTS, undefined, null),
     effect: 'state',
     coalesce: params => `${String(params.in)}:${['variable', 'plot'].filter(key => params[key] !== undefined).join(',')}:${(params.plot_options ?? []).map(entry => entry.option).sort().join(',')}`,
     describe: (params, outcome, quote = PLAIN_QUOTE) => {
@@ -776,6 +833,10 @@ export const analysisActions = Object.freeze([
     },
     touches: ['analysis'],
     reads: RESULT_INPUTS,
+    reading: (params, before) => {
+      const mode = ANALYSIS_MODES.find(each => each.name === params.analysis);
+      return inputsTaken(RESULT_INPUTS, mode, mode === undefined ? undefined : heldAt(before('analysis'), mode, params.in)?.settings);
+    },
     names: arraysRunOn,
     rerun: true,
     effect: 'state',
@@ -809,6 +870,11 @@ export const analysisActions = Object.freeze([
     params: { type: 'object', additionalProperties: false, required: ['window'], properties: { window: WINDOW } },
     touches: ['analysis', 'layout'],
     reads: RESULT_INPUTS,
+    // The copy computes its first result on the settings of the window it copies.
+    reading: (params, before) => {
+      const held = before('analysis')?.windows?.[params.window - 1];
+      return inputsTaken(RESULT_INPUTS, ANALYSIS_MODES.find(each => each.id === held?.modeId), held?.settings);
+    },
     names: (params, before) => arraysFollowedInWindow(params.window, before),
     effect: 'state',
     describe: (params, outcome, quote = PLAIN_QUOTE) => `Copied window ${quote.bare(params.window)}${outcome?.window === undefined ? '' : ` to window ${quote.bare(outcome.window)}`}`,

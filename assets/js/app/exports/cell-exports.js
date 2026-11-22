@@ -73,6 +73,7 @@ import { releaseInactiveFieldsOverBudget } from '../state/managers/field/residen
 import { throwIfAborted } from '../../utils/abort.js';
 import { hexOfRgb01 } from '../../utils/hex-color.js';
 import { portableElementName } from '../../data/anndata/write/names.js';
+import { HIGHLIGHT_PREFIX } from '../../data/anndata/reserved-names.js';
 import { csvText } from '../analysis/operations/csv-export.js';
 import { openFileWritable } from '../../utils/file-writable.js';
 
@@ -84,8 +85,6 @@ export const KIND_ROW = 'kind';
 export const CATEGORIES_ROW = 'categories';
 /** What a column of an obs-column CSV holds. */
 export const CSV_KINDS = Object.freeze(['highlight', 'categorical', 'continuous']);
-/** A highlight group's column, as `pull` in Python and R names it. */
-export const HIGHLIGHT_COLUMN_PREFIX = 'cellucid_highlight__';
 /** The private-storage files of exports: this page's, and earlier pages' (removed). */
 const SPOOL_PREFIX = 'cellucid-export-';
 const SPOOL_SESSION = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
@@ -101,7 +100,7 @@ export function csvCell(value) {
  * The open cells of a highlight page: every enabled group's cells, once,
  * ascending; and the page's groups, each with its cells.
  */
-export function pageCells(state, pageId) {
+function pageCells(state, pageId) {
   const page = state.getHighlightPages().find(candidate => candidate.id === pageId);
   if (page === undefined) throw new Error('That highlight page is gone.');
   const groups = page.highlightedGroups.filter(entry => entry.enabled === true);
@@ -288,7 +287,7 @@ export async function highlightsCsv({ state, adapter, pageId, onProgress, signal
   if (cells.length === 0) throw new Error('No cells are highlighted on this page.');
   const every = inOriginalOrder(state);
   const memberships = groupMembership(groups, every, state.pointCount);
-  const columns = groups.map(entry => [`${HIGHLIGHT_COLUMN_PREFIX}${entry.id}`, 'highlight']);
+  const columns = groups.map(entry => [`${HIGHLIGHT_PREFIX}${entry.id}`, 'highlight']);
   const filename = `${fileStem(page.name)}_cells.csv`;
   const blob = await csvBlob(columns, adapter, every,
     row => memberships.map(({ flags }) => (flags[row] === 1 ? 'true' : 'false')).join(','), { onProgress, signal });
@@ -630,7 +629,7 @@ export async function highlightsH5ad({ state, adapter, pageId, onProgress = () =
     releaseInactiveFieldsOverBudget(state);
   }
   for (const { entry, flags } of groupMembership(groups, cells, state.pointCount)) {
-    const name = columnName(`${HIGHLIGHT_COLUMN_PREFIX}${entry.id}`, taken, renamed);
+    const name = columnName(`${HIGHLIGHT_PREFIX}${entry.id}`, taken, renamed);
     columns.push([name, numericDataset('bool', [n], flags, ENCODING('array', '0.2.0'))]);
   }
   const obs = group(

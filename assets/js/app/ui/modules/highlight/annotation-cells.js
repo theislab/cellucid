@@ -11,7 +11,7 @@
  * @module ui/modules/highlight/annotation-cells
  */
 
-import { CellSet } from '../../../utils/cell-set.js';
+import { CellSet } from '../../../../data/cell-set.js';
 import {
   requireContinuousStatistics,
   requireFiniteNumber,

@@ -228,6 +228,35 @@
 .status-line[data-tone="warning"] { color: var(--color-warning-text); }
 .status-line[data-tone="danger"] { color: var(--color-danger-text); }
 
+/* A status line with its detail behind the (i) beside it (`createDetailedStatusLine`): one line, never wrapped,
+   made of words of a known length so it fits the narrowest panel; the exact numbers and the why are in the (i). */
+.status-line-detailed[hidden] {
+  display: none;
+}
+
+.status-line-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-width: 0;
+  margin: var(--space-0-5) 0 0;
+}
+
+.status-line-row:has(> .status-line:empty) {
+  margin: 0;
+}
+
+.status-line-row > .status-line {
+  flex: 0 1 auto;
+  min-width: 0;
+  margin: 0;
+  white-space: nowrap;
+}
+
+.status-line-row > .info-btn {
+  flex: none;
+}
+
 /* What an empty list or panel shows, and what to do about it. */
 .empty-state {
   margin: 0;
@@ -237,6 +266,69 @@
   line-height: var(--leading-normal);
   color: var(--color-text-tertiary);
   text-align: center;
+}
+
+/* The empty view (app/ui/modules/empty-view.js): a dataset is open and the
+   live view shows no embedding. One line, centred
+   in the part of the plot the sidebar does not cover (the viewer's presented
+   area, set as two custom properties), never wrapped. Only the line takes
+   the pointer: the plot around it stays the plot. The four lengths are set
+   by that module on this element and read by it alone, so none inherits
+   (the rule and its reason: base/_global.css). */
+@property --empty-view-presented-top {
+  syntax: "*";
+  inherits: false;
+}
+@property --empty-view-presented-left {
+  syntax: "*";
+  inherits: false;
+}
+@property --empty-view-presented-width {
+  syntax: "*";
+  inherits: false;
+}
+@property --empty-view-presented-height {
+  syntax: "*";
+  inherits: false;
+}
+.empty-view {
+  position: fixed;
+  top: var(--empty-view-presented-top, 0px);
+  left: var(--empty-view-presented-left, 0px);
+  width: var(--empty-view-presented-width, 100%);
+  height: var(--empty-view-presented-height, 100%);
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 var(--space-4);
+  z-index: var(--z-raised);
+  pointer-events: none;
+}
+
+.empty-view[hidden] {
+  display: none;
+}
+
+.empty-view-line {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin: 0;
+  /* Room for the (i)'s larger touch target, which reaches past its circle. */
+  padding: var(--space-1) var(--space-2);
+  font-family: var(--font-sans);
+  font-size: var(--type-hint);
+  line-height: var(--leading-normal);
+  /* A chip, as the view titles over the plot are: readable over every
+     viewer background, in either theme. */
+  color: var(--color-text-secondary);
+  background-color: color-mix(in srgb, var(--color-surface-elevated) 90%, transparent);
+  border: var(--border-width-1) solid color-mix(in srgb, var(--color-border-strong) 35%, transparent);
+  border-radius: var(--radius-full);
+  box-shadow: var(--shadow-sm);
+  white-space: nowrap;
+  pointer-events: auto;
 }
 
 /* ------------------------------------------------------------------------
@@ -531,7 +623,8 @@ input[type="checkbox"]:disabled,
   border-left: 0;
 }
 
-.segmented-btn:hover:not(:disabled) {
+/* A pressed segment keeps its selected fill under the pointer, as its text is the inverse color. */
+.segmented-btn:hover:not(:disabled):not([aria-pressed="true"]) {
   background: var(--color-interactive-secondary-hover);
 }
 

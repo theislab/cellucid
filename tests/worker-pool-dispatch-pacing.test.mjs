@@ -6,6 +6,7 @@
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { until } from './helpers/until.mjs';
 
 import {
   DISPATCH_CLONE_BYTES_PER_TASK,
@@ -39,8 +40,6 @@ function installWorkers(t) {
   return workers;
 }
 
-const macrotask = () => new Promise(resolve => setTimeout(resolve, 1));
-
 test('a task clones at most its budget; the next dispatch waits for its own task', async t => {
   const workers = installWorkers(t);
   const pool = new WorkerPool({ poolSize: 3 });
@@ -61,7 +60,7 @@ test('a task clones at most its budget; the next dispatch waits for its own task
   assert.deepEqual(workers.map(w => w.received), [['a'], [], ['c']], 'b waits; a transfer is never held back');
   assert.equal(pool.workerStates[1], 'busy', 'the waiting dispatch keeps its worker');
   // Its own task comes after this one, whenever the event loop gets to it.
-  for (let turns = 0; workers[1].received.length === 0 && turns < 2000; turns++) await macrotask();
+  await until(() => workers[1].received.length > 0, 'the waiting dispatch to go');
   assert.deepEqual(workers.map(w => w.received), [['a'], ['b'], ['c']]);
   await Promise.all([a.settled.promise, b.settled.promise, c.settled.promise]);
 });

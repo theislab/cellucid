@@ -1,5 +1,6 @@
+// A case asks git what it tracks.
+import './helpers/process-of-its-own.mjs';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -7,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import worker from '../assets/js/app/community-annotations/_worker-code.js';
 import { getGitHubWorkerOrigin } from '../assets/js/app/community-annotations/github-auth.js';
 import { parseExactJson } from '../assets/js/app/community-annotations/wire-contract.js';
+import { runChild } from './helpers/sync-child.mjs';
 import { withMockedFetch } from './helpers/worker-fetch.mjs';
 
 const ENV = Object.freeze({
@@ -318,11 +320,12 @@ test('local Wrangler builds and Miniflare state are never committed', () => {
     .split('\n')
     .map(line => line.trim());
   assert.ok(ignored.includes('/.wrangler/'));
-  const tracked = execFileSync('git', ['ls-files', '--', '.wrangler'], {
+  const tracked = runChild('git', ['ls-files', '--', '.wrangler'], {
     cwd: fileURLToPath(new URL('..', import.meta.url)),
     encoding: 'utf8',
   });
-  assert.equal(tracked, '');
+  assert.equal(tracked.status, 0, tracked.stderr);
+  assert.equal(tracked.stdout, '');
 });
 
 test('Worker bundle validation pins Wrangler and runs only on Node 24 in CI', () => {

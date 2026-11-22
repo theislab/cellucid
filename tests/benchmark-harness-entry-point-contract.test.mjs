@@ -45,7 +45,6 @@ test('the published module is the one the harness is created from', () => {
 
   for (const name of [
     'createBenchmarkMatrixRunner',
-    'expandMatrix',
     'instrumentGlUploads',
     'readRendererIdentity',
     'FrameRecorder',

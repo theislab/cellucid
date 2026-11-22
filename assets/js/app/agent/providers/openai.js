@@ -36,7 +36,7 @@ import {
 } from './contract.js';
 import { formatCountOf } from '../../../utils/format-units.js';
 
-export const OPENAI_API = 'https://api.openai.com';
+const OPENAI_API = 'https://api.openai.com';
 const WHO = 'OpenAI';
 const REASONING_INCLUDE = 'reasoning.encrypted_content';
 
@@ -83,7 +83,7 @@ function errorFor({ status, code, type, param = null, message }, retryAfterMs = 
 }
 
 /** A refused request as a ProviderError of the contract's kind. */
-export async function openaiErrorOf(response) {
+async function openaiErrorOf(response) {
   const { type, code, param, message } = await errorBodyOf(response);
   return errorFor({ status: response.status, code, type, param, message }, retryAfterOf(response.headers));
 }

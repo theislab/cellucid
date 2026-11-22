@@ -161,7 +161,7 @@ async function configureSmallPngExport(page) {
     await framingPanel.click();
   }
   // A small figure: the single-column width (89 mm); its height follows the
-  // plot's shape (the figure is sized as printed, utils/figure-size.js).
+  // plot's shape (the figure is sized as printed, app/exports/figure/figure-size.js).
   await page.getByLabel('Figure width preset').selectOption('single-column');
   await expect(page.getByLabel('Figure width (mm)')).toHaveValue('89');
   const downloadPanel = page.getByRole('button', { name: /^Download\b/ });

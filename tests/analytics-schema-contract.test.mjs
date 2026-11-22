@@ -10,6 +10,14 @@ import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 
 import {
+  ANNOTATION_ACTIONS,
+  CHANGE_CONTROLS,
+  CLICK_CONTROLS,
+  DECLARED_CHANGE_CONTROLS,
+  DECLARED_CONTROLS,
+} from '../assets/js/analytics/controls.js';
+
+import {
   EVENTS,
   FEATURES,
   GA4_CUSTOM_DEFINITIONS,
@@ -27,10 +35,10 @@ import {
 } from '../assets/js/analytics/schema.js';
 import { ANALYSIS_MODES } from '../assets/js/app/analysis/options/analysis-modes.js';
 import { DATA_LOAD_METHODS } from '../assets/js/app/data-load-methods.js';
+import { runHeadScript } from './helpers/head-script.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const JS_ROOT = path.join(ROOT, 'assets', 'js');
-const read = relative => readFile(path.join(ROOT, relative), 'utf8');
 const SNAKE_CASE = /^[a-z][a-z0-9_]*$/;
 
 /** Values a real session could produce and that must never be accepted. */
@@ -226,100 +234,128 @@ test('every load method is reachable from a current load path', async () => {
   }
 });
 
-test('the schema covers every call site, and every declared event has one', async () => {
-  const modules = await listModules(JS_ROOT);
+test('only the bootstrap, the code-load watch and the tracker call gtag', async () => {
+  // A rule over the whole tree: everything else reaches analytics through the tracker, which validates it.
   const gtagCallers = [];
-  for (const file of modules) {
-    const source = await readFile(file, 'utf8');
-    if (/\bwindow\.gtag\(/.test(source)) gtagCallers.push(path.relative(JS_ROOT, file));
+  for (const file of await listModules(JS_ROOT)) {
+    if (/\bwindow\.gtag\(/.test(await readFile(file, 'utf8'))) gtagCallers.push(path.relative(JS_ROOT, file));
   }
-  // The bootstrap configures, the code-load watch reports the one failure the
-  // module graph cannot, and the tracker delivers everything else.
   assert.deepEqual(gtagCallers.sort(), [
     path.join('analytics', 'tracker.js'),
     path.join('app', 'ui', 'core', 'code-load-watch.js'),
     path.join('app', 'ui', 'core', 'ga-init.js'),
   ].sort());
+});
 
-  const tracker = await read('assets/js/analytics/tracker.js');
-  const sent = [...tracker.matchAll(/\bsend\('([a-z_]+)'/g)].map(match => match[1]);
-  const watch = await read('assets/js/app/ui/core/code-load-watch.js');
-  const watched = [...watch.matchAll(/gtag\('event', '([a-z_]+)'/g)].map(match => match[1]);
-  assert.deepEqual(
-    [...new Set([...sent, ...watched])].sort(),
-    Object.keys(EVENTS).sort()
-  );
-
-  // Every feature tuple the tracker maps a control to is declared, and every
-  // declared feature and variant is reachable from some control.
-  // A variant read from the control (`el.value`, or the representation
-  // picker's option group, `dimension`) is admitted only after the tracker
-  // checks it against FEATURES, so it reaches every declared value.
-  const tuples = [...tracker.matchAll(/\['([a-z_]+)'(?:, (?:'([a-z0-9_]+)'|`layout_\$\{el\.value\}`|el\.value|dimension|smokeSupported === false \? 'smoke_unsupported' : 'smoke'))?\]/g)];
-  const reachable = new Set();
-  for (const [text, feature, variant] of tuples) {
-    assert.ok(Object.hasOwn(FEATURES, feature), text);
-    if (variant !== undefined) {
-      assert.ok(FEATURES[feature]?.includes(variant), text);
-      reachable.add(`${feature}:${variant}`);
-    } else if (/el\.value|layout_|smoke_unsupported|, dimension\]/.test(text)) {
-      if (text.endsWith(', dimension]')) {
-        assert.match(
-          tracker,
-          new RegExp(`FEATURES\\.${feature}\\.includes\\(dimension\\) \\? \\['${feature}', dimension\\]`),
-          `${text} must be guarded by its declared variants`
-        );
-      }
-      for (const value of FEATURES[feature]) reachable.add(`${feature}:${value}`);
-    } else {
-      assert.equal(FEATURES[feature], null, text);
-      reachable.add(`${feature}:`);
-    }
-  }
-  for (const [feature, variants] of Object.entries(FEATURES)) {
-    for (const variant of variants ?? ['']) {
-      assert.ok(reachable.has(`${feature}:${variant}`), `${feature}:${variant}`);
-    }
-  }
-
-  // Every control the tracker listens for exists: element ids in the page or
-  // built with that literal id, the header of an analysis's row (the
-  // accordion draws `analysis-header-<mode id>` for every analysis of its
-  // registry, `tests/browser/analysis-controls-accessibility.spec.mjs`),
-  // declared attributes set by their owners.
-  const html = await read('index.html');
-  const generated = (await Promise.all(modules.map(file => readFile(file, 'utf8')))).join('\n');
-  const block = name => {
-    const start = tracker.indexOf(`const ${name} = Object.freeze({`);
-    assert.ok(start >= 0, name);
-    const body = tracker.slice(start, tracker.indexOf('\n});', start));
-    return [...body.matchAll(/^ {2}'([^']+)':/gm)].map(match => match[1]);
+/**
+ * A production page's tracker (a module instance of its own, `instance`),
+ * driven through its entry points: what reached `gtag`, and every schema
+ * violation it dropped.
+ */
+async function productionTracker(instance) {
+  const calls = [];
+  const violations = [];
+  const listeners = new Map();
+  globalThis.window = {
+    cellucidAnalyticsEnabled: true,
+    location: { href: 'https://www.cellucid.com/', search: '' },
+    innerWidth: 1440,
+    matchMedia: () => ({ matches: false }),
+    gtag: (...call) => calls.push(call),
   };
-  const ids = [...block('CLICK_CONTROLS'), ...block('CHANGE_CONTROLS')];
-  assert.ok(ids.length > 20);
-  for (const id of ids) {
-    const present =
-      html.includes(`id="${id}"`) ||
-      generated.includes(`id: '${id}'`) ||
-      ANALYSIS_MODES.some(mode => id === `analysis-header-${mode.id}`);
-    assert.ok(present, `tracked control #${id} does not exist`);
+  globalThis.document = {
+    addEventListener: (type, handler) => listeners.set(type, handler),
+    querySelectorAll: () => [],
+  };
+  const warn = console.warn;
+  console.warn = (...message) => violations.push(message.join(' '));
+  const tracker = await import(`../assets/js/analytics/tracker.js?${instance}`);
+  tracker.initAnalytics();
+  const restore = () => {
+    console.warn = warn;
+    delete globalThis.window;
+    delete globalThis.document;
+  };
+  return {
+    tracker, calls, violations, restore,
+    click: target => listeners.get('click')({ isTrusted: true, target }),
+    change: target => listeners.get('change')({ isTrusted: true, target }),
+  };
+}
+
+/** A stand-in element: an id, a dataset and whatever else the test gives it. */
+function element({ id = '', dataset = {}, parentElement = null, ...rest } = {}) {
+  return { id, dataset, parentElement, ...rest };
+}
+
+/** Every value a change control could hold, for each of the controls `CHANGE_CONTROLS` names. */
+function changeTargets(id) {
+  const values = ['points', 'smoke', 'grid', 'single', ...FEATURES.navigation_mode, 'not-a-value'];
+  const dimensions = [...FEATURES.dimension, '9'];
+  return [
+    ...[true, false].map(checked => element({ id, checked })),
+    ...values.map(value => element({ id, value })),
+    ...dimensions.map(dimension => element({ id, selectedOptions: [{ parentElement: { label: `${dimension}D` } }] })),
+  ];
+}
+
+test('every declared event is sent on some path, and every declared feature and variant counted from some control', async () => {
+  const sent = new Set();
+  const counted = new Set();
+  // Smoke support is probed when the viewer first runs: a run that probed none, and one whose GPU has none.
+  for (const probed of [false, true]) {
+    const page = await productionTracker(`coverage-${probed}`);
+    try {
+      const { tracker } = page;
+      if (probed) tracker.trackAppReady({ viewer: { getGLContext: () => null }, hasDataset: true });
+      tracker.trackStartupFailure({ phase: 'catalog', error: new TypeError('Failed to fetch') });
+      tracker.trackDataLoad({ loadMethod: 'dataset-dropdown', sourceType: 'local-demo', outcome: 'success', durationMs: 5, metadata: null, stateStatus: 'ready' });
+      tracker.trackWebVital('LCP', 1200, { navigationType: 'navigate', sourceType: null });
+      for (const id of Object.keys(CLICK_CONTROLS)) page.click(element({ parentElement: element({ id }) }));
+      for (const analyticsId of Object.keys(DECLARED_CONTROLS)) page.click(element({ dataset: { analyticsId } }));
+      for (const communityAnnotationAction of Object.keys(ANNOTATION_ACTIONS)) page.click(element({ dataset: { communityAnnotationAction } }));
+      for (const id of Object.keys(CHANGE_CONTROLS)) for (const target of changeTargets(id)) page.change(target);
+      for (const analyticsId of Object.keys(DECLARED_CHANGE_CONTROLS)) page.change(element({ dataset: { analyticsId } }));
+      assert.deepEqual(page.violations, []);
+      for (const [command, name, params] of page.calls) {
+        if (command !== 'event') continue;
+        sent.add(name);
+        if (name === 'feature_used') counted.add(`${params.feature}:${params.variant ?? ''}`);
+      }
+    } finally {
+      page.restore();
+    }
   }
-  for (const declared of block('DECLARED_CONTROLS')) {
-    assert.ok(
-      generated.includes(`dataset.analyticsId = '${declared}'`),
-      `no control declares data-analytics-id ${declared}`
-    );
-  }
-  for (const action of block('ANNOTATION_ACTIONS')) {
-    assert.ok(
-      generated.includes(`'data-community-annotation-action': '${action}'`),
-      `no control declares annotation action ${action}`
-    );
-  }
+  // The code-load watch sends the one failure the module graph cannot (held below).
+  sent.add('startup_failure');
+  assert.deepEqual([...sent].sort(), Object.keys(EVENTS).sort());
+  const declared = Object.entries(FEATURES).flatMap(([feature, variants]) => (variants ?? ['']).map(variant => `${feature}:${variant}`));
+  assert.deepEqual([...counted].sort(), declared.sort());
+});
+
+test('every control analytics counts is one the page or a module of the app makes', async () => {
+  // A rule over the whole tree: each id and attribute value the controls name is written where an element is
+  // made, in the page's markup or a module's (an analysis's header is its accordion's, one per analysis).
+  const html = await readFile(path.join(ROOT, 'index.html'), 'utf8');
+  const modules = (await Promise.all((await listModules(JS_ROOT))
+    .filter(file => path.dirname(file) !== path.join(JS_ROOT, 'analytics'))
+    .map(file => readFile(file, 'utf8')))).join('\n');
+  const made = {
+    id: id => html.includes(`id="${id}"`) || modules.includes(`id: '${id}'`) || modules.includes(`.id = '${id}'`)
+      || ANALYSIS_MODES.some(mode => id === `analysis-header-${mode.id}`),
+    analyticsId: value => modules.includes(`analyticsId = '${value}'`) || modules.includes(`analyticsId: '${value}'`),
+    action: value => modules.includes(`'data-community-annotation-action': '${value}'`),
+  };
+  const missing = [
+    ...[...Object.keys(CLICK_CONTROLS), ...Object.keys(CHANGE_CONTROLS)].filter(id => !made.id(id)).map(id => `#${id}`),
+    ...[...Object.keys(DECLARED_CONTROLS), ...Object.keys(DECLARED_CHANGE_CONTROLS)].filter(value => !made.analyticsId(value))
+      .map(value => `data-analytics-id ${value}`),
+    ...Object.keys(ANNOTATION_ACTIONS).filter(value => !made.action(value)).map(value => `data-community-annotation-action ${value}`),
+  ];
+  assert.deepEqual(missing, []);
 });
 
 test('the code-load watch reports one schema-valid failure, only on production', async () => {
-  const source = await read('assets/js/app/ui/core/code-load-watch.js');
   // `failure` is how the graph fails, as the boot script hands it over
   // (`cellucid-code-load-failed`): a file that did not download (a fetch
   // TypeError), or code that did not run (a link SyntaxError).
@@ -327,7 +363,7 @@ test('the code-load watch reports one schema-valid failure, only on production',
     const calls = [];
     let listener = null;
     const root = { dataset: {} };
-    const context = vm.createContext({
+    const context = runHeadScript('app/ui/core/code-load-watch.js', {
       URL,
       URLSearchParams,
       // The build check after a failure finds no connection here.
@@ -348,7 +384,6 @@ test('the code-load watch reports one schema-valid failure, only on production',
         addEventListener: (type, handler) => { if (type === 'cellucid-code-load-failed') listener = handler; },
       },
     });
-    vm.runInContext(source, context);
     const error = vm.runInContext(
       failure === 'download'
         ? "new TypeError('Failed to fetch dynamically imported module: https://www.cellucid.com/assets/page/main.ABCDEFGH.js')"

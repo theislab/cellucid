@@ -8,10 +8,16 @@
  * offered); clusters run with Show when done on color the view in focus.
  *
  * Only an engine with the real dataset can show it: the workers at work,
- * the frames of the page meanwhile, the line moving. It is no part of the
- * smoke specs or of a hosted runner's suite: it runs at the end of a wave
- * with nothing else heavy beside it, and skips where the datasets
- * repository is not beside the checkout (`CELLUCID_DATASETS_ROOT`).
+ * the frames of the page meanwhile, the line moving. Its bars are of
+ * frames at Suo's size on this machine, so its tests are in the alone set
+ * only (`BROWSER_ALONE_TAG`: `CELLUCID_BROWSER_SET=alone`, with nothing else
+ * running), and it skips where the datasets repository is not beside the
+ * checkout (`CELLUCID_DATASETS_ROOT`).
+ *
+ * A QC metrics result of every cell opens its diagnostics as a person opens
+ * them (the distributions, another metric, then a point a cell) with no
+ * task of the page's thread over a frame, and a result landing beside the
+ * open details draws none of them again.
  *
  * What a person feels is held: each thing done while the layout runs is
  * answered by frames no longer than `ACTION_FRAME_MS`, and none of it
@@ -50,6 +56,7 @@ import { DEPLOYED_APP_ORIGIN } from './helpers/origins.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
 import { browserLaunchOptions, requireHardwareRenderer } from '../../scripts/lib/browser-launch.mjs';
+import { BROWSER_ALONE_TAG } from '../../scripts/test-suites.mjs';
 
 const CELLS = 561_947;
 /** What the frames of the walk's own looks are counted under: its pictures, and a button's name read by the test. */
@@ -83,22 +90,33 @@ const shownNow = page => page.evaluate(() => ({
   field: window._cellucidState.getActiveField?.()?.key ?? null,
 }));
 
-test('with a UMAP of Suo under way the page answers, a second method waits and is cancelled, and the results land as asked', async ({ page, context }, testInfo) => {
+/**
+ * Suo opened as a person's browser opens it, every cell of it, at rest, its panels open; answers what draws it.
+ *
+ * @param {import('@playwright/test').Page} page
+ * @param {import('@playwright/test').BrowserContext} context
+ * @param {string} catalog - The datasets' host
+ */
+async function openSuo(page, context, catalog) {
+  await serveIsolated(context, true);
+  await page.goto(`${DEPLOYED_APP_ORIGIN}/?sampleCatalog=${encodeURIComponent(catalog)}&dataset=suo`, { waitUntil: 'domcontentloaded' });
+  const renderer = await requireHardwareRenderer(page);
+  await dismissWelcome(page);
+  await expect.poll(() => page.evaluate(() => window._cellucidState?.pointCount ?? 0), { timeout: 240_000 }).toBeGreaterThan(0);
+  await whenActionsDone(page);
+  if (await page.evaluate(() => window._cellucidState.pointCount) !== CELLS) await act(page, 'cells.open', { mode: 'all' });
+  await expect.poll(() => page.evaluate(() => window._cellucidState.pointCount), { timeout: 240_000 }).toBe(CELLS);
+  await whenActionsDone(page);
+  await waitForPageAtRest(page);
+  await openCollapsedPanels(page);
+  return renderer;
+}
+
+test('with a UMAP of Suo under way the page answers, a second method waits and is cancelled, and the results land as asked', { tag: BROWSER_ALONE_TAG }, async ({ page, context }, testInfo) => {
   test.setTimeout(14 * 60_000);
   const server = await serveDatasets();
   try {
-    await serveIsolated(context, true);
-    const catalog = `http://127.0.0.1:${server.address().port}/`;
-    await page.goto(`${DEPLOYED_APP_ORIGIN}/?sampleCatalog=${encodeURIComponent(catalog)}&dataset=suo`, { waitUntil: 'domcontentloaded' });
-    const renderer = await requireHardwareRenderer(page);
-    await dismissWelcome(page);
-    await expect.poll(() => page.evaluate(() => window._cellucidState?.pointCount ?? 0), { timeout: 240_000 }).toBeGreaterThan(0);
-    await whenActionsDone(page);
-    if (await page.evaluate(() => window._cellucidState.pointCount) !== CELLS) await act(page, 'cells.open', { mode: 'all' });
-    await expect.poll(() => page.evaluate(() => window._cellucidState.pointCount), { timeout: 240_000 }).toBe(CELLS);
-    await whenActionsDone(page);
-    await waitForPageAtRest(page);
-    await openCollapsedPanels(page);
+    const renderer = await openSuo(page, context, `http://127.0.0.1:${server.address().port}/`);
 
     const panel = page.locator('#page-analysis-section');
     await panel.scrollIntoViewIfNeeded();
@@ -310,6 +328,89 @@ test('with a UMAP of Suo under way the page answers, a second method waits and i
     expect((await shownNow(page)).layout).toBe(before.layout);
     await header('computed').click();
     await look(page, testInfo, 'suo-two-results', 'computed');
+  } finally {
+    server.close();
+  }
+});
+
+test('a QC metrics result of every Suo cell opens its diagnostics, draws each and changes its picks within a frame, and a result landing beside it draws none of it again', { tag: BROWSER_ALONE_TAG }, async ({ page, context }) => {
+  test.setTimeout(10 * 60_000);
+  const server = await serveDatasets();
+  try {
+    const renderer = await openSuo(page, context, `http://127.0.0.1:${server.address().port}/`);
+    const qc = await act(page, 'compute.qc-metrics', {});
+    expect(qc.refused, qc.refused).toBeUndefined();
+    await page.evaluate(() => window._cellucidCompute.queue.whenIdle());
+    await whenActionsDone(page);
+    // Its name: Suo stores QC metrics of its own, so the result's keys are numbered (`obs/total_counts_2`).
+    const name = await page.evaluate(() => window._cellucidCompute.results().find(each => each.method === 'qc-metrics').result);
+    const panel = page.locator('#page-analysis-section');
+    await panel.locator('#analysis-header-computed').click();
+    const row = panel.locator(`.compute-result[data-result="${name}"]`);
+    await expect(row).toBeVisible();
+    const plot = row.locator('.compute-diagnostic-plot');
+    /** The preview drawn: Plotly's figure committed in it, and for points their image painted. */
+    const drawn = async points => {
+      await expect(plot.locator('.js-plotly-plot .main-svg').first()).toBeVisible({ timeout: 120_000 });
+      if (points) {
+        await expect.poll(() => plot.evaluate(host => host.querySelector('image.cellucid-points')?.getAttribute('xlink:href')?.startsWith('data:image/png') ?? false), { timeout: 120_000 }).toBe(true);
+      }
+      await expect(row.locator('.compute-diagnostic-plot[aria-busy="true"], .analysis-preview-container[aria-busy="true"]')).toHaveCount(0);
+      await waitForPageAtRest(page);
+    };
+    // The first plot of a page loads the plotting library and sets it up once, whatever it draws: that is the
+    // library's cost, not the diagnostic's. The details are opened once for it and closed again.
+    const header = row.locator('.compute-result-header');
+    await header.click();
+    await drawn(false);
+    await header.click();
+    await expect(plot).toHaveCount(0);
+    await waitForPageAtRest(page);
+    // Every task of the page's thread longer than a frame, from here on. The page is driven by its controls' names
+    // in CSS, so the test's own look-ups (an accessible name computed over the sidebar) add no task of their own.
+    await page.evaluate(() => {
+      window.__longTasks = [];
+      window.__longTaskObserver = new PerformanceObserver(list => {
+        for (const entry of list.getEntries()) window.__longTasks.push({ at: window.__doing, ms: Math.round(entry.duration) });
+      });
+      window.__longTaskObserver.observe({ type: 'longtask', buffered: false });
+    });
+    const doing = what => page.evaluate(now => { window.__doing = now; }, what);
+
+    await doing('opening its details: the distributions of every cell');
+    await header.click();
+    await drawn(false);
+    await doing('choosing another metric');
+    // The second metric, its key numbered as the result's are.
+    await row.locator('select[name="compute-diagnostic-metric"]').selectOption({ index: 1 });
+    await drawn(false);
+    await doing('choosing total counts against genes: a point a cell');
+    await row.locator('select[name="compute-diagnostic-plot"]').selectOption('counts-genes-mt');
+    await drawn(true);
+    // The row and its plot as drawn, marked: a result landing beside them leaves both as they are.
+    await page.evaluate(result => {
+      const item = document.querySelector(`.compute-result[data-result="${result}"]`);
+      item.__kept = true;
+      item.querySelector('.compute-diagnostic-plot .js-plotly-plot').__kept = true;
+    }, name);
+    await doing('QC flags landing beside the open details');
+    const flags = await act(page, 'compute.qc-flags', {});
+    expect(flags.refused, flags.refused).toBeUndefined();
+    await page.evaluate(() => window._cellucidCompute.queue.whenIdle());
+    await whenActionsDone(page);
+    await expect(panel.locator('.compute-result')).toHaveCount(2);
+    await waitForPageAtRest(page);
+    const kept = await page.evaluate(result => {
+      const item = document.querySelector(`.compute-result[data-result="${result}"]`);
+      return { row: item.__kept === true, plot: item.querySelector('.compute-diagnostic-plot .js-plotly-plot')?.__kept === true };
+    }, name);
+    const tasks = await page.evaluate(() => {
+      window.__longTaskObserver.disconnect();
+      return window.__longTasks;
+    });
+    console.log(`[compute-never-blocking] QC diagnostics of ${CELLS} cells drawn by ${renderer}; load ${os.loadavg().map(load => load.toFixed(1)).join(' ')}; tasks over a frame: ${JSON.stringify(tasks)}`);
+    expect(kept, 'the open row and its plot are not drawn again when another result lands').toEqual({ row: true, plot: true });
+    expect(tasks.filter(task => task.ms > FRAME_BUDGET_MS), 'every task of the page while its diagnostics draw').toEqual([]);
   } finally {
     server.close();
   }

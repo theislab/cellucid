@@ -12,8 +12,8 @@
  * `data-state-serializer-skip` on the container element.
  */
 
-import { getNotificationCenter } from '../notification-center.js';
-import { setControlAvailability } from './core/control-availability.js';
+import { notices } from '../../utils/notices.js';
+import { setControlAvailability } from '../utils/control-availability.js';
 import { bindDropZone } from './components/drop-zone.js';
 import { StyleManager } from '../../utils/style-manager.js';
 import { rgbToCss } from '../../data/palettes.js';
@@ -44,7 +44,7 @@ import { ActionRefused } from '../actions/dispatcher.js';
 import { requireNewCategoryLabel, requireNewName } from '../actions/targets/fields.js';
 import { failureDetails, sayFailure } from '../../utils/errors.js';
 import { isHexColor } from '../../utils/hex-color.js';
-import { openADatasetTo } from './no-dataset.js';
+import { openADatasetTo } from '../../words/no-dataset.js';
 
 const DROP_MIME = 'application/x-highlight-page';
 
@@ -1410,7 +1410,7 @@ export class CategoryBuilder {
       );
     }
     // The one field-name rule, in the words the action refuses with
-    // (`requireNewName`: the writers' rule, `StateValidator.validateFieldKey`).
+    // (`requireNewName`: the writers' rule, `data/field-key.js` `validateFieldKey`).
     try {
       requireNewName(this._state, FieldSource.OBS, fieldName);
     } catch (error) {
@@ -1577,7 +1577,7 @@ export class CategoryBuilder {
 
   _handleConfirm() {
     this._assertInitialized();
-    const notifications = getNotificationCenter();
+    const notifications = notices;
     const notifyId = notifications.loading('Creating the field…', { category: 'data' });
     let params;
     try {

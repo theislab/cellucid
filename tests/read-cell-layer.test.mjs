@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { NEUTRAL_GRAY_UINT8 } from '../assets/js/app/state/core/constants.js';
+import { NEUTRAL_GRAY_UINT8 } from '../assets/js/rendering/neutral-gray.js';
 import { BENEATH_ALPHA_BYTE, UNREAD_ALPHA_BYTE, colorLayersOf } from '../assets/js/rendering/alpha-visibility.js';
 import {
   READ_CELLS_COVERED_FRACTION,

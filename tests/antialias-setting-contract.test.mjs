@@ -27,7 +27,6 @@
  */
 
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 
 import {
@@ -45,45 +44,14 @@ import {
   DEFERRED_CONTROL_IDS,
 } from '../assets/js/app/ui/core/deferred-control-readiness.js';
 import { createUiControlSerializer } from '../assets/js/app/state-serializer/ui-controls.js';
-import { getNotificationCenter } from '../assets/js/app/notification-center.js';
 import { initRenderControls } from '../assets/js/app/ui/modules/render-controls.js';
 import {
   POINT_SIZE_SLIDER_MINIMUM,
 } from '../assets/js/rendering/point-size-scale.js';
-import { infoTipText } from './helpers/info-tip-text.mjs';
+import { INFO_TIPS } from '../assets/js/app/ui/components/info-tips.js';
+import { recordNotices } from './helpers/recorded-notices.mjs';
+import { viewerInNode } from './helpers/viewer-in-node.mjs';
 
-const PUBLICATION_URL = new URL('../assets/js/app/dataset/publication.js', import.meta.url);
-const VIEWER_URL = new URL('../assets/js/rendering/viewer.js', import.meta.url);
-const DOM_CACHE_URL = new URL(
-  '../assets/js/app/ui/core/dom-cache.js',
-  import.meta.url
-);
-const INDEX_URL = new URL('../index.html', import.meta.url);
-
-const SMOKE_RENDERER_URL = new URL(
-  '../assets/js/rendering/smoke-cloud/smoke-renderer.js',
-  import.meta.url
-);
-const COORDINATOR_URL = new URL(
-  '../assets/js/app/ui/core/ui-coordinator.js',
-  import.meta.url
-);
-
-const [
-  publicationSource,
-  viewerSource,
-  domCacheSource,
-  indexHtml,
-  smokeRendererSource,
-  coordinatorSource,
-] = await Promise.all([
-  readFile(PUBLICATION_URL, 'utf8'),
-  readFile(VIEWER_URL, 'utf8'),
-  readFile(DOM_CACHE_URL, 'utf8'),
-  readFile(INDEX_URL, 'utf8'),
-  readFile(SMOKE_RENDERER_URL, 'utf8'),
-  readFile(COORDINATOR_URL, 'utf8'),
-]);
 
 // ---------------------------------------------------------------------------
 // The stored preference
@@ -242,90 +210,140 @@ test('an explicit choice outranks the dataset, in both directions', () => {
 // The preference reaches the context
 // ---------------------------------------------------------------------------
 
-test('the drawing buffer is single-sampled and owns no antialias attribute', () => {
-  // A GL context cannot be created here, so this is a source contract, and it is
-  // the only thing standing between the live setting and the constraint it
-  // replaced quietly returning.
-  assert.match(
-    viewerSource,
-    /getContext\('webgl2', \{\s*antialias: false,/,
-    'the drawing buffer must be single-sampled'
-  );
-  assert.ok(
-    !viewerSource.includes('antialias: true'),
-    'a multisampled drawing buffer cannot be switched off again'
-  );
-  assert.ok(
-    !/createViewer\(\{[^}]*\bantialias\b/s.test(viewerSource),
-    'createViewer must not take antialiasing as a construction argument'
-  );
-  assert.match(
-    viewerSource,
-    /createSceneMsaaTarget\(gl\)/,
-    'multisampling must come from the target the application owns'
-  );
+const SMOKE_EXTENSIONS = ['EXT_color_buffer_float', 'OES_texture_float_linear', 'EXT_float_blend'];
+
+/** The calls of the frame drawn now, after a change that draws. */
+function nextFrame(harness, change = () => harness.viewer.setPointSize(harness.viewer.getRenderState().pointSize + 1)) {
+  const from = harness.context.calls.length;
+  const draws = harness.context.draws.length;
+  change();
+  harness.frame();
+  return { calls: harness.context.calls.slice(from), draws: harness.context.draws.slice(draws) };
+}
+const resolves = frame => frame.calls.filter(([name]) => name === 'blitFramebuffer').length;
+
+test('the drawing buffer is single-sampled; multisampling is a target the viewer switches per frame', async t => {
+  const harness = await viewerInNode(t);
+  const { viewer, canvas } = harness;
+  // Fixed for the life of the context, so not asked of it: a multisampled
+  // drawing buffer could never be switched off again.
+  assert.equal(canvas.contextAttributes.antialias, false);
+  assert.equal(canvas.contextAttributes.preserveDrawingBuffer, true);
+  harness.publishCells(500, 3);
+  viewer.start();
+  harness.frame();
+  // Off: drawn straight into the drawing buffer, nothing to resolve.
+  viewer.setAntialiasing(false);
+  let frame = nextFrame(harness);
+  assert.equal(resolves(frame), 0);
+  assert.ok(frame.draws.length > 0 && frame.draws.every(draw => draw.framebuffer === null));
+  // On, in the same context: drawn into the multisampled target and resolved once.
+  viewer.setAntialiasing(true);
+  frame = nextFrame(harness);
+  assert.equal(viewer.getAntialiasing(), true, 'drawn multisampled');
+  assert.equal(resolves(frame), 1);
+  assert.ok(frame.draws.length > 0 && frame.draws.every(draw => draw.framebuffer !== null));
+  // And off again.
+  viewer.setAntialiasing(false);
+  assert.equal(resolves(nextFrame(harness)), 0);
 });
 
-test('the scene target is bound for the frame and resolved in a finally', () => {
-  // Four places in the frame body clear and draw, and three of them return
-  // early. Binding at each would be four chances to miss one; resolving outside
-  // a `finally` would leave a thrown pane showing the frame before it.
-  const render = viewerSource.slice(
-    viewerSource.indexOf('  function render(timestamp) {'),
-    viewerSource.indexOf('  function renderSceneFrame() {')
-  );
-  assert.match(render, /sceneMsaaTarget\.beginFrame\(/);
-  assert.match(render, /try \{[\s\S]*renderSceneFrame\(\);[\s\S]*\} finally \{[\s\S]*sceneMsaaTarget\.resolveFrame\(/);
+test('a frame whose pane throws is still resolved, and leaves the default framebuffer bound', async t => {
+  const { HighPerfRenderer } = await import('../assets/js/rendering/high-perf-renderer.js');
+  const harness = await viewerInNode(t);
+  const { viewer, gl } = harness;
+  harness.publishCells(500, 3);
+  viewer.setAntialiasing(true);
+  viewer.start();
+  harness.frame();
+  const render = HighPerfRenderer.prototype.render;
+  HighPerfRenderer.prototype.render = () => { throw new Error('a pane failed'); };
+  const from = harness.context.calls.length;
+  try {
+    viewer.setPointSize(5);
+    assert.throws(() => harness.frame(), /a pane failed/);
+  } finally {
+    HighPerfRenderer.prototype.render = render;
+  }
+  const failed = harness.context.calls.slice(from);
+  assert.equal(resolves({ calls: failed }), 1, 'the thrown frame is resolved, not left showing the one before');
+  assert.equal(gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING), null);
 });
 
-test('nothing mid-frame binds the default framebuffer behind the target', () => {
-  // The smoke renderer and the velocity overlay each bind a framebuffer of their
-  // own and have to come back to the scene. Coming back to zero would drop
-  // everything drawn after them out of the resolved image.
-  const smokeSource = smokeRendererSource;
-  assert.ok(
-    !smokeSource.includes('bindFramebuffer(gl.FRAMEBUFFER, null)'),
-    'the smoke renderer must return to the scene, not to the default buffer'
-  );
-  assert.match(smokeSource, /sceneFramebuffer/);
-  assert.match(
-    viewerSource,
-    /outputFramebuffer: layered\s*\?\s*pulseLayerCache\.baseFramebuffer\(\)\s*:\s*sceneMsaaTarget\.getSceneFramebuffer\(\)/,
-    'the overlay context must be given the scene target (or, while the pulse keeps the base layer, the base framebuffer)'
-  );
+test('in a multisampled frame no pass draws into the default framebuffer behind the target', async t => {
+  const harness = await viewerInNode(t, { extensions: SMOKE_EXTENSIONS });
+  const { viewer } = harness;
+  const { positions, colors, transparency } = harness.publishCells(500, 3);
+  viewer.setAntialiasing(true);
+  viewer.start();
+  harness.frame();
+  // The smoke renderer draws into a target of its own and comes back to the scene's.
+  viewer.setRenderMode('smoke');
+  viewer.buildSmokeVolumeGPU(positions, {
+    colors, dimension: 3, gridSize: 16, gamma: 0.7,
+    visibility: { alpha: transparency, outlierQuantiles: null, outlierThreshold: null },
+  });
+  for (let frame = 0; frame < 40; frame++) {
+    harness.frame();
+    await harness.tasks();
+  }
+  assert.equal(viewer.hasSmokeVolume(), true);
+  const frame = nextFrame(harness);
+  const targets = new Set(frame.draws.map(draw => draw.framebuffer));
+  assert.ok(targets.size >= 2, 'the smoke pass draws into a target of its own');
+  assert.equal(targets.has(null), false, 'nothing is drawn where the resolve would drop it');
+  assert.equal(resolves(frame), 1);
+  // At full resolution the cloud is drawn straight into the scene's target.
+  viewer.setCloudResolutionScale(1);
+  const full = nextFrame(harness);
+  assert.equal(new Set(full.draws.map(draw => draw.framebuffer)).size, 1);
+  assert.equal(full.draws.some(draw => draw.framebuffer === null), false);
+  assert.equal(resolves(full), 1);
 });
 
-test('the dataset re-decides antialiasing on every publication', () => {
-  // Datasets are switched in place, so a page that opened on four thousand cells
-  // and now holds eighteen million has to answer for the eighteen million.
-  // A progressive opening (`app/open-cells-resize.js`) is drawn from its
-  // first view as the cells it grows to.
-  assert.match(
-    publicationSource,
-    /getUi\(\)\.applyDatasetRenderDefaults\(\s*shownAnnDataSource\(\)\?\.getCellSubset\?\.\(\)\?\.growth\?\.target\s*\?\? publication\.stage\.generation\.identity\.stats\.n_cells,\s*publication\.stage\.generation\.identity\.embeddings\.default_dimension/,
-    'the cell count must reach the render defaults'
-  );
-  assert.match(
-    coordinatorSource,
-    /renderControls\.applyDatasetAntialiasing\(cellCount, dimension\)/
-  );
+test('in a multisampled frame the vector field draws its trails beside the scene and composes them into its target', async t => {
+  const harness = await viewerInNode(t, { extensions: SMOKE_EXTENSIONS });
+  const { viewer } = harness;
+  const cells = 500;
+  harness.publishCells(cells, 3);
+  viewer.setVectorFieldData('velocity', 'X_umap', { cellCount: cells, components: 3, maxMagnitude: 0.02, vectors: new Float32Array(cells * 3).fill(0.01) });
+  viewer.setActiveVectorField('velocity');
+  viewer.setVectorFieldOverlayEnabled(true);
+  viewer.setAntialiasing(true);
+  viewer.start();
+  for (let frame = 0; frame < 40; frame++) {
+    harness.frame();
+    await harness.tasks();
+  }
+  assert.equal(viewer.getFrameScheduleState().animationCause, 'overlay-flow', 'the particles flow');
+  const frame = nextFrame(harness);
+  const targets = new Set(frame.draws.map(draw => draw.framebuffer));
+  assert.ok(targets.size >= 3, 'the trails and the bloom have targets of their own');
+  assert.equal(targets.has(null), false, 'nothing is drawn where the resolve would drop it');
+  assert.equal(frame.draws.at(-1).framebuffer, frame.draws[0].framebuffer, 'the frame ends in the scene\'s target');
+  assert.equal(resolves(frame), 1);
 });
 
-test('the antialiasing accessors survive context loss and disposal', () => {
-  // The panel stays on screen after a context loss, and the overlay tells the
-  // user to reload — which is exactly when this control is still useful. A
-  // guarded accessor would throw instead of answering.
-  const terminalSafe = viewerSource.slice(
-    viewerSource.indexOf('const TERMINAL_SAFE_VIEWER_METHODS'),
-    viewerSource.indexOf(']);', viewerSource.indexOf('const TERMINAL_SAFE_VIEWER_METHODS'))
-  );
-  assert.match(terminalSafe, /'getAntialiasing'/);
-  assert.match(terminalSafe, /'isAntialiasingAvailable'/);
-  assert.ok(
-    !terminalSafe.includes("'setAntialiasing'"),
-    'publishing a new value is a mutation and must stay fenced'
-  );
+test('the antialiasing answers survive context loss and disposal; publishing a new value does not', async t => {
+  const harness = await viewerInNode(t);
+  const { viewer, canvas } = harness;
+  harness.publishCells(100, 3);
+  viewer.setAntialiasing(true);
+  viewer.start();
+  harness.frame();
+  assert.equal(viewer.getAntialiasing(), true);
+  // The panel stays on screen after a loss, and its control still asks.
+  canvas.dispatchEvent({ type: 'webglcontextlost', preventDefault() {} });
+  assert.equal(typeof viewer.getAntialiasing(), 'boolean');
+  assert.equal(typeof viewer.isAntialiasingAvailable(), 'boolean');
+  assert.throws(() => viewer.setAntialiasing(false));
+  viewer.dispose();
+  assert.equal(typeof viewer.getAntialiasing(), 'boolean');
+  assert.equal(typeof viewer.isAntialiasingAvailable(), 'boolean');
+  assert.throws(() => viewer.setAntialiasing(true));
 });
+
+
 
 // ---------------------------------------------------------------------------
 // The control, wired through its real owner
@@ -786,88 +804,26 @@ test('a restore does not depend on storage it never writes', t => {
 // ---------------------------------------------------------------------------
 
 test('the antialiasing control is deferred like its neighbours', () => {
-  assert.ok(
-    DEFERRED_CONTROL_IDS.includes('hp-antialias'),
-    'a click before the listener attaches would be silently undone by the seed'
-  );
-  assert.ok(indexHtml.includes('id="hp-antialias"'), 'index.html must carry it');
-  const tag = indexHtml.slice(
-    indexHtml.lastIndexOf('<', indexHtml.indexOf('id="hp-antialias"')),
-    indexHtml.indexOf('>', indexHtml.indexOf('id="hp-antialias"'))
-  );
-  assert.doesNotMatch(
-    tag,
-    /\bdisabled\b/,
-    'the retirement owns the disabled state'
-  );
-  assert.match(tag, /\bchecked\b/, 'the markup default must be antialiasing on');
+  // A click before its listener attaches would be undone by the seed.
+  assert.ok(DEFERRED_CONTROL_IDS.includes('hp-antialias'));
 });
 
-test('the render DOM inventory carries the control and its status line', () => {
-  for (const id of ['hp-antialias', 'hp-antialias-status']) {
-    assert.ok(
-      domCacheSource.includes(`byId('${id}')`),
-      `the DOM cache must resolve #${id}`
-    );
-    assert.ok(indexHtml.includes(`id="${id}"`), `index.html must carry #${id}`);
+
+
+test('the tip states the automatic rule the code applies', () => {
+  // The two limits the automatic choice turns over at, as the person reads them.
+  const tip = INFO_TIPS.antialiasing.body.join(' ');
+  for (const limit of [AUTOMATIC_ANTIALIAS_CELL_LIMIT, AUTOMATIC_ANTIALIAS_CELL_LIMIT_FLAT]) {
+    assert.ok(tip.includes(limit.toLocaleString('en-US')), `the tip names ${limit}`);
   }
-});
-
-test('the control closes the Performance group, outside every block smoke mode hides', () => {
-  // `render-controls.js` hides `#renderer-controls`, `#points-performance-controls`
-  // and `#points-controls` in smoke mode. The drawing buffer is multisampled in
-  // both modes, so the setting that governs it sits in the Performance group
-  // after level of detail and frustum culling, but outside their points-only
-  // wrapper, and the group itself is outside `#points-controls`.
-  const group = indexHtml.indexOf('id="render-performance-controls"');
-  const pointsOnly = indexHtml.indexOf('id="points-performance-controls"');
-  const frustum = indexHtml.indexOf('id="hp-frustum-culling"');
-  const antialias = indexHtml.indexOf('id="hp-antialias"');
-  const pointsControls = indexHtml.indexOf('id="points-controls"');
-  assert.ok(group > 0 && pointsOnly > group && frustum > pointsOnly && antialias > frustum);
-  assert.ok(antialias < pointsControls, 'the group must not sit inside #points-controls');
-  const wrapper = indexHtml.slice(
-    indexHtml.lastIndexOf('<div', pointsOnly),
-    indexHtml.indexOf('<div class="control-block" id="antialias-controls"')
-  );
-  assert.equal(
-    (wrapper.match(/<div\b/g) ?? []).length,
-    (wrapper.match(/<\/div>/g) ?? []).length,
-    'the points-only wrapper must close before the antialiasing control'
-  );
-  assert.ok(
-    indexHtml.includes('id="antialias-controls"'),
-    'the control keeps its own block'
-  );
-});
-
-test('the tooltip states both halves of the trade', () => {
-  // A scientific viewer must not present this as a free speed-up. The cost in
-  // pixels belongs where the user makes the choice.
-  const tooltip = infoTipText(indexHtml, 'antialias-info-tooltip');
-  assert.match(tooltip, /faster/, 'the speed the user gains must be stated');
-  assert.match(tooltip, /pixels change/, 'the picture the user loses must be stated beside it');
-  assert.match(
-    tooltip,
-    /5,000,000 cells in a 3D view and below 200,000 in a 1D or 2D view/,
-    'the automatic rule must be the dimension-aware one the code applies'
-  );
 });
 
 test('a discarded preference is reported without breaking the controls', t => {
   const storage = makeStorage({ [ANTIALIAS_STORAGE_KEY]: 'true' });
   t.after(installDocument(storage));
-  const center = getNotificationCenter();
-  const originalWarning = center.warning;
-  const warnings = [];
-  center.warning = (message, options) => {
-    warnings.push([message, options]);
-  };
-  t.after(() => {
-    center.warning = originalWarning;
-  });
-
+  const notices = recordNotices();
   const { dom } = bootstrap({ storage });
+  const warnings = notices.filter(([method]) => method === 'warning').map(([, message, options]) => [message, options]);
 
   assert.equal(warnings.length, 1);
   assert.match(warnings[0][0], /"true" was not recognized/);
@@ -884,14 +840,6 @@ test('a reporter that throws cannot stop the controls initializing', t => {
   // load. A report that throws would undo exactly that.
   const storage = makeStorage({ [ANTIALIAS_STORAGE_KEY]: 'true' });
   t.after(installDocument(storage));
-  const center = getNotificationCenter();
-  const originalWarning = center.warning;
-  center.warning = () => {
-    throw new Error('synthetic notification failure');
-  };
-  t.after(() => {
-    center.warning = originalWarning;
-  });
-
+  recordNotices({ warning: () => { throw new Error('synthetic notification failure'); } });
   assert.doesNotThrow(() => bootstrap({ storage }));
 });

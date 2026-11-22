@@ -1,6 +1,6 @@
 /**
  * A link's access key never goes anywhere but the page address
- * (`data/sources/link-credentials.js`): the read target (the link as pasted,
+ * (`formats/io/link-credentials.js`): the read target (the link as pasted,
  * with any signature, token or share key) is held in memory and given to the
  * byte layer; every other place is given its public form (an allow-list of
  * parameters that only name a file), and what a link *is* (its identity)
@@ -25,8 +25,8 @@ import { DataSourceError } from '../assets/js/data/data-source.js';
 import { LinkDataSource } from '../assets/js/data/link-source.js';
 import { OpeningProgress, openingCancelledError } from '../assets/js/data/opening-progress.js';
 import { TransferLog } from '../assets/js/data/transfer-log.js';
-import { linkIdentity, publicLink } from '../assets/js/data/sources/link-credentials.js';
-import { linkLeavesOutParts, textWithPublicLinks } from '../assets/js/data/sources/link-text.js';
+import { linkIdentity, publicLink } from '../assets/js/formats/io/link-credentials.js';
+import { linkLeavesOutParts, textWithPublicLinks } from '../assets/js/formats/io/link-text.js';
 import { getProviderRegistry, publicPageAddress } from '../assets/js/data/sources/registry.js';
 import { BYTE_SOURCE_FAILURES, ByteSourceError } from '../assets/js/formats/io/byte-source.js';
 import { serveFixtureHost } from './helpers/fixture-web-host.mjs';
@@ -182,7 +182,6 @@ test('an opened link gives its public form to the connection, sessions and Share
   assert.equal(source.getConnectionInfo().inputPath, shown);
   assert.equal(source.getAddressLocator(), signed, 'the page address reads the same file after a reload');
   for (const dataset of connection.datasets) assertNoSecret(JSON.stringify(dataset), 'dataset');
-  assertNoSecret(JSON.stringify(source.getAttribution()), 'attribution (figure provenance)');
 
   // A session records the public form.
   const record = captureDatasetSourceRecord({

@@ -17,6 +17,7 @@ import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
 import { clickSaveSession, clickLoadSession } from './helpers/session-buttons.mjs';
+import { expectPositionsOff, expectPositionsOn } from './helpers/positions.mjs';
 
 // No `dataset` parameter: the app opens on the catalog default sample.
 const APP_URL =
@@ -159,18 +160,15 @@ test('None leaves every dataset action unavailable or truthful, and a sample res
   await expect(page.locator('#dataset-name')).toHaveText('No dataset open');
   // The empty viewer says what it waits for.
   await expect(page.locator('.opening-overlay[data-state="empty"] .opening-title')).toHaveText('No dataset open');
+  // Not the empty view of a dataset with no embedding: the two states are never mixed.
+  await expect(page.locator('#empty-view')).toBeHidden();
   await openSections(page);
 
-  // Keep view, Figure export and Save act on cells: unavailable, with a reason.
+  // What needs the cells' positions (Keep view, Figure export, Select mode,
+  // the camera path) is off and says to open a dataset, never to compute an
+  // embedding; its actions are refused so. Save acts on cells: off, with a reason.
+  await expectPositionsOff(page, 'no-dataset');
   const keepView = page.locator('#split-keep-view-btn');
-  await expect(keepView).toBeDisabled();
-  await expect(keepView).toHaveAttribute('title', 'Open a dataset to keep views.');
-  const exportButton = page.locator('#figure-export-btn');
-  await expect(exportButton).toBeDisabled();
-  await expect(exportButton).toHaveAttribute(
-    'title',
-    'Open a dataset to export a figure.',
-  );
   const shareButton = page.locator('#history-share-btn');
   await expect(shareButton).toBeDisabled();
   await expect(shareButton).toHaveAttribute(
@@ -227,7 +225,8 @@ test('None leaves every dataset action unavailable or truthful, and a sample res
     annotation.locator('[data-community-annotation-action="github-connection"]'),
   ).toBeDisabled();
 
-  // Every highlight tool, with and without Select mode, over an empty plot.
+  // Every highlight tool over an empty plot; Select mode is off (above), so
+  // each is the Alt gesture.
   for (const tool of ['annotation', 'knn', 'proximity', 'lasso']) {
     await page.locator(`#highlight-mode-${tool}`).click();
     await selectAcrossCanvas(page);
@@ -237,13 +236,7 @@ test('None leaves every dataset action unavailable or truthful, and a sample res
     hasText: 'No dataset is open. Open one in Session › Open data to select cells by their neighbors.',
   })).not.toHaveCount(0);
   await expect(page.locator('.notification', { hasText: 'no neighbor graph' })).toHaveCount(0);
-  await page.locator('#highlight-select-mode').click();
-  await expect(page.locator('#highlight-select-mode')).toHaveAttribute(
-    'aria-checked',
-    'true',
-  );
-  await selectAcrossCanvas(page);
-  await page.locator('#highlight-select-mode').click();
+  await expect(page.locator('#highlight-select-mode')).toHaveAttribute('aria-checked', 'false');
 
   // The plot's keyboard shortcuts act on the camera and the empty runtime.
   await page.locator('#glcanvas').focus();
@@ -255,8 +248,7 @@ test('None leaves every dataset action unavailable or truthful, and a sample res
   await page.locator('#dataset-select').selectOption(SAMPLE_OPTION);
   await expect(page.locator('#dataset-name')).toHaveText(SAMPLE_NAME);
   await expect(page.locator('.opening-overlay')).toBeHidden();
-  await expect(keepView).toBeEnabled();
-  await expect(exportButton).toBeEnabled();
+  await expectPositionsOn(page);
   await expect(shareButton).toBeEnabled();
   await expect(
     annotation.locator('[data-community-annotation-action="github-connection"]'),

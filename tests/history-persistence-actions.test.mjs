@@ -39,7 +39,7 @@ async function page() {
   const removed = [];
   const serializer = {
     writeShare: ({ choice }) => writeSharedHistory({
-      snapshot: history.snapshot(), shown: history.shownHashes(), valueOf: hash => history.pool.get(hash), choice, header: HEADER,
+      snapshot: history.snapshot(), shown: history.shownHashes(), valueOf: hash => history.pool.get(hash), staleAt: history.staleAt, choice, header: HEADER,
       catalog, version: '0.9.7', newTrackerId: () => 't-00000000-0000-4000-8000-0000000000ff', now: 1,
     }),
   };

@@ -9,7 +9,8 @@
  *   them; a page never reads its own fragment.
  * - Each measure's readers follow a hold: the link the reader plans on
  *   (its requests still measured by the source's meter), the host's seed,
- *   the decoding rate, the opening cost, the index pass rates, the cores.
+ *   the decoding rate, the opening cost, the index pass rates, the cores,
+ *   the reader's time an entry of a pass.
  * - The measures are the app's: every one is read somewhere in the
  *   sources, none is pinned beside this module, and the cores a pool is
  *   sized by are read nowhere else.
@@ -32,6 +33,7 @@ import { plannedHostLink, pricingLink } from '../assets/js/data/host-link-memory
 import { decodingRate } from '../assets/js/data/anndata/progressive-open.js';
 import { PassRates, wholeIsCheaper } from '../assets/js/data/anndata/prefix-column-index.js';
 import { decodeWorkerCount } from '../assets/js/formats/io/decode-pool.js';
+import { passEntryNs, passIntakeNs } from '../assets/js/app/worker-pool/kernel-run.js';
 import { analysisWorkerCount } from '../assets/js/app/analysis/shared/performance-config.js';
 import { recordShownCells, resetShownCells, shownMsPerCell } from '../assets/js/data/opening-cost.js';
 import { DEVICE_DEFAULTS, deviceOf, machineOf } from './browser/helpers/device.mjs';
@@ -173,8 +175,8 @@ test('a worker\'s machine begins with what its starter handed it, before any of 
     const worker = new Worker(new URL(`data:text/javascript,${encodeURIComponent(source)}`), {
       workerData: {
         address: `https://app.example/assets/workers/reader.js${fragment}`,
-        machine: new URL('../assets/js/utils/machine.js', import.meta.url).href,
-        planner: new URL('../assets/js/data/anndata/progressive-open.js', import.meta.url).href,
+        machine: import.meta.resolve('../assets/js/utils/machine.js'),
+        planner: import.meta.resolve('../assets/js/data/anndata/progressive-open.js'),
       },
     });
     worker.once('message', message => {
@@ -256,7 +258,7 @@ test('a held link is planned on as held: what earlier visits and the page\'s dow
   assert.equal(remote.latencyMs, 2);
 });
 
-test('the decoding rate, the opening cost, the index pass rates and the cores follow a hold', t => {
+test('the decoding rate, the opening cost, the index pass rates, the cores and a pass\'s entry rate follow a hold', t => {
   releasing(t);
   holdMachine({ decodeBytesPerMs: 4321 });
   assert.equal(decodingRate(), 4321);
@@ -292,6 +294,20 @@ test('the decoding rate, the opening cost, the index pass rates and the cores fo
   assert.equal(reportedCores({ navigator: { hardwareConcurrency: 16 } }), 16);
   assert.equal(decodeWorkerCount(Infinity, { navigator: { hardwareConcurrency: 16 } }), 14);
   assert.equal(reportedCores({ navigator: {} }), null);
+
+  // What the reader spends on an entry of a pass: held, the passes' own measurement is not read.
+  holdMachine({ passEntryNs: 40 });
+  assert.equal(passEntryNs('cells'), 40);
+  assert.equal(passEntryNs('genes'), 40);
+  holdMachine({ passEntryNs: null });
+  assert.equal(passEntryNs('cells'), null, 'held at none measured');
+  assert.throws(() => holdMachine({ passEntryNs: 0 }), RangeError);
+  // And on a decoded byte a pass takes in.
+  holdMachine({ passIntakeNs: 1.5 });
+  assert.equal(passIntakeNs(), 1.5);
+  holdMachine({ passIntakeNs: null });
+  assert.equal(passIntakeNs(), null, 'held at none measured');
+  assert.throws(() => holdMachine({ passIntakeNs: -1 }), RangeError);
 });
 
 /** Every source file of the app (no vendored code, no generated bundle). */
@@ -351,7 +367,7 @@ test('the tests\' machines hold measures only, and the specs\' device holds ever
   assert.deepEqual(DEVICE_DEFAULTS.link, LINK_AT_REST, 'one link at rest in both suites');
   // A spec whose subject is a measurement leaves it measured; one about a slow link gives its link.
   const measuring = machineOf(deviceOf({ link: 'measured', decodeBytesPerMs: 'measured', openingMsPerCell: 'measured' }));
-  assert.deepEqual(Object.keys(measuring).sort(), ['cores', 'gangWorkers', 'indexPassMs', 'keptReadBytesPerMs', 'kernelNs', 'orderMadeMs']);
+  assert.deepEqual(Object.keys(measuring).sort(), ['cores', 'gangWorkers', 'indexPassMs', 'keptReadBytesPerMs', 'keptWriteBytesPerMs', 'kernelNs', 'orderMadeMs', 'passEntryNs', 'passIntakeNs']);
   holdMachine(machineOf(deviceOf({ link: { latencyMs: 200, bytesPerMs: 100 } })));
   assert.deepEqual(heldMachine().link, { latencyMs: 200, bytesPerMs: 100 });
   assert.throws(() => deviceOf({ decodeRate: 5 }), /Unknown device input/);

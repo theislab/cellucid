@@ -37,7 +37,7 @@ import {
   writable,
 } from './r-values.js';
 import { EntryCollector, SORT_BLOCK_ENTRIES } from './entries.js';
-import { allocateTypedArray, copyTypedArray } from '../../sparse-column-index.js';
+import { allocateTypedArray, copyTypedArray } from '../../../utils/large-arrays.js';
 import { throwIfAborted } from '../../../utils/abort.js';
 
 /**
@@ -78,7 +78,7 @@ export function describeMatrix(node) {
  * folder or HDF5 file, an HDF5Array seed's file), or null when it is not
  * such a matrix.
  */
-export function externalLocation(node, depth = 0) {
+function externalLocation(node, depth = 0) {
   if (node === null || node === undefined || node.kind !== 'S4' || depth > 16) return null;
   const pkg = packageOf(node);
   const className = classesOf(node)[0] ?? '';

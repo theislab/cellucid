@@ -78,7 +78,7 @@ const LEGEND_GAP = 16;
  * font: the length of its color bar, and the box a short category legend
  * sits in (120 px at 12 px; 25 mm at 7 pt, a print color bar's length). A
  * legend whose entries or title need more is as wide as they need. In ems, so
- * a figure set in print sizes (`utils/figure-size.js`) keeps the legend in
+ * a figure set in print sizes (`app/exports/figure/figure-size.js`) keeps the legend in
  * proportion to its text: a fixed 240 px (63 mm) left a single-column
  * figure's plot 15 mm wide.
  */
@@ -158,7 +158,7 @@ const GROWTH_EPSILON = 1e-6;
 
 /**
  * The title's font size: the one asked for. Text keeps the size it is set in
- * (a figure's points, `utils/figure-size.js`), so no floor raises it.
+ * (a figure's points, `app/exports/figure/figure-size.js`), so no floor raises it.
  */
 function titleFontOf(titleFontSizePx) {
   const size = Number(titleFontSizePx);
@@ -357,7 +357,7 @@ function sameVectorKey(left, right) {
  * @param {number} columns - The on-screen arrangement's columns
  * @returns {{ cols: number; rows: number }}
  */
-export function computeGridDims(count, columns) {
+function computeGridDims(count, columns) {
   if (!Number.isSafeInteger(count) || count < 1) {
     throw new RangeError('A grid figure arranges one or more panels.');
   }
@@ -981,7 +981,7 @@ export function computeGridFigureLayout({
  *
  * The payload's size is either a box (`width` × `height`, figure pixels: the
  * picture of a view) or a width the figure fills (`height: null`: the
- * Figure Export panel's physical width, `utils/figure-size.js`): the figure
+ * Figure Export panel's physical width, `app/exports/figure/figure-size.js`): the figure
  * is exactly `width` wide at its own height (`fillSingleViewWidth`, `fillGridWidth`).
  *
  * @param {any} payload - an export payload (`figure-export-contract.js`)

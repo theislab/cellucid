@@ -2,23 +2,32 @@
  * @fileoverview Each open cell's library size (its total count): the `t` of
  * the expression transform's normalization (`data/expression-transform.js`).
  *
- * A cell's total is of the whole cell, every gene of it:
+ * A cell's total is of the whole cell, every gene of it. Where it comes
+ * from is one rule (`totalsSourceOf`), the same for whatever cells the
+ * totals are taken over:
  *
- * - from the file when it records it. First the obs field the file names
- *   (`uns['cellucid']['totalCounts']`, written by `prepare()` /
- *   `cellucid_prepare()`: `over` says whether it is the total over all genes,
- *   over the source's gene panel or over the genes stored), then a continuous obs field named like a
- *   cell's total count (`candidates`, best-ranked first:
- *   `app/utils/field-roles.js` `librarySizeFields`), the first whose every
- *   value is a finite total of 0 or more. One obs column, no gene read;
+ * - from the file when it records it, for the matrix the data mapping maps.
+ *   First the obs field the file names (`uns['cellucid']['totalCounts']`,
+ *   written by `prepare()` / `cellucid_prepare()`: `over` says whether it is
+ *   the total over all genes, over the source's gene panel or over the genes
+ *   stored), then a continuous obs field named like a cell's total count
+ *   (`candidates`, best-ranked first: `app/utils/field-roles.js`
+ *   `librarySizeFields`), the first whose every value is a finite total of 0
+ *   or more. One obs column, no gene read;
  * - else one pass over the matrix: every gene of it read once, each cell's
- *   values summed (scanpy's `normalize_total` sums `X` the same way). The
- *   genes are read as their non-zero entries, a batch at a time: as many as
- *   half the `analysis` share holds at a gene's densest (8 bytes an entry
- *   of every cell read), the reads of a batch asked for at once so the
- *   fetch scheduler keeps the link as busy as it carries. Only the open
- *   cells genes are read for are summed (`readTo`, the gene sample's): a
- *   cell past them has no total (NaN).
+ *   values summed (scanpy's `normalize_total` sums `X` the same way) by the
+ *   matrix pass's per-cell sum (`numerics/pass/sums.js`: float64, ascending
+ *   gene), the additions every computation that sums a cell makes. The genes are
+ *   read as their non-zero entries, a batch at a time: as many as half the
+ *   `analysis` share holds at a gene's densest (8 bytes an entry of every
+ *   cell read), the reads of a batch asked for at once so the fetch
+ *   scheduler keeps the link as busy as it carries. Only the open cells
+ *   genes are read for are summed (`readTo`, the gene sample's): a cell past
+ *   them has no total (NaN).
+ *
+ * Each cell's factor (`numerics/expression-values.js` `cellFactor`) is made
+ * from the totals for a target sum when asked (`factorsOf`), and kept with
+ * them.
  *
  * The sizes are kept with what they are of (`holder`: the mapped matrix's
  * lineage, which the open cells grown or cut in place keep, or another
@@ -33,14 +42,15 @@
 
 import { SharedWorks, throwIfAborted } from '../utils/abort.js';
 import { formatCountOf } from '../utils/format-units.js';
+import { cellFactorsInto } from '../numerics/expression-values.js';
+import { firstAtOrAfter } from '../numerics/pass/blocks.js';
+import { addGeneToCells } from '../numerics/pass/sums.js';
 import { residencyBudgetBytes } from './memory-budget.js';
-import { cellFactors } from './expression-transform.js';
-import { allocateTypedArray } from './sparse-column-index.js';
+import { allocateTypedArray } from '../utils/large-arrays.js';
 
 /**
  * @typedef {Object} LibrarySizes
  * @property {Float64Array} totals - Each open cell's total (NaN: none)
- * @property {Float32Array} factors - Each open cell's factor `10⁴ / total` (`cellFactors`)
  * @property {string|null} field - The obs field they were read from, or null when summed over the matrix
  * @property {'all genes'|'source panel'|'stored genes'|null} over - What the obs field covers, as the file says; null when it does not say
  * @property {number} genes - The genes summed (0 from an obs field)
@@ -58,6 +68,52 @@ function keptOf(holder) {
     kept.set(holder, entry);
   }
   return entry;
+}
+
+/**
+ * @typedef {Readonly<{source: 'stored', key: string, over: 'all genes'|'source panel'|'stored genes'|null}>
+ *   | Readonly<{source: 'summed'}>} TotalsSource
+ */
+
+const SUMMED = Object.freeze({ source: 'summed' });
+
+/**
+ * The obs fields that may hold a matrix's cells' totals, in the order they
+ * are tried: the field the file names, then the fields named like a total
+ * (`candidates`), each once. None for a matrix the data mapping does not
+ * map: the file's record and a field's name describe the cells' totals of
+ * the matrix shown (`X`, or what the person mapped), and another matrix
+ * of the file (a counts layer beside a normalized `X`, `raw.X` beside a
+ * gene-filtered `X`) may have other totals than any of them, so its own are
+ * summed.
+ *
+ * @param {{mapped: boolean}} matrix - Whether it is the matrix the data mapping maps
+ * @param {{stored: {field: string, over: 'all genes'|'source panel'|'stored genes'}|null, candidates: string[]}} fields
+ * @returns {Array<{key: string, over: 'all genes'|'source panel'|'stored genes'|null}>}
+ */
+export function totalsFieldsOf(matrix, { stored, candidates }) {
+  if (matrix?.mapped !== true) return [];
+  const fields = stored === null ? [] : [{ key: stored.field, over: stored.over }];
+  for (const key of candidates) if (!fields.some(field => field.key === key)) fields.push({ key, over: null });
+  return fields;
+}
+
+/**
+ * Where a matrix's cells' totals come from: the first field of
+ * `totalsFieldsOf` that `holds` (each cell's value a finite total of 0 or
+ * more over the cells the totals are taken for: `totalsOfObsField`'s rule),
+ * else the sum of the matrix's genes.
+ *
+ * @param {{mapped: boolean}} matrix - Whether it is the matrix the data mapping maps
+ * @param {{stored: {field: string, over: 'all genes'|'source panel'|'stored genes'}|null, candidates: string[],
+ *   holds: (key: string) => boolean|Promise<boolean>}} options
+ * @returns {Promise<TotalsSource>}
+ */
+export async function totalsSourceOf(matrix, { stored, candidates, holds }) {
+  for (const { key, over } of totalsFieldsOf(matrix, { stored, candidates })) {
+    if (await holds(key)) return Object.freeze({ source: 'stored', key, over });
+  }
+  return SUMMED;
 }
 
 /**
@@ -80,45 +136,23 @@ export function totalsOfObsField(values, pointCount) {
 }
 
 /**
- * Add a gene's values to each cell's total, its cells `[0, readTo)` only.
+ * Add a gene's values to each cell's total, its cells `[0, readTo)` only:
+ * its entries, or a dense column through `cells` (`cells[p] = p`, at least
+ * `readTo` long). A value that is not finite (a cell a modality did not
+ * measure) adds nothing.
  *
  * @param {Float64Array} totals
  * @param {ArrayLike<number>|{length: number, indices: Uint32Array, values: ArrayLike<number>}} column
  * @param {number} readTo
+ * @param {() => Uint32Array} cells - The positions `0 … readTo - 1`, made once a pass
  */
-export function addColumnToTotals(totals, column, readTo) {
+function addColumnToTotals(totals, column, readTo, cells) {
   if (ArrayBuffer.isView(column) || Array.isArray(column)) {
-    const end = Math.min(readTo, column.length);
-    for (let cell = 0; cell < end; cell++) {
-      const value = column[cell];
-      // A cell a modality did not measure (NaN) adds nothing.
-      if (value !== 0 && Number.isFinite(value)) totals[cell] += value;
-    }
+    addGeneToCells(totals, null, cells(), column, 0, Math.min(readTo, column.length));
     return;
   }
   const { indices, values } = column;
-  for (let k = 0; k < indices.length; k++) {
-    const cell = indices[k];
-    if (cell >= readTo) break;
-    const value = values[k];
-    if (Number.isFinite(value)) totals[cell] += value;
-  }
-}
-
-/**
- * Add a block of genes read in some cells (`{pointers, cellIndex|positions,
- * values}`: position `p` is the `p`-th of those cells) to their totals.
- *
- * @param {Float64Array} totals - One a cell of the block
- * @param {{cellIndex?: ArrayLike<number>, positions?: ArrayLike<number>, values: ArrayLike<number>}} block
- */
-export function addBlockToTotals(totals, block) {
-  const positions = block.cellIndex ?? block.positions;
-  const { values } = block;
-  for (let k = 0; k < values.length; k++) {
-    const value = values[k];
-    if (Number.isFinite(value)) totals[positions[k]] += value;
-  }
+  addGeneToCells(totals, null, indices, values, 0, firstAtOrAfter(indices, 0, indices.length, readTo));
 }
 
 /** Bytes a gene's sparse entry holds at most: its cell (4) and its value (4). */
@@ -132,7 +166,7 @@ const ENTRY_BYTES = 8;
  * @param {number} [budgetBytes]
  * @returns {number}
  */
-export function genesPerBatch(cells, budgetBytes = residencyBudgetBytes('analysis')) {
+function genesPerBatch(cells, budgetBytes = residencyBudgetBytes('analysis')) {
   return Math.max(1, Math.floor(budgetBytes / 2 / Math.max(1, cells * ENTRY_BYTES)));
 }
 
@@ -149,7 +183,6 @@ function summedSource(genes, matrixLabel) {
 function finished({ totals, field, over, genes, readTo, matrixLabel }) {
   return Object.freeze({
     totals,
-    factors: cellFactors(totals),
     field,
     over,
     genes,
@@ -171,7 +204,8 @@ async function sumGenesInCells({ cells, geneCount, readGenesInCells, signal }) {
     for (let gene = first; gene < Math.min(geneCount, first + batch); gene++) genes.push(gene);
     const block = await readGenesInCells(genes, cells, signal);
     throwIfAborted(signal);
-    addBlockToTotals(totals, block);
+    // A block's entries in gene order, each at its cell's position.
+    addGeneToCells(totals, null, block.cellIndex ?? block.positions, block.values, 0, block.values.length);
   }
   return totals;
 }
@@ -187,6 +221,7 @@ function cellRange(from, to) {
  *
  * @param {Object} options
  * @param {object|Function} options.holder - What the sizes are of (kept with it)
+ * @param {boolean} options.mapped - Whether the matrix is the one the data mapping maps (`totalsFieldsOf`)
  * @param {number} options.pointCount - The open cells
  * @param {number} options.readTo - The open cells genes are read for
  * @param {string} options.matrixLabel - The matrix as results name it
@@ -204,9 +239,10 @@ function cellRange(from, to) {
  * @returns {Promise<LibrarySizes>}
  */
 export function cellLibrarySizes({
-  holder, pointCount, readTo, matrixLabel, stored = null, candidates, readObs, geneCount, readGene,
+  holder, mapped, pointCount, readTo, matrixLabel, stored = null, candidates, readObs, geneCount, readGene,
   readGenesInCells = null, signal = null,
 }) {
+  if (typeof mapped !== 'boolean') throw new TypeError('Library sizes say whether their matrix is the one mapped');
   if (holder === null || (typeof holder !== 'object' && typeof holder !== 'function')) {
     throw new TypeError('Library sizes are kept with the matrix they are of');
   }
@@ -216,27 +252,32 @@ export function cellLibrarySizes({
   const entry = keptOf(holder);
   return entry.works.run(JSON.stringify([pointCount, readTo]), async ({ signal: work }) => {
     const sizes = await computeSizes({
-      previous: entry.last, pointCount, readTo, matrixLabel, stored, candidates, readObs, geneCount, readGene, readGenesInCells, signal: work,
+      previous: entry.last, mapped, pointCount, readTo, matrixLabel, stored, candidates, readObs, geneCount, readGene, readGenesInCells, signal: work,
     });
     entry.last = sizes;
     return sizes;
   }, { signal });
 }
 
-async function computeSizes({ previous, pointCount, readTo, matrixLabel, stored, candidates, readObs, geneCount, readGene, readGenesInCells, signal }) {
-  // An obs field: the file's own record first, then a name ranked as a total.
-  const fields = [];
-  if (previous?.field != null) fields.push([previous.field, previous.over]);
-  if (stored !== null) fields.push([stored.field, stored.over]);
-  for (const key of candidates) fields.push([key, null]);
-  const tried = new Set();
+async function computeSizes({ previous, mapped, pointCount, readTo, matrixLabel, stored, candidates, readObs, geneCount, readGene, readGenesInCells, signal }) {
   if (previous === null || previous.field !== null) {
-    for (const [field, over] of fields) {
-      if (tried.has(field)) continue;
-      tried.add(field);
-      const totals = totalsOfObsField(await readObs(field, signal), pointCount);
-      throwIfAborted(signal);
-      if (totals !== null) return finished({ totals, field, over, genes: 0, readTo, matrixLabel });
+    // An obs field (`totalsSourceOf`), each read once; the field kept sizes
+    // came from first, so a matrix keeps its source while it holds.
+    /** @type {Map<string, Float64Array|null>} */
+    const read = new Map();
+    const holds = async key => {
+      if (!read.has(key)) {
+        read.set(key, totalsOfObsField(await readObs(key, signal), pointCount));
+        throwIfAborted(signal);
+      }
+      return read.get(key) !== null;
+    };
+    if (previous !== null && await holds(previous.field)) {
+      return finished({ totals: read.get(previous.field), field: previous.field, over: previous.over, genes: 0, readTo, matrixLabel });
+    }
+    const source = await totalsSourceOf({ mapped }, { stored, candidates, holds });
+    if (source.source === 'stored') {
+      return finished({ totals: read.get(source.key), field: source.key, over: source.over, genes: 0, readTo, matrixLabel });
     }
   }
   // Summed over the matrix: the cells already totaled kept (the open
@@ -252,12 +293,15 @@ async function computeSizes({ previous, pointCount, readTo, matrixLabel, stored,
   }
   totals.fill(0, 0, readTo);
   const batch = genesPerBatch(readTo);
+  /** @type {Uint32Array|null} */
+  let positions = null;
+  const cells = () => (positions ??= cellRange(0, readTo));
   for (let first = 0; first < geneCount; first += batch) {
     const genes = [];
     for (let gene = first; gene < Math.min(geneCount, first + batch); gene++) genes.push(gene);
     const columns = await Promise.all(genes.map(gene => readGene(gene, signal)));
     throwIfAborted(signal);
-    for (const column of columns) addColumnToTotals(totals, column, readTo);
+    for (const column of columns) addColumnToTotals(totals, column, readTo, cells);
   }
   return finished({ totals, field: null, over: null, genes: geneCount, readTo, matrixLabel });
 }
@@ -309,4 +353,31 @@ export async function rowLibrarySizes({ holder, sizes, from, to, readObsRows, ge
 /** The sizes last computed for `holder` (any cells), or null. */
 export function keptLibrarySizes(holder) {
   return kept.get(holder)?.last ?? null;
+}
+
+/** @type {WeakMap<LibrarySizes, Map<number, Float32Array>>} */
+const keptFactors = new WeakMap();
+
+/**
+ * Each open cell's factor `fround(sum / total)` of `sizes`
+ * (`numerics/expression-values.js` `cellFactor`: 0 for a total of 0, NaN
+ * for none), made once for each sizes and target sum and kept with them, so
+ * every reader of one run's values holds the same array.
+ *
+ * @param {LibrarySizes} sizes
+ * @param {number} sum - The common total each cell is scaled to
+ * @returns {Float32Array}
+ */
+export function factorsOf(sizes, sum) {
+  let bySum = keptFactors.get(sizes);
+  if (bySum === undefined) {
+    bySum = new Map();
+    keptFactors.set(sizes, bySum);
+  }
+  let factors = bySum.get(sum);
+  if (factors === undefined) {
+    factors = cellFactorsInto(sizes.totals, sum, allocateTypedArray(Float32Array, sizes.totals.length, 'The cells\' factors'));
+    bySum.set(sum, factors);
+  }
+  return factors;
 }

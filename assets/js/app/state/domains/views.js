@@ -39,17 +39,34 @@
  * @module app/state/domains/views
  */
 
-import { publishSnapshotView, retireSnapshotView } from '../../view-snapshot-publication.js';
+import { keptViewConfigOf, publishSnapshotView, retireSnapshotView } from '../../view-snapshot-publication.js';
 import { layoutEmbeddingRef } from '../../../data/dataset-mapping.js';
 import { LIVE_VIEW_ID, viewIdsOf, viewPart, viewPartRead } from './view-list.js';
 import { viewLabelsInValue, viewNameInValue } from '../../actions/targets/views.js';
 import { formatCountOf } from '../../../utils/format-units.js';
 import { sameValue } from './same-value.js';
 
+/**
+ * The part of a `views` value a step read, at the view it acted in (`viewPartRead`): that the view is there. A
+ * step reads `views` for the view in focus, whose filters, hidden cells and coloring the per-view domains hold
+ * (each compared at that view); what the view shows (its embedding, its centroids, its name) decides none of the
+ * cells a step takes, so a computed embedding that becomes the view, or one a person chooses, leaves a result
+ * computed on the visible cells as current as it was.
+ *
+ * @param {{views?: unknown[]}|null|undefined} value
+ * @param {{view: number|null}} which
+ * @returns {true|undefined}
+ */
+function viewShownRead(value, which) {
+  return viewPart(value, which) === undefined ? undefined : true;
+}
+
 function embeddingOf(state, viewId) {
   const dimensionManager = state.dimensionManager;
   if (dimensionManager === null || dimensionManager === undefined || !dimensionManager.viewLayouts?.has(viewId)) return null;
   const layoutKey = state.getViewLayoutKey(viewId);
+  // The live view of cells no layout places shows no embedding.
+  if (layoutKey === null) return null;
   const layout = dimensionManager.getLayout(layoutKey);
   if (layout.provenance === null || layout.provenance?.columns == null) return { layout: layoutKey };
   return layoutEmbeddingRef(dimensionManager, layoutKey);
@@ -70,23 +87,13 @@ function requirePointsRenderMode() {
 
 /** Keep one more view, from the live view as it stands. */
 function keepViewFromLive(state, viewer) {
-  const payload = state.getSnapshotPayload();
   return publishSnapshotView({
     state,
     viewer,
-    config: {
-      label: payload.label,
-      fieldKey: payload.fieldKey,
-      fieldKind: payload.fieldKind,
-      colors: payload.colors,
-      transparency: payload.transparency,
-      centroidPositions: payload.centroidPositions,
-      centroidColors: payload.centroidColors,
-      dimensionLevel: payload.dimensionLevel,
+    config: keptViewConfigOf(state.getSnapshotPayload(), {
       sourceViewId: LIVE_VIEW_ID,
-      meta: { filtersText: [...payload.filtersText] },
       cameraState: viewer.getViewCameraState(LIVE_VIEW_ID),
-    },
+    }),
   });
 }
 
@@ -207,9 +214,9 @@ export function createViewsDomain({ state, viewer, refreshUi }) {
   }
 
   return {
-    // A step read the view it acted in: staleness compares that view's part alone.
+    // A step read the view it acted in: staleness compares that view's part alone (`viewShownRead`).
     partRead: viewPartRead,
-    part: viewPart,
+    part: viewShownRead,
     capture,
     restore,
     describe: describeViews,

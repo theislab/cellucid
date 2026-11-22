@@ -362,18 +362,3 @@ EXPORT(codecs_bitshuffle_chunk) int32_t codecs_bitshuffle_chunk(const uint8_t *s
   __builtin_memcpy(dst + done * elem_size, src + at, left);
   return (int32_t)dst_size;
 }
-
-/*
- * Bitshuffle's inverse bit transpose of `count` elements of `typesize`
- * bytes (count a multiple of 8): what the HDF5 bitshuffle filter (32008)
- * undoes in each block once it is decompressed. src and dst do not overlap.
- */
-EXPORT(codecs_bitshuffle_untranspose) int32_t codecs_bitshuffle_untranspose(const uint8_t *src, uint8_t *dst, size_t count, size_t typesize) {
-  if (count % 8 != 0 || typesize == 0) return CODECS_CORRUPT;
-  uintptr_t mark = heap_mark();
-  void *scratch = malloc(count * typesize);
-  if (scratch == NULL) return CODECS_NO_MEMORY;
-  int64_t done = blosc_internal_bshuf_untrans_bit_elem_scal(src, dst, count, typesize, scratch);
-  heap_release(mark);
-  return done < 0 ? CODECS_CORRUPT : (int32_t)(count * typesize);
-}

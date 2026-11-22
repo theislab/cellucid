@@ -13,6 +13,8 @@ import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { whenActionsShown } from './helpers/dataset-ready.mjs';
+import { chooseSessionFile } from './helpers/dataset-loading.mjs';
+import { clickSaveSession } from './helpers/session-buttons.mjs';
 
 const DATASET_URL =
   `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=actions-camera-path`;
@@ -422,6 +424,38 @@ test('camera.framing gives cameras that frame each category, and camera-path.pla
   expect(timing.ended).toBe('stopped');
   expect(timing.playStep, 'the play is the one step, ended where the path stopped').toBe(true);
   expect(timing.stopAt, 'the stop did not wait for the 40-second path').toBeLessThan(10000);
+  expect(productErrors).toEqual([]);
+});
+
+test('a session saved with Autoplay on plays its path once it is loaded', async ({ page }, testInfo) => {
+  const productErrors = observeProductErrors(page);
+  await openCameraPath(page);
+  const field = await page.evaluate(() => window._cellucidState.obsData.fields
+    .find(each => each.kind === 'category' && each.categories.length >= 2 && each._isDeleted !== true).key);
+  const { outcome } = await dispatch(page, 'camera.framing', { field: { source: 'obs', key: field }, fill: 0.8 });
+  await dispatch(page, 'camera-path.keyframe.add', { label: 'Wide', camera: outcome.whole.camera });
+  await dispatch(page, 'camera-path.keyframe.add', { label: outcome.groups[0].label, camera: outcome.groups[0].camera });
+  // A path long enough to still play when it is read.
+  await dispatch(page, 'camera-path.duration.set', { seconds: 60 });
+  await dispatch(page, 'camera-path.playback.set', { autoplay: true });
+  await dispatch(page, 'camera-path.stop', {});
+  const playback = () => page.evaluate(() => window._cellucidUi.cinematicCamera.getPlaybackController().getState());
+  await expect.poll(playback).toBe('STOPPED');
+
+  const download = page.waitForEvent('download');
+  await clickSaveSession(page);
+  const sessionPath = testInfo.outputPath('autoplay.cellucid-session');
+  await (await download).saveAs(sessionPath);
+
+  // A new page: no path, nothing plays.
+  await openCameraPath(page);
+  expect((await dispatch(page, 'camera-path.get', {})).outcome.keyframes).toEqual([]);
+  expect(await playback()).toBe('STOPPED');
+  await chooseSessionFile(page, sessionPath);
+  await expect.poll(async () => (await readPath(page)).labels).toEqual(['Wide', outcome.groups[0].label]);
+  await expect.poll(playback, 'the loaded session plays the path it was saved with').toBe('PLAYING');
+  expect((await readPath(page)).playback.autoplay).toBe(true);
+  await dispatch(page, 'camera-path.stop', {});
   expect(productErrors).toEqual([]);
 });
 

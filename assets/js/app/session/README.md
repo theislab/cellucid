@@ -14,7 +14,7 @@ open (`recompute-results.js`); and what a reading of the same dataset with other
 (`view-carry.js`, every state domain but the cells, through the domains' owners).
 
 **Entry points:** `createSessionSerializer({state, dataSourceManager, getHistory, dispatcher,
-onLoaded})` (`index.js`): `createSessionBundle`, `downloadSession`, `restoreFromBlob`,
+onLoaded})` (`index.js`): `createSessionBundle`, `restoreFromBlob`,
 `loadSessionFromFile`, `loadSavedHistory` (a saved state of the autosave),
 `restorePublishedDefaultState`, `readSessionDataset`, `pickSessionFile`, `openSessionFile` (a
 session file as a saved history to replay, `app/history/replay.js`); `writeHistoryFile`, `openHistoryFile`,
@@ -111,7 +111,14 @@ The manifest also carries the dataset fingerprint (below), where the dataset ope
 (`cells`, `genes`), `requires` (every dataset observation field and gene the shown state uses, read
 from the filters, colors and active-field values and the highlight groups' fields, checked before
 anything is put back), what wrote it (`app`: `{version, catalog}`, the Cellucid version and the
-SHA-256 of the action catalog document), the actions its steps use (`actions`:
+SHA-256 of the action catalog document), the steps stale at each tracker's head (`stale`, there when a
+step is, a file without it naming none as with `computed`, `staleOf`: the model's `StaleStep` list,
+tracker by tracker, then in path order: the step, the step it is stale from, and each
+input that changed with its own cause, whether it changed while the step was computed, and the sentence
+`history.stale` says; read by the writing history by part at the head the file shows, `history.staleAt`,
+`share-scope.js` `sharedStale`, a state shared alone holding none, so a reader that cannot compare
+values by part, Python and R, takes it as it is; this app derives it again from the steps; checked
+against the steps by `validateSession`), the actions its steps use (`actions`:
 `[{type, version, params}]`, one stamp per action and version its steps and journal use, sorted by
 type then version; `params` is the SHA-256 of that version's params shape, `actionParamsShape` as
 canonical JSON, when the writer's catalog is at that version, else null), what the share chose
@@ -154,7 +161,9 @@ and each step of a `steps` chunk is
   catalog's version (the action's upgraders, `upgradeParams` in `app/actions/catalog.js`, bring
   its parameters up before it is dispatched), or equal with its stamp's `params` digest equal to
   this catalog's; a `v` above it, or an equal one with another digest, is "Recorded with another
-  version: shown, not replayable", its values still restored. Every version keeps examples
+  version: shown, not replayable", its values still restored (`app-stamp.js` `foreignActions`: the
+  import counts such steps in its notice, and a replay of the file or of its tracker and a delete's
+  re-apply flag each with the sentence instead of dispatching it). Every version keeps examples
   (`tests/fixtures/action-versions/`).
 - **Groups** (`Group`: `{id, name, createdAt, by, notes}`): a named run of consecutive steps of one
   branch, metadata only. Each step names its group (`group`); a group holds whole turns and no
@@ -270,22 +279,31 @@ Session › Data mapping panel. A dataset is shown before its gene list is read
 (`state/managers/var-axis.js`), and capture and restore wait for it (`whenGenesListed`), so
 `varCount` is always that of the installed gene list.
 
-`cellOrder.embedding` names the layout the live view shows: an AnnData `obsm` key with its 0-based
-columns. `cellOrder.dimension` is that layout's dimension, exactly 1, 2, or 3. `cellOrder.digest`
-is 16 lowercase hex characters: the cell-order digest of `data/cell-order-digest.js` over the
-stored values of that embedding's columns (rounded to float32), each open cell named by its
-original position: per cell, two MurmurHash3 lanes of (original position, x, y, z words; the zero
-word for an axis a 1D or 2D embedding lacks), summed over the cells, then finalized with the cell
-count. `getDatasetFingerprint()` asks `dimensionManager.getCellOrderDigest(layoutKey)`, which the
-reader worker answers from the sums it made as it read the embedding
-(`EmbeddingPayloads.cellOrderDigest`).
+`cellOrder` binds the session to its cells. Over **an embedding the file stores**, when the data
+mapping enables one: `cellOrder.embedding` names it (the live view's when it is stored, else the
+first enabled stored one) as an AnnData `obsm` key with its 0-based columns,
+`cellOrder.dimension` is its dimension (exactly 1, 2, or 3), and `cellOrder.digest` is 16
+lowercase hex characters: the cell-order digest of `data/cell-order-digest.js` over the stored
+values of that embedding's columns (rounded to float32), each open cell named by its original
+position: per cell, two MurmurHash3 lanes of (original position, x, y, z words; the zero word for
+an axis a 1D or 2D embedding lacks), summed over the cells, then finalized with the cell count.
+**When the mapping enables none the file stores** (a dataset shown with no embedding, or only
+computed ones), `embedding` and `dimension` are null and the digest is over the open cells' obs
+names as stored: each cell's words are its original position and the MurmurHash3 of its name's
+UTF-8 bytes (`nameHash`), summed and finalized the same way. `getDatasetFingerprint()` asks
+`dimensionManager.getCellOrderDigest(layoutKey)` (null for the names), which the reader worker
+answers from the sums it made as it read the embedding (`EmbeddingPayloads.cellOrderDigest`), or
+by reading the names in blocks (`data/anndata/reader/names.js`). A names digest that differs is
+refused with its own sentence (the cell names differ: listed in another order, or renamed).
 
 Why the stored values, by original position:
 - The scalars all survive a row permutation. Re-export a dataset at the same id from re-sorted
   input and every one of them is unchanged, while every stored position now denotes a different
   cell.
-- Observation and variable names are also invariant under a row permutation, so they cannot
-  detect the change either.
+- Observation and variable names, as a set, are also invariant under a row permutation, so
+  they cannot detect the change either; the names basis therefore digests each name with its
+  original position, and is used only where no stored embedding is enabled (it cannot tell two
+  exports with the same names in the same order but other values apart).
 - Display coordinates depend on how the cells were opened (developer doc 10, "Cell-order digest"),
   so the digest is never taken over them: the stored values do not, and the same cells digest
   alike however they were opened.

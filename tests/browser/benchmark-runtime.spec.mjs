@@ -231,6 +231,9 @@ test.describe.serial('GLB benchmark runtime publication', () => {
       return Number.isFinite(value) && value >= 0;
     }).toBe(true);
     await expect(page.locator('#bench-lod')).toHaveText('-');
+    // This page's renderer statistics are unavailable (the first case): the
+    // GPU memory readout is the estimate from the cell count, and says so.
+    await expect(page.locator('#bench-memory')).toHaveText(/^~\d+\.\d MB \(estimate\)$/);
 
     const publication = await page.evaluate(() => {
       const state = window._cellucidState;
@@ -289,6 +292,38 @@ test.describe.serial('GLB benchmark runtime publication', () => {
     await page.locator('#dataset-select').selectOption('dataset:local-demo:current-ui');
     await expect(page.locator('#filter-count')).toHaveText('Showing all 120 cells');
     await expect(page.locator('#bench-points')).toHaveText('120');
+    expect(browserErrors).toEqual([]);
+  });
+
+  test('the automatic antialiasing is decided again for each dataset published', PROCESS_INTENSIVE, async () => {
+    if (page === null || browserErrors === null) {
+      throw new Error('GLB benchmark runtime owner was not initialized.');
+    }
+    const decided = () => page.evaluate(() => ({
+      checked: document.getElementById('hp-antialias').checked,
+      available: window._cellucidViewer.isAntialiasingAvailable(),
+    }));
+    // Nothing chosen by the person, so the dataset decides; a flat embedding
+    // of more cells than the flat limit: off.
+    const limits = await page.evaluate(async () => {
+      const rule = await import('/assets/js/app/ui/core/antialias-preference.js');
+      return { flat: rule.AUTOMATIC_ANTIALIAS_CELL_LIMIT_FLAT, stored: localStorage.getItem(rule.ANTIALIAS_STORAGE_KEY) };
+    });
+    expect(limits.stored).toBeNull();
+    await page.locator('#benchmark-count').fill(String(limits.flat + 50_000));
+    await page.locator('#benchmark-pattern').selectOption('flatumap');
+    await page.locator('#benchmark-run').click();
+    await expect.poll(() => page.evaluate(() => window._cellucidState.pointCount), { timeout: 120_000 }).toBe(limits.flat + 50_000);
+    expect(await page.evaluate(() => window._cellucidState.getDimensionLevel())).toBe(2);
+    await expect.poll(decided).toEqual({ checked: false, available: expect.any(Boolean) });
+    // The 120-cell demo opened after it (the file path of publication): on, where the device can.
+    // (The menu still names the demo, so it is left for no dataset first, as a person would.)
+    await page.locator('#dataset-select').selectOption('__none__');
+    await expect.poll(() => page.evaluate(() => window._cellucidState.pointCount)).toBe(0);
+    await page.locator('#dataset-select').selectOption('dataset:local-demo:current-ui');
+    await expect(page.locator('#filter-count')).toHaveText('Showing all 120 cells');
+    const after = await decided();
+    expect(after.checked).toBe(after.available);
     expect(browserErrors).toEqual([]);
   });
 });

@@ -8,6 +8,7 @@ import { expect, test } from './helpers/test.mjs';
 import { anndataZarrZip, fulfillFile } from './helpers/anndata-zarr-zip.mjs';
 import { appUrl } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
+import { resultFacts, resultLine } from './helpers/result-line.mjs';
 
 const DATASET = 'analysis-signature';
 const ROOT = appUrl('/tests/browser/fixtures/generated-analysis-signature/');
@@ -165,12 +166,17 @@ test('gene signature: typing and pasting never run and Run names what it lacks; 
     expect(raw.sets[0].cells).toBe(220);
     // G0 and G1 mark A: the A cells score higher.
     expect(raw.sets[0].meanA).toBeGreaterThan(raw.sets[0].meanB);
-    await expect(panel.locator('.analysis-result-header .analysis-chip', { hasText: '1 not found' })).toBeVisible();
+    // One line says what was scored, amber for a gene not found, which its (i) names.
+    await expect(resultLine(panel)).toHaveText('2 genes · 1 set');
+    await expect(resultLine(panel)).toHaveAttribute('data-tone', 'warning');
+    const said = await resultFacts(page, panel);
+    expect(said.facts['1 not found']).toContain('NOPE1');
+    await said.close();
 
-    // Editing the genes leaves the result stale; nothing runs.
+    // Editing the genes leaves the result out of date; nothing runs.
     await input.fill('G2');
     await input.press('Enter');
-    await expect(panel.locator('.analysis-stale-chip')).toBeVisible();
+    await expect(resultLine(panel)).toHaveText('Out of date');
     expect((await lastRaw(page)).sets[0].genes).toEqual(['G0', 'G1']);
     expect(errors).toEqual([]);
   });

@@ -77,7 +77,6 @@ for (const name of ['outliers-stored.h5ad', 'outliers-stored.zarr.zip']) {
   test(`${name}: stored quantiles are read, one field at a time, with the reference bytes`, async t => {
     const { adapter } = await open(t, name);
     const route = routes(adapter);
-    assert.equal(adapter.getStoredOutlierLatentKey(), 'X_scVI');
     assert.equal(adapter.getObsFields().stored_outlier_latent_key, 'X_scVI');
     getReadActivityLog().clear();
     recorded.clear();

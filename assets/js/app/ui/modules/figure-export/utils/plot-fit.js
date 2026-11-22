@@ -24,7 +24,7 @@
  * @module ui/modules/figure-export/utils/plot-fit
  */
 
-import { assertCropRect01, cropRect01ToPx } from './crop.js';
+import { assertCropRect01, cropRect01ToPx } from '../../../../exports/figure/crop.js';
 
 /**
  * How far a plot rectangle's aspect may differ from its source's: float

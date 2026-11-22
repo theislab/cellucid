@@ -22,7 +22,7 @@ const STATE_DIR = path.join(ROOT, 'assets/js/app/ui/modules/state');
  */
 const MUTATORS = [
   'undo', 'redo', 'jump', 'deleteStep', 'undoTurn', 'useTracker', 'startTracker', 'setRecording', 'replay',
-  'importTrackers', 'load', 'settlePaused', 'restorePausedDraft', 'reconcile', 'showValues',
+  'importTrackers', 'load', 'settlePaused', 'reconcile', 'showValues',
 ];
 
 /** Mutator names other objects have too (a picture loads, a tour replays): matched only on a history's names. */

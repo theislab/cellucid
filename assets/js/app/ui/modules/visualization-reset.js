@@ -608,7 +608,6 @@ export function initVisualizationReset(options) {
   }
 
   return Object.freeze({
-    resetVisualizationToDefaults,
     captureInitialState,
     destroy
   });

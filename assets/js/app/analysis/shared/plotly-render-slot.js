@@ -5,6 +5,13 @@
  * adapter adds exact Plotly cleanup plus one coalesced responsive-resize owner
  * for the committed child. A plot laid out for its size lays itself out again
  * after each resize (`plots/size-fit.js`).
+ *
+ * The size a candidate's plot is laid out at is the candidate's own: the
+ * measurement it was rendered at (taken before it rendered), then the size of
+ * each resize that completed on it, kept on its render result (`laidOutAt`).
+ * A resize compares the host with that, never with the host's size when the
+ * candidate was shown: a host resized while the candidate renders (before
+ * anything is committed to resize) is then still laid out once it commits.
  */
 
 import { loadPlotly, purgePlot } from '../plots/plotly-loader.js';
@@ -25,8 +32,8 @@ function requireError(error, context) {
 }
 
 /**
- * The host's layout box - the same box `PlotRenderSlot` renders candidates
- * into, so a commit and a later resize can never disagree about the size.
+ * The host's layout box - the same box `PlotRenderSlot` measures before it
+ * renders a candidate, so a render and a later resize read one size.
  */
 function requirePositiveMeasurement(host) {
   try {
@@ -40,12 +47,7 @@ function requirePositiveMeasurement(host) {
 }
 
 function sameMeasurement(left, right) {
-  return (
-    left !== null &&
-    right !== null &&
-    left.width === right.width &&
-    left.height === right.height
-  );
+  return left.width === right.width && left.height === right.height;
 }
 
 /**
@@ -88,7 +90,7 @@ export class PlotlyRenderSlot {
     this._candidateClassName = candidateClassName;
     this._onResizeError = onResizeError;
     this._committedCandidate = null;
-    this._committedMeasurement = null;
+    this._invalidations = 0;
     this._resizeFrame = null;
     this._resizeLease = null;
     this._resizeAgain = false;
@@ -157,7 +159,8 @@ export class PlotlyRenderSlot {
         candidate.style.height = '100%';
         return {
           cleanup: cleanup ?? null,
-          measurement: {
+          // What the plot is laid out at: the measurement it rendered at, then each completed resize's.
+          laidOutAt: {
             width: Number(measurement.width),
             height: Number(measurement.height)
           },
@@ -218,11 +221,13 @@ export class PlotlyRenderSlot {
     if (this._destroyed) {
       return Promise.reject(new InternalError('PlotlyRenderSlot has been destroyed'));
     }
+    const invalidations = this._invalidations;
     const rendering = this._slot.render(payload, options);
     return rendering.then(candidate => {
-      if (candidate !== null) {
+      // This runs after the commit: an invalidation since then has retired the candidate.
+      if (candidate !== null && invalidations === this._invalidations) {
         this._committedCandidate = candidate;
-        this._committedMeasurement = requirePositiveMeasurement(this._host);
+        // The host may have changed while the candidate rendered; the resize compares it with `laidOutAt`.
         this._scheduleResize();
       }
       return candidate;
@@ -233,8 +238,8 @@ export class PlotlyRenderSlot {
     if (this._destroyed) {
       return this._destroyPromise ?? Promise.resolve();
     }
+    this._invalidations += 1;
     this._committedCandidate = null;
-    this._committedMeasurement = null;
     this._cancelScheduledResize();
     return this._slot.invalidate();
   }
@@ -255,8 +260,8 @@ export class PlotlyRenderSlot {
   destroy() {
     if (this._destroyPromise !== null) return this._destroyPromise;
     this._destroyed = true;
+    this._invalidations += 1;
     this._committedCandidate = null;
-    this._committedMeasurement = null;
     const resizeLease = this._resizeLease;
     const errors = [];
     try {
@@ -309,7 +314,7 @@ export class PlotlyRenderSlot {
       this._resizeFrame = null;
       if (this._destroyed || this._committedCandidate === null) return;
       const expectedCandidate = this._committedCandidate;
-      const lease = this._slot.withCommittedPlot(async candidate => {
+      const lease = this._slot.withCommittedPlot(async (candidate, renderResult) => {
         if (
           this._destroyed ||
           candidate !== expectedCandidate ||
@@ -319,7 +324,7 @@ export class PlotlyRenderSlot {
         }
         const measurement = requirePositiveMeasurement(this._host);
         if (measurement.width === 0 || measurement.height === 0) return;
-        if (sameMeasurement(measurement, this._committedMeasurement)) {
+        if (sameMeasurement(measurement, renderResult.laidOutAt)) {
           candidate.style.width = '100%';
           candidate.style.height = '100%';
           return;
@@ -328,7 +333,7 @@ export class PlotlyRenderSlot {
         candidate.style.height = `${measurement.height}px`;
         // The host can lose its box while this waits (its row is closed, its window folded): a plot is resized
         // and laid out for a box it has. One left as it was is laid out when its host is shown again, which is
-        // a resize of its own (the measurement committed is still the earlier one).
+        // a resize of its own (`laidOutAt` is still the earlier size).
         const boxGone = () => {
           const now = requirePositiveMeasurement(this._host);
           if (now.width !== 0 && now.height !== 0) return false;
@@ -348,7 +353,7 @@ export class PlotlyRenderSlot {
         await refitToSize(candidate);
         candidate.style.width = '100%';
         candidate.style.height = '100%';
-        this._committedMeasurement = measurement;
+        renderResult.laidOutAt = measurement;
       });
       this._resizeLease = lease;
       void lease.catch(error => {

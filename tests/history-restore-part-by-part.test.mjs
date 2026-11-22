@@ -23,7 +23,7 @@ import { createHistory } from '../assets/js/app/history/history.js';
 import { validateHistory } from '../assets/js/app/history/model.js';
 import { hashValue } from '../assets/js/app/history/value-pool.js';
 import { createExpressionDomain } from '../assets/js/app/state/domains/expression.js';
-import { RAW_VALUES, requireExpressionTransform } from '../assets/js/data/expression-transform.js';
+import { FIXED_TARGET, RAW_VALUES, requireExpressionTransform } from '../assets/js/data/expression-transform.js';
 
 const object = (required, properties) => ({ type: 'object', additionalProperties: false, required, properties });
 const definitions = [
@@ -62,7 +62,7 @@ async function makePage() {
   const dispatcher = createActionDispatcher({ catalog: createActionCatalog([...definitions, ...historyActions]) });
   dispatcher.provide('a.set', ({ v }) => { page.a = v; });
   dispatcher.provide('views.set', ({ n }) => { page.views = n; });
-  dispatcher.provide('expression.set', params => state.setExpressionTransform(params));
+  dispatcher.provide('expression.set', params => state.setExpressionTransform({ ...params, target: FIXED_TARGET }));
   let t = 0;
   const history = createHistory({
     dispatcher, domains, dataset: { id: 'd1', name: 'Demo', cellOrder: null },
@@ -116,7 +116,7 @@ test('a history kept before the rename restores every part it can, names the one
     assert.equal(target.page.views, 3, `${how}: the views are restored`);
     assert.deepEqual(target.state.getExpressionTransform(), RAW_VALUES, `${how}: the part not read keeps what is shown`);
     assert.deepEqual(result.unrestored.map(part => [part.part, part.domain]), [['domain', 'expression']], `${how}: the one part named`);
-    assert.match(String(result.unrestored[0].error.message), /exactly \{normalize: boolean, log1p: boolean\}/, `${how}: its own words kept for Details`);
+    assert.match(String(result.unrestored[0].error.message), /exactly \{normalize: boolean, log1p: boolean, target\}/, `${how}: its own words kept for Details`);
     const active = target.history.active;
     // The conversation kept with the tracker comes with it.
     assert.deepEqual(target.history.chatsOf(active.id), [['c-1', CONVERSATION]], `${how}: the conversation is kept`);
@@ -127,7 +127,7 @@ test('a history kept before the rename restores every part it can, names the one
     assert.deepEqual(gap.touches, ['expression'], `${how}: the gap step touches the part not restored`);
     assert.match(gap.label, /Expression values/, `${how}: the gap step names the part`);
     assert.match(gap.label, /not restored|could not be put back/i, `${how}: the gap step says what happened`);
-    assert.deepEqual(target.history.pool.get(gap.after.expression), { normalize: false, log1p: false }, `${how}: the step ends on what is shown`);
+    assert.deepEqual(target.history.pool.get(gap.after.expression), { normalize: false, log1p: false, target: { rule: 'fixed', sum: 10_000, cells: null } }, `${how}: the step ends on what is shown`);
     validateHistory(target.history.snapshot());
     // Undoing the gap would put back the value this version cannot read: refused whole, what is shown stays.
     await assert.rejects(target.dispatcher.dispatch('history.undo', {}));

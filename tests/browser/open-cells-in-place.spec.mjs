@@ -35,6 +35,7 @@ import { fulfillFile } from './helpers/anndata-zarr-zip.mjs';
 import { SHARE_CELLS as CELLS, shareDataset as dataset } from './helpers/share-dataset.mjs';
 import { openCollapsedPanels, openSessionSectionsOnLoad } from './helpers/panels.mjs';
 import { waitForPageAtRest } from './helpers/dataset-ready.mjs';
+import { waitForHistory } from './helpers/state-history.mjs';
 
 // Cells to open, Genes read for and the data mapping are in the Session
 // panel's sections, collapsed by default: open, as a viewer who opened them.
@@ -67,7 +68,7 @@ async function act(page, field = 'cluster') {
   // order. Set while the opening is still under way, it is overwritten by
   // the first coloring landing after it (macOS WebKit: the field shown is
   // cluster, not the note chosen here).
-  await page.waitForFunction(() => window._cellucidHistories?.current()?.active != null, null, { timeout: 120_000 });
+  await waitForHistory(page, { timeout: 120_000 });
   await page.evaluate(async key => {
     const state = window._cellucidState;
     const index = state.obsData.fields.findIndex(item => item.key === key);

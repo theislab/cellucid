@@ -146,7 +146,9 @@ test('rows named for some cells in any order land on those cells; what does not 
   const file = obsmKeys(page).find(key => key !== 'X_some');
   const refusals = [
     [{ key: 'X_other', n_obs: n + 1, cells: null, dimensions: 2, values: coordinates(n + 1) }, /belongs to another dataset/],
-    [{ key: file, n_obs: n, cells: null, dimensions: 2, values: coordinates(n) }, /The dataset's file stores obsm\[.*\]; push the embedding under another key/],
+    [{ key: file, n_obs: n, cells: null, dimensions: 2, values: coordinates(n) }, /The dataset holds obsm\[.*\], or a name that differs from it only in letter case; push the embedding under another key/],
+    // The names rule of every computed key: another letter case of a stored key names the same folder.
+    [{ key: file.toUpperCase() === file ? file.toLowerCase() : file.toUpperCase(), n_obs: n, cells: null, dimensions: 2, values: coordinates(n) }, /The dataset holds obsm\[.*\], or a name that differs from it only in letter case/],
     [{ key: 'X_short', n_obs: n, cells: null, dimensions: 2, values: coordinates(n - 1) }, /are needed/],
     [{ key: 'X_twice', n_obs: n, cells: [3, 1, 3], dimensions: 2, values: [0, 0, 1, 1, 2, 2] }, /names the cell at position 3 twice/],
     [{ key: 'X_out', n_obs: n, cells: [1, n], dimensions: 2, values: [0, 0, 1, 1] }, /outside the \d+ cells of the dataset/],

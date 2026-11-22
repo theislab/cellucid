@@ -1,0 +1,130 @@
+/**
+ * The numbers a Compute kernel makes outside its programs (`resolve`, the
+ * page-side `elements` and `summary`, and the chain that links its steps)
+ * are the same however the run is cut and wherever it runs: every example
+ * of every method's kernel (`kernel.examples`) is run whole, in one thread
+ * as the validation tests run a method (`compute-inline.mjs`), with each
+ * step's units reversed and a matrix read in other blocks and by genes,
+ * and through the page's own engine path on the worker pool
+ * (`helpers/kernel-examples.mjs` `runOnChain`) on two and three workers,
+ * on shared memory and on handed-over buffers. Every element's bytes,
+ * type and length, its other parts and the summary are compared with the
+ * first run's; nothing is compared with a stored value.
+ *
+ * The programs' own examples are compared the same way, cut by cut, in
+ * `numerics-programs.test.mjs`; the same examples run in each browser
+ * engine in `browser/compute-determinism.spec.mjs`, whose records
+ * `scripts/compare-determinism.mjs` holds to one result.
+ */
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import { METHODS } from '../assets/js/app/compute/methods/index.js';
+import { forgetGangWorkers } from '../assets/js/app/worker-pool/frame-watch.js';
+import { chainTransport, forgetKernelNs } from '../assets/js/app/worker-pool/kernel-run.js';
+import { getWorkerPool } from '../assets/js/app/worker-pool/worker-pool.js';
+import { resetMemoryModel } from '../assets/js/data/memory-budget.js';
+import { BY_GENES } from '../assets/js/numerics/pass/cuts.js';
+import { holdMachine } from '../assets/js/utils/machine.js';
+import { determinismDifferences, determinismFileName, recordsOf } from '../scripts/compare-determinism.mjs';
+import { computeInline } from './helpers/compute-inline.mjs';
+import { exampleEntry, examplesOf, recordOf, runOnChain } from './helpers/kernel-examples.mjs';
+import { installPoolWorkers } from './helpers/node-pool-workers.mjs';
+
+/** A block of a stream in the other cut: a few entries, so a pass has many blocks and a gene run ends mid-block. */
+const FEW_ENTRIES = 97;
+
+const readsMatrix = method => method.inputs.some(input => input.kind === 'expression');
+
+test('every method\'s kernel gives examples, each with a name of its own that resolves on its shape', () => {
+  const gaps = [];
+  for (const method of METHODS) {
+    const examples = method.kernel.examples;
+    if (!Array.isArray(examples) || examples.length === 0) {
+      gaps.push(`${method.id}: its kernel gives no examples (kernels/${method.id}.js examples: [{name, params, run(rng) → {shape, inputs}}])`);
+      continue;
+    }
+    const names = examples.map(example => example.name);
+    if (new Set(names).size !== names.length) gaps.push(`${method.id}: two examples share a name`);
+    for (const example of examples) {
+      if (typeof example.name !== 'string' || example.name === '' || typeof example.run !== 'function' || example.params === null || typeof example.params !== 'object') {
+        gaps.push(`${method.id}: an example is {name, params, run}`);
+        continue;
+      }
+      try {
+        exampleEntry(method, example);
+      } catch (error) {
+        gaps.push(`${method.id}, ${example.name}: ${error.message}`);
+      }
+    }
+  }
+  assert.deepEqual(gaps, []);
+});
+
+test('every kernel example gives the same elements and summary in one thread with its units reversed, its matrix in other blocks and by genes', async () => {
+  for (const [method, example] of examplesOf(METHODS)) {
+    const what = `${method.id}, ${example.name}`;
+    const [first] = computeInline([exampleEntry(method, example)]);
+    const expected = await recordOf(first);
+    const [reversed] = computeInline([exampleEntry(method, example)], { order: 'reverse', slotEntries: FEW_ENTRIES });
+    assert.deepEqual(await recordOf(reversed), expected, `${what}: units reversed, ${FEW_ENTRIES} entries a block`);
+    if (readsMatrix(method)) {
+      const [byGenes] = computeInline([exampleEntry(method, example, { orientation: BY_GENES })], { slotEntries: FEW_ENTRIES });
+      assert.deepEqual(await recordOf(byGenes), expected, `${what}: read by genes`);
+    }
+  }
+});
+
+for (const [transport, isolated] of [['shared', true], ['handed', false]]) {
+  test(`${transport}: every kernel example gives on the page's workers what it gives in one thread, on two workers and on three`, async t => {
+    installPoolWorkers(t);
+    const before = Object.getOwnPropertyDescriptor(globalThis, 'crossOriginIsolated');
+    Object.defineProperty(globalThis, 'crossOriginIsolated', { configurable: true, value: isolated });
+    t.after(() => {
+      getWorkerPool().terminate();
+      holdMachine(null);
+      resetMemoryModel();
+      if (before === undefined) delete globalThis.crossOriginIsolated;
+      else Object.defineProperty(globalThis, 'crossOriginIsolated', before);
+    });
+    assert.equal(chainTransport(), transport);
+    let several = false;
+    for (const [method, example] of examplesOf(METHODS)) {
+      const [inline] = computeInline([exampleEntry(method, example)]);
+      const expected = await recordOf(inline);
+      for (const workers of [2, 3]) {
+        // Five cores: a pool of three workers, each step on as many as asked where its units allow.
+        holdMachine({ cores: 5, gangWorkers: workers });
+        forgetKernelNs();
+        forgetGangWorkers();
+        resetMemoryModel();
+        const made = await runOnChain(exampleEntry(method, example), workers === 3 && readsMatrix(method) ? { slotEntries: FEW_ENTRIES } : {});
+        assert.equal(made.transport, transport);
+        several ||= made.workers > 1;
+        assert.deepEqual(await recordOf(made), expected, `${method.id}, ${example.name}: ${workers} workers, ${transport}`);
+      }
+    }
+    assert.ok(several, 'some example ran on several workers');
+  });
+}
+
+test('the engines\' records of the kernel examples and the analyses are held to one result, section by section', () => {
+  const run = (program, example, digest) => ({ program, example, summary: { cells: 3 }, digests: { out: digest } });
+  const chromium = { name: 'chromium', runs: [run('a', 'one', 'x')], methods: [run('pca', 'first', 'p')], analyses: [run('analysis', 'markers', 'm')] };
+  assert.deepEqual(determinismDifferences([chromium, { ...chromium, name: 'webkit' }]), []);
+  const differences = determinismDifferences([
+    chromium,
+    { name: 'firefox', runs: chromium.runs, methods: [run('pca', 'first', 'q')], analyses: [] },
+  ]);
+  assert.equal(differences.length, 2);
+  assert.ok(differences[0].includes('methods') && differences[0].includes('pca: first') && differences[0].includes('firefox'), differences[0]);
+  assert.ok(differences[1].includes('analyses') && differences[1].includes('analysis: markers') && differences[1].includes('not in firefox'), differences[1]);
+  // An engine's record is its section files, read together.
+  const files = { [determinismFileName('webkit', 'runs')]: chromium.runs, [determinismFileName('webkit', 'methods')]: chromium.methods, [determinismFileName('chromium', 'runs')]: chromium.runs };
+  assert.deepEqual(recordsOf(Object.keys(files), file => JSON.stringify(files[file])), [
+    { name: 'webkit', runs: chromium.runs, methods: chromium.methods },
+    { name: 'chromium', runs: chromium.runs },
+  ]);
+  assert.throws(() => recordsOf(['chromium.json'], () => '[]'), /no record's section/);
+  assert.throws(() => determinismFileName('chromium', 'other'), /sections are runs, methods, analyses/);
+});

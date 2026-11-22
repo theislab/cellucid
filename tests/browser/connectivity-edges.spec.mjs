@@ -21,30 +21,8 @@ test('every pane draws exactly the first K of its own visible edges from K recor
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
 
   const proof = await page.evaluate(async () => {
-    // An edge payload as the reader worker builds it: the symmetric CSR of
-    // the pairs (weights as given, largest 1) through its own extraction.
-    const { extractConnectivityEdges } = await import('/assets/js/data/connectivity-edges.js');
-    const edgePayloadOf = (sources, destinations, weights, nCells) => {
-      const indptr = new Int32Array(nCells + 1);
-      for (let edge = 0; edge < sources.length; edge++) {
-        indptr[sources[edge] + 1]++;
-        indptr[destinations[edge] + 1]++;
-      }
-      for (let cell = 0; cell < nCells; cell++) indptr[cell + 1] += indptr[cell];
-      const fill = indptr.slice(0, nCells);
-      const indices = new Int32Array(indptr[nCells]);
-      const data = new Float32Array(indptr[nCells]);
-      // Edges come ordered by source, so every row is written ascending.
-      for (let edge = 0; edge < sources.length; edge++) {
-        const s = sources[edge];
-        const d = destinations[edge];
-        indices[fill[d]] = s;
-        data[fill[d]++] = weights[edge];
-        indices[fill[s]] = d;
-        data[fill[s]++] = weights[edge];
-      }
-      return extractConnectivityEdges({ format: 'csr', shape: [nCells, nCells], indptr, indices, data }, nCells);
-    };
+    // An edge payload as the reader worker builds it (`viewer-payloads.mjs`).
+    const { edgePayloadOf, keptViewConfig } = await import('/tests/browser/helpers/viewer-payloads.mjs');
     const viewer = window._cellucidViewer;
     const state = window._cellucidState;
     const ui = window._cellucidUi;
@@ -74,22 +52,13 @@ test('every pane draws exactly the first K of its own visible edges from K recor
     viewer.setupEdgesV2(edgePayloadOf(sources, destinations, strength, nCells));
 
     // A kept view that hides the first half of the cells.
-    const payload = state.getSnapshotPayload();
     const snapshotTransparency = new Uint8Array(nCells);
     for (let cell = Math.floor(nCells / 2); cell < nCells; cell++) snapshotTransparency[cell] = 1;
-    const snapshot = ui.publishSnapshotView({
+    const snapshot = ui.publishSnapshotView(keptViewConfig(state.getSnapshotPayload(), viewer, {
       label: 'Half hidden',
-      fieldKey: payload.fieldKey,
-      fieldKind: payload.fieldKind,
-      colors: payload.colors,
       transparency: snapshotTransparency,
-      centroidPositions: payload.centroidPositions,
-      centroidColors: payload.centroidColors,
       dimensionLevel: viewer.getViewDimension('live'),
-      sourceViewId: 'live',
-      meta: { filtersText: payload.filtersText },
-      cameraState: viewer.getViewCameraState('live'),
-    });
+    }));
     viewer.setupEdgesV2ForView(snapshot.id);
     viewer.updateEdgeVisibilityV2ForViewFromLod(snapshot.id, snapshotTransparency, null);
     viewer.refreshEdgeSelectionForView('live');

@@ -30,8 +30,9 @@ import { formatError } from './errors.js';
 import { ReadActivity } from '../io/activity.js';
 import { roundTripBytesOf } from '../io/link.js';
 import { SharedWork } from '../../utils/abort.js';
-import { allocateTypedArray } from '../../data/sparse-column-index.js';
+import { allocateTypedArray } from '../../utils/large-arrays.js';
 import { onNextMacrotask } from '../../utils/yield-macrotask.js';
+import { pow } from '../../numerics/det-math.js';
 
 /**
  * @typedef {Object} ChunkTable
@@ -294,7 +295,7 @@ async function btreeV1Table(file, layout, grid, gridCount, signal) {
   /** @type {Array<{address: number, level: number, start: number, firstSize: number, placed: boolean, loading: SharedWork|null, ahead: boolean, expanding: SharedWork|null}>} */
   let frontier = childrenOf(root, 0);
   // The chunks the tree can index at most (every node full).
-  const most = root.entries.length * leafCapacity ** root.level;
+  const most = root.entries.length * pow(leafCapacity, root.level);
   if (frontier === null || gridCount > Math.max(1024, 4 * most)) {
     const entries = [];
     await readWhole(root.entries.map(({ child }) => ({ address: child, level: root.level - 1 })), {
@@ -473,7 +474,7 @@ async function btreeV1Table(file, layout, grid, gridCount, signal) {
   };
   /**
    * Read every node not read yet whose bytes this browser holds already
-   * (`held(start, end)`: kept parts of the file, `io/kept-parts.js`, or the
+   * (`held(start, end)`: kept parts of the file, `data/kept/kept-parts.js`, or the
    * reader's cache), internal nodes first, level by level: a read of this
    * machine's disk, never a request. What a read of chunks would fetch is
    * then known exactly where an earlier reading of the file kept its index

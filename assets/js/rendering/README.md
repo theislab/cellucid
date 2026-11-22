@@ -4,12 +4,11 @@ Draws what the page state hands it. Knows positions, colors (with the alpha
 byte naming a cell's layer), sizes and visibility; never reads files.
 Developer doc 07 (rendering pipeline) is the long-form reference.
 
-Layer: L3. Imports `utils/` and a few `data/` contracts (`cell-priority.js`,
-`palettes.js`). Wrong-way imports to remove, not copy: `app/notification-center.js`
-(`gl-errors.js`, `high-perf-renderer.js`, `highlight-renderer.js`,
-`overlays/velocity/velocity-overlay.js`, `smoke-cloud/smoke-renderer.js`),
-`app/utils/cell-set.js` (`highlight-renderer.js`, `selection-gesture-queries.js`) and
-`app/state/core/constants.js` (`read-cell-layer.js`).
+Layer: L3. Imports `utils/`, `formats/` and `data/` (a positions array's
+layout, `data/position-layout.js`; the unplaced cells' mark,
+`data/unplaced-cells.js`; `cell-priority.js`, `cell-set.js`, `palettes.js`),
+and nothing above (`tests/module-layers-contract.test.mjs`). A failure the
+person must hear of is published to `utils/notices.js`.
 
 | Module / folder | Owns |
 | --- | --- |
@@ -26,10 +25,11 @@ Layer: L3. Imports `utils/` and a few `data/` contracts (`cell-priority.js`,
 | `smoke-cloud/`, `overlays/` (velocity), `backdrops/`, `studio-backdrop.js`, `projectiles.js`, `orbit-anchor.js` | Optional passes and looks. |
 | `shaders/` | GLSL sources. |
 | `gl-errors.js`, `gl-state-shadow.js`, `gl-utils.js`, `linear-texture.js`, `scene-msaa-target.js` | WebGL plumbing: the one error boundary, state shadow, textures past engine limits, MSAA. |
+| `renderer-identity.js` | The rasterizer a WebGL context draws with (`readRendererIdentity`: the unmasked renderer, the canvas backing size) and whether it is real hardware (`classifyRasterizer`): a benchmark baseline refuses a software one, and the analytics record names it. |
 | `full-detail-frame-cost.js`, `frame-phases.js`, `ambient-frame-pacing.js`, `pulse-*.js` | Frame cost and pacing. |
 | `navigation-keys.js` | The camera keys by movement (`NAVIGATION_KEYS`, the modes each answers) and the held-key ledger (`createHeldKeys`): a key moves the camera for the share of each frame it was held. The shortcut table lists these keys. |
 | `presented-camera-settlement.js` | The boundary between a camera that is changing and one that has settled, by frames and time without change. |
-| `camera-state-contract.js`, `point-size-scale.js`, `shader-quality.js`, `viewer-backgrounds.js`, `position-layout.js`, `unplaced-positions.js`, `viewport-center.js` | Small shared contracts. |
+| `camera-state-contract.js`, `point-size-scale.js`, `shader-quality.js`, `viewer-backgrounds.js`, `unplaced-positions.js` (an unplaced cell on the GPU), `viewport-center.js`, `neutral-gray.js` (the gray of a cell no field colors) | Small shared contracts. |
 
 ## Invariants
 
@@ -41,6 +41,10 @@ Layer: L3. Imports `utils/` and a few `data/` contracts (`cell-priority.js`,
 - Pixel-parity specs compare after the camera settles and assert equality,
   never a tolerance.
 - Timing runs use the real GPU (Chromium on macOS: `--use-angle=metal`).
+- The live view may show no layout (`viewer.js` `liveShowsLayout`). The
+  renderer then holds no point; colors, transparency, priority and highlight
+  are kept by the viewer and given to the renderer with the first layout
+  (`updatePositions`).
 
 ## Tests
 

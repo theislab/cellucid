@@ -8,7 +8,15 @@
  * position (data coordinates compared with `Object.is`, and the SVG path's
  * pixel translation equal to the axis `c2p` of the layer's position), the same
  * hovered point and hover text, an image in each points group instead of
- * paths, and that image in an SVG export.
+ * paths, and that image in an SVG export. The volcano's genes and a scatter
+ * plot that asks for the layer (`pointLayer`, colored on a scale) are drawn
+ * from their values, which Plotly never holds: each is painted where and in
+ * the color Plotly's SVG point of the same value is, and hovered as Plotly
+ * hovers it (`helpers/point-layer-held.mjs`); a reference line's hover answers
+ * along its whole length, on a log axis and over a histogram's bars. A plot
+ * whose point images cannot be drawn (their worker fails) fails its render
+ * saying why, leaves no rejection unhandled (Plotly is never handed one), and
+ * draws them on its next render.
  */
 import { expect, test } from './helpers/test.mjs';
 import { openPlotHarness } from './helpers/plot-harness.mjs';
@@ -34,9 +42,7 @@ test('the point layer draws every point where Plotly puts it, with the same hove
       )),
       continuous: Float32Array.from({ length: 5000 }, () => Math.fround(normal() * 3 + 1)),
       constant: new Float32Array(300).fill(2),
-      // The fewest values that take the violin's precomputed calc (typed
-      // points): a page of at least `WORKER_MIN_VALUES` finite values
-      // (`plots/types/violinplot.js`), every one of these.
+      // A larger page, mostly zeros.
       large: Float32Array.from({ length: 20000 }, () => (
         random() < 0.7 ? 0 : Math.fround(Math.exp(normal() * 0.8))
       )),
@@ -75,7 +81,12 @@ test('the point layer draws every point where Plotly puts it, with the same hove
         });
         const [mine, theirs] = divs;
         await definition.render(pageData, options, mine, null);
-        const reference = mine.data.map(({ _cellucidPointLayer, _precomputedViolin, ...trace }) => trace);
+        // Plotly's own calc over the same values (a plain array: its calc of
+        // a notched box concatenates them) and its own SVG points.
+        const valueAxis = options.orientation === 'horizontal' ? 'x' : 'y';
+        const reference = mine.data.map(({ _cellucidPointLayer, _precomputedBox, ...trace }) => (
+          { ...trace, [valueAxis]: Array.from(trace[valueAxis]) }
+        ));
         await Plotly.newPlot(theirs, reference, structuredClone(mine.layout), getPlotlyConfig());
 
         for (let t = 0; t < theirs.calcdata.length; t++) {
@@ -172,12 +183,13 @@ test('the point layer draws every point where Plotly puts it, with the same hove
   expect(report.counts.points).toBeGreaterThan(100000);
 });
 
-test('the volcano draws every gene where and in the color Plotly would, before and after a threshold change', async ({ page }) => {
+test('the volcano paints every gene from its values where and in the color Plotly would, and hovers it as Plotly would, before and after a threshold change', async ({ page }) => {
   test.setTimeout(120_000);
   await openPlotHarness(page);
   const report = await page.evaluate(async () => {
     const volcano = (await import('/assets/js/app/analysis/plots/types/volcanoplot.js')).default;
     const { createMinimalPlotly, getPlotlyConfig } = await import('/assets/js/app/analysis/plots/plot-base.js');
+    const { heldToPlotly } = await import('/tests/browser/helpers/point-layer-held.mjs');
     const Plotly = await createMinimalPlotly();
     let state = 9;
     const random = () => {
@@ -195,6 +207,8 @@ test('the volcano draws every gene where and in the color Plotly would, before a
         meanB: random(),
       };
     });
+    const { getPlotTheme } = await import('/assets/js/app/analysis/shared/plot-theme.js');
+    await document.fonts.load(`10px ${getPlotTheme().fontFamily}`);
     const host = document.getElementById('plot-host');
     const divs = [0, 1].map(() => {
       const div = document.createElement('div');
@@ -203,58 +217,202 @@ test('the volcano draws every gene where and in the color Plotly would, before a
       return div;
     });
     const [mine, theirs] = divs;
-    const failures = [];
-    const compare = label => {
-      const a = mine.calcdata[0];
-      const b = theirs.calcdata[0];
-      const paths = [...theirs.querySelectorAll('.scatterlayer .trace')[0].querySelectorAll('path.point')];
-      // The genes' trace draws no SVG points (the p = 0 triangles stay SVG).
-      if (mine.querySelectorAll('.scatterlayer .trace')[0].querySelector('path.point')) failures.push(`${label}: SVG points drawn`);
-      const href = mine.querySelector('.scatterlayer .trace image.cellucid-points')?.getAttribute('xlink:href') ?? '';
-      if (!href.startsWith('data:image/png')) failures.push(`${label}: no point image`);
-      const xa = theirs._fullLayout.xaxis;
-      const ya = theirs._fullLayout.yaxis;
-      let drawn = 0;
-      for (let i = 0; i < b.length; i++) {
-        const x = xa.c2p(a[i].x);
-        const y = ya.c2p(a[i].y);
-        if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
-        const path = paths[drawn++];
-        const [px, py] = path.getAttribute('transform').match(/translate\(([^,]+),([^)]+)\)/).slice(1).map(Number);
-        if (px !== x || py !== y) { failures.push(`${label} gene ${i}: (${x}, ${y}) vs (${px}, ${py})`); break; }
-        if (a[i].mcc !== b[i].mcc || a[i].mrc !== b[i].mrc) { failures.push(`${label} gene ${i}: ${a[i].mcc}/${a[i].mrc} vs ${b[i].mcc}/${b[i].mrc}`); break; }
-      }
-      if (drawn !== paths.length) failures.push(`${label}: ${drawn} drawn genes vs ${paths.length} SVG points`);
-      for (const i of [0, 17, 4000]) {
-        const xpx = xa.c2p(a[i].x);
-        const ypx = ya.c2p(a[i].y);
-        const read = div => {
-          Plotly.Fx.hover(div, { xpx, ypx }, 'xy');
-          const text = [...div.querySelectorAll('.hoverlayer text')].map(node => node.textContent).sort();
-          Plotly.Fx.unhover(div);
-          return JSON.stringify(text);
-        };
-        const ha = read(mine);
-        const hb = read(theirs);
-        if (ha !== hb) failures.push(`${label} hover at gene ${i}: ${ha} vs ${hb}`);
-      }
-      return href;
+    // The genes as Plotly's own trace: every position, and the codes and names it holds at their places (the p = 0
+    // genes, which have no finite position there, are the triangles' trace after it in both).
+    const reference = () => {
+      const { _cellucidPointLayer, _cellucidPoints, ...genes } = mine.data[0];
+      return [{ ...genes, x: _cellucidPoints.x, y: _cellucidPoints.y }, ...mine.data.slice(1)];
     };
+    const held = label => heldToPlotly({
+      Plotly, mine, theirs, random, label,
+      // Plotly's trace holds every value in order: a point's place is the value's.
+      valueIndexOf: at => at,
+      names: (text, i) => text.startsWith(`G${i}log`) || text.includes(` G${i}log`)
+    });
     const options = { ...volcano.defaultOptions };
     await volcano.render({ results }, options, mine);
-    const reference = () => mine.data.map(({ _cellucidPointLayer, ...trace }) => trace);
     await Plotly.newPlot(theirs, reference(), structuredClone(mine.layout), getPlotlyConfig());
-    const before = compare('render');
-    // A threshold change recolors the genes (a style-only update).
+    const before = await held('render');
+    // A threshold change recolors the genes. Resolves once the point image is redrawn: Plotly waits for the layer's
+    // raster (`gd._promises`).
     const changed = { ...options, pValueThreshold: 0.001, foldChangeThreshold: 2 };
-    // Resolves once the point image is redrawn: Plotly's style step waits
-    // for the layer's raster (`gd._promises`).
     await volcano.update(mine, { results }, changed);
     await Plotly.react(theirs, reference(), structuredClone(mine.layout), getPlotlyConfig());
-    const after = compare('threshold change');
-    if (after === before) failures.push('the point image was not redrawn after the colors changed');
+    const after = await held('threshold change');
+    const failures = [...before.failures, ...after.failures];
+    if (after.href === before.href) failures.push('the point image was not redrawn after the colors changed');
     for (const div of divs) { Plotly.purge(div); div.remove(); }
     return { failures };
   });
   expect(report.failures).toEqual([]);
+});
+
+test('the scatter plot, asked, paints every point from its values where and in the color Plotly would, hovers it as Plotly would, and its reference lines hover along their length', async ({ page }) => {
+  test.setTimeout(120_000);
+  await openPlotHarness(page);
+  const report = await page.evaluate(async () => {
+    const scatter = (await import('/assets/js/app/analysis/plots/types/scatterplot.js')).default;
+    const histogram = (await import('/assets/js/app/analysis/plots/types/histogram.js')).default;
+    const { createMinimalPlotly, getPlotlyConfig } = await import('/assets/js/app/analysis/plots/plot-base.js');
+    const { heldToPlotly, hoverText: hoverAt } = await import('/tests/browser/helpers/point-layer-held.mjs');
+    const Plotly = await createMinimalPlotly();
+    let state = 21;
+    const random = () => {
+      state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+      return state / 4294967296;
+    };
+    const n = 3000;
+    // Every cell right of the x line and above the y line: a hover on a line finds the line.
+    const xValues = Float64Array.from({ length: n }, () => 150 + random() * 1000);
+    const yValues = Float64Array.from(xValues, x => x * (0.4 + random()));
+    const colors = Float64Array.from({ length: n }, () => random() * 20);
+    // Values Plotly draws no marker for (no number; none on a log axis), and colors that are no number.
+    xValues[5] = Number.NaN;
+    yValues[6] = 0;
+    colors[7] = Number.NaN;
+    colors[8] = Number.POSITIVE_INFINITY;
+    const pointNames = Array.from({ length: n }, (_, i) => `cell ${i}`);
+    const host = document.getElementById('plot-host');
+    const divs = [0, 1, 2].map(() => {
+      const div = document.createElement('div');
+      div.style.cssText = 'width:700px;height:520px;display:inline-block';
+      host.appendChild(div);
+      return div;
+    });
+    const [mine, theirs, bins] = divs;
+    const failures = [];
+    const hoverText = (div, xpx, ypx) => hoverAt(Plotly, div, xpx, ypx);
+    // Both plots measure their labels in the plots' font, loaded first: the color bar's width sets the x axis's length.
+    const { getPlotTheme } = await import('/assets/js/app/analysis/shared/plot-theme.js');
+    await document.fonts.load(`10px ${getPlotTheme().fontFamily}`);
+    await scatter.render(
+      [{ pageName: 'Cells', xLabel: 'total_counts', yLabel: 'n_genes_by_counts', xValues, yValues, pointNames }],
+      {
+        ...scatter.defaultOptions, showTrendline: false, showR2: false, logScaleX: true, logScaleY: true,
+        pointLayer: true, colorValues: { values: colors, label: 'pct_counts_mt' },
+        referenceLines: [{ axis: 'x', value: 100, label: 'lower' }, { axis: 'y', value: 50, label: 'floor' }]
+      },
+      mine
+    );
+    // The cells' trace is the first; the lines' hover points after it are Plotly's own.
+    if (mine.querySelector('.colorbar') === null) failures.push('no color bar');
+    // The same cells as Plotly's own trace, as the scatter plot hands Plotly a page without the layer (the cells with a
+    // pixel on both axes), their color range Plotly's own: one SVG point a cell.
+    const { _cellucidPointLayer, _cellucidPoints, ...cells } = mine.data[0];
+    const { cmin, cmax, ...marker } = cells.marker;
+    const shown = [...xValues.keys()].filter(i => Number.isFinite(xValues[i]) && Number.isFinite(yValues[i]) && xValues[i] > 0 && yValues[i] > 0);
+    if (shown.length !== n - 2) failures.push(`${shown.length} cells with a pixel of ${n}`);
+    const pick = values => shown.map(i => values[i]);
+    await Plotly.newPlot(theirs, [
+      { ...cells, x: pick(_cellucidPoints.x), y: pick(_cellucidPoints.y), text: pick(cells.text), marker: { ...marker, color: pick(colors) } },
+      ...mine.data.slice(1),
+    ], structuredClone(mine.layout), getPlotlyConfig());
+    // Each cell by its own place in the page (its name says it).
+    const cellsHeld = await heldToPlotly({
+      Plotly, mine, theirs, random, label: 'cells',
+      valueIndexOf: at => shown[at],
+      names: (text, i) => text.includes(`cell ${i}C`)
+    });
+    failures.push(...cellsHeld.failures);
+    // A change of the markers' opacity alone is Plotly's style step, with no new plot: the layer paints anew.
+    await Plotly.restyle(mine, { 'marker.opacity': 0.4 }, [0]);
+    await Plotly.restyle(theirs, { 'marker.opacity': 0.4 }, [0]);
+    const restyled = await heldToPlotly({
+      Plotly, mine, theirs, random, label: 'cells restyled',
+      valueIndexOf: at => shown[at],
+      names: (text, i) => text.includes(`cell ${i}C`)
+    });
+    failures.push(...restyled.failures);
+    if (restyled.href === cellsHeld.href) failures.push('the opacity changed and the image stayed');
+    const xa = mine._fullLayout.xaxis;
+    const ya = mine._fullLayout.yaxis;
+    // Along each line, high and low, the hover names it; on a log axis the line is at its value.
+    const lineX = xa.c2p(100);
+    const lineY = ya.c2p(50);
+    for (const ypx of [5, ya._length / 2, ya._length - 5]) {
+      const text = hoverText(mine, lineX, ypx);
+      if (!text.includes('lower: 100')) failures.push(`the x line at ${ypx}px: ${text}`);
+    }
+    if (!hoverText(mine, xa._length - 5, lineY).includes('floor: 50')) failures.push('the y line');
+    // A histogram's threshold, over bars whose height Plotly sets.
+    const values = Float64Array.from({ length: 4000 }, () => random() * 10);
+    await histogram.render(
+      [{ pageName: 'Cells', values, variableInfo: { name: 'log1p_total_counts', kind: 'continuous' } }],
+      { ...histogram.defaultOptions, referenceLines: [{ x: 7.5, label: 'upper' }] },
+      bins
+    );
+    const binX = bins._fullLayout.xaxis;
+    for (const ypx of [5, bins._fullLayout.yaxis._length - 5]) {
+      const text = hoverText(bins, binX.c2p(7.5), ypx);
+      if (!text.includes('upper: 7.5')) failures.push(`the histogram line at ${ypx}px: ${text}`);
+    }
+    for (const div of divs) { Plotly.purge(div); div.remove(); }
+    return { failures };
+  });
+  expect(report.failures).toEqual([]);
+});
+
+test('a plot whose point images cannot be drawn fails its render saying why, leaves no rejection unhandled, and draws them on its next render', async ({ page }) => {
+  const pageErrors = [];
+  page.on('pageerror', error => pageErrors.push(error.message));
+  // While the page says so, a point raster worker starts from code that throws as it loads: its script fails, as one
+  // the browser could not load does.
+  await page.addInitScript(() => {
+    const Engine = globalThis.Worker;
+    globalThis.Worker = class extends Engine {
+      constructor(script, options) {
+        const failing = globalThis.__rasterFails === true && String(script).includes('point-raster-worker');
+        super(failing ? URL.createObjectURL(new Blob(['throw new Error("its code threw")'], { type: 'text/javascript' })) : script, options);
+      }
+    };
+  });
+  // Each plot on a page of its own: the raster workers a page starts stay for its next plots.
+  const outcome = { seen: {}, unhandled: [] };
+  for (const name of ['box', 'scatter']) {
+    await openPlotHarness(page);
+    const { seen, unhandled } = await page.evaluate(async plot => {
+      const unhandled = [];
+      window.addEventListener('unhandledrejection', event => unhandled.push(String(event.reason?.message ?? event.reason)));
+      const values = Float32Array.from({ length: 4000 }, (_, i) => Math.sin(i) * 3 + 1);
+      const box = (await import('/assets/js/app/analysis/plots/types/boxplot.js')).default;
+      const scatter = (await import('/assets/js/app/analysis/plots/types/scatterplot.js')).default;
+      const render = {
+        box: div => box.render(
+          [{ pageId: 'a', pageName: 'A', values, cellCount: values.length, variableInfo: { key: 'G', name: 'G', kind: 'continuous' } }],
+          { ...box.defaultOptions, showPoints: 'all', jitter: 40 }, div, null
+        ),
+        scatter: div => scatter.render(
+          [{ pageName: 'Cells', xLabel: 'x', yLabel: 'y', xValues: Float64Array.from(values, (_, i) => i), yValues: Float64Array.from(values) }],
+          { ...scatter.defaultOptions, showTrendline: false, showR2: false, pointLayer: true }, div
+        ),
+      }[plot];
+      const plotted = async div => {
+        try {
+          await render(div);
+          return { failure: null, images: [...div.querySelectorAll('image.cellucid-points')].map(image => (image.getAttribute('xlink:href') ?? '').slice(0, 15)) };
+        } catch (error) {
+          return { failure: error.message, images: null };
+        }
+      };
+      const div = document.createElement('div');
+      div.style.cssText = 'width:600px;height:420px;display:inline-block';
+      document.getElementById('plot-host').appendChild(div);
+      globalThis.__rasterFails = true;
+      const failed = await plotted(div);
+      globalThis.__rasterFails = false;
+      // Every promise Plotly made of the failed image has settled by then.
+      await new Promise(resolve => setTimeout(resolve, 0));
+      const drawn = await plotted(div);
+      return { seen: { failed, drawn }, unhandled };
+    }, name);
+    outcome.seen[name] = seen;
+    outcome.unhandled.push(...unhandled);
+  }
+  for (const name of ['box', 'scatter']) {
+    // The render fails, and what the worker said is in its failure.
+    expect(outcome.seen[name].failed, name).toEqual({ failure: expect.stringContaining('its code threw'), images: null });
+    expect(outcome.seen[name].drawn, name).toEqual({ failure: null, images: [expect.stringMatching(/^data:image\/png/)] });
+  }
+  expect(outcome.unhandled).toEqual([]);
+  expect(pageErrors).toEqual([]);
 });

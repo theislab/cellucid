@@ -108,7 +108,7 @@ export function isStoppedForFailure(error, controller) {
  * did not finish, whoever stopped it.
  *
  * @param {Error} error - A cancellation (`isCancellation`)
- * @param {{complete: Function, fail: Function, dismiss: Function}} notifications
+ * @param {import('../../../../utils/notices.js').NoticeCards} notifications
  * @param {string|null} trackerId - The sync's card, or null for a quiet one
  * @param {string} [words] - What to say on the card (the stop's own words, or the sync's news with them)
  * @returns {{status: 'cancelled', kind: string, words: string}}

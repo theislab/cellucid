@@ -10,7 +10,16 @@
  *   in focus;
  * - a **graph** is the data mapping's neighbor graph when it names none,
  *   or with `show`;
- * - a **latent** space is the data mapping's when it names none.
+ * - a **latent** space is the data mapping's when it names none;
+ * - a **genes** selection (a boolean column of the genes) is the data
+ *   mapping's highly variable genes when it names none, or with `show`,
+ *   when it is of the genes the mapping reads (its modality, the gene axis
+ *   of the matrix mapped: `raw.var` for `raw.X`); another axis's is a gene
+ *   column like any.
+ *
+ * An element is named as the page finds it (`computed-value.js`
+ * `presentedRef`): a modality's own embedding, latent space or column by the
+ * name the cells are shown it under (`rna:X_pca`).
  *
  * The data mapping changes once a result, whatever it writes. A result
  * whose values are not in this browser is listed and mapped like any other
@@ -38,9 +47,10 @@
  * someone doing something else.
  *
  * `showActions` says the same the other way round: the existing action
- * that shows each element (`view.embedding.set`, `color.by`,
- * `mapping.set`), which a control dispatches so that showing a result
- * later is a step like any other.
+ * that shows or uses each element (`view.embedding.set`, `color.by`,
+ * `mapping.set` of the graph, the latent space or the highly variable
+ * genes), which a control dispatches so that showing a result later is a
+ * step like any other.
  *
  * @module app/compute/landing
  */
@@ -48,11 +58,28 @@
 import { obsmIndexOf, obsmWidth } from '../../data/data-mapping-candidates.js';
 import { compareEmbeddingRefs, defaultColumns, dimensionSlot } from '../../data/data-mapping.js';
 import { viewNameOf } from '../actions/targets/views.js';
+import { onMappedGenes } from './computed-data.js';
+import { presentedRef } from '../../data/anndata/element-slots.js';
 import { METHODS } from './methods/index.js';
 import { STRUCTURES } from './structures.js';
 
 /** What an element lands as, or null. */
 const landsAs = element => STRUCTURES[element.structure]?.lands ?? null;
+
+/** What a landing asked to show its result shows of an element, by what it lands as: the view in focus takes it. */
+const SHOWN_AS = new Set(['embedding', 'color']);
+
+/**
+ * Whether a landing asked to show its result shows `element` (`lands`): an
+ * embedding the view in focus takes, a column it is colored by; each is
+ * loaded and drawn, which is what the price of a shown landing counts
+ * (`price.js` `landingMs`). A graph, a latent space or a gene selection
+ * asked to be shown changes the data mapping only.
+ *
+ * @param {{structure: string}} element
+ * @returns {boolean}
+ */
+export const showsElement = element => SHOWN_AS.has(landsAs(element));
 
 const sameRef = (a, b) => compareEmbeddingRefs(a, b) === 0;
 
@@ -148,21 +175,24 @@ export function createLanding({ state, viewer, statusOf, getHistory, catalog }) 
       const shown = [];
       for (const element of result.elements) {
         const as = landsAs(element);
+        const { key } = presentedRef(element);
+        /** @type {{key: string, columns: number[]}|null} */
+        let ref = null;
         if (as === 'embedding') {
-          const ref = embeddingRef(element.key);
+          ref = embeddingRef(key);
           if (ref === null) continue;
           const slot = dimensionSlot(ref.columns.length);
           const enabled = next.embeddings.enabled.some(other => sameRef(other, ref)) ? next.embeddings.enabled : [...next.embeddings.enabled, ref].sort(compareEmbeddingRefs);
           const defaults = next.embeddings.defaults[slot] === null ? { ...next.embeddings.defaults, [slot]: ref } : next.embeddings.defaults;
           if (enabled !== next.embeddings.enabled || defaults !== next.embeddings.defaults) next = { ...next, embeddings: { enabled, defaults } };
-          shown.push({ as, ref });
         } else if (as === 'graph') {
-          if (next.knn === null || (shows && next.knn !== element.key)) next = { ...next, knn: element.key };
+          if (next.knn === null || (shows && next.knn !== key)) next = { ...next, knn: key };
         } else if (as === 'latent') {
-          if (next.latent === null) next = { ...next, latent: element.key };
-        } else if (as === 'color') {
-          shown.push({ as, key: element.key });
+          if (next.latent === null) next = { ...next, latent: key };
+        } else if (as === 'genes') {
+          if (onMappedGenes(element, next) && (next.highlyVariable === null || (shows && next.highlyVariable !== key))) next = { ...next, highlyVariable: key };
         }
+        if (showsElement(element)) shown.push({ as, key, ref });
       }
       if (next !== mapping) await state.applyDataMapping(next, { origin: 'user', heavy, signal });
       if (!shows) return;
@@ -179,22 +209,31 @@ export function createLanding({ state, viewer, statusOf, getHistory, catalog }) 
       }
     },
     /**
-     * The actions that show the elements of a result's row (`results.js`),
-     * each as a control dispatches it.
+     * The actions that show or use the elements of a result's row
+     * (`results.js`), each as a control dispatches it. A gene selection is
+     * offered as the highly variable genes only when it is of the genes the
+     * data mapping reads. `name`: the element each acts on, as the page
+     * names it.
      *
-     * @param {{elements: Array<{slot: string, key: string, lands: string|null}>}} row
-     * @returns {Array<{label: string, type: string, params: object}>}
+     * @param {{elements: Array<{slot: string, key: string, modality?: string|null, lands: string|null}>}} row
+     * @returns {Array<{label: string, name: string, type: string, params: object}>}
      */
     showActions(row) {
       const out = [];
+      const mapping = state.getDataMapping();
       for (const element of row.elements) {
+        const { key } = presentedRef(element);
         if (element.lands === 'embedding') {
-          const ref = embeddingRef(element.key);
-          if (ref !== null) out.push({ label: 'Show', type: 'view.embedding.set', params: { view: viewNameOf(viewer, state.getActiveViewId()), embedding: ref } });
+          const ref = embeddingRef(key);
+          if (ref !== null) out.push({ label: 'Show', name: key, type: 'view.embedding.set', params: { view: viewNameOf(viewer, state.getActiveViewId()), embedding: ref } });
         } else if (element.lands === 'color') {
-          out.push({ label: 'Color by', type: 'color.by', params: { field: { source: 'obs', key: element.key } } });
+          out.push({ label: 'Color by', name: key, type: 'color.by', params: { field: { source: 'obs', key } } });
         } else if (element.lands === 'graph') {
-          out.push({ label: 'Use as graph', type: 'mapping.set', params: { knn: element.key } });
+          out.push({ label: 'Use as graph', name: key, type: 'mapping.set', params: { knn: key } });
+        } else if (element.lands === 'latent') {
+          out.push({ label: 'Use as latent space', name: key, type: 'mapping.set', params: { latent: key } });
+        } else if (element.lands === 'genes') {
+          if (mapping !== null && onMappedGenes(element, mapping)) out.push({ label: 'Use as highly variable genes', name: key, type: 'mapping.set', params: { highly_variable: key } });
         }
       }
       return out;

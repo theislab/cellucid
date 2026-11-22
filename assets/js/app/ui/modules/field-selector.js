@@ -7,14 +7,15 @@
  * @module ui/modules/field-selector
  */
 
-import { getNotificationCenter } from '../../notification-center.js';
+import { notices } from '../../../utils/notices.js';
 import { cancelled, isCancellation, throwIfAborted } from '../../../utils/abort.js';
 import { InlineEditor } from '../components/inline-editor.js';
-import { setControlAvailability } from '../core/control-availability.js';
+import { setControlAvailability } from '../../utils/control-availability.js';
 import { showConfirmDialog } from '../components/confirm-dialog.js';
 import { CategoryBuilder } from '../category-builder.js';
 import { FieldKind, FieldSource } from '../../utils/field-constants.js';
 import { StateValidator } from '../../utils/state-validator.js';
+import { validateFieldKey } from '../../../data/field-key.js';
 import { initDeletedFieldsPanel } from './field-selector-deleted-fields.js';
 import { initGeneExpressionSelector } from './field-selector-gene-expression.js';
 import { getCommunityAnnotationSession } from '../../community-annotations/session.js';
@@ -138,7 +139,7 @@ function requireField(field, label) {
   ) {
     throw new TypeError(`${label} must be one field metadata object`);
   }
-  StateValidator.validateFieldKey(field.key);
+  validateFieldKey(field.key);
   return field;
 }
 
@@ -220,7 +221,7 @@ function requireDuplicateResult(value, source, state) {
     value.newFieldIndex,
     'Field duplicate result.newFieldIndex'
   );
-  StateValidator.validateFieldKey(value.newKey);
+  validateFieldKey(value.newKey);
   const fields = source === FieldSource.VAR
     ? requireFieldArray(state.getVarFields(), 'Var field inventory')
     : requireFieldArray(state.getFields(), 'Obs field inventory');
@@ -659,7 +660,7 @@ export function initFieldSelector(options) {
       return 'Field name must be a string';
     }
     try {
-      StateValidator.validateFieldKey(nextValue);
+      validateFieldKey(nextValue);
     } catch (error) {
       return requireError(error, 'Field-name validation').message;
     }
@@ -682,7 +683,7 @@ export function initFieldSelector(options) {
       && field.kind === FieldKind.CATEGORY
       && readAnnotationFlag('isFieldAnnotated', annotationFieldKey(field))
     ) {
-      getNotificationCenter().error(
+      notices.error(
         'Rename is disabled while voting is enabled for this field',
         { category: 'annotation' }
       );
@@ -709,7 +710,7 @@ export function initFieldSelector(options) {
           { failure: 'Could not rename the field', category: 'filter' }
         ).then(done => {
           if (done?.outcome == null) return;
-          getNotificationCenter().success(
+          notices.success(
             `Renamed to "${newName}"`,
             { category: 'filter', duration: 2000 }
           );
@@ -753,7 +754,7 @@ export function initFieldSelector(options) {
       && field.kind === FieldKind.CATEGORY
       && readAnnotationFlag('isFieldAnnotated', annotationFieldKey(field))
     ) {
-      getNotificationCenter().error(
+      notices.error(
         'Delete is disabled while voting is enabled for this field',
         { category: 'annotation' }
       );
@@ -783,7 +784,7 @@ export function initFieldSelector(options) {
           { failure: 'Could not delete the field', category: 'filter' }
         ).then(done => {
           if (done === null) return;
-          getNotificationCenter().success(
+          notices.success(
             `Deleted "${field.key}"`,
             { category: 'filter', duration: 2500 }
           );
@@ -922,7 +923,7 @@ export function initFieldSelector(options) {
         option.value = String(idx);
         let baseLabel = field.key;
         if (Object.hasOwn(field, '_originalKey')) {
-          StateValidator.validateFieldKey(field._originalKey);
+          validateFieldKey(field._originalKey);
           baseLabel = `${field.key} *`;
         }
         let annotationBadge = '';
@@ -989,7 +990,7 @@ export function initFieldSelector(options) {
         ? `The coloring is not cleared: ${reason}. Clear it again when that has ended.`
         : describeUnshownField(name, reason));
       const key = index === -1 ? null : getFieldForSource(FieldSource.OBS, index).field.key;
-      getNotificationCenter().info(sentence(key), { category: 'data' });
+      notices.info(sentence(key), { category: 'data' });
       onUnshown?.(sentence(key === null ? null : quoteName(key)));
       return Promise.resolve(null);
     }
@@ -1082,7 +1083,7 @@ export function initFieldSelector(options) {
         // Still the latest choice: the selects show what is shown again.
         if (interactionOwner.isCurrent(token)) syncFromState();
         if (reason !== null) {
-          getNotificationCenter().info(describeUnshownField(field.key, reason), { category: 'data' });
+          notices.info(describeUnshownField(field.key, reason), { category: 'data' });
           onUnshown?.(describeUnshownField(quoteName(field.key), reason));
         }
         return null;
@@ -1114,7 +1115,7 @@ export function initFieldSelector(options) {
   function duplicateFieldAt(source, index) {
     assertAlive();
     const { field } = getFieldForSource(source, index);
-    const notifications = getNotificationCenter();
+    const notifications = notices;
     const notificationId = notifications.loading(
       `Duplicating "${field.key}"…`,
       { category: 'filter' }
@@ -1326,7 +1327,7 @@ export function initFieldSelector(options) {
       'Community annotation author state'
     );
     if (!author) {
-      getNotificationCenter().error(
+      notices.error(
         'Only repo authors can change which columns are annotatable',
         { category: 'annotation' }
       );
@@ -1376,7 +1377,7 @@ export function initFieldSelector(options) {
             'Community annotation field update did not complete'
           );
         }
-        getNotificationCenter().success(
+        notices.success(
           `${enabled ? 'Disabled' : 'Enabled'} community annotation for "${field.key}"`,
           { category: 'annotation', duration: 2400 }
         );
@@ -1573,11 +1574,6 @@ export function initFieldSelector(options) {
     obsChoice = null;
   }
 
-  function settleCurrentInteraction() {
-    assertAlive();
-    return interactionOwner.settleCurrent();
-  }
-
   function settleAllInteractions() {
     assertAlive();
     return interactionOwner.settleAll();
@@ -1663,7 +1659,6 @@ export function initFieldSelector(options) {
     prepareDatasetReplacement,
     colorByGene,
     settleAllInteractions,
-    settleCurrentInteraction,
     syncFromState,
     renderFieldSelects,
     initGeneExpressionDropdown,
@@ -1672,7 +1667,6 @@ export function initFieldSelector(options) {
       return deletedFieldsPanel.renderDeletedFieldsSection();
     },
     clearGeneSelection,
-    fieldLock,
-    updateFieldSelectDisabledStates
+    fieldLock
   };
 }

@@ -199,7 +199,7 @@ class EmbeddedHost {
  * `ViewerChannel` (`WebSocketImpl`). Frames are sent in the order `send` is
  * called, a Blob's bytes included.
  */
-export class PortSocket {
+class PortSocket {
   /**
    * @param {EmbeddedHost} host
    * @param {string} url

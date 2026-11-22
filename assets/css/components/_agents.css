@@ -195,7 +195,7 @@
 /* The selection bar's rule: while the sidebar fills a phone's screen, the
    dock would float over the menu. */
 @media (max-width: 720px) {
-  body:has(#sidebar:not(.hidden)) .agent-dock {
+  :root:not([data-sidebar="hidden"]) .agent-dock {
     display: none;
   }
 }
@@ -1028,11 +1028,11 @@ textarea.obs-select.agent-chat-input {
 
 .agent-dock-grip:hover::after,
 .agent-dock-grip:focus-visible::after,
-.agent-dock[data-resizing="true"] .agent-dock-grip::after {
+:root[data-resizing="agent-dock"] .agent-dock-grip::after {
   background: var(--color-accent);
 }
 
-.agent-dock[data-resizing="true"]::before {
+:root[data-resizing="agent-dock"] .agent-dock::before {
   content: '';
   position: fixed;
   top: 0;
@@ -1044,7 +1044,7 @@ textarea.obs-select.agent-chat-input {
   pointer-events: none;
 }
 
-body:has(.agent-dock[data-resizing="true"]) {
+:root[data-resizing="agent-dock"] body {
   cursor: col-resize;
   -webkit-user-select: none;
   user-select: none;

@@ -2,11 +2,9 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 
-const {
-  assertNavigationMode,
-  createNavigationModeOwnership,
-  getDefaultNavigationMode
-} = await import('../assets/js/rendering/viewer.js');
+const { createNavigationModeOwnership } = await import('../assets/js/rendering/viewer.js');
+const { assertNavigationMode } = await import('../assets/js/rendering/camera-state-contract.js');
+const { getDefaultNavigationMode } = await import('../assets/js/rendering/viewer/viewer-contracts.js');
 
 const navigationSettingsSource = await readFile(
   new URL('../assets/js/app/ui/modules/navigation-settings.js', import.meta.url),

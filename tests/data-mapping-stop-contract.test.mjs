@@ -18,7 +18,7 @@ import { createMappingDomain } from '../assets/js/app/state/domains/mapping.js';
 import { cancelled } from '../assets/js/utils/abort.js';
 import { installDataMappingMethods } from './helpers/data-mapping-state.mjs';
 import { mappingProbes } from './helpers/anndata-mapping-mocks.mjs';
-import { settlesSoon } from './helpers/settles.mjs';
+import { outcomeOf } from './helpers/settles.mjs';
 
 const N_OBS = 4;
 const UMAP = Object.freeze({ key: 'X_umap', columns: [0, 1] });
@@ -76,8 +76,7 @@ test('mapping.set stopped while the view\'s new embedding is read ends at once, 
   while (!reads.includes('X_tsne')) await new Promise(resolve => setImmediate(resolve));
   const reason = STOP();
   assert.equal(actions.stop({ turn: agent.turn }, reason), 1);
-  const outcome = await settlesSoon(changing);
-  assert.ok(outcome !== null, 'the stopped change ended without the read');
+  const outcome = await outcomeOf(changing);
   assert.equal(outcome.error, reason, 'said as the Stop, never as a failure');
   assert.equal(state.getDataMapping(), before, 'nothing was published');
   assert.equal(state.getViewLayoutKey('live'), 'X_umap');
@@ -101,8 +100,7 @@ test('the mapping domain\'s restore takes the move\'s signal', async () => {
   while (!reads.includes('X_tsne')) await new Promise(resolve => setImmediate(resolve));
   const reason = STOP();
   stop.abort(reason);
-  const outcome = await settlesSoon(restoring);
-  assert.ok(outcome !== null);
+  const outcome = await outcomeOf(restoring);
   assert.equal(outcome.error, reason);
   assert.equal(state.getDataMapping(), before);
   assert.equal(state._mappingChangeLock, null);

@@ -72,7 +72,7 @@
 import { isArrayNode, isGroup } from '../../formats/store.js';
 import { child } from './elements.js';
 import { fmix32 } from '../cell-identity.js';
-import { allocateTypedArray } from '../sparse-column-index.js';
+import { allocateTypedArray } from '../../utils/large-arrays.js';
 import { decodePoolStats } from '../../formats/io/decode-pool.js';
 import { loadedRoundTripMs } from '../../formats/io/link.js';
 import { measureOf } from '../../utils/machine.js';
@@ -139,7 +139,7 @@ export async function firstViewCost(root, nObs, fileRows, target, readOptions = 
     }
   }
   // What the embedding's chunks cost to fetch now: none of what this browser
-  // keeps from an earlier reading (`io/kept-parts.js`), so a later visit
+  // keeps from an earlier reading (`data/kept/kept-parts.js`), so a later visit
   // of a file read before opens at once, not in steps.
   let fetchBytes = storedBytes;
   if (typeof embedding.storedBytes === 'function') {

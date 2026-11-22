@@ -20,6 +20,7 @@ import { awaitFigureExportAbortable } from '../assets/js/app/ui/modules/figure-e
 import { cancelled } from '../assets/js/utils/abort.js';
 
 import { until } from './helpers/until.mjs';
+import { settle } from './helpers/virtual-time.mjs';
 
 const stoppedSignal = () => {
   const controller = new AbortController();
@@ -64,7 +65,8 @@ test('a byte read asked with a stopped signal plans and fetches nothing', async 
   const source = { ...base, read: (offset, length, options) => { asked.push([offset, length]); return base.read(offset, length, options); } };
   const reader = createByteReader(source);
   await assert.rejects(reader.read(10_000, 100, { signal: stoppedSignal() }), isAbort);
-  await new Promise(resolve => setTimeout(resolve, 5));
+  // Idle: a plan the read had made would have sent its request by now.
+  await settle();
   assert.deepEqual(asked, [], 'no request for a read nobody waits for');
   // A live read still works.
   assert.deepEqual(await reader.read(10_000, 4), bytes.subarray(10_000, 10_004));

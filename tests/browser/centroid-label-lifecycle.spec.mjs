@@ -21,27 +21,15 @@ test('centroid labels: aliasing refused and staging rolled back, a replacement c
     const pageErrors = [];
     page.on('pageerror', error => pageErrors.push(error.message));
 
-    const proof = await page.evaluate(() => {
+    const proof = await page.evaluate(async () => {
+      const { keptViewConfig } = await import('/tests/browser/helpers/viewer-payloads.mjs');
       const viewer = window._cellucidViewer;
       const state = window._cellucidState;
       const ui = window._cellucidUi;
       const labelLayer = document.querySelector('#label-layer');
       viewer.setCentroidLabels([], 'live');
 
-      const payload = state.getSnapshotPayload();
-      const snapshot = ui.publishSnapshotView({
-        label: 'Centroid label ownership',
-        fieldKey: payload.fieldKey,
-        fieldKind: payload.fieldKind,
-        colors: payload.colors,
-        transparency: payload.transparency,
-        centroidPositions: payload.centroidPositions,
-        centroidColors: payload.centroidColors,
-        dimensionLevel: payload.dimensionLevel,
-        sourceViewId: 'live',
-        meta: { filtersText: payload.filtersText },
-        cameraState: viewer.getViewCameraState('live'),
-      });
+      const snapshot = ui.publishSnapshotView(keptViewConfig(state.getSnapshotPayload(), viewer, { label: 'Centroid label ownership' }));
 
       const oldElement = document.createElement('div');
       oldElement.textContent = 'published-live-label';

@@ -35,7 +35,7 @@ import { copyBox, copyItems, cStrides, decodeChunk, fillBox, ownedCopy, storageS
 import { expectedSizes } from './codecs/pipeline.js';
 import { LOCAL_POLICY } from '../io/byte-source.js';
 import { SharedWork, onAbort, abortReason } from '../../utils/abort.js';
-import { allocateTypedArray } from '../../data/sparse-column-index.js';
+import { allocateTypedArray } from '../../utils/large-arrays.js';
 
 const EMPTY_SHARD_ENTRY = -1;
 
@@ -98,7 +98,7 @@ export function createArrayNode({ path, name, attrs, meta, store, context, serve
 
   function decodeLimited(bytes, options, tally) {
     return context.decodeLimit(async () => {
-      const decoded = await decodeChunk(bytes, pipeline, chunkCount, what, options.signal ?? null);
+      const decoded = await decodeChunk(bytes, pipeline, chunkCount, what, options.signal ?? null, options.activity ?? null);
       context.stats.chunksDecoded++;
       context.stats.decodedBytes += decoded.bytes;
       tally.chunks++;
@@ -210,7 +210,7 @@ export function createArrayNode({ path, name, attrs, meta, store, context, serve
         const width = type.itemSize;
         const work = shared(partKey, partOptions => store.getRanges(meta.chunkKey(coords), [{ offset: span.first * width, length: span.count * width }], partOptions)
           .then(parts => (parts === null ? null : context.decodeLimit(async () => {
-            const decoded = await decodeChunk(parts[0], pipeline, span.count, what, partOptions.signal);
+            const decoded = await decodeChunk(parts[0], pipeline, span.count, what, partOptions.signal, partOptions.activity ?? null);
             tally.chunks++;
             tally.bytes += decoded.bytes;
             return decoded;
@@ -372,10 +372,8 @@ export function createArrayNode({ path, name, attrs, meta, store, context, serve
     const pending = requestChunks(list.map(item => item.coords), list.map(item => !item.whole), options, tally, spans);
     let output = exact ? null : allocate(count);
     const target = output === null ? null : wordsOf(output, raw ? type.itemSize : undefined);
-    // Each chunk is waited for with this read's own signal (`SharedWork`):
-    // a chunk another read also waits for never fails this read when that
-    // read is canceled.
-    const work = pending.map((promise, k) => promise.then(({ decoded, shared, offset = 0 }) => {
+    /** Chunk `k` decoded (null: absent), put in its place in the output. */
+    const place = (k, decoded, shared, offset) => {
       const item = list[k];
       if (decoded === null) {
         if (output === null) {
@@ -402,6 +400,15 @@ export function createArrayNode({ path, name, attrs, meta, store, context, serve
       }
       const source = wordsOf(decoded.data, raw ? type.itemSize : undefined);
       copyBox(source.words, item.srcStart - offset, chunkStrides, target.words, item.dstStart, outStrides, item.extents, target.width);
+    };
+    // Each chunk is waited for with this read's own signal (`SharedWork`):
+    // a chunk another read also waits for never fails this read when that
+    // read is canceled. This thread's time placing it is the read's
+    // (`activity.spent`).
+    const work = pending.map((promise, k) => promise.then(({ decoded, shared, offset = 0 }) => {
+      const placedAt = performance.now();
+      place(k, decoded, shared, offset);
+      options.activity?.spent?.(performance.now() - placedAt);
     }));
     await Promise.all(work);
     if (hostServes !== null) await hostServes;
@@ -508,7 +515,7 @@ export function createArrayNode({ path, name, attrs, meta, store, context, serve
    * say without reading). `toFetch`: only those it would fetch now, where
    * the store can tell (`store.bytesToFetch`: a ZIP archive's entries read
    * through a byte reader that keeps what it fetched in this browser,
-   * `io/kept-parts.js`; a folder on a web host's kept objects); a store
+   * `data/kept/kept-parts.js`; a folder on a web host's kept objects); a store
    * that cannot tell counts every byte.
    */
   async function storedBytes(selection, options = {}) {
@@ -638,6 +645,9 @@ export function createArrayNode({ path, name, attrs, meta, store, context, serve
     // Rows of a chunk stored as its values' bytes in C order are read alone
     // (`formats/store.js`): a range of rows costs its own bytes.
     partialChunks: rawChunks && (rank <= 1 || pipeline.permutation === null),
+    // Each chunk a request of its own where the store fetches an object a request (`formats/store.js`); a shard's
+    // inner chunks are ranges of one object.
+    chunkObjects: sharding === null && store.objectRequests === true,
     fillValue: fill.value,
     dimensionNames: meta.dimensionNames,
     zarrFormat: meta.version,

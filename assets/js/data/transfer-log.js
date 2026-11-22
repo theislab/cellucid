@@ -18,7 +18,7 @@
  */
 
 import { formatBytes, formatCountOf } from '../utils/format-units.js';
-import { PLACES, placePath } from '../app/ui/place-names.js';
+import { PLACES, placePath } from '../words/place-names.js';
 import { createListenerSet } from '../utils/listener-set.js';
 
 /**

@@ -16,7 +16,7 @@
  * beside this repository (or CELLUCID_PYTHON_ROOT / CELLUCID_R_ROOT), never an
  * installed copy.
  */
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
@@ -24,6 +24,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { runChild } from '../helpers/sync-child.mjs';
 import { expect, test } from './helpers/test.mjs';
 import { viewerInterpreter } from './helpers/viewer-interpreters.mjs';
 
@@ -284,7 +285,7 @@ async function exerciseNotebook(page, url, appOrigin, label) {
 }
 
 function datasetIn(root) {
-  const made = spawnSync(PYTHON, ['-c', MAKE_DATASET, path.join(root, 'demo.h5ad')], { encoding: 'utf8' });
+  const made = runChild(PYTHON, ['-c', MAKE_DATASET, path.join(root, 'demo.h5ad')], { encoding: 'utf8' });
   expect(made.status, made.stderr).toBe(0);
 }
 

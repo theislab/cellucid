@@ -18,7 +18,7 @@ import assert from 'node:assert/strict';
 import { makeHarness, makeIdentity } from './helpers/dataset-controls-harness.mjs';
 import { createCellsDomain } from '../assets/js/app/state/domains/cells.js';
 import { abortReason, cancelled, onAbort } from '../assets/js/utils/abort.js';
-import { settlesSoon } from './helpers/settles.mjs';
+import { outcomeOf } from './helpers/settles.mjs';
 
 const STOP = () => cancelled('user', 'The person stopped Claude.');
 
@@ -55,8 +55,7 @@ test('the open dataset read again with a caller\'s signal: stopped, the reading 
   const reading = controls.reopenOpenDataset({ mode: 'all' }, { signal: stop.signal });
   while (!log.includes('reading')) await new Promise(resolve => setImmediate(resolve));
   stop.abort(STOP());
-  const outcome = await settlesSoon(reading);
-  assert.ok(outcome !== null, 'the reading ended with its caller');
+  const outcome = await outcomeOf(reading);
   assert.deepEqual(outcome.value, { shown: false, inPlace: false }, 'the cells open before are still open');
   assert.deepEqual(log, ['reading', 'cancelled']);
   assert.deepEqual(harness.statuses.slice(before), [], 'a cancellation is said by nobody');
@@ -97,8 +96,7 @@ test('the cells domain\'s restore stopped while the cells are read again ends at
   while (calls.length === 0) await new Promise(resolve => setImmediate(resolve));
   const reason = STOP();
   stop.abort(reason);
-  const outcome = await settlesSoon(restoring);
-  assert.ok(outcome !== null, 'the restore ended with its move');
+  const outcome = await outcomeOf(restoring);
   assert.equal(outcome.error, reason, 'said as the move\'s Stop, never as cells that could not be read');
   assert.deepEqual(calls, [['reopen', 'all']]);
 });
@@ -110,8 +108,7 @@ test('the cells domain\'s restore stopped while genes are read for more cells en
   while (calls.length < 2) await new Promise(resolve => setImmediate(resolve));
   const reason = STOP();
   stop.abort(reason);
-  const outcome = await settlesSoon(restoring);
-  assert.ok(outcome !== null);
+  const outcome = await outcomeOf(restoring);
   assert.equal(outcome.error, reason);
   assert.deepEqual(calls, [['genes asked', 50], ['read genes', 50]]);
 });
@@ -185,8 +182,7 @@ test('cells.open stopped while the cells are read ends at once, the reading canc
     while (!log.includes('reading')) await new Promise(resolve => setImmediate(resolve));
     const reason = STOP();
     assert.equal(actions.stop({ turn: agent.turn }, reason), 1);
-    const outcome = await settlesSoon(opening);
-    assert.ok(outcome !== null, 'the stopped action ended without the reading\'s end');
+    const outcome = await outcomeOf(opening);
     assert.equal(outcome.error, reason);
     assert.deepEqual(log, ['reading', 'cancelled'], 'the reading was cancelled with the action');
     assert.equal(history.active.steps.size, steps, 'no step');

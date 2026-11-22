@@ -1014,7 +1014,7 @@ test('highlight mode rejects an unknown mode before mutating selection state', (
   };
 
   withDocument(createDocumentStub(), () => {
-    const modeUi = initHighlightModeUI({
+    initHighlightModeUI({
       state: { pointCount: 0 },
       viewer: createModeViewer(),
       dom: {
@@ -1031,8 +1031,10 @@ test('highlight mode rejects an unknown mode before mutating selection state', (
       }
     });
 
+    // A button whose mode is no longer one of the tools.
+    buttons[3].dataset.mode = 'retired-mode';
     assert.throws(
-      () => modeUi.setHighlightModeUI('retired-mode'),
+      () => buttons[3].dispatch('click'),
       /unknown highlight selection mode/i
     );
     assert.equal(selectionState.activeMode, 'annotation');
@@ -1080,6 +1082,7 @@ test('malformed lasso events fail before history or permanent highlight mutation
   const selectionState = createHighlightSelectionState();
   const calls = [];
   let selectionCallback = null;
+  let stepCallback = null;
   const viewer = {
     cancelLassoSelection() {},
     confirmLassoSelection() {},
@@ -1088,7 +1091,9 @@ test('malformed lasso events fail before history or permanent highlight mutation
       selectionCallback = callback;
     },
     setLassoPreviewCallback() {},
-    setLassoStepCallback() {}
+    setLassoStepCallback(callback) {
+      stepCallback = callback;
+    }
   };
   const state = withHighlightPage({
     pointCount: 8,
@@ -1105,7 +1110,7 @@ test('malformed lasso events fail before history or permanent highlight mutation
   });
 
   withDocument(createDocumentStub(), () => {
-    const { handleLassoStep } = initLassoSelection({
+    initLassoSelection({
       state,
       viewer,
       viewerHostSource: null,
@@ -1119,7 +1124,7 @@ test('malformed lasso events fail before history or permanent highlight mutation
     });
 
     assert.throws(
-      () => handleLassoStep({
+      () => stepCallback({
         step: 1,
         candidateCount: 1,
         candidates: Uint32Array.of(3)
@@ -1326,6 +1331,7 @@ test('annotation undo republishes the exact candidate state to the unified rende
     setPreviewHighlightFromIndices() {}
   });
   const restoreCalls = [];
+  let stepCallback = null;
   const viewer = {
     cancelAnnotationSelection() {},
     confirmAnnotationSelection() {},
@@ -1338,7 +1344,9 @@ test('annotation undo republishes the exact candidate state to the unified rende
     restoreUnifiedState(candidates, step) {
       restoreCalls.push({ candidates: [...candidates], step });
     },
-    setSelectionStepCallback() {}
+    setSelectionStepCallback(callback) {
+      stepCallback = callback;
+    }
   };
   const step = (cellIndex, mode) => ({
     type: 'click',
@@ -1353,7 +1361,7 @@ test('annotation undo republishes the exact candidate state to the unified rende
   });
 
   withDocument(documentStub, () => {
-    const { handleAnnotationStep } = initAnnotationSelection({
+    initAnnotationSelection({
       state,
       viewer,
       viewerHostSource: null,
@@ -1366,8 +1374,8 @@ test('annotation undo republishes the exact candidate state to the unified rende
         hideRangeLabel() {}
       }
     });
-    handleAnnotationStep(step(0, 'intersect'));
-    handleAnnotationStep(step(2, 'union'));
+    stepCallback(step(0, 'intersect'));
+    stepCallback(step(2, 'union'));
     assert.deepEqual(restoreCalls.at(-1), {
       candidates: [0, 1, 2, 3],
       step: 2

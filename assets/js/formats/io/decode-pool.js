@@ -39,9 +39,13 @@
  *   kept in this browser (`decoder-memory.js`): a later visit decodes with
  *   them from its first chunk and measures each key it meets again once,
  *   idle as above, the record following what it measures.
- * - **Priority**: a `background` task (a gene index being built while no one
- *   waits for it) waits behind every other: a field chosen meanwhile is
- *   decoded first.
+ * - **Priority**: a task of background work (its read activity's
+ *   `background`: a gene index being built while no one waits for it, a
+ *   pass of Compute over the matrix) waits behind every other: a field
+ *   chosen meanwhile is decoded first. A pass's chunks take
+ *   every decode worker while its kernel runs on the page's pool: the two
+ *   ask for more threads than there are cores, which costs a pass less than
+ *   either waiting for the other (measured: 40_decisions_compute.md).
  * - **Errors** come back as their name, message and fields, and the caller
  *   rebuilds its own error classes from them (`revive`), so a damaged chunk
  *   fails with the same error and message wherever it was decoded.
@@ -70,6 +74,13 @@
  * The callers keep their own limits: how many chunks are decoded at once per
  * store, what a chunk may decode to, and what a read counts as decoded.
  *
+ * **This thread's own time.** Sending a task (its bytes copied or handed
+ * over, its message posted) and taking its answer are this thread's work for
+ * the task's read: each is counted to the task's read activity
+ * (`activity.spent`), a batch's shared among its tasks by their bytes. A
+ * matrix pass prices its reader's intake by that time
+ * (`data/anndata/reader/matrix-pass.js`).
+ *
  * The same workers take the reader thread's other work on what it has
  * decoded (`runOnDecodeWorker`): a function of a module that depends on
  * nothing else, called with arguments its caller gives up (transferred) and
@@ -96,7 +107,7 @@ import { decoderMemoryStore, decoderMemoryVersion, keepDecoderDecisions, recallD
  * round trip to a worker costs about as much as decoding this many bytes in
  * this thread.
  */
-export const POOL_MIN_BYTES = 32 * 1024;
+const POOL_MIN_BYTES = 32 * 1024;
 
 /**
  * The memory one decode worker holds while it decodes: its heap, the
@@ -228,7 +239,7 @@ class DecodePool {
    * Decode one chunk.
    *
    * @param {{kind: string, description: Object, input: Uint8Array, size: number,
-   *          signal?: AbortSignal|null, owned?: boolean, background?: boolean,
+   *          signal?: AbortSignal|null, owned?: boolean, activity?: import('./activity.js').ReadActivity|null,
    *          revive: (data: Object) => Error,
    *          inThread: () => (Uint8Array|Promise<Uint8Array>)}} task
    * @returns {Promise<Uint8Array>}
@@ -236,13 +247,7 @@ class DecodePool {
   decode(task) {
     const signal = task.signal ?? null;
     if (signal?.aborted) return Promise.reject(abortReason(signal));
-    if (this.noWorkers) {
-      const startedAt = performance.now();
-      return Promise.resolve().then(task.inThread).then(value => {
-        if (task.kind !== 'run' && value instanceof Uint8Array) noteDecoded(value.length, performance.now() - startedAt);
-        return value;
-      });
-    }
+    if (this.noWorkers) return Promise.resolve().then(() => decodedHere(task));
     // Work too small to be worth a message is done here, never batched.
     if (task.kind === 'run' && task.size < this.minBytes) return Promise.resolve().then(task.inThread);
     return new Promise((resolve, reject) => {
@@ -250,7 +255,7 @@ class DecodePool {
       // A job canceled while queued is settled here and dropped when the
       // queue reaches it.
       if (signal !== null) job.stopWaiting = onAbort(signal, () => this.settle(job, null, abortReason(signal)));
-      this.queues[task.background === true ? 1 : 0].push(job);
+      this.queues[background(task) ? 1 : 0].push(job);
       if (task.size < this.minBytes) {
         // Small chunks arrive one read at a time: they wait for the next
         // task, so those of the reads completing meanwhile travel together.
@@ -269,13 +274,17 @@ class DecodePool {
     });
   }
 
-  settle(job, value, error) {
+  /**
+   * Answer `job` with its decoded bytes or its error. `decodeMs`: the time
+   * its decoder took, measured where it ran (a worker's own, `ms` of its
+   * answer), the one rate a decoded chunk notes (`noteDecoded`); null when
+   * it was noted where it was decoded (this thread) or is no chunk.
+   */
+  settle(job, value, error, decodeMs = null) {
     if (job.settled) return;
     job.settled = true;
     job.stopWaiting?.();
-    if (error === null && job.kind !== 'run' && job.startedAt !== undefined && value instanceof Uint8Array) {
-      noteDecoded(value.length, performance.now() - job.startedAt);
-    }
+    if (error === null && job.kind !== 'run' && decodeMs !== null && value instanceof Uint8Array) noteDecoded(value.length, decodeMs);
     if (error !== null) job.reject(error);
     else job.resolve(value);
   }
@@ -287,8 +296,7 @@ class DecodePool {
       this.settle(job, null, new Error('A decode worker stopped while decoding a chunk it was given; read it again.'));
       return;
     }
-    job.startedAt ??= performance.now();
-    Promise.resolve().then(job.inThread).then(
+    Promise.resolve().then(() => decodedHere(job)).then(
       value => this.settle(job, value, null),
       error => this.settle(job, null, error)
     );
@@ -409,15 +417,19 @@ class DecodePool {
     if (job.settled) return;
     // A read's message: the measuring phase under way is not one decoder's any more.
     this.probe.disturbed();
-    this.lastReadAt = performance.now();
+    const sentAt = performance.now();
+    this.lastReadAt = sentAt;
     job.id = this.nextId++;
     job.holder = holder;
-    job.startedAt = performance.now();
+    job.startedAt = sentAt;
     holder.jobs.set(job.id, job);
-    if (job.kind === 'run') {
-      this.sendRun(holder, job);
-      return;
-    }
+    if (job.kind === 'run') this.sendRun(holder, job);
+    else this.sendChunk(holder, job);
+    job.activity?.spent?.(performance.now() - sentAt);
+  }
+
+  /** Send a chunk to decode (`send`). */
+  sendChunk(holder, job) {
     // Bytes the caller gave up go as they are, to a worker that has proved
     // it runs; any others are copied: the caller's may be a view of a larger
     // buffer other chunks share, and a structured clone of a view would copy
@@ -534,8 +546,6 @@ class DecodePool {
    * here should the worker stop).
    */
   sendRun(holder, job) {
-    this.probe.disturbed();
-    this.lastReadAt = performance.now();
     try {
       const key = job.context ?? null;
       if (key !== null && !holder.contexts.has(key)) {
@@ -556,6 +566,7 @@ class DecodePool {
   sendBatch(holder, jobs) {
     const live = jobs.filter(job => !job.settled);
     if (live.length === 0) return;
+    const sentAt = performance.now();
     const id = this.nextId++;
     let total = 0;
     for (const job of live) total += job.input.length;
@@ -580,13 +591,23 @@ class DecodePool {
       holder.jobs.delete(id);
       for (const job of live) this.settle(job, null, error);
     }
+    shareSpent(live, performance.now() - sentAt, job => job.input.length);
   }
 
   onResult(holder, message) {
+    const answeredAt = performance.now();
     holder.answered = true;
     const job = holder.jobs.get(message?.id);
     if (job === undefined) return;
     holder.jobs.delete(message.id);
+    this.takeAnswer(holder, job, message);
+    // The tasks the pump sends next are counted each as it is sent.
+    shareSpent([job].flat(), performance.now() - answeredAt, (_, index) => (Array.isArray(job) ? message.results?.[index]?.output?.length : message.output?.length) ?? 0);
+    this.pump();
+  }
+
+  /** Take the answer `message` to `job` (one task, or a batch's): settled, its decoders measured (`onResult`). */
+  takeAnswer(holder, job, message) {
     // A measuring message that failed voids its phase before it is counted.
     if (job.explore === true) this.explored(job, message);
     else this.lastReadAt = performance.now();
@@ -598,14 +619,13 @@ class DecodePool {
         const result = message.results?.[index];
         if (result === undefined) this.runHere(item);
         else if (result.error !== undefined) this.settle(item, null, item.revive(result.error));
-        else this.settle(item, result.output, null);
+        else this.settle(item, result.output, null, result.ms ?? null);
       });
     } else if (message.error !== undefined) {
       this.settle(job, null, job.revive(message.error));
     } else {
-      this.settle(job, message.output, null);
+      this.settle(job, message.output, null, message.ms ?? null);
     }
-    this.pump();
   }
 
   /**
@@ -709,6 +729,8 @@ class DecodePool {
       // thread, without workers).
       size: this.noWorkers ? 1 : this.size,
       running: this.workers.reduce((sum, holder) => sum + [...holder.jobs.values()].flat().filter(job => job.explore !== true).length, 0),
+      // Of those, the tasks of background work (`background`: decoded behind every other).
+      runningBackground: this.workers.reduce((sum, holder) => sum + [...holder.jobs.values()].flat().filter(job => job.explore !== true && background(job)).length, 0),
       // Canceled jobs stay in the queue until it reaches them; they do not wait.
       queued: this.queues.reduce((count, queue) => count + queue.reduce((n, job) => n + (job.settled ? 0 : 1), 0), 0),
       inThreadOnly: this.noWorkers,
@@ -720,11 +742,16 @@ class DecodePool {
 }
 
 /**
- * How fast one chunk is decoded, in decoded bytes per millisecond from the
- * moment it is handed to a worker (or begun in this thread) to its result:
- * an exponential moving average over chunks (weight 1/8 for the newest, as
- * a smoothed round trip is kept in `link.js`), null until a chunk is
- * decoded. A measure for whoever tunes work to the machine, never a limit.
+ * How fast one chunk is decoded, in decoded bytes per millisecond of its
+ * decoder's own time: on a worker, from the start of its decode there to its
+ * end (`decode-worker.js`, its answer's `ms`: never the wait behind the
+ * worker's other task, a new worker's start or the messages either way); in
+ * this thread, from the start of its decode here. An exponential moving
+ * average over chunks (weight 1/8 for the newest, as a smoothed round trip
+ * is kept in `link.js`), null until a chunk is decoded. What one decoder
+ * gives, which `progressive-open.js` `decodingRate` multiplies by the chunks
+ * decoded at once; a measure for whoever tunes work to the machine, never a
+ * limit.
  * @type {number|null}
  */
 let decodedBytesPerMs = null;
@@ -733,6 +760,44 @@ function noteDecoded(bytes, ms) {
   if (!(ms > 0) || bytes <= 0) return;
   const rate = bytes / ms;
   decodedBytesPerMs = decodedBytesPerMs === null ? rate : 0.875 * decodedBytesPerMs + 0.125 * rate;
+}
+
+/**
+ * `task` decoded in this thread (`inThread`), a chunk's time noted from the
+ * start of its decode here to its end. Work on decoded values (`run`) is
+ * no chunk: nothing is noted.
+ */
+async function decodedHere(task) {
+  const startedAt = performance.now();
+  const value = await task.inThread();
+  if (task.kind !== 'run' && value instanceof Uint8Array) noteDecoded(value.length, performance.now() - startedAt);
+  return value;
+}
+
+/** Whether `task` serves background work (its read activity's `background`): it waits behind every other task. */
+function background(task) {
+  return task.activity?.background === true;
+}
+
+/**
+ * `ms` of this thread's time on the tasks `jobs` of one message, counted to
+ * each one's read activity by its share of `bytesOf(job, index)` (evenly
+ * where they hold none).
+ *
+ * @param {Array<{activity?: import('./activity.js').ReadActivity|null}>} jobs
+ * @param {number} ms
+ * @param {(job: Object, index: number) => number} bytesOf
+ */
+function shareSpent(jobs, ms, bytesOf) {
+  if (jobs.length === 1) {
+    jobs[0].activity?.spent?.(ms);
+    return;
+  }
+  let total = 0;
+  for (let index = 0; index < jobs.length; index++) total += bytesOf(jobs[index], index);
+  for (let index = 0; index < jobs.length; index++) {
+    jobs[index].activity?.spent?.(total > 0 ? (ms * bytesOf(jobs[index], index)) / total : ms / jobs.length);
+  }
 }
 
 /** @type {DecodePool|null} */
@@ -770,8 +835,10 @@ function sharedPool() {
  * @param {AbortSignal|null} [task.signal]
  * @param {boolean} [task.owned] - The caller gives the bytes up: a view over
  *   its whole buffer may be transferred instead of copied
- * @param {boolean} [task.background] - Waits behind every other task
- *   (a pass no one is waiting for)
+ * @param {import('./activity.js').ReadActivity|null} [task.activity] - The
+ *   read it serves: one of background work (a pass no one is waiting for)
+ *   waits behind every other task, and this thread's time sending the task
+ *   and taking its answer is counted to it (`spent`)
  * @param {string|null} [task.family] - The codec family that decompresses it
  *   (`'deflate'`, `'zstd'`, …): a family with several decoders is decoded
  *   with the one measured fastest (`decoder-choice.js`)
@@ -797,7 +864,7 @@ export function decodeChunkBytes(task) {
  * @param {string|null} [task.context] - A key of `retainDecodeContext`
  * @param {number} task.size - The bytes of work, as a decoded chunk's size: less than a message is worth is done here
  * @param {AbortSignal|null} [task.signal]
- * @param {boolean} [task.background]
+ * @param {import('./activity.js').ReadActivity|null} [task.activity] - As `decodeChunkBytes`
  * @param {(data: {name: string, message: string}) => Error} [task.revive]
  * @param {() => (Object|Promise<Object>)} task.inThread - The same call, in this thread
  * @returns {Promise<Object>}
@@ -857,12 +924,13 @@ export function trimDecodeWorkers(memoryBytes) {
 }
 
 /**
- * Workers, tasks under way and tasks waiting, for diagnostics and tests, and
+ * Workers, tasks under way (`running`, of them `runningBackground` of
+ * background work) and tasks waiting, for diagnostics and tests, and
  * how fast chunks decode (`decodedBytesPerMs`, null until one has) and how
  * many at once (`size`; 0 before the pool is made).
  */
 export function decodePoolStats() {
-  return pool === null ? { workers: 0, size: 0, running: 0, queued: 0, inThreadOnly: false, decodedBytesPerMs, decoders: {} } : pool.stats();
+  return pool === null ? { workers: 0, size: 0, running: 0, runningBackground: 0, queued: 0, inThreadOnly: false, decodedBytesPerMs, decoders: {} } : pool.stats();
 }
 
 /**

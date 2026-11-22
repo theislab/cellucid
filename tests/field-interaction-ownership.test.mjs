@@ -666,7 +666,7 @@ test(
     await assert.rejects(first, isCancellation);
 
     let settled = false;
-    const settlement = owner.settleCurrent().then(() => {
+    const settlement = owner.settleAll().then(() => {
       settled = true;
     });
     await Promise.resolve();
@@ -888,7 +888,7 @@ test(
 );
 
 test(
-  'current field settlement journals a fast replacement failure',
+  'a settlement journals the failure of an interaction that replaced the one it waited for',
   async () => {
     const {
       createFieldInteractionOwner,
@@ -900,7 +900,7 @@ test(
     const olderTask = owner.run(async () => {
       await older.promise;
     });
-    const settlement = owner.settleCurrent();
+    const settlement = owner.settleAll();
 
     const exactFailure = new Error('exact fast current failure');
     const replacement = owner.run(async () => {

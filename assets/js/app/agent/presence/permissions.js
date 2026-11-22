@@ -134,7 +134,7 @@ export function permissionsLine(settings) {
 }
 
 /** Whether `estimate` makes an action heavy. */
-export function isHeavy(estimate) {
+function isHeavy(estimate) {
   return Number.isFinite(estimate?.ms) && estimate.ms >= HEAVY_MS;
 }
 

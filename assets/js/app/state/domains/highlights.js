@@ -62,6 +62,33 @@ export function canonicalHighlights(value) {
 }
 
 /**
+ * Which part of the value a step read (`partRead`, `app/history/parts.js`):
+ * the cells of the pages, never their names, colors, labels, order or the
+ * page shown. Every step that reads the domain reads it for the cells of a
+ * page (a computation or an analysis on a page's cells, a field made from
+ * pages), so renaming or recoloring a page or a group leaves it up to date.
+ */
+function highlightsPartRead() {
+  return { cells: 'pages' };
+}
+
+/**
+ * That part of a value: each page by its id, with the cells of each group
+ * of it switched on (by group id; a group switched off holds none of the
+ * page's cells), in id order. Undefined for no value.
+ *
+ * @param {any} value
+ */
+function highlightsPart(value) {
+  if (!Array.isArray(value?.pages)) return undefined;
+  const byId = (a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+  return [...value.pages].sort(byId).map(page => ({
+    id: page.id,
+    groups: page.groups.filter(group => group.enabled !== false).sort(byId).map(group => ({ id: group.id, cells: group.cells })),
+  }));
+}
+
+/**
  * Bind field-owned highlight groups to the field and category they name.
  *
  * `fieldIndex` and `categoryIndex` are positions, and nothing pins a
@@ -296,6 +323,8 @@ export function createHighlightsDomain({ state, refreshUi }) {
     capture,
     restore,
     canonical: canonicalHighlights,
+    partRead: highlightsPartRead,
+    part: highlightsPart,
     describe(a, b) {
       const lines = [];
       const pagesA = new Map(a.pages.map(page => [page.id, page]));

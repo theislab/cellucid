@@ -1,7 +1,7 @@
 /**
  * The input format registry (`assets/js/data/input-formats.js`) is the one
  * place that knows what a file or folder is from its name or its first
- * bytes. This suite pins it four ways:
+ * bytes. It is held four ways:
  *
  * - `tests/fixtures/input-formats.json` is its document byte for byte, and
  *   cellucid-python (`src/cellucid/input_formats.json`) and cellucid-r
@@ -12,11 +12,11 @@
  * - every entry point that takes a name (served stores, catalogs, drops, the
  *   address bar, the File… picker, the info tips) follows the registry;
  * - no other module of the app tests a file name against a format's ending
- *   (the container packages under `formats/` name their own stores and are
- *   not entry points).
+ *   (`tests/input-formats-one-home-contract.test.mjs`, in `npm test` only:
+ *   it reads the text of every module).
  */
 import assert from 'node:assert/strict';
-import { readFile, readdir } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -316,55 +316,14 @@ test('the Open data info tips name every format ending the registry knows', () =
   }
 });
 
-/** Every `.js` file below `assets/js`, relative to the repository. */
-async function appModules(directory = path.join(ROOT, 'assets/js')) {
-  const found = [];
-  for (const entry of await readdir(directory, { withFileTypes: true })) {
-    const full = path.join(directory, entry.name);
-    if (entry.isDirectory()) found.push(...await appModules(full));
-    else if (entry.name.endsWith('.js')) found.push(path.relative(ROOT, full).split(path.sep).join('/'));
-  }
-  return found;
-}
-
-test('no module but the registry tests a name against a format ending', async () => {
-  // An ending by its last part when that part is an ending of its own
-  // (`.zarr.zip`: `zip`), else whole (`.rds.gz`: `rds.gz`, not every `.gz`).
-  const all = [...new Set(INPUT_FORMATS.flatMap(format => Object.values(format.names).flat()))];
-  const endings = all.map(name => {
-    const last = name.slice(name.lastIndexOf('.'));
-    // A dot inside an ending, written plain or escaped in a regular expression.
-    return (all.includes(last) ? last : name).slice(1).replace(/\./g, '\\\\?\\.');
-  });
-  const ending = `(${endings.join('|')})`;
-  // A name test: an endsWith/includes/startsWith call on an ending, or a
-  // regular expression matching one.
-  const rule = new RegExp(
-    `(endsWith|includes)\\(\\s*['"\`][^'"\`]*\\.${ending}\\b|\\\\\\.${ending}\\b`,
-    'i'
-  );
-  const offenders = [];
-  for (const file of await appModules()) {
-    if (file === 'assets/js/data/input-formats.js' || file.startsWith('assets/js/formats/')) continue;
-    const lines = (await readFile(path.join(ROOT, file), 'utf8')).split('\n');
-    lines.forEach((line, index) => {
-      const code = line.replace(/^\s*(\*|\/\/).*$/, '');
-      if (rule.test(code)) offenders.push(`${file}:${index + 1}: ${line.trim()}`);
-    });
-  }
-  assert.deepEqual(offenders, [], 'Ask data/input-formats.js instead');
-});
-
-test('the retired per-format sources and schemes are gone', async () => {
-  const retired = /\b(h5ad|zarr):\/\/|H5adDataSource|ZarrDataSource|isH5adFile|isZarrDirectory|isZarrZipArchive|openAnnDataStore/;
-  const offenders = [];
-  for (const file of await appModules()) {
-    const text = await readFile(path.join(ROOT, file), 'utf8');
-    if (retired.test(text)) offenders.push(file);
-  }
-  assert.deepEqual(offenders, []);
-  for (const gone of ['assets/js/data/h5ad.js', 'assets/js/data/zarr.js']) {
-    await assert.rejects(readFile(path.join(ROOT, gone)), { code: 'ENOENT' });
+test('an address in a retired per-format scheme is refused, with the https:// address to paste instead', async () => {
+  // A dataset is read over the web as any other file is: no scheme of a
+  // format's own (`h5ad://`, `zarr://`) reaches a reader.
+  const { getProviderRegistry } = await import('../assets/js/data/sources/registry.js');
+  const registry = getProviderRegistry();
+  for (const address of ['h5ad://example.org/atlas.h5ad', 'zarr://example.org/atlas.zarr/']) {
+    const scheme = address.slice(0, address.indexOf('://'));
+    assert.throws(() => registry.resolve(address), new RegExp(`cannot read ${scheme}:// addresses.*Paste the https:// address`), address);
   }
 });
 

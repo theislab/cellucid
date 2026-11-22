@@ -6,9 +6,9 @@
  */
 
 import { assertCameraState } from '../../../../rendering/camera-state-contract.js';
-import { assertCropRect01 } from './utils/crop.js';
+import { assertCropRect01 } from '../../../exports/figure/crop.js';
 import { assertDrawOrder, assertLodMembership } from './utils/lod-membership.js';
-import { assertReferenceGridAppearance } from './utils/viewer-background.js';
+import { assertReferenceGridAppearance } from '../../../exports/figure/viewer-background.js';
 import { SHADER_QUALITIES } from '../../../../rendering/shader-quality.js';
 import { isBackdropLook } from '../../../../rendering/backdrops/backdrop-looks.js';
 import { requireExactKeys, requirePlainRecord } from '../../../../utils/exact-record.js';
@@ -320,7 +320,7 @@ function assertFormat(value, context) {
 /**
  * A figure's size: `width` × `height` figure pixels, the box a picture fits,
  * or `height: null`, a width the figure fills at its own height (the
- * panel's physical width, `utils/figure-size.js`).
+ * panel's physical width, `app/exports/figure/figure-size.js`).
  */
 function assertFigureSize(value, context) {
   assertInteger(value.width, `${context}.width`, 10);

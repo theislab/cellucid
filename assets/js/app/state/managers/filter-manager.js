@@ -9,9 +9,9 @@
  */
 
 import { categoryVisibilityText } from '../../utils/category-visibility-text.js';
-import { rgbToCss, COLOR_PICKER_PALETTE } from '../../../data/palettes.js';
+import { rgbToCss } from '../../../data/palettes.js';
 import { BaseManager } from '../core/base-manager.js';
-import { requireCategoryCodesInInventory } from './category-codes.js';
+import { requireCategoryCodesInInventory } from '../../../data/category-codes.js';
 import {
   cellVisibilityMaskWrites,
   isAllShownCellVisibilityMask,
@@ -35,6 +35,12 @@ import {
 import { setWorkingSet } from '../../../data/memory-budget.js';
 import { geneValueLabel } from '../../../data/expression-transform.js';
 import { categoryDisplayName } from '../../actions/targets/names.js';
+
+/** The dimension of a layout a view shows, which a kept view needs. */
+function requireShownDimension(dimension) {
+  if (dimension === null) throw new Error('The view shows no layout: it cannot be kept.');
+  return dimension;
+}
 
 function requireCategoryFieldAndIndex(field, index) {
   if (
@@ -869,7 +875,8 @@ export class DataStateFilterMethods {
     }
 
     this.filteredCount = { shown, total: pointCount };
-    // What `updateFilteredCount` would count from, so it can answer from here.
+    // What it counted from, so a view kept from this one takes the count
+    // from here (`view-context-core.js`).
     this._filteredCountMemo = {
       transparency,
       epoch: transparencyEpoch(this),
@@ -1028,16 +1035,6 @@ export class DataStateFilterMethods {
   /** @this {import('../core/data-state.js').DataState} */
   getLegendModel(field) {
     return this.updateLegendState(field);
-  }
-
-  /** @this {import('../core/data-state.js').DataState} */
-  getFilterLines() {
-    return this.activeFilterLines || [];
-  }
-
-  /** @this {import('../core/data-state.js').DataState} */
-  getColorPalette() {
-    return COLOR_PICKER_PALETTE;
   }
 
   /** @this {import('../core/data-state.js').DataState} */
@@ -1362,8 +1359,9 @@ export class DataStateFilterMethods {
         : null,
       outlierThreshold: this.getCurrentOutlierThreshold(),
       filtersText,
-      // Stride of the kept view's positions: the source view's representation.
-      dimensionLevel: this.getDimensionLevel()
+      // Stride of the kept view's positions: the source view's representation
+      // (Keep view is unavailable while the live view shows no layout).
+      dimensionLevel: requireShownDimension(this.getDimensionLevel())
     };
   }
 }

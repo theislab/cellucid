@@ -1,9 +1,8 @@
 /**
  * An array the reader worker takes from, or gives to, a kernel run
- * (`numerics/engine/handoff.js`: a region of shared memory read or written
- * in place, or a port the array crosses in pieces), a piece at a time, so
- * that the same code stores an array or fills one on either transport and
- * never holds it whole:
+ * (`numerics/engine/handoff.js`: a port the array crosses in pieces), a
+ * piece at a time, so that the same code stores an array or fills one on
+ * either transport and never holds it whole:
  *
  * - `readSource(source, onPiece)`: the values of a source (a handoff, or a
  *   typed array in hand) in ascending order, each piece handed over before
@@ -19,16 +18,17 @@
  * @module data/kept/handoff
  */
 
-import { handoffType, handoffView, openSender, pieceLength, receiveArray } from '../../numerics/engine/handoff.js';
+import { handoffType, openSender, pieceLength, receiveArray } from '../../numerics/engine/handoff.js';
 import { requireSignal, throwIfAborted } from '../../utils/abort.js';
 import { formatCountOf } from '../../utils/format-units.js';
 
 /**
  * The values of `source`, in order, a piece at a time: `onPiece(values,
  * offset)` is awaited before the next piece is taken (`offset`: the piece's
- * first element). A piece of an array in shared memory, or of a typed array
- * in hand, is a view of it, valid during the call; a piece that crossed a
- * port is the receiver's own. Pieces hold whole rows.
+ * first element). A piece is valid during the call only: one of a typed
+ * array in hand is a view of it, and one that crossed a port is given back
+ * once the call returns (`numerics/engine/handoff.js` `releasePiece`).
+ * Pieces hold whole rows.
  *
  * @param {import('../../numerics/engine/handoff.js').ArrayHandoff|ArrayBufferView} source
  * @param {(values: any, offset: number) => (void|Promise<void>)} onPiece
@@ -37,9 +37,9 @@ import { formatCountOf } from '../../utils/format-units.js';
  * @returns {Promise<number>} The elements read: a handoff's own count, which its `length` only bounds
  */
 export async function readSource(source, onPiece, { signal = null, row = 1 } = {}) {
-  if (ArrayBuffer.isView(source) || source.shared !== undefined) {
-    const view = /** @type {any} */ (ArrayBuffer.isView(source) ? source : handoffView(source));
-    const step = pieceLength(view.constructor, ArrayBuffer.isView(source) ? row : source.row ?? 1);
+  if (ArrayBuffer.isView(source)) {
+    const view = /** @type {any} */ (source);
+    const step = pieceLength(view.constructor, row);
     for (let offset = 0; offset < view.length; offset += step) {
       throwIfAborted(signal);
       await onPiece(view.subarray(offset, Math.min(view.length, offset + step)), offset);
@@ -70,14 +70,13 @@ export async function readSource(source, onPiece, { signal = null, row = 1 } = {
  * - `close()`: stop without ending (a failure): the other side is told
  *   nothing more.
  *
- * In shared memory each is a copy into the region. Over a port each piece
- * is posted once the receiver has credit for it, in a buffer of its own
- * that is transferred: a copy of `values` (and of `rows`), or with `give`
- * the caller's own arrays where each is the whole of its buffer (they are
- * then empty: a piece made for this call and not read again).
+ * Each piece is posted once the receiver has credit for it, in a buffer of
+ * its own that is transferred: a copy of `values` (and of `rows`), or with
+ * `give` the caller's own arrays where each is the whole of its buffer
+ * (they are then empty: a piece made for this call and not read again).
  *
  * @param {import('../../numerics/engine/handoff.js').ArrayHandoff} target
- * @param {AbortSignal|null} [signal] - Stops the fill (needed for a target over a port)
+ * @param {AbortSignal|null} [signal] - Stops the fill: the other side is gone
  */
 export function openTarget(target, signal = null) {
   const Type = handoffType(target);
@@ -87,35 +86,21 @@ export function openTarget(target, signal = null) {
       throw new RangeError(`A piece of ${formatCountOf(values.length, 'element')} at ${offset} is not whole rows of a ${Type.name} of ${formatCountOf(target.length, 'element')}.`);
     }
   };
-  if (target.shared !== undefined) {
-    const view = handoffView(target);
-    return {
-      async write(offset, values) {
-        throwIfAborted(signal);
-        fits(offset, values);
-        view.set(values, offset);
-      },
-      async writeRows(rows, values) {
-        throwIfAborted(signal);
-        fits(0, values);
-        for (let i = 0; i < rows.length; i++) view.set(values.subarray(i * row, (i + 1) * row), rows[i] * row);
-      },
-      async end() {},
-      close() {},
-    };
-  }
   requireSignal(signal, 'The signal an array is filled over a port under');
   const sender = openSender(target.port, signal);
   /** A buffer of its own for a piece: the array itself when it is given and is the whole of its buffer, else a copy. */
   const owned = (values, give) => (give && values.byteOffset === 0 && values.byteLength === values.buffer.byteLength &&
-    !(typeof SharedArrayBuffer === 'function' && values.buffer instanceof SharedArrayBuffer) ? values : values.slice());
+    values.buffer instanceof ArrayBuffer ? values : values.slice());
   return {
+    // A copy is made once the receiver has credit for it, so none waits for credit held by nobody's count.
     async write(offset, values, { give = false } = {}) {
       fits(offset, values);
+      await sender.ready();
       await sender.send(offset, owned(values, give));
     },
     async writeRows(rows, values, { give = false } = {}) {
       fits(0, values);
+      await sender.ready();
       await sender.send(0, owned(values, give), rows instanceof Uint32Array ? owned(rows, give) : Uint32Array.from(rows));
     },
     end: length => sender.end(length),

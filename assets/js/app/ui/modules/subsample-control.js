@@ -53,7 +53,8 @@ import { ActionRefused } from '../../actions/dispatcher.js';
 import { cellsToOpenRequestOf } from '../../actions/targets/cells-to-open.js';
 import { dispatchFromControl } from '../../actions/control-dispatch.js';
 import { markReported } from '../../../utils/errors.js';
-import { PLACES, placePath } from '../place-names.js';
+import { PLACES, placePath } from '../../../words/place-names.js';
+import { setControlAvailability } from '../../utils/control-availability.js';
 import { copyText } from '../../utils/clipboard.js';
 import { upperFirst, lowerFirst } from '../../../utils/text-case.js';
 
@@ -71,7 +72,7 @@ const DOM_KEYS = Object.freeze([
  * @param {number} nObs
  * @returns {number}
  */
-export function shareCount(percent, nObs) {
+function shareCount(percent, nObs) {
   return percent > 0 ? countFromShare(String(percent), nObs, { percent: true }) : 0;
 }
 
@@ -394,6 +395,9 @@ export function initSubsampleControl({ dom, state, getCellSubset, reopen, notify
     const embeddings = spatialEmbeddings();
     const chosenEmbedding = subset?.spec?.embedding ?? dom.embedding.value;
     dom.embedding.replaceChildren(...embeddings.map(key => new Option(state.representationNameOf({ layoutKey: key, label: key, provenance: null }), key, false, key === chosenEmbedding)));
+    // A spatial subsample thins an embedding: with none shown it is not offered.
+    const spatial = [...dom.method.options].find(option => option.value === 'spatial');
+    if (spatial !== undefined) setControlAvailability(spatial, embeddings.length > 0 ? null : 'needs an embedding to thin');
   }
 
   /**

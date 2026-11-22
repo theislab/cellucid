@@ -33,7 +33,7 @@ import {
   retireDeferredControls,
   STARTING_REASON,
 } from '../assets/js/app/ui/core/deferred-control-readiness.js';
-import { unavailableReasonOf } from '../assets/js/app/ui/core/control-availability.js';
+import { unavailableReasonOf } from '../assets/js/app/utils/control-availability.js';
 
 const MAIN_URL = new URL('../assets/js/app/main.js', import.meta.url);
 const INDEX_URL = new URL('../index.html', import.meta.url);

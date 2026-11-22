@@ -6,7 +6,7 @@
  * @module data/anndata/transcode/refusals
  */
 
-import { LayoutRefusal, noEmbeddingRefusal as embeddingRefusal } from '../views/refusal.js';
+import { LayoutRefusal } from '../views/refusal.js';
 
 /** A recognized object or file Cellucid does not open; the message says what to do. */
 export class RObjectRefusal extends LayoutRefusal {
@@ -20,19 +20,4 @@ export class RObjectRefusal extends LayoutRefusal {
     this.name = 'RObjectRefusal';
     this.slot = slot;
   }
-}
-
-/**
- * Data with no cell embedding.
- *
- * @param {string} subject - What was opened ("This Seurat object", "This MatrixMarket folder")
- * @param {{outs?: boolean, fromLink?: boolean}} [options] - `outs`: a 10x
- *   matrix, whose Cell Ranger outs/ folder holds UMAP and t-SNE projections;
- *   `fromLink`: opened from a link (a GEO sample's files), which has no
- *   outs/ folder to point to: only computing an embedding is advised
- */
-export function noEmbeddingRefusal(subject, { outs = false, fromLink = false } = {}) {
-  return embeddingRefusal(subject, outs && !fromLink
-    ? 'The Cell Ranger outs/ folder it came from holds UMAP and t-SNE projections: open that folder.'
-    : '');
 }

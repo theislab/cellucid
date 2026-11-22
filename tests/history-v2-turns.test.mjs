@@ -152,7 +152,9 @@ test('what a turn does outside the state (a vote published) stays in its record;
   outside.push(...line.outside);
   const told = [];
   const catalog = { has: type => type === 'demo.vote', get: () => vote };
-  const result = await undoAgentTurn(history, 'turn-1', { tell: note => told.push(note), catalog });
+  // The turn is alone at the end: nobody acted after it, so the person is not asked.
+  const ask = () => assert.fail('a turn alone at the end is undone without a question');
+  const result = await undoAgentTurn(history, 'turn-1', { ask, tell: note => told.push(note), catalog });
   assert.equal(result.undone, true);
   assert.equal(result.how, 'end');
   assert.deepEqual(result.outside, [{ one: 'vote published', other: 'votes published', count: 1 }]);

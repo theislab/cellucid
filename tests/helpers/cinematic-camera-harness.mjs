@@ -120,7 +120,6 @@ export function installModuleEnvironment() {
   const previous = {
     document: globalThis.document,
     Event: globalThis.Event,
-    MutationObserver: globalThis.MutationObserver,
     requestAnimationFrame: globalThis.requestAnimationFrame,
     cancelAnimationFrame: globalThis.cancelAnimationFrame
   };
@@ -141,16 +140,12 @@ export function installModuleEnvironment() {
       }
     };
   }
-  globalThis.MutationObserver = class {
-    observe() {}
-    disconnect() {}
-  };
-  const sidebar = createStubElement();
   globalThis.document = {
     activeElement: null,
+    documentElement: { dataset: {} },
     body: { appendChild() {} },
     createElement: () => createStubElement(),
-    getElementById: id => (id === 'sidebar' ? sidebar : null),
+    getElementById: () => null,
     addEventListener() {},
     removeEventListener() {}
   };
@@ -215,6 +210,8 @@ export function createStubDatasetSource() {
   return {
     onDatasetChange: listener => listeners.add(listener),
     offDatasetChange: listener => listeners.delete(listener),
+    /** How many listen now. */
+    listenerCount: () => listeners.size,
     announce() {
       for (const listener of [...listeners]) listener();
     }

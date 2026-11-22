@@ -108,7 +108,6 @@ class FieldInteractionOwner {
   constructor() {
     this._revision = 0;
     this._currentToken = null;
-    this._currentTask = null;
     this._tasks = new Set();
     this._settlers = new Set();
     this._suspensionReasons = [];
@@ -137,7 +136,6 @@ class FieldInteractionOwner {
     });
     intentOwners.set(intent, this);
     this._currentToken = null;
-    this._currentTask = null;
     return intent;
   }
 
@@ -193,41 +191,20 @@ class FieldInteractionOwner {
     }
     const task = Promise.resolve(operationResult);
     void task.then(removeOuter, removeOuter);
-    this._currentTask = task;
-    this._track(task, true);
+    this.track(task);
     return task;
   }
 
   track(task) {
-    return this._track(task, false);
-  }
-
-  _track(task, isCurrentTask) {
     requireTask(task);
     if (this._destroyed) {
       throw new Error('Field interaction owner has been destroyed.');
     }
-    if (this._tasks.has(task)) {
-      if (isCurrentTask) {
-        for (const settler of this._settlers) {
-          if (settler.kind === 'current') {
-            settler.pending.add(task);
-          }
-        }
-      }
-      return task;
-    }
+    if (this._tasks.has(task)) return task;
     this._tasks.add(task);
-    for (const settler of this._settlers) {
-      if (settler.kind === 'all' || isCurrentTask) {
-        settler.pending.add(task);
-      }
-    }
+    for (const settler of this._settlers) settler.pending.add(task);
     const release = (rejected, reason) => {
       this._tasks.delete(task);
-      if (this._currentTask === task) {
-        this._currentTask = null;
-      }
       for (const settler of this._settlers) {
         if (!settler.pending.delete(task) || !rejected) continue;
         if (
@@ -336,30 +313,13 @@ class FieldInteractionOwner {
     this._abortToken(this._currentToken, reason);
     this._revision += 1;
     this._currentToken = null;
-    this._currentTask = null;
   }
 
-  async settleCurrent() {
-    return this._settleTasks(
-      'current',
-      this._currentTask === null ? [] : [this._currentTask],
-      'Current field interactions failed while settling.'
-    );
-  }
-
+  /** Settle every interaction under way, and every one started before they have. */
   async settleAll() {
-    return this._settleTasks(
-      'all',
-      [...this._tasks],
-      'Field interactions failed while settling.'
-    );
-  }
-
-  async _settleTasks(kind, tasks, failureMessage) {
     const settler = {
       failures: [],
-      kind,
-      pending: new Set(tasks)
+      pending: new Set(this._tasks)
     };
     this._settlers.add(settler);
     try {
@@ -380,7 +340,7 @@ class FieldInteractionOwner {
     }
     throwExactFailures(
       settler.failures,
-      failureMessage
+      'Field interactions failed while settling.'
     );
   }
 
@@ -390,7 +350,6 @@ class FieldInteractionOwner {
     this._abortToken(this._currentToken);
     this._revision += 1;
     this._currentToken = null;
-    this._currentTask = null;
     const tasks = [...this._tasks];
     this._destroyPromise = Promise.allSettled(tasks).then(outcomes => {
       throwOwnedFailures(

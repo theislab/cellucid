@@ -38,6 +38,7 @@ import { actorLabel, createAgentActivity, outsideText, turnKey } from './activit
 import { outsideActOf } from '../../actions/catalog.js';
 import { SUMMARIES_ONLY_LABEL, SUMMARIES_ONLY_CAVEAT, agentDataStore, dataScopeNow, subscribeDataScope } from '../data-scope.js';
 import { undoAgentTurn } from '../history-link.js';
+import { askHowToUndoTurn } from '../undo-turn-question.js';
 import {
   CHOICE_LABELS, KIND_LABELS, PERMISSION_CHOICES, PERMISSION_KINDS, PERMISSION_MODES, createPermissionStore, decide, deniedSentence,
   estimateText, grantKey, modeOf, permissionFor, permissionsLine, permissionsSummary,
@@ -51,7 +52,7 @@ import { parameterFacts } from '../../history/exports/step-text.js';
 import { lowerFirst } from '../../../utils/text-case.js';
 import { subjectOf } from '../chat/work.js';
 import { renderFactList, bindDisclosure } from '../../ui/components/controls.js';
-import { createDomId } from '../../ui/components/dom-id.js';
+import { createDomId } from '../../utils/dom-id.js';
 import { abortReason, cancelled, onAbort } from '../../../utils/abort.js';
 import { formatCountOf } from '../../../utils/format-units.js';
 import { whileWaitingOnPerson } from '../../../utils/person-wait.js';
@@ -287,7 +288,7 @@ export function initAgentPresence({
     if (line === null || line.turn === null || current === null) return;
     try {
       // Others acted after it began: the person chooses only its steps or everything since (`history-link.js`).
-      const result = await undoAgentTurn(current, line.turn);
+      const result = await undoAgentTurn(current, line.turn, { ask: askHowToUndoTurn });
       if (result.undone) activity.markUndone(key);
       else if (!result.found) notify(`Nothing of ${line.label}'s turn is in the history shown.`);
     } catch (error) {
@@ -789,11 +790,6 @@ export function initAgentPresence({
      * bar, before its first message goes out; an agent acting says it too).
      */
     showNotice: () => showNotice(dataScopeNow({ store: dataStore, history: history.current })),
-    /** Forget what was allowed for a chat or connection (the settings dialog). */
-    forgetGrants() {
-      grants.clear();
-      drawPermissions();
-    },
     /**
      * The question the person is asked about the agent call whose signal is
      * `signal`, in the card's words (who asks, what, why), or null when
@@ -823,8 +819,6 @@ export function initAgentPresence({
     },
     /** Draw again (a surface started or stopped showing its turns). */
     refresh: render,
-    /** The questions waiting for the person (tests, the walk-through). */
-    pendingCount: () => pending.length,
     destroy() {
       if (destroyed) return;
       refuseAll('Cellucid closed before the person answered; nothing was done.', 'closed');

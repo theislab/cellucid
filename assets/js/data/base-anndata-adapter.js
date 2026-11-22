@@ -37,7 +37,7 @@ import {
   dimensionSlot,
   isBooleanVarDtype,
   makeUniqueNames,
-  nothingPlottableMessage,
+  noEmbeddingDetail,
   obsmEntryDefect,
   slotDimension,
   validateEmbeddingColumns,
@@ -54,7 +54,6 @@ import {
   geneNamesRoute,
   modalityNames,
   modalityScope,
-  parseAxisRoute,
   parseMappingGenesPath,
   describeAnnDataProbes,
   obsmEntries,
@@ -74,6 +73,7 @@ import {
   resolveEmbeddingSlotsAsync,
 } from './data-mapping-candidates.js';
 import { validateConnectivitySummary } from './connectivity-summary-contract.js';
+import { CELL_ORDER_NAMES_ROUTE } from './cell-order-digest.js';
 import { requireCellucidFileMetadata } from './anndata-cellucid-metadata.js';
 import { OutlierQuantileSource } from './outlier-quantile-source.js';
 import {
@@ -92,9 +92,10 @@ import { categoryNameSlots, paletteOfSlots } from './discovered-categories.js';
 import { onAbort, abortReason, cancelled, cancel, throwIfAborted, awaitWithSignal } from '../utils/abort.js';
 import { getReadActivityLog } from './read-activity-log.js';
 import { formatCountOf, countNoun } from '../utils/format-units.js';
-import { copyLargeArray } from '../utils/large-arrays.js';
-import { copyTypedArray } from './sparse-column-index.js';
+import { copyLargeArray, copyTypedArray } from '../utils/large-arrays.js';
 import { isContinuousValues } from './continuous-values.js';
+import { varAxisRoute } from './anndata/var-axes.js';
+import { geneAxisOfSlot, geneSlotOfMatrix, isGeneColumnSlot, matrixRef, presentedRef } from './anndata/element-slots.js';
 
 /** Each shared gene read's key, for a job that joins it to adopt it (`getGeneValues`). */
 let nextGeneReadKey = 1;
@@ -110,6 +111,11 @@ const JS_ARRAY_ELEMENT_BYTES = 8n;
  * @param {unknown} error
  * @returns {MappingLoadError}
  */
+/** Whether a dimension slot shows an embedding (none does for a file that stores no embedding). */
+function hasEmbedding(slots) {
+  return DIMENSION_SLOTS.some(slot => slots[slot] !== null);
+}
+
 /**
  * The mapping probes of a mount (`fresh`, read without a matrix value) with
  * what an earlier read of each expression matrix's values told (`counted`:
@@ -308,6 +314,19 @@ function requireLaunchKeyOrNull(value, name, what) {
 }
 
 /**
+ * The obs columns a mount adds, by the names the cells show them by
+ * (`anndata/element-slots.js` `presentedRef`): a modality's own as
+ * `<modality>:<key>`. A launch that names the file's columns
+ * (`defaults.obsKeys`) shows these beside them (`_shownObsKeys`).
+ *
+ * @param {ReadonlyArray<{elements: ReadonlyArray<{slot: string, key: string, modality?: string|null}>}>} results - A mount's
+ * @returns {string[]}
+ */
+export function mountedObsKeys(results) {
+  return results.flatMap(result => result.elements.filter(ref => ref.slot === 'obs').map(ref => presentedRef(ref).key));
+}
+
+/**
  * Check the launch defaults one AnnData dataset is opened with -- the
  * choices `cellucid serve`, `serve_anndata` and `show_anndata` take on the
  * command line or in Python -- before anything is read. Every key is
@@ -475,10 +494,19 @@ export class BaseAnnDataAdapter {
 
     /**
      * The embedding each dimension slot shows, as `{key, columns}` per slot
-     * (null when unused): the default rule, else the best guess.
+     * (null when unused): the default rule, else the best guess. Every slot
+     * is null for a file that stores no embedding.
      * @type {Readonly<Object>|null}
      */
     this._slots = null;
+
+    /**
+     * What the file's `obsm` holds when none of it is an embedding
+     * (`noEmbeddingDetail`), or null: said beside the view with nothing
+     * drawn (`noEmbeddingNotes`).
+     * @type {string|null}
+     */
+    this._noEmbeddingDetail = null;
 
     /** @type {Object|null} The frozen data-mapping candidate catalog */
     this._candidates = null;
@@ -488,6 +516,8 @@ export class BaseAnnDataAdapter {
     this._candidatesCompleted = null;
     /** The probes that completion read (each matrix's counts among them): what a mount keeps of them (`applyMount`). */
     this._countedProbes = null;
+    /** The probes of the newest mount (`applyMount`): what a completion that answers after it is assembled from. */
+    this._mountedProbes = null;
     /** The obs keys of mounted computed fields, shown beside the file's (`applyMount`). @type {string[]} */
     this._mountedObsKeys = [];
 
@@ -1125,6 +1155,7 @@ export class BaseAnnDataAdapter {
       // Gene names are not read here: the first view never waits for them.
       const resolution = await this._resolveEmbeddingSlots(described, generation);
       this._slots = Object.freeze({ ...resolution.slots });
+      this._noEmbeddingDetail = resolution.detail;
 
       // The embedding the first view draws is read from here on, beside the
       // field lists: it is what the view waits for, and the largest read of
@@ -1132,7 +1163,10 @@ export class BaseAnnDataAdapter {
       // resolves, so its payload is validated before then: corrupt bytes
       // cannot replace and close a still-working dataset.
       // The opening's signal reaches this read: stopped, the read stops (no other caller waits).
-      const firstView = readFirstView ? this.getEmbeddingForRef(this._slots[openingSlot(this._slots)], { signal }) : Promise.resolve(null);
+      // A file that stores no embedding opens with nothing drawn: there is no first view to read.
+      const firstView = readFirstView && hasEmbedding(this._slots)
+        ? this.getEmbeddingForRef(this._slots[openingSlot(this._slots)], { signal })
+        : Promise.resolve(null);
       firstView.catch(() => {});
 
       await this._computeObsFieldsMetadata(generation);
@@ -1141,6 +1175,7 @@ export class BaseAnnDataAdapter {
       this._candidates = this._assembleCandidates(described, resolution);
       this._mappingResolution = resolution;
       this._candidatesCompleted = null;
+      this._mountedProbes = null;
       await this._computeVectorFieldsMetadata(generation);
       this._assertLifecycleGeneration(generation);
       throwIfAborted(signal);
@@ -1155,9 +1190,11 @@ export class BaseAnnDataAdapter {
         this._fileMetadata = null;
         this._defaults = this._explicitDefaults;
         this._slots = null;
+        this._noEmbeddingDetail = null;
         this._candidates = null;
         this._mappingResolution = null;
         this._candidatesCompleted = null;
+        this._mountedProbes = null;
         this._describedObsm = null;
         this._ruleGraph = null;
         this._vectorBindings.clear();
@@ -1258,7 +1295,7 @@ export class BaseAnnDataAdapter {
       }
       const columns = axisVarColumns(candidates, axisRoute);
       const entry = columns.find(item => item.key === column);
-      const axis = parseAxisRoute(axisRoute).matrix === 'raw' ? 'raw.var' : 'var';
+      const axis = geneSlotOfMatrix(matrixRef(candidates.defaults.expression));
       if (entry === undefined) {
         throw new RangeError(
           `defaults.geneIdColumn '${column}' not found in ${axis}. ` +
@@ -1335,12 +1372,14 @@ export class BaseAnnDataAdapter {
   }
 
   /**
-   * Resolve the embedding of every dimension slot, or refuse the file when
-   * nothing in `obsm` can be plotted.
+   * Resolve the embedding of every dimension slot. When nothing in `obsm`
+   * can be plotted every slot is empty, the file opens with nothing drawn,
+   * and `detail` says what `obsm` holds and why each entry was not used
+   * (`noEmbeddingDetail`; null when it holds nothing).
    *
    * @param {ReturnType<typeof describeAnnDataProbes>} described
    * @param {number} generation
-   * @returns {Promise<{slots: Object, guessed: string[], rejected: Array<[string, string]>}>}
+   * @returns {Promise<{slots: Object, guessed: string[], rejected: Array<[string, string]>, detail: string|null}>}
    * @private
    */
   async _resolveEmbeddingSlots(described, generation) {
@@ -1363,22 +1402,32 @@ export class BaseAnnDataAdapter {
       filled: requested === null ? null : this._withDefaultRuleSlots(entries, requested, modality),
     });
     this._assertLifecycleGeneration(generation);
-    if (DIMENSION_SLOTS.every(slot => resolution.slots[slot] === null)) {
-      const rejected = new Map(resolution.rejected);
-      const vectorKeys = vectorFieldKeys(described.obsm.map(item => item.key));
-      const descriptions = described.obsm.map(item => describeObsmEntry({
-        key: item.key,
-        storage: item.storage,
-        shape: item.shape,
-        defect: obsmEntryDefect(item, { latentKey: null, rejected, vectorKeys }),
-      }));
-      throw explainedFailure(
-        nothingPlottableMessage({ nObs: described.nObs, descriptions }),
-        DataSourceErrorCode.NO_PLOTTABLE_EMBEDDING,
-        this.constructor.sourceType ?? undefined
-      );
-    }
-    return resolution;
+    if (hasEmbedding(resolution.slots)) return { ...resolution, detail: null };
+    const rejected = new Map(resolution.rejected);
+    const vectorKeys = vectorFieldKeys(described.obsm.map(item => item.key));
+    const descriptions = described.obsm.map(item => describeObsmEntry({
+      key: item.key,
+      storage: item.storage,
+      shape: item.shape,
+      defect: obsmEntryDefect(item, { latentKey: null, rejected, vectorKeys }),
+    }));
+    return { ...resolution, detail: noEmbeddingDetail({ descriptions }) };
+  }
+
+  /**
+   * What is said beside a view with nothing drawn about the file opened:
+   * `hint`, where an embedding of this kind of input is
+   * (`views/refusal.js` `embeddingHintOf`, answered with the opening), and
+   * `detail`, what its `obsm` holds when none of it is an embedding. Both
+   * null for a file that stores an embedding (emptied by its data mapping,
+   * its view is empty by choice) and when nothing is known.
+   *
+   * @returns {{hint: string|null, detail: string|null}}
+   */
+  noEmbeddingNotes() {
+    if (this._slots === null) throw new Error('No dataset is open.');
+    if (hasEmbedding(this._slots)) return Object.freeze({ hint: null, detail: null });
+    return Object.freeze({ hint: this._loader.embeddingHint ?? null, detail: this._noEmbeddingDetail });
   }
 
   /**
@@ -1482,13 +1531,22 @@ export class BaseAnnDataAdapter {
     if (this._candidatesCompleted === null) {
       const generation = this._captureLifecycleGeneration();
       const resolution = this._mappingResolution;
-      this._candidatesCompleted = this._loader.probeMapping().then(probes => {
+      const completed = this._loader.probeMapping().then(probes => {
         this._assertLifecycleGeneration(generation);
         this._countedProbes = probes;
-        this._candidates = this._assembleCandidates(describeAnnDataProbes(probes), resolution);
+        // A mount since the probe began lists what the probe could not: the catalog is the newest mount's, with the
+        // matrices' facts this read told (a mount adds no matrix and changes none).
+        const current = this._mountedProbes === null ? probes : withMatrixFacts(this._mountedProbes, probes);
+        this._candidates = this._assembleCandidates(describeAnnDataProbes(current), resolution);
         return this._candidates;
       });
-      this._candidatesCompleted.catch(() => {});
+      this._candidatesCompleted = completed;
+      // A completion that failed (a matrix's first values could not be read)
+      // is told to whoever waited for it and kept by no one: the next ask
+      // reads again.
+      completed.catch(() => {
+        if (this._candidatesCompleted === completed) this._candidatesCompleted = null;
+      });
     }
     return this._candidatesCompleted;
   }
@@ -2066,11 +2124,9 @@ export class BaseAnnDataAdapter {
         columns: [...ref.columns],
       });
     }
-    if (resolved.length === 0) {
-      throw new Error(
-        'Direct AnnData identity requires at least one embedding'
-      );
-    }
+    // No embedding resolved: the identity's record is empty
+    // (`{items: {}, defaults: {}, default_dimension: null}`), and the
+    // dataset opens with nothing drawn.
     resolved.sort((left, right) =>
       left.dimension - right.dimension || compareCodePoints(left.id, right.id)
     );
@@ -2124,7 +2180,7 @@ export class BaseAnnDataAdapter {
         n_edges: null,
       },
       embeddings: {
-        default_dimension: slotDimension(openingSlot(this._slots)),
+        default_dimension: hasEmbedding(this._slots) ? slotDimension(openingSlot(this._slots)) : null,
         defaults,
         items,
       },
@@ -2521,12 +2577,13 @@ export class BaseAnnDataAdapter {
    * meanwhile fails it.
    *
    * @param {string[]} names
-   * @param {{signal?: AbortSignal|null, owner?: string|null, varModality?: string|null, colors?: string[],
-   *   without?: ReadonlyArray<{slot: string, key: string, modality?: string|null}>|null}} [options]
+   * @param {{signal?: AbortSignal|null, owner?: string|null, colors?: string[],
+   *   analyses?: string[], without?: ReadonlyArray<{slot: string, key: string, modality?: string|null}>|null}} [options]
+   *   `analyses`: root `uns` records an earlier copy or apply wrote, read as a copy writes them
    */
-  async readCopyTarget(names, { signal = null, owner = null, varModality = null, colors = [], without = null } = {}) {
+  async readCopyTarget(names, { signal = null, owner = null, colors = [], analyses = [], without = null } = {}) {
     const generation = this._captureLifecycleGeneration();
-    const target = await this._loader.readCopyTarget(names, { signal, owner, varModality, colors, without });
+    const target = await this._loader.readCopyTarget(names, { signal, owner, colors, analyses, without });
     this._assertLifecycleGeneration(generation);
     return target;
   }
@@ -2644,6 +2701,29 @@ export class BaseAnnDataAdapter {
       throw new MappingLoadError(column, `has ${formatCountOf(flags.length, 'row')} for ${formatCountOf(names.names.length, 'gene')}`);
     }
     return names.names.filter((_, gene) => flags[gene] === 1);
+  }
+
+  /**
+   * One column of numbers or true/false values of the genes as the file
+   * stores it, whole, one value a gene of its axis, in the form a computed
+   * column of the genes takes (`kept/computed-format.js` `ElementSpec`'s
+   * `column`; `anndata/dataframe.js` `readValueColumn`): `slot` `var`, or
+   * `raw.var` for the genes of `raw.X`, of `modality`'s own in a dataset of
+   * several. What a gene selection's plot draws of a selection the file
+   * stores (`app/compute/diagnostics.js`), as it draws a computed one from
+   * `computedRead`.
+   *
+   * @param {'var'|'raw.var'} slot
+   * @param {string} key
+   * @param {{modality?: string|null}} [options]
+   * @returns {Promise<{kind: string, values: ArrayLike<number>, mask?: Uint8Array}>}
+   */
+  async readVarColumn(slot, key, { modality = null } = {}) {
+    if (!isGeneColumnSlot(slot)) throw new TypeError(`A column of the genes is in var or raw.var, not '${String(slot)}'.`);
+    const generation = this._captureLifecycleGeneration();
+    const column = await this._loader.readVarColumn(varAxisRoute(modality, geneAxisOfSlot(slot)), key);
+    this._assertLifecycleGeneration(generation);
+    return column;
   }
 
   /**
@@ -2999,7 +3079,9 @@ export class BaseAnnDataAdapter {
    * (`obsm/{i}/{cols}`): its stored values, each cell named by its original
    * position, summed in the reader worker as they were read
    * (`cell-order-digest.js`). The same cells of the same file digest alike
-   * whatever order they were opened, grown or cut in.
+   * whatever order they were opened, grown or cut in. The route
+   * `CELL_ORDER_NAMES_ROUTE` digests the open cells' obs names instead (the
+   * names basis, when no embedding the file stores is shown).
    *
    * @param {string} path
    * @param {{signal?: AbortSignal|null}} [options]
@@ -3007,6 +3089,11 @@ export class BaseAnnDataAdapter {
    */
   async getCellOrderDigest(path, { signal = null } = {}) {
     const generation = this._captureLifecycleGeneration();
+    if (path === CELL_ORDER_NAMES_ROUTE) {
+      const digest = await this._loader.readCellOrderDigest(null, null, { signal });
+      this._assertLifecycleGeneration(generation);
+      return digest;
+    }
     const route = parseMappingEmbeddingPath(path);
     const item = route === null ? undefined : this._candidates?.obsm[route.obsmIndex];
     if (item === undefined) throw new RangeError(`This dataset has no embedding '${path}'.`);
@@ -3325,13 +3412,14 @@ export class BaseAnnDataAdapter {
     if (described.nObs !== this._loader.nObs) throw new Error('AnnData mapping probes must describe the loader cell axis exactly');
     const candidates = this._assembleCandidates(described, this._mappingResolution);
     // The fields: those that left go with what was read of them; those that joined are described.
-    const mounted = snapshot.results.flatMap(result => result.elements.filter(ref => ref.slot === 'obs' && (ref.modality ?? null) === null).map(ref => ref.key));
+    const mounted = mountedObsKeys(snapshot.results);
     const gone = new Set([...changed.fields.removed, ...changed.fields.replaced]);
     const joined = [...changed.fields.added, ...changed.fields.replaced];
     const described_fields = new Map(await Promise.all(joined.map(async key => [key, await this._describeObsField(key, generation)])));
     this._assertLifecycleGeneration(generation);
     this._describedObsm = described.obsm;
     this._candidates = candidates;
+    this._mountedProbes = snapshot.probes;
     if (this._candidatesCompleted !== null) this._candidatesCompleted = this._countedProbes === null ? null : Promise.resolve(candidates);
     this._mountedObsKeys = mounted;
     for (const key of gone) this._deleteObsFieldDataCache(key);
@@ -3407,6 +3495,51 @@ export class BaseAnnDataAdapter {
     return this._loader.fillObsmRows(key, options);
   }
 
+  /** Fill an array a computation holds with an obs column at a scope's cells: a categorical's codes, or its numbers. */
+  fillObsValues(key, options) {
+    return this._loader.fillObsValues(key, options);
+  }
+
+  /** Fill an array a computation holds with a boolean var column of a gene axis, one u8 a gene. */
+  fillVarFlags(key, options) {
+    return this._loader.fillVarFlags(key, options);
+  }
+
+  /** How many genes a boolean var column of a gene axis marks. */
+  varFlagCount(key, options) {
+    return this._loader.varFlagCount(key, options);
+  }
+
+  /** Fill an array a computation holds with the gene families of each gene of an axis, by its name. */
+  fillGeneFamilies(options) {
+    return this._loader.fillGeneFamilies(options);
+  }
+
+  /** The cells a modality measured, ascending original positions; null when it measured every cell. */
+  modalityCells(name, options) {
+    return this._loader.modalityCells(name, options);
+  }
+
+  /** The keys the open file stores in one group (`obs`, `var`, `raw.var`, `obsm`, `varm`, `raw.varm`, `obsp`, `uns`), of a modality's own. */
+  storedKeys(slot, options) {
+    return this._loader.storedKeys(slot, options);
+  }
+
+  /**
+   * The gene names of a gene axis as this dataset lists them (unique, by
+   * the data mapping's rule): `var` (X and its layers) or `raw` (`raw.X`),
+   * of `modality`'s own in a dataset of several, named by the index or by
+   * the var column `column`. What a form counts a gene family on when the
+   * matrix it reads is not the mapped one.
+   *
+   * @param {'var'|'raw'} axis
+   * @param {{modality?: string|null, column?: string|null}} [options]
+   * @returns {Promise<string[]>}
+   */
+  async geneNamesOf(axis, { modality = null, column = null } = {}) {
+    return (await this._geneNames({ varAxis: varAxisRoute(modality, axis), column })).names;
+  }
+
   /** What a neighbor graph among a scope's cells takes to hold. */
   graphShape(key, options) {
     return this._loader.graphShape(key, options);
@@ -3420,6 +3553,26 @@ export class BaseAnnDataAdapter {
   /** An `uns` record with its arrays; null when the dataset has none there. */
   readUns(path, options) {
     return this._loader.readUns(path, options);
+  }
+
+  /** What a run of a pass over a matrix is planned and priced by (`anndata/reader/matrix-pass.js`). */
+  matrixPassFacts(element, options) {
+    return this._loader.matrixPassFacts(element, options);
+  }
+
+  /** The entries of each major of a pass over a matrix, which its cut is made from. */
+  matrixPassMajors(element, options) {
+    return this._loader.matrixPassMajors(element, options);
+  }
+
+  /** Fill an array a computation holds with the scope row of each pass row. */
+  fillPassOrder(element, options) {
+    return this._loader.fillPassOrder(element, options);
+  }
+
+  /** Fill a run's stream with a matrix, block by block, through the stream's target. */
+  streamMatrix(element, options) {
+    return this._loader.streamMatrix(element, options);
   }
 
   /** Which results a tab (`{kind: 'tab'}`) or a saved state (`{kind: 'history', id}`) refers to from now on, and the scopes they are computed on. */
@@ -3490,17 +3643,6 @@ export class BaseAnnDataAdapter {
     }
     if (this._outliers === null) throw new Error('Outlier quantiles are available once the dataset is open.');
     return { item, field, width: obsmWidth(item) };
-  }
-
-  /**
-   * The latent space whose outlier quantiles the file stores (written by
-   * `prepare()` / `cellucid_prepare()`) for the rule this dataset applies,
-   * or null.
-   *
-   * @returns {string|null}
-   */
-  getStoredOutlierLatentKey() {
-    return this._outliers?.storedLatentKey ?? null;
   }
 
   /**

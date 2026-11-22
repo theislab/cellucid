@@ -10,10 +10,7 @@
 export const KERNEL_RUN = 'KERNEL_RUN';
 
 /**
- * A message one member of a gang posted for the member this worker runs, passed on by the page
- * (`numerics/engine/gang.js`): `{ run, from, message }`. It is answered by nothing.
+ * A message for the member this worker runs, passed on by the page (`numerics/engine/gang.js`): one another member
+ * posted, or a piece of a stream the run reads; `{ run, from, message }`. It is answered by nothing.
  */
 export const KERNEL_PASS = 'KERNEL_PASS';
-
-/** Let go of what a worker keeps for a chain of runs: `{ chain }`. */
-export const KERNEL_RELEASE = 'KERNEL_RELEASE';

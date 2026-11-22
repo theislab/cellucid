@@ -12,7 +12,7 @@
  * @module data/anndata/cell-maps
  */
 
-import { allocateTypedArray, copyTypedArray } from '../sparse-column-index.js';
+import { allocateTypedArray, copyTypedArray } from '../../utils/large-arrays.js';
 import { sharedOnce } from '../../utils/abort.js';
 import { CellRows } from './views/cell-subset.js';
 import { orderByKey } from '../../utils/radix-order.js';

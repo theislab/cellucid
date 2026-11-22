@@ -39,16 +39,19 @@ generated from), and the history's core:
   the owners restored are settled (`domains.settle`), after a failed pass too, and the domains
   that follow a settled one are captured again (what an owner dropped at its settle may have been
   named by a domain the pass did not put back). A step records, beside the inputs its action declares, each
-  domain whose value shown holds a stored array its parameters name (the owner's `holds`,
-  `actions/param-names.js` `arraysNamed`). `load` (a history in place of the one shown) ends the work planned in
+  domain whose value shown holds a stored array the step names (the owner's `holds`; `parts.js`
+  `arraysOfStep`: `actions/param-names.js` `arraysNamed` resolved in the inputs the step read, else in
+  the values it changed as they were before it, the one rule every later comparison asks again from
+  the record). `load` (a history in place of the one shown) ends the work planned in
   the history it replaces as its trackers are replaced (`dispatcher.closePlanned`): a result planned
   there never lands as a step of the loaded one.
 - `actions.js`: the history's own catalog actions (every `history.*` but methods, pseudocode,
   share, save and the saved-states list, which `persistence-actions.js` provides), each resolving its names and answering its
   result schema, and the estimates of the long ones; `delete-restore.js`: deleting steps (only the
-  steps whose touched domains, or whose inputs but for generated ids, changed are applied again;
-  a prepared step's inputs are the ones it recorded, and one that would need another action first
-  is kept, flagged)
+  steps whose touched domains, or the part of an input they read but for generated ids, changed are
+  applied again; a step's inputs are the ones it recorded, what its action's `reading` or plan took,
+  each compared by the part its owner names in the names of each state; one that would need another
+  action first, or that a file recorded with an action this catalogue cannot replay, is kept, flagged)
   and restoring from Recently deleted (a branch made main again is shown again when it was
   archived since). Both take the history's context (`h`: its operations, and
   getters and setters of what it holds), never the page.
@@ -68,7 +71,8 @@ generated from), and the history's core:
 - `turns.js`: turn records (agent, model, conversation, message, label, branch), the branch binding
   (`moved`), and what undoing a turn would do (`turnUndoPlan`: back to before it, or only its own
   steps when others interleaved).
-- `provenance.js`: what a step read (`Step.reads`: its result inputs, the catalog's `reads`), and
+- `provenance.js`: what a step read (`Step.reads`: its result inputs, the catalog's `reads`, those a
+  step took where its action says so: `reading`, or a prepared action's plan), and
   which steps of any action are stale at the head, with their cause. The state its parameters'
   names resolve in is the action's `context`, never recorded, so a rename or a focus change never
   marks a step stale. A prepared step read its inputs before it landed: one changed in between is
@@ -78,17 +82,29 @@ generated from), and the history's core:
   (`parts.js`: `partRead`, `partMade`, `part` of the owner contract; kept by the two hashes and
   the part's key): a step stays looked at while the part it made is in the value shown, is stale
   when the part it read changed, and its cause is the step since which that part has differed.
+  A part an owner tells in the names of its state (`named`: the filters' categories, by what no
+  rename changes) is compared with the `field-overlays` value beside each value, and its cause is
+  looked for among the steps that changed either.
   `delete-restore.js` asks the same of an input before it applies a step again, and the branch
-  delete's dry run counts a step that made a part as a result.
+  delete's dry run counts a step that made a part as a result. A session file carries this reading
+  (`staleSteps`, the model's `StaleStep`: each step stale at its tracker's head in the file, each input
+  with its cause and sentence), written by `history.staleAt` at the head the file shows, for readers
+  that cannot compare by part (Python and R take it as it is); this app derives it again from the
+  steps it loads. `staleOfRecords` reads it the same way for a writer that holds a history as records
+  (a saved state written as a file).
 - `search.js`: steps by words and filters (`stepMatches`, the one rule `history.search` and the
   State panel's search box apply). `describe.js`: `history.summary`, the paged
-  `history.get`, `history.step`.
+  `history.get`, `history.step`, and the history as an agent under names and
+  summaries only reads it (`trackerAsSent`: each step as the data guard lets
+  it out).
 - `replay.js`: a saved history's plan (a branch, main by default), the name mapping
   (`mapParams`, by the parameter schema: fields, genes, categories; `mappingWith`, the names a
   report's "Use instead" chose added from the recorded ones), the report in words. A step that
   makes stored arrays names them in its outcome (`arraysOfOutcome`); where a replay makes them
   under other keys, its later steps name those (`mappingWithArrays`: pairs `{slot, from, to}` in
-  the mapping the replay applies, worked out again by every replay and kept by none).
+  the mapping the replay applies, worked out again by every replay and kept by none; a
+  modality's arrays are paired by slot and modality, as a later step names them:
+  `obs/rna:total_counts`, `rna:var/highly_variable`).
 
 Beside the core: the content-addressed pool of domain values (`value-pool.js`: SHA-256 of the
 canonical text, written in one synchronous pass after the arrays' digests; its byte count is a
@@ -170,7 +186,12 @@ checked whole by its validator:
   `unrestored`; a tracker whose records this version cannot read is left out (the one shown: its
   head kept as a new tracker with its conversations); the domains left as shown become one step,
   "Not restored from the saved state: …" (`unrestoredLabel`), so the head and what is shown agree.
-  Only a broken structure, a cancellation or a replaced dataset ends a load whole. A move
+  A session file's stamps (`importTrackers`' `stamps`) say which of its steps were recorded with an
+  action this catalogue cannot replay as recorded (`session/app-stamp.js` `foreignActions`): they are
+  shown and restore their values, the import counts them (`foreign`), and a replay or a delete's
+  re-apply flags each with that sentence instead of dispatching it (kept for this page: after a
+  reload, the catalogue still names a type it lacks and a newer version, and a parameter check
+  refuses another shape). Only a broken structure, a cancellation or a replaced dataset ends a load whole. A move
   (undo, jump) stays whole: one refusal puts back what was shown.
 - Staleness (`provenance.js`) names each changed input with its own cause, and compares an input
   held per view at the view the step acted in (the part its owner names, `parts.js`). A step that changed

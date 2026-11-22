@@ -21,8 +21,8 @@
 
 import { CHECK_PAGE_BYTES, checksumBytes, checksumOf, checksumsFit, checksumsFromBytes } from '../../../formats/io/page-checks.js';
 import { sha256Hex } from '../../../utils/sha256.js';
-import { linkIdentity } from '../../sources/link-credentials.js';
-import { addressOf, fileIdentityOf } from '../../sources/identity.js';
+import { linkIdentity } from '../../../formats/io/link-credentials.js';
+import { addressOf, fileIdentityOf } from '../../../formats/io/identity.js';
 
 /** The file whose presence makes a directory complete: what it is, filed under what, listing which files. */
 export const MANIFEST = 'manifest.json';

@@ -1,17 +1,20 @@
 {
-  "session-section": 113,
-  "state-section": 396,
+  "session-section": 116,
+  "state-section": 393,
   "agents-section": 33,
   "visualization-section": 25,
   "navigation-section": 22,
   "compare-views-section": 41,
-  "coloring-filtering-section": 252,
+  "coloring-filtering-section": 264,
   "community-annotation-section": 5,
-  "highlighted-cells-section": 57,
-  "page-analysis-section": 575,
+  "highlighted-cells-section": 60,
+  "page-analysis-section: Marker genes and Differential expression": 317,
+  "page-analysis-section: the other analyses": 398,
+  "page-analysis-section: Compute's rows and the rest": 242,
   "cinematic-camera-section": 34,
   "figure-export-section": 51,
   "shortcuts-section": 15,
-  "outside the sections": 85,
-  "graph and vectors": 80
+  "outside the sections": 84,
+  "graph and vectors": 80,
+  "counts": 289
 }

@@ -4,12 +4,12 @@
  * from the one constant table, and figure export reproduces it from the same
  * functions the shader mirrors.
  *
- * Every assertion is about produced numbers, generated GLSL, emitted markup or
- * recorded Canvas2D calls, never about a function merely running.
+ * Every assertion is about produced numbers, generated GLSL, emitted markup,
+ * recorded Canvas2D calls or the GL calls of the real viewer
+ * (`helpers/viewer-in-node.mjs`), never about a function merely running.
  */
 
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 
 import {
@@ -39,10 +39,8 @@ import {
   renderSvgReferenceGrid,
   resolveReferenceGridSurface,
 } from '../assets/js/app/ui/modules/figure-export/components/reference-grid.js';
-import { readActiveReferenceGridAppearance } from '../assets/js/app/ui/modules/figure-export/utils/viewer-background.js';
-
-const repositoryRoot = new URL('../', import.meta.url);
-const read = (relativePath) => readFile(new URL(relativePath, repositoryRoot), 'utf8');
+import { readActiveReferenceGridAppearance } from '../assets/js/app/exports/figure/viewer-background.js';
+import { viewerInNode } from './helpers/viewer-in-node.mjs';
 
 // ---------------------------------------------------------------------------
 // Column-major camera matrices, as gl-matrix builds them for the viewer.
@@ -323,7 +321,7 @@ test('the pool lies under the data and disappears from below the floor', () => {
 // Shader source
 // ---------------------------------------------------------------------------
 
-test('the shader is generated from the constant table and declares every uniform the viewer sets', async () => {
+test('the shader is generated from the constant table', () => {
   assert.match(STUDIO_VS_SOURCE, /^#version 300 es/);
   assert.match(STUDIO_FS_SOURCE, /^#version 300 es/);
   const constant = (name) => {
@@ -339,17 +337,36 @@ test('the shader is generated from the constant table and declares every uniform
   assert.equal(constant('STAGE_OUTER'), STUDIO_STAGE.outerRadius);
   assert.equal(constant('FLOOR_MAX_SPACING'), STUDIO_SURFACES.floor.maxFamilySpacing);
 
-  const viewerSource = await read('assets/js/rendering/viewer.js');
-  const block = viewerSource.slice(
-    viewerSource.indexOf('const studioUniformLocations = {'),
-    viewerSource.indexOf('};', viewerSource.indexOf('const studioUniformLocations = {'))
-  );
-  const requested = [...block.matchAll(/'(u_[A-Za-z]+)'/g)].map((match) => match[1]);
-  const declared = [...STUDIO_FS_SOURCE.matchAll(/^uniform \w+ (u_[A-Za-z]+);/gm)].map((match) => match[1]);
-  assert.deepEqual([...requested].sort(), [...declared].sort());
   // Derivatives are taken before any branch, in uniform control flow.
   const main = STUDIO_FS_SOURCE.slice(STUDIO_FS_SOURCE.indexOf('void main()'));
   assert.ok(main.lastIndexOf('dFdy(') < main.indexOf('if ('));
+});
+
+test('the viewer sets every uniform the studio shader declares, and none it does not', async t => {
+  const harness = await viewerInNode(t);
+  const { viewer, context } = harness;
+  harness.publishCells(500, 3);
+  viewer.setBackground('studio');
+  viewer.start();
+  harness.frame();
+  harness.frame();
+  const program = [...context.live].find(handle => handle.kind === 'Program'
+    && context.programSources(handle).includes(STUDIO_FS_SOURCE));
+  assert.ok(program, 'the studio program is linked from its shaders');
+  const declared = context.programSources(program)
+    .flatMap(source => [...source.matchAll(/^uniform \w+ (u_[A-Za-z]+);/gm)].map(match => match[1]));
+  const requested = context.calls
+    .filter(([name, of]) => name === 'getUniformLocation' && of === program)
+    .map(([, , uniform]) => uniform);
+  assert.deepEqual([...new Set(requested)].sort(), [...new Set(declared)].sort());
+  // A frame on the studio background writes each of them before its draw.
+  const from = context.calls.findLastIndex(([name, of]) => name === 'useProgram' && of === program);
+  const drawn = context.calls.slice(from).findIndex(([name]) => name.startsWith('draw'));
+  assert.ok(from >= 0 && drawn > 0, 'the backdrop is drawn');
+  const written = new Set(context.calls.slice(from, from + drawn)
+    .filter(([name, location]) => name.startsWith('uniform') && location?.program === program)
+    .map(([, location]) => location.name));
+  assert.deepEqual([...written].sort(), [...new Set(declared)].sort());
 });
 
 test('palette surfaces are exact 8-bit colors and the dark stage is a neutral charcoal below Grid (dark)', () => {
@@ -360,8 +377,11 @@ test('palette surfaces are exact 8-bit colors and the dark stage is a neutral ch
   }
   const [r, g, b] = STUDIO_PALETTES['studio-dark'].surface;
   assert.ok(r === g && g === b, 'no color cast');
-  // Grid (dark) is #14161a; its luma is ~21.9.
-  assert.ok(0.2126 * r + 0.7152 * g + 0.0722 * b < 0.2126 * 20 + 0.7152 * 22 + 0.0722 * 26);
+  // Grid (dark)'s surface, as the canvas is cleared to it, in 8 bits.
+  const gridDark = readActiveReferenceGridAppearance({ getElementById: () => ({ value: 'grid-dark' }) })
+    .surfaceColor.map(channel => Math.round(channel * 255));
+  const luma = ([red, green, blue]) => 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+  assert.ok(luma([r, g, b]) < luma(gridDark));
 });
 
 // ---------------------------------------------------------------------------

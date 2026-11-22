@@ -15,7 +15,7 @@ import { DataState } from '../assets/js/app/state/core/data-state.js';
 import { createViewerHostResults } from '../assets/js/app/viewer-host/results.js';
 import { createGeneIndex, geneIdentities, resolveGenes } from '../assets/js/app/analysis/shared/gene-sets.js';
 import { createCellIdentity } from '../assets/js/data/cell-identity.js';
-import { decodeViewerResult, encodeViewerBinaryFrame, encodeViewerResult } from '../assets/js/data/viewer-protocol.js';
+import { encodeViewerResult } from '../assets/js/data/viewer-protocol.js';
 
 const SYMBOLS = ['SFTPC', 'EPCAM', 'CD3E', 'Cd3e'];
 const IDS = ['ENSG00000168484', 'ENSG00000119888', 'ENSG00000198851', 'ENSMUSG00000032093'];
@@ -54,8 +54,7 @@ test('gene sets and the gene the viewer colors by go out by identifier', async (
     isConnected: () => true,
     getShownHostDataset: () => 'example',
     notifyResult(result) {
-      const { header, body } = encodeViewerResult(result);
-      sent.push(decodeViewerResult(encodeViewerBinaryFrame(header, body)));
+      sent.push({ header: encodeViewerResult(result).header, cells: result.cells, values: result.values });
       return true;
     },
     notifyResultRemoved() { return true; },
@@ -101,8 +100,7 @@ test('named by the var index, genes go out by it alone: no symbols, no color-by 
     isConnected: () => true,
     getShownHostDataset: () => 'example',
     notifyResult(result) {
-      const { header, body } = encodeViewerResult(result);
-      sent.push(decodeViewerResult(encodeViewerBinaryFrame(header, body)));
+      sent.push({ header: encodeViewerResult(result).header, cells: result.cells, values: result.values });
       return true;
     },
     notifyResultRemoved() { return true; },

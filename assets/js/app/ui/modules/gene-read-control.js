@@ -30,9 +30,10 @@
  */
 
 import { createInfoTip } from '../components/controls.js';
-import { setControlAvailability } from '../core/control-availability.js';
+import { watchEdits } from '../components/edits.js';
+import { setControlAvailability } from '../../utils/control-availability.js';
 import { GENES_READ_PLACE, geneSampleCostText, geneSampleText } from '../../../data/gene-read-plan.js';
-import { getNotificationCenter } from '../../notification-center.js';
+import { notices } from '../../../utils/notices.js';
 import { countNoun, formatCount, formatCountOf, formatRemaining, formatShare, parseDecimalText, shareText, formatCompactCount } from '../../../utils/format-units.js';
 import { isCancellation, onAbort } from '../../../utils/abort.js';
 import { failureDetails, sayFailure } from '../../../utils/errors.js';
@@ -142,7 +143,7 @@ export function geneReadStatus(sample, { chosen, cost = null, noRoom = null, gro
  * @returns {Promise<{ended: 'read'|'stopped'|'failed', error: Error|null}>} How it ended (said already)
  */
 export async function readGenesForMoreCellsSaid(state, target, cost = null, what = 'every open cell', { heavy = null, signal = null } = {}) {
-  const notifications = getNotificationCenter();
+  const notifications = notices;
   const id = notifications.loading(`Reading genes for ${what}${cost === null ? '' : ` (${cost})`}`, {
     category: 'data',
     onCancel: () => state.stopReadingGenesForMoreCells(),
@@ -314,6 +315,8 @@ export function initGeneReadControl({ dom, state, openCellsKey }) {
   onAbort(lifecycle.signal, unprovide);
   onAbort(lifecycle.signal, unestimate);
   const on = (element, event, handler) => element.addEventListener(event, handler, { signal: lifecycle.signal });
+  // A share being typed shows what is typed until it is committed (`ui/components/edits.js`).
+  const edits = watchEdits(dom.root, { signal: lifecycle.signal, onEnd: () => render() });
   // The sample the steps were made for, the steps, and the one chosen.
   let pricedFor = null;
   let steps = [];
@@ -362,7 +365,7 @@ export function initGeneReadControl({ dom, state, openCellsKey }) {
     dom.slider.max = String(Math.max(0, steps.length - 1));
     const index = Math.max(0, steps.indexOf(chosen));
     dom.slider.value = String(index);
-    if (document.activeElement !== dom.percent) dom.percent.value = shareText(chosen, of);
+    if (!edits.editing(dom.percent)) dom.percent.value = shareText(chosen, of);
     dom.slider.setAttribute('aria-valuetext', `${formatShare(chosen, of)} of the open cells: ${formatCountOf(chosen, 'cell')}`);
     const status = geneReadStatus(sample, { chosen, cost, noRoom });
     dom.status.textContent = status.text;

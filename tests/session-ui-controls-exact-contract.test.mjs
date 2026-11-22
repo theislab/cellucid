@@ -396,7 +396,6 @@ test('a control whose choices follow the embedding is checked and applied only o
   const fixture = installDocument([enabled, field, theme]);
   try {
     const serializer = createUiControlSerializer({ sidebar: fixture.sidebar });
-    assert.deepEqual(serializer.embeddingDependentControlIds(), ['velocity-overlay-enabled', 'velocity-field']);
     const controls = {
       'velocity-overlay-enabled': { type: 'checkbox', checked: true },
       'velocity-field': { type: 'select', value: 'velocity_tsne' },

@@ -1,28 +1,42 @@
 /**
  * What a computation reads of the open dataset: the cells it runs on (a
- * scope), a latent space's rows, a neighbor graph in rows, and an `uns`
- * record. Each array goes where the computation holds it (an `ArrayHandoff`,
- * `numerics/engine/handoff.js`: a region of shared memory filled in place,
- * or a port the array crosses in pieces), so neither the page nor this
- * reader ever holds one whole.
+ * scope), a latent space's rows, an obs column's codes or values, a var
+ * column's flags, the gene families of a gene axis, a neighbor graph in
+ * rows, and an `uns` record; and what a plan sizes a run by before any of
+ * them (the genes a var column marks, the cells a modality measured, the
+ * keys a group stores). Each array goes to the computation over a port it
+ * crosses in pieces (an `ArrayHandoff`, `numerics/engine/handoff.js`), so
+ * neither the page nor this reader ever holds one whole.
  *
  * A **scope** is the cells a computation runs on: ascending original
  * positions, or every cell. Its rows (scope rows) are those cells in that
  * order, whichever cells are open and whatever order the file stores them
  * in: everything here is read from the store as stored (`_fullRoot`), at
  * the file rows of the scope's cells (`scopeRows`), and put at its scope
- * row. A scope is named by the digest of its cells, and the reader is who
- * names one and finds its cells (`reader/mounted.js` `_noteScope`,
- * `_scopeCells`: the dataset's computed store keeps them while the dataset
- * is open and across visits beside the first result computed on them; the
- * reader holds them only for its mounted elements). A read here holds a
- * scope's cells for as long as it runs, counted with what else it holds.
+ * row; a computed column, latent space or graph whose result holds every
+ * cell of the scope is read on that result's own rows instead
+ * (`elementRows`). A scope is named by the digest of its cells, and the
+ * reader is who names one and finds its cells (`reader/mounted.js`
+ * `_noteScope`, `_scopeCells`: the dataset's computed store keeps them while
+ * the dataset is open and across visits beside the first result computed on
+ * them; the reader holds them only for its mounted elements). A read here
+ * holds a scope's cells for as long as it runs, counted with what else it
+ * holds.
  *
  * - `defineScope(reader, cells)`: the digest and count of a scope;
  *   `scopeCells(reader, digest)`: the cells of a scope named here or on an
  *   earlier visit (what a session file carries of it);
  * - `fillObsmRows(reader, key, options)`: rows of a dense `obsm` array,
  *   read in the store's order, each put at its scope row;
+ * - `fillObsValues(reader, key, options)`: an obs column at the scope's
+ *   cells, as a categorical's codes or as numbers;
+ * - `fillVarFlags(reader, key, options)`, `varFlagCount`: a boolean var
+ *   column of a gene axis, and how many genes it marks;
+ * - `fillGeneFamilies(reader, options)`: the gene families each gene of an
+ *   axis is of, by its name;
+ * - `modalityCells(reader, name)`: the cells a modality measured;
+ *   `storedKeys(reader, slot, options)`: the keys a group of the file
+ *   holds;
  * - `graphShape(reader, key, options)`, `fillGraph(reader, key, options)`:
  *   an `obsp` graph among the scope's cells, in rows (`indptr`, `indices`,
  *   `data`), through the one check of a graph (`connectivity-edges.js`),
@@ -31,30 +45,43 @@
  *
  * Functions of the reader, not a method group: `reader` is the
  * `AnnDataReader` of the open dataset. The reader worker calls each from
- * one line of its method table. A long call takes a signal, reads under one
- * activity of the job that asked (`owner`), yields to what the page waits
- * for between pieces (`AnnDataReader.yieldToForeground`), and counts what
- * it holds in the working set (`memory-budget.js`) while it runs.
+ * one line of its method table. `scopeRows` is the scope rule every read
+ * in scope space shares (the matrix pass's too): the reads of one scope
+ * under way at once share its rows (`holdRows`). A long call takes a
+ * signal, reads under one activity of the job that asked (`owner`), yields
+ * to what the page waits for between pieces
+ * (`AnnDataReader.yieldToForeground`), and counts what it holds in the
+ * working set (`memory-budget.js`) while it runs, by the one rule of what a
+ * fill holds (`fill-held.js`), which a price adds beside the chain's arena;
+ * the rows it shares are counted once, under a part of their own
+ * (`compute read scope rows <n>`).
  *
  * @module data/anndata/reader/compute-reads
  */
 
 import { createCellIdentity } from '../../cell-identity.js';
-import { rowsCsrInto, symmetricCsrBytes, symmetricCsrFromLines } from '../../connectivity-edges.js';
+import { symmetricCsrBytes, symmetricCsrFromLines } from '../../connectivity-edges.js';
 import { requireObspKey } from '../../data-mapping-candidates.js';
 import { openTarget } from '../../kept/handoff.js';
 import { setWorkingSet } from '../../memory-budget.js';
-import { allocateTypedArray } from '../../sparse-column-index.js';
+import { allocateTypedArray } from '../../../utils/large-arrays.js';
 import { isArrayNode, isGroup } from '../../../formats/store.js';
-import { HANDOFF_PIECE_BYTES, handoffType, handoffView, pieceLength } from '../../../numerics/engine/handoff.js';
-import { throwIfAborted } from '../../../utils/abort.js';
+import { handoffType, pieceLength } from '../../../numerics/engine/handoff.js';
+import { SharedWork, awaitWithSignal, throwIfAborted } from '../../../utils/abort.js';
 import { setOwnDataProperty } from '../../../utils/exact-record.js';
 import { formatCountOf } from '../../../utils/format-units.js';
-import { child, encodingType, valueKind } from '../elements.js';
+import { decodeAnnDataBoolean } from '../../anndata-value-kinds.js';
+import { nullableContract, readBooleanColumn, readCategories, resolveCategoricalColumn, validateCodes } from '../dataframe.js';
+import { elementGroupPath, slotOf } from '../element-slots.js';
+import { varAxisRoute } from '../var-axes.js';
+import { AnnDataFormatError, child, elementBytes, encodingType, validateDataFrame, validateOneDimensional, valueKind } from '../elements.js';
+import { decodedValueBytes, fillHeldBytes } from './fill-held.js';
 import { graphLinesOn, storedGraph } from '../graph-lines.js';
 import { sparseContract } from '../sparse.js';
-import { SLAB_BYTES, asNumbers, readIntegers, readNumbers, readRowsInStoreOrder, slabRowCount } from '../values.js';
+import { asNumbers, readIntegers, readNumbers, readRowsInStoreOrder, slabRowCount, stores64BitIntegers } from '../values.js';
 import { CellRows, gatheredArray } from '../views/cell-subset.js';
+import { RESULT_GATHER } from '../views/mounted.js';
+import { cellMapOf } from '../views/modalities.js';
 
 /**
  * @typedef {import('../reader.js').AnnDataReader} AnnDataReader
@@ -118,50 +145,311 @@ export async function scopeCells(reader, digest) {
 }
 
 /**
+ * @typedef {Object} ScopedRows - Rows a read holds until it lets go of them (`release`, once it ends however it ends)
+ * @property {number} n - The scope's cells
+ * @property {number} nRows - The rows of what is read
+ * @property {CellRows|null} rows - The row of each scope row, with the lookups the reads make of them; null where the
+ *   scope's rows are those rows, in order
+ * @property {() => void} release
+ */
+
+/**
+ * The rows the reads under way share, by reader and by what they are rows
+ * of (`holdRows`' key): the work that makes them, the reads that hold them
+ * and their part of the working set.
+ * @type {WeakMap<AnnDataReader, Map<string, {work: SharedWork, holders: number, part: string, released: boolean}>>}
+ */
+const sharedRows = new WeakMap();
+
+/**
+ * Hold the rows `key` names: those a read under way holds, else made now by
+ * `make(signal, onHeld)` (`onHeld(bytes)`: told what they hold as their
+ * lookups are made). The reads of one scope that run at once (the fills of
+ * a step, which a run asks for together, and its pass) then make its rows
+ * and their lookups once and count them once, under a part of their own,
+ * until the last of them lets go. Each read waits for them with its own
+ * signal; their making stops once no read waits for it.
+ *
+ * @template T
+ * @param {AnnDataReader} reader
+ * @param {string} key
+ * @param {(signal: AbortSignal, onHeld: (bytes: number) => void) => Promise<T>} make
+ * @param {Object} readOptions
+ * @returns {Promise<{made: T, release: () => void}>}
+ */
+async function holdRows(reader, key, make, readOptions) {
+  let byKey = sharedRows.get(reader);
+  if (byKey === undefined) sharedRows.set(reader, byKey = new Map());
+  let entry = byKey.get(key);
+  if (entry === undefined || entry.work.abandoned) {
+    const part = `compute read scope rows ${++calls}`;
+    const made = { work: /** @type {SharedWork} */ (/** @type {unknown} */ (null)), holders: 0, part, released: false };
+    made.work = new SharedWork(signal => make(signal, bytes => { if (!made.released) setWorkingSet(part, bytes); }));
+    byKey.set(key, made);
+    entry = made;
+  }
+  const held = entry;
+  held.holders++;
+  let holding = true;
+  const release = () => {
+    if (!holding) return;
+    holding = false;
+    if (--held.holders > 0) return;
+    held.released = true;
+    if (byKey.get(key) === held) byKey.delete(key);
+    setWorkingSet(held.part, 0);
+  };
+  try {
+    return { made: await held.work.join(readOptions.signal ?? null), release };
+  } catch (error) {
+    release();
+    throw error;
+  }
+}
+
+/**
  * The rows of the store a scope's cells are in: `rows`, the file row of
  * each scope row (`CellRows`, with the lookups a read in the store's order
  * makes of them), or null where the scope's rows are the store's rows, in
- * order; `n`, the scope's cells; `nRows`, the store's. `onHeld(bytes)` is
- * told what the rows hold as their lookups are made.
+ * order; `n`, the scope's cells; `nRows`, the store's. Shared by the reads
+ * of the scope under way (`holdRows`), counted apart from each.
  *
  * @param {AnnDataReader} reader
  * @param {string|null} scope - A scope's digest (`defineScope`); null: every cell
  * @param {Object} readOptions
- * @param {(bytes: number) => void} onHeld
- * @returns {Promise<{n: number, nRows: number, rows: CellRows|null}>}
+ * @returns {Promise<ScopedRows>}
  */
-async function scopeRows(reader, scope, readOptions, onHeld) {
-  const nRows = datasetCells(reader);
-  const cells = await reader._scopeCells({ digest: scope });
-  const originals = await reader._originalsOfStoredRows({ signal: readOptions.signal ?? null });
-  if (originals === null) {
-    // A file in its own order: a scope's cells are its file rows, ascending.
-    return { n: cells?.length ?? nRows, nRows, rows: cells === null ? null : new CellRows(cells, nRows, { onHeld }) };
-  }
-  // Each stored row's scope row (-1 outside the scope), turned around.
-  const n = cells?.length ?? nRows;
-  const fileRows = allocateTypedArray(Uint32Array, n, 'Scope rows');
-  if (cells === null) {
-    for (let row = 0; row < nRows; row++) fileRows[originals[row]] = row;
-  } else {
-    const at = createCellIdentity({ nObs: nRows, kept: cells }).openPositionsOf(originals);
-    for (let row = 0; row < nRows; row++) if (at[row] >= 0) fileRows[at[row]] = row;
-  }
-  return { n, nRows, rows: new CellRows(fileRows, nRows, { onHeld }) };
+export async function scopeRows(reader, scope, readOptions) {
+  const { made, release } = await holdRows(reader, `${reader._generation}\u0000stored\u0000${scope ?? ''}`, async (signal, onHeld) => {
+    const nRows = datasetCells(reader);
+    const cells = await reader._scopeCells({ digest: scope });
+    const originals = await reader._originalsOfStoredRows({ signal });
+    if (originals === null) {
+      // A file in its own order: a scope's cells are its file rows, ascending.
+      return { n: cells?.length ?? nRows, nRows, rows: cells === null ? null : new CellRows(cells, nRows, { onHeld: heldBeside(reader, scope, cells, onHeld) }) };
+    }
+    // Each stored row's scope row (-1 outside the scope), turned around.
+    const n = cells?.length ?? nRows;
+    const fileRows = allocateTypedArray(Uint32Array, n, 'Scope rows');
+    if (cells === null) {
+      for (let row = 0; row < nRows; row++) fileRows[originals[row]] = row;
+    } else {
+      const at = createCellIdentity({ nObs: nRows, kept: cells }).openPositionsOf(originals);
+      for (let row = 0; row < nRows; row++) if (at[row] >= 0) fileRows[at[row]] = row;
+    }
+    return { n, nRows, rows: new CellRows(fileRows, nRows, { onHeld }) };
+  }, readOptions);
+  return { ...made, release };
 }
 
-/** The scope row of each value row of a slab read in the store's order (`readRowsInStoreOrder`): the row read (`runs`), through `scopeRowOf` where the rows read are not the scope's in order. */
-function slabScopeRows(runs, scopeRowOf, count) {
-  const rows = allocateTypedArray(Uint32Array, count, 'Scope rows');
-  if (runs.rows !== undefined) {
-    for (let i = 0; i < count; i++) rows[i] = scopeRowOf === null ? runs.rows[i] : scopeRowOf[runs.rows[i]];
-    return rows;
+/**
+ * What rows made of `kept` tell `onHeld` they hold: all of it, but the
+ * scope's cells where `kept` is the array of them the reader holds for a
+ * mounted element (`reader/mounted.js`), which is counted where it holds
+ * them.
+ */
+function heldBeside(reader, scope, kept, onHeld) {
+  const shared = scope !== null && reader._scopes.get(scope)?.cells === kept ? kept.byteLength : 0;
+  return shared === 0 ? onHeld : bytes => onHeld(bytes - shared);
+}
+
+/**
+ * The rows a computation reads the `obs` column, `obsm` array or `obsp`
+ * graph `key` at: `root`, which holds it at its path, and its rows as
+ * `scopeRead` (a graph's lines, `graphLinesOn`) takes them, held until the
+ * read lets go of them (`ScopedRows`). A computed
+ * element whose result's scope holds every cell of the read's scope is
+ * read on its result's own rows (`reader._ownRows`), each scope cell at its
+ * row there, ascending: on its own scope that is every row in order,
+ * nothing looked up, and a scope of fewer cells is a gather that ascends. Anything else is read on the store's rows as the dataset
+ * presents it (`scopeRows`): a stored element, and a computed one the scope
+ * reaches outside its result's cells, which its presented node fills with
+ * what a cell outside a scope holds (`views/mounted.js`). Presented on a
+ * priority-ordered file's rows, a computed element would be gathered onto
+ * the stored rows and scattered back to the scope's (measured:
+ * 40_decisions_compute.md).
+ *
+ * @param {AnnDataReader} reader
+ * @param {'obs'|'obsm'|'obsp'} slot
+ * @param {string} key
+ * @param {string|null} scope - A scope's digest; null: every cell
+ * @param {Object} readOptions
+ * @returns {Promise<{root: Object, scoped: ScopedRows & {gather?: {mergeGapBytes: () => number, chunks: null}}}>}
+ *   `scoped.gather`: what a gather of the result's rows reads with (a result's, `views/mounted.js` `RESULT_GATHER`)
+ */
+async function elementRows(reader, slot, key, scope, readOptions) {
+  const own = reader._ownRows(slot, key);
+  if (own !== null) {
+    const nOwn = own.cells?.length ?? datasetCells(reader);
+    if ((scope ?? '') === own.scope) return { root: own.root, scoped: { n: nOwn, nRows: nOwn, rows: null, gather: RESULT_GATHER, release: () => {} } };
+    // The rows among a result's own cells, shared by the reads of the scope from that result's elements.
+    const { made, release } = await holdRows(reader, `${reader._generation}\u0000own\u0000${own.scope}\u0000${scope ?? ''}`, async (_signal, onHeld) => {
+      const cells = await reader._scopeCells({ digest: scope });
+      const at = cells === null ? null : rowsAmong(cells, own.cells);
+      return at === null ? null : { n: cells.length, nRows: nOwn, rows: new CellRows(at, nOwn, { onHeld: heldBeside(reader, scope, at, onHeld) }) };
+    }, readOptions);
+    if (made !== null) return { root: own.root, scoped: { ...made, gather: RESULT_GATHER, release } };
+    release();
   }
-  for (let r = 0; r < runs.count; r++) {
-    const first = runs.starts[r] - runs.offsets[r];
-    for (let i = runs.offsets[r]; i < runs.offsets[r + 1]; i++) rows[i] = scopeRowOf === null ? first + i : scopeRowOf[first + i];
+  return { root: reader._fullRoot, scoped: await scopeRows(reader, scope, readOptions) };
+}
+
+/**
+ * The row of each of `cells` among `among` (both ascending original
+ * positions; `among` null: every cell, each at its own position), or null
+ * when one of `cells` is not among them.
+ *
+ * @param {Uint32Array} cells
+ * @param {Uint32Array|null} among
+ * @returns {Uint32Array|null}
+ */
+function rowsAmong(cells, among) {
+  if (among === null) return cells;
+  const rows = allocateTypedArray(Uint32Array, cells.length, 'Scope rows');
+  let at = 0;
+  for (let i = 0; i < cells.length; i++) {
+    while (at < among.length && among[at] < cells[i]) at++;
+    if (at === among.length || among[at] !== cells[i]) return null;
+    rows[i] = at;
   }
   return rows;
+}
+
+/**
+ * A computation's read of the rows of a one-dimensional or two-dimensional
+ * array at a scope's cells, a slab at a time as the store reads them
+ * fastest: through the scope's rows ascending in the file, the array
+ * itself where they are every row of it, else a gather of them.
+ *
+ * - `slabs()`: each slab's `values` (`columns` of each row), how many rows
+ *   it holds and where they are (`runs`, `values.js`
+ *   `readRowsInStoreOrder`);
+ * - `scopeRowOf`: the scope row of each row read, where the rows read are
+ *   not the scope's in order (null where they are);
+ * - `held`: what reading it holds (`fill-held.js` `FillRead`), each slab
+ *   read as numbers too where `numbers` says the fill reads it so
+ *   (`values.js` `asNumbers`).
+ *
+ * @param {AnnDataReader} reader
+ * @param {Object} array - An array node of `_fullRoot`, one row a stored row
+ * @param {{n: number, nRows: number, rows: CellRows|null, gather?: Object|null}} scoped - `scopeRows`, or `elementRows`' (with
+ *   what a gather of its rows reads with)
+ * @param {Object} readOptions
+ * @param {{columns?: [number, number]|null, numbers?: boolean}} [read] - `columns`: of a two-dimensional array, those
+ *   read; `numbers`: each slab is read as numbers
+ * @returns {{slabs: () => AsyncGenerator<{values: any, count: number, runs: import('../values.js').SlabRuns}>, scopeRowOf: Uint32Array|null,
+ *   held: import('./fill-held.js').FillRead}}
+ */
+function scopeRead(reader, array, { n, nRows, rows, gather = null }, readOptions, { columns = null, numbers = false } = {}) {
+  const ascending = rows === null ? null : rows.ascending();
+  const gathered = rows !== null && n !== nRows;
+  const source = gathered
+    ? gatheredArray(array, ascending.runs(), gather ?? { mergeGapBytes: () => reader._mergeGapBytes(), chunks: reader._decodedChunks })
+    : array;
+  let width = 1;
+  if (columns !== null) width = columns[1] - columns[0];
+  else for (const extent of array.shape.slice(1)) width *= extent;
+  const rowBytes = width * elementBytes(array);
+  return {
+    scopeRowOf: rows === null || ascending === rows ? null : rows.byRow().order,
+    held: { bytes: nRows * rowBytes, rowBytes, wide: numbers && stores64BitIntegers(array), gathered: gathered ? { rows: n, whole: source.handsOutWhole(0, n) } : null },
+    async *slabs() {
+      for await (const { values, runs } of readRowsInStoreOrder(source, 0, n, { ...readOptions, columns })) yield { values, count: slabRowCount(runs), runs };
+    },
+  };
+}
+
+/** The run of a slab's `runs` (`readRowsInStoreOrder`) that holds value row `i`. */
+function runHolding(runs, i) {
+  let low = 0;
+  let high = runs.count - 1;
+  while (low < high) {
+    const middle = (low + high + 1) >>> 1;
+    if (runs.offsets[middle] <= i) low = middle;
+    else high = middle - 1;
+  }
+  return low;
+}
+
+/**
+ * Call `visit(i, scopeRow)` for each value row `[from, to)` of a slab
+ * (`runs`), in order: the row read, through `scopeRowOf` where the rows read
+ * are not the scope's in order.
+ *
+ * @param {import('../values.js').SlabRuns} runs
+ * @param {Uint32Array|null} scopeRowOf
+ * @param {number} from
+ * @param {number} to
+ * @param {(i: number, scopeRow: number) => void} visit
+ */
+function eachScopeRow(runs, scopeRowOf, from, to, visit) {
+  if (runs.rows !== undefined) {
+    for (let i = from; i < to; i++) visit(i, scopeRowOf === null ? runs.rows[i] : scopeRowOf[runs.rows[i]]);
+    return;
+  }
+  for (let r = runHolding(runs, from); r < runs.count && runs.offsets[r] < to; r++) {
+    const shift = runs.starts[r] - runs.offsets[r];
+    for (let i = Math.max(from, runs.offsets[r]); i < Math.min(to, runs.offsets[r + 1]); i++) visit(i, scopeRowOf === null ? shift + i : scopeRowOf[shift + i]);
+  }
+}
+
+/**
+ * The scope row of value row `from` of a slab where its rows `[from, to)`
+ * are consecutive scope rows (the rows read are the scope's in order, one
+ * run of them); else -1.
+ */
+function consecutiveFrom(runs, scopeRowOf, from, to) {
+  if (scopeRowOf !== null || runs.rows !== undefined) return -1;
+  const r = runHolding(runs, from);
+  const shift = runs.starts[r] - runs.offsets[r];
+  for (let k = r + 1; k < runs.count && runs.offsets[k] < to; k++) if (runs.starts[k] - runs.offsets[k] !== shift) return -1;
+  return shift + from;
+}
+
+/**
+ * Hand the slabs of a read (`scopeRead`) to a computation's array, a piece
+ * at a time: a piece of consecutive scope rows carries its offset, and one
+ * of rows in another order the scope row of each of its rows (an array of
+ * its own, given with it), so no more than the pieces under way exist
+ * beside the target (`fill-held.js`). `blockOf(values, rows)` is a slab's
+ * values as numbers, once a slab; `pieceOf(block, from, to)` its rows
+ * `[from, to)` as the target's type, an array of its own; `seen(piece,
+ * rows, from)` is told each piece before it is written, the scope row of
+ * its row `i` being `rows[i]`, or `from + i` where `rows` is null.
+ *
+ * @param {AnnDataReader} reader
+ * @param {ReturnType<typeof scopeRead>} read
+ * @param {{out: ReturnType<typeof openTarget>, width: number, Type: any, label: string, generation: number, signal: AbortSignal|null,
+ *   blockOf?: (values: any, rows: number) => any, pieceOf: (block: any, from: number, to: number) => any,
+ *   seen?: (piece: any, rows: Uint32Array|null, from: number) => void}} into
+ */
+async function handScopeRows(reader, read, { out, width, Type, label, generation, signal, blockOf = values => values, pieceOf, seen = () => {} }) {
+  const pieceRows = pieceLength(Type, width) / width;
+  for await (const { values, count, runs } of read.slabs()) {
+    reader._assertGeneration(generation, `reading ${label}`);
+    const block = blockOf(values, count);
+    for (let first = 0; first < count; first += pieceRows) {
+      const end = Math.min(count, first + pieceRows);
+      const piece = pieceOf(block, first, end);
+      const from = consecutiveFrom(runs, read.scopeRowOf, first, end);
+      if (from >= 0) {
+        seen(piece, null, from);
+        await out.write(from * width, piece, { give: true });
+      } else {
+        const rows = allocateTypedArray(Uint32Array, end - first, 'Scope rows');
+        eachScopeRow(runs, read.scopeRowOf, first, end, (i, scopeRow) => { rows[i - first] = scopeRow; });
+        seen(piece, rows, 0);
+        await out.writeRows(rows, piece, { give: true });
+      }
+      await reader.yieldToForeground();
+      throwIfAborted(signal);
+    }
+  }
+}
+
+/** What a piece handed over in rows (`handScopeRows`) holds, a row of `width` elements of `Type` (`fill-held.js` `FillHanded`). */
+function handedRows(n, width, Type, read) {
+  return { rows: n, rowBytes: width * Type.BYTES_PER_ELEMENT, carriesRows: read.scopeRowOf !== null };
 }
 
 /**
@@ -170,11 +458,7 @@ function slabScopeRows(runs, scopeRowOf, count) {
  * (a stored value rounded to it as numpy's `astype` rounds).
  *
  * The rows are read in the order the store reads them fastest and handed
- * over a piece at a time: in shared memory each row is written where it
- * belongs; over a port a piece of rows in the scope's order carries its
- * offset, and one of rows in another order carries the scope row of each
- * of its rows, so no more than the pieces under way exist beside the
- * target.
+ * over a piece at a time (`handScopeRows`).
  *
  * `nonFinite` are the scope rows that hold a value that is not finite, as
  * handed over (a NaN, an infinity, a value past the target type's range):
@@ -196,14 +480,16 @@ export function fillObsmRows(reader, key, { scope = null, columns = null, target
   return reader._track('embedding', `${label} for a computation`, async readOptions => {
     const generation = reader._generation;
     const part = `compute read ${++calls}`;
-    let rowsHeld = 0;
-    // The scope's rows, two slabs read (one handed out, the next coming) and the pieces under way.
-    const count = () => setWorkingSet(part, rowsHeld + 2 * SLAB_BYTES + 3 * HANDOFF_PIECE_BYTES);
+    /** What it holds besides the scope's rows it shares (`fillHeldBytes`): once it reads, its slabs and the pieces under way. */
+    let parts = {};
+    const count = () => setWorkingSet(part, fillHeldBytes(parts));
+    let release = () => {};
     try {
       await reader._ready([`obsm/${key}`], readOptions);
-      const { n, nRows, rows } = await scopeRows(reader, scope, readOptions, bytes => { rowsHeld = bytes; count(); });
-      count();
-      const { array, shape, width: stored } = reader._obsmArray(key, { root: reader._fullRoot, rows: nRows });
+      const { root, scoped } = await elementRows(reader, 'obsm', key, scope, readOptions);
+      ({ release } = scoped);
+      const { n, nRows } = scoped;
+      const { array, shape, width: stored } = reader._obsmArray(key, { root, rows: nRows });
       const [from, to] = columns ?? [0, stored];
       if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from < 0 || to <= from || to > stored) {
         throw new RangeError(`${label} has ${formatCountOf(stored, 'column')}: columns [${String(from)}, ${String(to)}) are not a range of them.`);
@@ -212,32 +498,29 @@ export function fillObsmRows(reader, key, { scope = null, columns = null, target
       if (target.length !== n * width || (target.row ?? 1) !== width) {
         throw new RangeError(`${label} fills ${formatCountOf(n, 'row')} of ${formatCountOf(width, 'value')}; the array given holds ${formatCountOf(target.length, 'value')} in rows of ${target.row ?? 1}.`);
       }
-      // Read through the scope's rows ascending in the file (the store's order), each row put at its scope
-      // row: the array itself where they are every row of it, else a gather of them.
-      const ascending = rows === null ? null : rows.ascending();
-      const source = rows === null || n === nRows ? array
-        : gatheredArray(array, ascending.runs(), { mergeGapBytes: () => reader._mergeGapBytes(), chunks: reader._decodedChunks });
-      const scopeRowOf = rows === null || ascending === rows ? null : rows.byRow().order;
-      const pieceRows = pieceLength(Type, width) / width;
       let nonFinite = new Uint32Array(64);
       let found = 0;
+      const read = scopeRead(reader, array, scoped, readOptions, { columns: shape.length === 1 ? null : [from, to], numbers: true });
+      parts = { read: read.held, handed: handedRows(n, width, Type, read) };
+      count();
       const out = openTarget(target, signal);
       try {
-        for await (const { values, runs } of readRowsInStoreOrder(source, 0, n, { ...readOptions, columns: shape.length === 1 ? null : [from, to] })) {
-          reader._assertGeneration(generation, `reading ${label}`);
-          const slabRows = slabRowCount(runs);
-          const block = /** @type {any} */ (asNumbers(values, label));
-          if (block.length !== slabRows * width) throw new Error(`${label} payload length does not match its metadata`);
-          const scopeRow = slabScopeRows(runs, scopeRowOf, slabRows);
-          for (let first = 0; first < slabRows; first += pieceRows) {
-            const end = Math.min(slabRows, first + pieceRows);
+        await handScopeRows(reader, read, {
+          out, width, Type, label, generation, signal,
+          blockOf(values, rows) {
+            const block = /** @type {any} */ (asNumbers(values, label));
+            if (block.length !== rows * width) throw new Error(`${label} payload length does not match its metadata`);
+            return block;
+          },
+          pieceOf(block, first, end) {
             const piece = allocateTypedArray(/** @type {any} */ (Type), (end - first) * width, label);
             piece.set(block.subarray(first * width, end * width));
-            // Whether the piece's rows are consecutive scope rows.
-            let inOrder = true;
-            for (let i = first; i < end; i++) {
-              if (scopeRow[i] !== scopeRow[first] + i - first) inOrder = false;
-              const at = (i - first) * width;
+            return piece;
+          },
+          seen(piece, scopeRows, from) {
+            const rows = piece.length / width;
+            for (let i = 0; i < rows; i++) {
+              const at = i * width;
               for (let j = 0; j < width; j++) {
                 // A value minus itself is 0 only where it is finite.
                 if (piece[at + j] - piece[at + j] === 0) continue;
@@ -246,16 +529,12 @@ export function fillObsmRows(reader, key, { scope = null, columns = null, target
                   grown.set(nonFinite);
                   nonFinite = grown;
                 }
-                nonFinite[found++] = scopeRow[i];
+                nonFinite[found++] = scopeRows === null ? from + i : scopeRows[i];
                 break;
               }
             }
-            if (inOrder) await out.write(scopeRow[first] * width, piece, { give: true });
-            else await out.writeRows(scopeRow.subarray(first, end), piece, { give: true });
-            await reader.yieldToForeground();
-            throwIfAborted(signal);
-          }
-        }
+          },
+        });
         await out.end(n * width);
       } catch (error) {
         out.close();
@@ -264,26 +543,417 @@ export function fillObsmRows(reader, key, { scope = null, columns = null, target
       reader._assertGeneration(generation, `reading ${label}`);
       return { rows: n, width, nonFinite: nonFinite.slice(0, found).sort() };
     } finally {
+      release();
+      setWorkingSet(part, 0);
+    }
+  }, signal, owner);
+}
+
+/** The value kinds of an obs column a computation reads as numbers (a boolean as 0 or 1). */
+const NUMBER_KINDS = Object.freeze(['float', 'int', 'uint', 'bool']);
+
+/** The most gene families one fill holds: a bit each of one byte a gene. */
+const FAMILY_BITS = 8;
+
+/** The range of an `i32` value. */
+const INT32_LEAST = -0x80000000;
+const INT32_MOST = 0x7fffffff;
+
+/**
+ * Fill a computation's array with an obs column at the scope's cells, each
+ * at its scope row, the column as the dataset presents it: one the file
+ * stores, a computed one, a modality's under `<modality>:<key>` (each cell
+ * the modality did not measure missing).
+ *
+ * - `as: 'codes'`: a categorical's codes (`i32`), -1 where a cell has no
+ *   category, with its categories as text; any other column is refused,
+ *   since it does not group the cells.
+ * - `as: 'values'`: its numbers, as the target's type: `f32` or `f64` (a
+ *   missing value, a nullable column's masked one, is NaN), or `i32` for a
+ *   column of whole numbers no cell lacks. A categorical, a text column and
+ *   a value no `i32` holds are refused.
+ *
+ * `missing` counts the scope's cells with no value (a code of -1, a NaN):
+ * counted, never refused; the computation says what it does with them.
+ *
+ * @param {AnnDataReader} reader
+ * @param {string} key - The obs key as the dataset presents it
+ * @param {{scope?: string|null, target: ArrayHandoff, as: 'codes'|'values', signal?: AbortSignal|null, owner?: string|null}} options
+ * @returns {Promise<{rows: number, missing: number, categories?: string[]}>}
+ */
+export function fillObsValues(reader, key, { scope = null, target, as, signal = null, owner = null }) {
+  reader._ensureOpen();
+  const label = `obs['${key}']`;
+  if (as !== 'codes' && as !== 'values') throw new TypeError(`${label} is read as its codes or as its values, not as '${String(as)}'.`);
+  const Type = handoffType(target);
+  if (as === 'codes' ? Type !== Int32Array : Type !== Float32Array && Type !== Float64Array && Type !== Int32Array) {
+    throw new TypeError(`${label} is handed to a computation ${as === 'codes' ? 'as int32 codes' : 'as float32, float64 or int32 values'}, not as '${target.type}'.`);
+  }
+  return reader._track('field', `${label} for a computation`, async readOptions => {
+    const generation = reader._generation;
+    const part = `compute read ${++calls}`;
+    /** What it holds besides the scope's rows it shares (`fillHeldBytes`): a nullable column's mask, the slabs it reads, the pieces under way. */
+    let parts = {};
+    const count = () => setWorkingSet(part, fillHeldBytes(parts));
+    let release = () => {};
+    try {
+      const presented = child(reader._fullRoot, 'obs');
+      if (!isGroup(presented) || !presented.has(key)) throw new Error(`Obs field '${key}' not found`);
+      const { root, scoped } = await elementRows(reader, 'obs', key, scope, readOptions);
+      ({ release } = scoped);
+      const obs = child(root, 'obs');
+      await obs.load([key], readOptions);
+      const { n, nRows } = scoped;
+      if (target.length !== n || (target.row ?? 1) !== 1) {
+        throw new RangeError(`${label} fills ${formatCountOf(n, 'value')}, one a cell; the array given holds ${formatCountOf(target.length, 'value')} in rows of ${target.row ?? 1}.`);
+      }
+      const format = reader._format;
+      const categorical = resolveCategoricalColumn(obs, key, format);
+      const item = obs.get(key);
+      const declared = isGroup(item) ? encodingType(item) : null;
+      let missing = 0;
+      const out = openTarget(target, signal);
+      const hand = (array, each) => {
+        const read = scopeRead(reader, array, scoped, readOptions, { numbers: each.blockOf !== undefined });
+        parts = { mask: parts.mask, read: read.held, handed: handedRows(n, 1, Type, read) };
+        count();
+        return handScopeRows(reader, read, { out, width: 1, Type, label, generation, signal, ...each });
+      };
+      try {
+        if (as === 'codes') {
+          if (categorical === null) throw new TypeError(`${label} is not categorical: it does not group the cells.`);
+          const categories = (await readCategories(categorical.categories, key, format, readOptions)).map(String);
+          validateCodes(categorical.codes, key, format, nRows);
+          await hand(categorical.codes, { pieceOf(values, first, end) {
+            const piece = allocateTypedArray(Int32Array, end - first, label);
+            for (let i = first; i < end; i++) {
+              const code = Number(values[i]);
+              if (!Number.isInteger(code) || code < -1 || code >= categories.length) {
+                throw new AnnDataFormatError(`Categorical code ${code} for '${key}' is outside missing-or-category bounds`);
+              }
+              piece[i - first] = code;
+              if (code === -1) missing++;
+            }
+            return piece;
+          } });
+          await out.end(n);
+          reader._assertGeneration(generation, `reading ${label}`);
+          return { rows: n, missing, categories };
+        }
+        if (categorical !== null) throw new TypeError(`${label} is categorical: it holds no numbers.`);
+        let valuesArray = item;
+        /** @type {Uint8Array|null} The scope rows a nullable column leaves missing, 1 where masked. */
+        let masked = null;
+        if (declared !== null) {
+          if (declared !== 'nullable-integer' && declared !== 'nullable-boolean') throw new TypeError(`${label} holds text, not numbers.`);
+          const contract = nullableContract(item, key, declared, format, nRows);
+          valuesArray = contract.valuesArray;
+          const mask = allocateTypedArray(Uint8Array, n, `${label} mask`);
+          masked = mask;
+          const read = scopeRead(reader, contract.maskArray, scoped, readOptions);
+          parts = { mask: mask.byteLength, read: read.held };
+          count();
+          for await (const { values, count: rows, runs } of read.slabs()) {
+            eachScopeRow(runs, read.scopeRowOf, 0, rows, (i, scopeRow) => {
+              if (decodeAnnDataBoolean(values[i], `Nullable mask for '${key}' must contain only boolean values`)) mask[scopeRow] = 1;
+            });
+            await reader.yieldToForeground();
+            throwIfAborted(signal);
+          }
+        } else {
+          validateOneDimensional(item, format, label, nRows);
+        }
+        const kind = valueKind(valuesArray);
+        if (!NUMBER_KINDS.includes(kind)) throw new TypeError(`${label} holds ${kind} values, not numbers.`);
+        const whole = Type === Int32Array;
+        if (whole && kind === 'float') throw new TypeError(`${label} holds fractional numbers; it is handed over as float32 or float64.`);
+        await hand(valuesArray, { blockOf: values => asNumbers(values, label), pieceOf(block, first, end) {
+          const piece = allocateTypedArray(/** @type {any} */ (Type), end - first, label);
+          for (let i = first; i < end; i++) {
+            const value = kind === 'bool' ? (decodeAnnDataBoolean(block[i], `${label} must contain only boolean values`) ? 1 : 0) : block[i];
+            // A whole number past int32's range is refused, never wrapped.
+            if (whole && (value < INT32_LEAST || value > INT32_MOST)) throw new RangeError(`${label} holds ${value}, which an int32 array does not hold: it is handed over as float64.`);
+            piece[i - first] = value;
+          }
+          return piece;
+        }, seen(piece, scopeRows, from) {
+          for (let i = 0; i < piece.length; i++) {
+            const isMasked = masked !== null && masked[scopeRows === null ? from + i : scopeRows[i]] === 1;
+            if (whole) {
+              if (isMasked) throw new RangeError(`${label} has cells with no value, and an int32 array cannot say so: it is handed over as float32 or float64.`);
+              continue;
+            }
+            if (isMasked) piece[i] = Number.NaN;
+            // A value minus itself is 0 only where it is finite: NaN and the infinities are no value.
+            if (piece[i] - piece[i] !== 0) missing++;
+          }
+        } });
+        await out.end(n);
+        reader._assertGeneration(generation, `reading ${label}`);
+        return { rows: n, missing };
+      } catch (error) {
+        out.close();
+        throw error;
+      }
+    } finally {
+      release();
+      setWorkingSet(part, 0);
+    }
+  }, signal, owner);
+}
+
+/** One boolean var column of a gene axis, read whole: a flag a gene, 1 where true (`dataframe.js` `readBooleanColumn`). */
+async function varFlagsOf(reader, key, modality, axis, readOptions) {
+  const { frame, label } = reader._varAxis(varAxisRoute(modality, axis));
+  const what = `${label}['${key}']`;
+  if (!isGroup(frame) || !frame.has(key)) throw new Error(`${what} does not exist in this file`);
+  await frame.load([key], readOptions);
+  return { what, flags: await readBooleanColumn(frame, key, reader._format, what, null, readOptions) };
+}
+
+/**
+ * How many genes a boolean var column marks: of the gene axis `axis`
+ * (`var`, or `raw` for `raw.X`'s), of `modality`'s own in a dataset of
+ * several. What a plan sizes a gene selection by, with no array handed
+ * over. A column that is not true/false is refused.
+ *
+ * @param {AnnDataReader} reader
+ * @param {string} key
+ * @param {{modality?: string|null, axis?: 'var'|'raw', signal?: AbortSignal|null}} [options]
+ * @returns {Promise<number>}
+ */
+export function varFlagCount(reader, key, { modality = null, axis = 'var', signal = null } = {}) {
+  reader._ensureOpen();
+  return reader._track('names', `the genes var['${key}'] marks`, async readOptions => {
+    const generation = reader._generation;
+    const { what, flags } = await varFlagsOf(reader, key, modality, axis, readOptions);
+    reader._assertGeneration(generation, `reading ${what}`);
+    let trues = 0;
+    for (let gene = 0; gene < flags.length; gene++) trues += flags[gene];
+    return trues;
+  }, signal);
+}
+
+/** Write `values` into a computation's array a piece at a time (`openTarget`), stopping with `signal` between pieces. */
+async function handWhole(reader, target, values, signal) {
+  const out = openTarget(target, signal);
+  try {
+    const piece = pieceLength(handoffType(target), 1);
+    for (let offset = 0; offset < values.length; offset += piece) {
+      await out.write(offset, values.slice(offset, Math.min(values.length, offset + piece)), { give: true });
+      await reader.yieldToForeground();
+      throwIfAborted(signal);
+    }
+    await out.end(values.length);
+  } catch (error) {
+    out.close();
+    throw error;
+  }
+}
+
+/** A target of one `u8` a gene of an axis of `genes` genes, checked. */
+function requireGeneTarget(target, genes, what) {
+  if (handoffType(target) !== Uint8Array) throw new TypeError(`${what} is handed to a computation as one u8 a gene, not as '${target.type}'.`);
+  if (target.length !== genes || (target.row ?? 1) !== 1) {
+    throw new RangeError(`${what} fills ${formatCountOf(genes, 'value')}, one a gene; the array given holds ${formatCountOf(target.length, 'value')} in rows of ${target.row ?? 1}.`);
+  }
+}
+
+/**
+ * Fill a computation's array with a boolean var column: one `u8` a gene of
+ * the axis, 1 where it is true (a missing value of a nullable column is not
+ * true). A column of a modality's genes is its own (`modality`), one of
+ * `raw.X`'s genes `raw`'s (`axis`).
+ *
+ * @param {AnnDataReader} reader
+ * @param {string} key
+ * @param {{modality?: string|null, axis?: 'var'|'raw', target: ArrayHandoff, signal?: AbortSignal|null, owner?: string|null}} options
+ * @returns {Promise<{genes: number, trues: number}>}
+ */
+export function fillVarFlags(reader, key, { modality = null, axis = 'var', target, signal = null, owner = null }) {
+  reader._ensureOpen();
+  return reader._track('names', `var['${key}'] for a computation`, async readOptions => {
+    const generation = reader._generation;
+    const part = `compute read ${++calls}`;
+    try {
+      const { what, flags } = await varFlagsOf(reader, key, modality, axis, readOptions);
+      setWorkingSet(part, fillHeldBytes({ whole: flags.byteLength, handed: { rows: flags.length, rowBytes: flags.BYTES_PER_ELEMENT } }));
+      reader._assertGeneration(generation, `reading ${what}`);
+      requireGeneTarget(target, flags.length, what);
+      let trues = 0;
+      for (let gene = 0; gene < flags.length; gene++) trues += flags[gene];
+      await handWhole(reader, target, flags, signal);
+      return { genes: flags.length, trues };
+    } finally {
       setWorkingSet(part, 0);
     }
   }, signal, owner);
 }
 
 /**
- * `obsp[key]` among a scope's cells: the scope's count, and `linesOf()`,
- * its lines from the first each time it is called (`graph-lines.js`
- * `graphLinesOn`), placed on the scope's rows where the store holds them in
- * another order.
+ * Fill a computation's array with the gene families each gene of an axis
+ * is of, by its name: one `u8` a gene, bit `f` set when the name matches
+ * `patterns[f]` (a regular expression's source and flags, the family's).
+ * The names are the axis's index (`names` null) or a var column of text
+ * (a gene it leaves empty is named by the index), as stored: Cellucid's
+ * gene list makes repeated names unique, scanpy's `var_names` keep them,
+ * and a family is a pattern of the name either way.
+ *
+ * @param {AnnDataReader} reader
+ * @param {{modality?: string|null, axis?: 'var'|'raw', names?: string|null, patterns: Array<{family: string, source: string, flags: string}>,
+ *   target: ArrayHandoff, signal?: AbortSignal|null, owner?: string|null}} options
+ * @returns {Promise<{genes: number, matched: number[]}>} `matched`: the genes of each family, in the patterns' order
  */
-async function scopedGraph(reader, key, scope, readOptions, onHeld) {
+export function fillGeneFamilies(reader, { modality = null, axis = 'var', names = null, patterns, target, signal = null, owner = null }) {
+  reader._ensureOpen();
+  if (!Array.isArray(patterns) || patterns.length === 0 || patterns.length > FAMILY_BITS) {
+    throw new TypeError(`Gene families are 1 to ${FAMILY_BITS} patterns, each a bit of one byte a gene.`);
+  }
+  const tests = patterns.map(({ family, source, flags }) => {
+    if (typeof family !== 'string' || typeof source !== 'string' || typeof flags !== 'string') throw new TypeError('A gene family is named, with its pattern\'s source and flags.');
+    return new RegExp(source, flags);
+  });
+  const route = varAxisRoute(modality, axis);
+  return reader._track('names', `gene families of ${route}`, async readOptions => {
+    const generation = reader._generation;
+    const part = `compute read ${++calls}`;
+    try {
+      const { index, values } = await reader.readVarNames(route, names);
+      throwIfAborted(readOptions.signal ?? null);
+      reader._assertGeneration(generation, `reading the gene names of ${route}`);
+      const genes = index.length;
+      requireGeneTarget(target, genes, `The gene families of ${route}`);
+      const bits = allocateTypedArray(Uint8Array, genes, 'Gene families');
+      setWorkingSet(part, fillHeldBytes({ whole: bits.byteLength, handed: { rows: genes, rowBytes: bits.BYTES_PER_ELEMENT } }));
+      const matched = tests.map(() => 0);
+      for (let gene = 0; gene < genes; gene++) {
+        const name = values[gene] ?? index[gene];
+        for (let family = 0; family < tests.length; family++) {
+          tests[family].lastIndex = 0;
+          if (!tests[family].test(name)) continue;
+          bits[gene] |= 1 << family;
+          matched[family]++;
+        }
+      }
+      await handWhole(reader, target, bits, signal);
+      return { genes, matched };
+    } finally {
+      setWorkingSet(part, 0);
+    }
+  }, signal, owner);
+}
+
+/** The cells a modality measured, by the stored base they were found on (a new opening or mount has another): read once each. */
+const measuredBy = new WeakMap();
+
+/**
+ * The cells the modality `name` measured: ascending original positions,
+ * or null when it measured every cell of the dataset. What a computation
+ * on that modality's matrix runs on, at most (`resolve.js` `scopeOf`): no
+ * element holds a value for a cell its matrix has no row of. Read from the
+ * modality's cell map (`views/modalities.js` `cellMapOf`) over the stored
+ * rows, each stored row's original position from the file's order.
+ *
+ * @param {AnnDataReader} reader
+ * @param {string} name
+ * @param {{signal?: AbortSignal|null}} [options]
+ * @returns {Promise<Uint32Array|null>}
+ */
+export function modalityCells(reader, name, { signal = null } = {}) {
+  reader._ensureOpen();
+  const base = reader._baseFullRoot ?? reader._fullRoot;
+  const modality = (Array.isArray(base?.modalities) ? base.modalities : []).find(entry => entry.name === name);
+  if (modality === undefined) throw new Error(`This file has no modality '${String(name)}'`);
+  let held = measuredBy.get(base);
+  if (held === undefined) {
+    held = new Map();
+    measuredBy.set(base, held);
+  }
+  if (!held.has(name)) {
+    held.set(name, reader._track('names', `the cells modality '${name}' measured`, async readOptions => {
+      const nRows = datasetCells(reader);
+      const map = await cellMapOf(modality, nRows)(readOptions);
+      if (map.identity || map.measured === nRows) return null;
+      const originals = await reader._originalsOfStoredRows({ signal: readOptions.signal ?? null });
+      const cells = allocateTypedArray(Uint32Array, map.measured, `The cells of modality '${name}'`);
+      let at = 0;
+      for (let row = 0; row < nRows; row++) if (map.rows[row] >= 0) cells[at++] = originals === null ? row : originals[row];
+      return originals === null ? cells : cells.sort();
+    }).catch(error => {
+      held.delete(name);
+      throw error;
+    }));
+  }
+  return awaitWithSignal(held.get(name), signal).then(cells => (cells === null ? null : cells.slice()));
+}
+
+/**
+ * The keys the open file stores in one group (`ELEMENT_SLOTS`: `obs`,
+ * `var`, `raw.var`, `obsm`, `varm`, `raw.varm`, `obsp`, `uns`), of
+ * `modality`'s own in a dataset of several: what a computed key may never
+ * take. A frame's columns, a mapping's members; none for a group the file
+ * lacks. No computed element is among them.
+ *
+ * @param {AnnDataReader} reader
+ * @param {string} slot
+ * @param {{modality?: string|null, signal?: AbortSignal|null}} [options]
+ * @returns {Promise<string[]>}
+ */
+export function storedKeys(reader, slot, { modality = null, signal = null } = {}) {
+  reader._ensureOpen();
+  const { form } = slotOf(slot);
+  if (modality !== null && !slotOf(slot).modality) throw new TypeError(`A modality has no ${slot} of its own.`);
+  const where = elementGroupPath({ slot, modality });
+  return reader._track('names', `the keys of ${where}`, async readOptions => {
+    if (modality !== null) reader._splitModality(`mod/${modality}`);
+    let group = reader._baseFullRoot ?? reader._fullRoot;
+    for (const name of where.split('/')) group = isGroup(group) ? child(group, name) : null;
+    if (!isGroup(group)) return [];
+    if (form === 'column') return [...validateDataFrame(group, reader._format, where).columnOrder];
+    if (typeof group.load === 'function') await group.load([''], readOptions);
+    return [...group.keys()];
+  }, signal);
+}
+
+/**
+ * `obsp[key]` among a scope's cells: the scope's count; `linesOf()`, its
+ * lines from the first each time it is called (`graph-lines.js`
+ * `graphLinesOn`), placed on the scope's rows where the store holds them in
+ * another order; the scope's rows it holds until `release()`
+ * (`elementRows`), and `rowsBytes()`, what they hold now; and
+ * `heldBytes(lines)`, what a fill of it holds besides those rows and its
+ * check (`fill-held.js`): nothing before its lines are read, then the
+ * stored lines' row pointers (read whole, a number a line and one more),
+ * the entries its reads under way asked for (`reader/graphs.js`
+ * `_graphLineOptions`: an index, as stored and as the `i32` a wider one is
+ * made, and a weight as it is decoded), and the slabs of its entries
+ * (`SLAB_BYTES` of entries as stored, never more than the lines hold; a
+ * dense graph's rows whole).
+ */
+async function scopedGraph(reader, key, scope, readOptions) {
   await reader._ready([`obsp/${requireObspKey(key)}`], readOptions);
-  const { n, nRows, rows } = await scopeRows(reader, scope, readOptions, onHeld);
-  const graph = storedGraph(reader._fullRoot, key, nRows, reader._format);
-  if (graph === null) throw new Error(`obsp['${key}'] does not exist in this file`);
-  // Read as the reader reads any graph's lines (`reader/graphs.js` `_graphLineOptions`).
-  const options = reader._graphLineOptions(readOptions);
-  const linesOf = () => graphLinesOn(graph, rows, nRows, options);
-  return { n, everyCell: n === nRows, readAheadEntries: options.inFlightEntries, linesOf };
+  const { root, scoped: { n, nRows, rows, release } } = await elementRows(reader, 'obsp', key, scope, readOptions);
+  try {
+    const graph = storedGraph(root, key, nRows, reader._format);
+    if (graph === null) throw new Error(`obsp['${key}'] does not exist in this file`);
+    // Read as the reader reads any graph's lines (`reader/graphs.js` `_graphLineOptions`).
+    const options = reader._graphLineOptions(readOptions);
+    const linesOf = () => graphLinesOn(graph, rows, nRows, options);
+    const dense = graph.kind === 'dense';
+    const indexBytes = dense ? 0 : elementBytes(graph.node.get('indices'));
+    const entryBytes = dense ? nRows * elementBytes(graph.node) : indexBytes + elementBytes(graph.node.get('data'));
+    const askedBytes = dense ? 0 : indexBytes + (indexBytes > Int32Array.BYTES_PER_ELEMENT ? Int32Array.BYTES_PER_ELEMENT : 0) + decodedValueBytes(graph.node.get('data'));
+    const pointerBytes = dense ? 0 : Float64Array.BYTES_PER_ELEMENT * (nRows + 1);
+    /** @param {{nnz: number}|null} lines */
+    const heldBytes = lines => (lines === null ? 0 : fillHeldBytes({
+      whole: pointerBytes + askedBytes * options.inFlightEntries,
+      read: { bytes: (dense ? nRows : lines.nnz) * entryBytes, rowBytes: entryBytes },
+    }));
+    return { n, everyCell: n === nRows, linesOf, heldBytes, rowsBytes: () => rows?.byteLength ?? 0, release };
+  } catch (error) {
+    release();
+    throw error;
+  }
 }
 
 /** Elements of one piece of a graph's rows as they are written (`numerics/engine/handoff.js` `pieceLength`). */
@@ -293,14 +963,15 @@ const GRAPH_PIECE_ELEMENTS = pieceLength(Int32Array, 1);
  * What a computation makes room for before `fillGraph`: `n`, the scope's
  * cells (`indptr` holds one more); `nnzBound`, an upper bound of the
  * entries `indices` and `data` receive (the stored entries of the scope's
- * rows: a fill leaves out those that join a cell outside the scope, and a
- * `'symmetric'` one a stored zero and a cell's own entry); `exact`, whether
- * the bound counts only entries between two cells of the scope (every cell
- * is in scope); `float32`, whether the file stores float32 weights;
- * `checkBytes`, what this reader holds at its peak while a `'symmetric'`
- * fill runs (`connectivity-edges.js` `symmetricCsrBytes`). Reads the
- * graph's row pointers, none of its entries (a dense graph, small by
- * nature, is read).
+ * rows: a fill leaves out those that join a cell outside the scope, a
+ * stored zero and a cell's own entry); `exact`, whether the bound counts
+ * only entries between two cells of the scope (every cell is in scope);
+ * `float32`, whether the file stores float32 weights; `checkBytes`, what
+ * this reader holds at its peak while a fill runs: the scope's rows, what
+ * it holds of the graph's lines (`scopedGraph`) and the check beside them
+ * (`connectivity-edges.js` `symmetricCsrBytes`), what a price adds for it
+ * (`app/compute/price.js`). Reads the graph's row pointers, none of its
+ * entries (a dense graph, small by nature, is read).
  *
  * @param {AnnDataReader} reader
  * @param {string} key
@@ -311,16 +982,22 @@ export function graphShape(reader, key, { scope = null, signal = null } = {}) {
   reader._ensureOpen();
   return reader._track('graph', `the size of obsp['${key}']`, async readOptions => {
     const part = `compute read ${++calls}`;
+    let release = () => {};
     try {
-      const { n, everyCell, linesOf } = await scopedGraph(reader, key, scope, readOptions, bytes => setWorkingSet(part, bytes));
+      const graph = await scopedGraph(reader, key, scope, readOptions);
+      ({ release } = graph);
+      const { n, everyCell, linesOf, heldBytes, rowsBytes } = graph;
       const lines = await linesOf();
+      // Its pointers are read with its lines, none of its entries.
+      setWorkingSet(part, heldBytes({ nnz: 0 }));
       const relabel = lines.relabel ?? null;
       return {
         n,
         nnzBound: lines.nnz,
         exact: everyCell,
         float32: lines.float32,
-        checkBytes: symmetricCsrBytes({
+        // The fill's peak: the scope's rows, what it holds of the graph's lines (`scopedGraph`) and the check beside them.
+        checkBytes: rowsBytes() + heldBytes(lines) + symmetricCsrBytes({
           nCells: relabel === null ? n : relabel.positions.length,
           nnz: lines.nnz,
           float32: lines.float32,
@@ -330,6 +1007,7 @@ export function graphShape(reader, key, { scope = null, signal = null } = {}) {
         }),
       };
     } finally {
+      release();
       setWorkingSet(part, 0);
     }
   }, signal);
@@ -348,115 +1026,71 @@ function requireGraphTarget(target, type, name, { length = null, least = 0 } = {
 
 /**
  * Fill a computation's arrays with `obsp[key]` among the scope's cells, in
- * rows over the scope's rows: `indptr` (`i32`, one more than the cells),
- * `indices` (`i32`, ascending in a row) and `data` (`f32`). `indices` and
- * `data` may hold more than the graph (`graphShape`'s bound): the entries
- * are those before `indptr[n]`, and `nnz` says how many.
+ * rows over the scope's rows, through the one check of a graph, as the
+ * drawn edges pass it (`connectivity-edges.js`): bounds, no duplicate
+ * coordinate, finite non-negative weights, exact symmetry. `indptr` (`i32`,
+ * one more than the cells), `indices` (`i32`, ascending in a row) and
+ * `data` (`f32`) hold both directions of every edge, no stored zero and no
+ * row itself; `targets.diagonal` (`f32`, one a cell) takes each cell's
+ * weight to itself apart. `indices` and `data` may hold more than the graph
+ * (`graphShape`'s bound): the entries are those before `indptr[n]`, and
+ * `nnz` says how many. Written in ascending order a piece at a time on
+ * either transport.
  *
- * - `check: 'symmetric'` (a connectivities matrix): the one check of a
- *   graph, as the drawn edges pass it (`connectivity-edges.js`): bounds, no
- *   duplicate coordinate, finite non-negative weights, exact symmetry. The
- *   rows hold both directions of every edge, no stored zero and no row
- *   itself; `targets.diagonal` (`f32`, one a cell) takes each cell's weight
- *   to itself apart. Written in ascending order a piece at a time on either
- *   transport.
- * - `check: 'rows'` (`obsp['distances']`: a row is a cell's own neighbors):
- *   the same refusals of an entry without the symmetry, every stored entry
- *   handed over. In shared memory the rows are put where they belong; over
- *   a port they are assembled here first (8 bytes an entry), then sent.
- *
- * Refused: a matrix that does not pass its check, a weight no float32
+ * Refused: a matrix that does not pass the check, a weight no float32
  * holds, more entries than the arrays given hold or than int32 row
  * pointers count.
  *
  * @param {AnnDataReader} reader
  * @param {string} key
- * @param {{scope?: string|null, check?: 'symmetric'|'rows', targets: {indptr: ArrayHandoff, indices: ArrayHandoff, data: ArrayHandoff,
- *   diagonal?: ArrayHandoff|null}, signal?: AbortSignal|null, owner?: string|null}} options
+ * @param {{scope?: string|null, targets: {indptr: ArrayHandoff, indices: ArrayHandoff, data: ArrayHandoff, diagonal?: ArrayHandoff|null},
+ *   signal?: AbortSignal|null, owner?: string|null}} options
  * @returns {Promise<{nnz: number, diagonal: number, maxWeight: number}>} The entries written; how many
  *   cells store a weight to themselves; the largest weight written
  */
-export function fillGraph(reader, key, { scope = null, check = 'symmetric', targets, signal = null, owner = null }) {
+export function fillGraph(reader, key, { scope = null, targets, signal = null, owner = null }) {
   reader._ensureOpen();
-  if (check !== 'symmetric' && check !== 'rows') throw new TypeError(`A graph is checked as 'symmetric' or handed over in 'rows', not '${String(check)}'.`);
   const label = `obsp['${key}']`;
   const diagonal = targets?.diagonal ?? null;
-  if (diagonal !== null && check !== 'symmetric') throw new TypeError(`${label}: each cell's weight to itself is handed apart only from a symmetric graph.`);
   return reader._track('graph', `${label} for a computation`, async readOptions => {
     const generation = reader._generation;
     const part = `compute read ${++calls}`;
-    let rowsHeld = 0;
-    let assembled = 0;
-    // The scope's rows, what is assembled here, the slabs read (one walked, those coming) and the pieces written.
-    let readAhead = 0;
-    const count = () => setWorkingSet(part, rowsHeld + assembled + 2 * SLAB_BYTES + 8 * readAhead);
+    let release = () => {};
     const pause = async () => {
       await reader.yieldToForeground();
       throwIfAborted(signal);
     };
     try {
-      const { n, readAheadEntries, linesOf } = await scopedGraph(reader, key, scope, readOptions, bytes => { rowsHeld = bytes; count(); });
-      readAhead = readAheadEntries;
-      count();
+      const graph = await scopedGraph(reader, key, scope, readOptions);
+      ({ release } = graph);
+      const { n, linesOf, heldBytes } = graph;
       requireGraphTarget(targets?.indptr, 'i32', 'row pointers', { length: n + 1 });
       requireGraphTarget(targets.indices, 'i32', 'columns');
       requireGraphTarget(targets.data, 'f32', 'weights', { length: targets.indices.length });
       if (diagonal !== null) requireGraphTarget(diagonal, 'f32', 'self-weights', { length: n });
+      const names = diagonal === null ? ['indptr', 'indices', 'data'] : ['indptr', 'indices', 'data', 'diagonal'];
+      const outs = Object.fromEntries(names.map(name => [name, openTarget(targets[name], signal)]));
       let filled;
-      if (check === 'symmetric') {
-        const names = diagonal === null ? ['indptr', 'indices', 'data'] : ['indptr', 'indices', 'data', 'diagonal'];
-        const outs = Object.fromEntries(names.map(name => [name, openTarget(targets[name], signal)]));
-        try {
-          const write = Object.fromEntries(names.map(name => [name, (offset, values) => outs[name].write(offset, values)]));
-          filled = await symmetricCsrFromLines(await linesOf(), n, /** @type {any} */ (write), {
-            entriesMost: targets.indices.length,
-            pieceElements: GRAPH_PIECE_ELEMENTS,
-            pause,
-            part: `${part} graph`,
-          });
-          await Promise.all(names.map(name => outs[name].end(name === 'indptr' ? n + 1 : name === 'diagonal' ? n : filled.nnz)));
-        } catch (error) {
-          for (const name of names) outs[name].close();
-          throw error;
-        }
-      } else {
-        // In shared memory the rows are assembled in the arrays themselves; else in arrays of this thread, then sent.
-        const first = await linesOf();
-        let given = first;
-        const lengths = { indptr: n + 1, indices: Math.min(targets.indices.length, first.nnz), data: Math.min(targets.data.length, first.nnz) };
-        const into = {};
-        for (const name of ['indptr', 'indices', 'data']) {
-          if (targets[name].shared !== undefined) into[name] = handoffView(targets[name]);
-          else {
-            into[name] = allocateTypedArray(/** @type {any} */ (handoffType(targets[name])), lengths[name], `${label} rows`);
-            assembled += into[name].byteLength;
-          }
-        }
-        count();
-        filled = await rowsCsrInto(() => {
-          const lines = given ?? linesOf();
-          given = null;
-          return lines;
-        }, n, /** @type {any} */ (into), { pause });
-        for (const name of ['indptr', 'indices', 'data']) {
-          if (targets[name].shared !== undefined) continue;
-          const length = name === 'indptr' ? n + 1 : filled.nnz;
-          const out = openTarget(targets[name], signal);
-          try {
-            for (let offset = 0; offset < length; offset += GRAPH_PIECE_ELEMENTS) {
-              await out.write(offset, into[name].subarray(offset, Math.min(length, offset + GRAPH_PIECE_ELEMENTS)));
-              await pause();
-            }
-            await out.end(length);
-          } catch (error) {
-            out.close();
-            throw error;
-          }
-        }
+      try {
+        const write = Object.fromEntries(names.map(name => [name, (offset, values) => outs[name].write(offset, values)]));
+        const lines = await linesOf();
+        setWorkingSet(part, heldBytes(lines));
+        // What it checks and writes is counted apart, under the part it is given (`symmetricCsrBytes`).
+        filled = await symmetricCsrFromLines(lines, n, /** @type {any} */ (write), {
+          entriesMost: targets.indices.length,
+          pieceElements: GRAPH_PIECE_ELEMENTS,
+          pause,
+          part: `${part} graph`,
+        });
+        await Promise.all(names.map(name => outs[name].end(name === 'indptr' ? n + 1 : name === 'diagonal' ? n : filled.nnz)));
+      } catch (error) {
+        for (const name of names) outs[name].close();
+        throw error;
       }
       reader._assertGeneration(generation, `reading ${label}`);
       return filled;
     } finally {
+      release();
       setWorkingSet(part, 0);
     }
   }, signal, owner);

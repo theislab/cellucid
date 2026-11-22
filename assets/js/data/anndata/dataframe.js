@@ -31,7 +31,7 @@ import {
   valueKind,
 } from './elements.js';
 import { UNSAFE_INTEGERS_AS_TEXT, holdsUnsafeIntegers, readContinuous, readExactIntegers, readInt32, readStored, stores64BitIntegers } from './values.js';
-import { allocateTypedArray } from '../sparse-column-index.js';
+import { allocateTypedArray } from '../../utils/large-arrays.js';
 
 /**
  * A categorical column (`categorical` 0.2.0 group of `codes` and

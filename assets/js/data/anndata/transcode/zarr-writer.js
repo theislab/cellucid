@@ -24,7 +24,7 @@ import { AnnDataElementWriter, encodingAttributes as encoding } from '../write/e
 import { VLEN_UTF8, jsonBytes, itemSizeOf, v2ArrayDocument, vlenUtf8Chunk, zarrV2Dtype } from '../../../formats/zarr/format-v2.js';
 
 /** Bytes of one chunk. */
-export const CHUNK_BYTES = 4 * 1024 * 1024;
+const CHUNK_BYTES = 4 * 1024 * 1024;
 
 /** Arrays up to this many bytes are held in the store; larger ones go to the space. */
 const HELD_BYTES = 64 * 1024;

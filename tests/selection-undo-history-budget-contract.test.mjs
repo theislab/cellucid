@@ -5,7 +5,7 @@ import {
   createHighlightSelectionState,
   pushHistoryStep,
 } from '../assets/js/app/ui/modules/highlight/selection-state.js';
-import { CellSet } from '../assets/js/app/utils/cell-set.js';
+import { CellSet } from '../assets/js/data/cell-set.js';
 
 test('undo history has no step limit below its memory budget', () => {
   const state = createHighlightSelectionState();

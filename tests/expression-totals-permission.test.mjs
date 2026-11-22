@@ -40,7 +40,7 @@ import { CELL_TOTALS_DOING, shownLoaderParts } from '../assets/js/app/state/mana
 const NONE = Object.freeze({ type: 'object', additionalProperties: false, properties: {} });
 const AGENT = Object.freeze({ origin: 'agent', agent: 'Claude', turn: 'turn-1' });
 const HEAVY = Object.freeze({ ms: 2 * HEAVY_MS, bytes: 1e9, what: 'Sums all 3 genes of X once for each cell\'s total (normalized values)' });
-const NORMALIZED = Object.freeze({ normalize: true, log1p: false });
+const NORMALIZED = Object.freeze({ normalize: true, log1p: false, target: { rule: 'fixed', sum: 10_000, cells: null } });
 
 // ---------------------------------------------------------------------------
 // The dispatcher's ctx.heavy
@@ -292,7 +292,7 @@ test('an agent\'s undo and redo of normalized values hand the action\'s heavy as
     ...historyActions,
   ]);
   const dispatcher = createActionDispatcher({ catalog });
-  dispatcher.provide('expression.set', params => state.setExpressionTransform(params));
+  dispatcher.provide('expression.set', params => state.setExpressionTransform({ ...params, target: NORMALIZED.target }));
   const questions = [];
   dispatcher.setConfirmer(async question => {
     const ruling = decide(question, DEFAULT_PERMISSIONS);
@@ -348,7 +348,7 @@ test('the pass gives its words for a progress line; a load and a replay of norma
     ...historyActions,
   ]);
   const dispatcher = createActionDispatcher({ catalog });
-  dispatcher.provide('expression.set', (params, { heavy }) => fake.setExpressionTransform(params, { heavy }));
+  dispatcher.provide('expression.set', (params, { heavy }) => fake.setExpressionTransform({ ...params, target: NORMALIZED.target }, { heavy }));
   let t = 0;
   const history = createHistory({
     dispatcher, domains, dataset: { id: 'd1', name: 'Demo', cellOrder: null },

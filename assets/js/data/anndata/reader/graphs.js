@@ -1,8 +1,7 @@
 /**
  * The reader's neighbor graphs (`obsp`): whether one is there, its edges
- * among the open cells, its rows (k-NN rows), the whole graph, how much of
- * it a subsample keeps, and how each is read (`graph-lines.js` reads the
- * lines). Whether a matrix is read by its rows at all is
+ * among the open cells, its rows (k-NN rows), how much of it a subsample
+ * keeps, and how each is read (`graph-lines.js` reads the lines). Whether a matrix is read by its rows at all is
  * `_readsNoMoreThanRows`, which stays with the reader (the gene index uses
  * it too).
  *
@@ -15,24 +14,16 @@
 
 import { connectivityEdgesFromLines } from '../../connectivity-edges.js';
 import { requireObspKey } from '../../data-mapping-candidates.js';
-import { allocateTypedArray } from '../../sparse-column-index.js';
+import { allocateTypedArray } from '../../../utils/large-arrays.js';
 import { isGroup } from '../../../formats/store.js';
 import { AnnDataFormatError } from '../elements.js';
-import {
-  gatheredGraph,
-  graphLinesOn,
-  readGraphRows,
-  readInducedGraph,
-  readPlacedGraphRows,
-  sparseGraphLines,
-  storedGraph,
-} from '../graph-lines.js';
+import { graphLinesOn, readGraphRows, readPlacedGraphRows, storedGraph } from '../graph-lines.js';
 import { formatCountOf } from '../../../utils/format-units.js';
 
 export class AnnDataReaderGraphMethods {
   /**
    * How much of a neighbor graph a subsample keeps, once the graph was
-   * read (`readInducedGraph`): `{kept, of}`, its stored entries between two
+   * read (`graphLinesOn`): `{kept, of}`, its stored entries between two
    * open cells of those of the open cells (the others join an open cell to
    * one left out); null before it is read, or when every cell is open.
    *
@@ -57,7 +48,7 @@ export class AnnDataReaderGraphMethods {
     const cacheKey = `connectivity:metadata:${key}`;
     if (this._cache.has(cacheKey)) return this._cache.get(cacheKey);
     // A subsample's graphs are stored on every cell; their induced
-    // subgraph is read (`readInducedGraph`).
+    // subgraph is read (`graphLinesOn`).
     const result = storedGraph(this._root, key, this._cellSubset?.rows?.nOriginal ?? this._nObs, this._format);
     this._cache.set(cacheKey, result);
     return result;
@@ -168,37 +159,6 @@ export class AnnDataReaderGraphMethods {
   }
 
   /**
-   * One neighbor graph, `obsp[key]`, as stored (a dense array, or its
-   * sparse lines gathered), read whole: what a caller that wants the matrix
-   * itself reads. Not cached: its edges are.
-   * @this {import('../reader.js').AnnDataReader}
-   */
-  async getConnectivities(key, { signal = null } = {}) {
-    this._ensureOpen();
-    await this._ready([`obsp/${requireObspKey(key)}`], { signal });
-    const metadata = this._connectivityMetadata(key);
-    if (metadata === null) return null;
-    return this._track('graph', `obsp['${key}']`, async readOptions => {
-      const generation = this._generation;
-      let result;
-      if (this._cellSubset?.rows != null) {
-        result = await this._inducedGraph(key, metadata, readOptions);
-      } else if (metadata.kind === 'dense') {
-        const [nRows, nCols] = metadata.shape;
-        // Every row, every column: a two-dimensional read, not a row range of
-        // a one-dimensional array.
-        const data = await metadata.node.read([[0, nRows], [0, nCols]], readOptions);
-        if (!data || data.length !== nRows * nCols) throw new AnnDataFormatError('Dense connectivity matrix payload length does not match its shape');
-        result = { data, format: 'dense', shape: metadata.shape };
-      } else {
-        result = await gatheredGraph(await sparseGraphLines(metadata.node, this._format, 'Connectivity matrix', readOptions), 'Connectivity matrix');
-      }
-      this._assertGeneration(generation, 'loading connectivity data');
-      return result;
-    }, signal);
-  }
-
-  /**
    * The lines of `obsp[key]` as the open cells see it (`graph-lines.js`
    * `graphLinesOn`), streamed: a subsample's induced subgraph a slab of
    * open cells at a time (a dense one, small by nature, held), else the
@@ -215,12 +175,11 @@ export class AnnDataReaderGraphMethods {
 
   /**
    * How this reader reads a graph's lines (`graph-lines.js` `graphLinesOn`,
-   * `readInducedGraph`, `readGraphRows`), under `readOptions`: the link's
+   * `readGraphRows`), under `readOptions`: the link's
    * merge gap and round trip, the store's decoded chunks, which of the two
    * reads some rows take (`_graphReadPlan`) and how far slabs are read
    * ahead (`_graphReadAhead`). The one place the drawn edges, the k-NN
-   * rows, the whole graph and a computation's rows (`compute-reads.js`)
-   * take them from.
+   * rows and a computation's rows (`compute-reads.js`) take them from.
    * @this {import('../reader.js').AnnDataReader}
    */
   _graphLineOptions(readOptions) {
@@ -266,18 +225,5 @@ export class AnnDataReaderGraphMethods {
   async _graphReadPlan({ group, rows, nRows }) {
     if (rows.length === 0 || !isGroup(group)) return 'rows';
     return await this._readsNoMoreThanRows({ node: group, rows, nRows, valuesOnDemand: false }) ? 'stream' : 'rows';
-  }
-
-  /**
-   * A subsample's induced subgraph of `obsp[key]` (`readInducedGraph`), its share kept.
-   * @this {import('../reader.js').AnnDataReader}
-   * @private
-   */
-  async _inducedGraph(key, metadata, readOptions) {
-    const generation = this._generation;
-    const { share, ...graph } = await readInducedGraph(metadata.node, this._cellSubset.rows, this._graphLineOptions(readOptions));
-    this._assertGeneration(generation, 'loading connectivity data');
-    this._graphShares.set(key, share);
-    return graph;
   }
 }

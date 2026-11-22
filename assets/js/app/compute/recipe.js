@@ -4,7 +4,9 @@
  *
  * ```
  * recipe = { method, params,          // every value the numbers depend on, the ones a rule derived included (the kernel's `resolve`)
- *            inputs: [{ role, slot, key, modality, from: { file } | { result }, columns: [from, to] | null }],
+ *            inputs: [{ role, slot, key, modality, from: { file } | { result }, columns: [from, to] | null,
+ *                       keys?: { [role]: key },               // a result read: every element of it read, by its method's role
+ *                       patterns?: [{ family, source, flags }] }],   // gene families: the name patterns, in the option's order
  *            scope: { cells: digest | null, n },   // null: every cell of the file
  *            seed, keys: { [output role]: key } }
  * id = SHA-256 of the recipe's canonical JSON, as lowercase hex
@@ -27,6 +29,7 @@
 import { canonicalJson } from '../../data/anndata/transcode/kept-format.js';
 import { isPlainRecord } from '../../utils/exact-record.js';
 import { sha256Hex } from '../../utils/sha256.js';
+import { outputsOf } from './methods/define-method.js';
 
 /** Throws unless `value` is finite JSON, naming where it is not. */
 function requireFiniteJson(value, where) {
@@ -47,12 +50,15 @@ function requireFiniteJson(value, where) {
  * The recipe of one run of a method.
  *
  * @param {Object} run
- * @param {{id: string, inputs: ReadonlyArray<{role: string, slot: string|null}>, outputs: ReadonlyArray<{role: string}>}} run.method
+ * @param {Object} run.method - A method of `defineMethod`
  * @param {{params: Object, seed: number|null, columns: Record<string, [number, number]>}} run.resolved - The kernel's `resolve`
- * @param {Record<string, {key: string, modality?: string|null, from: {file: string}|{result: string}, columns?: [number, number]|null}>} run.inputs -
+ * @param {Record<string, {slot?: string, key: string|null, modality?: string|null, from: {file: string}|{result: string},
+ *   columns?: [number, number]|null, keys?: Record<string, string>, patterns?: Array<Object>}>} run.inputs -
  *   By input role: the array read, and where it is from (the file, by what its results are filed under, or a
- *   computed result, by its id). `columns`: the columns of it read where the input follows another that says
- *   them; the kernel's own (`resolved.columns`) come first
+ *   computed result, by its id). `slot`: where it is, when its kind does not fix it (a matrix's `X`, `raw` or
+ *   `layers`; a gene column of `raw.var`; a result's naming element). `columns`: the columns of it read where the
+ *   input follows another that says them; the kernel's own (`resolved.columns`) come first. `keys`: of a result
+ *   read; `patterns`: of the gene families read
  * @param {{cells: string|null, n: number}} run.scope - The digest of the cells computed on (null: every cell of
  *   the file) and how many they are
  * @param {Record<string, string>} run.keys - `keys.js` `decideKeys`
@@ -64,15 +70,20 @@ export function recipeOf({ method, resolved, inputs, scope, keys }) {
   const recipe = {
     method: method.id,
     params: resolved.params,
-    inputs: method.inputs.map(({ role, slot }) => {
+    inputs: method.inputs.map(({ role, kind, slot }) => {
       const input = inputs[role];
       if (input === undefined) throw new TypeError(`The recipe of '${method.id}' needs its input '${role}'.`);
+      const at = input.slot ?? slot;
+      if (typeof at !== 'string') throw new TypeError(`The recipe of '${method.id}' needs where its input '${role}' is (slot): a ${kind} is in no one slot.`);
       const from = 'result' in input.from ? { result: input.from.result } : { file: input.from.file };
-      return { role, slot, key: input.key, modality: input.modality ?? null, from, columns: resolved.columns[role] ?? input.columns ?? null };
+      const extra = {};
+      if (kind === 'result') extra.keys = { ...input.keys };
+      if (kind === 'families') extra.patterns = input.patterns.map(pattern => ({ ...pattern }));
+      return { role, slot: at, key: input.key, modality: input.modality ?? null, from, columns: resolved.columns[role] ?? input.columns ?? null, ...extra };
     }),
     scope: { cells: scope.cells, n: scope.n },
     seed: resolved.seed,
-    keys: Object.fromEntries(method.outputs.map(({ role }) => [role, keys[role]])),
+    keys: Object.fromEntries(outputsOf(method, resolved.params).map(({ role }) => [role, keys[role]])),
   };
   requireFiniteJson(recipe, 'recipe');
   return recipe;

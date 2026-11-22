@@ -20,14 +20,14 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { recordNotifications, saidInNotifications } from './helpers/notifications.mjs';
+import { notificationsShown } from './helpers/what-pages-said.mjs';
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { chooseFiles } from './helpers/file-input.mjs';
 import { waitForDatasetReady, waitForPageAtRest } from './helpers/dataset-ready.mjs';
-import { takeSteps } from './helpers/state-history.mjs';
+import { takeSteps, waitForHistory } from './helpers/state-history.mjs';
 import { clickSaveSession, clickLoadSession } from './helpers/session-buttons.mjs';
 
 const OTHER = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'replay-other.h5ad');
@@ -59,13 +59,6 @@ function collectProductErrors(page) {
   return errors;
 }
 
-/** The history of the dataset called `name`, once its first tracker started. */
-async function waitForHistoryOf(page, name) {
-  await page.waitForFunction(datasetName => {
-    const history = window._cellucidHistories?.current();
-    return history?.active != null && history.dataset.name === datasetName;
-  }, name);
-}
 
 /** The shown tracker and every tracker, as plain facts. */
 function trackerFacts(page) {
@@ -169,7 +162,6 @@ function expectReplayedSteps(steps, labelsOnA) {
 
 test('a history recorded on one dataset replays on another, in a new tracker linked to it, reporting every step that did not match', async ({ page }, testInfo) => {
   test.setTimeout(240_000);
-  await recordNotifications(page);
   const errors = collectProductErrors(page);
 
   // Panels, windows and theme are not recorded here (History settings): the
@@ -185,7 +177,7 @@ test('a history recorded on one dataset replays on another, in a new tracker lin
   await openCollapsedPanels(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
   await waitForDatasetReady(page, 120);
-  await waitForHistoryOf(page, 'Current UI fixture');
+  await waitForHistory(page, { dataset: 'Current UI fixture' });
   const ids = await takeSteps(page, WORKFLOW.map(([step]) => step));
   expect(ids.every(id => id !== null), 'every step changes A').toBe(true);
   const source = await page.evaluate(() => {
@@ -208,7 +200,7 @@ test('a history recorded on one dataset replays on another, in a new tracker lin
   await chooseFiles(page.locator('#user-data-file-input'), OTHER);
   await expect(page.locator('#dataset-name')).toHaveText('Replay fixture');
   await waitForDatasetReady(page, 120);
-  await waitForHistoryOf(page, 'Replay fixture');
+  await waitForHistory(page, { dataset: 'Replay fixture' });
   await takeSteps(page, [['color.by', { field: { source: 'obs', key: 'score' } }]]);
   await waitForPageAtRest(page);
   const own = (await trackerFacts(page)).active;
@@ -257,7 +249,7 @@ test('a history recorded on one dataset replays on another, in a new tracker lin
   expect(report.items.map(item => item.label)).toEqual(first.active.steps.filter(step => step.status === 'unapplicable').map(step => step.label));
   expect(report.items[0].reason).toMatch(/beta/);
   await expect(page.locator('#history-graph .hg-row[aria-label*="did not match here"]')).toHaveCount(UNMATCHED);
-  await expect.poll(async () => (await saidInNotifications(page)).join('\n')).toContain(`Replayed ${WORKFLOW.length} steps: ${WORKFLOW.length - UNMATCHED} applied; ${UNMATCHED} steps did not match.`);
+  await expect.poll(async () => (await notificationsShown(page)).map(notice => notice.text).join('\n')).toContain(`Replayed ${WORKFLOW.length} steps: ${WORKFLOW.length - UNMATCHED} applied; ${UNMATCHED} steps did not match.`);
   await page.locator('#history-banner').getByRole('button', { name: 'Report…' }).click();
   await page.locator('#history-replay-list .history-replay-item[data-outcome="unmatched"] .history-replay-step').first().click();
   await expect(page.locator('#history-graph .hg-details')).toHaveCount(1);
@@ -340,7 +332,6 @@ test('a history recorded on one dataset replays on another, in a new tracker lin
 
 test('Use instead: the names that did not match are chosen in the report, and the steps replay again with them', async ({ page }) => {
   test.setTimeout(240_000);
-  await recordNotifications(page);
   const errors = collectProductErrors(page);
   await page.addInitScript(() => {
     try { localStorage.setItem('cellucid:history-settings', JSON.stringify({ recordLayout: false })); } catch { /* none kept */ }
@@ -349,14 +340,14 @@ test('Use instead: the names that did not match are chosen in the report, and th
   await dismissWelcome(page);
   await openCollapsedPanels(page);
   await waitForDatasetReady(page, 120);
-  await waitForHistoryOf(page, 'Current UI fixture');
+  await waitForHistory(page, { dataset: 'Current UI fixture' });
   await takeSteps(page, WORKFLOW.map(([step]) => step));
   await page.evaluate(() => window._cellucidHistories.flush());
 
   await chooseFiles(page.locator('#user-data-file-input'), OTHER);
   await expect(page.locator('#dataset-name')).toHaveText('Replay fixture');
   await waitForDatasetReady(page, 120);
-  await waitForHistoryOf(page, 'Replay fixture');
+  await waitForHistory(page, { dataset: 'Replay fixture' });
   await page.locator('#history-load-btn').click();
   await replayRow(page).getByRole('button', { name: /^Replay the steps of .* on the dataset shown$/ }).click();
 
@@ -381,7 +372,7 @@ test('Use instead: the names that did not match are chosen in the report, and th
   await expect.poll(async () => (await trackerFacts(page)).trackers.length, { timeout: 60_000 }).toBe(3);
   // The tracker is there as the replay starts; its steps are made one by one. Every step matched: the
   // status line says so as it ends, and no report opens.
-  await expect.poll(async () => (await saidInNotifications(page)).join('\n'), { timeout: 60_000 }).toContain(`Replayed ${WORKFLOW.length} steps; every one matched.`);
+  await expect.poll(async () => (await notificationsShown(page)).map(notice => notice.text).join('\n'), { timeout: 60_000 }).toContain(`Replayed ${WORKFLOW.length} steps; every one matched.`);
   await waitForPageAtRest(page);
   const replayed = await trackerFacts(page);
   // A second replay of the same source is named apart, as every replayed tracker is.

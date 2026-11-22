@@ -21,6 +21,11 @@
  * | each have a scope row (`all`) | the result's arrays gathered | `cell-subset.js` `columnRows`, `obsmEntryRows` (`gatheredArray`) over a `CellRows` |
  * | some have none (`some`) | the gathered rows placed among the base's | `modalities.js` `placedObsColumn`, `placedNumbers` over a map that ascends |
  *
+ * A modality's own rows are a base too: each row's original position is
+ * its cell's, through the base's cell map of the modality
+ * (`modalityRowsOriginals`), and a row no cell reaches is outside every
+ * scope.
+ *
  * Outside its scope a categorical is the missing category (code -1), a
  * float column NaN, an integer or boolean column masked (its nullable
  * kind), an `obsm` row NaN, a graph without edges. `var`, `varm` and `uns`
@@ -50,9 +55,10 @@ import { BOOL_DTYPE, isArrayNode, isGroup, numericDtype, stringDtype, valueArray
 import { CHECK_PAGE_BYTES } from '../../../formats/io/page-checks.js';
 import { parseV2Dtype } from '../../../formats/zarr/dtypes.js';
 import { sharedOnce } from '../../../utils/abort.js';
+import { formatCountOf } from '../../../utils/format-units.js';
 import { createCellIdentity } from '../../cell-identity.js';
 import { ComputedNotMade } from '../../kept/not-made.js';
-import { allocateTypedArray } from '../../sparse-column-index.js';
+import { allocateTypedArray } from '../../../utils/large-arrays.js';
 import { AnnDataFormatError, attributeValue, encodingType } from '../elements.js';
 import { CellRows, columnRows, obsmEntryRows } from './cell-subset.js';
 import { placedNumbers, placedObsColumn } from './modalities.js';
@@ -60,13 +66,10 @@ import { placedSparseGraph } from './placed-graph.js';
 import { computedArray, encodingAttrs, extendedFrame, groupWith, joinPath, valueArray, viewGroup } from './view-nodes.js';
 
 /** The gap a gather over a result joins two reads across: one page of its checksums, which every read is whole pages of. */
-export const RESULT_MERGE_GAP_BYTES = CHECK_PAGE_BYTES;
+const RESULT_MERGE_GAP_BYTES = CHECK_PAGE_BYTES;
 
 /** What every gather over a result reads with: byte by byte, no decoded chunk kept (its chunks are slices of a local file). */
-const RESULT_GATHER = Object.freeze({ mergeGapBytes: () => RESULT_MERGE_GAP_BYTES, chunks: null });
-
-/** The slots an element may be mounted in, and whether each holds one value (or row, or line) a cell. */
-export const MOUNTED_SLOTS = Object.freeze({ obs: true, obsm: true, obsp: true, var: false, varm: false, uns: false });
+export const RESULT_GATHER = Object.freeze({ mergeGapBytes: () => RESULT_MERGE_GAP_BYTES, chunks: null });
 
 /**
  * @typedef {Object} Placement - How the rows of a base lie on the rows of a scope
@@ -85,30 +88,29 @@ export const MOUNTED_SLOTS = Object.freeze({ obs: true, obsm: true, obsp: true, 
  * How a base's rows lie on a scope's rows.
  *
  * @param {{nObs: number, cells: Uint32Array|null}} scope - The scope's cells (ascending original positions; null: every cell)
- * @param {{rows: number, originals: Uint32Array|null, cellRows?: CellRows|null}} base - `rows`: the base's rows;
- *   `originals`: the original position of each (null: row `i` is position `i`); `cellRows`: the base's
- *   rows as the reader holds them, when they are `originals` over the dataset's cells (taken as they are
- *   where every cell is in scope: no second set of lookups is made)
+ * @param {{rows: number, originals: Uint32Array|Int32Array|null, cellRows?: CellRows|null}} base - `rows`: the base's rows;
+ *   `originals`: the original position of each (null: row `i` is position `i`; in an `Int32Array`, -1 for a row
+ *   of no cell, which is outside every scope: `modalityRowsOriginals`); `cellRows`: the base's rows as the
+ *   reader holds them, when they are `originals` over the dataset's cells (taken as they are where every
+ *   cell is in scope: no second set of lookups is made)
+ * @param {{onHeld?: ((bytes: number) => void)|null}} [options] - `onHeld`: told whenever the rows it makes make a
+ *   lookup (`CellRows`), which they do as they are first read through
  * @returns {Placement}
  */
-export function placementOf(scope, base) {
+export function placementOf(scope, base, { onHeld = null } = {}) {
   const nScope = scope.cells === null ? scope.nObs : scope.cells.length;
   const nBase = base.rows;
-  if (scope.cells === null) {
-    if (base.originals === null) return { kind: 'same', nBase, nScope, at: null, rows: null, map: null, made: NOTHING_MADE };
+  const { originals } = base;
+  const someWithout = originals instanceof Int32Array && originals.includes(-1);
+  if (scope.cells === null && !someWithout) {
+    if (originals === null) return { kind: 'same', nBase, nScope, at: null, rows: null, map: null, made: NOTHING_MADE };
     // Every cell is in scope: a row's scope row is its original position.
     const own = base.cellRows ?? null;
-    const rows = own !== null && own.kept === base.originals ? own : new CellRows(base.originals, nScope);
-    const at = new Int32Array(base.originals.buffer, base.originals.byteOffset, base.originals.length);
-    return { kind: 'all', nBase, nScope, at, rows, map: null, made: { rows: rows === own ? null : rows, arrays: [], given: base.originals.buffer } };
+    const rows = own !== null && own.kept === originals ? own : new CellRows(new Uint32Array(originals.buffer, originals.byteOffset, originals.length), nScope, { onHeld });
+    const at = new Int32Array(originals.buffer, originals.byteOffset, originals.length);
+    return { kind: 'all', nBase, nScope, at, rows, map: null, made: { rows: rows === own ? null : rows, arrays: [], given: originals.buffer } };
   }
-  const identity = createCellIdentity({ nObs: scope.nObs, kept: scope.cells });
-  let originals = base.originals;
-  if (originals === null) {
-    originals = allocateTypedArray(Uint32Array, nBase, 'Cell positions');
-    for (let row = 0; row < nBase; row++) originals[row] = row;
-  }
-  const at = identity.openPositionsOf(originals);
+  const at = scopeRowsOf(scope, originals, nBase);
   let placed = 0;
   let inOrder = true;
   for (let row = 0; row < nBase; row++) {
@@ -118,7 +120,7 @@ export function placementOf(scope, base) {
   }
   if (placed === nBase) {
     if (inOrder && nBase === nScope) return { kind: 'same', nBase, nScope, at: null, rows: null, map: null, made: NOTHING_MADE };
-    const rows = new CellRows(new Uint32Array(at.buffer, at.byteOffset, at.length), nScope);
+    const rows = new CellRows(new Uint32Array(at.buffer, at.byteOffset, at.length), nScope, { onHeld });
     return { kind: 'all', nBase, nScope, at, rows, map: null, made: { rows, arrays: [], given: null } };
   }
   // The scope rows of the base rows that have one, in base order, and each base row's place among them.
@@ -129,10 +131,78 @@ export function placementOf(scope, base) {
     scopeRows[next] = at[row];
     place[row] = next++;
   }
-  const rows = new CellRows(scopeRows, nScope);
+  const rows = new CellRows(scopeRows, nScope, { onHeld });
   const cells = { rows: place, identity: false, measured: placed };
   const map = Object.assign(async () => cells, { rowsIn: async (_options, r0, r1) => place.subarray(r0, r1), asked: () => true });
   return { kind: 'some', nBase, nScope, at, rows, map, made: { rows, arrays: [at.buffer, place.buffer], given: null, cells } };
+}
+
+/**
+ * The scope row of each base row, -1 where it has none (its cell is outside
+ * the scope, or it is the row of no cell).
+ *
+ * @param {{nObs: number, cells: Uint32Array|null}} scope
+ * @param {Uint32Array|Int32Array|null} originals
+ * @param {number} nBase
+ * @returns {Int32Array}
+ */
+function scopeRowsOf(scope, originals, nBase) {
+  if (scope.cells === null) {
+    // Every cell is in scope: a row's scope row is its original position, and a row of no cell has none.
+    return originals === null ? Int32Array.from({ length: nBase }, (_, row) => row) : Int32Array.from(originals);
+  }
+  const identity = createCellIdentity({ nObs: scope.nObs, kept: scope.cells });
+  if (originals === null) {
+    const positions = allocateTypedArray(Uint32Array, nBase, 'Cell positions');
+    for (let row = 0; row < nBase; row++) positions[row] = row;
+    return identity.openPositionsOf(positions);
+  }
+  if (!(originals instanceof Int32Array) || !originals.includes(-1)) return identity.openPositionsOf(originals);
+  // Only the rows of a cell are looked up; the others stay outside.
+  const at = allocateTypedArray(Int32Array, nBase, 'Computed rows').fill(-1);
+  const withCell = allocateTypedArray(Uint32Array, nBase, 'Cell positions');
+  let count = 0;
+  for (let row = 0; row < nBase; row++) if (originals[row] >= 0) withCell[count++] = originals[row];
+  const found = identity.openPositionsOf(withCell.subarray(0, count));
+  for (let row = 0, next = 0; row < nBase; row++) if (originals[row] >= 0) at[row] = found[next++];
+  return at;
+}
+
+/**
+ * The original position of the cell of each row of one modality, on a base:
+ * the base's cell map of that modality (`modalities.js` `cellMapOf`'s
+ * answer, or a view's renumbered one: the modality row of each base row, -1
+ * where the cell was not measured) turned around, through the base's own
+ * originals. A modality row no cell of the base reaches is -1: outside every
+ * scope (`placementOf`). A row two cells reach is a cell map no AnnData
+ * writer makes, and is refused.
+ *
+ * @param {{rows: Int32Array|null}} cellMap - `rows` null: base row `i` is modality row `i`
+ * @param {number} nModalityRows - The modality's rows on this base
+ * @param {Uint32Array|null} originals - The original position of each base row (null: row `i` is position `i`)
+ * @param {string} modality - Its name, for a refusal
+ * @returns {Int32Array}
+ */
+export function modalityRowsOriginals(cellMap, nModalityRows, originals, modality) {
+  const out = allocateTypedArray(Int32Array, nModalityRows, `Modality '${modality}' cells`).fill(-1);
+  const originalOf = row => (originals === null ? row : originals[row]);
+  const rows = cellMap.rows;
+  if (rows === null) {
+    const nBase = originals === null ? nModalityRows : originals.length;
+    if (nBase !== nModalityRows) {
+      throw new AnnDataFormatError(`Modality '${modality}' has ${formatCountOf(nModalityRows, 'row')} on ${formatCountOf(nBase, 'cell')}, and no cell map says which they are.`);
+    }
+    for (let row = 0; row < nModalityRows; row++) out[row] = originalOf(row);
+    return out;
+  }
+  for (let row = 0; row < rows.length; row++) {
+    const at = rows[row];
+    if (at < 0) continue;
+    if (at >= nModalityRows) throw new AnnDataFormatError(`The cell map of modality '${modality}' places a cell at row ${at + 1}, outside its ${formatCountOf(nModalityRows, 'row')}.`);
+    if (out[at] !== -1) throw new AnnDataFormatError(`The cell map of modality '${modality}' places two cells at row ${at + 1}.`);
+    out[at] = originalOf(row);
+  }
+  return out;
 }
 
 const NOTHING_MADE = Object.freeze({ rows: null, arrays: Object.freeze([]), given: null });

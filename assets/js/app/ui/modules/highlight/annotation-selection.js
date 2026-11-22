@@ -8,7 +8,7 @@
  * @module ui/modules/highlight/annotation-selection
  */
 
-import { CellSet } from '../../../utils/cell-set.js';
+import { CellSet } from '../../../../data/cell-set.js';
 import { debug } from '../../../../utils/debug.js';
 import {
   annotationFieldForPane,
@@ -58,7 +58,7 @@ import { createSelectionConfirmer } from './highlight-actions.js';
  * @param {object} options.ui
  * @param {HTMLElement|null} options.ui.modeDescriptionEl
  * @param {() => void} options.ui.hideRangeLabel
- * @returns {{ handleAnnotationStep: (stepEvent: any) => void }}
+ * @returns {{ restoreAnnotationSelection: Function, destroy: () => Promise<void> }}
  */
 export function initAnnotationSelection(options) {
   requireExactKeys(
@@ -590,7 +590,6 @@ export function initAnnotationSelection(options) {
   }
 
   return {
-    handleAnnotationStep,
     restoreAnnotationSelection,
     destroy() {
       if (destructionPromise !== null) return destructionPromise;

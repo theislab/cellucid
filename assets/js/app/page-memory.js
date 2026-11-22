@@ -34,7 +34,7 @@ import { onMemoryReleased, recordInterruptedOpening, releaseResidentMemory } fro
 import { getOpeningProgress } from '../data/opening-progress.js';
 import { joinMemoryCensus } from '../data/memory-census.js';
 import { retireIdleWorkers } from '../workers/idle-retirement.js';
-import { PLACES, placePath } from './ui/place-names.js';
+import { PLACES, placePath } from '../words/place-names.js';
 import { webStorage } from '../utils/web-storage.js';
 
 /** The notice of what a refusal made the caches give back. */
@@ -57,7 +57,7 @@ function joinWords(items) {
 /**
  * Wire the page to the memory model for its life.
  *
- * @param {{notifications: {show: Function, hasNotification: Function}, documentOwner?: Document, windowOwner?: Window}} options
+ * @param {{notifications: import('../utils/notices.js').NoticeCards, documentOwner?: Document, windowOwner?: Window}} options
  * @returns {() => void} Unwire (the application is retired)
  */
 export function initPageMemory({ notifications, documentOwner = document, windowOwner = window, opening = getOpeningProgress() }) {

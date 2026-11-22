@@ -77,9 +77,12 @@ async function runDecoders(stored, decoders, sizes) {
  * @param {number} count - Elements in the chunk
  * @param {string} what - The array, for messages
  * @param {AbortSignal|null} [signal] - Stops waiting for the decode
+ * @param {import('../io/activity.js').ReadActivity|null} [activity] - The read it serves: one of background work (a
+ *   pass over the matrix) is decoded behind every chunk a page's read waits for, and this thread's time handing the
+ *   chunk to a decode worker and taking it back is counted to it (`io/decode-pool.js`)
  * @returns {Promise<Decoded>}
  */
-export async function decodeChunk(stored, pipeline, count, what, signal = null) {
+export async function decodeChunk(stored, pipeline, count, what, signal = null, activity = null) {
   const type = pipeline.type;
   const decodedSize = pipeline.serializer.kind === 'vlen' ? null : count * type.itemSize;
   const decoders = pipeline.decoders;
@@ -96,6 +99,7 @@ export async function decodeChunk(stored, pipeline, count, what, signal = null) 
       size: decodedSize ?? stored.length,
       family: decoderFamily(pipeline, stored),
       signal,
+      activity,
       revive: reviveZarrError,
       inThread: () => runDecoders(stored, decoders, sizes),
     });

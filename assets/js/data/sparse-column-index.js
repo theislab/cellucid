@@ -53,9 +53,9 @@
  */
 
 import { REMOTE_POLICY } from '../formats/io/byte-source.js';
+import { canonicalInto } from '../numerics/pass/entries.js';
 import { roundTripBytesOf } from '../formats/io/link.js';
-import { recordAllocationFailure, recordAllocationSuccess } from './memory-budget.js';
-import { allocateLargeArray } from '../utils/large-arrays.js';
+import { allocateTypedArray, copyTypedArray } from '../utils/large-arrays.js';
 import { formatBytes, formatCountOf } from '../utils/format-units.js';
 import { matchesChecksum } from '../formats/io/page-checks.js';
 import { AnnDataFormatError } from './anndata/elements.js';
@@ -67,60 +67,16 @@ import { promiseWithResolvers } from '../utils/promise-resolvers.js';
 
 /**
  * How long one part of a background index's synchronous work runs before the
- * reader thread takes its other reads (a scheduling choice): a read someone
- * waits for crosses a few such waits, so a few milliseconds each keeps it
- * near its idle time while the yields cost a few percent of the build.
+ * reader thread takes its other reads (a scheduling choice): building it,
+ * and keeping it in this browser (`kept-column-index.js` `keepRun`). A read
+ * someone waits for crosses a few such waits, so a few milliseconds each
+ * keeps it near its idle time while the yields cost a few percent of the
+ * work.
  */
-const INDEX_SLICE_MS = 2;
+export const INDEX_SLICE_MS = 2;
 
 /** Elements per segment: 2^27 (512 MiB of float32), under every engine's buffer maximum. */
-export const SEGMENT_ELEMENTS = 2 ** 27;
-
-/**
- * Allocate one typed array, larger than one `ArrayBuffer` where the engine
- * caps it (`allocateLargeArray`: a WebAssembly memory then), reporting a
- * refused allocation with the bytes it needed and what it was for, and to the
- * memory model (`memory-budget.js`, `recordAllocationFailure`); a granted one
- * is evidence the model hears of while a refusal lowers the allowance
- * (`recordAllocationSuccess`).
- *
- * @template T
- * @param {import('../utils/large-arrays.js').TypedArrayConstructor<T>} ArrayType
- * @param {number} length
- * @param {string} label
- * @returns {T}
- */
-export function allocateTypedArray(ArrayType, length, label) {
-  let array;
-  try {
-    array = allocateLargeArray(ArrayType, length);
-  } catch (error) {
-    if (!(error instanceof RangeError)) throw error;
-    const bytes = length * ArrayType.BYTES_PER_ELEMENT;
-    // The memory model takes the refusal as its signal, in every thread.
-    recordAllocationFailure(bytes);
-    const failure = new RangeError(
-      `${label} needs ${formatCountOf(bytes, 'byte')}, more memory than ` +
-      'the browser could allocate.'
-    );
-    failure.code = 'TOO_LARGE';
-    failure.bytes = bytes;
-    throw failure;
-  }
-  recordAllocationSuccess(length * ArrayType.BYTES_PER_ELEMENT);
-  return array;
-}
-
-/**
- * A copy of `values` (a typed array or an array of numbers) as an
- * `ArrayType` (`allocateTypedArray`): what `ArrayType.from(values)` makes, at
- * any size the page can hold.
- */
-export function copyTypedArray(ArrayType, values, label) {
-  const out = allocateTypedArray(ArrayType, values.length, label);
-  out.set(values);
-  return out;
-}
+const SEGMENT_ELEMENTS = 2 ** 27;
 
 function allocateSegments(ArrayType, length, label) {
   const segments = [];
@@ -155,7 +111,9 @@ function addFloat32(current, value) {
 /**
  * A column's entries as a `SparseColumn`: `rows` non-decreasing (a repeated
  * row is a duplicate coordinate, summed in float32 in the order given),
- * `values` at their stored precision.
+ * `values` at their stored precision. The entries are a matrix pass's
+ * canonical entries (`numerics/pass/entries.js` `canonicalInto`), so a
+ * value is the same bits whether a gene is read here or by a pass.
  *
  * @param {ArrayLike<number>} rows
  * @param {ArrayLike<number>} values
@@ -166,27 +124,7 @@ function addFloat32(current, value) {
 export function sparseColumnOf(rows, values, count, length) {
   let indices = allocateTypedArray(Uint32Array, count, 'Gene column cells');
   let sums = allocateTypedArray(Float32Array, count, 'Gene column values');
-  let kept = 0;
-  let entry = 0;
-  while (entry < count) {
-    const row = rows[entry];
-    // Stored as float32 (rounded as `addFloat32(0, value)` rounds it); a
-    // duplicate coordinate's entries summed in float32, in stored order.
-    sums[kept] = values[entry];
-    entry++;
-    if (entry < count && rows[entry] === row) {
-      let sum = sums[kept];
-      while (entry < count && rows[entry] === row) {
-        sum = addFloat32(sum, values[entry]);
-        entry++;
-      }
-      sums[kept] = sum;
-    }
-    if (sums[kept] !== 0) {
-      indices[kept] = row;
-      kept++;
-    }
-  }
+  const kept = canonicalInto(rows, values, 0, count, indices, sums, 0);
   if (kept < count) {
     const keptIndices = allocateTypedArray(Uint32Array, kept, 'Gene column cells');
     const keptSums = allocateTypedArray(Float32Array, kept, 'Gene column values');
@@ -779,11 +717,10 @@ class MemorySparseStructure extends SparseStructure {
     // Entries `[at, at + count)` of the column order, each mapped by
     // `map(position, column, restart)`; a column's positions ascend, so its
     // walk goes forward from where it began (`restart` at a column's first).
-    const pieces = function* pieces(map, ArrayType) {
-      const perPiece = KEPT_PIECE_BYTES / ArrayType.BYTES_PER_ELEMENT;
+    const pieces = function* pieces(map, ArrayType, nextBytes) {
       let column = 0;
-      for (let at = 0; at < nnz; at += perPiece) {
-        const count = Math.min(perPiece, nnz - at);
+      for (let at = 0, count = 0; at < nnz; at += count) {
+        count = Math.min(pieceBytes(nextBytes, ArrayType.BYTES_PER_ELEMENT) / ArrayType.BYTES_PER_ELEMENT, nnz - at);
         const out = allocateTypedArray(ArrayType, count, 'A kept gene index piece');
         for (let i = 0; i < count; i++) {
           const entry = at + i;
@@ -820,8 +757,8 @@ class MemorySparseStructure extends SparseStructure {
     };
     return keptPartsOf('sparse', this, [
       keptArray('columnStart', [columnStart]),
-      { name: 'rows', type: 'u32', length: nnz, pieces: () => pieces(rowOf, Uint32Array) },
-      { name: 'values', type: 'f32', length: nnz, pieces: () => pieces(valueOf, Float32Array) },
+      { name: 'rows', type: 'u32', length: nnz, pieces: nextBytes => pieces(rowOf, Uint32Array, nextBytes) },
+      { name: 'values', type: 'f32', length: nnz, pieces: nextBytes => pieces(valueOf, Float32Array, nextBytes) },
     ]);
   }
 
@@ -896,7 +833,7 @@ const DISK_BUFFER_BUDGET_ENTRIES = 1 << 24;
  * access handles): the same layout as `MemorySparseStore`, with entries
  * buffered per column group and written as one contiguous run per column.
  */
-export class DiskSparseStore {
+class DiskSparseStore {
   /**
    * @param {number} nRows
    * @param {number} nCols
@@ -1059,7 +996,7 @@ export class DiskSparseStore {
 }
 
 /** A dense column store on disk: one OPFS file, column-major float32. */
-export class DiskDenseStore {
+class DiskDenseStore {
   constructor(nRows, nCols, handles) {
     this.nRows = nRows;
     this.nCols = nCols;
@@ -1110,15 +1047,16 @@ export class DiskDenseStore {
 // Gene indexes kept in this browser (`anndata/kept-column-index.js`)
 // ---------------------------------------------------------------------------
 
-/** Bytes one piece of a kept array is written in (a scheduling choice: the reader thread takes other work between pieces). */
-const KEPT_PIECE_BYTES = 16 * 1024 * 1024;
-
 /**
  * @typedef {Object} KeptArray
  * @property {string} name - `columnStart`, `positions`, `rows` or `values`
  * @property {'f64'|'u32'|'f32'} type
  * @property {number} length - Elements
- * @property {() => Iterable<Uint8Array>} pieces - Its bytes, in order, a piece at a time
+ * @property {(nextBytes: () => number) => Iterable<Uint8Array>} pieces - Its
+ *   bytes, in order, a piece at a time, each piece made as it is asked for and
+ *   of about the bytes `nextBytes()` answers then (the writer's measured part:
+ *   `kept-column-index.js` `keepRun`), so the work of one piece, made and
+ *   written, is a few milliseconds of the reader thread
  *
  * @typedef {Object} KeptParts
  * @property {'structure'|'sparse'|'dense'} layout - Entry positions to read
@@ -1147,16 +1085,28 @@ function keptTypeOf(array) {
   throw new TypeError('A kept gene index holds float64, uint32 or float32 arrays.');
 }
 
+/**
+ * The bytes of a kept array's next piece: what its writer asks for
+ * (`nextBytes()`), in whole elements of `elementBytes`, at least one.
+ */
+function pieceBytes(nextBytes, elementBytes) {
+  return Math.max(1, Math.floor(nextBytes() / elementBytes)) * elementBytes;
+}
+
 /** One array of a store in memory (its segments, one after another) as a `KeptArray`. */
 function keptArray(name, segments) {
   return {
     name,
     type: keptTypeOf(segments[0] ?? new Float32Array(0)),
     length: segments.reduce((sum, segment) => sum + segment.length, 0),
-    *pieces() {
+    *pieces(nextBytes) {
       for (const segment of segments) {
         const bytes = new Uint8Array(segment.buffer, segment.byteOffset, segment.byteLength);
-        for (let at = 0; at < bytes.length; at += KEPT_PIECE_BYTES) yield bytes.subarray(at, Math.min(bytes.length, at + KEPT_PIECE_BYTES));
+        for (let at = 0; at < bytes.length;) {
+          const end = Math.min(bytes.length, at + pieceBytes(nextBytes, 1));
+          yield bytes.subarray(at, end);
+          at = end;
+        }
       }
     },
   };
@@ -1168,10 +1118,11 @@ function keptFile(name, handle, byteLength) {
     name,
     type: name === 'rows' ? 'u32' : 'f32',
     length: byteLength / 4,
-    *pieces() {
-      for (let at = 0; at < byteLength; at += KEPT_PIECE_BYTES) {
-        const piece = new Uint8Array(Math.min(KEPT_PIECE_BYTES, byteLength - at));
+    *pieces(nextBytes) {
+      for (let at = 0; at < byteLength;) {
+        const piece = allocateTypedArray(Uint8Array, Math.min(pieceBytes(nextBytes, 1), byteLength - at), 'A kept gene index piece');
         yield readWhole(handle, piece, at);
+        at += piece.length;
       }
     },
   };
@@ -1232,10 +1183,16 @@ function checkedPiece(kept, name, column, piece) {
 const KEPT_READ_GAP_BYTES = 1 << 20;
 
 /**
+ * The smallest whole read of a kept copy its rate is measured on: sixteen
+ * times what a disk delivers in the time before a read's first byte
+ * (`KEPT_READ_GAP_BYTES`), so that time is a small part of the read.
+ */
+const KEPT_RATE_MIN_BYTES = 16 * KEPT_READ_GAP_BYTES;
+
+/**
  * What reading kept copies whole has cost in this thread: what a kept copy
- * is priced at against building its index again (`keptReadMs`). Only reads
- * of at least a piece (`KEPT_PIECE_BYTES`) count, where the time before the
- * first byte is a small part of the read.
+ * is priced at against building its index again (`keptReadMs`), over reads
+ * of at least `KEPT_RATE_MIN_BYTES`.
  */
 const keptLoads = { bytes: 0, ms: 0 };
 
@@ -1306,7 +1263,7 @@ class KeptReads {
     const started = performance.now();
     this._load = Promise.all(this._names.map(name => readKeptElements(this._kept, name, 0, this._kept.nnz))).then(arrays => {
       if (this._disposed) return;
-      if (this.bytes >= KEPT_PIECE_BYTES) {
+      if (this.bytes >= KEPT_RATE_MIN_BYTES) {
         keptLoads.bytes += this.bytes;
         keptLoads.ms += performance.now() - started;
       }
@@ -1875,8 +1832,11 @@ export class RowMajorColumnIndex {
    *   `valuesOnDemand`: what a request costs on the link now (a `LinkMeter`
    *   snapshot), for that weighing and for how many slabs are read at once
    * @param {number} [options.slabEntries] - Entries per step (a scheduling choice)
-   * @param {(waited: boolean) => Promise<void>} [options.yieldControl] - Called between
-   *   parts of the work, with whether a read waits for the index
+   * @param {(waited: () => boolean) => Promise<void>} [options.yieldControl] - Called between
+   *   parts of the work, with whether a read waits for the index (asked again
+   *   while it waits: a read may begin to wait meanwhile)
+   * @param {() => void} [options.onWaiting] - Called as a read begins to wait
+   *   for the index, so a `yieldControl` under way looks at `waited` again
    * @param {(event: Object) => void} [options.onProgress]
    * @param {(reads: {indices: Array<[number, number]>, values: Array<[number, number]>}) => void} [options.onSecondPass] -
    *   Called as pass 2 starts, with the entry ranges of the indices and values
@@ -2051,11 +2011,6 @@ export class RowMajorColumnIndex {
     return Math.max(1, Math.min(running, filling));
   }
 
-  /** Where the finished store lives (`memory`, `disk`), or null. */
-  get storeKind() {
-    return this._store?.kind ?? null;
-  }
-
   /**
    * Start building in the background (idempotent); resolves when built.
    * `ahead`: the index is wanted ahead of need (`prepareMatrix`), and is
@@ -2216,6 +2171,7 @@ export class RowMajorColumnIndex {
       this._requests.set(column, request);
     }
     request.waiters++;
+    this._options.onWaiting?.();
     // A gene asked for while a stop waits its grace keeps the pass going.
     clearTimeout(this._stopTimer);
     this._stopTimer = null;
@@ -2325,13 +2281,17 @@ export class RowMajorColumnIndex {
     });
   }
 
-  async _checkpoint() {
-    // Whether a read waits for this index (it then goes on whatever else runs).
-    await this._options.yieldControl?.(this._requests.size > 0);
+  /**
+   * Yield between parts of the build (`yieldControl`, told whether a read
+   * waits for this index: it then goes on whatever else runs); a released
+   * index ends, and, with `stops`, so does a build asked to stop.
+   */
+  async _checkpoint({ stops = true } = {}) {
+    await this._options.yieldControl?.(() => this._requests.size > 0);
     if (this._disposed) {
       throw new Error(`${this._label} was released; the request was superseded`);
     }
-    if (this._stopping) throw stoppedError(this._label);
+    if (stops && this._stopping) throw stoppedError(this._label);
   }
 
   /**
@@ -2340,7 +2300,7 @@ export class RowMajorColumnIndex {
    * embedding) is served within a part of the index's work, not a whole
    * slab. The part size follows the measured rate of the work. @private
    */
-  async _sliced(slab, work) {
+  async _sliced(slab, work, { stops = true } = {}) {
     const { rowStart, rowEnd, pointers, pointerOffset } = slab;
     let row = rowStart;
     while (row < rowEnd) {
@@ -2356,7 +2316,7 @@ export class RowMajorColumnIndex {
         this._sliceEntries = Math.max(1, Math.round(entries * INDEX_SLICE_MS / elapsed));
       }
       row = end;
-      if (row < rowEnd) await this._checkpoint();
+      if (row < rowEnd) await this._checkpoint({ stops });
     }
   }
 
@@ -2874,13 +2834,17 @@ export class RowMajorColumnIndex {
       storedValueBytes.catch(() => {});
       const structure = new MemorySparseStructure(nRows, nCols, columnStart, rowPointers, readValues, storedValueBytes, () => this._costs(), label);
       this._filling = structure;
-      const filling = performance.now();
-      slabs.forEach((slab, index) => {
-        structure.writeSlab(slab, retained[index], label);
+      // In parts, as the pass's own work, the reader's other work between
+      // them; pass 1 is whole here, so a stop asked for meanwhile lets the
+      // fill end rather than lose what pass 1 read.
+      for (let index = 0; index < slabs.length; index++) {
+        await this._sliced(slabs[index], part => structure.writeSlab(part, retained[index], label), { stops: false });
         retained[index] = null;
-      });
+        await this._checkpoint({ stops: false });
+      }
+      const finishing = performance.now();
       structure.finish(label);
-      this._workMs += performance.now() - filling;
+      this._workMs += performance.now() - finishing;
       structure.adopt(this._besideKept, this._besideSpent);
       this._besideKept = [];
       // Values read whole by a later gene: the structure is kept again, with them.

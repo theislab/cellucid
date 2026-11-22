@@ -24,7 +24,7 @@
 
 import { log2Exact, readUintLE } from './binary.js';
 import { formatError } from './errors.js';
-import { allocateTypedArray } from '../../data/sparse-column-index.js';
+import { allocateTypedArray } from '../../utils/large-arrays.js';
 
 /**
  * Visit every allocated entry: `onEntry(index, address, size, mask)`.

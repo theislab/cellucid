@@ -1,6 +1,6 @@
 /**
  * Every method of the state and of the viewer is classified
- * (`assets/js/app/actions/classification.js`): it reads, it is internal (with
+ * (`tests/helpers/action-classification.mjs`): it reads, it is internal (with
  * why), or it changes a state domain's value and names the actions that own
  * the change. A method added to a `DataState` mixin or to the viewer's public
  * API without a classification fails here, naming it and what to do; so does
@@ -22,13 +22,13 @@ import { fileURLToPath } from 'node:url';
 import {
   DATA_STATE_METHODS, INTERNAL_REASONS, METHOD_KINDS, VIEWER_METHODS, internal, mutatingNames, mutates, reads,
   staleClassifications, unclassified, viewerApiNames,
-} from '../assets/js/app/actions/classification.js';
+} from './helpers/action-classification.mjs';
 import { DataState } from '../assets/js/app/state/core/data-state.js';
 import { getActionCatalog } from '../assets/js/app/actions/index.js';
 import { DOMAIN_IDS } from '../assets/js/app/actions/domains.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const CLASSIFICATION = 'assets/js/app/actions/classification.js';
+const CLASSIFICATION = 'tests/helpers/action-classification.mjs';
 
 /** Every public member of the state's prototype, accessors included. */
 function dataStateNames() {

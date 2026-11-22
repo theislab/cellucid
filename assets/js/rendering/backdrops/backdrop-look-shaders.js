@@ -22,6 +22,8 @@
  *   cue is true perspective parallax and the pan is seamless forever.
  */
 
+import { SHADOW_FADE_BAND } from './backdrop-looks.js';
+
 // One triangle covering the target. v_ndc is the pane NDC the fragment shows:
 // the target itself on screen (u_ndcTransform = 1, 1, 0, 0), or the pane NDC
 // a figure-export raster pixel maps to (scale xy, offset zw).
@@ -671,8 +673,8 @@ const vec3 FILL = vec3(0.925, 0.950, 1.0);
 
 vec2 shadowAt(vec2 uv) {
   vec2 st = (uv - u_shadowWindow.xy) / (2.0 * u_shadowWindow.z) + 0.5;
-  float inside = smoothstep(0.0, 0.04, st.x) * smoothstep(0.0, 0.04, st.y)
-    * smoothstep(1.0, 0.96, st.x) * smoothstep(1.0, 0.96, st.y);
+  float inside = smoothstep(0.0, ${SHADOW_FADE_BAND}, st.x) * smoothstep(0.0, ${SHADOW_FADE_BAND}, st.y)
+    * smoothstep(1.0, ${1 - SHADOW_FADE_BAND}, st.x) * smoothstep(1.0, ${1 - SHADOW_FADE_BAND}, st.y);
   return texture(u_shadow, st).rg * inside * u_shadowReady;
 }
 

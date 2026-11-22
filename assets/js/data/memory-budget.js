@@ -52,8 +52,8 @@
  *   (`settleMemory`), in every thread. Workers report what their holders
  *   keep, so the page knows what the app holds in all (`memoryReport`), and
  *   tells the other pages of its origin.
- * - **A refused allocation** (`recordAllocationFailure`, reported by
- *   `allocateTypedArray` in any thread) of less than the allowance says the
+ * - **A refused allocation** (`recordAllocationFailure`, heard from
+ *   `utils/large-arrays.js` `allocateTypedArray` in any thread) of less than the allowance says the
  *   estimate was more than this page can have: the allowance halves, in
  *   every thread, and every cache over its new budget gives memory back at
  *   once (one notice says what). It comes back a step at a time, on
@@ -76,6 +76,7 @@
  */
 
 import { createListenerSet } from '../utils/listener-set.js';
+import { onAllocation } from '../utils/large-arrays.js';
 
 const GIB = 1024 ** 3;
 
@@ -963,3 +964,11 @@ export function resetMemoryModel() {
   releaseListeners.clear();
   heldListeners.clear();
 }
+
+// Every typed array this thread allocates (`utils/large-arrays.js`
+// `allocateTypedArray`) is evidence about the allowance: a refusal lowers
+// it, a grant at least as large as the refused one brings it back.
+onAllocation((bytes, granted) => {
+  if (granted) recordAllocationSuccess(bytes);
+  else recordAllocationFailure(bytes);
+});

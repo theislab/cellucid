@@ -19,15 +19,24 @@
  * `portableElementName` and says which it renamed; names a person or a
  * program chooses are refused with `requireElementKey`'s sentence instead.
  *
+ * A computed element's key also stays clear of the names Cellucid and
+ * anndata write for themselves (`computedKeyRefusal`, over
+ * `../reserved-names.js`), and is told from the keys beside it as a file
+ * system tells names (`folderKey`): the one names rule
+ * `app/compute/keys.js` decides keys with and the mounted view refuses a
+ * reserved name with.
+ *
  * @module data/anndata/write/names
  */
 
 import { formatCountOf } from '../../../utils/format-units.js';
+import { slotOf } from '../element-slots.js';
+import { DEFAULT_FRAME_INDEX, RESERVED_ELEMENT_NAMES } from '../reserved-names.js';
 
 /** What cannot appear in a file name on every platform, with the path separators and control characters. */
 const FORBIDDEN = /[/\\<>:"|?*\u0000-\u001f]/;
 /** The names of a Zarr store's metadata documents (cellucid-python's `ZARR_METADATA_NAMES`). */
-export const ZARR_METADATA_NAMES = Object.freeze(['.zarray', '.zattrs', '.zgroup', '.zmetadata', 'zarr.json']);
+const ZARR_METADATA_NAMES = Object.freeze(['.zarray', '.zattrs', '.zgroup', '.zmetadata', 'zarr.json']);
 const DEVICE_NAMES = new Set(['CON', 'PRN', 'AUX', 'NUL', ...Array.from({ length: 9 }, (_, i) => `COM${i + 1}`), ...Array.from({ length: 9 }, (_, i) => `LPT${i + 1}`)]);
 /**
  * The longest name, in UTF-8 bytes, that every platform takes as a file
@@ -90,6 +99,32 @@ export function portableElementName(name, taken) {
 /** The form two names that are one folder share: Unicode composed (NFC), letter case folded. */
 export function folderKey(name) {
   return name.normalize('NFC').toLowerCase();
+}
+
+/**
+ * Why a computed element cannot be named `key` in `slot`, or null when it
+ * can: a name Cellucid or anndata writes there for itself
+ * (`RESERVED_ELEMENT_NAMES`: one of its names, or one starting with one of
+ * its prefixes), or, in a frame's slot, the name of the frame's index. Compared by `folderKey`
+ * compares, since each is a folder of the group the element is written in.
+ *
+ * @param {string} slot - An element slot (`element-slots.js`)
+ * @param {string} key
+ * @param {{frameIndex?: string}} [frame] - The name of the frame's index, in a frame's slot (`obs`, `var`,
+ *   `raw.var`); anndata's `_index` when the frame has none of its own
+ * @returns {string|null} One sentence that ends by asking for another name
+ */
+export function computedKeyRefusal(slot, key, { frameIndex = DEFAULT_FRAME_INDEX } = {}) {
+  const frame = slotOf(slot).form === 'column';
+  const folded = folderKey(key);
+  const where = `${slot}['${key}']`;
+  if (frame && folded === folderKey(frameIndex)) return `${where} is the name of the ${slot} frame's index: give another name.`;
+  const { exact, prefixes } = RESERVED_ELEMENT_NAMES[slot];
+  const name = exact.find(reserved => folderKey(reserved) === folded);
+  if (name !== undefined) return `${where} is reserved: ${slot}['${name}'] is one Cellucid or anndata writes for itself, so give another name.`;
+  const prefix = prefixes.find(start => folded.startsWith(folderKey(start)));
+  if (prefix !== undefined) return `${where} starts with ${prefix}, which begins the ${slot} names Cellucid writes for itself: give another name.`;
+  return null;
 }
 
 /**

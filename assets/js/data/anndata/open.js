@@ -38,7 +38,7 @@ import { LOCAL_POLICY, REMOTE_POLICY, blobByteSource, httpByteSource, looksLikeW
 import { createByteReader } from '../../formats/io/byte-reader.js';
 import { equivalentS3Urls } from '../../formats/io/s3.js';
 import { forgetFileInMemory, forgetOtherVersionsInMemory, rangeCacheAddress, rangeCacheKey, withRangeCache } from '../../formats/io/range-cache.js';
-import { keptPartsOf, withKeptParts, confirmFileVersion } from '../../formats/io/kept-parts.js';
+import { keptPartsOf, withKeptParts, confirmFileVersion } from '../kept/kept-parts.js';
 import { LinkMeter } from '../../formats/io/link.js';
 import { realmHosts } from '../../formats/io/hosts.js';
 import { DecodedBudget } from '../../formats/io/decoded-budget.js';
@@ -71,7 +71,7 @@ import { TRANSCODERS } from './transcode/index.js';
 import { THIS_TAB, findKeptDownload, forgetKeptCopy, forgetOtherVersions, keepDownload } from './transcode/space.js';
 import { decompressed } from '../../formats/rds/stream.js';
 import { RdsFormatError, RdsUnsupportedError } from '../../formats/rds/errors.js';
-import { linkIdentity } from '../sources/link-credentials.js';
+import { linkIdentity } from '../../formats/io/link-credentials.js';
 import { formatCountOf } from '../../utils/format-units.js';
 import { throwIfAborted } from '../../utils/abort.js';
 /** Whether a source is a remote file `{url, size, ...}` rather than a `File`. */
@@ -94,7 +94,7 @@ function isRemoteFile(file) {
  * `access`; its `url` is then its display link.
  *
  * What a remote file's reads fetch is kept in this browser under its
- * version (`formats/io/kept-parts.js`), and read from there by a later
+ * version (`data/kept/kept-parts.js`), and read from there by a later
  * reader of the same version, unless `keeping` is null: a file a
  * transcoder reads whole, whose converted store is what is kept of it.
  * `keeping`: where (`environment`, `tab`) and who hears of each directory
@@ -341,6 +341,8 @@ export function explainFormatError(error, format) {
  * @property {import('./transcode/session.js').Conversion} [conversion] - A
  *   single-stream format read once (`transcode/`): where its store is kept
  *   and what was not read; absent for every other format
+ * @property {string|null} [matrixPath] - The matrix file a MatrixMarket
+ *   folder was opened at, as the folder names it; null or absent otherwise
  * @property {import('./transcode/matrix-market.js').MatrixStream|null} [matrixStream] -
  *   A matrix read after its map: rows `[0, held)` of the store hold their
  *   matrix rows, and a share of more is read on demand; null otherwise
@@ -722,6 +724,9 @@ export async function openDatasetStore({ source, expect = null, fromLink = false
         // A matrix read after its map (`transcode/matrix-market.js`): the
         // reader worker reads its share and swaps onto the store it makes.
         matrixStream: transcoded.matrixStream ?? null,
+        // The matrix file a MatrixMarket folder was opened at, as the folder
+        // names it (`views/refusal.js` `embeddingHintOf`); null for other inputs.
+        matrixPath: transcoded.matrixPath ?? null,
       };
     }
     if (container !== 'hdf5' && container !== 'zarr') {

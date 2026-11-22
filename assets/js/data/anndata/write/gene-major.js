@@ -34,7 +34,7 @@
  * @module data/anndata/write/gene-major
  */
 
-import { allocateTypedArray } from '../../sparse-column-index.js';
+import { allocateTypedArray } from '../../../utils/large-arrays.js';
 import { throwIfAborted } from '../../../utils/abort.js';
 import { float16Bits } from '../../../formats/zarr/writer.js';
 import { zarrV2Dtype } from '../../../formats/zarr/format-v2.js';

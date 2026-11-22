@@ -13,7 +13,7 @@
 
 import { createDataLayer } from './data/data-layer.js';
 import { createMultiVariableAnalysis } from './stats/multi-variable-analysis.js';
-import { getNotificationCenter } from '../notification-center.js';
+import { notices } from '../../utils/notices.js';
 import { debugError } from './shared/debug-utils.js';
 import { analysisViewSizes } from './shared/analysis-view-sizes.js';
 import { setOwnDataProperty } from '../../utils/exact-record.js';
@@ -136,7 +136,7 @@ export class ComparisonModule {
     this._lastKnownSelectablePageIds = [];
 
     // Notification center
-    this._notifications = getNotificationCenter();
+    this._notifications = notices;
 
     this._datasetReloadResetCount = 0;
     this._lastDatasetReloadReset = null;
@@ -934,13 +934,6 @@ export class ComparisonModule {
 
   getAnalysisWindowManager() {
     return this._analysisWindowManager || null;
-  }
-
-  /**
-   * Get current configuration
-   */
-  getConfig() {
-    return { ...this.currentConfig };
   }
 
   /**

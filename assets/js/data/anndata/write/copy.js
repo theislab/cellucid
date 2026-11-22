@@ -58,7 +58,8 @@ import { isArrayNode, isGroup } from '../../../formats/store.js';
 import { attributeValue, encodingType } from '../elements.js';
 import { currentLayoutView, isOlderAnnDataLayout } from '../older-layouts.js';
 import { frameRows, cellMapOf } from '../views/modalities.js';
-import { PREFIX_COUNTS_KEY, readPriorityLayout } from '../priority-layout.js';
+import { readPriorityLayout } from '../priority-layout.js';
+import { PREFIX_COUNTS_KEY } from '../reserved-names.js';
 import { SLAB_BYTES } from '../values.js';
 import { CellucidReadyWriter } from './ready-writer.js';
 import { encodingAttributes as encoding } from './element-writer.js';
@@ -66,15 +67,25 @@ import { roleOf, chunkShapeOf } from './layout.js';
 import { valueArrayOf, writeGeneMajorFromRows } from './gene-major.js';
 import { float16Bits } from '../../../formats/zarr/writer.js';
 import { itemSizeOf, recordDtype, zarrV2Dtype } from '../../../formats/zarr/format-v2.js';
-import { allocateTypedArray } from '../../sparse-column-index.js';
+import { allocateTypedArray } from '../../../utils/large-arrays.js';
 import { throwIfAborted } from '../../../utils/abort.js';
 import { readUnsCellucid } from '../uns.js';
+import { ELEMENT_SLOTS, slotOnGeneAxis } from '../element-slots.js';
 import { requireCopyChanges, requireNormalisedDistinct } from './changes.js';
 import { folderKey, portableElementName } from './names.js';
+import { codePoints, packRecords } from './records.js';
 import { formatCountOf } from '../../../utils/format-units.js';
 
 /** Elements of an AnnData group in the order they are written; any other follows, by name. */
 const ELEMENT_ORDER = ['uns', 'var', 'obs', 'obsm', 'obsp', 'X', 'layers', 'raw', 'varm', 'varp'];
+/**
+ * The data frames of an AnnData group, by their path below it (`obs`, `var`,
+ * `raw/var`: the column slots of `ELEMENT_SLOTS`): each is copied by
+ * `copyFrame`, its changes written in it, a cell frame's columns one value
+ * a cell and a gene frame's whole.
+ */
+const FRAMES = new Map(Object.values(ELEMENT_SLOTS).filter(slot => slot.form === 'column')
+  .map(slot => [slot.path, slot.axis === 'cells' ? 'cell' : 'whole']));
 /** Bytes a string is taken to hold when the first slab of text is sized (`textBytesOf` measures the rest). */
 const STRING_BYTES = 32;
 
@@ -111,8 +122,11 @@ function textBytesOf(values) {
 /**
  * @typedef {Object} CopyChanges
  * @property {ColumnChange[]} [obs] - obs columns to write (the global obs of a MuData)
- * @property {ColumnChange[]} [var] - var columns to write (of `varModality` in a MuData)
- * @property {string|null} [varModality] - The modality whose var `var` changes (default: the default modality)
+ * @property {ColumnChange[]} [var] - Columns of the frame of the gene axis `varAxis` names to write (of
+ *   `varModality` in a MuData), one value a row of that frame
+ * @property {'var'|'raw'} [varAxis] - The gene axis `var` changes: `var` (X and the layers; the default) or
+ *   `raw` (`raw.X`, whose genes are `raw/var`), where a gene-axis output of that matrix goes
+ * @property {string|null} [varModality] - The modality whose frame `var` changes (default: the default modality)
  * @property {Record<string, unknown>} [uns] - Root `uns` keys to write (`unsValue`); null removes one
  * @property {Record<string, unknown>} [cellucid] - `uns['cellucid']` keys to write; null removes one
  */
@@ -197,6 +211,7 @@ export async function writeAnnDataCopy(source, sink, { changes = {}, dataset = n
       nRows: nObs,
       obsChanges,
       varChanges: checked.var,
+      varAxis: checked.varAxis,
       uns: { values: checked.uns, cellucid: checked.cellucid },
       prefixCounts: context.levels,
     });
@@ -290,29 +305,25 @@ function orderedKeys(group) {
  * @param {Object} group
  * @param {string} prefix - `''` for the root, `mod/<name>`
  * @param {Object} context
- * @param {{nRows: number, obsChanges?: ColumnChange[], varChanges?: ColumnChange[],
+ * @param {{nRows: number, obsChanges?: ColumnChange[], varChanges?: ColumnChange[], varAxis?: 'var'|'raw',
  *   uns?: {values: Record<string, unknown>, cellucid: Record<string, unknown>|null}|null,
- *   prefixCounts?: number[]|null, skip?: Set<string>}} options
+ *   prefixCounts?: number[]|null, skip?: Set<string>}} options - `varChanges`: columns of the frame of
+ *   the gene axis `varAxis` (`var`, or `raw/var`)
  */
-async function copyAnnData(group, prefix, context, { nRows, obsChanges = [], varChanges = [], uns = null, prefixCounts = null, skip = new Set() }) {
+async function copyAnnData(group, prefix, context, { nRows, obsChanges = [], varChanges = [], varAxis = 'var', uns = null, prefixCounts = null, skip = new Set() }) {
   const { writer } = context;
   const at = key => (prefix === '' ? key : `${prefix}/${key}`);
   writer.group(prefix, { ...attributesOf(group, context), ...encoding('anndata', '0.1.0') });
   const isExpression = expressionMatrixOf(group, nRows);
-  const anndata = { group, prefix, nRows, isExpression, prefixCounts, countsWritten: false };
+  // The changes of each frame, by its path below the group (`FRAMES`).
+  const frameChanges = new Map([['obs', obsChanges], [ELEMENT_SLOTS[slotOnGeneAxis('var', varAxis)].path, varChanges]]);
+  const anndata = { group, prefix, nRows, isExpression, prefixCounts, countsWritten: false, frameChanges };
   // X before varm: prefix counts are written with an X transposed here, the source's copied otherwise.
   const keys = orderedKeys(group).filter(key => !skip.has(key));
   for (const key of keys) {
     throwIfAborted(context.signal);
     const node = group.get(key);
-    if (key === 'obs' || key === 'var') {
-      await copyFrame(node, at(key), context, {
-        role: key === 'obs' ? 'cell' : 'whole',
-        changes: key === 'obs' ? obsChanges : varChanges,
-        relative: key,
-        anndata,
-      });
-    } else if (key === 'uns' && uns !== null) {
+    if (key === 'uns' && uns !== null) {
       await copyUns(node, at(key), context, uns);
     } else {
       await copyNode(node, at(key), key, context, anndata);
@@ -327,13 +338,18 @@ async function copyAnnData(group, prefix, context, { nRows, obsChanges = [], var
 }
 
 /**
- * Copy one element: a group with its children, an array with its values,
- * a cell-major expression matrix transposed.
+ * Copy one element: a group with its children, a data frame of `FRAMES`
+ * with its changes, an array with its values, a cell-major expression
+ * matrix transposed.
  */
 async function copyNode(node, path, relative, context, anndata) {
   const { writer } = context;
   if (isArrayNode(node)) return copyArray(node, path, relative, context, anndata);
   if (!isGroup(node)) return false;
+  if (FRAMES.has(relative)) {
+    await copyFrame(node, path, context, { role: FRAMES.get(relative), changes: anndata.frameChanges?.get(relative) ?? [], relative, anndata });
+    return true;
+  }
   // A column window of a larger matrix (one feature type of a 10x file) is
   // read through its real matrix, and written gene-major as every cells ×
   // features matrix is.
@@ -535,48 +551,20 @@ async function recordDtypeOf(node, readOptions, context) {
   return recordDtype(node.dtype, widths);
 }
 
-/** Code points of a string (what one `<U` character holds). */
-function codePoints(text) {
-  let count = 0;
-  for (const _ of text) count++;
-  return count;
-}
-
 /**
  * Records `[first, last)` of a compound array (all of a 0-dimensional one:
  * `first` null) as their raw bytes in the written dtype (`recordDtype`'s
- * field list): each field read on its own, numbers as stored, text as
- * UTF-32 code points padded with zeros to the field's width.
+ * field list): each field read on its own, numbers as the written dtype
+ * holds them, packed as every record array is (`records.js` `packRecords`).
  */
-async function packRecords(node, dtype, first, last, readOptions, label) {
-  const size = itemSizeOf(dtype);
-  const count = first === null ? 1 : last - first;
-  const out = allocateTypedArray(Uint8Array, count * size, `${label} records`);
-  const view = new DataView(out.buffer);
-  let offset = 0;
+async function recordsOf(node, dtype, first, last, readOptions, label) {
+  const values = [];
   for (let index = 0; index < dtype.length; index++) {
-    const [, type, shape = []] = dtype[index];
-    const per = shape.reduce((product, extent) => product * extent, 1);
-    const width = itemSizeOf(type);
-    const values = await fieldValues(node, index, first, last, readOptions);
-    if (/^[<>]U\d+$/.test(type)) {
-      for (let item = 0; item < count * per; item++) {
-        let at = Math.floor(item / per) * size + offset + (item % per) * width;
-        for (const character of String(values[item] ?? '')) {
-          view.setUint32(at, character.codePointAt(0), true);
-          at += 4;
-        }
-      }
-    } else {
-      const typed = asWritten(values, type, label);
-      const bytes = new Uint8Array(typed.buffer, typed.byteOffset, typed.byteLength);
-      for (let row = 0; row < count; row++) {
-        out.set(bytes.subarray(row * per * width, (row + 1) * per * width), row * size + offset);
-      }
-    }
-    offset += width * per;
+    const read = await fieldValues(node, index, first, last, readOptions);
+    const type = dtype[index][1];
+    values.push(/^[<>]U\d+$/.test(type) ? read : asWritten(read, type, label));
   }
-  return out;
+  return packRecords(dtype, first === null ? 1 : last - first, values, `${label} records`);
 }
 
 /**
@@ -642,14 +630,14 @@ async function copyArray(node, path, relative, context, anndata) {
   const { role, expression } = roleOf(relative, shape.length, anndata.isExpression);
   const readStep = step => {
     if (step.scalar) {
-      if (Array.isArray(dtype)) return packRecords(node, dtype, null, null, readOptions, path);
+      if (Array.isArray(dtype)) return recordsOf(node, dtype, null, null, readOptions, path);
       return node.read(undefined, readOptions).then(value => {
         if (dtype === '|O') return [String(value)];
         const one = asWritten([typeof value === 'boolean' ? Number(value) : value], dtype, path);
         return new Uint8Array(one.buffer, one.byteOffset, one.byteLength);
       });
     }
-    if (Array.isArray(dtype)) return packRecords(node, dtype, step.first, step.last, readOptions, path);
+    if (Array.isArray(dtype)) return recordsOf(node, dtype, step.first, step.last, readOptions, path);
     return node.read(step.selection, readOptions).then(values => asWritten(values, dtype, path));
   };
   try {
@@ -786,6 +774,7 @@ async function copyMuData(root, modalities, nObs, context, { obsChanges, changes
     await copyAnnData(groups[m], `mod/${names[m]}`, context, {
       nRows: modalities[m].nCells,
       varChanges: names[m] === varModality ? changes.var : [],
+      varAxis: changes.varAxis,
     });
   }
 }

@@ -6,12 +6,12 @@
 // rules it pins -- making names unique, the best-guess ranking, the
 // embedding-column checks, canonical embedding ids, the default expression,
 // the vector-field key rule and the default vector bindings, the
-// representations enabled when a dataset opens, the "nothing to plot" text,
-// DataMapping validation, the modality a multimodal dataset opens with and the
-// check of a mapping's modality against the dataset's -- are the ones every reader and writer must apply
-// identically, so a change to
-// any of them changes the fixture, the pin, and the other two implementations
-// together.
+// representations enabled when a dataset opens, what obsm holds when none of it is an embedding,
+// DataMapping validation and the facts reported of a valid mapping, the
+// modality a multimodal dataset opens with and the check of a mapping's
+// modality against the dataset's -- are the ones every reader and writer must
+// apply identically, so a change to any of them changes the fixture and the
+// other two implementations together.
 
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -32,7 +32,8 @@ import {
   defaultVectorBindings,
   describeObsmEntry,
   makeUniqueNames,
-  nothingPlottableMessage,
+  mappingReport,
+  noEmbeddingDetail,
   obsmEntryDefect,
   parseVectorFieldKey,
   requireMappingModality,
@@ -43,7 +44,6 @@ import {
   vectorFieldKeys,
 } from '../assets/js/data/data-mapping.js';
 import { BaseAnnDataAdapter } from '../assets/js/data/base-anndata-adapter.js';
-import { DataSourceErrorCode } from '../assets/js/data/data-source.js';
 import { withObsmPayloads } from './helpers/anndata-mapping-mocks.mjs';
 
 const FIXTURE_URL = new URL('./fixtures/data-mapping-conformance.json', import.meta.url);
@@ -116,7 +116,7 @@ function assertDataMappingError(callback, code) {
 }
 
 test('the fixture is the shared one, at its version', () => {
-  assert.equal(FIXTURE.version, 9);
+  assert.equal(FIXTURE.version, 10);
   assert.deepEqual(Object.keys(FIXTURE), [
     '_about',
     'version',
@@ -130,8 +130,9 @@ test('the fixture is the shared one, at its version', () => {
     'defaultExpression',
     'vectorFieldKeys',
     'defaultVectorBindings',
-    'nothingPlottable',
+    'noEmbeddingDetail',
     'dataMapping',
+    'mappingReport',
     'defaultModality',
     'mappingModality',
     'defaultGraph',
@@ -277,16 +278,20 @@ for (const testCase of cases('embeddingSlots').filter(item => (item.modality ?? 
     const adapter = new BaseAnnDataAdapter(withObsmPayloads(loader));
     const expected = testCase.expected;
     const filled = Object.values(expected.slots).some(ref => ref !== null);
+    await adapter.initialize();
     if (!filled) {
-      await assert.rejects(
-        adapter.initialize(),
-        error => error.code === DataSourceErrorCode.NO_PLOTTABLE_EMBEDDING &&
-          /^Cellucid found nothing to plot\./.test(error.message)
-      );
+      // Nothing to draw: the file opens with every slot empty, its mapping
+      // enabling no embedding and reporting it, its identity's record empty,
+      // and no position read.
+      assert.deepEqual({ ...adapter._slots }, expected.slots);
+      const defaults = adapter.getMappingCandidates().defaults;
+      assert.deepEqual(defaults.embeddings, { enabled: [], defaults: { '1d': null, '2d': null, '3d': null } });
+      assert.deepEqual(mappingReport(defaults), ['no_embedding']);
+      const identity = await adapter.finalizeDirectIdentity({ id: 'conformance', name: 'conformance', preferFileName: false, description: '', source: { name: 'test' } });
+      assert.deepEqual(identity.embeddings, { items: {}, defaults: {}, default_dimension: null });
       assert.deepEqual(reads, []);
       return;
     }
-    await adapter.initialize();
     assert.deepEqual({ ...adapter._slots }, expected.slots);
     const candidates = adapter.getMappingCandidates();
     assert.deepEqual(candidates.guessed, expected.guessed);
@@ -402,13 +407,10 @@ for (const testCase of cases('defaultVectorBindings')) {
   });
 }
 
-cases('nothingPlottable').forEach((testCase, position) => {
-  test(`nothingPlottable #${position}`, () => {
+cases('noEmbeddingDetail').forEach((testCase, position) => {
+  test(`noEmbeddingDetail #${position}`, () => {
     const descriptions = testCase.obsm.map(entry => describeObsmEntry(entry));
-    assert.equal(
-      nothingPlottableMessage({ nObs: testCase.nObs, descriptions }),
-      testCase.expected
-    );
+    assert.equal(noEmbeddingDetail({ descriptions }), testCase.expected);
   });
 });
 
@@ -445,6 +447,12 @@ for (const testCase of cases('dataMapping')) {
     // It is a fresh copy that shares nothing with its input.
     assert.notEqual(canonical.embeddings, testCase.value.embeddings);
     assert.notEqual(canonical.vectorFields, testCase.value.vectorFields);
+  });
+}
+
+for (const testCase of cases('mappingReport')) {
+  test(`mappingReport: ${testCase.name}`, () => {
+    assert.deepEqual(mappingReport(testCase.value), testCase.expected);
   });
 }
 

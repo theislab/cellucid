@@ -10,8 +10,8 @@
  */
 
 import { isStableId } from '../utils/stable-id.js';
-import { unavailableReasonOf } from '../ui/core/control-availability.js';
-import { isGeneratedDomId } from '../ui/components/dom-id.js';
+import { unavailableReasonOf } from '../utils/control-availability.js';
+import { isGeneratedDomId } from '../utils/dom-id.js';
 import { requireExactKeys, requirePlainRecord } from '../../utils/exact-record.js';
 import { requireSignalOrNull, throwIfAborted } from '../../utils/abort.js';
 import { HEX_COLOR, isHexColor } from '../../utils/hex-color.js';
@@ -143,7 +143,7 @@ function afterEmbeddingControlIds(inventory) {
  * another tool would do something the person did not ask for. It is never a
  * history step and never moved by undo or a jump; a save and the autosave
  * keep it (`capturePageChrome`), a load and Continue put it back after the
- * head is shown (`applyPageChrome`).
+ * head is shown (`planPageChrome`, then its `apply`).
  *
  * An explicit marker rather than every `role="group"` of pressed buttons:
  * the field-action toolbars are such groups of momentary actions with no
@@ -258,18 +258,6 @@ export function planPageChrome(chrome, root = globalThis.document) {
       }
     },
   };
-}
-
-/**
- * Put page chrome back at once (`planPageChrome`, then its `apply`).
- * @param {{pressed: Record<string, string>}} chrome
- * @param {ParentNode} [root]
- * @returns {string[]} what was left out, said
- */
-export function applyPageChrome(chrome, root = globalThis.document) {
-  const plan = planPageChrome(chrome, root);
-  plan.apply();
-  return plan.notes;
 }
 
 /**
@@ -715,11 +703,6 @@ export function createUiControlSerializer({ sidebar, domains = null }) {
     );
   }
 
-  /** The ids of the controls whose choices follow the embedding, in order. */
-  function embeddingDependentControlIds() {
-    return afterEmbeddingControlIds(buildCurrentInventory(sidebar, domains));
-  }
-
   /**
    * Apply every control now except the deferred ones, and return the function
    * that applies those: the caller's `deferControlIds`, and every control
@@ -894,7 +877,6 @@ export function createUiControlSerializer({ sidebar, domains = null }) {
 
   return {
     collectUIControls,
-    embeddingDependentControlIds,
     listSettings,
     readSetting,
     readSavedControls,
@@ -1012,7 +994,7 @@ function settingRecordOf({ element, type }, value) {
   const label = labelOf(element);
   if (element.disabled === true) {
     // The owner that turned the control off said why
-    // (`ui/core/control-availability.js`): a missing dataset feature, a load
+    // (`app/utils/control-availability.js`): a missing dataset feature, a load
     // under way, another setting. Only the markup's own `disabled` (a control
     // no owner has started yet) has none.
     const reason = unavailableReasonOf(element) ?? 'it is not ready yet';

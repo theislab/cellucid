@@ -28,11 +28,11 @@ import {
   mappingLatentOutlierPath,
 } from '../assets/js/data/data-mapping-candidates.js';
 import {
-  computeLatentOutlierQuantiles,
   LatentOutlierQuantiles,
   storedQuantilesDefect,
 } from '../assets/js/data/latent-outliers.js';
 import { LatentOutlierReader } from '../assets/js/data/latent-outliers-stream.js';
+import { latentOutlierQuantiles } from './helpers/latent-outliers.mjs';
 
 // Cases whose quantiles numpy computes independently of the browser
 // (scripts/generate-latent-outlier-conformance.py, which `--check`s this file).
@@ -108,7 +108,7 @@ test('the rule: centre, distance, the share at that distance or closer', () => {
   // 1.5, 0.5, 0.5, 2.5); the tie at 0.5 shares the larger rank.
   // Category 1: two cells, under minPoints. Code 9: missing.
   const latent = Float32Array.from([0, 0, 1, 0, 1, 0, 4, 0, 7, 7, 8, 8, 3, 3]);
-  const quantiles = computeLatentOutlierQuantiles({
+  const quantiles = latentOutlierQuantiles({
     latent,
     width: 2,
     codes: Uint8Array.from([0, 0, 0, 0, 1, 1, 9]),
@@ -117,10 +117,6 @@ test('the rule: centre, distance, the share at that distance or closer', () => {
   });
   assert.deepEqual([...quantiles.slice(0, 4)], [0.75, 0.5, 0.5, 1]);
   assert.ok(quantiles.slice(4).every(Number.isNaN));
-  assert.throws(
-    () => computeLatentOutlierQuantiles({ latent, width: 3, codes: [], nCategories: 1, minPoints: 1 }),
-    /whole cells/
-  );
 });
 
 /** A loader stand-in serving one row-major latent space in slabs of `slabRows`. */
@@ -157,8 +153,8 @@ test('streamed in row slabs, the quantiles are the in-memory bytes; a small late
   const field = { codes, nCategories: 6 };
   const second = { codes: other, nCategories: 3 };
   const latent = Float32Array.from(values);
-  const expected = computeLatentOutlierQuantiles({ latent, width, ...field, minPoints });
-  const expectedSecond = computeLatentOutlierQuantiles({ latent, width, ...second, minPoints });
+  const expected = latentOutlierQuantiles({ latent, width, ...field, minPoints });
+  const expectedSecond = latentOutlierQuantiles({ latent, width, ...second, minPoints });
 
   // Above the budget: never held, read once per pass -- both fields in the
   // same two passes.
@@ -232,7 +228,7 @@ test('the conformance cases give the bytes numpy computes by the stated rule', (
     const stored = entry.latent.map(value => (value === null ? Number.NaN : value));
     const latent = Float32Array.from(stored);
     assert.deepEqual([...latent], stored, `${entry.name}: float32 values`);
-    const quantiles = computeLatentOutlierQuantiles({
+    const quantiles = latentOutlierQuantiles({
       latent,
       width: entry.width,
       codes: entry.codes,
@@ -323,7 +319,7 @@ test('large categories, ranked by radix ordering, give the rule bit for bit', ()
       codes[cell] = r < 0.6 ? 0 : r < 0.9 ? 1 : r < 0.99 ? 2 + Math.floor(random() * 50) : -1;
     }
     const task = { latent, width, codes, nCategories: 52, minPoints: 30 };
-    const actual = computeLatentOutlierQuantiles(task);
+    const actual = latentOutlierQuantiles(task);
     const expected = quantilesByTheRule(task);
     assert.equal(sha256(actual), sha256(expected), `width ${width}`);
   }

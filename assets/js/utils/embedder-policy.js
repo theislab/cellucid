@@ -33,7 +33,7 @@ const answered = new Map();
  * @param {Headers} headers
  * @returns {string|null}
  */
-export function embedderPolicyOf(headers) {
+function embedderPolicyOf(headers) {
   const token = headers.get('Cross-Origin-Embedder-Policy')?.split(';')[0].trim() ?? '';
   return token === '' ? null : token;
 }

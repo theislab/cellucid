@@ -1,5 +1,5 @@
 /**
- * The places a message sends someone to (`app/ui/place-names.js`) are named
+ * The places a message sends someone to (`words/place-names.js`) are named
  * as their headings write them, and no message names one in words of its
  * own: a renamed panel or block is renamed in every message with it.
  */
@@ -9,7 +9,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { PLACES, placePath } from '../assets/js/app/ui/place-names.js';
+import { PLACES, placePath } from '../assets/js/words/place-names.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const INDEX = readFileSync(path.join(ROOT, 'index.html'), 'utf8');
@@ -85,5 +85,5 @@ test('no message names a place in words of its own', () => {
       }
     });
   }
-  assert.deepEqual(found, [], 'name the place with PLACES (app/ui/place-names.js)');
+  assert.deepEqual(found, [], 'name the place with PLACES (words/place-names.js)');
 });

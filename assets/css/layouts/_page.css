@@ -3,8 +3,8 @@
 
    - the standalone pages (404.html, privacy.html, terms.html,
      accessibility.html, assets/auth/callback.html, assets/auth/google.html):
-     `body.page` > `main.page-screen`, on the viewer's backdrop, scrolling on a
-     short screen;
+     `html.page` > `body` > `main.page-screen`, on the viewer's backdrop,
+     scrolling on a short screen;
    - the startup failure screen inside the app: `.page-screen.page-screen-fixed`
      over everything, on the same backdrop.
 
@@ -12,8 +12,8 @@
    `.welcome-content-wide` and sets its text with `.page-prose`. */
 
 /* The app shell never scrolls; a standalone page must, on a short screen. */
-html:has(> body.page),
-body.page {
+html.page,
+html.page > body {
   height: auto;
   min-height: 100%;
   overflow: auto;

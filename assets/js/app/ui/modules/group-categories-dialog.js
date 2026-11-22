@@ -16,7 +16,7 @@
  */
 
 import { wireAppDialog } from '../components/app-dialog.js';
-import { setControlAvailability } from '../core/control-availability.js';
+import { setControlAvailability } from '../../utils/control-availability.js';
 import { getActions } from '../../actions/index.js';
 import { ActionRefused } from '../../actions/dispatcher.js';
 import { isQuietFailure, reportActionFailure } from '../../actions/control-dispatch.js';

@@ -32,6 +32,7 @@
 
 import { formatCountOf } from './format-units.js';
 import { setOwnDataProperty } from './exact-record.js';
+import { createListenerSet } from './listener-set.js';
 
 /** Bytes of one WebAssembly page. */
 const MEMORY_PAGE_BYTES = 65536;
@@ -175,6 +176,76 @@ export function allocateLargeArray(ArrayType, length) {
 }
 
 /**
+ * Who hears what `allocateTypedArray` was granted and refused in this thread:
+ * the thread's memory model (`data/memory-budget.js` listens as it loads),
+ * for which a refusal is evidence that the allowance is more than the page
+ * can have and a grant evidence that it has room.
+ */
+/** @type {import('./listener-set.js').ListenerSet<[number, boolean]>} */
+const allocationListeners = createListenerSet('the allocations of this thread');
+
+/**
+ * Be told of every allocation `allocateTypedArray` makes or is refused, with
+ * its bytes.
+ *
+ * @param {(bytes: number, granted: boolean) => void} listener
+ * @returns {() => void} Stops listening
+ */
+export function onAllocation(listener) {
+  return allocationListeners.add(listener);
+}
+
+/**
+ * Allocate one typed array (`allocateLargeArray`: a WebAssembly memory where
+ * the engine refuses one `ArrayBuffer`), reporting a refused allocation with
+ * the bytes it needed and what it was for; whoever listens
+ * (`onAllocation`) hears the bytes granted or refused.
+ *
+ * @template T
+ * @param {TypedArrayConstructor<T>} ArrayType
+ * @param {number} length
+ * @param {string} label
+ * @returns {T}
+ */
+export function allocateTypedArray(ArrayType, length, label) {
+  const bytes = length * ArrayType.BYTES_PER_ELEMENT;
+  let array;
+  try {
+    array = allocateLargeArray(ArrayType, length);
+  } catch (error) {
+    if (!(error instanceof RangeError)) throw error;
+    // The memory model takes the refusal as its signal, in every thread.
+    allocationListeners.notify(bytes, false);
+    const failure = /** @type {RangeError & {code?: string, bytes?: number}} */ (new RangeError(
+      `${label} needs ${formatCountOf(bytes, 'byte')}, more memory than ` +
+      'the browser could allocate.'
+    ));
+    failure.code = 'TOO_LARGE';
+    failure.bytes = bytes;
+    throw failure;
+  }
+  allocationListeners.notify(bytes, true);
+  return array;
+}
+
+/**
+ * A copy of `values` (a typed array or an array of numbers) as an
+ * `ArrayType` (`allocateTypedArray`): what `ArrayType.from(values)` makes, at
+ * any size the page can hold.
+ *
+ * @template T
+ * @param {TypedArrayConstructor<T>} ArrayType
+ * @param {ArrayLike<number>} values
+ * @param {string} label
+ * @returns {T}
+ */
+export function copyTypedArray(ArrayType, values, label) {
+  const out = allocateTypedArray(ArrayType, values.length, label);
+  /** @type {any} */ (out).set(values);
+  return out;
+}
+
+/**
  * A copy of `view` of its own (`allocateLargeArray`): what `new
  * view.constructor(view)` makes, at any size the page can hold.
  *
@@ -235,7 +306,7 @@ export function* arrayPieces(view, width = 1) {
 }
 
 /** The constructor a piece message names. */
-export function typedArrayOf(name) {
+function typedArrayOf(name) {
   const ArrayType = Object.hasOwn(TYPED_ARRAYS, name) ? TYPED_ARRAYS[name] : undefined;
   if (ArrayType === undefined) throw new TypeError(`'${String(name)}' is not a typed array a piece can hold.`);
   return ArrayType;
@@ -363,7 +434,7 @@ export function placeArrays(value, send, depth = 0) {
  * @param {Map<number, ArrayAssembly>} assemblies
  * @returns {*}
  */
-export function assembledArrays(value, assemblies, depth = 0) {
+function assembledArrays(value, assemblies, depth = 0) {
   if (value === null || typeof value !== 'object' || depth > 4 || ArrayBuffer.isView(value)) return value;
   if (isPlaceholder(value)) {
     const assembly = assemblies.get(value.arrayPieces);

@@ -8,7 +8,10 @@
  * - the work of placing a share's rows grows with its cells, not with a sort
  *   of them by comparator (`planBoxes`, `runsBySource`);
  * - what a share asked for will read is said before Apply when it is near the
- *   whole file (`cellShareReadShare`, `scatteredShareCost`).
+ *   whole file (`cellShareReadShare`, `scatteredShareCost`);
+ * - a matrix pass over a share (`reader/matrix-pass.js` `matrixPassFacts`)
+ *   never reads more than over every cell, nor a smaller share more than a
+ *   larger one of the same kind.
  *
  * Counts, not wall clock.
  */
@@ -19,9 +22,13 @@ import './helpers/machine-at-rest.mjs';
 
 import { gatheredArray, planBoxes, runsOfPositions } from '../assets/js/data/anndata/views/cell-subset.js';
 import { cellShareReadShare } from '../assets/js/data/anndata/subsample-plan.js';
-import { subsampleBlocks, subsampleUniform, priorityOrder } from '../assets/js/data/subsample.js';
+import { createSubsampleCache, priorityOrder, subsampleUniform } from '../assets/js/data/subsample.js';
 import { scatteredShareCost } from '../assets/js/app/ui/modules/subsample-control.js';
 import { numericDtype } from '../assets/js/formats/store.js';
+import { openFixture } from './helpers/compute-reads.mjs';
+import { until } from './helpers/until.mjs';
+import { settle, virtualTime } from './helpers/virtual-time.mjs';
+import { indexesKept } from './helpers/kept-indexes.mjs';
 
 const N = 20_000;
 const CHUNK = 500;
@@ -62,7 +69,7 @@ async function readShare(kept, chunk) {
 
 const METHODS = {
   uniform: k => priorityOrder({ method: 'uniform', seed: 7, nObs: N, k }, subsampleUniform(N, k, 7)),
-  blocks: k => priorityOrder({ method: 'blocks', seed: 7, nObs: N, k, blockSize: 4 * CHUNK }, subsampleBlocks(N, k, 7, 4 * CHUNK)),
+  blocks: k => priorityOrder({ method: 'blocks', seed: 7, nObs: N, k, blockSize: 4 * CHUNK }, createSubsampleCache().blocks(N, k, 7, 4 * CHUNK)),
 };
 
 for (const [method, keptOf] of Object.entries(METHODS)) {
@@ -357,11 +364,8 @@ test(`${layout}: a uniform share's revisit reads no byte of its gene index: the 
     names.forEach((name, i) => assert.equal(column[i], expected(Number(String(name).slice(1)), 9), `${fraction} ${name}`));
     // A CSR matrix's index reads its indices; a dense one's, the matrix.
     const indexReads = matrixChunks(counting.fetched.slice(before)).filter(key => layout === 'dense' || key.startsWith('X/indices/'));
-    for (let wait = 0; (await reader.geneReadPlan('X')).built !== true; wait++) {
-      assert.ok(wait < 2000, 'the index is built');
-      await new Promise(resolve => setTimeout(resolve, 5));
-    }
-    await reader.whenIndexesKept();
+    await until(async () => (await reader.geneReadPlan('X')).built === true, 'the index to be built');
+    await indexesKept(reader);
     const segments = reader._matrices.get('X').columns.source.segments.map(segment => [segment.start, segment.rows]);
     reader.close();
     return { indexReads, stores, segments, rows: names.length };
@@ -569,7 +573,9 @@ test(`a ${fraction} share's gene pass holds no more than it needs: no open-order
 });
 }
 
-test('the byte reader lets the gap bytes it fetched go once nothing is fetched or waits for a while', async () => {
+test('the byte reader lets the gap bytes it fetched go once nothing is fetched or waits for a while', async t => {
+  // The hold is the subject: the reader's timers run on the test's virtual clock.
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const { createByteReader, SURPLUS_IDLE_MS } = await import('../assets/js/formats/io/byte-reader.js');
   const { bytesByteSource } = await import('../assets/js/formats/io/byte-source.js');
   const bytes = Uint8Array.from({ length: 50_000 }, (_, i) => (i * 7 + 3) & 0xff);
@@ -584,7 +590,7 @@ test('the byte reader lets the gap bytes it fetched go once nothing is fetched o
   assert.deepEqual(await reader.read(5000, 100), bytes.subarray(5000, 5100));
   assert.equal(log.length, 1, 'answered from the gap fetched');
   // Idle past the hold: the gap's bytes are let go, and fetched again when asked.
-  await new Promise(resolve => setTimeout(resolve, SURPLUS_IDLE_MS + 100));
+  t.mock.timers.tick(SURPLUS_IDLE_MS);
   assert.deepEqual(await reader.read(5000, 100), bytes.subarray(5000, 5100));
   assert.equal(log.length, 2, 'the gap was let go once idle');
 });
@@ -605,7 +611,9 @@ test('the open rows\' presented indptr holds no copy of their pointers: each rea
   assert.deepEqual(Array.from(await wide.read(null)), [0n, 2n ** 32n]);
 });
 
-test('no byte is fetched twice within one read: the gap bytes a running read fetched stay until it ends, past the surplus budget and the idle second', async () => {
+test('no byte is fetched twice within one read: the gap bytes a running read fetched stay until it ends, past the surplus budget and the idle second', async t => {
+  // The idle second is the subject: the reader's timers run on the test's virtual clock.
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const { createByteReader, SURPLUS_IDLE_MS } = await import('../assets/js/formats/io/byte-reader.js');
   const { bytesByteSource } = await import('../assets/js/formats/io/byte-source.js');
   const { ReadActivity } = await import('../assets/js/formats/io/activity.js');
@@ -622,7 +630,7 @@ test('no byte is fetched twice within one read: the gap bytes a running read fet
   // Another read's gaps fill the surplus meanwhile, and the reader is idle past the hold.
   await Promise.all([reader.read(200_000, 100), reader.read(240_000, 100)]);
   await Promise.all([reader.read(300_000, 100), reader.read(340_000, 100)]);
-  await new Promise(resolve => setTimeout(resolve, SURPLUS_IDLE_MS + 100));
+  t.mock.timers.tick(SURPLUS_IDLE_MS);
   const before = log.length;
   // The heap bytes, once the references are decoded: from the request already fetched.
   assert.deepEqual(await reader.read(20_000, 5_000, { activity: names }), bytes.subarray(20_000, 25_000));
@@ -630,7 +638,8 @@ test('no byte is fetched twice within one read: the gap bytes a running read fet
   assert.ok(reader.heldBytes() >= 49_100, `the running read's request is held and counted (${reader.heldBytes()} bytes)`);
   // Once the read ends, its request goes like any other.
   names.finish();
-  await new Promise(resolve => setTimeout(resolve, SURPLUS_IDLE_MS + 100));
+  // Idle: the read's end has reached the reader, which trims to its budget.
+  await settle();
   assert.ok(reader.heldBytes() <= 30_000 + 4096, `let go once the read ended (${reader.heldBytes()} bytes held)`);
 });
 
@@ -644,8 +653,9 @@ test('what running reads hold of their requests stays within the memory model\'s
   const fresh = () => {
     const base = bytesByteSource(bytes, { name: `long-read-${made++}`, policy: { blockBytes: 1024, mergeGapBytes: 60_000, maxRequestBytes: 1 << 20, concurrency: 4, cacheBytes: 30_000 } });
     const log = [];
-    // Each request a round trip of a few milliseconds, as a remote host's: the gaps stay worth fetching once measured.
-    return { log, reader: createByteReader({ ...base, async read(offset, length, options = {}) { log.push([offset, length]); await new Promise(resolve => setTimeout(resolve, 5)); return base.read(offset, length, options); } }) };
+    // Each request a round trip of 5 ms on a virtual clock the link is measured with, as a remote host's: the gaps stay worth fetching once measured.
+    const time = virtualTime();
+    return { log, reader: createByteReader({ ...base, async read(offset, length, options = {}) { log.push([offset, length]); await time.sleep(5); return base.read(offset, length, options); } }, { clock: time.now }) };
   };
   // An export's read, front to back: pairs of rows across a gap, each pair one merged request of ~50 KB.
   const longRead = async ({ reader }) => {
@@ -677,4 +687,56 @@ test('what running reads hold of their requests stays within the memory model\'s
   } finally {
     configureByteReaders({ holdBytes: null });
   }
+});
+
+test('a matrix pass over a share never reads more than over every cell, by cells or by genes, nor a smaller share more than a larger', async t => {
+  for (const file of ['own-order.h5ad', 'priority.zarr.zip']) {
+    const { call } = await openFixture(t, file);
+    for (const element of file === 'own-order.h5ad' ? ['X', 'layers/dense', 'raw/X'] : ['X']) {
+      const every = await call('matrixPassFacts', element, {});
+      const shares = [];
+      for (const fraction of [0.1, 0.3, 0.6]) {
+        const step = Math.round(1 / fraction);
+        // A spread share (every step-th cell) and a share in blocks of 20 cells.
+        const spread = Uint32Array.from({ length: Math.floor(180 / step) }, (_, i) => i * step);
+        const blocks = Uint32Array.from({ length: 180 }, (_, i) => i).filter(cell => Math.floor(cell / 20) % step === 0);
+        for (const [method, cells] of [['spread', spread], ['blocks', blocks]]) {
+          const { digest } = await call('defineScope', cells);
+          const facts = await call('matrixPassFacts', element, { scope: digest });
+          const what = `${file} ${element}: a ${method} share of ${cells.length} cells`;
+          for (const key of ['storedBytes', 'decodedBytes', 'requests']) assert.ok(facts.cost[key] <= every.cost[key], `${what}: ${key} ${facts.cost[key]} > every cell's ${every.cost[key]}`);
+          assert.ok(facts.entries <= every.entries, `${what}: entries`);
+          shares.push({ method, cells: cells.length, cost: facts.cost });
+        }
+      }
+      for (const method of ['spread', 'blocks']) {
+        const ofMethod = shares.filter(share => share.method === method);
+        for (let i = 1; i < ofMethod.length; i++) {
+          assert.ok(ofMethod[i - 1].cost.storedBytes <= ofMethod[i].cost.storedBytes, `${file} ${element}: a ${method} share of ${ofMethod[i - 1].cells} cells reads no more than one of ${ofMethod[i].cells}`);
+        }
+      }
+    }
+  }
+});
+
+test('a pass over a Zarr folder whose every chunk is a request of its own is priced one request a chunk; chunks of one object are priced by their runs', async () => {
+  const { countingStore } = await import('./helpers/anndata-store.mjs');
+  const { openZarr } = await import('../assets/js/formats/zarr/index.js');
+  const { AnnDataReader } = await import('../assets/js/data/anndata/reader.js');
+  const { ZARR_FORMAT } = await import('../assets/js/data/anndata/elements.js');
+  const { matrixPassFacts } = await import('../assets/js/data/anndata/reader/matrix-pass.js');
+  const { tree, cells } = await interleavedAtlas();
+  const requestsOf = async objectRequests => {
+    const { store } = countingStore(tree);
+    const root = await openZarr(objectRequests ? { ...store, objectRequests: true } : store, { decodedChunkCacheBytes: 0 });
+    const reader = new AnnDataReader();
+    await reader.open(root, { format: ZARR_FORMAT, name: 'pass.zarr' });
+    const { cost } = await matrixPassFacts(reader, 'X', {});
+    reader.close();
+    return cost.requests;
+  };
+  // Every cell and gene: each chunk of the entries and of the row pointers the pass reads.
+  const chunks = 2 * Math.ceil((cells * 30) / 6000) + Math.ceil((cells + 1) / 10_000);
+  assert.equal(await requestsOf(true), chunks, 'a web host\'s folder: a request a chunk');
+  assert.equal(await requestsOf(false), 3, 'one object an array: one run of chunks each');
 });

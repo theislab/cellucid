@@ -271,10 +271,10 @@ def write_loompy_3(out: Path) -> list[Path]:
     write_expected(path, expected)
     written.append(path)
 
-    # No embedding: refused, saying what to do.
+    # No embedding: opens with an empty obsm, nothing drawn.
     path = out / "no-embedding.loom"
     loompy.create(str(path), matrix.T.astype(np.float32), {"Gene": genes}, {"CellID": cells, "ClusterName": clusters})
-    refused(path, "loom", "no-embedding")
+    write_expected(path, loom_expected(path, obs_keys={"ClusterName": "ClusterName"}, obsm={}, obsp=[]))
     written.append(path)
     return written
 
@@ -425,10 +425,10 @@ def write_tenx(out: Path) -> list[Path]:
     gene_features[7] = (gene_features[7][0], "GENE6", "Gene Expression")  # a repeated symbol
     adt_features = [(f"CD{index}_TotalSeqB", f"CD{index}", "Antibody Capture") for index in range(6)]
 
-    # Cell Ranger 3+, gene expression only; refused alone (no embedding), opened in outs/.
+    # Cell Ranger 3+, gene expression only: alone it holds no embedding and opens with an empty obsm.
     path = out / "v3-gex.h5"
     tenx_v3(path, sparse.csr_matrix(gex), barcodes, gene_features)
-    refused(path, "tenx-h5", "no-embedding")
+    write_expected(path, tenx_expected(path))
     written.append(path)
 
     # CITE-seq: Gene Expression then Antibody Capture, one modality each.
@@ -468,10 +468,10 @@ def write_tenx(out: Path) -> list[Path]:
     write_expected(out / "v3-citeseq-outs", expected)
     written.append(outs)
 
-    # The same CITE-seq matrix as a bare .h5: refused, pointing at outs/.
+    # The same CITE-seq matrix as a bare .h5: its modalities, an empty obsm.
     path = out / "v3-citeseq.h5"
     tenx_v3(path, sparse.csr_matrix(np.hstack([gex, adt])), barcodes, gene_features + adt_features)
-    refused(path, "tenx-h5", "no-embedding")
+    write_expected(path, tenx_expected(path))
     written.append(path)
 
     # A molecule table: refused, naming the matrix to open.

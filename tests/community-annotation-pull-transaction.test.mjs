@@ -125,7 +125,7 @@ test('Pull prevalidates both raw field inventories before opening its transactio
     clearPendingSave(session);
     const beforeSnapshot = session.getStateSnapshot();
     const beforeProfile = session.getProfile();
-    const beforeAccess = session.getDatasetAccessMap();
+    const beforeAccess = session.getStateSnapshot().datasets;
     const beforeSettings = session.getAnnotatableConsensusSettingsMap();
     const beforeClosed = session.getClosedAnnotatableFields();
     const beforeMerges = session.getModerationMerges();
@@ -145,7 +145,7 @@ test('Pull prevalidates both raw field inventories before opening its transactio
     assert.equal(transactionEntries, 0, `${label} must fail pre-transaction`);
     assert.deepEqual(session.getStateSnapshot(), beforeSnapshot);
     assert.deepEqual(session.getProfile(), beforeProfile);
-    assert.deepEqual(session.getDatasetAccessMap(), beforeAccess);
+    assert.deepEqual(session.getStateSnapshot().datasets, beforeAccess);
     assert.deepEqual(
       session.getAnnotatableConsensusSettingsMap(),
       beforeSettings
@@ -154,7 +154,7 @@ test('Pull prevalidates both raw field inventories before opening its transactio
     assert.deepEqual(session.getModerationMerges(), beforeMerges);
     assert.deepEqual(session.getRemoteFileShas(), beforeShas);
     assert.equal(
-      Object.hasOwn(session.getDatasetAccessMap(), 'synthetic'),
+      Object.hasOwn(session.getStateSnapshot().datasets, 'synthetic'),
       false
     );
     assert.equal(session.getKnownUserProfile('ghid_7'), null);
@@ -195,7 +195,7 @@ test('Pull accepts colon-bearing fields and every safe reserved-prefix lookalike
     );
     assert.deepEqual(session.getAnnotatedFields(), [fieldKey]);
     assert.deepEqual(
-      session.getDatasetAccessMap().synthetic.fieldsToAnnotate,
+      session.getStateSnapshot().datasets.synthetic.fieldsToAnnotate,
       [fieldKey]
     );
     clearPendingSave(session);
@@ -295,7 +295,7 @@ test('successful Pull application publishes the whole new session through one ch
     'annotations/moderation/merges.json': 'c'.repeat(40),
   });
   assert.deepEqual(
-    session.getDatasetAccessMap().synthetic.fieldsToAnnotate,
+    session.getStateSnapshot().datasets.synthetic.fieldsToAnnotate,
     ['cell_type']
   );
   const suggestions = session.getSuggestions('cell_type', 0);

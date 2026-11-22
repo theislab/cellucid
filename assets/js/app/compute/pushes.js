@@ -34,17 +34,18 @@ import { ActionRefused } from '../actions/dispatcher.js';
 import { quoteName } from '../actions/targets/names.js';
 import { everyStep } from '../history/step-records.js';
 import { typedArrayDigest } from '../history/value-pool.js';
-import { NO_DATASET_OPEN } from '../ui/no-dataset.js';
-import { requireElementKey } from '../../data/anndata/write/names.js';
+import { NO_DATASET_OPEN } from '../../words/no-dataset.js';
+import { computedKeyRefusal, requireElementKey } from '../../data/anndata/write/names.js';
 import { connectivityEdgesOf } from '../../data/connectivity-edges.js';
 import { throwIfAborted } from '../../utils/abort.js';
 import { formatCountOf } from '../../utils/format-units.js';
 import { indexOf } from './computed-value.js';
+import { takenKeys } from './keys.js';
 import { PUSHED_METHOD } from './methods/index.js';
 import { recipeId } from './recipe.js';
 
 /** The actions that push an array, each with the output of `PUSHED_METHOD` it writes and what a sentence calls it. */
-export const PUSH_ACTIONS = Object.freeze({
+const PUSH_ACTIONS = Object.freeze({
   'embedding.push': Object.freeze({ role: 'embedding', what: 'embedding' }),
   'graph.push': Object.freeze({ role: 'graph', what: 'neighbor graph' }),
 });
@@ -164,12 +165,12 @@ async function digestOf(array) {
 
 /**
  * @param {{
- *   state: {cellIdentity: {nOriginal: number}|null, getMappingCandidates: () => {obsm: Array<{key: string}>, obsp: Array<{key: string}>}|null},
+ *   state: {cellIdentity: {nOriginal: number}|null},
  *   computed: ReturnType<typeof import('./computed-data.js').createComputedData>,
  *   getAdapter: () => (Object|null),
  *   getHistory: () => (Object|null),
  *   catalog: {get: (type: string) => {version: number}},
- * }} options - `getAdapter`: the adapter of the dataset shown (its computed store and scopes);
+ * }} options - `getAdapter`: the adapter of the dataset shown (its computed store, scopes and stored keys);
  *   `getHistory`: the history of the dataset shown (the steps that pushed, and their parameters);
  *   `catalog`: the action catalog (the version a result records its action at)
  */
@@ -252,16 +253,29 @@ export function createPushes({ state, computed, getAdapter, getHistory, catalog 
     }
   }
 
-  /** A key the file stores is never replaced, nor one a computation wrote: only an array pushed before under it. */
-  function requireFreeKey(plan) {
-    const at = `${plan.output.slot}/${plan.key}`;
-    const held = indexOf(computed.value()).byKey.get(at);
-    if (held !== undefined) {
-      if (held.result.method === PUSHED_METHOD.id) return;
-      throw refuse(`${plan.output.slot}[${quoteName(plan.key)}] was computed here; push the ${plan.what} under another key, or remove that result first.`, 'name-taken');
+  /**
+   * A pushed key follows the one names rule of every computed key (`keys.js` `takenKeys`, `write/names.js`):
+   * no name Cellucid or anndata keeps for itself, and none the file stores there, under the key or a name the
+   * file's folders count the same (letter case, Unicode form). It never replaces what a computation wrote:
+   * only an array pushed before under the same key, which it replaces.
+   */
+  async function requireFreeKey(plan, signal) {
+    const { slot } = plan.output;
+    const reserved = computedKeyRefusal(slot, plan.key);
+    if (reserved !== null) throw refuse(reserved, 'name-taken');
+    const value = computed.value();
+    const stored = await adapterNow().storedKeys(slot, { modality: null, signal });
+    const taken = takenKeys({
+      stored: () => stored,
+      computed: () => value.results.flatMap(result => result.elements.filter(element => element.slot === slot && (element.modality ?? null) === null).map(element => ({ key: element.key, result: result.id }))),
+    });
+    const held = taken.computed(slot, plan.key, null);
+    if (held !== null) {
+      if (indexOf(value).byId.get(held)?.method === PUSHED_METHOD.id) return;
+      throw refuse(`${slot}[${quoteName(plan.key)}] was computed here; push the ${plan.what} under another key, or remove that result first.`, 'name-taken');
     }
-    if ((state.getMappingCandidates()?.[plan.output.slot] ?? []).some(item => item.key === plan.key)) {
-      throw refuse(`The dataset's file stores ${plan.output.slot}[${quoteName(plan.key)}]; push the ${plan.what} under another key.`, 'name-taken');
+    if (taken.file(slot, plan.key, null)) {
+      throw refuse(`The dataset holds ${slot}[${quoteName(plan.key)}], or a name that differs from it only in letter case; push the ${plan.what} under another key.`, 'name-taken');
     }
   }
 
@@ -269,7 +283,7 @@ export function createPushes({ state, computed, getAdapter, getHistory, catalog 
     const plan = await planOf(type, params, signal);
     let record;
     try {
-      requireFreeKey(plan);
+      await requireFreeKey(plan, signal);
       record = await keep(plan, signal);
     } finally {
       await over(getAdapter(), plan.recipe.scope.cells);

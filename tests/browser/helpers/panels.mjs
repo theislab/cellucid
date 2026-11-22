@@ -91,31 +91,64 @@ export function openDataMapping(page) {
  * counter of `panel-header-controls.spec.mjs`) could still receive it, and
  * macOS WebKit delivers it, counting a toggle no control had caused.
  *
+ * A section's open state is the layout domain's: one opened while a dataset
+ * opens is either in the state the dataset's history starts from or a step of
+ * it ("Opened Visualization"), by which comes first, which is the engine's
+ * timing (and one opened while the history's first state is read can be
+ * neither, then a change made outside it). So the sections open as a person
+ * opens them, once no opening is under way: startup has ended (its dataset
+ * and that dataset's starting view included, `data-startup-phase`), no
+ * dataset a person chose is opening (the Dataset box is busy), and the history
+ * of the dataset shown has begun (`app/history/dataset-history.js`), checked
+ * in the task that opens them. Every engine then records the same history.
+ * An opening the spec holds (a request it lets go later) or one that waits on
+ * the person (a sign-in) ends only once they answer, so the panels open at
+ * once, while it is under way, and are part of the state its history starts
+ * from; while it waits on the person the Session panel's sections are left as
+ * they are: Cellucid is still starting and their headers do not open.
+ *
  * @param {import('@playwright/test').Page} page
- * @param {{sessionSections?: boolean}} [options]
+ * @param {{opening?: 'ended'|'held'|'waits-on-person'}} [options] - `opening`: the
+ *   opening under way, if any: to be waited for (`ended`), held by the spec
+ *   (`held`), or waiting on the person (`waits-on-person`)
  */
-export async function openCollapsedPanels(page, { sessionSections = true } = {}) {
+export async function openCollapsedPanels(page, { opening = 'ended' } = {}) {
+  if (!OPENINGS.includes(opening)) throw new RangeError(`An opening is ${OPENINGS.join(', ')}, not ${opening}.`);
   await openPhoneSheet(page);
-  // The Session panel's own collapsed sections too, once its controls are
-  // ready: while the opening waits on the person (a sign-in), Cellucid is
-  // still starting and its headers do not open (`sessionSections: false`).
-  if (sessionSections) {
+  if (opening !== 'waits-on-person') {
     await openReadingSection(page);
     await openDataMapping(page);
   }
-  await page.evaluate(ids => Promise.all(ids.map(id => {
-    const section = document.getElementById(id);
-    if (!(section instanceof HTMLDetailsElement)) {
-      throw new Error(`#${id} is not a panel`);
-    }
-    if (section.open) return null;
-    const toggled = new Promise(resolve => {
-      section.addEventListener('toggle', resolve, { once: true });
-    });
-    section.open = true;
-    return toggled;
-  })), COLLAPSED_BY_DEFAULT);
+  await page.evaluate(async ([ids, waitForOpening]) => {
+    const opening = () => {
+      if (document.documentElement.dataset.startupPhase !== 'ready') return true;
+      if (document.getElementById('dataset-info')?.getAttribute('aria-busy') === 'true') return true;
+      const history = window._cellucidHistories?.current() ?? null;
+      return history !== null && history.active === null;
+    };
+    while (waitForOpening && opening()) await new Promise(resolve => requestAnimationFrame(resolve));
+    await Promise.all(ids.map(id => {
+      const section = document.getElementById(id);
+      if (!(section instanceof HTMLDetailsElement)) {
+        throw new Error(`#${id} is not a panel`);
+      }
+      if (section.open) return null;
+      const toggled = new Promise(resolve => {
+        section.addEventListener('toggle', resolve, { once: true });
+      });
+      section.open = true;
+      return toggled;
+    }));
+    // Each section opened is a step of the history, drawn as a row of the History panel a frame after it is
+    // recorded; the row moves every panel below it, so the helper ends once it is drawn (as `whenRecorded`, then
+    // `whenActionsShown`'s two frames, `dataset-ready.mjs`): a click right after would land on a moving panel.
+    await window._cellucidHistories?.current()?.idle();
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  }, [COLLAPSED_BY_DEFAULT, opening === 'ended']);
 }
+
+/** How a spec stands to a dataset's opening under way when it opens the panels (`openCollapsedPanels`). */
+const OPENINGS = Object.freeze(['ended', 'held', 'waits-on-person']);
 
 /**
  * On a phone the panel starts as its peek bar (the plot comes first); a

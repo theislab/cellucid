@@ -21,6 +21,7 @@ import test from 'node:test';
 import { initVelocityOverlayControls } from '../assets/js/app/ui/modules/velocity-overlay-controls.js';
 import { SETTING_CONTROL_DOMAINS, createUiControlSerializer } from '../assets/js/app/state-serializer/ui-controls.js';
 import { representationName } from '../assets/js/data/representation-names.js';
+import { setControlAvailability } from '../assets/js/app/utils/control-availability.js';
 
 // domKey → [element id, value, min, max, step], as index.html has them.
 const SLIDERS = Object.freeze({
@@ -185,6 +186,23 @@ test('Particle density, applied on release only, reaches the viewer from setting
     saved['velocity-density'] = { ...saved['velocity-density'], value: '25' };
     serializer.restoreUIControls(saved);
     assert.deepEqual(applied, [['particleCount', 25_000]]);
+  } finally {
+    tearDown();
+  }
+});
+
+test('a setting its owner turned off is refused with the reason the owner gave, never a guess', () => {
+  const { dom, applied, serializer, tearDown } = setUp();
+  try {
+    setControlAvailability(dom.velocityOpacityInput, 'the vector field is loading; try again once it has loaded');
+    assert.throws(
+      () => serializer.setSetting('velocity-opacity', 90),
+      { name: 'RangeError', message: /cannot be changed now: the vector field is loading; try again once it has loaded$/ },
+    );
+    // Off by the markup alone (an owner not started yet): no owner gave a reason.
+    dom.velocityGlowInput.disabled = true;
+    assert.throws(() => serializer.setSetting('velocity-glow', 0.5), { message: /cannot be changed now: it is not ready yet$/ });
+    assert.deepEqual(applied, []);
   } finally {
     tearDown();
   }

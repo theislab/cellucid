@@ -19,7 +19,7 @@
  */
 
 import { ANNOTATION_PAUSED_HERE, annotationDatasetIdOf } from '../../../community-annotations/runtime-context.js';
-import { setControlAvailability } from '../../core/control-availability.js';
+import { setControlAvailability } from '../../../utils/control-availability.js';
 import { annotationFieldKey } from '../../../community-annotations/field-names.js';
 import {
   getAnnotationRepoForDataset,
@@ -35,7 +35,7 @@ import {
   el,
 } from './dom.js';
 import { toCleanString } from '../../../../utils/clean-string.js';
-import { createDomId } from '../../components/dom-id.js';
+import { createDomId } from '../../../utils/dom-id.js';
 import {
   createButton,
   createDisclosure,
@@ -54,7 +54,7 @@ import {
 } from './consensus-math.js';
 import { createVisibilityGatedRender } from '../../core/visibility-gate.js';
 import { pendingDetail, pendingLine } from './published-baseline.js';
-import { PLACES } from '../../place-names.js';
+import { PLACES } from '../../../../words/place-names.js';
 import { getUrlAnnotationRepo } from '../../../url-state.js';
 import { parseCanonicalGitHubRepositoryReference } from '../../../community-annotations/github-reference.js';
 import { isAbortSignal, onAbort } from '../../../../utils/abort.js';
@@ -65,7 +65,7 @@ import {
   defaultConsensusColumnKey,
   repositoryConsensusSettings,
 } from './consensus-column.js';
-import { openADatasetTo } from '../../no-dataset.js';
+import { openADatasetTo } from '../../../../words/no-dataset.js';
 import { copyText } from '../../../utils/clipboard.js';
 import { realmHosts } from '../../../../formats/io/hosts.js';
 

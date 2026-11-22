@@ -90,7 +90,7 @@ test('every static info button opens a registry tip, with no inline copy', () =>
       live.push(liveId);
     }
   }
-  assert.deepEqual(live.sort(), ['highlight-tool-hint', 'hp-antialias-status', 'hp-performance-status']);
+  assert.deepEqual(live.sort(), ['empty-view-notes', 'highlight-tool-hint', 'hp-antialias-status', 'hp-performance-status']);
   assert.doesNotMatch(indexHtml, /info-tooltip-content|info-step/, 'tip text lives in the registry only');
 });
 
@@ -194,6 +194,7 @@ const PINNED_LINKS = [
   'f_highlighting_selection/03_highlight_ui#create-categorical-turn-pages-into-a-real-obs-column',
   'f_highlighting_selection/03_highlight_ui#highlight-pages-tabs-alternative-workspaces',
   'h_analysis/02_analysis_ui_overview#page-selection-ui-compare-pages',
+  'h_analysis/02_analysis_ui_overview#running-canceling-and-running-again',
   'h_analysis/03_analysis_mode_quick_insights#what-quick-mode-is-for-and-what-it-is-not',
   'h_analysis/04_analysis_mode_detailed_analysis#choosing-the-right-plot-type',
   'h_analysis/04_analysis_mode_detailed_analysis#what-detailed-mode-is-for',

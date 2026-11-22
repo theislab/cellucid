@@ -1,4 +1,4 @@
-// One rule for work in progress (notification-center.js, NOTICE_AFTER_MS): a
+// One rule for work in progress (utils/notices.js, NOTICE_AFTER_MS): a
 // loading or progress card appears only once its work has run that long;
 // work that ends sooner ends without a card, and without a success card
 // unless its publisher announces an outcome the person asked for. A failure
@@ -8,7 +8,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
-import { NOTICE_AFTER_MS, NotificationCenter } from '../assets/js/app/notification-center.js';
+import { NOTICE_AFTER_MS } from '../assets/js/utils/notices.js';
+import { NotificationCenter } from '../assets/js/app/notification-center.js';
 
 class FakeElement {
   constructor() {
@@ -74,13 +75,16 @@ function createCenter(t) {
   return { center, advance };
 }
 
+/** Whether the card `id` is on screen: a card of work in progress is held back (hidden) until its work has run NOTICE_AFTER_MS. */
+const onScreen = (center, id) => center.notifications.get(id)?.element.hidden === false;
+
 test('work that ends before it has run NOTICE_AFTER_MS ends without a card', t => {
   const { center, advance } = createCenter(t);
   assert.equal(NOTICE_AFTER_MS, 1000);
   const id = center.loading('Reading field cell_type', { category: 'data' });
-  assert.equal(center.isShown(id), false);
+  assert.equal(onScreen(center, id), false);
   advance(NOTICE_AFTER_MS - 1);
-  assert.equal(center.isShown(id), false);
+  assert.equal(onScreen(center, id), false);
   center.complete(id, 'Loaded field cell_type');
   assert.equal(center.hasNotification(id), false, 'no success card follows a card never shown');
 
@@ -94,7 +98,7 @@ test('work that runs longer is shown, and its success card follows', t => {
   const { center, advance } = createCenter(t);
   const id = center.progress('Reading genes', 10, { category: 'data' });
   advance(NOTICE_AFTER_MS);
-  assert.equal(center.isShown(id), true);
+  assert.equal(onScreen(center, id), true);
   center.complete(id, 'Genes read');
   assert.equal(center.hasNotification(id), true);
   assert.equal(center.notifications.get(id).options.type, 'success');
@@ -104,12 +108,12 @@ test('a failure is always shown, and an announced outcome too', t => {
   const { center } = createCenter(t);
   const failed = center.loading('Reading genes', { category: 'data' });
   center.fail(failed, 'Cellucid could not read genes: HTTP 503');
-  assert.equal(center.isShown(failed), true);
+  assert.equal(onScreen(center, failed), true);
   assert.equal(center.notifications.get(failed).options.type, 'error');
 
   const saved = center.progress('Exporting cells…', 0, { category: 'download' });
   center.complete(saved, 'Exported cells: cells.csv', { announce: true });
-  assert.equal(center.isShown(saved), true);
+  assert.equal(onScreen(center, saved), true);
   assert.equal(center.notifications.get(saved).options.type, 'success');
   assert.equal('announce' in center.notifications.get(saved).options, false);
   assert.throws(() => center.info('x', { announce: true }), /announce/);
@@ -129,7 +133,7 @@ test('a publisher that has already waited shows its card at once', t => {
   const { center } = createCenter(t);
   const id = center.progress('Differential expression…', 0, { category: 'analysis' });
   center.reveal(id);
-  assert.equal(center.isShown(id), true);
+  assert.equal(onScreen(center, id), true);
 });
 
 test('every publisher of progress waits the same, and none keeps a threshold of its own', () => {

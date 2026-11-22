@@ -15,6 +15,7 @@ import { openDatasetStore } from '../assets/js/data/anndata/open.js';
 
 import { corpusFolder } from './helpers/zarr-corpus.mjs';
 import { array, group, zarrEntries } from './helpers/anndata-store.mjs';
+import { virtualTime } from './helpers/virtual-time.mjs';
 
 /** A folder whose every file read is recorded (path, start, end). */
 function recordedFolder(files) {
@@ -355,13 +356,16 @@ test('a kept copy\'s chunks are read as many at once as hold the bound between t
   let inFlight = 0;
   let readsInFlight = 0;
   const seen = { bytes: 0, reads: 0 };
+  // Each read answers a millisecond later on a virtual clock: every read the
+  // bound lets start has started before the first answers.
+  const clock = virtualTime();
   const blob = {
     async read(offset, length) {
       inFlight += length;
       readsInFlight++;
       seen.bytes = Math.max(seen.bytes, inFlight);
       seen.reads = Math.max(seen.reads, readsInFlight);
-      await new Promise(resolve => setTimeout(resolve, 1));
+      await clock.sleep(1);
       inFlight -= length;
       readsInFlight--;
       return new Uint8Array(length);

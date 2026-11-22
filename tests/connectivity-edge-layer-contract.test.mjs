@@ -422,8 +422,7 @@ test('a new graph shows the default K, and a pane draws on its first frame witho
   const fake = setup({ edgeCount: 3000 });
   const { layer } = fake;
   assert.equal(CONNECTIVITY_DEFAULT_VISIBLE_TARGET, 250_000);
-  assert.equal(layer.getVisibleTarget(), 3000, 'min(edges, the default)');
-  // Never refreshed: the first draw selects.
+  // Never refreshed: the first draw selects min(edges, the default).
   assert.equal(layer.draw('live', FRAME), 3000);
   layer.addView('snap_1');
   assert.equal(layer.draw('snap_1', FRAME), 3000);

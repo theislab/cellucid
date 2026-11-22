@@ -1,7 +1,9 @@
 /**
  * The first-class matrix: whatever a stored column, embedding or graph can
- * do, a computed one can do too. One page, one fixture that stores a twin of
- * each structure Compute writes; each walk of the matrix
+ * do, a computed one can do too. A page a fixture, each fixture storing a
+ * twin of each structure its rows hold (the latent-space methods' on one,
+ * the Prepare methods' on the counts, a gene selection of `raw.var` on a
+ * raw-mapped file); each walk of the matrix
  * (`helpers/compute-first-class.mjs`) is done on the stored twin and on the
  * computed one, through the same actions, and must answer the same thing.
  * What each walk answers is made so that it does not depend on the values
@@ -16,9 +18,6 @@
  * holds the stored one (the app's own reading of it, and anndata's where
  * this machine has it), and cellucid-python applies the saved session onto
  * the file a person picked, which then holds it too.
- *
- * A walk marked `waits` is skipped by name, so the report of a run lists
- * what is still owed and by which package.
  */
 import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -34,9 +33,13 @@ import { chooseFiles } from './helpers/file-input.mjs';
 import { openCollapsedPanels, openSessionSectionsOnLoad } from './helpers/panels.mjs';
 import { waitForPageAtRest, whenActionsDone } from './helpers/dataset-ready.mjs';
 import { decodePng } from './helpers/png-pixels.mjs';
-import { FIRST_CLASS_CELLS, FIRST_CLASS_FIXTURE, FIRST_CLASS_MATRIX, FIRST_CLASS_RUNS } from './helpers/compute-first-class.mjs';
+import {
+  FIRST_CLASS_FIXTURE, FIRST_CLASS_FIXTURES, FIRST_CLASS_MATRIX, FIRST_CLASS_RUNS, PREPARE_FIXTURE, PREPARE_RUNS, RAW_FIXTURE,
+} from './helpers/compute-first-class.mjs';
 
-const FIXTURE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', FIRST_CLASS_FIXTURE);
+const fixturePath = name => path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', name);
+/** The rows of the latent-space methods' fixture: its test holds walks of its own (`undo`, `reread`). */
+const LATENT_ROWS = FIRST_CLASS_MATRIX.filter(row => row.fixture === FIRST_CLASS_FIXTURE);
 const START_URL = `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=compute-first-class`;
 
 /** Dispatch an action in the page: its outcome, or `{refused: code}` when it is refused. */
@@ -59,10 +62,300 @@ const CATEGORICAL = ['cell_type', 'batch'];
 const FILE_FIELDS = CATEGORICAL;
 
 /** The computed clustering of the matrix: the column the walks compute other clusters under and remove. */
-const COMPUTED_LABELS = FIRST_CLASS_MATRIX.find(row => row.structure === 'obs.labels').computed.key;
+const COMPUTED_LABELS = LATENT_ROWS.find(row => row.structure === 'obs.labels').computed.key;
+
+/** The step the history shows now. */
+const headStep = page => page.evaluate(() => window._cellucidHistories.current().active.headId);
+
+/** Undo until the history shows `step` again: what a walk did is taken back, whatever steps it took. */
+async function undoTo(page, step) {
+  for (let undone = 0; (await headStep(page)) !== step; undone++) {
+    expect(undone, `a walk takes back its own steps, and the history is back at ${step}`).toBeLessThan(20);
+    expect((await act(page, 'history.undo')).refused, 'undo').toBeUndefined();
+  }
+  await whenActionsDone(page);
+}
+
+/** Whether `name` (`slot/key`) is an element of a computed result. */
+const computedHere = async (page, name) => (await act(page, 'compute.list')).results.some(each => each.keys.includes(name));
+
+/** The cells of each category of `key` the view shows. */
+const visibleOf = async (page, key) => (await act(page, 'field.categories', { field: field(key) })).categories.map(category => category.visible);
+
+/** The data mapping's group `group` set to `key` and read back, then put back as it was: whether it took it. */
+async function mappedAs(page, group, param, key) {
+  const before = await page.evaluate(name => window._cellucidState.getDataMapping()[name], group);
+  const mapped = await act(page, 'mapping.set', { [param]: key });
+  const now = await page.evaluate(name => window._cellucidState.getDataMapping()[name], group);
+  if (mapped.refused === undefined && before !== key) await act(page, 'history.undo');
+  return { refused: mapped.refused ?? null, mapped: mapped.refused === undefined ? now === key : null };
+}
 
 /** Each walk: what it answers of one element, in a form that is the same for a stored and a computed twin. */
 const WALKS = {
+  async 'listed-continuous'(page, { key }) {
+    const { fields } = await act(page, 'fields.list', { kind: 'continuous' });
+    const listed = fields.find(each => each.key === key);
+    return { listed: listed !== undefined, kind: listed?.kind };
+  },
+  // Colored by it: the field the view in focus is colored by, as continuous.
+  async 'color-continuous'(page, { key }) {
+    const colored = await act(page, 'color.by', { field: field(key) });
+    await whenActionsDone(page);
+    const active = await page.evaluate(() => {
+      const shown = window._cellucidState.getActiveField();
+      return { key: shown?.key ?? null, kind: shown?.kind ?? null };
+    });
+    return { refused: colored.refused ?? null, colored: active.key === key, kind: active.kind };
+  },
+  async summarized(page, { key }) {
+    const summary = await act(page, 'field.summary', { field: field(key), by: field('sample') });
+    return { refused: summary.refused ?? null, counted: (summary.groups ?? []).reduce((sum, group) => sum + group.cells, summary.empty ?? 0) };
+  },
+  'mapped-genes': (page, { key }) => mappedAs(page, 'highlyVariable', 'highly_variable', key),
+  'mapped-latent': (page, { key }) => mappedAs(page, 'latent', 'latent', key),
+  async neighbors(page, { key }) {
+    const made = await act(page, 'compute.neighbors', { use_rep: key, key_added: `read_${key}` });
+    const answer = { refused: made.refused ?? null, cells: made.cells };
+    if (made.refused === undefined) await act(page, 'history.undo');
+    return answer;
+  },
+  // The record of a decomposition as the reader reads it: as many variances as shares of it, each share a fraction.
+  async decomposition(page, { key }) {
+    return page.evaluate(async name => {
+      const { getDataSourceManager } = await import('/assets/js/data/data-source-manager.js');
+      const manager = getDataSourceManager();
+      const adapter = manager.getSource(manager.getCurrentSourceType()).getAnnDataSource(manager.getCurrentDatasetId()).getAdapter();
+      const said = await adapter.readUns([name]);
+      const variance = said?.variance === undefined ? [] : Array.from(said.variance);
+      const ratio = said?.variance_ratio === undefined ? [] : Array.from(said.variance_ratio);
+      return { read: said !== null && typeof said === 'object', components: variance.length, shares: ratio.length === variance.length && ratio.every(share => share >= 0 && share <= 1) };
+    }, key);
+  },
+  // A visible range from its least value to the first group's median: some cells in, some out, whatever the values.
+  async 'range-filter'(page, { key }) {
+    const colored = await act(page, 'color.by', { field: field(key) });
+    await whenActionsDone(page);
+    const shown = async () => (await visibleOf(page, 'sample')).reduce((sum, cells) => sum + cells, 0);
+    const all = await shown();
+    const { groups } = await act(page, 'field.summary', { field: field(key), by: field('sample') });
+    const [min, max] = [Math.min(...groups.map(group => group.min)), groups[0].median];
+    const within = await act(page, 'field.summary', { field: field(key), by: field('sample'), within: { field: field(key), min, max } });
+    const ranged = await act(page, 'filter.continuous.range', { field: field(key), min, max });
+    await whenActionsDone(page);
+    const inRange = await shown();
+    const reset = await act(page, 'filter.continuous.reset', { field: field(key) });
+    await whenActionsDone(page);
+    return {
+      refused: colored.refused ?? within.refused ?? ranged.refused ?? reset.refused ?? null,
+      some: inRange > 0 && inRange < all, asSummarized: inRange === within.within?.cells, back: (await shown()) === all,
+    };
+  },
+  // A page made from its value with the fewest cells (the flagged ones), then taken back.
+  async 'highlight-page'(page, { key }) {
+    const head = await headStep(page);
+    const value = (await act(page, 'field.categories', { field: field(key) })).categories.filter(each => each.cells > 0).sort((a, b) => a.cells - b.cells)[0];
+    const name = `Flags of ${key}`;
+    try {
+      const made = await act(page, 'highlight.category', { field: field(key), categories: [value.label], page: name });
+      const onPage = await page.evaluate(named => window._cellucidState.getHighlightPages().find(each => each.name === named)
+        ?.highlightedGroups.reduce((sum, group) => sum + group.cellCount, 0) ?? null, name);
+      return { refused: made.refused ?? null, made: made.page === name, holds: onPage === value.cells, counted: made.cells === value.cells };
+    } finally {
+      await undoTo(page, head);
+    }
+  },
+  // Marker genes on the genes it marks, mapped as the highly variable genes. Asked of the computed twin alone (no
+  // computation replaces a column of the file): another selection under its key makes the run out of date, and
+  // Undo of that makes it up to date again.
+  async 'markers-genes'(page, { slot, key }) {
+    const head = await headStep(page);
+    try {
+      const mapped = await act(page, 'mapping.set', { highly_variable: key });
+      await act(page, 'analysis.open', { analysis: 'markers' });
+      const set = await act(page, 'analysis.markers.set', { options: { groupBy: 'sample', onlyGenes: 'hvg' } });
+      const ran = await act(page, 'analysis.run', { analysis: 'markers' });
+      const run = await headStep(page);
+      // Every row of its table: asked once for how many there are.
+      const rows = (await act(page, 'analysis.result', { analysis: 'markers', top: 1 })).total_rows;
+      const result = await act(page, 'analysis.result', { analysis: 'markers', top: Math.max(rows ?? 1, 1) });
+      const marked = new Set(await page.evaluate(async column => {
+        const { getDataSourceManager } = await import('/assets/js/data/data-source-manager.js');
+        const manager = getDataSourceManager();
+        const adapter = manager.getSource(manager.getCurrentSourceType()).getAnnDataSource(manager.getCurrentDatasetId()).getAdapter();
+        return adapter.getMarkedGenes('var', column);
+      }, key));
+      const gene = result.columns?.indexOf('gene') ?? -1;
+      const outOfDate = async () => (await act(page, 'history.stale')).stale.some(entry => entry.step === run);
+      const flagged = await outOfDate();
+      if (await computedHere(page, `${slot}/${key}`)) {
+        const selection = PREPARE_RUNS.find(each => each.type === 'compute.highly-variable-genes');
+        const again = await act(page, selection.type, { ...selection.params, n_top_genes: selection.params.n_top_genes / 2 });
+        expect(again.refused, 'another selection is computed').toBeUndefined();
+        expect(again.arrays.map(array => `${array.slot}/${array.key}`), 'it is under the key').toContain(`${slot}/${key}`);
+        expect(await outOfDate(), `Marker genes on the genes ${key} marks are out of date once another selection is under the key`).toBe(true);
+        await act(page, 'history.undo');
+        expect(await outOfDate(), `Marker genes on the genes ${key} marks are up to date once that is undone`).toBe(false);
+      }
+      return {
+        refused: mapped.refused ?? set.refused ?? ran.refused ?? result.refused ?? null, columns: result.columns,
+        onlyMarked: gene >= 0 && result.rows.length > 0 && result.rows.every(row => marked.has(row[gene])), stale: result.stale, flagged,
+      };
+    } finally {
+      await act(page, 'analysis.close');
+      await undoTo(page, head);
+    }
+  },
+  // The plot of the diagnostic that draws the element, as the diagnostic's builder draws it from what this dataset
+  // reads of it; for the computed twin also what its Computed details draw (`compute.diagnostic`), which must be
+  // the same plot. Answered by what it draws, not by the values.
+  async diagnostic(page, element, row) {
+    const drawn = await page.evaluate(async ({ slot, key, structure }) => {
+      const { diagnosticOf, diagnosticsOf } = await import('/assets/js/app/compute/diagnostics.js');
+      const { METHODS, resultMethodOf } = await import('/assets/js/app/compute/methods/index.js');
+      const { keysAt } = await import('/assets/js/app/compute/methods/define-method.js');
+      const { specOfRead } = await import('/assets/js/data/kept/computed-format.js');
+      const { getDataSourceManager } = await import('/assets/js/data/data-source-manager.js');
+      const manager = getDataSourceManager();
+      const adapter = manager.getSource(manager.getCurrentSourceType()).getAnnDataSource(manager.getCurrentDatasetId()).getAdapter();
+      const results = window._cellucidComputed.value().results;
+      const mounted = results.find(result => result.elements.some(each => each.slot === slot && each.key === key)) ?? null;
+      const method = mounted === null ? METHODS.find(each => each.outputs.some(output => output.structure === structure)) : resultMethodOf(mounted.method);
+      const role = method.outputs.find(output => output.structure === structure).role;
+      // The file's element: no result holds it. Its parameters are the method's defaults with the options the
+      // file's own record of the method states (scanpy's `uns['hvg']`: the flavour); its other elements are under
+      // the method's usual keys, scanpy's.
+      const stored = async () => {
+        const defaults = method.options.defaults();
+        const usual = keysAt(method, { params: defaults }).superset;
+        const record = method.outputs.find(output => output.structure.startsWith('uns.'));
+        const said = record === undefined ? null : await adapter.readUns([record.role === role ? key : usual[record.role]]);
+        const stated = Object.entries(said ?? {}).filter(([option]) => method.options.keys.includes(option));
+        return { id: null, method: method.id, recipe: { keys: { ...usual, [role]: key }, params: { ...defaults, ...Object.fromEntries(stated) }, inputs: [] }, summary: null };
+      };
+      const result = mounted ?? await stored();
+      // The diagnostic that reads the element: by the roles it declares, or (`ranked`) as the selection its recipe ranks genes by.
+      const ranked = method.ranked === null ? null : method.ranked(result.recipe.params);
+      const readsRole = each => each.reads.elements.includes(role) || (each.reads.ranked && [ranked.flag, ...ranked.by].includes(role));
+      const diagnostic = diagnosticsOf(method, result.recipe.params).find(readsRole);
+      /** One element of the result as this dataset reads it: a record by `readUns`, a column of the genes by the computed store. */
+      const read = async which => {
+        const at = method.outputs.find(output => output.role === which);
+        const name = result.recipe.keys[which];
+        if (at.structure.startsWith('uns.')) return { value: await adapter.readUns([name]) };
+        // A column of the genes the file stores, as the reader reads it in the form the computed store hands a
+        // computed one (the diagnostics of a stored element read no other slot).
+        if (mounted === null) return { slot, key: name, modality: null, role: which, column: await adapter.readVarColumn(slot, name) };
+        const element = mounted.elements.find(each => each.key === name && each.slot.endsWith(at.structure.split('.')[0]));
+        return specOfRead({ slot: element.slot, key: name, modality: null, role: which }, await adapter.computedRead(mounted.id, { slot: element.slot, key: name, modality: null }));
+      };
+      const geneNames = () => adapter.geneNamesOf(slot.startsWith('raw.') ? 'raw' : 'var');
+      // Drawn as the Computed details draw a result, from the element reads this dataset gives.
+      const built = await diagnosticOf(result, diagnostic, { made: true, read, geneNames, results, choice: {}, method });
+      const name = mounted === null ? null : `${slot}/${key}`;
+      const shown = mounted === null ? null : await window._cellucidCompute.diagnostic(
+        (await window._cellucidActions.dispatch('compute.list', {})).outcome.results.find(each => each.keys.includes(name)).result, diagnostic.id,
+      );
+      // What a plot draws, in plain numbers: its type, each page's name and points, and the table.
+      const plain = plot => (plot === null ? null : {
+        plotType: plot.plot.plotType,
+        pages: plot.plot.pageData.map(page => ({
+          name: page.pageName, categories: page.categories ?? null, heights: page.heights === undefined ? null : Array.from(page.heights),
+          line: page.line === undefined ? null : Array.from(page.line.values), names: page.pointNames ?? null,
+          x: page.xValues === undefined ? null : Array.from(page.xValues), y: page.yValues === undefined ? null : Array.from(page.yValues),
+        })),
+        table: plot.table,
+      });
+      const marked = slot === 'var' ? await adapter.getMarkedGenes('var', key) : null;
+      return { built: plain(built), shown: plain(shown), marked, genes: (await geneNames()).length };
+    }, { ...element, structure: row.structure });
+    if (drawn.shown !== null) expect(drawn.shown, `${row.structure} › diagnostic: the Computed details draw what the builder draws from it`).toEqual(drawn.built);
+    const { built, marked, genes } = drawn;
+    if (built.plotType === 'barplot') {
+      const [bars] = built.pages;
+      return {
+        plotType: built.plotType, bars: bars.categories.length > 0 && bars.categories.length === built.table.rows.length,
+        shares: bars.heights.every(share => share >= 0 && share <= 1),
+        // The cumulative share, component by component: each the one before it and its own share.
+        cumulative: bars.line.every((sum, at) => sum === (at === 0 ? bars.heights[0] : bars.line[at - 1] + bars.heights[at])), columns: built.table.columns,
+      };
+    }
+    const markedSet = new Set(marked);
+    // The table names the flag's column by the element's own key (`highly_variable_2` for the computed twin).
+    const flagAt = built.table.columns.indexOf(element.key);
+    return {
+      plotType: built.plotType, pages: built.pages.map(page => page.name),
+      apart: built.pages.every(page => page.names.every(gene => markedSet.has(gene) === (page.name === 'Selected'))),
+      everyGene: built.table.rows.length === genes && new Set(built.table.rows.map(each => each[0])).size === genes,
+      selected: built.table.rows.filter(each => each[flagAt] === 'true').length === markedSet.size,
+    };
+  },
+  // A candidate of the mapped gene axis's highly variable genes, on a dataset whose expression is mapped to raw.
+  async candidate(page, { key }) {
+    const listed = await page.evaluate(async name => {
+      const { highlyVariableCandidates } = await import('/assets/js/data/data-mapping.js');
+      const candidates = window._cellucidState.getMappingCandidates();
+      return { raw: window._cellucidState.getDataMapping().expression === 'raw', candidate: highlyVariableCandidates(candidates.raw.var.columns).includes(name) };
+    }, key);
+    return { ...listed, ...(await mappedAs(page, 'highlyVariable', 'highly_variable', key)) };
+  },
+  // Mapped as the latent space, the outlier filter of the samples at the 90th percentile, then at 1.
+  async 'latent-outliers'(page, { key }) {
+    const head = await headStep(page);
+    try {
+      const mapped = await act(page, 'mapping.set', { latent: key });
+      const colored = await act(page, 'color.by', { field: field('sample') });
+      await whenActionsDone(page);
+      const all = await visibleOf(page, 'sample');
+      const hid = await act(page, 'filter.outlier', { field: field('sample'), threshold: 0.9 });
+      await whenActionsDone(page);
+      const kept = await visibleOf(page, 'sample');
+      const shown = await act(page, 'filter.outlier', { field: field('sample'), threshold: 1 });
+      await whenActionsDone(page);
+      return {
+        refused: mapped.refused ?? colored.refused ?? hid.refused ?? shown.refused ?? null,
+        hidden: kept.map((cells, at) => all[at] - cells), back: JSON.stringify(await visibleOf(page, 'sample')) === JSON.stringify(all),
+      };
+    } finally {
+      await undoTo(page, head);
+    }
+  },
+  // Its first two columns enabled from Data mapping (where they are not yet), and shown in a view.
+  async layout(page, { key }) {
+    const head = await headStep(page);
+    const ref = { key, columns: [0, 1] };
+    try {
+      const offered = (await act(page, 'dataset.summary', {})).embeddings.find(each => each.key === key && JSON.stringify(each.columns) === '[0,1]');
+      const enabled = await page.evaluate(async layout => {
+        const { compareEmbeddingRefs } = await import('/assets/js/data/data-mapping.js');
+        const { embeddings } = window._cellucidState.getDataMapping();
+        if (embeddings.enabled.some(each => compareEmbeddingRefs(each, layout) === 0)) return null;
+        return { enabled: [...embeddings.enabled, layout].sort(compareEmbeddingRefs), defaults: embeddings.defaults };
+      }, ref);
+      const mapped = enabled === null ? {} : await act(page, 'mapping.set', { embeddings: enabled });
+      const shown = await WALKS.shown(page, { key });
+      return { offered: offered?.usable === true, refused: mapped.refused ?? shown.refused, placed: shown.placed };
+    } finally {
+      await undoTo(page, head);
+    }
+  },
+  // Saved again from this page: what the copy holds under the key, as `anndata` compares it. A result whose
+  // values are not in this browser (a session of recipes) is made first, as the copy's plan says to (Computed ›
+  // Make): a copy writes no recipe.
+  async saved(page, element) {
+    let copy = savedOf.get(page);
+    if (copy === undefined) {
+      await page.evaluate(async () => {
+        for (const result of window._cellucidComputed.value().results) {
+          if (window._cellucidComputed.statusOf(result.id)?.made !== true) await window._cellucidCompute.make(result.id);
+        }
+      });
+      await whenActionsDone(page);
+      copy = await saveAnnDataCopy(page, page.context().browser().browserType().name());
+      savedOf.set(page, copy);
+    }
+    return held((await copyElements(page, copy, [copyPath(element)]))[0]);
+  },
   async listed(page, { key }) {
     const { fields } = await act(page, 'fields.list', { kind: 'categorical' });
     const listed = fields.find(each => each.key === key);
@@ -362,8 +655,14 @@ async function settingKept(page, { key }, { analysis, mode, set, change, shows, 
   return { refused: refusals.length === 0 ? null : refusals.join('; '), chosen: chosen.includes(JSON.stringify(key)), changed: Object.keys(kept).filter(when => kept[when] !== chosen) };
 }
 
-/** The walk a reopened session is asked of an element, by where the element is: is it there, as a stored one is. */
-const REOPENED_WALK = Object.freeze({ obs: 'listed', obsm: 'enabled', obsp: 'mapped' });
+/** The walk a reopened session is asked of an element, by its structure: is it there, as a stored one is. */
+const REOPENED_WALK = Object.freeze({
+  'obs.labels': 'listed', 'obsm.embedding': 'enabled', 'obsp.connectivities': 'mapped', 'obsp.distances': 'mapped',
+  'obs.numbers': 'listed-continuous', 'obs.counts': 'listed-continuous', 'obs.flags': 'listed',
+  'var.numbers': 'mapped-genes', 'var.selection': 'mapped-genes', 'var.flags': 'mapped-genes', 'obsm.latent': 'mapped-latent',
+  // Loadings are read by no list of the page: the dataset reopened is saved again, and its copy holds them.
+  'varm.loadings': 'saved',
+});
 
 /** What anndata reads of each element named, and of the same elements once cellucid-python applied a session onto the picked file. */
 const READ_BY_ANNDATA = String.raw`
@@ -375,39 +674,178 @@ case = json.load(sys.stdin)
 def about(adata, slot, key):
     if slot == "obs":
         return {"kind": str(adata.obs[key].dtype), "shape": [int(adata.obs[key].shape[0])]}
-    if slot == "obsm":
-        return {"kind": "array", "shape": [int(n) for n in adata.obsm[key].shape]}
+    if slot in ("var", "raw.var"):
+        frame = adata.var if slot == "var" else adata.raw.var
+        return {"kind": str(frame[key].dtype), "shape": [int(frame[key].shape[0])]}
+    if slot in ("obsm", "varm"):
+        return {"kind": "array", "shape": [int(n) for n in getattr(adata, slot)[key].shape]}
     if slot == "obsp":
         return {"kind": "sparse" if sparse.issparse(adata.obsp[key]) else "dense", "shape": [int(n) for n in adata.obsp[key].shape]}
     return {"kind": type(adata.uns[key]).__name__, "shape": []}
 copy = anndata.read_zarr(zarr.storage.ZipStore(case["copy"], mode="r"))
 picked = anndata.read_h5ad(case["fixture"])
 report = cellucid.read_session(case["session"]).apply(picked, dry_run=False)
+def held(adata, element):
+    # An element the object does not hold is said so, row by row, never as a failure of every row.
+    try:
+        return about(adata, **element)
+    except KeyError:
+        return None
 print(json.dumps({
-    "copy": [[about(copy, **element) for element in pair] for pair in case["pairs"]],
-    "applied": [about(picked, **pair[1]) for pair in case["pairs"]],
+    "copy": [[held(copy, element) for element in pair] for pair in case["pairs"]],
+    "applied": [held(picked, pair[1]) for pair in case["pairs"]],
     "rows": sorted({row.status for row in report.plan.rows if row.kind == "computed"}),
 }))
 `;
 
-async function openFixture(page) {
+/** An element as a copy holds it, whatever the layout of a sparse matrix. */
+const held = element => (element === null ? null : { ...element, encoding: element.encoding.replace(/^cs[rc]_matrix$/, 'sparse') });
+
+/** Where a copy holds an element: the group of its slot (`raw.var` is `raw/var`). */
+const copyPath = ({ slot, key }) => ({ slot: slot.replace('.', '/'), key });
+
+/** The copy each reopened page saved, by page (the walk `saved`). */
+const savedOf = new WeakMap();
+
+async function openFixture(page, file = FIRST_CLASS_FIXTURE) {
   await openSessionSectionsOnLoad(page);
   await page.goto(START_URL, { waitUntil: 'domcontentloaded' });
   await dismissWelcome(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
   await openCollapsedPanels(page);
-  await chooseFiles(page.locator('#user-data-file-input'), FIXTURE);
-  await expect.poll(() => page.evaluate(() => window._cellucidState.pointCount)).toBe(FIRST_CLASS_CELLS);
+  await chooseFiles(page.locator('#user-data-file-input'), fixturePath(file));
+  await expect.poll(() => page.evaluate(() => window._cellucidState.pointCount)).toBe(FIRST_CLASS_FIXTURES[file].cells);
   await whenActionsDone(page);
   await waitForPageAtRest(page);
 }
 
+/**
+ * What the walks of one fixture's rows leave the page for, each made once
+ * when a walk first asks: the history saved through the share action with
+ * every value and as recipes only, each opened in another browser that
+ * computed nothing (`reopened`), and the dataset saved with the state shown,
+ * read by the app and, where this machine has it, by anndata and applied by
+ * cellucid-python (`saved`).
+ */
+function leavingThePage(page, { browser, browserName, testInfo, file, rows }) {
+  const contexts = [];
+  let reopened = null;
+  let saved = null;
+  const shared = async params => {
+    const download = page.waitForEvent('download');
+    // A share that fails leaves no download to wait for: the wait is let go with it.
+    await act(page, 'history.share', params).catch(error => {
+      download.catch(() => {});
+      throw error;
+    });
+    return readFile(await (await download).path());
+  };
+  const reopenedPages = async () => {
+    if (reopened !== null) return reopened;
+    // The results as the state shared names them (a walk before this one may have computed others under their key).
+    const results = (await act(page, 'compute.list')).results.map(result => result.result);
+    const files = {
+      'with its values': await shared({ results: 'include', intermediates: 'include' }),
+      'from its recipe alone': await shared({ results: 'recompute', intermediates: 'recompute' }),
+    };
+    reopened = { files, pages: {} };
+    for (const [how, bytes] of Object.entries(files)) {
+      const context = await browser.newContext();
+      contexts.push(context);
+      const other = await context.newPage();
+      await openFixture(other, file);
+      const chooser = other.waitForEvent('filechooser');
+      await clickLoadSession(other);
+      await (await chooser).setFiles({ name: 'first-class.cellucid-session', mimeType: 'application/octet-stream', buffer: bytes });
+      await expect.poll(async () => (await act(other, 'compute.list')).results.map(result => result.result), how).toEqual(results);
+      await whenActionsDone(other);
+      await waitForPageAtRest(other);
+      reopened.pages[how] = other;
+    }
+    return reopened;
+  };
+  const savedCopy = async () => {
+    if (saved !== null) return saved;
+    const copy = await saveAnnDataCopy(page, browserName);
+    const pairs = rows.map(row => [row.stored, row.computed]);
+    const own = await copyElements(page, copy, pairs.flat().map(copyPath));
+    saved = { own: pairs.map((_, at) => [own[at * 2], own[at * 2 + 1]]), anndata: null };
+    if (PYTHON_SKIP === false) {
+      const copyFile = testInfo.outputPath('first-class.zarr.zip');
+      const session = testInfo.outputPath('first-class.cellucid-session');
+      await writeFile(copyFile, copy);
+      await writeFile(session, (await reopenedPages()).files['with its values']);
+      saved.anndata = python(READ_BY_ANNDATA, { copy: copyFile, session, fixture: fixturePath(file), pairs });
+    } else {
+      testInfo.annotations.push({ type: 'not run', description: `anndata's reading of the copy and cellucid-python's apply: ${PYTHON_SKIP}` });
+    }
+    return saved;
+  };
+  return { reopenedPages, savedCopy, close: async () => { for (const context of contexts) await closeContextWithApplicationRetirement(context); } };
+}
+
+/** One walk of one row: on the stored twin and on the computed one, or, for those that leave the page, there. */
+async function walkOnce(page, row, at, walk, { reopenedPages, savedCopy }) {
+  if (walk.id === 'result') {
+    const result = await act(page, 'compute.result', { result: `${row.computed.slot}/${row.computed.key}` });
+    expect(result.elements.map(element => `${element.slot}/${element.key}`), `${row.structure}: ${walk.says}`).toContain(`${row.computed.slot}/${row.computed.key}`);
+    return;
+  }
+  if (walk.id === 'session') {
+    const ask = REOPENED_WALK[row.structure];
+    for (const [how, other] of Object.entries((await reopenedPages()).pages)) {
+      expect(await WALKS[ask](other, row.computed, row), `${row.structure} › session, ${how}: ${walk.says}`).toEqual(await WALKS[ask](other, row.stored, row));
+    }
+    return;
+  }
+  if (walk.id === 'anndata') {
+    const { own, anndata } = await savedCopy();
+    const [storedOwn, computedOwn] = own[at];
+    expect(computedOwn, `${row.structure} › anndata: the copy holds it`).not.toBeNull();
+    // A computed element is written as its stored twin is.
+    expect(held(computedOwn), `${row.structure} › anndata: ${walk.says}`).toEqual(held(storedOwn));
+    if (anndata !== null) {
+      const [storedRead, computedRead] = anndata.copy[at];
+      expect(computedRead, `${row.structure} › anndata, as anndata reads the copy`).toEqual(storedRead);
+      // cellucid-python applied the saved session onto the picked file: it holds the element as the copy does.
+      expect(anndata.rows, 'every computed element of the session is written').toEqual(['write']);
+      expect(anndata.applied[at], `${row.structure} › anndata, applied by cellucid-python`).toEqual(computedRead);
+    }
+    return;
+  }
+  const stored = await WALKS[walk.id](page, row.stored, row);
+  const computed = await WALKS[walk.id](page, row.computed, row);
+  expect(computed, `${row.structure} › ${walk.id}: ${walk.says}`).toEqual(stored);
+  expect((computed.refused ?? null) !== null, `${row.structure} › ${walk.id}: ${walk.says} (${computed.refused ?? 'answered'})`).toBe(walk.refused === true);
+}
+
+/** Every walk of `rows` (those named in `elsewhere` are held by the test itself). */
+async function walkRows(page, rows, made, leaving, { elsewhere = [] } = {}) {
+  for (const [at, row] of rows.entries()) {
+    const ofSlot = made.filter(name => name.startsWith(`${row.computed.slot}/`)).join(', ');
+    expect(made, `${row.structure}: a run of the fixture makes its computed twin (its slot holds ${ofSlot})`).toContain(`${row.computed.slot}/${row.computed.key}`);
+    for (const walk of row.walks) {
+      if (!elsewhere.includes(walk.id)) await walkOnce(page, row, at, walk, leaving);
+    }
+  }
+}
+
+/** The fixture opened and its computations run: the arrays they wrote, as `slot/key`. */
+async function openAndRun(page, file) {
+  await openFixture(page, file);
+  const made = [];
+  for (const run of FIRST_CLASS_FIXTURES[file].runs) {
+    const outcome = await act(page, run.type, run.params);
+    expect(outcome.refused, `${run.type} runs`).toBeUndefined();
+    made.push(...outcome.arrays.map(array => `${array.slot}/${array.key}`));
+  }
+  await whenActionsDone(page);
+  return made;
+}
+
 test('every structure Compute writes does on a computed element what it does on a stored one', async ({ page, browser, browserName }, testInfo) => {
   test.setTimeout(480_000);
-  await openFixture(page);
-
-  const made = [];
-  for (const run of FIRST_CLASS_RUNS) made.push(...(await act(page, run.type, run.params)).arrays.map(array => `${array.slot}/${array.key}`));
+  const made = await openAndRun(page, FIRST_CLASS_FIXTURE);
   // The fixture's own fields come first in every list, a computed column after them.
   const { fields } = await act(page, 'fields.list', {});
   expect(fields.map(each => each.key)).toEqual([...FILE_FIELDS, 'leiden']);
@@ -428,110 +866,16 @@ test('every structure Compute writes does on a computed element what it does on 
   expect(await listOf()).toEqual({ fields: FILE_FIELDS.filter(key => CATEGORICAL.includes(key)), results: [] });
   for (let step = 0; step < FIRST_CLASS_RUNS.length; step++) await act(page, 'history.redo');
   expect(await listOf()).toEqual(whole);
-  /** The history saved through the share action: the file's bytes. */
-  const shared = async params => {
-    const download = page.waitForEvent('download');
-    await act(page, 'history.share', params);
-    return readFile(await (await download).path());
-  };
-  // The history saved with every value and as recipes only, each opened in another browser that computed nothing.
-  let reopened = null;
-  const contexts = [];
-  const reopenedPages = async () => {
-    if (reopened !== null) return reopened;
-    // The results as the state shared names them (a walk before this one computed other clusters under their key: they joined last).
-    const sharedResults = (await listOf()).results;
-    const files = {
-      'with its values': await shared({ results: 'include', intermediates: 'include' }),
-      'from its recipe alone': await shared({ results: 'recompute', intermediates: 'recompute' }),
-    };
-    reopened = { files, pages: {} };
-    for (const [how, bytes] of Object.entries(files)) {
-      const context = await browser.newContext();
-      contexts.push(context);
-      const other = await context.newPage();
-      await openFixture(other);
-      const chooser = other.waitForEvent('filechooser');
-      await clickLoadSession(other);
-      await (await chooser).setFiles({ name: 'first-class.cellucid-session', mimeType: 'application/octet-stream', buffer: bytes });
-      await expect.poll(async () => (await act(other, 'compute.list')).results.map(result => result.result), how).toEqual(sharedResults);
-      await whenActionsDone(other);
-      await waitForPageAtRest(other);
-      reopened.pages[how] = other;
-    }
-    return reopened;
-  };
-  // The dataset saved with the state shown, read by the app and, where this machine has it, by anndata.
-  let saved = null;
-  const savedCopy = async () => {
-    if (saved !== null) return saved;
-    const copy = await saveAnnDataCopy(page, browserName);
-    const pairs = FIRST_CLASS_MATRIX.map(row => [row.stored, row.computed]);
-    const own = await copyElements(page, copy, pairs.flat());
-    saved = { own: pairs.map((_, at) => [own[at * 2], own[at * 2 + 1]]), anndata: null };
-    if (PYTHON_SKIP === false) {
-      const file = testInfo.outputPath('first-class.zarr.zip');
-      const session = testInfo.outputPath('first-class.cellucid-session');
-      await writeFile(file, copy);
-      await writeFile(session, (await reopenedPages()).files['with its values']);
-      saved.anndata = python(READ_BY_ANNDATA, { copy: file, session, fixture: FIXTURE, pairs });
-    } else {
-      testInfo.annotations.push({ type: 'not run', description: `anndata's reading of the copy and cellucid-python's apply: ${PYTHON_SKIP}` });
-    }
-    return saved;
-  };
-  /** An element as a copy holds it, whatever the layout of a sparse matrix. */
-  const held = element => (element === null ? null : { ...element, encoding: element.encoding.replace(/^cs[rc]_matrix$/, 'sparse') });
 
-  const owed = [];
-  for (const [at, row] of FIRST_CLASS_MATRIX.entries()) {
-    expect(made, `${row.structure}: a run of the fixture makes its computed twin`).toContain(`${row.computed.slot}/${row.computed.key}`);
-    for (const walk of row.walks) {
-      if (walk.waits !== undefined) {
-        owed.push(`${row.structure} › ${walk.id} (${walk.waits}): ${walk.says}`);
-        continue;
-      }
-      if (walk.id === 'result') {
-        const result = await act(page, 'compute.result', { result: `${row.computed.slot}/${row.computed.key}` });
-        expect(result.elements.map(element => `${element.slot}/${element.key}`), `${row.structure}: ${walk.says}`).toContain(`${row.computed.slot}/${row.computed.key}`);
-        continue;
-      }
-      if (walk.id === 'undo' || walk.id === 'reread') continue;
-      if (walk.id === 'session') {
-        const ask = REOPENED_WALK[row.computed.slot];
-        for (const [how, other] of Object.entries((await reopenedPages()).pages)) {
-          expect(await WALKS[ask](other, row.computed), `${row.structure} › session, ${how}: ${walk.says}`).toEqual(await WALKS[ask](other, row.stored));
-        }
-        continue;
-      }
-      if (walk.id === 'anndata') {
-        const { own, anndata } = await savedCopy();
-        const [storedOwn, computedOwn] = own[at];
-        expect(computedOwn, `${row.structure} › anndata: the copy holds it`).not.toBeNull();
-        // A computed element is written as its stored twin is.
-        expect(held(computedOwn), `${row.structure} › anndata: ${walk.says}`).toEqual(held(storedOwn));
-        if (anndata !== null) {
-          const [storedRead, computedRead] = anndata.copy[at];
-          expect(computedRead, `${row.structure} › anndata, as anndata reads the copy`).toEqual(storedRead);
-          // cellucid-python applied the saved session onto the picked file: it holds the element as the copy does.
-          expect(anndata.rows, 'every computed element of the session is written').toEqual(['write']);
-          expect(anndata.applied[at], `${row.structure} › anndata, applied by cellucid-python`).toEqual(computedRead);
-        }
-        continue;
-      }
-      const stored = await WALKS[walk.id](page, row.stored);
-      const computed = await WALKS[walk.id](page, row.computed);
-      expect(computed, `${row.structure} › ${walk.id}: ${walk.says}`).toEqual(stored);
-      expect((computed.refused ?? null) !== null, `${row.structure} › ${walk.id}: ${walk.says} (${computed.refused ?? 'answered'})`).toBe(walk.refused === true);
-    }
-  }
+  const leaving = leavingThePage(page, { browser, browserName, testInfo, file: FIRST_CLASS_FIXTURE, rows: LATENT_ROWS });
+  await walkRows(page, LATENT_ROWS, made, leaving, { elsewhere: ['undo', 'reread'] });
 
   // The cells read again, a share of them and then every one (the walks `reread`), while the view is colored by
   // the computed column, shows the computed embedding and has the computed graph mapped: the fields are listed
   // in the same order (the file's first, the computed column after them), the Computed list names the results
   // it named, the view shows what it showed on the cells open now, and each row's walk answers of the computed
   // twin what it answers of the stored one.
-  const computedOf = structure => FIRST_CLASS_MATRIX.find(row => row.structure === structure).computed;
+  const computedOf = structure => LATENT_ROWS.find(row => row.structure === structure).computed;
   const worn = { field: computedOf('obs.labels').key, embedding: computedOf('obsm.embedding').key, graph: computedOf('obsp.connectivities').key };
   /** The view wears the computed elements: colored by the column, showing the embedding, the graph mapped. */
   const wear = async () => {
@@ -573,16 +917,30 @@ test('every structure Compute writes does on a computed element what it does on 
     expect(await wearing(), `${how}: the view wears what it wore, on the cells open now`).toEqual({
       field: worn.field, coloredCells: opened.cells, embedding: worn.embedding, placed: opened.cells, graph: worn.graph, cells: opened.cells,
     });
-    for (const row of FIRST_CLASS_MATRIX) {
+    for (const row of LATENT_ROWS) {
       const walk = row.walks.find(each => each.id === 'reread');
       if (walk === undefined) continue;
       const ask = REREAD_WALK[row.structure];
-      const computed = await WALKS[ask](page, row.computed);
-      expect(computed, `${row.structure} › reread, ${how}: ${walk.says}`).toEqual(await WALKS[ask](page, row.stored));
+      const computed = await WALKS[ask](page, row.computed, row);
+      expect(computed, `${row.structure} › reread, ${how}: ${walk.says}`).toEqual(await WALKS[ask](page, row.stored, row));
       expect(computed.refused ?? null, `${row.structure} › reread, ${how}`).toBeNull();
     }
   }
 
-  test.info().annotations.push(...owed.map(description => ({ type: 'owed', description })));
-  for (const context of contexts) await closeContextWithApplicationRetirement(context);
+  await leaving.close();
 });
+
+/** The fixtures whose rows need nothing of a test's own: every walk is the matrix's. */
+for (const [file, title] of [
+  [PREPARE_FIXTURE, 'every structure Prepare writes does on a computed element what it does on a stored one'],
+  [RAW_FIXTURE, 'a gene selection of a raw-mapped dataset does on a computed element what it does on a stored one'],
+]) {
+  test(title, async ({ page, browser, browserName }, testInfo) => {
+    test.setTimeout(480_000);
+    const rows = FIRST_CLASS_MATRIX.filter(row => row.fixture === file);
+    const made = await openAndRun(page, file);
+    const leaving = leavingThePage(page, { browser, browserName, testInfo, file, rows });
+    await walkRows(page, rows, made, leaving);
+    await leaving.close();
+  });
+}

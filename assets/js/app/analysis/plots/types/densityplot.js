@@ -9,24 +9,27 @@
 import { PlotFactory, PlotRegistry, BasePlot, COMMON_HOVER_STYLE } from '../plot-factory.js';
 import { PLOTLY_2D_SCATTER_TRACE_TYPE } from '../plotly-loader.js';
 import { adoptFiniteNumbers, finiteNumbers, mean } from '../../shared/number-utils.js';
-import { kernelDensityAt } from '../../operations/math-utils.js';
+import { finishEachInSlices } from '../../shared/concurrency-utils.js';
 import {
   curveOf,
   densityCurveOrPlan,
-  getBandwidthMultiplier,
-  planDensity
+  densitySteps,
+  getBandwidthMultiplier
 } from '../density-curve.js';
 import { getComputeManager } from '../../operations/compute-manager.js';
 import { OperationType } from '../../operations/operations.js';
 import { escapeHtml } from '../../../utils/dom-utils.js';
 
 /**
- * Kernel terms below which a curve is summed on the calling thread: about
- * 40 ms of work, within one main-thread task. Past it the sum is handed to
- * the analysis workers even where that is not faster end to end, because the
- * main thread stays free (measured: 37_decisions_analysis.md).
+ * Kernel terms from which a page's curve is summed by the analysis workers,
+ * split by evaluation point. Below it the page's thread sums it in slices
+ * (`densitySteps`), which hold the thread no longer than a slice whatever the
+ * sum's size, so the bound decides only where the sum runs, never whether a
+ * frame is kept: a sum under it takes the page about a frame's time in all
+ * and starts no worker, a larger one is shared out
+ * (measured: 37_decisions_analysis.md).
  */
-const PARALLEL_MIN_KERNEL_TERMS = 3_000_000;
+export const PARALLEL_MIN_KERNEL_TERMS = 1_000_000;
 
 /**
  * Density curves already computed, per page-values array and bandwidth
@@ -41,10 +44,11 @@ const densityCurveCache = new WeakMap();
 
 /**
  * Values in a page from which its density is also planned by an analysis
- * worker: filtering, the bandwidth and the support count are passes over every
- * value.
+ * worker: filtering, the mean, the range, the bandwidth's spread and the
+ * support count are passes over every value, and the page's thread takes the
+ * first four each as one step (`densitySteps`).
  */
-const WORKER_MIN_VALUES = 200_000;
+export const WORKER_MIN_VALUES = 200_000;
 
 /**
  * Each page's mean, as `ensurePageDensities` computed it for the mean line.
@@ -73,11 +77,7 @@ function pageDensity(pageValues, bandwidthMult) {
   const curves = curvesFor(pageValues);
   let curve = curves.get(bandwidthMult);
   if (curve === undefined) {
-    const plan = planDensity(finiteNumbers(pageValues), bandwidthMult);
-    curve = plan.curve ?? curveOf(
-      plan,
-      kernelDensityAt(plan.support, plan.weights, plan.x, plan.h, plan.n)
-    );
+    curve = densityCurveOrPlan(pageValues, bandwidthMult, Infinity).curve;
     curves.set(bandwidthMult, curve);
   }
   return curve;
@@ -85,35 +85,42 @@ function pageDensity(pageValues, bandwidthMult) {
 
 /**
  * Compute every page's density curve before the plot is drawn. A large page's
- * kernel sum (a hundred evaluations per distinct value: seconds on the main
- * thread for a million-cell continuous field; measured:
+ * kernel sum (a hundred evaluations per distinct value: about a second on the
+ * main thread for a million distinct values; measured:
  * 37_decisions_analysis.md) is split by evaluation point
- * across the analysis workers; each point is the same `kernelDensityAt` loop
- * wherever it runs, so the curve is identical to the one-thread sum.
+ * across the analysis workers; each point is the same terms in the same order
+ * wherever it is summed, so the curve is identical to the one-thread sum. The
+ * rest is summed here in slices: the page's thread is handed back before the
+ * first slice (the task that asked for the plot may have run long already),
+ * between slices, and before the draw.
  *
  * @param {Array<{values: ArrayLike<number>}>} pageData
  * @param {number} bandwidthMult
- * @param {AbortSignal|null} [signal] - Cancels the worker tasks
+ * @param {AbortSignal|null} [signal] - Cancels the worker tasks and the slices
  */
 async function ensurePageDensities(pageData, bandwidthMult, signal = null) {
   const work = [];
-  const planned = [];
-  for (const pd of pageData) {
+  const pending = pageData.filter(pd => !curvesFor(pd.values).has(bandwidthMult));
+  const small = pending.filter(pd => pd.values.length < WORKER_MIN_VALUES);
+  const planned = pending
+    .filter(pd => pd.values.length >= WORKER_MIN_VALUES)
+    .map(pd => ({ curves: curvesFor(pd.values), pd }));
+  const shares = await finishEachInSlices(
+    small,
+    pd => densitySteps(pd.values, bandwidthMult, PARALLEL_MIN_KERNEL_TERMS),
+    { isDone: pd => curvesFor(pd.values).has(bandwidthMult), signal }
+  );
+  small.forEach((pd, index) => {
+    if (shares[index] === undefined) return;
+    const { mean: pageMean, curve, plan } = shares[index];
     const curves = curvesFor(pd.values);
-    if (curves.has(bandwidthMult)) continue;
-    if (pd.values.length >= WORKER_MIN_VALUES) {
-      planned.push({ curves, pd });
-      continue;
-    }
-    const { mean: pageMean, curve, plan } = densityCurveOrPlan(
-      pd.values,
-      bandwidthMult,
-      PARALLEL_MIN_KERNEL_TERMS
-    );
     pageMeans.set(pd.values, pageMean);
-    if (curve !== undefined) curves.set(bandwidthMult, curve);
-    else work.push({ curves, plan });
-  }
+    if (curve !== undefined) {
+      if (!curves.has(bandwidthMult)) curves.set(bandwidthMult, curve);
+    } else {
+      work.push({ curves, plan });
+    }
+  });
   if (work.length === 0 && planned.length === 0) return;
 
   const manager = getComputeManager();

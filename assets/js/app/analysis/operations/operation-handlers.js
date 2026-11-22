@@ -14,7 +14,6 @@
 
 import { OperationType } from './operations.js';
 import {
-  tTwoSidedPValue,
   computeRanks,
   isValidNumber,
   pairedCentredMoments,
@@ -23,6 +22,7 @@ import {
   kernelDensityAt,
   selectSorted
 } from './math-utils.js';
+import { tTwoSidedP } from '../../../numerics/special.js';
 import {
   columnMoments,
   createTwoGroupContext,
@@ -32,7 +32,7 @@ import {
 } from './gene-statistics.js';
 import { computeStats, finiteNumbers, finiteNumbersReport } from '../shared/number-utils.js';
 import { runStatisticalTests } from '../stats/statistical-tests.js';
-import { plotlyBoxSummary, plotlyViolinBox } from '../plots/plotly-box-statistics.js';
+import { plotlyBoxCalc } from '../plots/plotly-box-statistics.js';
 import { histogramSamples } from '../plots/plotly-histogram-bins.js';
 import { densityCurveOrPlan } from '../plots/density-curve.js';
 import {
@@ -42,10 +42,8 @@ import {
 } from './hierarchical-clustering.js';
 import { markerStatisticsCSV, perCellCSVRows } from './csv-export.js';
 import { clearCellScale, setCellScale } from './task-values.js';
-import {
-  plotlyViolinDensitySlice,
-  plotlyViolinPlan
-} from '../plots/plotly-violin-density.js';
+import { plotlyViolinDensitySteps, plotlyViolinSteps } from '../plots/plotly-violin-density.js';
+import { finishSteps } from '../shared/concurrency-utils.js';
 
 // ============================================================================
 // Statistical Computation Operations
@@ -130,7 +128,7 @@ export function computeCorrelation(payload) {
   const denomT = 1 - rSquared;
   const pValue = denomT <= 0
     ? 0
-    : tTwoSidedPValue(r * Math.sqrt((n - 2) / denomT), n - 2);
+    : tTwoSidedP(r * Math.sqrt((n - 2) / denomT), n - 2);
 
   return {
     r,
@@ -334,7 +332,7 @@ export function clearTwoGroupContext(payload) {
  * @param {number} payload.count - Number of values the support stands for
  * @returns {{density: Float64Array}}
  */
-export function computeKernelDensity(payload) {
+function computeKernelDensity(payload) {
   const { support, weights, xs, bandwidth, count } = payload;
   if (!(support instanceof Float64Array) && !(support instanceof Float32Array)) {
     throw new TypeError('Kernel density support must be a Float64Array or Float32Array');
@@ -358,68 +356,67 @@ export function computeKernelDensity(payload) {
 }
 
 /**
- * Box-plot statistics of a page's finite values and the points the box draws,
- * exactly as `plotlyBoxStatistics` and `plotlyBoxPoints` compute them (null
+ * The calcdata entry Plotly's box calc builds from a page's finite values, and
+ * those values in its order (`plotlyBoxCalc`; null for a page with no finite
+ * value), with the finite values for the caller to adopt. A box and a violin
+ * are handed the same entry.
+ *
+ * @param {Object} payload
+ * @param {Float32Array|Float64Array} payload.values - A page's values
+ * @returns {{calc: import('../plots/plotly-box-statistics.js').PlotlyBoxCalc|null, finiteCount: number, finite: ArrayLike<number>|null}}
+ */
+function computeBoxStatistics(payload) {
+  const values = requireFloatValues(payload.values, 'Box statistics');
+  const report = finiteNumbersReport(values);
+  return { calc: report.finiteCount === 0 ? null : plotlyBoxCalc(finiteNumbers(values)), ...report };
+}
+
+/**
+ * Everything a violin of a page's finite values needs before its grid is
+ * summed (`plotlyViolinSteps`: the box entry, the grid and the kernel; null
  * for a page with no finite value), with the finite values for the caller to
  * adopt.
  *
  * @param {Object} payload
  * @param {Float32Array|Float64Array} payload.values - A page's values
- * @param {'outliers'|'all'} payload.points - Which points the box draws
- * @returns {{summary: Object|null, finiteCount: number, finite: ArrayLike<number>|null}}
+ * @returns {{plan: import('../plots/plotly-violin-density.js').ViolinPlan|null, finiteCount: number, finite: ArrayLike<number>|null}}
  */
-export function computeBoxStatistics(payload) {
-  const { values, points } = payload;
-  if (!(values instanceof Float32Array) && !(values instanceof Float64Array)) {
-    throw new TypeError('Box statistics values must be a Float32Array or Float64Array');
-  }
-  if (points !== 'outliers' && points !== 'all') {
-    throw new RangeError('Box statistics points must be "outliers" or "all"');
-  }
+function computeViolinPlan(payload) {
+  const values = requireFloatValues(payload.values, 'Violin plan');
   const report = finiteNumbersReport(values);
-  if (report.finiteCount === 0) return { summary: null, ...report };
-  return { summary: plotlyBoxSummary(finiteNumbers(values), points), ...report };
+  return { plan: report.finiteCount === 0 ? null : finishSteps(plotlyViolinSteps(finiteNumbers(values))), ...report };
 }
 
 /**
- * A slice of the kernel density grid a violin draws, with the bandwidth and
- * grid size Plotly computes for the values (see plotly-violin-density.js).
+ * A slice of the kernel density grid a violin draws (`plotlyViolinDensitySteps`).
  *
  * @param {Object} payload
- * @param {Float32Array|Float64Array} payload.values - A page's values (non-finite ones are left out)
+ * @param {import('../plots/plotly-violin-density.js').ViolinKernel} payload.kernel
+ * @param {import('../plots/plotly-violin-density.js').ViolinGrid} payload.grid
  * @param {number} payload.from - First grid point of the slice
  * @param {number} payload.to - One past the last grid point of the slice
- * @param {boolean} payload.includeSorted - Also return the values in Plotly's
- *   order and the calcdata entry Plotly's box calc builds from them
- *   (`plotlyViolinBox`)
- * @returns {{bandwidth: number, count: number, t: Float64Array, v: Float64Array, sorted?: Float64Array}}
+ * @returns {{t: Float64Array, v: Float64Array}}
  */
-export function computeViolinDensity(payload) {
-  const { values, from, to, includeSorted } = payload;
-  if (!(values instanceof Float32Array) && !(values instanceof Float64Array)) {
-    throw new TypeError('Violin density values must be a Float32Array or Float64Array');
+function computeViolinDensity(payload) {
+  const { kernel, grid, from, to } = payload;
+  if (!(kernel?.support instanceof Float64Array) || !(kernel.counts === null || kernel.counts instanceof Float64Array)) {
+    throw new TypeError('A violin kernel needs a Float64Array support and Float64Array counts or null');
+  }
+  if (!Number.isSafeInteger(grid?.count) || grid.count < 0 || !Number.isFinite(grid.start) || !Number.isFinite(grid.step)) {
+    throw new TypeError('A violin grid needs a whole count and a finite start and step');
   }
   if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from < 0 || to < from) {
     throw new RangeError('Violin density slice bounds must be ordered non-negative integers');
   }
-  if (typeof includeSorted !== 'boolean') {
-    throw new TypeError('Violin density includeSorted must be exactly boolean');
+  return finishSteps(plotlyViolinDensitySteps(kernel, grid, from, to));
+}
+
+/** A page's values as a float typed array, or a TypeError naming `label`. */
+function requireFloatValues(values, label) {
+  if (!(values instanceof Float32Array) && !(values instanceof Float64Array)) {
+    throw new TypeError(`${label} values must be a Float32Array or Float64Array`);
   }
-  const finite = finiteNumbers(values);
-  if (finite.length === 0) {
-    return { bandwidth: 0, count: 0, t: new Float64Array(0), v: new Float64Array(0), empty: true };
-  }
-  const plan = plotlyViolinPlan(finite);
-  const { t, v } = plotlyViolinDensitySlice(plan, from, to);
-  const result = { bandwidth: plan.bandwidth, count: plan.count, t, v };
-  if (includeSorted) {
-    Object.assign(
-      result,
-      { sorted: plan.sorted, box: plotlyViolinBox(plan.sorted, 'outliers') },
-      finiteNumbersReport(values)
-    );
-  }
-  return result;
+  return values;
 }
 
 function requireTypedValues(values, label) {
@@ -434,7 +431,7 @@ function requireTypedValues(values, label) {
  *
  * @param {{values: ArrayLike<number>}} payload
  */
-export function computeSummaryStatistics(payload) {
+function computeSummaryStatistics(payload) {
   return computeStats(requireTypedValues(payload.values, 'Summary statistics'));
 }
 
@@ -444,7 +441,7 @@ export function computeSummaryStatistics(payload) {
  * @param {{pages: Array<{pageName: string, values: ArrayLike<number>}>, dataType: string}} payload
  * @returns {{results: Object[]}}
  */
-export function computeStatisticalTests(payload) {
+function computeStatisticalTests(payload) {
   const { pages, dataType } = payload;
   if (!Array.isArray(pages)) {
     throw new TypeError('Statistical tests need an array of pages');
@@ -460,7 +457,7 @@ export function computeStatisticalTests(payload) {
  * @param {{values: ArrayLike<number>, positions: number[]}} payload
  * @returns {{selected: number[]}}
  */
-export function computeOrderStatistics(payload) {
+function computeOrderStatistics(payload) {
   const values = requireTypedValues(payload.values, 'Order statistics');
   const { positions } = payload;
   if (!Array.isArray(positions) || positions.some(p => !Number.isSafeInteger(p) || p < 0 || p >= values.length)) {
@@ -474,7 +471,7 @@ export function computeOrderStatistics(payload) {
  *
  * @param {{pages: ArrayLike<number>[], nbins: number}} payload
  */
-export function computeHistogramSamples(payload) {
+function computeHistogramSamples(payload) {
   const { pages, nbins } = payload;
   if (!Array.isArray(pages)) throw new TypeError('Histogram samples need an array of pages');
   for (const values of pages) requireTypedValues(values, 'Histogram');
@@ -489,7 +486,7 @@ export function computeHistogramSamples(payload) {
  *
  * @param {{values: ArrayLike<number>, bandwidthMult: number, maxKernelTerms: number}} payload
  */
-export function computeDensityPlan(payload) {
+function computeDensityPlan(payload) {
   const { values, bandwidthMult, maxKernelTerms } = payload;
   requireTypedValues(values, 'Density');
   if (!(bandwidthMult > 0) || !Number.isFinite(bandwidthMult)) {
@@ -511,7 +508,7 @@ export function computeDensityPlan(payload) {
  * @param {{values: ArrayLike<number>, nItems: number, nFeatures: number, metric: string, rowFrom: number, rowTo: number}} payload
  * @returns {{distances: Float64Array}}
  */
-export function computePairwiseDistances(payload) {
+function computePairwiseDistances(payload) {
   const { values, nItems, nFeatures, metric, rowFrom, rowTo } = payload;
   return { distances: pairwiseDistanceRows(values, nItems, nFeatures, metric, rowFrom, rowTo) };
 }
@@ -523,7 +520,7 @@ export function computePairwiseDistances(payload) {
  * @param {{blocks: Float64Array[], ranges: Array<[number, number]>, nItems: number, linkage: string}} payload
  * @returns {{left: Int32Array, right: Int32Array, height: Float64Array, order: Int32Array}}
  */
-export function computeAgglomeration(payload) {
+function computeAgglomeration(payload) {
   const { blocks, ranges, nItems, linkage } = payload;
   const { left, right, height } = agglomerate(blocks, ranges, nItems, linkage);
   return { left, right, height, order: dendrogramLeafOrder(left, right, nItems) };
@@ -536,7 +533,7 @@ export function computeAgglomeration(payload) {
  * @param {{layout: 'page-data'|'signature-scores', pages: Object[]}|{layout: 'marker-statistics', markers: Object}} payload
  * @returns {{rows: Blob}}
  */
-export function computeCsvExport(payload) {
+function computeCsvExport(payload) {
   const { layout, pages } = payload;
   if (layout === 'marker-statistics') return { rows: markerStatisticsCSV(payload.markers) };
   return { rows: perCellCSVRows(layout, pages) };
@@ -572,7 +569,7 @@ export function geneMomentsOf(column, readCells = null) {
  *   `readCells`: genes are read for the first open cells only (`geneMomentsOf`)
  * @returns {{moments: Float64Array}} Four numbers a column: `mean, m2, nonZero, n`
  */
-export function computeGeneMoments(payload) {
+function computeGeneMoments(payload) {
   const { columns, readCells = null } = payload;
   if (!Array.isArray(columns) || columns.length === 0) {
     throw new TypeError('Gene moment columns must be a non-empty array');
@@ -618,6 +615,8 @@ export function executeOperation(operationType, payload) {
       return computeKernelDensity(payload);
     case OperationType.COMPUTE_BOX_STATISTICS:
       return computeBoxStatistics(payload);
+    case OperationType.COMPUTE_VIOLIN_PLAN:
+      return computeViolinPlan(payload);
     case OperationType.COMPUTE_VIOLIN_DENSITY:
       return computeViolinDensity(payload);
     case OperationType.COMPUTE_SUMMARY_STATISTICS:
@@ -686,7 +685,7 @@ function requireGroupSummaryId(contextId) {
  * @param {{contextId: string, cellGroup: Int16Array|Int32Array, groupCount: number}} payload
  * @returns {{groups: number, cells: number}}
  */
-export function setGroupSummaryContext(payload) {
+function setGroupSummaryContext(payload) {
   const contextId = requireGroupSummaryId(payload?.contextId);
   const context = createGroupSummaryContext(payload.cellGroup, payload.groupCount);
   groupSummaryContexts.set(contextId, context);
@@ -698,7 +697,7 @@ export function setGroupSummaryContext(payload) {
  *
  * @param {{contextId: string, columns: Array<Float32Array|{length: number, indices: Uint32Array, values: Float32Array}>, cutoff: number, bins: number}} payload
  */
-export function computeGroupSummaryOfGenes(payload) {
+function computeGroupSummaryOfGenes(payload) {
   const contextId = requireGroupSummaryId(payload?.contextId);
   const context = groupSummaryContexts.get(contextId);
   if (context === undefined) throw new Error(`Group summary context "${contextId}" is not held`);
@@ -711,6 +710,6 @@ export function computeGroupSummaryOfGenes(payload) {
  * @param {{contextId: string}} payload
  * @returns {{released: boolean}}
  */
-export function clearGroupSummaryContext(payload) {
+function clearGroupSummaryContext(payload) {
   return { released: groupSummaryContexts.delete(requireGroupSummaryId(payload?.contextId)) };
 }

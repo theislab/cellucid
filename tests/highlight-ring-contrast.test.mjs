@@ -13,7 +13,6 @@
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readFile } from 'node:fs/promises';
 
 import {
   HIGHLIGHT_COLOR,
@@ -32,6 +31,10 @@ import { writeSvgPointMarkup } from '../assets/js/app/ui/modules/figure-export/r
 import { POINT_SPRITE_MAX_PX } from '../assets/js/rendering/point-sprite.js';
 import { createFogEvaluator } from '../assets/js/app/ui/modules/figure-export/utils/fog.js';
 import { fogOpacityAt } from '../assets/js/rendering/shaders/fog-shaders.js';
+import { rasterizePointsWebgl } from '../assets/js/app/ui/modules/figure-export/utils/webgl-point-rasterizer.js';
+import { drawUniforms } from './helpers/fake-webgl2.mjs';
+import { rasterContexts } from './helpers/raster-in-node.mjs';
+import { viewerInNode } from './helpers/viewer-in-node.mjs';
 
 /** Every color a cell or a background can have, on a 1/16 grid of the RGB cube. */
 const RGB_GRID = (() => {
@@ -121,14 +124,47 @@ test('every shader quality draws its ring in the ring color, the dot in the high
   }
 });
 
-test('the screen and the figure raster set the same ring color', async () => {
-  const read = path => readFile(new URL(path, import.meta.url), 'utf8');
-  const renderer = await read('../assets/js/rendering/highlight-renderer.js');
-  assert.match(renderer, /highlightRingColor: gl\.getUniformLocation\(this\.program, 'u_highlightRingColor'\)/);
-  assert.match(renderer, /this\.uniformLocations\.highlightRingColor,\s*highlightRingColorFor\(this\.highlightColor\)/);
-  const raster = await read('../assets/js/app/ui/modules/figure-export/utils/webgl-point-rasterizer.js');
-  assert.match(raster, /setHV3\(hu\('u_highlightColor'\), HIGHLIGHT_COLOR\);/);
-  assert.match(raster, /setHV3\(hu\('u_highlightRingColor'\), HIGHLIGHT_RING_COLOR\);/);
+test('the screen and the figure raster draw the same dot and ring colors', async t => {
+  // On screen: the real viewer's highlight pass (`helpers/viewer-in-node.mjs`).
+  const harness = await viewerInNode(t);
+  harness.publishCells(300, 3);
+  harness.viewer.start();
+  harness.frame();
+  harness.highlightEvery(5);
+  const from = harness.context.calls.length;
+  harness.frame();
+  const screen = drawUniforms(harness.context, from).filter(draw => draw.values.has('u_highlightRingColor'));
+  assert.ok(screen.length >= 1, 'the screen draws the highlight');
+
+  // In a figure: the export's raster pass (`helpers/raster-in-node.mjs`).
+  const identity = Float32Array.from([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+  const rasterFrom = rasterContexts.at(-1)?.calls.length ?? 0;
+  rasterizePointsWebgl({
+    positions: Float32Array.from([0, 0, 0, 0.2, 0.1, 0]),
+    dimension: 3,
+    colors: new Uint8Array(8).fill(200),
+    highlightArray: Uint8Array.from([255, 0]),
+    renderState: {
+      antialias: false, cameraPosition: [0, 0, 3], fogColor: [0, 0, 0], fogDensity: 0, fogFar: 3.5, fogNear: 2.5,
+      fov: 1, lightDir: [0, 0, 1], lightingStrength: 0, modelMatrix: identity, mvpMatrix: identity, pointSize: 4,
+      pointSizeMax: POINT_SPRITE_MAX_PX, projectionMatrix: identity, shaderQuality: 'full', sizeAttenuation: 1,
+      viewMatrix: identity, viewportHeight: 64, viewportWidth: 64,
+    },
+    outputWidthPx: 64,
+    outputHeightPx: 64,
+    viewRect01: { x: 0, y: 0, width: 1, height: 1 },
+    pointSizePx: 4,
+  }).close();
+  const raster = drawUniforms(rasterContexts.at(-1), rasterFrom).filter(draw => draw.values.has('u_highlightRingColor'));
+  assert.equal(raster.length, 1, 'the figure draws the highlight');
+
+  // As the GPU holds a uniform: float32, whether it was set from numbers or an array.
+  const f32 = color => Array.from(Float32Array.from(color));
+  for (const draw of [...screen, ...raster]) {
+    assert.deepEqual(f32(draw.values.get('u_highlightColor')), f32(HIGHLIGHT_COLOR), 'the dot in the highlight color');
+    assert.deepEqual(f32(draw.values.get('u_highlightRingColor')), f32(highlightRingColorFor(HIGHLIGHT_COLOR)), 'the ring in the ring color');
+  }
+  assert.deepEqual(f32(highlightRingColorFor(HIGHLIGHT_COLOR)), f32(HIGHLIGHT_RING_COLOR));
 });
 
 test('a vector figure draws a highlighted cell as the screen does: the dot inside a black ring', async () => {

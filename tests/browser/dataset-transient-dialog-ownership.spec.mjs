@@ -16,6 +16,7 @@ import { dispatchAppDrag } from './helpers/app-drag.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL, SAMPLE_ORIGIN } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
 import { outOfReach } from './helpers/dialog-keys.mjs';
+import { chooseCategoricalField, waitForPageAtRest } from './helpers/dataset-ready.mjs';
 
 const DATASET_URL =
   `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=dataset-transient-ownership-ci`;
@@ -41,12 +42,18 @@ function observeProductErrors(page) {
   return errors;
 }
 
+const DATASET_NAME = 'Current UI fixture';
+
+/**
+ * Each opening is waited out (`waitForPageAtRest`): the dataset is named
+ * before its opening ends, and the opening's own coloring then builds the
+ * legend again, under a spec that already reads it.
+ */
 async function openPreparedDataset(page) {
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
   await dismissWelcome(page);
-  await expect(page.locator('#dataset-name')).toHaveText(
-    'Current UI fixture',
-  );
+  await expect(page.locator('#dataset-name')).toHaveText(DATASET_NAME);
+  await waitForPageAtRest(page);
 }
 
 /** The person closes the dataset and opens it again from the picker. */
@@ -54,9 +61,8 @@ async function replaceFromPicker(page) {
   await page.locator('#dataset-select').selectOption('__none__');
   await expect(page.locator('#dataset-name')).toHaveText('No dataset open');
   await page.locator('#dataset-select').selectOption(DATASET_OPTION);
-  await expect(page.locator('#dataset-name')).toHaveText(
-    'Current UI fixture',
-  );
+  await expect(page.locator('#dataset-name')).toHaveText(DATASET_NAME);
+  await waitForPageAtRest(page);
 }
 
 /**
@@ -80,13 +86,12 @@ async function replaceUnderConfirmation(page) {
   await card.locator('.agent-confirm-allow').click();
   const opened = await opening;
   expect(opened.outcome).toMatchObject({
-    name: 'Current UI fixture',
+    name: DATASET_NAME,
     kind: 'link',
     already_open: false,
   });
-  await expect(page.locator('#dataset-name')).toHaveText(
-    'Current UI fixture',
-  );
+  await expect(page.locator('#dataset-name')).toHaveText(DATASET_NAME);
+  await waitForPageAtRest(page);
   expect(await page.evaluate(
     () => window._cellucidState.getDatasetGeneration(),
   )).toBeGreaterThan(priorGeneration);
@@ -95,10 +100,13 @@ async function replaceUnderConfirmation(page) {
 }
 
 
+/**
+ * Color by cell_type and wait for the legend that stays: a dataset opens
+ * colored by it, and choosing it again builds the legend anew, so the one
+ * shown before already has its three labels (`chooseCategoricalField`).
+ */
 async function selectCellType(page) {
-  await page.locator('#categorical-field').selectOption({
-    label: 'cell_type',
-  });
+  await chooseCategoricalField(page, DATASET_NAME, 'cell_type');
   await expect(page.locator('.legend-item')).toHaveCount(3);
 }
 
@@ -264,12 +272,9 @@ test('a dataset replaced under an open editor or confirmation retires it', async
     await expect(page.locator('#dataset-name')).toHaveText('No dataset open');
     await expect(page.locator('.inline-rename-input')).toHaveCount(0);
 
-    await page.locator('#dataset-select').selectOption(
-      'dataset:local-demo:current-ui',
-    );
-    await expect(page.locator('#dataset-name')).toHaveText(
-      'Current UI fixture',
-    );
+    await page.locator('#dataset-select').selectOption(DATASET_OPTION);
+    await expect(page.locator('#dataset-name')).toHaveText(DATASET_NAME);
+    await waitForPageAtRest(page);
     await staleEditor.evaluate(input => {
       input.value = 'stale_replacement_name';
       input.dispatchEvent(new KeyboardEvent('keydown', {

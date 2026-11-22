@@ -15,6 +15,7 @@
  */
 
 import { StateValidator } from '../../../utils/state-validator.js';
+import { validateFieldKey } from '../../../../data/field-key.js';
 import { ChangeType, FieldSource } from '../../../utils/field-constants.js';
 import { getFieldRegistry } from '../../../utils/field-registry.js';
 import { makeUniqueLabel } from '../../../utils/label-utils.js';
@@ -43,7 +44,7 @@ function requireEditableCodes(codes, pointCount) {
 
 function requireCategoryEditBaseKey(options, generatedKey) {
   if (options.newKey === undefined) return generatedKey;
-  StateValidator.validateFieldKey(options.newKey);
+  validateFieldKey(options.newKey);
   return options.newKey;
 }
 
@@ -505,7 +506,7 @@ export class FieldCategoryOpsMethods {
     if (sourceField._isDeleted === true) {
       throw new Error('Deleted fields cannot be grouped.');
     }
-    StateValidator.validateFieldKey(options.newKey);
+    validateFieldKey(options.newKey);
     if (fields.some(field => field && field._isDeleted !== true && field.key === options.newKey)) {
       throw new Error(`A visible observation field named "${options.newKey}" already exists.`);
     }

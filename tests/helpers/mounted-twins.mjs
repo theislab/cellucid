@@ -78,30 +78,52 @@ function csrOf(n, lines, rowOf) {
   return { indptr, indices: Int32Array.from(indices), data: Float32Array.from(data) };
 }
 
+/** The genes of raw's axis in a twin whose gene-axis elements are raw's: more than `var`'s, as `adata.raw = adata` keeps them. */
+export const RAW_GENES = Object.freeze([...GENES, 'G6', 'G7']);
+
 /**
  * The description of a pair of twins.
  *
- * @param {{n?: number, order?: 'original'|'priority', scope?: Uint32Array|null, modalities?: boolean}} [options] -
+ * @param {{n?: number, order?: 'original'|'priority', scope?: Uint32Array|null, modalities?: boolean,
+ *   own?: 'rna'|'prot'|null, raw?: boolean}} [options] -
  *   `n`: cells; `order`: the file's row order; `scope`: the cells the elements were computed on (ascending
- *   original positions; null: every cell); `modalities`: a MuData store of two modalities
+ *   original positions; null: every cell); `modalities`: a MuData store of two modalities (`rna` measured every
+ *   cell, `prot` every other one), whose gene-axis elements are `own`'s, else `rna`'s; `own`: the modality every
+ *   element is the own of but the graph (its per-cell ones on its rows, presented on the cells as
+ *   `<own>:<key>`), computed on the cells of the scope it measured; `raw`: the gene-axis elements are on raw's
+ *   axis (`raw.var`, `raw.varm`), whose genes are more than `var`'s
  * @returns {{n: number, originals: Uint32Array, scope: Uint32Array|null, stored: Object, base: Object,
- *   elements: Array<Object>, refs: Array<{slot: string, key: string, modality: string|null}>}}
+ *   elements: Array<Object>, refs: Array<{slot: string, key: string, modality: string|null}>,
+ *   presented: Array<{slot: string, key: string, modality: string|null}>, at: (key: string) => string,
+ *   own: string|null, raw: boolean}}
  *   `stored`, `base`: the two trees (`anndata-store.mjs`); `elements`: the element specs the computed
- *   store takes (`computed-format.js` `ElementSpec`); `originals`: the original position of each file row
+ *   store takes (`computed-format.js` `ElementSpec`); `originals`: the original position of each file row;
+ *   `scope`: the cells computed on (null: every cell); `presented`: each element as the root presents it;
+ *   `at(key)`: the name the cells are shown an element under
  */
-export function describeTwins({ n = 240, order = 'original', scope = null, modalities = false } = {}) {
+export function describeTwins({ n = 240, order = 'original', scope: asked = null, modalities = false, own = null, raw = false } = {}) {
+  if (own !== null && !modalities) throw new TypeError('An element is a modality\'s own in a MuData twin.');
   const originals = order === 'priority' ? priorityPositions(PRIORITY_SEED, n) : Uint32Array.from({ length: n }, (_, i) => i);
   const fileRowOf = new Int32Array(n);
   originals.forEach((position, row) => { fileRowOf[position] = row; });
-  const cells = scope === null ? Uint32Array.from({ length: n }, (_, i) => i) : scope;
-  const whole = scope === null;
+  // The file rows each modality has a row for, in its row order: RNA every cell, the proteins every other one.
+  const modalityRows = { rna: Uint32Array.from({ length: n }, (_, row) => row), prot: Uint32Array.from({ length: Math.ceil(n / 2) }, (_, i) => i * 2) };
+  // The rows the per-cell elements are on (the file's, or the modality's), by the original position of each one's cell.
+  const rowOriginals = own === null ? originals : Uint32Array.from(modalityRows[own], row => originals[row]);
+  // The scope: the cells asked for that the modality measured (a computation on a modality's matrix runs on those).
+  const measured = new Set(rowOriginals);
+  const chosen = asked === null ? Uint32Array.from({ length: n }, (_, i) => i) : asked;
+  const cells = Uint32Array.from([...chosen].filter(position => measured.has(position)));
+  const scope = cells.length === n ? null : cells;
   const inScope = new Int32Array(n).fill(-1);
   cells.forEach((position, row) => { inScope[position] = row; });
-  // Each file row's value of a per-cell element, or `outside` where its cell is not in scope.
+  const nRows = rowOriginals.length;
+  const whole = rowOriginals.every(position => inScope[position] >= 0);
+  // Each row's value of a per-cell element, or `outside` where its cell is not in scope.
   const byRow = (Type, value, outside, width = 1) => {
-    const out = new Type(n * width);
-    for (let row = 0; row < n; row++) {
-      for (let column = 0; column < width; column++) out[row * width + column] = inScope[originals[row]] < 0 ? outside : value(originals[row], column);
+    const out = new Type(nRows * width);
+    for (let row = 0; row < nRows; row++) {
+      for (let column = 0; column < width; column++) out[row * width + column] = inScope[rowOriginals[row]] < 0 ? outside : value(rowOriginals[row], column);
     }
     return out;
   };
@@ -112,11 +134,11 @@ export function describeTwins({ n = 240, order = 'original', scope = null, modal
     });
     return out;
   };
-  const outsideMask = Uint8Array.from({ length: n }, (_, row) => (inScope[originals[row]] < 0 ? 1 : 0));
+  const outsideMask = Uint8Array.from({ length: nRows }, (_, row) => (inScope[rowOriginals[row]] < 0 ? 1 : 0));
   const lines = ringLines(cells.length);
   const storedGraph = csrOf(n, lines, i => fileRowOf[cells[i]]);
   const scopeGraph = csrOf(cells.length, lines, i => i);
-  const genes = GENES;
+  const genes = own === 'prot' ? PROTEINS : raw ? RAW_GENES : GENES;
   const names = Array.from({ length: n }, (_, row) => `cell-${originals[row]}`);
 
   // What every twin holds of its own: one stored column of each kind, an embedding, a graph.
@@ -128,7 +150,7 @@ export function describeTwins({ n = 240, order = 'original', scope = null, modal
   const ownObsm = () => ({
     X_draw: dense(Float32Array.from({ length: n * 2 }, (_, i) => Math.cos(originals[i >> 1] + (i & 1))), [n, 2]),
   });
-  const expression = (count, seedOf) => dense(Float32Array.from({ length: n * count }, (_, i) => (seedOf(i) % 5 === 0 ? (i % 9) : 0)), [n, count]);
+  const expression = (rows, count, seedOf) => dense(Float32Array.from({ length: rows * count }, (_, i) => (seedOf(i) % 5 === 0 ? (i % 9) : 0)), [rows, count]);
   const priority = order !== 'priority' ? {} : {
     cellucid: mapping({
       priority: mapping({
@@ -139,7 +161,7 @@ export function describeTwins({ n = 240, order = 'original', scope = null, modal
     }),
   };
 
-  // The elements as the file stores them, on its rows.
+  // The elements as the file stores them, on its rows (a modality's own on the modality's rows).
   const storedColumns = {
     leiden: categorical(byRow(Int8Array, ELEMENT_VALUES.leiden, -1), [...CLUSTERS]),
     pseudotime: array(byRow(Float32Array, ELEMENT_VALUES.pseudotime, NaN), { dtype: '<f4' }),
@@ -151,8 +173,8 @@ export function describeTwins({ n = 240, order = 'original', scope = null, modal
       : nullable('nullable-boolean', Array.from(byRow(Uint8Array, ELEMENT_VALUES.is_root, 0), Boolean), outsideMask),
   };
   const storedObsm = {
-    X_umap: dense(byRow(Float32Array, ELEMENT_VALUES.umap, NaN, 2), [n, 2]),
-    X_zpca: dense(byRow(Float32Array, ELEMENT_VALUES.pca, NaN, 4), [n, 4]),
+    X_umap: dense(byRow(Float32Array, ELEMENT_VALUES.umap, NaN, 2), [nRows, 2]),
+    X_zpca: dense(byRow(Float32Array, ELEMENT_VALUES.pca, NaN, 4), [nRows, 4]),
   };
   const storedObsp = {
     neighbors_graph: sparse({ ...storedGraph, shape: [n, n] }),
@@ -171,50 +193,70 @@ export function describeTwins({ n = 240, order = 'original', scope = null, modal
   };
 
   // The same elements as a computation hands them over, on the scope's rows.
-  const modality = modalities ? 'rna' : null;
+  const features = modalities ? own ?? 'rna' : null;
+  const [varSlot, varmSlot] = raw ? ['raw.var', 'raw.varm'] : ['var', 'varm'];
   const elements = [
-    { slot: 'obs', key: 'leiden', role: 'final', column: { kind: 'categorical', codes: byScope(Int32Array, ELEMENT_VALUES.leiden), categories: [...CLUSTERS], ordered: false } },
-    { slot: 'obs', key: 'pseudotime', role: 'final', column: { kind: 'numbers', values: byScope(Float32Array, ELEMENT_VALUES.pseudotime) } },
-    { slot: 'obs', key: 'n_neighbors', role: 'intermediate', column: { kind: 'numbers', values: byScope(Int32Array, ELEMENT_VALUES.n_neighbors) } },
-    { slot: 'obs', key: 'is_root', role: 'final', column: { kind: 'booleans', values: byScope(Uint8Array, ELEMENT_VALUES.is_root) } },
-    { slot: 'obsm', key: 'X_umap', role: 'final', array: { values: byScope(Float32Array, ELEMENT_VALUES.umap, 2), shape: [cells.length, 2] } },
-    { slot: 'obsm', key: 'X_zpca', role: 'intermediate', array: { values: byScope(Float32Array, ELEMENT_VALUES.pca, 4), shape: [cells.length, 4] } },
+    { slot: 'obs', key: 'leiden', modality: own, role: 'final', column: { kind: 'categorical', codes: byScope(Int32Array, ELEMENT_VALUES.leiden), categories: [...CLUSTERS], ordered: false } },
+    { slot: 'obs', key: 'pseudotime', modality: own, role: 'final', column: { kind: 'numbers', values: byScope(Float32Array, ELEMENT_VALUES.pseudotime) } },
+    { slot: 'obs', key: 'n_neighbors', modality: own, role: 'intermediate', column: { kind: 'numbers', values: byScope(Int32Array, ELEMENT_VALUES.n_neighbors) } },
+    { slot: 'obs', key: 'is_root', modality: own, role: 'final', column: { kind: 'booleans', values: byScope(Uint8Array, ELEMENT_VALUES.is_root) } },
+    { slot: 'obsm', key: 'X_umap', modality: own, role: 'final', array: { values: byScope(Float32Array, ELEMENT_VALUES.umap, 2), shape: [cells.length, 2] } },
+    { slot: 'obsm', key: 'X_zpca', modality: own, role: 'intermediate', array: { values: byScope(Float32Array, ELEMENT_VALUES.pca, 4), shape: [cells.length, 4] } },
     { slot: 'obsp', key: 'neighbors_graph', role: 'intermediate', sparse: { format: 'csr', shape: [cells.length, cells.length], ...scopeGraph } },
-    { slot: 'var', key: 'z_variable', modality, role: 'final', column: { kind: 'booleans', values: Uint8Array.from(genes, (_, gene) => ELEMENT_VALUES.variable(gene)) } },
-    { slot: 'varm', key: 'zPCs', modality, role: 'intermediate', array: { values: Float32Array.from({ length: genes.length * 2 }, (_, i) => ELEMENT_VALUES.loading(i >> 1, i & 1)), shape: [genes.length, 2] } },
-    { slot: 'uns', key: 'zneighbors', role: 'intermediate', value: unsValue },
+    { slot: varSlot, key: 'z_variable', modality: features, role: 'final', column: { kind: 'booleans', values: Uint8Array.from(genes, (_, gene) => ELEMENT_VALUES.variable(gene)) } },
+    { slot: varmSlot, key: 'zPCs', modality: features, role: 'intermediate', array: { values: Float32Array.from({ length: genes.length * 2 }, (_, i) => ELEMENT_VALUES.loading(i >> 1, i & 1)), shape: [genes.length, 2] } },
+    { slot: 'uns', key: 'zneighbors', modality: own, role: 'intermediate', value: unsValue },
   ];
   const refs = elements.map(element => ({ slot: element.slot, key: element.key, modality: element.modality ?? null }));
+  const onCells = ref => ref.slot === 'obs' || ref.slot === 'obsm';
+  const presented = refs.map(ref => (ref.modality !== null && onCells(ref) ? { slot: ref.slot, key: `${ref.modality}:${ref.key}`, modality: null } : ref));
+  const elementKeys = new Set(refs.filter(onCells).map(ref => ref.key));
+  const at = key => (own !== null && elementKeys.has(key) ? `${own}:${key}` : key);
 
   const tree = withElements => {
-    const obs = { ...ownObs(), ...(withElements ? storedColumns : {}) };
+    const globalCells = own === null && withElements;
+    const ownCells = own !== null && withElements;
+    const obs = { ...ownObs(), ...(globalCells ? storedColumns : {}) };
     const obsFrame = dataFrame({ _index: strings(names), ...obs }, { columnOrder: Object.keys(obs) });
-    const obsm = mapping({ ...ownObsm(), ...(withElements ? storedObsm : {}) });
+    const obsm = mapping({ ...ownObsm(), ...(globalCells ? storedObsm : {}) });
     const obsp = mapping(withElements ? storedObsp : {});
-    const uns = mapping({ ...priority, ...(withElements ? storedUns : {}) });
-    const varFrame = stringFrame([...genes], withElements ? storedVar : {});
-    const varm = mapping(withElements ? storedVarm : {});
-    if (!modalities) return annData({ X: expression(genes.length, i => i), obs: obsFrame, var: varFrame, obsm, obsp, uns, varm });
+    const uns = mapping({ ...priority, ...(globalCells ? storedUns : {}) });
+    const varm = mapping(withElements && !raw ? storedVarm : {});
+    if (!modalities) {
+      const rawGroup = !raw ? {} : {
+        raw: group({ X: expression(n, RAW_GENES.length, i => i + 1), var: stringFrame([...RAW_GENES], withElements ? storedVar : {}), varm: mapping(withElements ? storedVarm : {}) }),
+      };
+      return annData({ X: expression(n, GENES.length, i => i), obs: obsFrame, var: stringFrame([...GENES], withElements && !raw ? storedVar : {}), obsm, obsp, uns, varm, ...rawGroup });
+    }
     // A MuData store: the RNA measured on every cell, the proteins on every other one.
-    const measured = Uint32Array.from({ length: n }, (_, row) => (row % 2 === 0 ? row / 2 + 1 : 0));
-    const nProtein = Math.ceil(n / 2);
+    const obsmap = row => (row % 2 === 0 ? row / 2 + 1 : 0);
+    const modality = name => {
+      const rows = modalityRows[name];
+      const mine = ownCells && own === name;
+      const columns = mine ? storedColumns : {};
+      const frame = dataFrame({ _index: strings(Array.from(rows, row => names[row])), ...columns }, { columnOrder: Object.keys(columns) });
+      const featureNames = name === 'prot' ? PROTEINS : GENES;
+      const holds = withElements && features === name;
+      return annData({
+        X: name === 'prot'
+          ? dense(Float32Array.from({ length: rows.length * PROTEINS.length }, (_, i) => i % 4), [rows.length, PROTEINS.length])
+          : expression(n, GENES.length, i => i),
+        obs: frame,
+        var: stringFrame([...featureNames], holds ? storedVar : {}),
+        ...(holds || name === 'rna' ? { varm: mapping(holds ? storedVarm : {}) } : {}),
+        ...(mine ? { obsm: mapping(storedObsm), uns: mapping(storedUns) } : {}),
+      });
+    };
     return group({
       obs: obsFrame,
       obsm,
       obsp,
       uns,
-      obsmap: group({ rna: array(Uint32Array.from({ length: n }, (_, row) => row + 1), { dtype: '<u4' }), prot: array(measured, { dtype: '<u4' }) }, {}),
-      mod: group({
-        rna: annData({ X: expression(genes.length, i => i), obs: stringFrame(names), var: varFrame, varm }),
-        prot: annData({
-          X: dense(Float32Array.from({ length: nProtein * PROTEINS.length }, (_, i) => i % 4), [nProtein, PROTEINS.length]),
-          obs: stringFrame(names.filter((_, row) => row % 2 === 0)),
-          var: stringFrame([...PROTEINS]),
-        }),
-      }, { 'mod-order': ['rna', 'prot'] }),
+      obsmap: group({ rna: array(Uint32Array.from({ length: n }, (_, row) => row + 1), { dtype: '<u4' }), prot: array(Uint32Array.from({ length: n }, (_, row) => obsmap(row)), { dtype: '<u4' }) }, {}),
+      mod: group({ rna: modality('rna'), prot: modality('prot') }, { 'mod-order': ['rna', 'prot'] }),
     }, { 'encoding-type': 'MuData', 'encoding-version': '0.1.0', axis: 0 });
   };
-  return { n, originals, scope, stored: tree(true), base: tree(false), elements, refs };
+  return { n, originals, scope, stored: tree(true), base: tree(false), elements, refs, presented, at, own, raw };
 }
 
 /**

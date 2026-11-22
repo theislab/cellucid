@@ -13,7 +13,6 @@ import test from 'node:test';
 import {
   EmbeddingPayloads,
   UNPLACED_CELLS_NAMED,
-  embeddingPayloadOf,
   vectorPayloadOf,
 } from '../assets/js/data/embedding-payload.js';
 import {
@@ -22,8 +21,8 @@ import {
   embeddingLoadDefect,
   valueLoadDefect,
 } from '../assets/js/data/data-mapping-candidates.js';
-import { normalizePositions } from '../assets/js/rendering/gl-utils.js';
-import { readPositionBounds } from '../assets/js/rendering/position-layout.js';
+import { readPositionBounds, normalizePositions } from '../assets/js/data/position-layout.js';
+import { embeddingPayload, payloadsOver as payloadsOfArrays } from './helpers/embedding-payload.mjs';
 
 function bits(values) {
   return Array.from(new Uint32Array(values.buffer, values.byteOffset, values.length));
@@ -42,7 +41,7 @@ function formatRule(values, width) {
   return { positions: Float32Array.from(values, (value, index) => (value - centers[index % width]) * (2 / maxRange)), scale: 2 / maxRange };
 }
 
-test('refusals name the first offending cell exactly as the load-time checks do', () => {
+test('refusals name the first offending cell exactly as the load-time checks do', async () => {
   const cases = [
     [[0, 0, Number.NaN, 1, 2, 3], 2],
     [[Number.POSITIVE_INFINITY, 0, 0, 1, 2, 2], 2],
@@ -58,19 +57,19 @@ test('refusals name the first offending cell exactly as the load-time checks do'
     for (const Type of [Float64Array, Float32Array]) {
       const array = Type.from(values);
       if (Type === Float32Array && !values.every(value => Object.is(Math.fround(value), value) || Number.isNaN(value))) continue;
-      assert.equal(embeddingPayloadOf(array, width, true).defect, embeddingLoadDefect(array, width), `${values} normalized`);
+      assert.equal((await embeddingPayload(array, width, true)).defect, embeddingLoadDefect(array, width), `${values} normalized`);
       // Kept as stored, a constant layout is shown (at unit range); every
       // other refusal is the load-time check's.
       const loadTime = embeddingLoadDefect(array, width);
-      assert.equal(embeddingPayloadOf(array, width, false).defect, loadTime === 'no coordinate variation' ? valueLoadDefect(array, width) : loadTime, `${values} as stored`);
+      assert.equal((await embeddingPayload(array, width, false)).defect, loadTime === 'no coordinate variation' ? valueLoadDefect(array, width) : loadTime, `${values} as stored`);
     }
   }
 });
 
-test('normalized coordinates follow the format rule bit for bit, with an identity transform and exact bounds', () => {
+test('normalized coordinates follow the format rule bit for bit, with an identity transform and exact bounds', async () => {
   const raw = Float64Array.from([0.1, -3, 7.25, 2, -1.5, 9, 4.125, 0.3, 1e-3, -2.5, 6, 6]);
   for (const width of [1, 2, 3]) {
-    const payload = embeddingPayloadOf(raw, width, true);
+    const payload = await embeddingPayload(raw, width, true);
     assert.deepEqual(bits(payload.positions), bits(formatRule(raw, width).positions), `${width}D`);
     assert.deepEqual(payload.transform, { center: [0, 0, 0], scale: 1 });
     assert.deepEqual(payload.bounds, structuredClone(readPositionBounds(new Float32Array(payload.positions), width)));
@@ -79,27 +78,28 @@ test('normalized coordinates follow the format rule bit for bit, with an identit
   }
 });
 
-test('coordinates kept as stored are fitted exactly as the renderer fits any coordinates', () => {
+test('coordinates kept as stored are fitted exactly as the renderer fits any coordinates', async () => {
   const raw = Float64Array.from([0.1, -3, 7.25, 2, -1.5, 9, 4.125, 0.3]);
-  const payload = embeddingPayloadOf(raw, 2, false);
+  const payload = await embeddingPayload(raw, 2, false);
   const expected = Float32Array.from(raw);
   const transform = normalizePositions(expected, 2);
   assert.deepEqual(bits(payload.positions), bits(expected));
   assert.deepEqual(payload.transform, transform);
   // A constant layout is shown, not refused, at unit range.
-  assert.equal(embeddingPayloadOf(Float32Array.from([2, 3, 2, 3]), 2, false).defect, null);
+  assert.equal((await embeddingPayload(Float32Array.from([2, 3, 2, 3]), 2, false)).defect, null);
 });
 
-test('vectors are scaled once, as the coordinates they move were', () => {
+test('vectors are scaled once, as the coordinates they move were', async () => {
   const embedding = Float64Array.from([0, 0, 4, 2, 2, 1]);
   const raw = Float64Array.from([0.1, 0.2, -0.3, 0.4, 3, -4]);
-  const { vectorTransform } = embeddingPayloadOf(embedding, 2, true);
-  const scaled = vectorPayloadOf(raw, 2, vectorTransform);
+  const normalized = payloadsOfArrays({ X: { values: embedding, width: 2 }, V: { values: raw, width: 2 } });
+  const scaled = await normalized.vectors('V', [0, 1], { key: 'X', columns: [0, 1] }, true);
   assert.deepEqual(bits(scaled.vectors), bits(Float32Array.from(raw, value => value * formatRule(embedding, 2).scale)));
   assert.equal(scaled.maxMagnitude, Math.hypot(scaled.vectors[4], scaled.vectors[5]));
 
-  const own = embeddingPayloadOf(embedding, 2, false);
-  const stored = vectorPayloadOf(raw, 2, own.vectorTransform);
+  const asStored = payloadsOfArrays({ X: { values: embedding, width: 2 }, V: { values: raw, width: 2 } });
+  const own = await asStored.embedding('X', [0, 1], false);
+  const stored = await asStored.vectors('V', [0, 1], { key: 'X', columns: [0, 1] }, false);
   assert.deepEqual(bits(stored.vectors), bits(Float32Array.from(raw, value => Math.fround(value) * own.transform.scale)));
 });
 
@@ -117,13 +117,13 @@ test('a vector a value cannot be drawn is named before any overflow; a NaN row i
   assert.equal(gaps.maxMagnitude, 10);
 });
 
-test('cells an embedding does not place are NaN on every axis, outside the bounds and the transform', () => {
+test('cells an embedding does not place are NaN on every axis, outside the bounds and the transform', async () => {
   // Rows 1 and 3 unplaced (NaN in one axis, an infinity in the other).
   const raw = Float64Array.from([0, 0, Number.NaN, 5, 4, 2, 1e9, Infinity, 2, 1]);
   const placed = Float64Array.from([0, 0, 4, 2, 2, 1]);
   for (const normalize of [true, false]) {
-    const payload = embeddingPayloadOf(raw, 2, normalize);
-    const reference = embeddingPayloadOf(placed, 2, normalize);
+    const payload = await embeddingPayload(raw, 2, normalize);
+    const reference = await embeddingPayload(placed, 2, normalize);
     assert.equal(payload.defect, null);
     assert.deepEqual(payload.transform, reference.transform, 'the placed cells alone set the transform');
     assert.deepEqual(payload.bounds, reference.bounds);
@@ -131,13 +131,13 @@ test('cells an embedding does not place are NaN on every axis, outside the bound
     assert.deepEqual([shown.slice(0, 2), shown.slice(4, 6), shown.slice(8, 10)], [0, 1, 2].map(i => Array.from(reference.positions.slice(i * 2, i * 2 + 2))));
     assert.ok([2, 3, 6, 7].every(i => Number.isNaN(shown[i])), 'every axis of an unplaced cell is NaN');
     assert.equal(payload.unplacedCount, 2);
-    assert.deepEqual(payload.firstUnplaced, [1, 3]);
+    assert.deepEqual(payload.unplacedNames, ['cell1', 'cell3']);
   }
   // At most UNPLACED_CELLS_NAMED are named; all are counted.
-  const many = embeddingPayloadOf(Float64Array.from([0, 0, NaN, NaN, NaN, 1, NaN, NaN, 1, 1, NaN, NaN, 2, 2]), 2, true);
+  const many = await embeddingPayload(Float64Array.from([0, 0, NaN, NaN, NaN, 1, NaN, NaN, 1, 1, NaN, NaN, 2, 2]), 2, true);
   assert.equal(many.unplacedCount, 4);
-  assert.deepEqual(many.firstUnplaced, [1, 2, 3].slice(0, UNPLACED_CELLS_NAMED));
-  assert.equal(embeddingPayloadOf(Float64Array.from([NaN, NaN]), 2, true).defect, "every cell's coordinates are missing (NaN or infinite)");
+  assert.deepEqual(many.unplacedNames, ['cell1', 'cell2', 'cell3'].slice(0, UNPLACED_CELLS_NAMED));
+  assert.equal((await embeddingPayload(Float64Array.from([NaN, NaN]), 2, true)).defect, "every cell's coordinates are missing (NaN or infinite)");
 });
 
 function payloadsOver(arrays) {

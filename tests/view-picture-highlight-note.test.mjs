@@ -29,6 +29,8 @@ function screenReads({ page, cells }) {
     },
   };
   const viewer = {
+    // Every view shows a layout (a file with no embedding is another test's).
+    hasLayout: () => true,
     getPresentedLayout: () => ({ panes: [{ viewId: 'live', visibleCssLeft: 0, visibleCssTop: 0, visibleCssWidth: 1000, visibleCssHeight: 500 }] }),
     getLiveViewLabel: () => 'NANOS3', getSnapshotViews: () => [], getLiveViewHidden: () => false, getViewName: () => null,
     getShowConnectivity: () => false, hasConnectivityData: () => false,
@@ -37,7 +39,7 @@ function screenReads({ page, cells }) {
     pointCount: 219731, getActiveViewId: () => 'live',
     getActivePage: () => page, getHighlightedCellCountForPage: () => cells,
   };
-  return createViewReads({ state, viewer, documentRef, getFigureExport: () => null });
+  return createViewReads({ state, viewer, documentRef, getFigureExport: () => null, shownCaption: () => null });
 }
 
 const previousFrame = globalThis.requestAnimationFrame;
@@ -58,9 +60,9 @@ test('a figure picture and an export picture say it too: the figure draws the hi
     renderExportPicture: async () => ({ blob: new Blob([pngBytes(700, 500)]), notes: [], plot: { width: 600, height: 480 }, asked: { width: 700 }, dpi: 300 }),
   };
   const state = { pointCount: 10, getActiveViewId: () => 'live', getActivePage: () => ({ id: 'p2', name: 'Germ cells' }), getHighlightedCellCountForPage: () => 7 };
-  const viewer = { getLiveViewLabel: () => 'x', getSnapshotViews: () => [], getLiveViewHidden: () => false, getViewName: () => null, getShowConnectivity: () => false, hasConnectivityData: () => false };
+  const viewer = { hasLayout: () => true, getLiveViewLabel: () => 'x', getSnapshotViews: () => [], getLiveViewHidden: () => false, getViewName: () => null, getShowConnectivity: () => false, hasConnectivityData: () => false };
   const documentRef = { getElementById: () => null, createElement: () => ({ getContext: () => ({ drawImage: () => {} }), toBlob: done => done(new Blob([pngBytes(1, 1)])) }) };
-  const reads = createViewReads({ state, viewer, documentRef, getFigureExport: () => figureExport });
+  const reads = createViewReads({ state, viewer, documentRef, getFigureExport: () => figureExport, shownCaption: () => null });
   const previousBitmap = globalThis.createImageBitmap;
   globalThis.createImageBitmap = async () => ({ width: 700, height: 500, close() {} });
   try {

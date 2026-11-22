@@ -1,14 +1,14 @@
 /**
- * Find the fixed waits in browser-spec source.
+ * Find the fixed waits in test source.
  *
  * A fixed wait is a pause of a set length whose end proves nothing about the
- * page: `page.waitForTimeout(ms)`, or a promise that a timer resolves
- * (`new Promise(resolve => setTimeout(resolve, ms))`, and a timer callback
- * that resolves the promise it sits in). A pause that covered some work on a
- * developer machine does not on a loaded runner, so a spec that sleeps where
- * it should wait for the product's state passes or fails with the host's
- * speed (`tests/browser-spec-fixed-waits-contract.test.mjs` holds the specs
- * to that).
+ * code under test: `page.waitForTimeout(ms)`, or a promise that a timer
+ * resolves (`new Promise(resolve => setTimeout(resolve, ms))`, and a timer
+ * callback that resolves the promise it sits in). A pause that covered some
+ * work on a developer machine does not on a loaded runner, so a test that
+ * sleeps where it should wait for the state it names passes or fails with
+ * the host's speed (`tests/fixed-waits-contract.test.mjs` holds the tests to
+ * that).
  *
  * Not fixed waits, so not reported:
  * - a timer of no delay (`setTimeout(resolve, 0)`, `setTimeout(resolve)`):

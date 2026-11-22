@@ -33,13 +33,13 @@ import { getTransferLog } from '../../../data/transfer-log.js';
 import { forgetHostPace, hostPaceNow } from '../../../data/host-link-memory.js';
 import { realmHosts } from '../../../formats/io/hosts.js';
 import { INPUT_FORMATS, inputFormat } from '../../../data/input-formats.js';
-import { getNotificationCenter } from '../../notification-center.js';
+import { notices } from '../../../utils/notices.js';
 import { getOpeningProgress } from '../../../data/opening-progress.js';
 import { READ_IN_PARTS_INSTEAD, wholeReadKept, wholeReadLine } from '../../../data/whole-read-notice.js';
 import { formatBytes, formatCount, formatCountOf, countNoun, formatShare, formatCompactCount } from '../../../utils/format-units.js';
 import { describeSubsampleMethod } from '../../../data/subsample.js';
 import { onAbort } from '../../../utils/abort.js';
-import { NO_DATASET_LABEL } from '../no-dataset.js';
+import { NO_DATASET_LABEL } from '../../../words/no-dataset.js';
 
 const CARD_DOM_KEYS = Object.freeze([
   'root',
@@ -321,7 +321,7 @@ export function describeGraph(graph) {
  * @param {{now: (url: string) => ({origin: string, short: string, line: string, why: string}|null),
  *   watch: (listener: () => void) => (() => void), forget: (origin: string) => void}} [options.pace] - The pace
  *   the requests to a host are spaced at now, its changes, and its Forget (`data/host-link-memory.js`)
- * @param {Object} [options.notifications]
+ * @param {import('../../../utils/notices.js').NoticeCards} [options.notifications]
  * @param {{active: boolean}} [options.opening] - The page's opening progress
  */
 export function initDatasetCard({
@@ -333,7 +333,7 @@ export function initDatasetCard({
   describeGraphShare = () => Promise.resolve(null),
   log = getTransferLog(),
   pace = { now: hostPaceNow, watch: listener => realmHosts.watchPace(listener), forget: forgetHostPace },
-  notifications = getNotificationCenter(),
+  notifications = notices,
   opening = getOpeningProgress(),
 }) {
   const elements = requireDom(dom);

@@ -121,6 +121,7 @@ function setup(t, { fields, layout = 'X_umap' } = {}) {
     else globalThis.document = previousDocument;
   });
   const shown = { layout };
+  const stateListeners = new Map();
   const pending = [];
   const viewer = { enabled: false, field: null, calls: [] };
   const dom = makeDom();
@@ -145,7 +146,7 @@ function setup(t, { fields, layout = 'X_umap' } = {}) {
         pending.push({ fieldId, layoutKey, gate });
         return gate.promise.then(() => true);
       },
-      on() {},
+      on(name, listener) { stateListeners.set(name, listener); },
       off() {},
     },
     viewer: {
@@ -159,7 +160,9 @@ function setup(t, { fields, layout = 'X_umap' } = {}) {
     while (pending.length > 0) pending.shift().gate.resolve();
     for (let i = 0; i < 5; i++) await Promise.resolve();
   };
-  return { dom, controls, viewer, pending, shown, finishLoads };
+  /** What the state publishes (`view:representation-changed` when the view shows another embedding). */
+  const emit = name => stateListeners.get(name)?.();
+  return { dom, controls, viewer, pending, shown, finishLoads, emit };
 }
 
 // A stranded load never settles: a time limit turns that into a failure.
@@ -219,12 +222,12 @@ test('another embedding shown during a load takes the load over', { timeout: 500
 });
 
 test('the only field bound to the shown embedding is chosen; among several none is guessed', t => {
-  const { dom, controls, shown } = setup(t, { layout: 'X_tsne' });
+  const { dom, shown, emit } = setup(t, { layout: 'X_tsne' });
   assert.equal(dom.velocityFieldSelect.value, 'velocity');
   assert.equal(dom.velocityEnabledCheckbox.disabled, false);
   shown.layout = 'X_umap';
   dom.velocityFieldSelect.value = '';
-  controls.syncAvailability();
+  emit('view:representation-changed');
   assert.equal(dom.velocityFieldSelect.value, '');
   assert.equal(dom.velocityEnabledCheckbox.title, SWITCH_UNAVAILABLE.noneSelected);
 });

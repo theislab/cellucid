@@ -23,12 +23,13 @@ import { createDataState } from '../assets/js/app/state/core/data-state.js';
 import { createDimensionManager } from '../assets/js/data/dimension-manager.js';
 import { createCellIdentity } from '../assets/js/data/cell-identity.js';
 import { OPEN_ORDER_PRIORITY } from '../assets/js/data/cell-priority.js';
-import { readPositionBounds } from '../assets/js/rendering/position-layout.js';
+import { readPositionBounds } from '../assets/js/data/position-layout.js';
 import { resizedCellArray } from '../assets/js/app/state/managers/open-cells.js';
 import { hasCategoryFilter } from '../assets/js/app/state/managers/filter-manager.js';
 import { describeOutcome } from '../assets/js/app/open-cells-resize.js';
 import { createMulberry32 } from '../assets/js/app/utils/random-utils.js';
 import { colorsOf, visibleListOf, visibleOf } from './helpers/category-state.mjs';
+import { sceneOf } from './helpers/scene.mjs';
 
 const N = 400;
 const LAYOUTS = { X_umap_2d: 2, X_umap_3d: 3 };
@@ -102,7 +103,7 @@ async function sceneAt(k) {
   state.setDimensionManager(manager);
   state.initVarData({ fields: [{ key: 'GENE1', kind: 'continuous', path: 'var/0', values: DATA.gene.slice(0, k) }] });
   manager.setViewLayout('live', 'X_umap_2d');
-  state.initScene(manager.getResidentPositions('X_umap_2d'), {
+  state.initScene(sceneOf(state, manager.getResidentPositions('X_umap_2d')), {
     fields: [
       { key: 'cluster', kind: 'category', categories: [...CATEGORIES], codes: DATA.cluster.slice(0, k) },
       { key: 'score', kind: 'continuous', values: DATA.score.slice(0, k) },
@@ -195,7 +196,7 @@ function assertSameState(subject, reference, label) {
     sameBits(mine, reference.manager.getResidentPositions(layoutKey), `${label}: ${layoutKey} positions`);
     assert.deepEqual(readPositionBounds(mine, dimension), readPositionBounds(reference.manager.getResidentPositions(layoutKey), dimension), `${label}: ${layoutKey} bounds`);
   }
-  assert.equal(subject.manager.getCellCount(), reference.manager.getCellCount(), `${label}: dimension manager cell axis`);
+  assert.equal(subject.manager.nCells, reference.manager.nCells, `${label}: dimension manager cell axis`);
   const fieldOf = (state, key) => state.obsData.fields.find(field => field.key === key);
   sameBits(fieldOf(s, 'cluster').codes, fieldOf(r, 'cluster').codes, `${label}: cluster codes`);
   sameBits(fieldOf(s, 'score').values, fieldOf(r, 'score').values, `${label}: score values`);
@@ -470,7 +471,7 @@ async function sceneInOrder(order) {
   state.setDimensionManager(manager);
   state.initVarData({ fields: [{ key: 'GENE1', kind: 'continuous', path: 'var/0', values: pick(DATA.gene) }] });
   manager.setViewLayout('live', 'X_umap_2d');
-  state.initScene(manager.getResidentPositions('X_umap_2d'), {
+  state.initScene(sceneOf(state, manager.getResidentPositions('X_umap_2d')), {
     fields: [
       { key: 'cluster', kind: 'category', categories: [...CATEGORIES], codes: pick(DATA.cluster) },
       { key: 'score', kind: 'continuous', values: pick(DATA.score) },
@@ -564,4 +565,52 @@ test('cells that are not the cells shown are refused before anything moves', asy
   const others = createCellIdentity({ nObs: N, kept: Uint32Array.from({ length: N - 1 }, (_, i) => i + 1) });
   assert.throws(() => reorderOf(all, most), /not the cells shown/);
   assert.throws(() => reorderOf(most, others), /not the cells shown/);
+});
+
+test('cells no layout places grow and shrink in place with no positions, every field following them', async () => {
+  const sceneWithout = async k => {
+    const manager = createDimensionManager({ embeddingsMetadata: { default_dimension: null, defaults: {}, items: {} } });
+    manager.publishCellCount(k);
+    const { viewer, published } = recordingViewer();
+    const state = createDataState({ viewer, labelLayer: null });
+    state.setDimensionManager(manager);
+    state.initVarData({ fields: [] });
+    state.initScene({ positions: null, pointCount: k }, {
+      fields: [{ key: 'cluster', kind: 'category', categories: [...CATEGORIES], codes: DATA.cluster.slice(0, k) }],
+    });
+    state.setCellIdentity(createCellIdentity({ nObs: N, kept: Uint32Array.from({ length: k }, (_, i) => i) }));
+    state.setCellPriority(OPEN_ORDER_PRIORITY);
+    await state.ensureFieldLoaded(0);
+    return { state, manager, published };
+  };
+  const scene = await sceneWithout(80);
+  assert.equal(scene.state.getViewLayoutKey('live'), null);
+  assert.equal(scene.published[0].payload.positions, null);
+  for (const k of [160, 120]) {
+    const from = scene.state.pointCount;
+    scene.manager.resizeCells(k, new Map());
+    scene.state.resizeOpenCells({
+      n: k,
+      identity: createCellIdentity({ nObs: N, kept: Uint32Array.from({ length: k }, (_, i) => i) }),
+      priority: OPEN_ORDER_PRIORITY,
+      positions: null,
+      obs: k > from ? new Map([['cluster', { codes: DATA.cluster.slice(from, k) }]]) : new Map(),
+      var: new Map(),
+    });
+    scene.state.publishResizedCells({ layoutKey: null, from });
+    const resized = scene.published.at(-1);
+    assert.equal(resized.kind, 'resize');
+    assert.deepEqual([resized.payload.positions, resized.payload.layoutKey, resized.payload.dimensionLevel, resized.payload.pointCount], [null, null, null, k]);
+    assert.equal(scene.state.positionsArray, null);
+    const reference = await sceneWithout(k);
+    sameBits(scene.state.obsData.fields[0].codes, reference.state.obsData.fields[0].codes, `cluster at ${k}`);
+    sameBits(scene.state.categoryTransparency, reference.state.categoryTransparency, `visibility at ${k}`);
+  }
+  // Positions given to cells no layout places are refused.
+  assert.throws(() => scene.state.resizeOpenCells({
+    n: 100,
+    identity: createCellIdentity({ nObs: N, kept: Uint32Array.from({ length: 100 }, (_, i) => i) }),
+    priority: OPEN_ORDER_PRIORITY,
+    positions: new Float32Array(200),
+  }), /shows no layout/);
 });

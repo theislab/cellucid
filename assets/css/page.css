@@ -11,10 +11,10 @@
 
 @layer tokens, themes, base, utilities, components, layouts, overrides;
 
-@import 'tokens/_index.css?v=10c242d25145' layer(tokens);
+@import 'tokens/_index.css?v=fa468bb75c49' layer(tokens);
 @import 'themes/_index.css?v=0a07acc97253' layer(themes);
 @import 'base/_index.css?v=b31acacaa1c0' layer(base);
 
 @import 'components/_welcome.css?v=0a3f7b2745fa' layer(components);
-@import 'layouts/_page.css?v=54618d48a83a' layer(layouts);
-@import 'layouts/_responsive.css?v=076cd93b82d2' layer(layouts);
+@import 'layouts/_page.css?v=7e0a64552a4f' layer(layouts);
+@import 'layouts/_responsive.css?v=b798714c5203' layer(layouts);

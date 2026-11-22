@@ -71,16 +71,8 @@ function buildSparseTicks(labels, maxTicks, truncateLen = null) {
       : {};
   }
 
-  const step = Math.ceil(n / maxTicks);
-  const selected = [];
-  for (let i = 0; i < n; i += step) {
-    selected.push(items[i]);
-  }
-
-  // Ensure the final label is included for context.
-  if (selected[selected.length - 1] !== items[n - 1]) {
-    selected.push(items[n - 1]);
-  }
+  // Both ends named and no two labels closer than `maxTicks` of them leave room for (`spreadTickIndices`).
+  const selected = PlotFactory.spreadTickIndices(n, maxTicks).map(index => items[index]);
 
   return {
     tickmode: 'array',

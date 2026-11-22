@@ -106,7 +106,7 @@ test('umap: after neighbors of the same latent it writes scanpy\'s keys and reco
   assert.deepEqual(flat.summary, { cells: CELLS, epochs: 300, dimensions: 2, non_finite: 0 });
   assert.deepEqual(deep.summary, { cells: CELLS, epochs: 300, dimensions: 3, non_finite: 0 });
   assert.deepEqual(named.summary, { cells: CELLS, epochs: 20, dimensions: 2, non_finite: 0 });
-  assert.deepEqual(METHOD.diagnostics(flat.summary), []);
+  assert.deepEqual(METHOD.notes(flat.summary), []);
 });
 
 test('umap: a cell whose latent row is not finite has no position, and the summary counts it', () => {
@@ -124,7 +124,7 @@ test('umap: a cell whose latent row is not finite has no position, and the summa
     else assert.ok(Number.isNaN(values[2 * cell]) && Number.isNaN(values[2 * cell + 1]), `cell ${cell} is a row of NaN`);
   }
   assert.deepEqual(made.summary, { cells: placed, epochs: 10, dimensions: 2, non_finite: unplaced.length });
-  assert.equal(METHOD.diagnostics(made.summary).length, 1);
+  assert.equal(METHOD.notes(made.summary).length, 1);
 });
 
 test('umap: the scanpy line gives a graph with no record of its own the record scanpy\'s UMAP ran on', () => {

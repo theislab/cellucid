@@ -18,12 +18,16 @@
  *
  * Every function here is pure and answers a new value; a value is never
  * changed (the history keeps it by its hash). A result is found by its id,
- * and an element by its key, through an index kept with the value object
+ * and an element by the key the page calls it by (`pageKey`: a modality's
+ * per-cell element is `obs/rna:total_counts`, as a stored one is
+ * presented), through an index kept with the value object
  * (`indexOf`), never by a scan: staleness asks once for each pair of values
  * it compares (`app/history/parts.js`).
  *
  * @module app/compute/computed-value
  */
+
+import { presentedRef } from '../../data/anndata/element-slots.js';
 
 /**
  * @typedef {object} MountedElement
@@ -53,20 +57,32 @@
 export const EMPTY_COMPUTED = Object.freeze({ results: Object.freeze([]), inputs: Object.freeze({}) });
 
 /**
- * How an element is named among the mounted ones: `slot/key`, under its
- * modality when it has one (`rna:var/highly_variable`).
+ * How an element is named where it **is**: `slot/key`, under its modality
+ * when it has one (`rna:var/highly_variable`, `rna:obs/total_counts`). The
+ * store, the mount table, `uns['cellucid']['computed']` and a copy's plan
+ * name it so.
  * @param {{slot: string, key: string, modality?: string|null}} element
  */
 export function elementKey({ slot, key, modality = null }) {
   return modality === null ? `${slot}/${key}` : `${modality}:${slot}/${key}`;
 }
 
+
+/**
+ * The key the page finds an element by: `elementKey` of the element as the
+ * cells present it (`element-slots.js` `presentedRef`), so a stored modality
+ * latent and a computed one are read, mapped and named alike.
+ * @param {{slot: string, key: string, modality?: string|null}} element
+ */
+export const pageKey = element => elementKey(presentedRef(element));
+
 /** @type {WeakMap<object, {byId: Map<string, MountedResult>, byKey: Map<string, {result: MountedResult, element: MountedElement}>}>} */
 const indexes = new WeakMap();
 
 /**
  * The index of a value: each mounted result by its id, and each mounted
- * element (with its result) by its key. Made once for a value object.
+ * element (with its result) by the key the page finds it by (`pageKey`).
+ * Made once for a value object.
  * @param {ComputedValue} value
  */
 export function indexOf(value) {
@@ -75,7 +91,7 @@ export function indexOf(value) {
     index = { byId: new Map(), byKey: new Map() };
     for (const result of value.results) {
       index.byId.set(result.id, result);
-      for (const element of result.elements) index.byKey.set(elementKey(element), { result, element });
+      for (const element of result.elements) index.byKey.set(pageKey(element), { result, element });
     }
     indexes.set(value, index);
   }
@@ -129,16 +145,18 @@ function valueOf(results, before) {
 }
 
 /**
- * `value` with `result` mounted. Every element another result presents under
- * one of its keys leaves (a result left with none is mounted no more); a
- * result of the same id is replaced where it stands, any other joins last.
+ * `value` with `result` mounted. Another result that presents an element
+ * under one of its keys leaves whole: a result's keys are one set (a gene
+ * selection of another flavour wrote other columns of it), so none of them
+ * stays beside the new one's. A result of the same id is replaced where it
+ * stands, any other joins last.
  *
  * @param {ComputedValue} value
  * @param {MountedResult} result
  * @returns {ComputedValue}
  */
 export function withResult(value, result) {
-  const taken = new Set(result.elements.map(elementKey));
+  const taken = new Set(result.elements.map(pageKey));
   const frozen = Object.freeze({ ...result, elements: Object.freeze(result.elements.map(element => Object.freeze({ ...element }))) });
   const results = [];
   let placed = false;
@@ -148,9 +166,7 @@ export function withResult(value, result) {
       placed = true;
       continue;
     }
-    const kept = other.elements.filter(element => !taken.has(elementKey(element)));
-    if (kept.length === other.elements.length) results.push(other);
-    else if (kept.length > 0) results.push(Object.freeze({ ...other, elements: Object.freeze(kept) }));
+    if (!other.elements.some(element => taken.has(pageKey(element)))) results.push(other);
   }
   if (!placed) results.push(frozen);
   return valueOf(results, value);
@@ -206,7 +222,8 @@ export function mountRequestsOf(value) {
 }
 
 /**
- * The value two values mount between them: `value`, then what `mounted` presents that no element of `value` is under.
+ * The value two values mount between them: `value`, then each result of `mounted` none of whose keys an element of
+ * `value` is under (a result's keys are one set, as `withResult` mounts them).
  * @param {ComputedValue} mounted
  * @param {ComputedValue} value
  * @returns {ComputedValue}
@@ -215,11 +232,8 @@ export function unionOf(mounted, value) {
   let out = value;
   const index = indexOf(value);
   for (const result of mounted.results) {
-    if (index.byId.has(result.id)) continue;
-    const free = result.elements.filter(element => !index.byKey.has(elementKey(element)));
-    if (free.length === 0) continue;
-    const results = [...out.results, free.length === result.elements.length ? result : Object.freeze({ ...result, elements: Object.freeze(free) })];
-    out = Object.freeze({ results: Object.freeze(results), inputs: out.inputs });
+    if (index.byId.has(result.id) || result.elements.some(element => index.byKey.has(pageKey(element)))) continue;
+    out = Object.freeze({ results: Object.freeze([...out.results, result]), inputs: out.inputs });
   }
   return out;
 }
@@ -229,7 +243,7 @@ export function unionOf(mounted, value) {
 
 /** A result as a part: its id and each element it presents with its digest. */
 function presented(result) {
-  return { id: result.id, elements: result.elements.map(element => ({ at: elementKey(element), digest: element.digest })) };
+  return { id: result.id, elements: result.elements.map(element => ({ at: pageKey(element), digest: element.digest })) };
 }
 
 /**
@@ -242,35 +256,36 @@ export function computedPartMade(of) {
 }
 
 /**
- * Whether a value presents the stored array `{slot, key}`: a step whose
- * parameters name it reads that part of the value.
+ * Whether a value presents the stored array `{slot, key, modality}` (a
+ * name of the page: `obs/rna:total_counts`, `rna:var/highly_variable`): a
+ * step whose parameters name it reads that part of the value.
  * @param {ComputedValue|null|undefined} value
- * @param {{slot: string, key: string}} array
+ * @param {{slot: string, key: string, modality?: string|null}} array
  */
-export function computedHolds(value, { slot, key }) {
-  return value !== null && value !== undefined && indexOf(value).byKey.has(elementKey({ slot, key }));
+export function computedHolds(value, array) {
+  return value !== null && value !== undefined && indexOf(value).byKey.has(pageKey(array));
 }
 
 /**
- * Which part of the value a step read. A step that made a result: the
- * results it was computed from (its recipe's inputs), and the keys it was
- * mounted under (what they held was replaced). Any other step: what is
- * under the keys of the stored arrays its parameters name (`of.arrays`: a
- * coloring by a computed column, a mapping set to a computed graph).
- * Undefined (the whole value) for a step that did neither, or that made a
- * result its own value after it does not hold.
- * @param {{outcome: {result?: unknown}|null, after: ComputedValue|null|undefined, arrays?: ReadonlyArray<{slot: string, key: string}>}} of
+ * Which part of the value a step read: what is under the keys of the
+ * stored arrays it names (`of.arrays`, `history/parts.js` `arraysOfStep`:
+ * a coloring by a computed column, a mapping set to a computed graph, the
+ * latent space the cells a computation runs on are read through); and of
+ * a step that made a result, the results it was computed from (its
+ * recipe's inputs) and the keys it was mounted under (what they held was
+ * replaced). Undefined (the whole value) for a step that did neither, or
+ * that made a result its own value after it does not hold. Every key is
+ * the page's (`pageKey`), each array with its modality, once.
+ * @param {{outcome: {result?: unknown}|null, after: ComputedValue|null|undefined, arrays?: ReadonlyArray<{slot: string, key: string, modality?: string|null}>}} of
  */
 export function computedPartRead(of) {
+  const named = (of.arrays ?? []).map(pageKey);
   const id = of.outcome?.result;
-  if (typeof id !== 'string') {
-    const named = of.arrays ?? [];
-    return named.length === 0 ? undefined : { results: [], keys: named.map(({ slot, key }) => elementKey({ slot, key })) };
-  }
+  if (typeof id !== 'string') return named.length === 0 ? undefined : { results: [], keys: [...new Set(named)] };
   if (of.after === undefined || of.after === null) return undefined;
   const made = indexOf(of.after).byId.get(id);
   if (made === undefined) return undefined;
-  return { results: inputIdsOf(made.recipe), keys: made.elements.map(elementKey) };
+  return { results: inputIdsOf(made.recipe), keys: [...new Set([...made.elements.map(pageKey), ...named])] };
 }
 
 /**

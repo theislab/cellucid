@@ -59,14 +59,12 @@
 import { isCancellation, throwIfAborted } from '../../../utils/abort.js';
 import { retryAfterMilliseconds } from '../../../formats/io/hosts.js';
 
-export const PROVIDER_ERROR_KINDS = Object.freeze([
+const PROVIDER_ERROR_KINDS = Object.freeze([
   'auth', 'permission', 'quota', 'rate', 'busy', 'network', 'unreadable', 'model', 'too-long', 'request',
 ]);
 
 /** The kinds a turn waits out and tries again (an `unreadable` answer is asked for once more only, `agent-loop.js`). */
 const RETRYABLE = new Set(['rate', 'busy', 'network']);
-
-export const STOP_REASONS = Object.freeze(['end', 'tool-use', 'max-tokens', 'refusal']);
 
 /**
  * Each reasoning effort a provider takes (`ANTHROPIC_EFFORTS`, `OPENAI_EFFORTS`)

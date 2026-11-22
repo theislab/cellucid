@@ -25,6 +25,7 @@ import { makeFieldId } from '../utils/field-constants.js';
 import { BaseRegistry } from './base-registry.js';
 import { FieldSource } from '../utils/field-constants.js';
 import { StateValidator } from '../utils/state-validator.js';
+import { validateFieldKey } from '../../data/field-key.js';
 import { requirePlainRecord } from '../../utils/exact-record.js';
 
 function requireSource(source) {
@@ -100,8 +101,8 @@ export class RenameRegistry extends BaseRegistry {
 
   setFieldRename(source, originalKey, displayKey) {
     requireSource(source);
-    StateValidator.validateFieldKey(originalKey);
-    StateValidator.validateFieldKey(displayKey);
+    validateFieldKey(originalKey);
+    validateFieldKey(displayKey);
     const mapKey = makeFieldId(source, originalKey);
     if (displayKey === originalKey) {
       this._fieldRenames.delete(mapKey);
@@ -113,23 +114,16 @@ export class RenameRegistry extends BaseRegistry {
 
   getDisplayKey(source, originalKey) {
     requireSource(source);
-    StateValidator.validateFieldKey(originalKey);
+    validateFieldKey(originalKey);
     const mapKey = makeFieldId(source, originalKey);
     return this._fieldRenames.has(mapKey)
       ? this._fieldRenames.get(mapKey)
       : originalKey;
   }
 
-  isFieldRenamed(source, originalKey) {
-    requireSource(source);
-    StateValidator.validateFieldKey(originalKey);
-    const mapKey = makeFieldId(source, originalKey);
-    return this._fieldRenames.has(mapKey);
-  }
-
   revertFieldRename(source, originalKey) {
     requireSource(source);
-    StateValidator.validateFieldKey(originalKey);
+    validateFieldKey(originalKey);
     const mapKey = makeFieldId(source, originalKey);
     this._fieldRenames.delete(mapKey);
     this._recordEdit(source, originalKey);
@@ -147,7 +141,7 @@ export class RenameRegistry extends BaseRegistry {
    */
   setCategoryRename(source, originalFieldKey, originalLabel, displayLabel) {
     requireSource(source);
-    StateValidator.validateFieldKey(originalFieldKey);
+    validateFieldKey(originalFieldKey);
     StateValidator.validateCategoryLabel(originalLabel);
     StateValidator.validateCategoryLabel(displayLabel);
     const mapKey = makeCategoryId(source, originalFieldKey, originalLabel);
@@ -167,7 +161,7 @@ export class RenameRegistry extends BaseRegistry {
    */
   getDisplayCategory(source, originalFieldKey, originalLabel) {
     requireSource(source);
-    StateValidator.validateFieldKey(originalFieldKey);
+    validateFieldKey(originalFieldKey);
     StateValidator.validateCategoryLabel(originalLabel);
     const mapKey = makeCategoryId(source, originalFieldKey, originalLabel);
     return this._categoryRenames.has(mapKey)
@@ -182,42 +176,12 @@ export class RenameRegistry extends BaseRegistry {
    */
   revertCategoryRename(source, originalFieldKey, originalLabel) {
     requireSource(source);
-    StateValidator.validateFieldKey(originalFieldKey);
+    validateFieldKey(originalFieldKey);
     StateValidator.validateCategoryLabel(originalLabel);
     this._categoryRenames.delete(
       makeCategoryId(source, originalFieldKey, originalLabel)
     );
     this._recordEdit(source, originalFieldKey);
-  }
-
-  // ---------------------------------------------------------------------------
-  // Serialization
-  // ---------------------------------------------------------------------------
-
-  toJSON() {
-    return {
-      fields: BaseRegistry.mapToObject(this._fieldRenames),
-      categories: BaseRegistry.mapToObject(this._categoryRenames)
-    };
-  }
-
-  fromJSON(data) {
-    requirePlainRecord(data, 'Rename registry payload');
-    if (
-      Object.keys(data).length !== 2
-      || !Object.hasOwn(data, 'fields')
-      || !Object.hasOwn(data, 'categories')
-    ) {
-      throw new TypeError(
-        'Rename registry payload requires exact fields and categories'
-      );
-    }
-    requirePlainRecord(data.fields, 'Rename registry fields');
-    requirePlainRecord(data.categories, 'Rename registry categories');
-    this._fieldRenames = new Map(Object.entries(data.fields));
-    this._categoryRenames = new Map(Object.entries(data.categories));
-    this._data = this._fieldRenames;
-    this._recordReplacement();
   }
 
   clear() {
@@ -255,14 +219,14 @@ export class RenameRegistry extends BaseRegistry {
     const fields = new Map();
     for (const { source, key, name } of entries.fields) {
       requireSource(source);
-      StateValidator.validateFieldKey(key);
-      StateValidator.validateFieldKey(name);
+      validateFieldKey(key);
+      validateFieldKey(name);
       fields.set(makeFieldId(source, key), name);
     }
     const categories = new Map();
     for (const { source, field, category, name } of entries.categories) {
       requireSource(source);
-      StateValidator.validateFieldKey(field);
+      validateFieldKey(field);
       StateValidator.validateCategoryLabel(category);
       StateValidator.validateCategoryLabel(name);
       categories.set(makeCategoryId(source, field, category), name);
@@ -271,10 +235,6 @@ export class RenameRegistry extends BaseRegistry {
     this._categoryRenames = categories;
     this._data = this._fieldRenames;
     this._recordReplacement();
-  }
-
-  getCounts() {
-    return { fields: this._fieldRenames.size, categories: this._categoryRenames.size };
   }
 
   /**

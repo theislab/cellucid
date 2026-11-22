@@ -1,31 +1,41 @@
 /**
- * Box statistics computed exactly as the vendored Plotly (2.27.0, box `calc`,
- * `quartilemethod: 'linear'`, `sdmultiple: 1`) computes them from raw values.
+ * The calcdata entry the vendored Plotly's raw-value box `calc` (2.27.0,
+ * `quartilemethod: 'linear'`) builds for one box or violin, computed exactly as
+ * that calc computes it, so that Plotly is handed the entry instead of the
+ * values (`_precomputedBox`; see the header of assets/external/plotly.min.js).
  *
- * Handing Plotly one million raw values makes its box `calc` build a point
- * object per value, bin it, and sort the objects through a comparator — main-thread
- * work that grows with the page, before anything is drawn (measured:
- * 37_decisions_analysis.md). Plotly's precomputed mode
- * takes the statistics instead, plus only the points it will draw (the
- * outliers, or every value when all points are shown). Given the statistics
- * below it builds the identical calcdata: the same quartiles, fences, mean,
- * standard deviation, notch span, minimum and maximum, so the same box,
- * whiskers, hover rows and autorange; the outliers are drawn at the same
- * positions, with a stack of identical outliers capped at
- * `COINCIDENT_OUTLIER_COPIES` copies (see there).
+ * Handed raw values, Plotly's box `calc` builds a point record per value, bins
+ * the records and sorts them through a comparator, all in the draw's task: a
+ * hold that grows with the page (hundreds of milliseconds for a million values;
+ * measured: 37_decisions_analysis.md). The violin calc runs the same box calc
+ * first. Handed the entry, the bundle's calc takes it as it is: the same
+ * quartiles, fences, mean, standard deviations, notch span, minimum and
+ * maximum, so the same box, whiskers, notches, hover rows and autorange, and
+ * the records of only the points drawn, with a stack of identical outliers
+ * drawn with at most `COINCIDENT_OUTLIER_COPIES` copies (see there).
  *
  * The arithmetic mirrors Plotly's `Lib.interp`, `Lib.findBin`, `Lib.mean` and
  * `Lib.stdev` operation for operation, over the same ascending order, so every
- * statistic is bit-identical. tests/analysis-box-statistics-identity.test.mjs
+ * number is the same double. tests/analysis-box-statistics-identity.test.mjs
  * and tests/browser/analysis-box-statistics-identity.spec.mjs hold it to that.
+ *
+ * The work is written as steps (`plotlyBoxCalcSteps`, `shared/concurrency-utils.js`
+ * `Steps`): an analysis worker runs them whole, the page's thread in slices.
  *
  * @module plots/plotly-box-statistics
  */
 
-import { sortedAscending } from '../operations/math-utils.js';
+import { sortedAscending } from '../../../numerics/numeric-order.js';
+import { finishSteps } from '../shared/concurrency-utils.js';
 
 /** Plotly `Lib.findBin` tolerance. */
 const FIND_BIN_ROUNDING = 1e-9;
+
+/**
+ * Values one step of a pass covers: where the page's thread may be handed
+ * back within a pass over the values.
+ */
+const BOX_STEP = 16_384;
 
 /**
  * Plotly `Lib.interp`.
@@ -64,91 +74,47 @@ function findBin(value, edges, strict = false) {
 }
 
 /**
+ * The first position of ascending values at which `isAtOrPast` holds (the
+ * length when it holds nowhere); it must hold from some position on.
+ * @param {Float64Array} sorted
+ * @param {(value: number) => boolean} isAtOrPast
+ */
+function firstPosition(sorted, isAtOrPast) {
+  let low = 0;
+  let high = sorted.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if (isAtOrPast(sorted[middle])) high = middle;
+    else low = middle + 1;
+  }
+  return low;
+}
+
+/**
  * Finite values in the order Plotly's stable comparator sort leaves them:
  * ascending, with ties in input order. Among numbers only the signed zeros are
  * distinguishable ties, so the zero run is rewritten in input order after an
- * ordinary numeric sort (which places -0 before +0). The numeric sort is the
- * linear-time `sortedAscending`, which orders exactly as the native sort does.
+ * ordinary numeric sort (which places -0 before +0). The numeric sort is
+ * `sortedAscending`, which orders exactly as the native sort does; it is one
+ * step, being one call.
  *
  * @param {ArrayLike<number>} values - Finite numbers
- * @returns {Float64Array}
+ * @returns {import('../shared/concurrency-utils.js').Steps<Float64Array>}
  */
-export function sortLikePlotly(values) {
+function* sortLikePlotlySteps(values) {
   const sorted = sortedAscending(values);
-  let zeroStart = -1;
-  let zeroEnd = -1;
-  for (let i = 0; i < sorted.length; i++) {
-    if (sorted[i] === 0) {
-      if (zeroStart === -1) zeroStart = i;
-      zeroEnd = i + 1;
-    } else if (zeroStart !== -1) {
-      break;
-    }
-  }
-  if (zeroStart !== -1) {
-    let write = zeroStart;
-    for (let i = 0; i < values.length && write < zeroEnd; i++) {
+  yield;
+  const zeroStart = firstPosition(sorted, value => value >= 0);
+  const zeroEnd = firstPosition(sorted, value => value > 0);
+  let write = zeroStart;
+  for (let from = 0; from < values.length && write < zeroEnd; from += BOX_STEP) {
+    const to = Math.min(values.length, from + BOX_STEP);
+    for (let i = from; i < to && write < zeroEnd; i++) {
       if (values[i] === 0) sorted[write++] = values[i];
     }
+    yield;
   }
   return sorted;
-}
-
-/**
- * @typedef {Object} PlotlyBoxStatistics
- * @property {number} q1
- * @property {number} median
- * @property {number} q3
- * @property {number} lowerfence
- * @property {number} upperfence
- * @property {number} mean
- * @property {number} sd
- * @property {number} notchspan
- * @property {Float64Array} sorted - Every value, ascending as Plotly orders it
- */
-
-/**
- * The statistics Plotly's raw-value box `calc` derives from these values.
- *
- * @param {ArrayLike<number>} values - At least one finite number
- * @returns {PlotlyBoxStatistics}
- */
-export function plotlyBoxStatistics(values) {
-  if (values.length === 0) {
-    throw new RangeError('Box statistics require at least one value');
-  }
-  return statisticsOfSorted(sortLikePlotly(values));
-}
-
-/**
- * The box `calc` statistics of values already in Plotly's order.
- * @param {Float64Array} sorted
- * @returns {PlotlyBoxStatistics}
- */
-function statisticsOfSorted(sorted) {
-  const count = sorted.length;
-  const median = interp(sorted, 0.5);
-  const q1 = interp(sorted, 0.25);
-  const q3 = interp(sorted, 0.75);
-  let sum = 0;
-  for (let i = 0; i < count; i++) sum = sum + sorted[i];
-  const mean = sum / count;
-  let squares = 0;
-  for (let i = 0; i < count; i++) squares = squares + Math.pow(sorted[i] - mean, 2);
-  const sd = Math.sqrt(squares / count);
-  // `Lib.stdev(values, count - 1, mean)`: the sample deviation a violin's
-  // bandwidth is taken from.
-  const sampleSd = Math.sqrt(squares / (count - 1 || count));
-  const lowerfence = Math.min(
-    q1,
-    sorted[Math.min(findBin(2.5 * q1 - 1.5 * q3, sorted, true) + 1, count - 1)]
-  );
-  const upperfence = Math.max(
-    q3,
-    sorted[Math.max(findBin(2.5 * q3 - 1.5 * q1, sorted), 0)]
-  );
-  const notchspan = 1.57 * (q3 - q1) / Math.sqrt(count);
-  return { q1, median, q3, lowerfence, upperfence, mean, sd, sampleSd, notchspan, sorted };
 }
 
 /**
@@ -170,92 +136,41 @@ function statisticsOfSorted(sorted) {
 export const COINCIDENT_OUTLIER_COPIES = 16;
 
 /**
- * The values Plotly draws as points: those outside the fences — at most
- * `COINCIDENT_OUTLIER_COPIES` copies of each value, all of which land on one
- * spot — or every value (jittered, so copies are spread and all are kept).
+ * The positions, in the ascending values, of the outliers a box draws: those
+ * outside the fences, at most `COINCIDENT_OUTLIER_COPIES` copies of each value.
  *
- * @param {PlotlyBoxStatistics} statistics
- * @param {'outliers'|'all'} points
- * @returns {Float64Array}
+ * @param {Float64Array} sorted
+ * @param {number} lowerfence
+ * @param {number} upperfence
+ * @returns {import('../shared/concurrency-utils.js').Steps<Uint32Array>}
  */
-export function plotlyBoxPoints(statistics, points) {
-  const { sorted, lowerfence, upperfence } = statistics;
-  if (points === 'all') return sorted;
-  let below = 0;
-  while (below < sorted.length && sorted[below] < lowerfence) below++;
-  let above = sorted.length;
-  while (above > below && sorted[above - 1] > upperfence) above--;
-  const outliers = new Float64Array(below + sorted.length - above);
+function* drawnOutliersSteps(sorted, lowerfence, upperfence) {
+  const below = firstPosition(sorted, value => !(value < lowerfence));
+  const above = Math.max(below, firstPosition(sorted, value => value > upperfence));
+  const outliers = new Uint32Array(below + sorted.length - above);
   let count = 0;
-  const keep = (from, to) => {
+  for (const [start, end] of [[0, below], [above, sorted.length]]) {
     let run = 0;
-    for (let i = from; i < to; i++) {
-      run = i > from && sorted[i] === sorted[i - 1] ? run + 1 : 0;
-      if (run < COINCIDENT_OUTLIER_COPIES) outliers[count++] = sorted[i];
+    for (let from = start; from < end; from += BOX_STEP) {
+      const to = Math.min(end, from + BOX_STEP);
+      for (let i = from; i < to; i++) {
+        run = i > start && sorted[i] === sorted[i - 1] ? run + 1 : 0;
+        if (run < COINCIDENT_OUTLIER_COPIES) outliers[count++] = i;
+      }
+      yield;
     }
-  };
-  keep(0, below);
-  keep(above, sorted.length);
+  }
   return count === outliers.length ? outliers : outliers.slice(0, count);
 }
 
 /**
- * Whether Plotly's precomputed mode can carry these statistics unchanged. It
- * rejects a median outside the quartiles, which rounding can produce by one
- * unit in the last place when the quartiles fall inside a run of tied values;
- * the raw-value path draws that box as is.
- *
- * @param {PlotlyBoxStatistics} statistics
- */
-export function isPlotlyPrecomputable(statistics) {
-  return statistics.median >= statistics.q1 && statistics.q3 >= statistics.median;
-}
-
-/**
- * @typedef {Object} PlotlyBoxSummary
- * @property {number} q1
- * @property {number} median
- * @property {number} q3
- * @property {number} lowerfence
- * @property {number} upperfence
- * @property {number} mean
- * @property {number} sd
- * @property {number} notchspan
- * @property {Float64Array} points - The values the box draws as points
- */
-
-/**
- * Everything a precomputed box trace carries: the statistics and the points
- * it draws. This is what a box plot hands Plotly, computed on the calling
- * thread for a small page and by an analysis worker for a large one.
- *
- * @param {ArrayLike<number>} values - At least one finite number
- * @param {'outliers'|'all'} points
- * @returns {PlotlyBoxSummary}
- */
-export function plotlyBoxSummary(values, points) {
-  const statistics = plotlyBoxStatistics(values);
-  return {
-    q1: statistics.q1,
-    median: statistics.median,
-    q3: statistics.q3,
-    lowerfence: statistics.lowerfence,
-    upperfence: statistics.upperfence,
-    mean: statistics.mean,
-    sd: statistics.sd,
-    notchspan: statistics.notchspan,
-    points: plotlyBoxPoints(statistics, points)
-  };
-}
-
-/**
- * @typedef {Object} PlotlyViolinBox
+ * @typedef {Object} PlotlyBoxEntry
  * @property {number} min
  * @property {number} max
  * @property {number} mean
  * @property {number} sd - Before Plotly multiplies it by the trace's `sdmultiple`
- * @property {number} sampleSd - The sample standard deviation the violin calc
- *   takes its bandwidth from
+ * @property {number} sampleSd - The sample standard deviation a violin's
+ *   bandwidth is taken from (`Lib.stdev(values, count - 1, mean)`)
  * @property {number} med
  * @property {number} q1
  * @property {number} q3
@@ -265,56 +180,52 @@ export function plotlyBoxSummary(values, points) {
  * @property {number} uo
  * @property {number} ln
  * @property {number} un
- * @property {Array<{v: number, i: number}>} pts - The points the violin
- *   draws with `points: 'outliers'` (none with `points: false`), as Plotly's
- *   point records: the value and its index in the trace's values
+ * @property {number[]} extremes - The values the raw calc's autorange reduces
+ *   to on the axes a box is drawn on: the smallest, the smallest positive (a
+ *   log axis leaves out the others) and the largest
+ * @property {Uint32Array} outliers - Positions in the ascending values of the
+ *   outliers the trace draws when it draws outliers (`plotlyBoxPointRecords`)
  */
 
 /**
- * The calcdata entry Plotly's raw-value box `calc` builds for a violin of
- * values handed to it in its own order (`quartilemethod: 'linear'`), for the
- * vendored bundle's precomputed violin calc (`_precomputedViolin`): the same
- * fields, each the same double. Plotly's own entry keeps a record for every
- * value; this one keeps the records the violin draws, which are the only ones
- * anything reads once the values themselves are carried as an array. As for a
- * box, a stack of identical outliers is drawn with at most
- * `COINCIDENT_OUTLIER_COPIES` copies.
- *
- * @param {Float64Array} sorted - Finite values, ascending as Plotly orders them
- * @param {'outliers'|'none'} points
- * @returns {PlotlyViolinBox}
+ * @typedef {Object} PlotlyBoxCalc
+ * @property {Float64Array} sorted - Every value, ascending as Plotly orders them
+ * @property {PlotlyBoxEntry} box - The calcdata entry Plotly's box calc builds
  */
-export function plotlyViolinBox(sorted, points) {
-  if (!(sorted instanceof Float64Array) || sorted.length === 0) {
-    throw new RangeError('A violin box needs at least one value in Plotly order');
+
+/**
+ * The entry Plotly's raw-value box calc builds from values in its own order.
+ * @param {Float64Array} sorted
+ * @returns {import('../shared/concurrency-utils.js').Steps<PlotlyBoxEntry>}
+ */
+function* boxEntrySteps(sorted) {
+  const count = sorted.length;
+  let sum = 0;
+  for (let from = 0; from < count; from += BOX_STEP) {
+    const to = Math.min(count, from + BOX_STEP);
+    for (let i = from; i < to; i++) sum = sum + sorted[i];
+    yield;
   }
-  if (points !== 'outliers' && points !== 'none') {
-    throw new RangeError('A precomputed violin draws outliers or no points');
+  const mean = sum / count;
+  let squares = 0;
+  for (let from = 0; from < count; from += BOX_STEP) {
+    const to = Math.min(count, from + BOX_STEP);
+    for (let i = from; i < to; i++) squares = squares + Math.pow(sorted[i] - mean, 2);
+    yield;
   }
-  const statistics = statisticsOfSorted(sorted);
-  const { q1, q3, median: med, lowerfence: lf, upperfence: uf } = statistics;
-  const pts = [];
-  if (points === 'outliers') {
-    const keep = (from, to) => {
-      let run = 0;
-      for (let i = from; i < to; i++) {
-        run = i > from && sorted[i] === sorted[i - 1] ? run + 1 : 0;
-        if (run < COINCIDENT_OUTLIER_COPIES) pts.push({ v: sorted[i], i });
-      }
-    };
-    let below = 0;
-    while (below < sorted.length && sorted[below] < lf) below++;
-    let above = sorted.length;
-    while (above > below && sorted[above - 1] > uf) above--;
-    keep(0, below);
-    keep(above, sorted.length);
-  }
+  const med = interp(sorted, 0.5);
+  const q1 = interp(sorted, 0.25);
+  const q3 = interp(sorted, 0.75);
+  const lf = Math.min(q1, sorted[Math.min(findBin(2.5 * q1 - 1.5 * q3, sorted, true) + 1, count - 1)]);
+  const uf = Math.max(q3, sorted[Math.max(findBin(2.5 * q3 - 1.5 * q1, sorted), 0)]);
+  const notchspan = 1.57 * (q3 - q1) / Math.sqrt(count);
+  const positive = firstPosition(sorted, value => value > 0);
   return {
     min: sorted[0],
-    max: sorted[sorted.length - 1],
-    mean: statistics.mean,
-    sd: statistics.sd,
-    sampleSd: statistics.sampleSd,
+    max: sorted[count - 1],
+    mean,
+    sd: Math.sqrt(squares / count),
+    sampleSd: Math.sqrt(squares / (count - 1 || count)),
     med,
     q1,
     q3,
@@ -322,8 +233,59 @@ export function plotlyViolinBox(sorted, points) {
     uf,
     lo: 4 * q1 - 3 * q3,
     uo: 4 * q3 - 3 * q1,
-    ln: med - statistics.notchspan,
-    un: med + statistics.notchspan,
-    pts
+    ln: med - notchspan,
+    un: med + notchspan,
+    extremes: positive > 0 && positive < count - 1
+      ? [sorted[0], sorted[positive], sorted[count - 1]]
+      : [sorted[0], sorted[count - 1]],
+    outliers: yield* drawnOutliersSteps(sorted, lf, uf)
   };
+}
+
+/**
+ * The values in Plotly's order and the entry its raw-value box calc builds
+ * from them, as steps.
+ *
+ * @param {ArrayLike<number>} values - At least one finite number
+ * @returns {import('../shared/concurrency-utils.js').Steps<PlotlyBoxCalc>}
+ */
+export function* plotlyBoxCalcSteps(values) {
+  if (values.length === 0) {
+    throw new RangeError('A box needs at least one value');
+  }
+  const sorted = yield* sortLikePlotlySteps(values);
+  return { sorted, box: yield* boxEntrySteps(sorted) };
+}
+
+/**
+ * `plotlyBoxCalcSteps` run whole, on the calling thread.
+ *
+ * @param {ArrayLike<number>} values - At least one finite number
+ * @returns {PlotlyBoxCalc}
+ */
+export function plotlyBoxCalc(values) {
+  return finishSteps(plotlyBoxCalcSteps(values));
+}
+
+/**
+ * The point records a trace's entry carries, as Plotly's box calc would
+ * filter them for drawing: the outliers' records (value and position in the
+ * values the trace carries) when it draws outliers, and none otherwise; a
+ * trace drawing every value hands its values to the point layer as one array
+ * instead (the bundle's `_cellucidVals`). Plotly writes drawing state onto its
+ * records, so every trace gets records of its own.
+ *
+ * @param {PlotlyBoxCalc} calc
+ * @param {'outliers'|'all'|'none'} points
+ * @returns {Array<{v: number, i: number}>}
+ */
+export function plotlyBoxPointRecords({ sorted, box }, points) {
+  if (points === 'all' || points === 'none') return [];
+  if (points !== 'outliers') throw new RangeError('A box draws its outliers, every value or no points');
+  const records = new Array(box.outliers.length);
+  for (let k = 0; k < records.length; k++) {
+    const i = box.outliers[k];
+    records[k] = { v: sorted[i], i };
+  }
+  return records;
 }

@@ -195,7 +195,7 @@ const STEP = Object.freeze({
 });
 
 /** What `history.get` may add to each step (`fields`). */
-export const HISTORY_STEP_FIELDS = Object.freeze(['params', 'notes', 'bookmark']);
+const HISTORY_STEP_FIELDS = Object.freeze(['params', 'notes', 'bookmark']);
 const REPLAY_REPORT = Object.freeze({
   type: 'array',
   description: 'Every step replayed and what became of it.',

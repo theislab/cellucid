@@ -45,9 +45,9 @@
  * @module app/opening-progress-view
  */
 
-import { getNotificationCenter } from './notification-center.js';
+import { notices } from '../utils/notices.js';
 import { createButton } from './ui/components/controls.js';
-import { NO_DATASET_LABEL, OPEN_DATASET_PLACE } from './ui/no-dataset.js';
+import { NO_DATASET_LABEL, OPEN_DATASET_PLACE } from '../words/no-dataset.js';
 import { revealInSidebar } from './ui/modules/sidebar-controls.js';
 import { getOpeningProgress } from '../data/opening-progress.js';
 import { forgetHostPace } from '../data/host-link-memory.js';
@@ -168,7 +168,7 @@ function buildOverlay(documentOwner, onCancel) {
  *   now (an opening begun then shows as a notification)
  * @param {Document} [options.documentOwner]
  * @param {Object} [options.progress] - Opening progress
- * @param {Object} [options.notifications] - Notification center
+ * @param {import('../utils/notices.js').NoticeCards} [options.notifications] - Where its notices are published (`utils/notices.js`)
  * @returns {() => void} Stop showing openings
  */
 /** The shown view's re-read of the empty viewer (one view per page). */
@@ -193,7 +193,7 @@ export function showOpeningProgress({
   hasDataset,
   documentOwner = document,
   progress = getOpeningProgress(),
-  notifications = getNotificationCenter(),
+  notifications = notices,
   forgetPace = forgetHostPace,
 }) {
   if (typeof hasDataset !== 'function') throw new TypeError('The opening view needs hasDataset().');

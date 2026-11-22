@@ -22,6 +22,36 @@
  *   yet) and offers what applies to it; a pushed array has nothing to run
  *   again.
  * - The keyboard alone runs a method, cancels one and removes a result.
+ * - An agent, through its tools, selects genes, computes PCA on them and QC
+ *   flags, and reads a component's top genes and the tables of their
+ *   diagnostics; with the dataset set to names and summaries only, every
+ *   median, deviation and threshold is left out and named, and the rest of
+ *   what it read is unchanged.
+ * - On a file of counts with no embedding, the Prepare row: its four
+ *   methods, the matrix, the samples, the gene selection and the QC result
+ *   each offered as a select saying what Automatic reads (following the
+ *   catalog as it completes), the gene families
+ *   counted, a flavor's Automatic said once priced, Normalized to shown
+ *   while the method normalizes and changed as one step that Data mapping's
+ *   seat follows (Undo too), the line for one step, two and three, and its
+ *   (i) saying what the run reads. On the file's log1p twin, the choices
+ *   that model counts are ruled out, with why; a price that fails without
+ *   a refusal says so on its own line, Run still offered, and the next
+ *   price is the line again.
+ * - Prepare's four steps run one after another from its row: each result
+ *   lands with the row open as it was drawn, and the next method is priced
+ *   and run with its own options. A row the panel draws anew while its run
+ *   is under way (the genes named by another column meanwhile) prices and
+ *   runs the method chosen next with that method's options: what the first
+ *   drawing armed answers nothing.
+ * - A QC result's buttons hold its many columns in one Use menu (the
+ *   keyboard opens, moves and chooses); its diagnostics draw, expand, and
+ *   download as PNG, SVG and CSV, the CSV's rows what `compute.result`
+ *   answers; PCA's numbers open a table of its list; a result not made says
+ *   so where its plot would be.
+ * - The empty view's Compute one opens UMAP, priced with the chain it needs;
+ *   that chain runs as one run of the Neighbors row, its steps listed
+ *   there, nothing of it in the Prepare row, and one Cancel stops it.
  *
  * Every state is held to the interface's rule by `look`
  * (`helpers/compute-rows.mjs`): nothing wraps or is cut off at the
@@ -29,12 +59,14 @@
  * state is also a picture there.
  */
 import { expect, test } from './helpers/test.mjs';
-import { act, look, lookInWindow, openRows } from './helpers/compute-rows.mjs';
+import { NO_FIELDS_CELLS, NO_FIELDS_FILE, PREPARE_CELLS, PREPARE_FIXTURE, PREPARE_LOG1P_FIXTURE, act, look, lookInWindow, openRows } from './helpers/compute-rows.mjs';
 import { keptCollected, workersKeepFiles } from './helpers/origin-storage.mjs';
 import { tabKey } from './helpers/dialog-keys.mjs';
 import { whenActionsDone } from './helpers/dataset-ready.mjs';
 import { readyForGesture } from './helpers/selection-gesture.mjs';
 import { decodePng } from './helpers/png-pixels.mjs';
+import { lookAt } from './helpers/walk.mjs';
+import { emptyAreas } from './helpers/expanded-view.mjs';
 
 /**
  * Put `window.__adapter` in the page: the adapter of the dataset shown, as the page's own code reaches it. A
@@ -139,7 +171,8 @@ test('a family row prices a run and says its steps, runs it, and the Computed ro
   const graph = computed.locator('.compute-result', { hasText: 'obsp/neighbors_2_connectivities' });
   await graph.locator('.compute-result-header').click();
   await look(page, testInfo, 'graph-details', 'computed', { at: '.compute-result[data-result="obsp/neighbors_2_connectivities"]' });
-  await graph.getByRole('button', { name: /^Use as graph: / }).click();
+  await graph.getByRole('button', { name: 'Use obsp/neighbors_2_connectivities' }).click();
+  await page.getByRole('menuitem', { name: 'Use as graph neighbors_2_connectivities' }).click();
   await expect.poll(() => page.evaluate(() => window._cellucidState.getDataMapping().knn)).toBe('neighbors_2_connectivities');
 
   // Run again with the same options on the same data finds its result: nothing is computed twice.
@@ -795,6 +828,91 @@ test('an agent prices a method, runs it with nothing mapped, lists and reads the
   expect(walked.left.data.results).toEqual([]);
 });
 
+test('an agent selects genes, computes PCA and QC flags and reads their genes and tables through its tools; set to names and summaries only, the medians, deviations and thresholds are left out and named', async ({ page }) => {
+  test.setTimeout(240_000);
+  await openRows(page, 'compute-rows-agent-prepare', { file: PREPARE_FIXTURE, cells: PREPARE_CELLS });
+  const walked = await page.evaluate(async () => {
+    const { getActions, getActionCatalog } = await import('/assets/js/app/actions/index.js');
+    const { runToolCall } = await import('/assets/js/app/agent/bridge/tool-call.js');
+    const { toolIndexOf } = await import('/assets/js/app/agent/bridge/mcp-tools.js');
+    const { resultDataOf } = await import('/assets/js/app/agent/bridge/mcp-content.js');
+    const { RESULT_DATA_TAGS } = await import('/assets/js/app/agent/bridge/relay-protocol.js');
+    const actions = getActions();
+    const tools = toolIndexOf(getActionCatalog());
+    const call = async (name, args) => {
+      const { result } = await runToolCall({ actions, tools, name, args, agent: 'Claude', turn: 'turn-prepare', connection: { id: 'prepare', kind: 'chat' }, signal: null });
+      const text = result.content.find(item => item.type === 'text')?.text ?? '';
+      const data = resultDataOf(text);
+      // What Cellucid says after the data: the names it left out.
+      const after = data === null ? '' : text.slice(text.indexOf(RESULT_DATA_TAGS.close) + RESULT_DATA_TAGS.close.length);
+      return { isError: result.isError, text, data: data === null ? null : JSON.parse(data), after };
+    };
+    // As the person sets it for the dataset shown, in Permissions.
+    const summariesOnly = on => window._cellucidUi.agents.dataStore.setSummariesOnly(window._cellucidHistories.current().dataset.id, on);
+    const out = {};
+    out.genes = await call('compute_highly_variable_genes', { n_top_genes: 100 });
+    out.selection = await call('compute_result', { result: 'var/highly_variable', top: 1000 });
+    out.pca = await call('compute_pca', { n_comps: 10 });
+    out.component = await call('compute_result', { result: 'obsm/X_pca', component: 1, top: 15 });
+    out.beyond = await call('compute_result', { result: 'obsm/X_pca', component: 11 });
+    out.flags = await call('compute_qc_flags', {});
+    out.thresholds = await call('compute_result', { result: 'obs/outlier' });
+    out.metrics = await call('compute_result', { result: 'obs/total_counts' });
+    summariesOnly(true);
+    out.thresholdsGuarded = await call('compute_result', { result: 'obs/outlier' });
+    out.metricsGuarded = await call('compute_result', { result: 'obs/total_counts' });
+    out.componentGuarded = await call('compute_result', { result: 'obsm/X_pca', component: 1, top: 15 });
+    summariesOnly(false);
+    return out;
+  });
+  for (const [step, answer] of Object.entries(walked)) if (step !== 'beyond') expect(answer.isError, `${step}: ${answer.text.slice(0, 400)}`).toBe(false);
+
+  // The gene selection answers how many it selected; its genes come ranked, as many as asked for.
+  const selected = walked.genes.data.result.selected;
+  expect(selected, walked.genes.text).toBe(100);
+  expect(walked.selection.data.genes.of).toBe(selected);
+  expect(new Set(walked.selection.data.genes.names).size).toBe(selected);
+  // Its table holds every gene, the selected ones first in the order its genes answer.
+  const ranking = walked.selection.data.tables[0];
+  expect(ranking.of).toBe(walked.genes.data.result.genes);
+  const column = name => ranking.rows.map(row => row[ranking.columns.indexOf(name)]);
+  expect(column('gene').slice(0, selected)).toEqual(walked.selection.data.genes.names);
+  expect(column('highly_variable').filter(flag => flag === 'true')).toHaveLength(selected);
+
+  // PCA computed on that selection: a component's top genes by their loading are genes of the selection.
+  expect(walked.pca.data.result.arrays.map(array => `${array.slot}/${array.key}`)).toContain('obsm/X_pca');
+  const top = walked.component.data.genes;
+  expect(top.names).toHaveLength(15);
+  for (const gene of top.names) expect(walked.selection.data.genes.names).toContain(gene);
+  const variance = walked.component.data.tables.find(table => table.id === 'variance');
+  expect(variance.columns).toEqual(['component', 'variance', 'variance_ratio', 'cumulative']);
+  expect(variance.of).toBe(10);
+  // A component it does not hold is refused, saying how many it holds.
+  expect(walked.beyond.isError).toBe(true);
+  expect(walked.beyond.text).toContain('10 components');
+
+  // QC flags (QC metrics computed first): each sample's median, deviation and bounds, by metric.
+  expect(walked.flags.data.result.groups, walked.flags.text).toBe(3);
+  const thresholds = walked.thresholds.data.tables.find(table => table.id === 'thresholds');
+  expect(thresholds.columns).toEqual(['group', 'metric', 'cells', 'median', 'mad', 'lower', 'upper']);
+  expect(thresholds.rows.length).toBeGreaterThan(0);
+  expect(typeof walked.metrics.data.summary.median_total).toBe('number');
+
+  // Names and summaries only: each median, deviation and bound is left out of the tables and the numbers, and
+  // named after the data; the groups, metrics and counts stay, as do the components' variance and genes.
+  const guarded = walked.thresholdsGuarded.data.tables.find(table => table.id === 'thresholds');
+  expect(guarded.columns).toEqual(['group', 'metric', 'cells']);
+  expect(guarded.rows).toEqual(thresholds.rows.map(row => row.slice(0, 3)));
+  for (const name of ['median', 'mad', 'lower', 'upper']) expect(walked.thresholdsGuarded.after).toContain(name);
+  expect(walked.metricsGuarded.data.summary.median_total).toBeNull();
+  expect(walked.metricsGuarded.data.summary.cells).toBe(walked.metrics.data.summary.cells);
+  expect(walked.metricsGuarded.data.tables.find(table => table.id === 'distributions').columns).toEqual(['metric', 'cells']);
+  for (const name of ['median_total', 'median_genes', 'median', 'mad']) expect(walked.metricsGuarded.after).toContain(name);
+  expect(walked.componentGuarded.data.genes).toEqual(top);
+  expect(walked.componentGuarded.data.tables).toEqual(walked.component.data.tables);
+  expect(walked.componentGuarded.after).toBe('');
+});
+
 test.describe('in a window whose storage lasts', () => {
   test.use({ persistentStorage: true });
 
@@ -902,4 +1020,470 @@ test.describe('in a window whose storage lasts', () => {
     const layoutKey = await page.evaluate(() => window._cellucidState.dimensionManager.resolveRepresentation({ key: 'X_pushed', columns: [0, 1] }));
     await expect.poll(() => page.evaluate(() => window._cellucidState.getViewLayoutKey('live'))).toBe(layoutKey);
   });
+});
+
+/** The facts behind a row's line, by label: what its (i) holds now. */
+async function lineFacts(page, row, family) {
+  await row.getByRole('button', { name: `About a run of ${family}` }).click();
+  const tip = page.getByRole('dialog', { name: `About a run of ${family}` });
+  await expect(tip).toBeVisible();
+  const labels = await tip.locator('.compute-status-steps dt').allTextContents();
+  const values = await tip.locator('.compute-status-steps dd').allTextContents();
+  return { tip, facts: Object.fromEntries(labels.map((label, at) => [label, values[at]])) };
+}
+
+test('the Prepare row offers what the data holds as selects saying what Automatic reads, counts the gene families, says Normalized to as one setting with Expression values, and prices one step, two and three', async ({ page }, testInfo) => {
+  test.setTimeout(240_000);
+  const { header, region } = await openRows(page, 'compute-prepare', { file: PREPARE_FIXTURE, cells: PREPARE_CELLS });
+  await header('prepare').click();
+  const prepare = region('prepare');
+  const method = prepare.getByRole('combobox', { name: 'Method' });
+  await expect(method.locator('option')).toHaveText(['QC metrics', 'QC flags', 'Gene selection', 'PCA']);
+  const status = prepare.locator('.compute-status');
+  const run = prepare.locator('.compute-run');
+
+  // QC metrics: the gene families counted on the genes of the matrix it reads, the line its cells and time.
+  await expect(prepare.locator('[data-option="qc_vars"] .analysis-flag')).toHaveText(['Mitochondrial (13)', 'Ribosomal (12)', 'Hemoglobin (4)']);
+  await expect(status).toHaveText(/^600 cells · (about|time)/);
+  await expect(run).toBeEnabled();
+  await look(page, testInfo, 'prepare-qc-metrics', 'prepare');
+  let { tip, facts } = await lineFacts(page, prepare, 'prepare');
+  expect(facts.Reads).toBe('layers[\'counts\'] (counts)');
+  expect(facts.Values).toBe('counts');
+  expect(facts['Normalized to']).toBeUndefined();
+  await look(page, testInfo, 'prepare-qc-metrics-detail', 'prepare', { with: '.info-tooltip:not([hidden])' });
+  await page.keyboard.press('Escape');
+  await expect(tip).toBeHidden();
+  await prepare.getByRole('button', { name: 'More options' }).click();
+  const matrix = prepare.getByRole('combobox', { name: 'Matrix' });
+  const known = ['Automatic: layers[\'counts\']', 'X · counts', 'layers[\'counts\'] · counts'];
+  await expect(matrix.locator('option')).toHaveText(known);
+  // The catalog as the open cells read again list it until its completion reads the matrices' values, then
+  // completed: what Automatic reads follows each, as a run's plan does.
+  const completed = await page.evaluateHandle(() => window._cellucidState.getMappingCandidates());
+  await page.evaluate(done => {
+    const unread = matrix => (matrix === null || matrix === undefined ? matrix : { ...matrix, counts: undefined });
+    window._cellucidState.adoptMappingCandidates({ ...done, X: unread(done.X), layers: done.layers.map(unread), raw: done.raw === null || done.raw === undefined ? done.raw : { ...done.raw, X: unread(done.raw.X) } });
+  }, completed);
+  await expect(matrix.locator('option')).toHaveText(['Automatic: X', 'X', 'layers[\'counts\']']);
+  await page.evaluate(done => window._cellucidState.adoptMappingCandidates(done), completed);
+  await expect(matrix.locator('option')).toHaveText(known);
+  await look(page, testInfo, 'prepare-qc-metrics-more', 'prepare');
+  await prepare.getByRole('button', { name: 'More options' }).click();
+
+  // QC flags: the samples by the field the data names so, the QC metrics it would compute first.
+  await method.selectOption('qc-flags');
+  await expect(prepare.getByRole('combobox', { name: 'Samples' }).locator('option').first()).toHaveText('Automatic: sample');
+  await expect(status).toHaveText(/^Needs QC metrics · (about|time)/);
+  await prepare.getByRole('button', { name: 'More options' }).click();
+  await expect(prepare.getByRole('combobox', { name: 'QC metrics' }).locator('option')).toHaveText(['Automatic: computes one']);
+  await look(page, testInfo, 'prepare-qc-flags', 'prepare');
+  await prepare.getByRole('button', { name: 'More options' }).click();
+
+  // Gene selection: Automatic says the flavor once priced; the deviance reads counts and is not normalized.
+  await method.selectOption('highly-variable-genes');
+  const flavor = prepare.getByRole('combobox', { name: 'Flavor' });
+  await expect(flavor.locator('option').first()).toHaveText('Automatic: Binomial deviance');
+  const target = prepare.locator('.compute-target');
+  await expect(target).toBeHidden();
+  await look(page, testInfo, 'prepare-gene-selection', 'prepare');
+  // seurat normalizes: Normalized to stands above the options, and the (i) says the values and the total.
+  await flavor.selectOption('seurat');
+  await expect(target).toBeVisible();
+  ({ facts } = await lineFacts(page, prepare, 'prepare'));
+  expect(facts.Values).toBe('counts normalized to 10,000, log1p');
+  expect(facts['Normalized to']).toBe('10,000 counts');
+  await page.keyboard.press('Escape');
+  await look(page, testInfo, 'prepare-normalized-to', 'prepare');
+
+  // A pressed segment keeps its fill under the pointer.
+  const fixed = target.getByRole('button', { name: '10,000' });
+  await expect(fixed).toHaveAttribute('aria-pressed', 'true');
+  // Read once its color transitions have ended: the fill it rests at.
+  const fillOf = locator => locator.evaluate(async element => {
+    await Promise.all(element.getAnimations().map(animation => animation.finished));
+    return getComputedStyle(element).backgroundColor;
+  });
+  const pressedFill = await fillOf(fixed);
+  await fixed.hover();
+  expect(await fillOf(fixed)).toBe(pressedFill);
+
+  // The median: one step, the session's setting, which Data mapping's seat shows too; Undo puts both back.
+  const steps = () => page.evaluate(() => window._cellucidHistories.current().active.steps.size);
+  const before = await steps();
+  await target.getByRole('button', { name: 'Median' }).click();
+  await expect.poll(() => page.evaluate(() => window._cellucidState.getExpressionTransform().target.rule)).toBe('median');
+  await whenActionsDone(page);
+  expect(await steps()).toBe(before + 1);
+  await expect(target.getByRole('button', { name: 'Median' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('[data-expression-target] .segmented-btn[data-value="median"]')).toHaveAttribute('aria-pressed', 'true');
+  // The price follows the setting: its (i) says the median, once priced again.
+  await expect.poll(async () => {
+    const { facts: now } = await lineFacts(page, prepare, 'prepare');
+    await page.keyboard.press('Escape');
+    return now['Normalized to'];
+  }).toMatch(/^the median, [\d,.]+ counts over 600 cells$/);
+  await act(page, 'history.undo');
+  await expect(fixed).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('[data-expression-target] .segmented-btn[data-value="fixed"]')).toHaveAttribute('aria-pressed', 'true');
+  // With Normalize off, the seat stays: Compute normalizes to it all the same, and its (i) says so.
+  expect(await page.evaluate(() => window._cellucidState.getExpressionTransform().normalize)).toBe(false);
+  await target.getByRole('button', { name: 'About Normalized to' }).click();
+  await expect(page.locator('.compute-target-now')).toContainText('Normalize is off');
+  await look(page, testInfo, 'prepare-normalized-to-detail', 'prepare', { with: '.info-tooltip:not([hidden])' });
+  await page.keyboard.press('Escape');
+
+  // PCA: the gene selection it reads is made first, and said in the (i).
+  await method.selectOption('pca');
+  await expect(status).toHaveText(/^Needs gene selection · (about|time)/);
+  await expect(prepare.getByRole('combobox', { name: 'Gene selection' }).locator('option').first()).toHaveText('Automatic: computes one');
+  ({ facts } = await lineFacts(page, prepare, 'prepare'));
+  expect(facts['Gene selection']).toMatch(/made first/);
+  expect(facts.Genes).toBe('highly_variable (computed)');
+  expect(facts['Passes over the matrix']).toMatch(/^\d+/);
+  await page.keyboard.press('Escape');
+  await look(page, testInfo, 'prepare-pca', 'prepare');
+
+  // Clustering on a file with no latent space: three steps first, counted.
+  await header('clustering').click();
+  await expect(region('clustering').locator('.compute-status')).toHaveText(/^Needs 3 steps first · (about|time)/);
+  await look(page, testInfo, 'clustering-three-steps', 'clustering');
+
+  // The keyboard on a gene family stays there while a result lands and the form reads the data again.
+  await header('prepare').click();
+  await method.selectOption('qc-metrics');
+  const ribosomal = prepare.locator('[data-option="qc_vars"] .analysis-flag').nth(1);
+  await ribosomal.focus();
+  const held = await ribosomal.elementHandle();
+  expect(await act(page, 'compute.qc-metrics', {})).not.toHaveProperty('refused');
+  await idle(page);
+  await expect(status).toHaveText(/computed already/);
+  expect(await held.evaluate(element => element.isConnected && document.activeElement === element)).toBe(true);
+});
+
+test('on a matrix that holds no counts, the choices that model counts are ruled out with why, and Automatic reads the values as stored; a price that fails says so on its own line', async ({ page }, testInfo) => {
+  test.setTimeout(240_000);
+  const { header, region } = await openRows(page, 'compute-prepare-log1p', { file: PREPARE_LOG1P_FIXTURE, cells: PREPARE_CELLS });
+  await header('prepare').click();
+  const prepare = region('prepare');
+  await prepare.getByRole('combobox', { name: 'Method' }).selectOption('highly-variable-genes');
+  const flavor = prepare.getByRole('combobox', { name: 'Flavor' });
+  for (const value of ['deviance', 'pearson_residuals', 'seurat_v3']) {
+    await expect(flavor.locator(`option[value="${value}"]`)).toBeDisabled();
+    await expect(flavor.locator(`option[value="${value}"]`)).toContainText('needs counts');
+  }
+  await expect(flavor.locator('option[value="seurat"]')).toBeEnabled();
+  await expect(flavor.locator('option').first()).toHaveText('Automatic: seurat');
+  const { facts } = await lineFacts(page, prepare, 'prepare');
+  expect(facts.Reads).toBe('X as stored (not counts)');
+  await page.keyboard.press('Escape');
+  await look(page, testInfo, 'prepare-not-counts', 'prepare');
+  // A price that fails without a refusal (a read of the matrix that does not come back) says so on its own line, with
+  // its sentence behind the (i): nothing of the price before it stays, and Run stays, as no refusal stops it.
+  const status = prepare.locator('.compute-status');
+  const run = prepare.locator('.compute-run');
+  await expect(status).toHaveText(/^600 cells · (about|time)/);
+  await exposeAdapter(page);
+  await page.evaluate(() => {
+    const adapter = window.__adapter;
+    const facts = adapter.matrixPassFacts.bind(adapter);
+    adapter.matrixPassFacts = async () => { throw new Error('The first values of X could not be read (the host did not answer).'); };
+    window.__readsAgain = () => { adapter.matrixPassFacts = facts; };
+  });
+  await flavor.selectOption('cell_ranger');
+  await expect(status).toHaveText('Could not price this run');
+  await expect(status).toHaveAttribute('data-tone', 'warning');
+  await expect(run).toBeEnabled();
+  await prepare.getByRole('button', { name: 'About a run of prepare' }).click();
+  const tip = page.getByRole('dialog', { name: 'About a run of prepare' });
+  await expect(tip.locator('.compute-status-why')).toContainText('could not be read');
+  await expect(tip.locator('.compute-status-steps dt')).toHaveCount(0);
+  await look(page, testInfo, 'prepare-unpriced', 'prepare', { with: '.info-tooltip:not([hidden])' });
+  await page.keyboard.press('Escape');
+  // Read again, the next price is the line again.
+  await page.evaluate(() => window.__readsAgain());
+  await flavor.selectOption('seurat');
+  await expect(status).toHaveText(/^600 cells · (about|time)/);
+  await prepare.getByRole('combobox', { name: 'Method' }).selectOption('pca');
+  await prepare.getByRole('button', { name: 'More options' }).click();
+  await expect(prepare.getByRole('combobox', { name: 'Values' }).locator('option[value="pearson_residuals"]')).toBeDisabled();
+  await look(page, testInfo, 'prepare-pca-not-counts', 'prepare');
+});
+
+test('Prepare\'s steps run one after another from its row: each result lands with the row open as it was drawn, and the next method is priced and run with its own options', async ({ page }, testInfo) => {
+  test.setTimeout(240_000);
+  const { header, region } = await openRows(page, 'compute-prepare-steps', { file: PREPARE_FIXTURE, cells: PREPARE_CELLS });
+  await header('prepare').click();
+  const prepare = region('prepare');
+  const method = prepare.getByRole('combobox', { name: 'Method' });
+  const status = prepare.locator('.compute-status');
+  const run = prepare.locator('.compute-run');
+  // The row as drawn now: a landing that took the Analysis panel down would leave it and draw another, closed.
+  const drawn = await prepare.locator('.compute-family').elementHandle();
+  // Each step reads what the one before it made: nothing is made first, so each line is its cells and its time.
+  for (const [id, lands] of [['qc-metrics', 'obs/total_counts'], ['qc-flags', 'obs/outlier'], ['highly-variable-genes', 'var/highly_variable'], ['pca', 'obsm/X_pca']]) {
+    await method.selectOption(id);
+    await expect(status).toHaveText(/^600 cells · about /);
+    await expect(run).toBeEnabled();
+    await look(page, testInfo, `prepare-steps-${id}`, 'prepare');
+    await run.click();
+    // Run returns at once: the result is waited for as it lands.
+    await expect.poll(() => stateOf(page)).toContainEqual([lands, 'ready']);
+    await idle(page);
+    await whenActionsDone(page);
+    await expect(header('prepare'), `the row open after ${id} landed`).toHaveAttribute('aria-expanded', 'true');
+    expect(await drawn.evaluate(node => node.isConnected), `the row drawn as it was after ${id} landed`).toBe(true);
+    await expect(method).toHaveValue(id);
+    await expect(status).toHaveText(/computed already$/);
+    await look(page, testInfo, `prepare-steps-${id}-landed`, 'prepare');
+  }
+  // The gene selection landed as the highly variable genes the data mapping names.
+  expect(await page.evaluate(() => window._cellucidState.getDataMapping().highlyVariable)).toBe('highly_variable');
+});
+
+test('QC flags on a file with no sample field: Per sample stays on and Samples says every cell is held together, the result says so, and its expanded view reserves no empty area', async ({ page }, testInfo) => {
+  test.setTimeout(240_000);
+  // A Cell Ranger .h5 of counts and nothing else: no field names a sample.
+  const { header, region } = await openRows(page, 'compute-qc-flags-no-sample', { file: NO_FIELDS_FILE, cells: NO_FIELDS_CELLS });
+  await header('prepare').click();
+  const prepare = region('prepare');
+  await prepare.getByRole('combobox', { name: 'Method' }).selectOption('qc-flags');
+  // Per sample is on, as the method asks; what it reads says, in one line, what the run does with no sample field.
+  await expect(prepare.getByRole('switch', { name: 'Per sample' })).toHaveAttribute('aria-checked', 'true');
+  const samples = prepare.getByRole('combobox', { name: 'Samples' });
+  await expect(samples.locator('option')).toHaveText(['Automatic: every cell together']);
+  await expect(prepare.locator('.compute-status')).toHaveText(/^Needs QC metrics · /);
+  await look(page, testInfo, 'qc-flags-no-sample', 'prepare');
+  await prepare.locator('.compute-run').click();
+  await expect.poll(() => stateOf(page)).toContainEqual(['obs/outlier', 'ready']);
+  await idle(page);
+  await whenActionsDone(page);
+  // Its recipe says what was read for the samples: every cell together, not a column.
+  await header('computed').click();
+  const flags = region('computed').locator('.compute-result', { hasText: 'obs/outlier' });
+  await flags.locator('.compute-result-header').click();
+  const samplesRow = flags.locator('dt', { hasText: /^Samples$/ });
+  await expect(samplesRow.locator('xpath=following-sibling::dd[1]')).toHaveText('every cell together');
+  // Its thresholds, expanded: nothing to choose and nothing said beside the plot, and no area stands empty.
+  await flags.getByRole('button', { name: /expand/i }).click();
+  const modal = page.locator('.analysis-modal');
+  await expect(modal.locator('.js-plotly-plot')).toHaveCount(1);
+  await expect.poll(() => emptyAreas(modal)).toEqual([]);
+  await look(page, testInfo, 'qc-flags-no-sample-expanded', 'computed', { with: '.analysis-modal' });
+  await page.keyboard.press('Escape');
+  await expect(modal).toBeHidden();
+});
+
+test('a row drawn anew while its run is under way prices and runs the method chosen next with that method\'s own options', async ({ page }) => {
+  test.setTimeout(240_000);
+  const { header, region } = await openRows(page, 'compute-prepare-redrawn', { file: PREPARE_FIXTURE, cells: PREPARE_CELLS });
+  await header('prepare').click();
+  const prepare = region('prepare');
+  const method = prepare.getByRole('combobox', { name: 'Method' });
+  const status = prepare.locator('.compute-status');
+  const run = prepare.locator('.compute-run');
+  await method.selectOption('highly-variable-genes');
+  await expect(status).toHaveText(/^600 cells · about /);
+  // The run's claim in the computed store is held until the walk lets it through, so the run is under way meanwhile;
+  // the prices asked are counted while they are out.
+  await exposeAdapter(page);
+  await page.evaluate(() => {
+    const adapter = window.__adapter;
+    const claim = adapter.computedClaim.bind(adapter);
+    let release;
+    let reached;
+    const held = new Promise(resolve => { release = resolve; });
+    window.__claimReached = new Promise(resolve => { reached = resolve; });
+    adapter.computedClaim = async (...args) => {
+      reached();
+      await held;
+      return claim(...args);
+    };
+    window.__claimOn = () => {
+      adapter.computedClaim = claim;
+      release();
+    };
+    const compute = window._cellucidCompute;
+    const price = compute.priceRun.bind(compute);
+    window.__pricesOut = 0;
+    compute.priceRun = async (...args) => {
+      window.__pricesOut += 1;
+      try {
+        return await price(...args);
+      } finally {
+        window.__pricesOut -= 1;
+      }
+    };
+  });
+  await run.click();
+  await page.evaluate(() => window.__claimReached);
+  // Meanwhile the person names the genes by another column: another gene list, so the Analysis panel lets its rows go.
+  expect(await act(page, 'mapping.set', { gene_names: 'column:gene_ids' })).not.toHaveProperty('refused');
+  await expect(header('prepare')).toHaveAttribute('aria-expanded', 'false');
+  // Opened again, the row is drawn anew at the method it was set to, and the person chooses PCA.
+  await header('prepare').click();
+  await expect(method).toHaveValue('highly-variable-genes');
+  await method.selectOption('pca');
+  // The gene selection lands; the first drawing's Run ends then.
+  await page.evaluate(() => window.__claimOn());
+  await idle(page);
+  await whenActionsDone(page);
+  expect(await stateOf(page)).toContainEqual(['var/highly_variable', 'ready']);
+  // What the first drawing armed when its run ended (its price waits for the form to rest) is due before this page
+  // timer, and has read its price once none is out.
+  await page.evaluate(async () => {
+    const { PRICE_AFTER_MS } = await import('/assets/js/app/compute/ui/family-row.js');
+    await new Promise(resolve => setTimeout(resolve, 2 * PRICE_AFTER_MS));
+  });
+  await expect.poll(() => page.evaluate(() => window.__pricesOut)).toBe(0);
+  // PCA is priced and run with its own options.
+  await expect(status).toHaveText(/^600 cells · about /);
+  await expect(run).toBeEnabled();
+  await run.click();
+  await expect.poll(() => stateOf(page)).toContainEqual(['obsm/X_pca', 'ready']);
+  await idle(page);
+  await whenActionsDone(page);
+  await expect(status).toHaveText(/computed already$/);
+});
+
+test('a QC result offers its columns in one Use menu, and its diagnostics, PCA\'s and a gene selection\'s draw, expand and download with the numbers compute.result answers', async ({ page }, testInfo) => {
+  test.setTimeout(300_000);
+  const { header, region } = await openRows(page, 'compute-prepare-results', { file: PREPARE_FIXTURE, cells: PREPARE_CELLS });
+  for (const type of ['compute.qc-metrics', 'compute.pca']) expect(await act(page, type, {}), type).not.toHaveProperty('refused');
+  await idle(page);
+  expect((await stateOf(page)).map(([name]) => name)).toEqual(['obs/total_counts', 'var/highly_variable', 'obsm/X_pca']);
+  await header('computed').click();
+  const computed = region('computed');
+
+  // QC metrics: its buttons are one line of three, its columns in one menu the keyboard runs.
+  const qc = computed.locator('.compute-result', { hasText: 'obs/total_counts' });
+  await qc.locator('.compute-result-header').click();
+  const actions = qc.locator('.compute-result-actions > button');
+  await expect(actions).toHaveText(['Use ▾', 'Run again', 'Remove']);
+  const use = qc.getByRole('button', { name: 'Use obs/total_counts' });
+  await expect(use).toHaveAttribute('aria-haspopup', 'menu');
+  await use.focus();
+  await page.keyboard.press('Enter');
+  const menu = page.getByRole('menu', { name: 'Use obs/total_counts' });
+  await expect(menu).toBeVisible();
+  await expect(menu.getByRole('menuitem').first()).toHaveText('Color by total_counts');
+  await look(page, testInfo, 'qc-use-menu', 'computed', { at: '.compute-result[data-result="obs/total_counts"]', with: '[role="menu"]' });
+  await page.keyboard.press('Escape');
+  await expect(menu).toBeHidden();
+  await expect(use).toBeFocused();
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Enter');
+  await expect.poll(() => page.evaluate(() => window._cellucidState.getActiveField?.()?.key ?? null)).toBe('log1p_total_counts');
+
+  // Its diagnostics: a Plot select of two, the metric chosen above the preview, a plot drawn.
+  const diagnostic = qc.locator('.compute-diagnostic');
+  await expect(qc.locator('.compute-diagnostic-title > span').first()).toHaveText('Counts and genes per cell');
+  await expect(diagnostic.getByRole('combobox', { name: 'Plot' }).locator('option')).toHaveText(['Counts and genes per cell', 'Total counts against genes']);
+  await expect(diagnostic.locator('.js-plotly-plot')).toHaveCount(1);
+  await diagnostic.getByRole('combobox', { name: 'Metric' }).selectOption('log1p_n_genes_by_counts');
+  await expect(diagnostic.getByRole('combobox', { name: 'Metric' })).toHaveValue('log1p_n_genes_by_counts');
+  await look(page, testInfo, 'qc-diagnostic', 'computed', { at: '.compute-result[data-result="obs/total_counts"]' });
+  // Written as: every column it wrote.
+  await expect(qc.getByText('obs[\'pct_counts_mt\']', { exact: true })).toHaveCount(1);
+
+  // Expand: the plot large with its numbers beside it; PNG, SVG and the CSV, the CSV's rows what compute.result answers.
+  await qc.getByRole('button', { name: /expand/i }).click();
+  const modal = page.locator('.analysis-modal');
+  await expect(modal.locator('.js-plotly-plot')).toHaveCount(1);
+  await expect(modal.locator('.compute-table tbody tr')).toHaveCount(2);
+  await look(page, testInfo, 'qc-diagnostic-expanded', 'computed', { with: '.analysis-modal' });
+  // Its options are its picks; its notes are none, so no statistical analysis pane is offered: no area stands empty.
+  await expect(modal.locator('.analysis-options-title-text')).toBeVisible();
+  await expect(modal.getByRole('combobox', { name: 'Metric' })).toBeVisible();
+  await expect(modal.locator('.analysis-modal-annotations-panel')).toBeHidden();
+  await expect.poll(() => emptyAreas(modal)).toEqual([]);
+  const downloaded = async name => {
+    const [download] = await Promise.all([page.waitForEvent('download'), modal.getByRole('button', { name }).click()]);
+    return download;
+  };
+  for (const name of ['PNG', 'SVG']) expect((await downloaded(name)).suggestedFilename()).toMatch(new RegExp(`^obs_total_counts_distributions\\.${name.toLowerCase()}$`));
+  const csv = await downloaded('CSV');
+  expect(csv.suggestedFilename()).toBe('obs_total_counts_distributions.csv');
+  const text = await (await import('node:fs/promises')).readFile(await csv.path(), 'utf8');
+  const answered = await act(page, 'compute.result', { result: 'obs/total_counts', top: 100 });
+  const table = answered.tables.find(each => each.id === 'distributions');
+  expect(text.trim().split('\n')).toEqual([table.columns.join(','), ...table.rows.map(row => row.join(','))]);
+  await page.keyboard.press('Escape');
+  await expect(modal).toBeHidden();
+
+  // PCA: the variance by component, its elbow marked; its numbers' list opens as a table.
+  const pca = computed.locator('.compute-result', { hasText: 'obsm/X_pca' });
+  await pca.locator('.compute-result-header').click();
+  await expect(pca.locator('.compute-diagnostic-title > span').first()).toHaveText('Variance by component');
+  await expect(pca.locator('.compute-diagnostic .js-plotly-plot')).toHaveCount(1);
+  const list = pca.locator('.compute-numbers-list');
+  await expect(list.locator('.disclosure-desc')).toHaveText(/^\d+ values$/);
+  await list.locator('.disclosure-header').click();
+  const components = Number((await list.locator('.disclosure-desc').textContent()).split(' ')[0]);
+  await expect(list.locator('tbody tr')).toHaveCount(components);
+  await look(page, testInfo, 'pca-details', 'computed', { at: '.compute-result[data-result="obsm/X_pca"]' });
+  // Its second axis, the cumulative share, is drawn whole in the preview at the narrowest and widest sidebar.
+  await lookAt(page, testInfo, 'pca-diagnostic-axes', {
+    subject: '.compute-result[data-result="obsm/X_pca"] .compute-diagnostic', box: '.compute-result[data-result="obsm/X_pca"] .compute-diagnostic-scroll',
+    controls: '.g-y2title text, .yaxislayer-above .y2tick text, .g-ytitle text',
+  });
+  await expect(pca.locator('.compute-diagnostic .g-y2title text')).toHaveText('cumulative');
+  // Expanded, it offers no options and no statistical analysis: it has neither. Its Export row stands above the plot,
+  // which takes the view's width, and no area stands empty.
+  await pca.getByRole('button', { name: /expand/i }).click();
+  const pcaModal = page.locator('.analysis-modal');
+  await expect(pcaModal.locator('.js-plotly-plot')).toHaveCount(1);
+  await expect(pcaModal.locator('.compute-table tbody tr')).not.toHaveCount(0);
+  await expect(pcaModal.locator('.analysis-options-title-text')).toBeHidden();
+  await expect(pcaModal.locator('.analysis-modal-annotations-panel')).toBeHidden();
+  await expect(pcaModal.getByRole('button', { name: 'CSV' })).toBeVisible();
+  await expect.poll(() => emptyAreas(pcaModal)).toEqual([]);
+  const exportAbove = await pcaModal.evaluate(view => view.querySelector('.analysis-options-export-row').getBoundingClientRect().bottom <= view.querySelector('.analysis-modal-plot-section').getBoundingClientRect().top + 1);
+  expect(exportAbove, 'the Export row stands above the plot').toBe(true);
+  await look(page, testInfo, 'pca-diagnostic-expanded', 'computed', { with: '.analysis-modal' });
+  await page.keyboard.press('Escape');
+  await expect(pcaModal).toBeHidden();
+
+  // The gene selection made for PCA: its genes by the deviance, drawn.
+  const genes = computed.locator('.compute-result', { hasText: 'var/highly_variable' });
+  await genes.locator('.compute-result-header').click();
+  await expect(genes.locator('.compute-diagnostic-title > span').first()).toHaveText('Deviance of each gene');
+  await expect(genes.locator('.compute-diagnostic .js-plotly-plot')).toHaveCount(1);
+  await look(page, testInfo, 'gene-selection-details', 'computed', { at: '.compute-result[data-result="var/highly_variable"]' });
+});
+
+test('the empty view\'s Compute one opens UMAP priced with its chain, which runs as one run of the Neighbors row with its steps there and none in the Prepare row, and one Cancel stops it', async ({ page }, testInfo) => {
+  test.setTimeout(240_000);
+  const { header, region } = await openRows(page, 'compute-prepare-chain', { file: PREPARE_FIXTURE, cells: PREPARE_CELLS });
+  await page.getByRole('button', { name: 'Compute one' }).click();
+  const neighbors = region('neighbors');
+  await expect(header('neighbors')).toHaveAttribute('aria-expanded', 'true');
+  await expect(neighbors.getByRole('combobox', { name: 'Method' })).toHaveValue('umap');
+  const run = neighbors.locator('.compute-run');
+  await expect(run).toBeFocused();
+  await expect(neighbors.locator('.compute-status')).toHaveText(/^Needs 3 steps first · (about|time)/);
+  await look(page, testInfo, 'compute-one', 'neighbors');
+  // A layout of very many epochs keeps the run going while it is looked at.
+  await neighbors.getByRole('button', { name: 'More options' }).click();
+  const epochs = neighbors.getByLabel('Epochs', { exact: true });
+  await epochs.fill('400000');
+  await epochs.press('Tab');
+  await neighbors.getByRole('button', { name: 'More options' }).click();
+  await run.click();
+  const cancel = neighbors.locator('.compute-cancel');
+  await expect(cancel).toHaveAccessibleName('Cancel UMAP');
+  const { facts } = await lineFacts(page, neighbors, 'neighbors and embeddings');
+  expect(Object.keys(facts)).toEqual(['Gene selection', 'PCA', 'Neighbors', 'UMAP']);
+  await page.keyboard.press('Escape');
+  // The Prepare row shows no run it did not ask for, and no Cancel of it.
+  await header('prepare').click();
+  const prepare = region('prepare');
+  await expect(prepare.locator('.compute-cancel')).toBeHidden();
+  await expect(prepare.locator('.compute-status [aria-hidden="true"]')).toHaveCount(0);
+  await look(page, testInfo, 'chain-prepare-row', 'prepare');
+  await header('neighbors').click();
+  await cancel.click();
+  await idle(page);
+  expect((await stateOf(page)).map(([name]) => name)).not.toContain('obsm/X_umap');
 });

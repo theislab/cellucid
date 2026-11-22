@@ -50,7 +50,7 @@ import { createSelectionConfirmer } from './highlight-actions.js';
  * @param {ReturnType<import('./selection-state.js').createHighlightSelectionState>} options.selectionState
  * @param {object} options.ui
  * @param {HTMLElement|null} options.ui.modeDescriptionEl
- * @returns {{ handleLassoStep: (stepEvent: any) => void }}
+ * @returns {{ restoreLassoSelection: Function, destroy: () => Promise<void> }}
  */
 export function initLassoSelection(options) {
   requireExactKeys(
@@ -427,7 +427,6 @@ export function initLassoSelection(options) {
   viewer.setLassoStepCallback(handleLassoStep);
 
   return {
-    handleLassoStep,
     restoreLassoSelection,
     destroy() {
       if (destructionPromise !== null) return destructionPromise;

@@ -20,7 +20,8 @@
  * @module analysis/stats/categorical-tests
  */
 
-import { chiSquaredPValue, gammaLn } from '../operations/math-utils.js';
+import { exp, log, log1p } from '../../../numerics/det-math.js';
+import { chiSquaredSurvival, gammaLn } from '../../../numerics/special.js';
 
 /** R `fisher.test`'s relative tolerance for "as probable as the observed table". */
 const FISHER_RELATIVE_TOLERANCE = 1e-7;
@@ -53,20 +54,20 @@ export function fisherExact2x2(a, b, c, d) {
   const lowest = Math.max(0, col1 - row2);
   const highest = Math.min(row1, col1);
   // log p(x) - log p(a), one hypergeometric ratio at a time from a.
-  const threshold = Math.log1p(FISHER_RELATIVE_TOLERANCE);
+  const threshold = log1p(FISHER_RELATIVE_TOLERANCE);
   let scaled = 1;
-  let log = 0;
+  let logRatio = 0;
   for (let x = a; x < highest; x++) {
-    log += Math.log((row1 - x) * (col1 - x)) - Math.log((x + 1) * (row2 - col1 + x + 1));
-    if (log <= threshold) scaled += Math.exp(log);
+    logRatio += log((row1 - x) * (col1 - x)) - log((x + 1) * (row2 - col1 + x + 1));
+    if (logRatio <= threshold) scaled += exp(logRatio);
   }
-  log = 0;
+  logRatio = 0;
   for (let x = a; x > lowest; x--) {
-    log += Math.log(x * (row2 - col1 + x)) - Math.log((row1 - x + 1) * (col1 - x + 1));
-    if (log <= threshold) scaled += Math.exp(log);
+    logRatio += log(x * (row2 - col1 + x)) - log((row1 - x + 1) * (col1 - x + 1));
+    if (logRatio <= threshold) scaled += exp(logRatio);
   }
   const observed = logChoose(row1, a) + logChoose(row2, c) - logChoose(total, col1);
-  return { oddsRatio, pValue: Math.min(1, Math.exp(observed + Math.log(scaled))) };
+  return { oddsRatio, pValue: Math.min(1, exp(observed + log(scaled))) };
 }
 
 /**
@@ -111,5 +112,5 @@ export function chiSquaredIndependence(table) {
       statistic += (yates * yates) / expected;
     }
   }
-  return { statistic, pearson, corrected, df, pValue: chiSquaredPValue(statistic, df), minExpected, rows: r, columns: c, total };
+  return { statistic, pearson, corrected, df, pValue: chiSquaredSurvival(statistic, df), minExpected, rows: r, columns: c, total };
 }

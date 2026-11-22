@@ -57,6 +57,7 @@ for (const dimension of [3, 2]) {
           const gl = viewer.getGLContext();
           const submissions = window.__submissions;
           const { OPEN_ORDER_PRIORITY } = await import('/assets/js/data/cell-priority.js');
+          const { viewerData } = await import('/tests/browser/helpers/viewer-payloads.mjs');
           const nextFrame = () => new Promise(resolve => { requestAnimationFrame(resolve); });
           // Each wait is on the state itself, one animation frame at a time,
           // as long as the machine takes: a tree is built in a worker and
@@ -94,7 +95,7 @@ for (const dimension of [3, 2]) {
             }
             colors.set([40 + cluster * 30, 200 - cluster * 20, 90 + (cell % 13) * 10, 255], cell * 4);
           }
-          const payload = n => ({
+          const payload = n => viewerData({
             positions: positions.slice(0, n * dimension),
             colors: colors.slice(0, n * 4),
             transparency: Uint8Array.from({ length: n }, (_, cell) => ((((cell * 2654435761) >>> 0) % 1000) < 800 ? 1 : 0)),

@@ -172,7 +172,7 @@ function deFull() {
       matrix: 'mapped',
       matrixLabel: 'Mapped (X)',
       counts: true,
-      values: { normalize: true, log1p: true, totals: "obs['total_counts'] (over all genes)" },
+      values: { normalize: true, log1p: true, totals: "obs['total_counts'] (over all genes)", target: { rule: 'fixed', sum: 10_000, cells: null } },
       replicates: null,
       groupAName: 'PAGE-A',
       groupBName: 'PAGE-B',
@@ -190,7 +190,7 @@ function signatureRaw() {
     method: 'mean',
     groupBy: null,
     counts: true,
-    values: { normalize: true, log1p: false, totals: 'the sum of its 5 genes of X' },
+    values: { normalize: true, log1p: false, totals: 'the sum of its 5 genes of X', target: { rule: 'median', sum: 2471.5, cells: 40_000 } },
     unscored: [{ name: 'Empty', unmatched: ['NOPE'] }],
     sets: [{
       name: 'T cells',
@@ -307,6 +307,19 @@ test('the result codec round-trips special numbers, sharing, records and labels 
   assert.ok(Object.hasOwn(decoded, '__proto__'));
   assert.throws(() => encodeAnalysisResult({ m: new Map() }), /Map/);
   assert.throws(() => decodeAnalysisResult({ $: 'mystery' }), /unknown tag/);
+});
+
+test('the shared codec cases: each encoding decodes to its value and encodes again to itself, as cellucid-python and cellucid-r decode it', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { ANALYSIS_CODEC_PATH, codecJson, fromCodecJson } = await import('../scripts/generate-history-golden.mjs');
+  const { decodeAnalysisResult, encodeAnalysisResult } = await import('../assets/js/app/analysis/shared/analysis-result-codec.js');
+  const { cases } = JSON.parse(readFileSync(ANALYSIS_CODEC_PATH, 'utf8'));
+  assert.ok(cases.length > 0);
+  for (const { name, value, encoded } of cases) {
+    const decoded = decodeAnalysisResult(fromCodecJson(encoded), name);
+    assert.deepEqual(codecJson(decoded), value, name);
+    assert.deepEqual(codecJson(encodeAnalysisResult(decoded, name)), encoded, name);
+  }
 });
 
 test('a result with its shared values written out: a part of it reads the same whatever else the result holds', async () => {

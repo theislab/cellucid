@@ -47,7 +47,7 @@
 
 import { AnnDataStoreWriter } from './zarr-writer.js';
 import { columnOf, vectorValues, writable } from './r-values.js';
-import { PREFIX_COUNTS_KEY, PRIORITY_ORIGINAL_COLUMN } from '../priority-layout.js';
+import { PREFIX_COUNTS_KEY, PRIORITY_ORIGINAL_COLUMN } from '../reserved-names.js';
 import {
   cellPriority,
   columnInOrder,
@@ -57,7 +57,7 @@ import {
   priorityRecord,
   rowsInOrder,
 } from './priority.js';
-import { allocateTypedArray, copyTypedArray } from '../../sparse-column-index.js';
+import { allocateTypedArray, copyTypedArray } from '../../../utils/large-arrays.js';
 import { folderKey, portableElementName } from '../write/names.js';
 
 const encoding = (type, version) => ({ 'encoding-type': type, 'encoding-version': version });

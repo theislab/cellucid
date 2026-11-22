@@ -1,5 +1,5 @@
 import { countNoun } from '../utils/format-units.js';
-import { getNotificationCenter } from '../app/notification-center.js';
+import { notices } from '../utils/notices.js';
 import { fenceHasPassed } from './gl-utils.js';
 /**
  * The one WebGL error boundary every renderer uses.
@@ -38,7 +38,7 @@ export function isContextLostError(error) {
 }
 
 /** The name of the failure a browser's refusal of a WebGL2 context carries. */
-export const CONTEXT_REFUSED_ERROR_NAME = 'WebGLContextRefusedError';
+const CONTEXT_REFUSED_ERROR_NAME = 'WebGLContextRefusedError';
 
 /**
  * The browser handed back no WebGL2 context for `owner` (`getContext`
@@ -373,7 +373,7 @@ function reportUnattributedWebGLError(message) {
   if (unattributedWebGLErrorReported) return;
   unattributedWebGLErrorReported = true;
   try {
-    getNotificationCenter().error(
+    notices.error(
       `The graphics reported an error that no drawing step it was checked after raised again (${message}). What is drawn may be incomplete; reloading the page clears it.`,
       { category: 'rendering' }
     );

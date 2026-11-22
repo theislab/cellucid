@@ -29,7 +29,8 @@
  * known.
  */
 
-import { positionsForGpu, unplacedCountOf } from './unplaced-positions.js';
+import { unplacedCountOf } from '../data/unplaced-cells.js';
+import { positionsForGpu } from './unplaced-positions.js';
 import { glStateOf } from './gl-state-shadow.js';
 import {
   configureStraightAlphaBlending,
@@ -494,12 +495,6 @@ export function createConnectivityEdgeLayer({
     },
     getEdgeCount() {
       return graph?.edgeCount ?? 0;
-    },
-    getCellCount() {
-      return graph?.cellCount ?? 0;
-    },
-    getVisibleTarget() {
-      return target;
     },
     /** Add a pane (every cell visible until its visibility is published). */
     addView(viewId) {

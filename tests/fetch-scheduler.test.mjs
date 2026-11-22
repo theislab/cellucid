@@ -193,7 +193,7 @@ test('background downloads run no more at once than requests a browser keeps ope
 });
 
 test('one waiting signal shared by thousands of downloads carries one abort listener, and still cancels each at once', async () => {
-  const { abortListenerCount, abortWaiterCount } = await import('../assets/js/utils/abort.js');
+  const { getEventListeners } = await import('node:events');
   const scheduler = new FetchScheduler();
   const { start } = manual();
   const controller = new AbortController();
@@ -202,12 +202,11 @@ test('one waiting signal shared by thousands of downloads carries one abort list
   controller.signal.addEventListener = (...args) => { added++; return addEventListener(...args); };
   const runs = Array.from({ length: 5000 }, (_, i) => scheduler.run({ key: `k${i}`, priority: 'high', signal: controller.signal, start: start(`k${i}`) }));
   assert.equal(added, 1);
-  assert.equal(abortListenerCount(controller.signal), 1);
-  assert.equal(abortWaiterCount(controller.signal), 5000);
+  assert.equal(getEventListeners(controller.signal, 'abort').length, 1);
   controller.abort(new DOMException('stop', 'AbortError'));
   const outcomes = await Promise.allSettled(runs);
   assert.ok(outcomes.every(outcome => outcome.status === 'rejected' && outcome.reason.name === 'AbortError'));
-  assert.equal(abortWaiterCount(controller.signal), 0);
+  assert.equal(getEventListeners(controller.signal, 'abort').length, 0);
 });
 
 test('background downloads follow the requests the source answers at once, as its reader reports them', async () => {

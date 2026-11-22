@@ -80,7 +80,7 @@ function residentLayoutManager(positions) {
     },
   });
   assert.deepEqual(
-    manager.getLayoutsForDimension(2).map(layout => layout.layoutKey),
+    manager.getRegisteredLayouts().filter(layout => layout.dimension === 2).map(layout => layout.layoutKey),
     ['X_umap_2d'],
   );
   manager.normalizedPositionCache.set('X_umap_2d', positions);
@@ -801,7 +801,6 @@ test('observation filters compose across fields while cloned view state remains 
       },
       _pushTransparencyToViewer() {},
       _syncActiveContext() {},
-      updateFilteredCount() {},
       updateFilterSummary() {},
       _notifyVisibilityChange() {},
     },
@@ -901,7 +900,6 @@ test('view switching moves cell masks between views and rejects invalid targets 
     _updateActiveCategoryCounts() {
       return false;
     },
-    updateFilteredCount() {},
     updateFilterSummary() {},
     _notifyVisibilityChange() {},
   };

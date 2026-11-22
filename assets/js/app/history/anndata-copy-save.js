@@ -45,11 +45,11 @@
 import { ActionRefused } from '../actions/dispatcher.js';
 import { STATE_DEFAULTS } from '../session/share-scope.js';
 import { CancellableJob } from '../jobs/cancellable-job.js';
-import { chooseStep, planAnnDataCopy, unwritableName } from './exports/anndata-copy.js';
+import { analysesApplied, chooseStep, geneSetFrame, planAnnDataCopy, unwritableName } from './exports/anndata-copy.js';
 import { valuesAt } from './tree.js';
 import { requireElementKey } from '../../data/anndata/write/names.js';
-import { MODALITY_KEY } from '../../data/data-mapping.js';
 import { findField, loadField } from '../state/domains/fields.js';
+import { geneIdentities } from '../analysis/shared/gene-sets.js';
 import { cancelled, isCancellation, onAbort } from '../../utils/abort.js';
 import { formatBytes, formatCountOf } from '../../utils/format-units.js';
 import { pageVersion } from '../utils/page-version.js';
@@ -126,23 +126,22 @@ async function openDestination({ name, useDialog, sourceHandle, createSpool, dow
 }
 
 /**
- * The genes of the var frame a copy can change, one per var row, as the
- * viewer names them: the data mapping's gene names on its gene axis when that
- * is a var frame (`X` or a layer, of the mapping's modality); null when the
- * mapping reads the raw matrix's genes (`raw.var`, which a copy keeps as
- * stored).
+ * The genes of the gene axis the data mapping reads (`geneSetFrame`: `var`,
+ * or `raw.var` for `raw.X`), one per row of that frame, as the viewer names
+ * them: the gene list the page opened for the mapping, whose gene `g` is at
+ * `<list>/<g>` and is row `g` of the axis (`getGeneList`); null for a row it
+ * does not list. Null when the mapping reads no expression matrix.
  */
-function genesOf(state, mapping, varColumns) {
-  if (mapping === null || mapping === undefined || mapping.expression === 'raw') return null;
+function geneNamesOf(state, mapping) {
+  if (geneSetFrame(mapping) === null) return null;
   const names = [];
   for (const field of state.varData?.fields ?? []) {
     if (field?._isUserDefined === true || typeof field?.path !== 'string') continue;
     const match = /\/(0|[1-9][0-9]*)$/.exec(field.path);
     if (match !== null) names[Number(match[1])] = field.key;
   }
-  if (names.length === 0) return null;
   for (let row = 0; row < names.length; row++) names[row] ??= null;
-  return { names, modality: mapping[MODALITY_KEY] ?? null, columns: varColumns };
+  return names;
 }
 
 /** What was left out of a copy, in lines: the plan's rows not applied, then the copy's own notes. */
@@ -166,7 +165,7 @@ function leftOutLines(plan, notes) {
  *   sourceHandle?: () => Promise<FileSystemHandle|null>,
  *   createSpool: typeof import('../exports/cell-exports.js').createSpool,
  *   download: (blob: Blob, filename: string) => void,
- *   notifications: Object,
+ *   notifications: import('../../utils/notices.js').NoticeCards,
  *   version?: () => string|null,
  *   computed?: {statusOf: (id: string) => {made: boolean}|null}|null,
  * }} options - `adapter`: the open dataset's `BaseAnnDataAdapter`; `sourceHandle`: the
@@ -230,7 +229,6 @@ export function provideAnnDataCopyAction({
         loaded = await history.pool.load(Object.values(hashes));
         const valueOf = domain => history.pool.get(hashes[domain]);
         const mapping = valueOf('mapping');
-        const varModality = mapping?.[MODALITY_KEY] ?? null;
         // The dataset as stored is read without the computed elements the state mounts: they are what the
         // plan writes. One whose values are not in this browser is never read (a read of it would have it made).
         const mounted = (valueOf('computed')?.results ?? []).flatMap(result => result.elements.map(element => ({
@@ -238,17 +236,16 @@ export function provideAnnDataCopyAction({
         })));
         const refOf = ({ slot, key, modality }) => ({ slot, key, modality });
         const here = id => computed?.statusOf(id)?.made === true;
-        const stored = await source.readCopyTarget([], { signal: job.signal, owner: job.id, varModality, without: mounted.map(refOf) });
+        const stored = await source.readCopyTarget([], { signal: job.signal, owner: job.id, without: mounted.map(refOf) });
         const notMade = mounted.filter(element => !here(element.result)).map(refOf);
         const columns = new Map();
         const identity = state.cellIdentity;
-        const own = {
-          obs: new Set(stored.obsColumns), obsm: new Set(stored.elements.obsm), obsp: new Set(stored.elements.obsp), uns: new Set(stored.unsKeys),
-        };
+        const listed = new Set(analysesApplied(stored.cellucid).map(entry => entry.key));
+        const records = new Map();
         const readColumn = async (column, without) => {
           const at = `${without === notMade ? 'computed' : 'stored'}\u0000${column}`;
           if (!columns.has(at)) {
-            const read = await source.readCopyTarget([column], { signal: job.signal, owner: job.id, varModality, without });
+            const read = await source.readCopyTarget([column], { signal: job.signal, owner: job.id, without });
             columns.set(at, read.columns[column] ?? null);
           }
           return columns.get(at);
@@ -258,16 +255,25 @@ export function provideAnnDataCopyAction({
           obsColumns: stored.obsColumns,
           modalityColumns: new Set(stored.modalityColumns),
           unsKeys: stored.unsKeys,
-          has: ({ slot, key, modality }) => (slot === 'var' || slot === 'varm'
-            ? (stored.elements[slot][modality ?? ''] ?? []).includes(key)
-            : own[slot].has(key)),
+          keysOf: ({ slot, modality }) => stored.elements[slot]?.[modality ?? ''] ?? [],
           carried: here,
           computedColumn: element => readColumn(element.key, notMade),
           colors: async column => {
-            const read = await source.readCopyTarget([], { signal: job.signal, owner: job.id, varModality, colors: [column], without: mounted.map(refOf) });
+            const read = await source.readCopyTarget([], { signal: job.signal, owner: job.id, colors: [column], without: mounted.map(refOf) });
             return read.colors[column] ?? null;
           },
           cellucid: stored.cellucid,
+          // Read once each, and only a record the object lists as Cellucid's.
+          analysisRecord: async key => {
+            if (!listed.has(key)) return null;
+            if (!records.has(key)) {
+              const read = await source.readCopyTarget([], { signal: job.signal, owner: job.id, analyses: [key], without: mounted.map(refOf) });
+              records.set(key, read.analyses[key] ?? null);
+            }
+            return records.get(key);
+          },
+          // The mapped matrix's genes are named as the data mapping names them; another matrix's by its var names.
+          geneIdOf: matrix => (matrix === (mapping?.expression ?? 'X') ? geneIdentities(state.varData).idOf : name => name),
           known: identity?.kept ?? null,
           column: column => readColumn(column, mounted.map(refOf)),
           copiedValues: async field => {
@@ -280,7 +286,7 @@ export function provideAnnDataCopyAction({
             for (let i = 0; i < cells.length; i++) cells[i] = identity.originalAt(i);
             return { cells, values };
           },
-          genes: genesOf(state, mapping, stored.varColumns),
+          geneNames: geneNamesOf(state, mapping),
         };
         if (identity !== null && identity !== undefined && identity.nOriginal !== stored.nObs) {
           throw new ActionRefused(`The dataset's file holds ${formatCountOf(stored.nObs, 'cell')} and the open dataset ${formatCountOf(identity.nOriginal, 'cell')}; open it again to save a copy.`, { code: 'refused' });

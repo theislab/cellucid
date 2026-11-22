@@ -406,25 +406,76 @@ test('a frame begun while another owner\'s timer query is open is measured by it
   assert.equal(reports.length, 1);
 });
 
-test('the viewer arms a measurement only once what it measures is committed, and asks for its frame', async () => {
-  const { readFile } = await import('node:fs/promises');
-  const viewer = await readFile(new URL('../assets/js/rendering/viewer.js', import.meta.url), 'utf8');
-  const body = (start, end) => viewer.slice(viewer.indexOf(start), viewer.indexOf(end, viewer.indexOf(start)));
-  // A publication of cells: the last thing it does, once everything else
-  // is published (a publication that failed changed nothing).
-  const publication = body('  function publishLiveData(', '\n  }\n');
-  assert.match(publication, /publishSmokeSourceChange\(\);\n(\s*\/\/.*\n)*\s*armFullDetailFrameCost\(\);\s*$/);
-  assert.equal(publication.match(/armFullDetailFrameCost\(\)/g).length, 1);
-  // Another representation: after the renderer took it and it is published.
-  const positions = body('    updatePositions(positions, dimensionLevel) {', '\n    },\n');
-  assert.ok(positions.indexOf('armFullDetailFrameCost()') > positions.indexOf('rendererPublished = true'));
-  assert.match(positions, /publishSmokeSourceChange\(\);\n(\s*\/\/.*\n)*\s*armFullDetailFrameCost\(\);\s*$/);
-  // A restored context: once the viewer accepts changes again.
-  const restored = body("    'webglcontextrestored',", '\n  );\n');
-  assert.ok(restored.indexOf('armFullDetailFrameCost()') > restored.indexOf('webglContextLost = false'));
-  // Arming asks for a frame: it is measured now, not at whatever draws next.
-  const arm = body('  function armFullDetailFrameCost() {', '\n  }\n');
-  assert.match(arm, /fullDetailFrameCost\.arm\(\);\n(\s*\/\/.*\n)*\s*if \(!disposed && !webglContextLost\) invalidateFrame\(\);/);
-  // And the scene is not settled while it owes frames.
-  assert.match(viewer, /settled: nextFrameCause\(size\) === null && settleWindowElapsed\(\)\n\s*&& !frameCostOwesFrames\(\),/);
+test('the viewer arms a measurement only once what it measures is committed, and asks for its frame', async t => {
+  const { viewerInNode } = await import('./helpers/viewer-in-node.mjs');
+  const { HighPerfRenderer } = await import('../assets/js/rendering/high-perf-renderer.js');
+  const harness = await viewerInNode(t);
+  const { viewer } = harness;
+  const phase = () => viewer.getFrameScheduleState().frameCostPhase;
+  /** Run frames and their fence polls until the measurement and the loop are done. */
+  const measure = async () => {
+    for (let frame = 0; frame < 60 && (harness.frames.size > 0 || phase() !== null); frame++) {
+      harness.frame();
+      await harness.tasks();
+    }
+    assert.equal(phase(), null, 'the measurement ends');
+  };
+  viewer.start();
+  await measure();
+  // A publication of cells: measured, and its frame asked for at once; the
+  // scene is not settled while it is.
+  const { positions } = harness.publishCells(800, 3);
+  assert.equal(phase(), 'full');
+  assert.equal(harness.frames.size, 1);
+  // The loop's own frames run out while the sampled frame's fence is awaited
+  // (the GPU still runs it): the scene is not settled, since the measurement
+  // asks for its next frame when the fence passes.
+  harness.context.setGpuBusy(true);
+  for (let frame = 0; frame < 30 && harness.frames.size > 0; frame++) harness.frame();
+  assert.equal(phase(), 'full');
+  assert.equal(viewer.getFrameScheduleState().settled, false);
+  harness.context.setGpuBusy(false);
+  await measure();
+  assert.equal(viewer.getFrameScheduleState().settled, true);
+  // A measurement the render controls ask for on a still scene asks for its
+  // frame at once: a culled framing (the camera inside the cells) has fewer
+  // cells to draw, so it is measured.
+  const inside = viewer.getCameraState();
+  inside.orbit.radius = 0.05;
+  viewer.setCameraState(inside);
+  await measure();
+  viewer.measureFullDetailFrameCost();
+  assert.equal(phase(), 'full');
+  assert.equal(harness.frames.size, 1, 'the measured frame is asked for');
+  await measure();
+
+  // A publication that failed changed nothing, so nothing is measured.
+  const loadData = HighPerfRenderer.prototype.loadData;
+  HighPerfRenderer.prototype.loadData = () => { throw new Error('the GPU refused the stores'); };
+  try {
+    assert.throws(() => harness.publishCells(900, 3), /refused/);
+  } finally {
+    HighPerfRenderer.prototype.loadData = loadData;
+  }
+  assert.equal(phase(), null);
+
+  // Another representation of the same cells, once the renderer has it.
+  viewer.updatePositions(positions.map(value => -value), 3);
+  assert.equal(phase(), 'full');
+  assert.equal(harness.frames.size, 1);
+  await measure();
+  const updatePositions = HighPerfRenderer.prototype.updatePositions;
+  HighPerfRenderer.prototype.updatePositions = () => { throw new Error('the GPU refused the positions'); };
+  try {
+    assert.throws(() => viewer.updatePositions(new Float32Array(positions), 3), /refused/);
+  } finally {
+    HighPerfRenderer.prototype.updatePositions = updatePositions;
+  }
+  assert.equal(phase(), null);
+
+  // A restored context: measured once the viewer takes changes again.
+  harness.canvas.dispatchEvent({ type: 'webglcontextlost', preventDefault() {} });
+  assert.equal(phase(), null);
+  harness.canvas.dispatchEvent({ type: 'webglcontextrestored', preventDefault() {} });
+  assert.equal(phase(), 'full');
 });

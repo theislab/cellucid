@@ -83,12 +83,14 @@ async function openComposition(page, cost) {
   const panel = page.locator('#analysis-panel-composition');
   await expect(panel).toBeVisible();
   await panel.locator('select[name="condition"]').selectOption('condition');
-  // Every text the cells-used line shows, in order.
+  // Every state of the cells the result used, in order, with the row of its line's (i) that says them.
   await page.evaluate(() => {
-    const line = document.querySelector('#analysis-panel-composition .analysis-cells-used');
+    const line = document.querySelector('#analysis-panel-composition .analysis-result-line');
+    const facts = line.closest('.status-line-detailed').querySelector('.analysis-result-facts');
+    const cellsRow = () => [...facts.querySelectorAll('dt')].find(term => term.textContent === 'Cells')?.nextElementSibling?.textContent ?? null;
     window.__cellsUsed = [];
     new MutationObserver(() => {
-      if (!line.hidden && line.textContent) window.__cellsUsed.push(line.textContent);
+      if (line.textContent && line.dataset.cellsUsed) window.__cellsUsed.push({ used: line.dataset.cellsUsed, detail: cellsRow() });
     }).observe(line, { childList: true, characterData: true, subtree: true, attributes: true });
   });
   return panel;
@@ -98,7 +100,7 @@ async function runAndRead(page, panel) {
   const button = panel.getByRole('button', { name: 'Run composition' });
   await expect(button).toBeEnabled();
   await button.click();
-  await expect(panel.locator('.analysis-cells-used')).toHaveAttribute('data-cells-used', 'all');
+  await expect(panel.locator('.analysis-result-line')).toHaveAttribute('data-cells-used', 'all');
   return page.evaluate(() => ({
     composition: window._comparisonModule.getUI('composition')._lastResult.composition,
     lines: window.__cellsUsed,
@@ -113,15 +115,17 @@ test('a slow run answers on a uniform sample first, then refines to exactly the 
   const slow = await runAndRead(slowPage, await openComposition(slowPage, [{ cells: CELLS, units: 1, ms: 5_000 }]));
   await closeContextWithApplicationRetirement(slowContext);
   // A share of 10% and above is a whole percent (`formatShare`, utils/format-units.js).
-  expect(slow.lines[0]).toMatch(/^First pass: each group's cells in a uniform sample of 20% of the open cells \(about 4,000 of 20,000\) · refining on every cell…$/);
-  expect(slow.lines.at(-1)).toBe('Every cell: computed on all cells of its groups (20,000 open cells).');
+  expect(slow.lines[0].used).toBe('sample');
+  expect(slow.lines[0].detail).toMatch(/uniform sample of 20% of the open cells \(about 4,000 of 20,000\); refining on every cell\.$/);
+  expect(slow.lines.at(-1).used).toBe('all');
+  expect(slow.lines.at(-1).detail).toContain('(20,000 open cells)');
 
   // Measured fast: one pass.
   const fastContext = await browser.newContext();
   const fastPage = await fastContext.newPage();
   const fast = await runAndRead(fastPage, await openComposition(fastPage, [{ cells: CELLS, units: 1, ms: 5 }]));
   await closeContextWithApplicationRetirement(fastContext);
-  expect(fast.lines.some(line => line.startsWith('First pass'))).toBe(false);
+  expect(fast.lines.some(line => line.used === 'sample')).toBe(false);
 
   expect(slow.composition).toEqual(fast.composition);
   expect(slow.composition.totalCells).toBe(CELLS);

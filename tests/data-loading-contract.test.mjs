@@ -373,9 +373,9 @@ test('direct AnnData categorical fields do not invent outlier statistics', async
 });
 
 test('field names follow the display-text rule every DataState inventory read applies', async () => {
-  const { StateValidator } = await import('../assets/js/app/utils/state-validator.js');
+  const { validateFieldKey } = await import('../assets/js/data/field-key.js');
   for (const name of ['cell_type ', ' cell_type', 'cell​type', 'cell\ttype']) {
-    assert.throws(() => StateValidator.validateFieldKey(name));
+    assert.throws(() => validateFieldKey(name));
     assert.throws(
       () => checkObsFields(currentObsFields({ continuous: [name] })),
       /obs field list: field name .* cannot be displayed exactly/

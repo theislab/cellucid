@@ -111,7 +111,7 @@ export async function openHdf5(reader, { signal = null, activity = null, decoded
     file.cache.clear();
     file.inflight.clear();
     reader.clear();
-    // What is being kept of the file (`io/kept-parts.js`) is completed now.
+    // What is being kept of the file (`data/kept/kept-parts.js`) is completed now.
     void reader.close?.();
     releaseIdleDecodeWorkers();
   };

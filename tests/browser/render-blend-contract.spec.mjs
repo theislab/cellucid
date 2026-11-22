@@ -175,30 +175,8 @@ test('grid multiview scatter, highlight, connectivity, and centroid draws own ex
   );
 
   const setup = await page.evaluate(async () => {
-    // An edge payload as the reader worker builds it: the symmetric CSR of
-    // the pairs (weights as given, largest 1) through its own extraction.
-    const { extractConnectivityEdges } = await import('/assets/js/data/connectivity-edges.js');
-    const edgePayloadOf = (sources, destinations, weights, nCells) => {
-      const indptr = new Int32Array(nCells + 1);
-      for (let edge = 0; edge < sources.length; edge++) {
-        indptr[sources[edge] + 1]++;
-        indptr[destinations[edge] + 1]++;
-      }
-      for (let cell = 0; cell < nCells; cell++) indptr[cell + 1] += indptr[cell];
-      const fill = indptr.slice(0, nCells);
-      const indices = new Int32Array(indptr[nCells]);
-      const data = new Float32Array(indptr[nCells]);
-      // Edges come ordered by source, so every row is written ascending.
-      for (let edge = 0; edge < sources.length; edge++) {
-        const s = sources[edge];
-        const d = destinations[edge];
-        indices[fill[d]] = s;
-        data[fill[d]++] = weights[edge];
-        indices[fill[s]] = d;
-        data[fill[s]++] = weights[edge];
-      }
-      return extractConnectivityEdges({ format: 'csr', shape: [nCells, nCells], indptr, indices, data }, nCells);
-    };
+    // An edge payload as the reader worker builds it (`viewer-payloads.mjs`).
+    const { edgePayloadOf, keptViewConfig } = await import('/tests/browser/helpers/viewer-payloads.mjs');
     const viewer = window._cellucidViewer;
     const state = window._cellucidState;
     const ui = window._cellucidUi;
@@ -229,19 +207,7 @@ test('grid multiview scatter, highlight, connectivity, and centroid draws own ex
       colors: centroidColors,
     });
     viewer.setShowCentroidPoints(true, 'live');
-    const snapshot = ui.publishSnapshotView({
-      label: 'Blend contract',
-      fieldKey: payload.fieldKey,
-      fieldKind: payload.fieldKind,
-      colors: payload.colors,
-      transparency: payload.transparency,
-      centroidPositions,
-      centroidColors,
-      dimensionLevel: payload.dimensionLevel,
-      sourceViewId: 'live',
-      meta: { filtersText: payload.filtersText },
-      cameraState: viewer.getViewCameraState('live'),
-    });
+    const snapshot = ui.publishSnapshotView(keptViewConfig(payload, viewer, { label: 'Blend contract', centroidPositions, centroidColors }));
     viewer.setShowCentroidPoints(true, snapshot.id);
 
     const edgeCount = 2;
@@ -428,26 +394,12 @@ test('a grid frame that fails leaves the GL state whole: scissor released before
   // one below leaves the viewer paused.
   await test.step('a thrown grid pane releases scissor before the next scheduled full-frame clear', async () => {
     const result = await page.evaluate(async () => {
+      const { keptViewConfig } = await import('/tests/browser/helpers/viewer-payloads.mjs');
       const viewer = window._cellucidViewer;
       const state = window._cellucidState;
       const ui = window._cellucidUi;
       const renderer = viewer.getHPRenderer();
-      const payload = state.getSnapshotPayload();
-      const snapshot = ui.publishSnapshotView({
-        cameraState: viewer.getViewCameraState('live'),
-        centroidColors: payload.centroidColors,
-        centroidPositions: payload.centroidPositions,
-        colors: payload.colors,
-        dimensionLevel: payload.dimensionLevel,
-        fieldKey: payload.fieldKey,
-        fieldKind: payload.fieldKind,
-        label: 'Failure-state snapshot',
-        meta: {
-          filtersText: payload.filtersText,
-        },
-        sourceViewId: 'live',
-        transparency: payload.transparency,
-      });
+      const snapshot = ui.publishSnapshotView(keptViewConfig(state.getSnapshotPayload(), viewer, { label: 'Failure-state snapshot' }));
       viewer.setViewLayout('grid', 'live');
 
       await new Promise(resolve => {

@@ -26,7 +26,7 @@
 import { LatentOutlierQuantiles, placedRow } from './latent-outliers.js';
 import { MappingLoadError, everyRowMissing, valueLoadDefect } from './data-mapping-candidates.js';
 import { residencyBudgetBytes } from './memory-budget.js';
-import { allocateTypedArray } from './sparse-column-index.js';
+import { allocateTypedArray } from '../utils/large-arrays.js';
 
 /** Narrow one slab of file values (numbers or BigInts) into `rows`. */
 function narrowInto(rows, block) {

@@ -2,58 +2,54 @@
  * A GitHub sign-in's answer leaves the page address before anything else
  * runs (`app/ui/core/auth-fragment-init.js`, a classic script in the head):
  * a startup that fails before the module that adopts it never leaves the
- * token in the address bar or in that history entry. The module
+ * token in the address bar or in that history entry (a page whose code does
+ * not load: `browser/code-load-failure.spec.mjs`). The module
  * (`github-auth.js`) reads the fragment from the page's memory once, adopts
  * the token, and puts back the part of the fragment that was not the
  * sign-in's.
  */
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import vm from 'node:vm';
 
-const SOURCE = await readFile(new URL('../assets/js/app/ui/core/auth-fragment-init.js', import.meta.url), 'utf8');
-const INDEX = await readFile(new URL('../index.html', import.meta.url), 'utf8');
+import {
+  AUTH_ERROR_PARAM, AUTH_FLAG_PARAM, AUTH_TOKEN_EXPIRES_PARAM, AUTH_TOKEN_PARAM,
+} from '../assets/js/app/community-annotations/worker-contract.js';
+import { pageAt, runHeadScript } from './helpers/head-script.mjs';
 
+/** The head script run on a page opened at `/view?dataset=x` with `hash`. */
 function run(hash) {
-  const replaced = [];
-  const window = {
-    location: { pathname: '/view', search: '?dataset=x', hash },
-    history: { state: { kept: true }, replaceState: (state, title, url) => replaced.push({ state, url }) },
-  };
-  vm.runInContext(SOURCE, vm.createContext({ window }));
-  return { window, replaced };
+  const page = pageAt(`https://app.example/view?dataset=x${hash}`);
+  runHeadScript('app/ui/core/auth-fragment-init.js', { window: page.window });
+  return page;
 }
 
 test('the sign-in fragment is taken out of the address at once, whole', () => {
   const hash = '#view=umap&cellucid_github_auth=1&cellucid_github_token=SECRET&cellucid_github_token_expires_in=28800';
   const { window, replaced } = run(hash);
   assert.deepEqual(replaced, [{ state: { kept: true }, url: '/view?dataset=x' }]);
+  assert.equal(window.location.href, 'https://app.example/view?dataset=x');
   assert.equal(window.cellucidGitHubAuthFragment, hash);
   assert.equal(Object.keys(window).includes('cellucidGitHubAuthFragment'), false, 'not enumerable');
-  for (const error of ['#cellucid_github_auth=1&cellucid_github_error=denied', '#cellucid_github_token=x']) {
-    assert.equal(run(error).replaced.length, 1, error);
+  // Each field of the Worker's callback, wherever it stands, is the sign-in's (the script cannot import them).
+  for (const field of [AUTH_FLAG_PARAM, AUTH_TOKEN_PARAM, AUTH_TOKEN_EXPIRES_PARAM, AUTH_ERROR_PARAM]) {
+    for (const fragment of [`#${field}=x`, `#view=umap&${field}=x`]) {
+      const taken = run(fragment);
+      assert.equal(taken.replaced.length, 1, fragment);
+      assert.equal(taken.window.cellucidGitHubAuthFragment, fragment);
+    }
   }
 });
 
-test('any other fragment is left alone', () => {
-  for (const hash of ['', '#view=umap', '#payload=cellucid_github_token%3Dnot-a-field', '#xcellucid_github_token=1']) {
+test('any other fragment is left alone', async () => {
+  // The state a sign-in names travels with its callback's fields; alone, it is no callback.
+  const { SIGN_IN_STATE_PARAM } = await import('../assets/js/app/community-annotations/github-auth.js');
+  for (const hash of [
+    '', '#view=umap', '#payload=cellucid_github_token%3Dnot-a-field', '#xcellucid_github_token=1', `#${SIGN_IN_STATE_PARAM}=S1`,
+  ]) {
     const { window, replaced } = run(hash);
     assert.deepEqual(replaced, [], hash);
     assert.equal(Object.hasOwn(window, 'cellucidGitHubAuthFragment'), false, hash);
   }
-});
-
-test('index.html runs it in the head, before analytics and before any module', () => {
-  const head = INDEX.slice(0, INDEX.indexOf('</head>'));
-  const at = head.indexOf('<script src="assets/js/app/ui/core/auth-fragment-init.js');
-  assert.ok(at > 0, 'in the head');
-  assert.ok(at < head.indexOf('<script src="assets/js/app/ui/core/ga-init.js'), 'before analytics');
-  // The boot script imports the app's code once the document is parsed; no
-  // module script runs before it.
-  assert.equal(INDEX.indexOf('type="module"'), -1, 'no module script but the boot script\'s import');
-
-  assert.doesNotMatch(head.slice(at, head.indexOf('</script>', at)), /\b(type="module"|async|defer)\b/);
 });
 
 test('the module adopts the token from the page memory once and restores the rest of the fragment', async () => {

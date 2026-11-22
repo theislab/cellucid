@@ -299,7 +299,7 @@ export function resolveReferenceGridSurface({
  * rules, or the studio backdrop (`components/studio-backdrop-export.js`).
  *
  * @param {object} options
- * @param {object|null} options.appearance - from `utils/viewer-background.js`
+ * @param {object|null} options.appearance - from `app/exports/figure/viewer-background.js`
  * @param {{ mvpMatrix: Float32Array; viewMatrix: Float32Array; viewportWidth: number; viewportHeight: number }} options.renderState
  * @param {{ x: number; y: number; width: number; height: number }} options.plotRect
  * @param {object|null} [options.crop]

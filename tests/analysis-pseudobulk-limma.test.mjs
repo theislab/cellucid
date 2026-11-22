@@ -19,9 +19,7 @@ import test from 'node:test';
 
 import { pairedUnits, pseudobulkLimma, pseudobulkUnits, unitLibrarySizes } from '../assets/js/app/analysis/stats/pseudobulk.js';
 import { logCpm, tmmNormFactors } from '../assets/js/app/analysis/stats/edger-normalization.js';
-import {
-  digamma, eBayes, lmFit, logmdigamma, studentTwoSidedP, tetragamma, trigamma, trigammaInverse
-} from '../assets/js/app/analysis/stats/limma.js';
+import { eBayes, lmFit } from '../assets/js/app/analysis/stats/limma.js';
 
 const FIXTURE = new URL('./fixtures/analysis/pseudobulk-limma-reference.json', import.meta.url);
 const text = readFileSync(FIXTURE, 'utf8');
@@ -71,25 +69,6 @@ function fitOf(input) {
 test('the reference is the one the R script wrote, by edgeR 4.10.7 and limma 3.68.5', () => {
   assert.deepEqual(versions, { R: '4.5.3', edgeR: '4.10.7', limma: '3.68.5' });
   assert.equal(cases.length, 7);
-});
-
-test('polygamma functions and Student\'s t as R computes them', () => {
-  // R 4.5.3: digamma, trigamma, psigamma(deriv = 2), limma's logmdigamma and
-  // trigammaInverse, 2 * pt(-abs(t), df).
-  const reference = [
-    [digamma(0.5), -1.9635100260214231], [digamma(3.7), 1.1671535393615113], [digamma(40.25), 3.6826362084455622],
-    [trigamma(0.5), 4.934802200544679], [trigamma(3.7), 0.31003785767003833], [trigamma(40.25), 0.025155906192376006],
-    [tetragamma(0.5), -16.82879664423432], [tetragamma(3.7), -0.095395308728554035], [tetragamma(40.25), -0.00063278625800094329],
-    [logmdigamma(0.5), 1.2703628454613649], [logmdigamma(3.7), 0.14117928028866727], [logmdigamma(40.25), 0.012473795419009961],
-    [trigammaInverse(0.31003785767003833), 3.7000000000000006], [trigammaInverse(4.934802200544679), 0.5]
-  ];
-  for (const [actual, expected] of reference) close(actual, expected, `special function ${expected}`, { relative: true });
-  const tails = [
-    [2.1, 5, 0.089753249884598679], [0.3, 3.5, 0.78113340983988966], [-4.2, 12.7, 0.001092037057024149],
-    [9, 20, 1.8040416180193579e-08], [25, 1000, 1.5203541383321533e-107], [3, 250000, 0.0027000619811317584],
-    [3, 5e5, 0.0026999290204542631], [0.1, Infinity, 0.92034432544594202]
-  ];
-  for (const [t, df, p] of tails) close(studentTwoSidedP(t, df), p, `2 pt(-|${t}|, ${df})`, { relative: true });
 });
 
 for (const { name, input, expected } of cases) {

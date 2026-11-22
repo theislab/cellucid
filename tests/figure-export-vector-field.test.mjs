@@ -20,6 +20,7 @@ import { assertFigureExportPayload } from '../assets/js/app/ui/modules/figure-ex
 import { buildProvenanceDescription } from '../assets/js/app/ui/modules/figure-export/utils/figure-provenance.js';
 import { getColormap } from '../assets/js/data/palettes.js';
 import './helpers/figure-export-worker-in-process.mjs';
+import { xmlFaults } from './helpers/xml-well-formed.mjs';
 
 const IDENTITY = Float32Array.from([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
 const PLOT = { x: 0, y: 0, width: 400, height: 300 };
@@ -241,6 +242,17 @@ test('an SVG export of a view with the field shown draws it and names it in its 
   const without = await (await renderFigureToSvgBlob({ payload: payload({ vectorField: null }) })).text();
   assert.doesNotMatch(without, /cellucid-vector-field/);
   assert.doesNotMatch(buildProvenanceDescription(payload({ vectorField: null }).meta), /Vector field/);
+  // A field named in the file with a character XML forbids and markup: its key, in the plot or in the legend,
+  // draws the name with U+FFFD for that character, in a well-formed document.
+  for (const includeLegend of [false, true]) {
+    const label = 'velo\u0001city <v>';
+    const named = payload({ vectorField: { ...scene().vectorField, label } });
+    named.meta.views[0].vectorField = label;
+    named.options.includeLegend = includeLegend;
+    const text = await (await renderFigureToSvgBlob({ payload: named })).text();
+    assert.deepEqual(xmlFaults(text), [], includeLegend ? 'the key in the legend' : 'the key in the plot');
+    assert.match(text, />velo\uFFFDcity &lt;v&gt;: mean arrows of nearby cells<\/text>/);
+  }
 });
 
 test('the payload holds one vector a cell, and its provenance names the field the panel draws', () => {
@@ -254,7 +266,7 @@ test('the payload holds one vector a cell, and its provenance names the field th
 
 test('with the legend on, the key is the legend\'s rows, laid out with it; only a figure without a legend draws it in the plot', async () => {
   const { computeFigureLayout } = await import('../assets/js/app/ui/modules/figure-export/utils/layout.js');
-  const { figureWidthPxOf, figurePxOfPt } = await import('../assets/js/app/ui/modules/figure-export/utils/figure-size.js');
+  const { figureWidthPxOf, figurePxOfPt } = await import('../assets/js/app/exports/figure/figure-size.js');
   // A single-column figure (89 mm) in print sizes: the key in its plot covered the cells.
   const legended = payload({ vectorField: scene().vectorField });
   legended.options.includeLegend = true;

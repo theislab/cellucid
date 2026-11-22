@@ -44,9 +44,8 @@ import {
   settlePublishedDatasetUi,
   stageDatasetPositionPayload
 } from '../dataset-reload-outcome.js';
-import { refreshEmptyViewer } from '../opening-progress-view.js';
 import { createMappingLayoutProvider } from '../state/managers/mapping-manager.js';
-import { NO_DATASET_OPEN } from '../ui/no-dataset.js';
+import { NO_DATASET_OPEN } from '../../words/no-dataset.js';
 
 
 // The parts of a dataset, as the data loaders address them under its base.
@@ -56,15 +55,18 @@ function getConnectivityUrl(baseUrl) { return `${baseUrl}obsp`; }
 
 /**
  * @param {{
- *   state: Object, viewer: Object, notifications: Object, statsEl: HTMLElement|null,
+ *   state: Object, viewer: Object, notifications: import('../../utils/notices.js').NoticeCards, statsEl: HTMLElement|null,
  *   datasetPublicationOwner: ReturnType<typeof import('../dataset-reload-outcome.js').createLatestDatasetPublicationContinuationOwner>,
  *   viewerHostSource: Object|null, shownAnnDataSource: () => Object|null,
  *   initializeConnectivityControls: (graph: Object) => Object,
  *   getUi: () => Object|null, getDatasetHistories: () => Object|null,
  *   getViewerHostResults: () => Object|null, getComparisonModule: () => Object|null,
+ *   refreshEmptyViewer: () => void,
  * }} options - `datasetPublicationOwner` is made by the caller just before, so a teardown
  *   while this runs retires it; `initializeConnectivityControls` makes the connectivity owner
- *   from the graph's getters and setter.
+ *   from the graph's getters and setter; `refreshEmptyViewer` shows or withdraws the empty
+ *   viewer's panel once a publication's cells came or went (the interface's,
+ *   `app/opening-progress-view.js`).
  */
 export function createDatasetPublication({
   state,
@@ -78,8 +80,10 @@ export function createDatasetPublication({
   getUi,
   getDatasetHistories,
   getViewerHostResults,
-  getComparisonModule
+  getComparisonModule,
+  refreshEmptyViewer
 }) {
+  if (typeof refreshEmptyViewer !== 'function') throw new TypeError('A dataset publication needs refreshEmptyViewer().');
   // The base URL of the dataset shown (`anndata://<id>/`):
   // the data loaders address its parts under it.
   let DATASET_BASE_URL = '';
@@ -235,7 +239,7 @@ export function createDatasetPublication({
     state.beginGeneListing(false);
     state.setVectorFieldManager(null);
     state.publishDatasetMapping({ mapping: null, candidates: null, origin: null });
-    state.initScene(new Float32Array(), { fields: [], count: 0 });
+    state.initScene({ positions: null, pointCount: 0 }, { fields: [], count: 0 });
     state.clearActiveField();
     state.clearActivePageHighlights();
     viewer.updateHighlight(new Uint8Array());
@@ -634,7 +638,10 @@ export function createDatasetPublication({
     // read.
     state.initVarData({ fields: [] });
     state.beginGeneListing(stage.varFieldLoader !== null);
-    state.initScene(stage.positions, stage.generation.obsFields);
+    state.initScene(
+      { positions: stage.positions, pointCount: stage.generation.identity.stats.n_cells },
+      stage.generation.obsFields
+    );
     if (stage.cellIdentity !== null) state.setCellIdentity(stage.cellIdentity);
     if (stage.cellPriority !== null) state.setCellPriority(stage.cellPriority);
     state.clearActiveField();
@@ -674,14 +681,23 @@ export function createDatasetPublication({
    * grown or reordered in place): whether each expression matrix holds
    * counts is read from its values, so never on the first view's path
    * (`BaseAnnDataAdapter.completeMappingCandidates`). Adopted while the
-   * stage is still the one shown; the mapping's choices never change.
+   * stage is still the one shown; the mapping's choices never change. The
+   * state holds the completion from its start to its end, either way
+   * (`beginMappingCompletion`): what waits for the counts (a computation
+   * left to Automatic) never waits for a read that failed or that a newer
+   * stage took the place of.
    */
   function completePublishedMapping(stage) {
     if (stage.mapping?.candidates?.kind !== 'anndata') return;
+    const completion = state.beginMappingCompletion();
     void loadCompleteMappingCandidates(`${stage.baseUrl}${MAPPING_CANDIDATES_ROUTE}`).then(candidates => {
-      if (activeRuntimeStage !== stage) return;
-      state.adoptMappingCandidates(candidates);
+      if (activeRuntimeStage !== stage) {
+        completion.fail(cancelled('superseded', 'Another stage of the dataset is shown.'));
+        return;
+      }
+      completion.adopt(candidates);
     }).catch(error => {
+      completion.fail(error);
       if (activeRuntimeStage !== stage) return;
       console.warn('[Main] Whether the expression matrices hold counts could not be read:', error);
     });
@@ -859,6 +875,7 @@ export function createDatasetPublication({
       );
     }
     return await settlePublishedDatasetUi({
+      isCurrent: () => publication.isCurrent(),
       synchronize: async () => {
         assertCurrentDatasetPublication(publication);
         try {

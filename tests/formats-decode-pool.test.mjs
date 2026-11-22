@@ -37,6 +37,7 @@ import {
   runOnDecodeWorker,
   warmDecodePool,
 } from '../assets/js/formats/io/decode-pool.js';
+import { ReadActivity } from '../assets/js/formats/io/activity.js';
 import { copyMatch } from '../assets/js/formats/io/lz-match.js';
 import { byteUnshuffle, byteUnshuffleInto } from '../assets/js/formats/io/shuffle.js';
 import { bytesByteSource } from '../assets/js/formats/io/byte-source.js';
@@ -48,13 +49,14 @@ import { decodeWithCodecs, reviveZarrError } from '../assets/js/formats/zarr/cod
 import { lz4DecodeBlocks } from '../assets/js/formats/zarr/codecs/lz4.js';
 import { zstdDecompress } from '../assets/js/formats/zarr/codecs/zstd.js';
 import {
-  DecoderProbe, ENGINE_PRIORS, PHASE_MESSAGES_PER_WORKER, PROBE_PHASES, adoptDecidedDecoders, choiceKey, decidedDecoders, decoderFor,
+  DecoderProbe, ENGINE_PRIORS, PHASE_MESSAGES_PER_WORKER, PROBE_PHASES, adoptDecidedDecoders, choiceKey, decoderFor,
   engineOf, forgetDecidedDecoders, priorDecoder, usePriorsOf,
 } from '../assets/js/formats/io/decoder-choice.js';
 import {
   DECODER_MEMORY_KEY, decoderMemoryVersion, forgetDecoderDecisions, keepDecoderDecisions, recallDecoderDecisions,
 } from '../assets/js/formats/io/decoder-memory.js';
 import { createNodeDecodeWorker } from './helpers/node-decode-worker.mjs';
+import { until } from './helpers/until.mjs';
 import { settle } from './helpers/virtual-time.mjs';
 import { corpusFolder } from './helpers/zarr-corpus.mjs';
 
@@ -114,6 +116,9 @@ function countingWorkers({ holdAnswers = false, ...options } = {}) {
   };
   return { counts, createWorker, answers };
 }
+
+/** A read of background work (a pass over the matrix): its chunks wait behind every other. */
+const backgroundRead = () => new ReadActivity({ label: 'a pass', kind: 'matrix', background: true });
 
 /** Decode in this thread only (the state Node starts in: no global Worker). */
 function inThreadOnly() {
@@ -497,7 +502,8 @@ test('background chunks wait behind every other; bytes given up are transferred 
   });
   // The worker takes the first two background chunks; a foreground chunk
   // asked for later goes before the background ones still waiting.
-  const all = [1, 2, 3, 4].map(n => decode(`b${n}`, { background: true }));
+  const pass = backgroundRead();
+  const all = [1, 2, 3, 4].map(n => decode(`b${n}`, { activity: pass }));
   await null;
   all.push(decode('f1', {}));
   await Promise.all(all);
@@ -515,6 +521,96 @@ test('background chunks wait behind every other; bytes given up are transferred 
   configureDecodePool();
 });
 
+test('a chunk\'s rate is its decoder\'s own time on its worker: never the wait behind the worker\'s other task, nor the answer held on its way back', async () => {
+  // Every answer the workers post, as the pool receives it.
+  const replies = [];
+  const { createWorker: counting, answers } = countingWorkers({ holdAnswers: true });
+  const createWorker = () => {
+    const worker = counting();
+    const listen = worker.addEventListener;
+    return { ...worker, addEventListener: (type, listener) => listen(type, type === 'message' ? event => { replies.push(event.data); listener(event); } : listener) };
+  };
+  // One worker, two tasks in it at once; small chunks travel together. Decoders fixed: no measuring message.
+  configureDecodePool({ createWorker, size: 1, minBytes: 32 * 1024, memory: null, decoders: { zstd: 'js' } });
+  const large = floats(64 * 1024, 302);
+  const small = floats(2048, 303);
+  const largeFrame = new Uint8Array(zstdCompressSync(large));
+  const smallFrame = new Uint8Array(zstdCompressSync(small));
+  const decoded = [
+    ...Array.from({ length: 4 }, () => decodeChunkBytes(zstdTask(largeFrame, large.length))),
+    ...Array.from({ length: 24 }, () => decodeChunkBytes(zstdTask(smallFrame, small.length))),
+  ];
+  // The first answers wait on their way back: a rate timed from the hand-off would count the wait.
+  await until(() => answers.held >= 2, 'the worker to answer its first two tasks');
+  answers.release();
+  for (const [i, result] of (await Promise.all(decoded)).entries()) assert.deepEqual(result, i < 4 ? large : small);
+  // Each chunk's own time, as its worker measured it, in the order the pool noted them: the rate is theirs alone
+  // (timed from the hand-off, the first two chunks would count the time their answers were held).
+  const timed = replies.flatMap(reply => (reply.results ?? [reply]).map(item => ({ bytes: item.output.length, ms: item.ms })));
+  assert.equal(timed.length, decoded.length);
+  for (const { ms } of timed) assert.ok(ms > 0, `a chunk decoded in ${ms} ms of its worker`);
+  let expected = null;
+  for (const { bytes, ms } of timed) expected = expected === null ? bytes / ms : 0.875 * expected + 0.125 * (bytes / ms);
+  assert.equal(decodePoolStats().decodedBytesPerMs, expected);
+  configureDecodePool();
+});
+
+test('background chunks (a pass over the matrix) take every decode worker the pool may run', async () => {
+  const { answers, createWorker } = countingWorkers({ holdAnswers: true });
+  configureDecodePool({ createWorker, size: 3, minBytes: 0 });
+  const data = floats(64 * 1024, 301);
+  const frame = new Uint8Array(zstdCompressSync(data));
+  const pass = backgroundRead();
+  const background = Array.from({ length: 8 }, () => decodeChunkBytes(zstdTask(frame, data.length, { activity: pass })));
+  // Every answer is held: the pool reaches its fullest and stays there.
+  await until(() => decodePoolStats().running + decodePoolStats().queued === 8 && decodePoolStats().running >= 3, 'the chunks to be handed out');
+  const busy = decodePoolStats();
+  assert.equal(busy.workers, 3, 'every worker the pool may run is made for them');
+  assert.ok(busy.running >= 3, `each worker decodes one (${busy.running} under way)`);
+  assert.equal(busy.runningBackground, busy.running, 'every task under way is background work');
+  assert.equal(busy.running + busy.queued, 8);
+  answers.release();
+  for (const result of await Promise.all(background)) assert.deepEqual(result, data);
+  assert.deepEqual([decodePoolStats().running, decodePoolStats().runningBackground], [0, 0], 'none under way once answered');
+  configureDecodePool();
+});
+
+test('this thread\'s time sending a chunk and taking its answer is counted to its read; a message of several reads\' chunks shares it by their bytes', async () => {
+  // Each message this thread posts holds it at least `POST_MS` (a stand-in for copying and posting a chunk).
+  const POST_MS = 3;
+  const { createWorker: counting } = countingWorkers();
+  const createWorker = () => {
+    const worker = counting();
+    return {
+      ...worker,
+      postMessage(message, transfer) {
+        const until = performance.now() + POST_MS;
+        while (performance.now() < until);
+        worker.postMessage(message, transfer);
+      },
+    };
+  };
+  configureDecodePool({ createWorker, size: 1, minBytes: 16 * 1024, memory: null, decoders: { zstd: 'js' } });
+  const large = floats(64 * 1024, 304);
+  const small = floats(2048, 305);
+  const largeFrame = new Uint8Array(zstdCompressSync(large));
+  const smallFrame = new Uint8Array(zstdCompressSync(small));
+  // A chunk worth a message of its own: its send is its read's alone.
+  const alone = new ReadActivity({ label: 'a gene', kind: 'genes' });
+  assert.deepEqual(await decodeChunkBytes(zstdTask(largeFrame, large.length, { activity: alone })), large);
+  assert.ok(alone.threadMs >= POST_MS, `its read counted ${alone.threadMs} ms`);
+  const aloneMs = alone.threadMs;
+  // Small chunks of two reads travel as one message: one chunk of the first, three of the second, the same bytes each.
+  const one = new ReadActivity({ label: 'a field', kind: 'field' });
+  const three = new ReadActivity({ label: 'a gene', kind: 'genes' });
+  const decoded = [one, three, three, three].map(activity => decodeChunkBytes(zstdTask(smallFrame, small.length, { activity })));
+  for (const result of await Promise.all(decoded)) assert.deepEqual(result, small);
+  assert.ok(one.threadMs >= POST_MS / 4, `a quarter of the message's time at least: ${one.threadMs} ms`);
+  assert.ok(Math.abs(three.threadMs - 3 * one.threadMs) <= 1e-9 * three.threadMs, `three times the bytes, three times the time: ${three.threadMs} and ${one.threadMs} ms`);
+  assert.equal(alone.threadMs, aloneMs, 'nothing of the other reads\' messages');
+  configureDecodePool();
+});
+
 test('warming makes one worker before the first chunk, the others as chunks need them', async () => {
   const { counts, createWorker } = countingWorkers();
   configureDecodePool({ createWorker, size: 3, minBytes: 0, idleMs: 30 });
@@ -522,8 +618,7 @@ test('warming makes one worker before the first chunk, the others as chunks need
   warmDecodePool();
   assert.equal(counts.made, 1);
   assert.equal(decodePoolStats().workers, 1);
-  await new Promise(resolve => setTimeout(resolve, 80));
-  assert.equal(decodePoolStats().workers, 0, 'unused warm workers are let go when idle');
+  await until(() => decodePoolStats().workers === 0, 'unused warm workers to be let go when idle');
   inThreadOnly();
   warmDecodePool();
   assert.equal(decodePoolStats().workers, 0);
@@ -537,8 +632,7 @@ test('idle workers are terminated, after a while or at once', async () => {
   const frame = new Uint8Array(zstdCompressSync(data));
   await Promise.all([decodeChunkBytes(zstdTask(frame, data.length)), decodeChunkBytes(zstdTask(frame, data.length))]);
   assert.equal(decodePoolStats().workers, 2);
-  await new Promise(resolve => setTimeout(resolve, 80));
-  assert.equal(decodePoolStats().workers, 0);
+  await until(() => decodePoolStats().workers === 0, 'idle workers to be let go');
   // Made again for the next chunk; released at once when asked.
   assert.deepEqual(await decodeChunkBytes(zstdTask(frame, data.length)), data);
   assert.equal(counts.made, 3);
@@ -773,10 +867,12 @@ test('a read never goes with an untested decoder; the probe measures on its own 
   // A family with one decoder is not chosen for.
   assert.equal(probe.assign('bitshuffle', 1000), null);
   assert.equal(decoderFor('bitshuffle', 1000), null);
-  // Decisions kept from an earlier visit are taken (not over this page's own), a decoder no longer listed is not.
+  // Decisions kept from an earlier visit are taken (not over this page's own), a decoder no longer listed is not:
+  // Gecko's priors are the JavaScript decoders.
   forgetDecidedDecoders();
-  assert.equal(adoptDecidedDecoders({ 'zstd:19': 'js', 'lz4:20': 'gone', 'nofamily:3': 'js' }), 1);
-  assert.deepEqual(decidedDecoders(), { 'zstd:19': 'js' });
+  assert.equal(adoptDecidedDecoders({ 'zstd:19': 'wasm', 'lz4:20': 'gone', 'nofamily:3': 'js' }), 1);
+  assert.equal(decoderFor('zstd', 2 ** 19), 'wasm');
+  assert.equal(decoderFor('lz4', 2 ** 20), 'js');
   forgetDecidedDecoders();
   usePriorsOf(null);
 });
@@ -844,15 +940,6 @@ function recordingWorkers() {
     };
   };
   return { sent, createWorker };
-}
-
-/** Wait until `done()` holds, the pool left alone meanwhile (its idle time is when it measures). */
-async function until(done, what, ms = 20_000) {
-  const end = Date.now() + ms;
-  while (!done()) {
-    if (Date.now() > end) throw new Error(`Not ${what} within ${ms} ms.`);
-    await new Promise(resolve => setTimeout(resolve, 10));
-  }
 }
 
 /** A key-value store in memory (as `indexedDbKeyValueStore` answers). */

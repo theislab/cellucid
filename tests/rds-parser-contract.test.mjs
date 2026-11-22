@@ -11,17 +11,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { gzipSync } from 'node:zlib';
 
-import {
-  NA_INTEGER,
-  RdsFormatError,
-  RdsUnsupportedError,
-  XdrReader,
-  formatRealAsR,
-  parseItem,
-  readHeader,
-  readRFile,
-} from '../assets/js/formats/rds/index.js';
-import { R_OBJECT_PLAN } from '../assets/js/data/anndata/transcode/r-object.js';
+import { RdsFormatError, RdsUnsupportedError } from '../assets/js/formats/rds/errors.js';
+import { NA_INTEGER, readRFile } from '../assets/js/formats/rds/index.js';
+import { formatRealAsR, parseItem, readHeader } from '../assets/js/formats/rds/parse.js';
+import { XdrReader } from '../assets/js/formats/rds/xdr.js';
+import { rObjectPlan } from '../assets/js/data/anndata/transcode/r-object.js';
 
 /** Writes an XDR serialization stream as R does. */
 class Writer {
@@ -374,7 +368,7 @@ function namedPayloadStream(n) {
 }
 
 test('the names R leaves on a sparse matrix payload are passed over, the values kept', async () => {
-  const root = await parse(namedPayloadStream(200), { plan: R_OBJECT_PLAN });
+  const root = await parse(namedPayloadStream(200), { plan: rObjectPlan('This file') });
   const x = root.attributes.x;
   assert.deepEqual(Array.from(x.values).slice(0, 3), [0.5, 1.5, 2.5]);
   assert.equal(x.attributes.names.kind, 'skipped', 'one string per stored value is never decoded');

@@ -37,7 +37,26 @@
  * @module app/actions/schema
  */
 
+import { ELEMENT_SLOT_NAMES } from '../../data/anndata/element-slots.js';
 import { formatCountOf } from '../../utils/format-units.js';
+
+/**
+ * The slots of an AnnData a string parameter may name an array of
+ * (`x-array`). `var` names a column of the gene axis the step reads, which
+ * is `raw.var` for a step on `raw.X` (`param-names.js` `geneAxisSlot`).
+ */
+export const ARRAY_SLOTS = Object.freeze(['obs', 'var', 'obsm', 'varm', 'obsp', 'varp', 'layers', 'uns', 'raw.var', 'raw.varm']);
+
+/** The value of `x-array` for a string that names an array by its slot and key together (`obs/leiden`). */
+export const ARRAY_BY_SLOT = 'slot/key';
+
+/**
+ * A computed result as a parameter names it, by an element it wrote
+ * (`slot/key`, its modality first for a modality's own element on the genes
+ * or in uns: `rna:var/highly_variable`; a modality's element on the cells
+ * is named as the page presents it, `obs/rna:total_counts`).
+ */
+export const RESULT_NAME_PATTERN = `^([^:/]+:)?(${ELEMENT_SLOT_NAMES.map(slot => slot.replaceAll('.', '\\.')).join('|')})/.+$`;
 
 /**
  * What a `pattern` in use asks for, in words: a refusal says it ("a name with
@@ -46,19 +65,15 @@ import { formatCountOf } from '../../utils/format-units.js';
  * said by its schema's first example; a contract test keeps every pattern of
  * the catalog said one way or the other.
  */
-export const PATTERN_WORDS = new Map([
+const PATTERN_WORDS = new Map([
   ['^\\S(?:.*\\S)?$', 'a name with no space at its start or end'],
   ['^#[0-9a-fA-F]{6}$', 'a color as #rrggbb'],
   ['^#[0-9a-f]{6}$', 'a color as #rrggbb'],
   ['^View [1-9][0-9]*$', 'a view name such as "View 2"'],
   ['^(all|visible|page:.+)$', 'all, visible or page:<page name>'],
+  ['^(X|raw|layer:.+)$', 'X, raw or layer:<layer name>'],
+  [RESULT_NAME_PATTERN, 'a computed result named by an element it wrote, as slot/key such as "obs/total_counts"'],
 ]);
-
-/** The slots of an AnnData a string parameter may name an array of (`x-array`). */
-export const ARRAY_SLOTS = Object.freeze(['obs', 'var', 'obsm', 'varm', 'obsp', 'varp', 'layers', 'uns']);
-
-/** The value of `x-array` for a string that names an array by its slot and key together (`obs/leiden`). */
-export const ARRAY_BY_SLOT = 'slot/key';
 
 /** The words a refusal of `schema.pattern` says, or null when it has none. */
 export function patternWords(schema) {

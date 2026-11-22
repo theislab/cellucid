@@ -20,7 +20,10 @@ import { historyActions } from '../assets/js/app/actions/definitions/history.js'
 import { createHistory } from '../assets/js/app/history/history.js';
 import { validateHistory } from '../assets/js/app/history/model.js';
 import { createExpressionDomain } from '../assets/js/app/state/domains/expression.js';
-import { RAW_VALUES, requireExpressionTransform } from '../assets/js/data/expression-transform.js';
+import { FIXED_TARGET, RAW_VALUES, requireExpressionTransform } from '../assets/js/data/expression-transform.js';
+
+/** The values as stored, as the domain captures them (the fixed target held). */
+const AS_STORED = Object.freeze({ normalize: false, log1p: false, target: { rule: 'fixed', sum: 10_000, cells: null } });
 
 const object = (required, properties) => ({ type: 'object', additionalProperties: false, required, properties });
 const definitions = [
@@ -57,7 +60,7 @@ async function makePage() {
   for (const id of domains.missing()) domains.provide(id, { capture: () => null, restore: () => {} });
   const dispatcher = createActionDispatcher({ catalog: createActionCatalog([...definitions, ...historyActions]) });
   dispatcher.provide('a.set', ({ v }) => { page.a = v; });
-  dispatcher.provide('expression.set', params => state.setExpressionTransform(params));
+  dispatcher.provide('expression.set', params => state.setExpressionTransform({ ...params, target: FIXED_TARGET }));
   let t = 0;
   const history = createHistory({
     dispatcher, domains, dataset: { id: 'd1', name: 'Demo', cellOrder: null },
@@ -100,7 +103,7 @@ test('a saved state without the Expression values restores them as stored, whate
     // The loaded tracker's root holds the value the restore put back, so moving in it keeps the values as stored.
     const loaded = target.history.active;
     const root = loaded.steps.get(loaded.rootId);
-    assert.deepEqual(target.history.pool.get(root.after.expression), { normalize: false, log1p: false }, `${how}: the root holds "as stored"`);
+    assert.deepEqual(target.history.pool.get(root.after.expression), AS_STORED, `${how}: the root holds "as stored"`);
     validateHistory(target.history.snapshot());
   }
 });
@@ -114,7 +117,7 @@ test('a saved state that holds the Expression values restores them onto the open
   await target.dispatcher.dispatch('expression.set', { normalize: false, log1p: true });
   const stepsBefore = target.history.active.steps.size;
   await target.history.load(whole, { values });
-  assert.deepEqual(target.state.getExpressionTransform(), { normalize: true, log1p: false });
+  assert.deepEqual(target.state.getExpressionTransform(), { normalize: true, log1p: false, target: FIXED_TARGET });
   // No step of its own: the load shows the saved head, as for every other domain.
   assert.equal(target.history.active.steps.size, whole.trackers[0].steps.length);
   assert.ok(stepsBefore >= 1);
@@ -128,5 +131,5 @@ test('an owner\'s absent() is a function of no value, checked when the owner is 
     /absent/,
   );
   const expression = createExpressionDomain({ state: { getExpressionTransform: () => RAW_VALUES, setExpressionTransform: async () => ({}) }, refreshUi: () => {} });
-  assert.deepEqual(expression.absent(), { normalize: false, log1p: false });
+  assert.deepEqual(expression.absent(), AS_STORED);
 });

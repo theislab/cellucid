@@ -22,7 +22,8 @@ import { ACTION_CATALOG_PATH, MCP_TOOLS_PATH, renderMcpTools } from '../scripts/
 import { RELAY_BUNDLE } from '../relay/generated/bundle.js';
 import { catalogDocument } from '../assets/js/app/actions/catalog.js';
 import { getActionCatalog } from '../assets/js/app/actions/index.js';
-import { instructionsFor, toolNamesIn } from '../assets/js/app/agent/instructions.js';
+import { instructionsFor } from '../assets/js/app/agent/instructions.js';
+import { toolNamesIn } from './helpers/tool-names.mjs';
 import {
   LOCAL_AGENT_FALLBACK,
   LOCAL_AGENT_NAMES,

@@ -36,8 +36,8 @@
  *
  * While a step's deadline runs, it is the one measure of the page's wait:
  * the opening under way stands its own silence measure down
- * (`onStartupStepDeadline`, `data/opening-progress.js`), so a stall is
- * reported once, by the deadline that ends startup.
+ * (`utils/startup-step-deadline.js`, which `data/opening-progress.js`
+ * reads), so a stall is reported once, by the deadline that ends startup.
  *
  * The positions and interface phases are published but not deadline-bound:
  * their duration scales with the dataset (a large embedding over a slow link
@@ -49,9 +49,9 @@
 
 import { onAbort } from '../utils/abort.js';
 import { createDeadline } from '../utils/deadline.js';
-import { createListenerSet } from '../utils/listener-set.js';
 import { onWaitingOnPerson } from '../utils/person-wait.js';
 import { promiseWithResolvers } from '../utils/promise-resolvers.js';
+import { STARTUP_STEP_DEADLINE_MS, whileStartupStepMeasures } from '../utils/startup-step-deadline.js';
 
 /**
  * Phases in startup order. `ready` is published once the startup dataset has
@@ -68,35 +68,8 @@ const STARTUP_PHASES = Object.freeze([
   'ready'
 ]);
 
-/** Deadline for one request/response startup step. */
-export const STARTUP_STEP_DEADLINE_MS = 60_000;
-
 /** `code` carried by the error a step raises when its deadline elapses. */
 export const STARTUP_STALL_CODE = 'CELLUCID_STARTUP_STALLED';
-
-/** Startup steps whose deadline is measuring the page's wait now. */
-let measuringSteps = 0;
-const measuringListeners = createListenerSet('a startup step\'s deadline');
-
-function publishMeasuring(measuring) {
-  measuringListeners.notify(measuring);
-}
-
-/**
- * Be told whenever a startup step's deadline starts or stops measuring the
- * page's wait; the listener hears the current state at once. While one
- * measures, the step's deadline is what ends startup and names the stall,
- * so an opening does not measure the same silence again
- * (`data/opening-progress.js`).
- *
- * @param {(measuring: boolean) => void} listener
- * @returns {() => void} Stops listening
- */
-export function onStartupStepDeadline(listener) {
-  const stop = measuringListeners.add(listener);
-  listener(measuringSteps > 0);
-  return stop;
-}
 
 const PHASE_DESCRIPTIONS = Object.freeze({
   'sign-in': 'completing GitHub sign-in',
@@ -251,8 +224,7 @@ export function createStartupPhaseOwner(options) {
       stalled.catch(() => {});
       work.catch(() => {});
       // This deadline measures the page's wait now (`onStartupStepDeadline`).
-      measuringSteps += 1;
-      if (measuringSteps === 1) publishMeasuring(true);
+      const endMeasure = whileStartupStepMeasures();
       try {
         return await Promise.race([work, stalled]);
       } catch (error) {
@@ -267,8 +239,7 @@ export function createStartupPhaseOwner(options) {
         stopPersonWaits();
         deadline.release();
         stopStalling();
-        measuringSteps -= 1;
-        if (measuringSteps === 0) publishMeasuring(false);
+        endMeasure();
       }
     },
 

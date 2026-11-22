@@ -46,7 +46,7 @@ import { METHOD_DOMAINS } from '../../../history/exports/step-text.js';
  * not it. A step of these effects that changes a part of the analysis (what
  * is colored by, the filters: `METHOD_DOMAINS`) stays a row of its own.
  */
-export const FOLDED_EFFECTS = Object.freeze(new Set(['view', 'layout']));
+const FOLDED_EFFECTS = Object.freeze(new Set(['view', 'layout']));
 
 /**
  * @typedef {object} GraphOptions

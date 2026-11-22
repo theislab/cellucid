@@ -25,6 +25,7 @@ import {
   createTwoGroupContext,
   splitTwoGroups
 } from '../assets/js/app/analysis/operations/gene-statistics.js';
+import { virtualTime } from './helpers/virtual-time.mjs';
 
 /** A tuner that reads `depth` tasks ahead, `perTask` genes a task, and records what it is told. */
 function fixedTuner(depth, perTask = 1, inFlight = 4) {
@@ -134,7 +135,10 @@ function createDataLayer({ pointCount, geneCount, latency = null, shown = new Se
       values: Float32Array.from(indices, i => array[i])
     };
   };
-  const wait = () => (latency !== null ? new Promise(resolve => setTimeout(resolve, latency)) : Promise.resolve());
+  // A read takes `latency` ms on a virtual clock: every read the stream lets
+  // start has started before the first answers, however busy the machine.
+  const clock = latency !== null ? virtualTime() : null;
+  const wait = () => (clock !== null ? clock.sleep(latency) : Promise.resolve());
   return {
     state: { pointCount },
     values,

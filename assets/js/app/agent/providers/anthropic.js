@@ -38,7 +38,7 @@ import {
   ProviderError, checkProvider, errorBodyOf, providerFetch, readServerEvents, retryAfterOf, saidBy,
 } from './contract.js';
 
-export const ANTHROPIC_API = 'https://api.anthropic.com';
+const ANTHROPIC_API = 'https://api.anthropic.com';
 export const ANTHROPIC_VERSION = '2026-10-21';
 const WHO = 'Anthropic';
 /** The output limit sent when the key's model list did not say the model's own. */
@@ -88,7 +88,7 @@ function refusesProgress(error) {
 }
 
 /** A refused request as a ProviderError of the contract's kind. */
-export async function anthropicErrorOf(response) {
+async function anthropicErrorOf(response) {
   const { type, message } = await errorBodyOf(response);
   const status = response.status;
   const retryAfterMs = retryAfterOf(response.headers);
@@ -184,7 +184,7 @@ export function effortsOf(capabilities) {
 }
 
 /** MCP tools (`bridge/mcp-tools.js`) as Anthropic tools. */
-export function anthropicToolsOf(tools) {
+function anthropicToolsOf(tools) {
   return tools.map(tool => ({ name: tool.name, description: tool.description, input_schema: tool.inputSchema }));
 }
 

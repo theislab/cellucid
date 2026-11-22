@@ -379,10 +379,14 @@ test('keyboard alone: the menu opens, moves and chooses; All… opens, its rows 
   await button(page).focus();
   await page.keyboard.press('ArrowDown');
   await expect(menu(page)).toBeVisible();
-  await expect(items(page).first()).toBeFocused();
-  await page.keyboard.press('ArrowDown');
+  // It opens on the first dataset that can be chosen; the one open now, listed first and not offered, is reached too.
   await expect(items(page).nth(1)).toBeFocused();
   await expect(items(page).nth(1)).toContainText(START.name);
+  await page.keyboard.press('ArrowUp');
+  await expect(items(page).first()).toBeFocused();
+  await expect(items(page).first()).toHaveAttribute('aria-disabled', 'true');
+  await page.keyboard.press('ArrowDown');
+  await expect(items(page).nth(1)).toBeFocused();
   await page.keyboard.press('Enter');
   await expect(menu(page)).toBeHidden();
   await expect(button(page)).toBeFocused();

@@ -6,7 +6,10 @@ The browser-side application (state, UI, sessions, analysis, exports) on top of:
 - `assets/js/formats/` (container readers and the byte layer; `formats/README.md`)
 - `assets/js/rendering/` (WebGL viewer and point renderer; `rendering/README.md`)
 
-The layers, glossary and "where to change X" index are in `assets/js/ARCHITECTURE.md`.
+The layers, glossary and "where to change X" index are in `assets/js/ARCHITECTURE.md`. A module
+of `app/` is of the interface's layer unless `tests/module-layers-contract.test.mjs` lists it
+below the interface; a module a layer below reads is listed there, and imports nothing of the
+interface. A notice is published to `utils/notices.js`, which the notice cards receive.
 
 ## Directory structure
 
@@ -16,9 +19,11 @@ app/
 │                            #   start-up step, the teardown, and the factories of the parts below
 ├── dataset/                 # The dataset shown: publication.js (stage, commit, restore, settle the
 │                            #   interface), reload.js (one dataset change as a transaction, None),
-│                            #   published-state.js (the catalog's starting view) (README.md)
+│                            #   published-state.js (the catalog's starting view),
+│                            #   positions-availability.js (whether what needs positions can act: no
+│                            #   dataset, no embedding, or shown) (README.md)
 ├── state/                   # DataState and its managers
-│   ├── core/                # data-state.js (DataState + mixin wiring), base-manager.js, constants.js
+│   ├── core/                # data-state.js (DataState + mixin wiring), base-manager.js
 │   ├── managers/            # Mixins: colors, filters, highlights, views, mappings, open cells,
 │   │   │                    #   outliers, latent space, var axis, per-cell array ownership
 │   │   └── field/           # Field methods by concern: loading, residency, summary, overlays,
@@ -29,7 +34,7 @@ app/
 │   │                        #   history, sessions and agents read; the state fingerprint (README.md)
 │   └── index.js             # Public state exports
 ├── ui/                      # UI wiring
-│   ├── core/                # ui-coordinator.js (initUI), dom-cache, early classic-script bootstraps, control-availability.js (a control turned off says why), control-readout.js (what a slider's value reads as)
+│   ├── core/                # ui-coordinator.js (initUI), dom-cache, early classic-script bootstraps
 │   ├── modules/             # Sidebar features (dataset connections, subsample control, Genes read for, legend,
 │   │                        #   kept-stores dialog, my-datasets/ (My datasets and All…), highlight,
 │   │                        #   figure-export/, benchmark/ (the harness; benchmark-controls.js: the Benchmark
@@ -39,8 +44,6 @@ app/
 │   │                        #   trackers, tour, exports), …)
 │   ├── components/          # Reusable controls; app-dialog.js, the one modal dialog
 │   ├── onboarding/          # Welcome dialog; the one shortcut table and the page's key listener
-│   ├── place-names.js       # Names of places in the UI used in sentences
-│   ├── no-dataset.js        # What every part says while no dataset is open (one wording)
 │   └── utils.js             # One re-export of escapeHtml
 ├── session/                 # .cellucid-session files (format 4, the history): session-serializer.js (save, load,
 │                            #   starting views), history-file.js (the format), published-default.js (starting
@@ -64,8 +67,13 @@ app/
 │                            #   and running kernel programs from the page (README.md)
 ├── compute/                 # Compute: the methods it offers and everything derived from them, the
 │                            #   computed results the dataset is shown with, and a method's action from
-│                            #   its dispatch to its step: the run, the queue, the price (README.md)
-├── exports/                 # cell-exports.js (cells and values out of the viewer)
+│                            #   its dispatch to its step: the run, the queue, the price; no-embedding.js
+│                            #   (what every part says while no view shows an embedding, and the method
+│                            #   Compute one offers) (README.md)
+├── exports/                 # cell-exports.js (cells and values out of the viewer); figure/ (the figure's
+│                            #   model below the interface: its size, settings, crop, PNG metadata, and
+│                            #   what it cannot reproduce of the view, read by the reads, the settings
+│                            #   domain and the figure export panel; README.md)
 ├── library/                 # What this browser keeps of the person's own datasets (README.md):
 │                            #   my-datasets.js (My datasets: the datasets opened here, how each opens
 │                            #   again), local-file-handles.js (one-click reopen of a local file or folder)
@@ -78,15 +86,20 @@ app/
 │                            #   made, published to the host), history-events.js (every change of the
 │                            #   history, told to the host)
 ├── agent/                   # Agents operate Cellucid: instructions.js (what Claude, ChatGPT and the chat bar
-│                            #   are told), bridge/ (this tab's end of the relay in /relay; README.md)
+│                            #   are told), bridge/ (this tab's end of the relay in /relay; README.md),
+│                            #   undo-turn-question.js (the dialog Undo turn asks; README.md)
 ├── jobs/                    # Cancellable jobs and their status view
 ├── community-annotations/   # GitHub-backed community annotation (REPO_SETUP.md)
 ├── dockable-accordions/ + dockable-accordions.js + dockable-accordions-registry.js  # Floating panels
-├── notification-center/ + notification-center.js  # Notifications
+├── notification-center/ + notification-center.js  # The notice cards: they show every notice published to
+│                                                  #   utils/notices.js, from whichever layer
 ├── registries/              # Field registries (rename, delete, user-defined)
-└── utils/                   # App-layer helpers (dom, events, cell sets, field registry, sha256,
+└── utils/                   # App-layer helpers (dom, events, field registry, sha256,
                              #   opaque ids, page colors, state validator, gene lookup
-                             #   (gene-lookup.js: which gene a name chooses, or why none), …)
+                             #   (gene-lookup.js: which gene a name chooses, or why none), DOM ids
+                             #   (dom-id.js), a control turned off says why (control-availability.js),
+                             #   what a slider's value reads as (control-readout.js), smoke unavailable
+                             #   (smoke-availability.js), …)
 ```
 
 Loose modules in `app/` by concern:
@@ -127,7 +140,7 @@ features go into a module of their own, not into the coordinator.
 
 Shared, layer-free helpers belong in `assets/js/utils/` (`utils/README.md`:
 cancellation, errors, large arrays, radix order, formatting). `app/utils/`
-holds helpers that know the app (DOM, events, field registry, cell sets).
+holds helpers that know the app (DOM, events, field registry).
 `analysis/shared/number-utils.js` re-exports `isFiniteNumber` from
 `app/utils/number-utils.js` beside its own statistics helpers.
 

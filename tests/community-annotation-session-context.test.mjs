@@ -171,10 +171,12 @@ test('a pending debounced save is written when the page is hidden or unloaded', 
     // the write still holds the lock it requires.
     const pagehide = windowListeners.get('pagehide');
     assert.ok(pagehide.length >= 2);
+    const heldScopeKey = session._lockScopeKey;
+    assert.equal(session._scopeLock.isHolding(heldScopeKey), true);
     for (const listener of [...pagehide]) listener();
     assert.equal(session._saveTimer, null);
     assert.equal(persistedName(), 'Before unload');
-    assert.equal(session._scopeLock.getScopeKey(), null);
+    assert.equal(session._scopeLock.isHolding(heldScopeKey), false, 'the page hiding releases the lock');
   } finally {
     if (session._saveTimer !== null) clearTimeout(session._saveTimer);
     session._scopeLock.release();

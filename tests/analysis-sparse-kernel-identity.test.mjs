@@ -21,8 +21,8 @@ import {
   log2FoldChangeOfMeans,
   mannWhitneyU,
   mean,
-  welchTTest
 } from '../assets/js/app/analysis/operations/math-utils.js';
+import { tTest } from '../assets/js/app/analysis/stats/statistical-tests.js';
 import {
   createGroupingContext,
   createTwoGroupContext,
@@ -95,7 +95,7 @@ function denseDifferential(groupA, groupB, method) {
   let minimum = Infinity;
   for (const value of a) if (value < minimum) minimum = value;
   for (const value of b) if (value < minimum) minimum = value;
-  const test = method === 'wilcox' ? mannWhitneyU(a, b) : welchTTest(a, b);
+  const test = method === 'wilcox' ? mannWhitneyU(a, b) : tTest(a, b);
   return {
     meanA,
     meanB,
@@ -125,7 +125,7 @@ function assertSameDifferential(actual, expected, label) {
   for (const key of DE_KEYS) {
     if (expected.method === 'ttest' && (key === 'statistic' || key === 'pValue') && !Object.is(actual[key], expected[key])) {
       // t relative to its size or 1: the dense reference subtracts its means
-      // less its first value (`welchTTest`), the sparse kernel at 0.
+      // less its first value (`tTest`), the sparse kernel at 0.
       const relative = Math.abs(actual[key] - expected[key]) / Math.max(Math.abs(expected[key]), key === 'statistic' ? 1 : Number.MIN_VALUE);
       assert.ok(relative <= (key === 'statistic' ? 1e-12 : 1e-9), `${label} ${key}: ${actual[key]} vs ${expected[key]} (relative ${relative})`);
       continue;
@@ -303,7 +303,7 @@ function denseMarkers(values, cellGroupIndex, groupCount, method, minCells) {
       nIn: inGroup.length,
       nOut: rest.length,
       meanIn: inGroup.length > 0 ? Math.fround(sum / inGroup.length) : NaN,
-      pValue: tested ? (method === 'wilcox' ? mannWhitneyU(inGroup, rest) : welchTTest(inGroup, rest)).pValue : NaN,
+      pValue: tested ? (method === 'wilcox' ? mannWhitneyU(inGroup, rest) : tTest(inGroup, rest)).pValue : NaN,
       percentIn: inGroup.length > 0 ? Math.fround((inGroup.filter(v => v !== 0).length / inGroup.length) * 100) : 0
     });
   }

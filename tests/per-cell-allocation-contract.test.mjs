@@ -51,16 +51,6 @@ const CONSTANT = /^(?:\s|0[xX][\da-fA-F_]+|\d[\d_.]*|[+\-*/%<>()]|\b[A-Z][A-Z0-9
  */
 const ALLOWED = [
   {
-    file: 'formats/io/deflate-seek.js',
-    allocations: [
-      'new Uint16Array(1 << max)', 'new Uint8Array(literals + distances)', 'new Uint16Array(capacity)', 'new Uint8Array(capacity)',
-      'new Uint8Array(this._at - from)', 'new Uint8Array(rest + bytes.length + 4)', 'new Uint8Array(this._out.length)',
-      'new Uint8Array(bytes.length + 4)',
-    ],
-    reason: 'The seek decoder\'s own bounds: a Huffman table of at most 2^15 entries, at most 316 code lengths, one ' +
-      'output buffer of the 32 KiB window and `DECODE_BYTES` (1 MiB), a window, and the compressed span a caller pushes.',
-  },
-  {
     file: 'data/anndata/subset-entries.js',
     allocations: ['new Int32Array(entries)', 'new Float32Array(entries)', 'new Float64Array(genes)'],
     reason: 'The decode-worker kernel, which depends on nothing: one run of genes, at most `inFlightEntries` entries ' +
@@ -78,9 +68,8 @@ const ALLOWED = [
   },
   {
     file: 'data/kept/computed-store.js',
-    allocations: ['new Uint8Array(start - this.end)', 'new Uint8Array(piece.length)', 'new Uint8Array(size)'],
-    reason: 'The zeros up to the next page (under 16 KiB); the one buffer every piece of an array passes through on its ' +
-      'way to the file (`HANDOFF_PIECE_BYTES`, 16 MiB); and the bytes of a result kept with its record, which is one ' +
+    allocations: ['new Uint8Array(start - this.end)', 'new Uint8Array(size)'],
+    reason: 'The zeros up to the next page (under 16 KiB), and the bytes of a result kept with its record, which is one ' +
       'under `INLINE_RESULT_BYTES` (1 MiB).',
   },
   {
@@ -356,7 +345,7 @@ test('every typed array sized by the dataset is made by allocateTypedArray', asy
   assert.deepEqual(
     unlisted,
     [],
-    'Make these with allocateTypedArray(Type, length, label) (data/sparse-column-index.js), or list what bounds them ' +
+    'Make these with allocateTypedArray(Type, length, label) (utils/large-arrays.js), or list what bounds them ' +
       'other than the dataset in ALLOWED.'
   );
   const stale = ALLOWED.flatMap(entry => entry.allocations.map(allocation => `${entry.file}: ${allocation}`))

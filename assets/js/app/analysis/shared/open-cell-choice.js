@@ -1,6 +1,8 @@
 /**
  * @fileoverview How the open cells were chosen, as every analysis result
- * says it: a chip beside the result (`BaseAnalysisUI._showCellChoice`).
+ * says it: its words on the result's line when nothing more pressing is said
+ * there, and its sentence behind the line's (i), in the tone of whether the
+ * cells are a random sample of the file (`BaseAnalysisUI._showCellChoice`).
  *
  * Every analysis computes on the open cells "as if the file held only them"
  * (docs, Subsampled loading). That estimates the file only when the open
@@ -22,8 +24,8 @@
  *
  * And a result that read genes while they are read for a sample of the open
  * cells (`data/anndata/subsample-plan.js`, `genes`) is of each group's cells
- * among that sample: a line says so ("Genes read for 40K of 455K cells"),
- * linked to where more are read, with each group's share in its (i). The sample of a file in its own order is whole blocks
+ * among that sample: the result line says so ("Genes read for 40K of 455K
+ * cells"), its (i) each group's share and a button to where more are read. The sample of a file in its own order is whole blocks
  * of its storage, so such a result is never a random sample of the file.
  *
  * @module shared/open-cell-choice

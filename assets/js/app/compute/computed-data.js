@@ -16,11 +16,14 @@
  * **After every mount** (`applyMounted`) the page follows the reader: the
  * data mapping's choices are the catalog's again, the layouts are bound to
  * their arrays again (`DimensionManager.rebind`), and the obs fields that
- * joined and left are in every view's lists (`adoptObsFields`). Nothing is
- * read there. What reads comes after it, outside the turn mounts take
- * (`follow`): a view that shows an embedding another array is under now
- * reads it again, and the mapped graph, vector fields and latent space are
- * bound to where their arrays are listed now.
+ * joined and left are in every view's lists (`adoptObsFields`). An element
+ * is told by the name the page finds it by (`element-slots.js` `presentedRef`:
+ * a modality's per-cell one as the cells are shown it, `rna:total_counts`).
+ * Nothing is read there. What reads comes after it, outside the turn mounts
+ * take (`follow`): a view that shows an embedding another array is under
+ * now reads it again, the mapped graph, vector fields and latent space are
+ * bound to where their arrays are listed now, and the highly variable genes
+ * are read again from a column another one is under now.
  *
  * **A coloring set here is drawn at once.** The state colors a view and
  * tells no control (`setActiveField`); the one who sets it has the page's
@@ -53,25 +56,73 @@ import { ComputedNotMade } from '../../data/kept/not-made.js';
 import { awaitWithSignal } from '../../utils/abort.js';
 import { createListenerSet } from '../../utils/listener-set.js';
 import { createMappingLayoutProvider } from '../state/managers/mapping-manager.js';
-import { EMPTY_COMPUTED, elementKey, indexOf, mountRequestsOf, unionOf, withResult, withoutResults } from './computed-value.js';
+import { isGeneColumnSlot, matrixValue, presentedRef } from '../../data/anndata/element-slots.js';
+import { mappedGeneSlot } from '../actions/param-names.js';
+import { readHandoff } from '../../numerics/engine/handoff.js';
+import { EMPTY_COMPUTED, elementKey, indexOf, mountRequestsOf, pageKey, unionOf, withResult, withoutResults } from './computed-value.js';
+import { RESULT_METHODS } from './methods/index.js';
 
 const sameRef = (a, b) => a !== null && b !== null && compareEmbeddingRefs(a, b) === 0;
 
+/** The slots a recipe's input of an expression matrix is in (`element-slots.js` `matrixRef`). */
+const MATRIX_SLOTS = Object.freeze(['X', 'raw', 'layers']);
+
 /**
- * The elements `from` presents that `to` does not, by slot: what a mount of
+ * The computed columns of the cells' totals of a matrix among the results
+ * of `value`: each by the key the page lists it under, the matrix it sums
+ * as the data mapping names one (`expression`, `modality`) and the cells it
+ * was computed on (its scope's). A column is one by its method's
+ * declaration (an output with `cellTotals`, `methods/define-method.js`); a
+ * result of a method the registry does not list declares none. What a
+ * median target may be taken over (`DataState.adoptComputedTotals`).
+ *
+ * @param {ComputedValue} value
+ * @param {(id: string) => ({outputs: ReadonlyArray<{role: string, cellTotals: boolean}>}|undefined)} [methodOf] - A result's method
+ * @returns {Array<{key: string, expression: string, modality: string|null, cells: number}>}
+ */
+export function computedTotalsOf(value, methodOf = id => RESULT_METHODS.find(method => method.id === id)) {
+  return value.results.flatMap(result => {
+    const totals = methodOf(result.method)?.outputs.find(output => output.cellTotals);
+    if (totals === undefined) return [];
+    const key = result.recipe?.keys?.[totals.role];
+    const matrix = result.recipe?.inputs?.find(input => MATRIX_SLOTS.includes(input.slot)) ?? null;
+    const element = result.elements.find(each => each.slot === 'obs' && each.key === key) ?? null;
+    if (matrix === null || element === null) return [];
+    return [{ key: presentedRef(element).key, expression: matrixValue(matrix), modality: matrix.modality ?? null, cells: result.recipe.scope.n }];
+  });
+}
+
+/**
+ * Whether a gene-axis column (`{slot, key, modality}`) is one the data
+ * mapping's highly variable genes can name: of its modality, on the gene
+ * axis of the matrix it maps.
+ *
+ * @param {{slot: string, modality?: string|null}} column
+ * @param {{expression?: string|null, modality?: string|null}} mapping
+ */
+export function onMappedGenes(column, mapping) {
+  const slot = mappedGeneSlot(mapping);
+  return slot !== null && column.slot === slot && (column.modality ?? null) === (mapping.modality ?? null);
+}
+
+/**
+ * The elements `from` presents that `to` does not, by slot, each by the
+ * name the page finds it by (`element-slots.js` `presentedRef`): what a mount of
  * `to` after `from` drops. A key another result is under in `to` is
- * replaced, not dropped.
+ * replaced, not dropped. A gene-axis column is said with its slot and
+ * modality.
  *
  * @param {ComputedValue} from
  * @param {ComputedValue} to
- * @returns {{obs: string[], obsm: string[], obsp: string[], var: Array<{key: string, modality: string|null}>}}
+ * @returns {{obs: string[], obsm: string[], obsp: string[], var: Array<{slot: string, key: string, modality: string|null}>}}
  */
 export function leavingOf(from, to) {
   const stays = indexOf(to).byKey;
   const leaving = { obs: [], obsm: [], obsp: [], var: [] };
   for (const [at, { element }] of indexOf(from).byKey) {
-    if (stays.has(at) || !Object.hasOwn(leaving, element.slot)) continue;
-    leaving[element.slot].push(element.slot === 'var' ? { key: element.key, modality: element.modality ?? null } : element.key);
+    if (stays.has(at)) continue;
+    if (isGeneColumnSlot(element.slot)) leaving.var.push({ slot: element.slot, key: element.key, modality: element.modality ?? null });
+    else if (Object.hasOwn(leaving, element.slot)) leaving[element.slot].push(presentedRef(element).key);
   }
   return leaving;
 }
@@ -84,18 +135,20 @@ export function leavingOf(from, to) {
  * default of takes the dataset's default, else the first embedding still
  * enabled of that dimension; the neighbor graph, the latent space and the
  * highly variable genes' column likewise; a vector field drawn on it, or
- * read from it, is bound no more.
+ * read from it, is bound no more. When no embedding is left at all (a file
+ * that stores none, its computed one leaving), none is enabled and no
+ * dimension has a default: the views are emptied
+ * (`mapping-manager.js` `planRepresentationMoves`).
  *
  * @param {object} mapping - The canonical DataMapping shown
  * @param {object} defaults - The mapping the dataset opens with (`candidates.defaults`)
- * @param {{obsm: string[], obsp: string[], var: Array<{key: string, modality: string|null}>}} leaving
+ * @param {{obsm: string[], obsp: string[], var: Array<{slot: string, key: string, modality: string|null}>}} leaving
  * @returns {object|null}
  */
 export function mappingWithout(mapping, defaults, leaving) {
   const obsm = new Set(leaving.obsm);
   const obsp = new Set(leaving.obsp);
-  const modality = mapping.modality ?? null;
-  const vars = new Set(leaving.var.filter(column => (column.modality ?? null) === modality).map(column => column.key));
+  const vars = new Set(leaving.var.filter(column => onMappedGenes(column, mapping)).map(column => column.key));
   const leaves = ref => ref !== null && obsm.has(ref.key);
   const enabled = mapping.embeddings.enabled.filter(ref => !leaves(ref));
   const slots = {};
@@ -121,9 +174,6 @@ export function mappingWithout(mapping, defaults, leaving) {
       if (slots[slot] === null && own !== null && !leaves(own)) slots[slot] = own;
     }
   }
-  if (enabled.length === 0 || DIMENSION_SLOTS.every(slot => slots[slot] === null)) {
-    throw new RangeError('The dataset would be left with no embedding to show.');
-  }
   enabled.sort(compareEmbeddingRefs);
   const ownOr = (shown, own, gone) => (shown === null || !gone.has(shown) ? shown : own !== null && !gone.has(own) ? own : null);
   const next = {
@@ -131,7 +181,8 @@ export function mappingWithout(mapping, defaults, leaving) {
     embeddings: { enabled, defaults: slots },
     knn: ownOr(mapping.knn, defaults.knn, obsp),
     latent: ownOr(mapping.latent, defaults.latent, obsm),
-    highlyVariable: ownOr(mapping.highlyVariable, defaults.highlyVariable, vars),
+    // The dataset's own column, when it is of the genes this mapping reads.
+    highlyVariable: ownOr(mapping.highlyVariable, mappedGeneSlot(defaults) === mappedGeneSlot(mapping) && (defaults.modality ?? null) === (mapping.modality ?? null) ? defaults.highlyVariable : null, vars),
     vectorFields: mapping.vectorFields.filter(binding => !obsm.has(binding.key) && enabled.some(ref => sameRef(ref, binding.embedding))),
   };
   return JSON.stringify(next) === JSON.stringify(mapping) ? null : next;
@@ -175,6 +226,18 @@ export function createComputedData({ state, getAdapter, refreshView = () => {} }
   /** The heavy-work asker of the restore under way, for a result made inside it. */
   let heavyNow = null;
   const listeners = createListenerSet('the computed data');
+
+  // An obs column read over every cell of the file, past the open cells (a cell no computed column covers holds
+  // NaN): what a median target of a stored or computed total is taken over (`DataState.medianTarget`).
+  state.provideFileObsValues?.(async (key, signal) => {
+    const at = getAdapter();
+    const n = state.cellIdentity?.nOriginal ?? null;
+    if (at === null || n === null) throw new Error('No dataset is open to read an obs column of.');
+    const { port1, port2 } = new MessageChannel();
+    const reading = readHandoff({ type: 'f64', length: n, row: 1, port: port2 }, signal);
+    await at.fillObsValues(key, { scope: null, as: 'values', target: { type: 'f64', length: n, row: 1, port: port1 }, signal });
+    return reading;
+  });
 
   /** What the open file holds of results by their id, as its own record says (`uns['cellucid']['computed']`), an adapter each. @type {WeakMap<object, Map<string, Set<string>>>} */
   const storedBy = new WeakMap();
@@ -269,10 +332,11 @@ export function createComputedData({ state, getAdapter, refreshView = () => {} }
     // (it stood in, now its values are here). To the page that is the same array: it is another one only when
     // another result is under the key, or the same result holds other values than were presented or than the
     // state names (made again by other code). So a read that had the result made goes on as it started.
-    const now = new Map(snapshot.results.flatMap(result => result.elements.map(element => [elementKey(element), { id: result.id, digest: element.digest ?? null }])));
+    // Each element by the name the page finds it by (a modality's per-cell one as the cells are shown it).
+    const now = new Map(snapshot.results.flatMap(result => result.elements.map(element => [pageKey(element), { id: result.id, digest: element.digest ?? null }])));
     const named = indexOf(mounted).byKey;
     const another = ref => {
-      const key = elementKey(ref);
+      const key = pageKey(ref);
       const was = under.get(key);
       const is = now.get(key);
       if (was === undefined || is === undefined || was.id !== is.id) return true;
@@ -285,13 +349,22 @@ export function createComputedData({ state, getAdapter, refreshView = () => {} }
       obsm: { ...said.obsm, replaced: said.obsm.replaced.filter(key => another({ slot: 'obsm', key })) },
       obsp: { ...said.obsp, replaced: said.obsp.replaced.filter(key => another({ slot: 'obsp', key })) },
       var: { ...said.var, replaced: said.var.replaced.filter(column => another({ slot: 'var', ...column })) },
+      // The columns of either gene axis (`var`, `raw.var`) that joined, left or are another one: what the
+      // highly variable genes the mapping names are read from.
+      genes: Object.fromEntries(['added', 'removed', 'replaced'].map(change => [
+        change,
+        snapshot[change].filter(ref => isGeneColumnSlot(ref.slot) && (change !== 'replaced' || another(ref))),
+      ])),
     };
     under = now;
     const candidates = at.getMappingCandidates();
     // What a computation made, as against what the file stores: the elements the reader presents.
+    // Each by the key the page lists it under (`presentedRef`: a modality's own as the cells are shown it).
     const shown = presented(mounted);
-    const made = slot => shown.results.flatMap(result => result.elements.filter(element => element.slot === slot).map(element => element.key));
-    state.adoptComputedArrays({ obsm: made('obsm'), obsp: made('obsp') });
+    const made = slot => shown.results.flatMap(result => result.elements.filter(element => element.slot === slot).map(element => presentedRef(element).key));
+    // An obs column is never a library size (`libraryTotalCandidates`).
+    state.adoptComputedArrays({ obs: made('obs'), obsm: made('obsm'), obsp: made('obsp') });
+    state.adoptComputedTotals?.(computedTotalsOf(shown));
     state.adoptMappingCandidates(candidates);
     const layouts = state.getDimensionManager().rebind({
       provider: createMappingLayoutProvider(candidates),
@@ -340,8 +413,10 @@ export function createComputedData({ state, getAdapter, refreshView = () => {} }
    * What the views and the mapping show of arrays a mount changed, read
    * again: a view that shows an embedding another array is under now, the
    * mapped graph and vector fields where their arrays are listed now, the
-   * outlier quantiles of a latent space that was replaced, and (`recolor`)
-   * a view that was colored by a column another one is under now.
+   * outlier quantiles of a latent space that was replaced, the highly
+   * variable genes of a gene column another one is under now, and
+   * (`recolor`) a view that was colored by a column another one is under
+   * now.
    *
    * `shows(viewId, ref)`: whether the view is to go on showing the embedding
    * (a restore whose views move it elsewhere reads nothing for it).
@@ -360,6 +435,9 @@ export function createComputedData({ state, getAdapter, refreshView = () => {} }
       vectorFields: changed.obsm.removed.length > 0 || mapping.vectorFields.some(binding => replaced.has(binding.key) || replaced.has(binding.embedding.key)),
       latent: mapping.latent !== null && replaced.has(mapping.latent),
     });
+    // The highly variable genes the mapping names were read from the column another one is under now.
+    const genes = mapping.highlyVariable;
+    if (genes !== null && changed.genes.replaced.some(column => column.key === genes && onMappedGenes(column, mapping))) state.highlyVariableGenesChanged();
     const dimensionManager = state.getDimensionManager();
     for (const [viewId, layoutKey] of [...dimensionManager.viewLayouts]) {
       if (!layouts.reread.includes(layoutKey) || dimensionManager.getViewLayout(viewId) !== layoutKey) continue;
@@ -535,7 +613,7 @@ export function createComputedData({ state, getAdapter, refreshView = () => {} }
       }
       const before = value;
       const held = indexOf(before).byKey;
-      const replaced = result.elements.map(elementKey).filter(at => held.has(at) && held.get(at).result.id !== result.id);
+      const replaced = result.elements.map(pageKey).filter(at => held.has(at) && held.get(at).result.id !== result.id);
       value = withResult(before, result);
       let applied;
       try {

@@ -59,6 +59,8 @@
  * @module formats/io/decoder-choice
  */
 
+import { exponentOf } from '../../numerics/det-math.js';
+
 /**
  * Each family with more than one decoder, its reference first: DEFLATE
  * through the platform's stream (`io/inflate.js`) or fflate's inflater
@@ -158,7 +160,7 @@ export const PHASE_MESSAGES_PER_WORKER = 8;
  * @returns {string}
  */
 export function choiceKey(family, size) {
-  return `${family}:${Math.floor(Math.log2(Math.max(1, size)))}`;
+  return `${family}:${exponentOf(Math.max(1, size))}`;
 }
 
 /** The family a key names. */
@@ -217,11 +219,6 @@ export function decoderFor(family, size, choices = null) {
   // A stream of no known size: only the reference reads one (fflate needs the whole chunk).
   if (size === null) return decoders[0];
   return decided.get(choiceKey(family, size)) ?? priorDecoder(family);
-}
-
-/** The decoders this thread has decided on, by key (diagnostics, benchmarks, `decoder-memory.js`). */
-export function decidedDecoders() {
-  return Object.fromEntries(decided);
 }
 
 /**

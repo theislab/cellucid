@@ -22,8 +22,8 @@ import { ActionRefused } from '../../../actions/dispatcher.js';
 import { resolveCategory, resolveField } from '../../../actions/targets/fields.js';
 import { resolveGroup, resolvePage } from '../../../actions/targets/pages.js';
 import { formatCountOf } from '../../../../utils/format-units.js';
-import { cellListsEqual } from '../../../utils/cell-set.js';
-import { PLACES, placePath } from '../../place-names.js';
+import { cellListsEqual } from '../../../../data/cell-set.js';
+import { PLACES, placePath } from '../../../../words/place-names.js';
 import { categoryDisplayName, listNames, quoteName } from '../../../actions/targets/names.js';
 
 function refuse(message) {

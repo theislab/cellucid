@@ -289,10 +289,11 @@ test('a format presented as AnnData whose parts break its layout is explained in
   ]) } }), explainedAs(/^This Cell Ranger outs\/ folder file is not laid out as its format requires: Variable index length 1 does not match 4\. Read filtered_feature_bc_matrix\.h5 with scanpy/));
 });
 
-test('a file is refused for what it is, never for an embedding a format it is not would have', async t => {
-  // A Loom or 10x file missing the part its layout needs is not read as AnnData
-  // and refused as "has no cell embedding"; nor is an HDF5 file or Zarr
-  // store of no format at all, nor an AnnData store without obs.
+test('a file is refused for what it is: the part its own layout needs, never one of a format it is not', async t => {
+  // A Loom or 10x file missing the part its layout needs is refused in its
+  // format's terms, not read as AnnData; an HDF5 file or Zarr store of no
+  // format at all is refused as one, and an AnnData store without obs for
+  // its obs. (A file with no embedding is refused nowhere: it opens.)
   const worker = readerWorker();
   t.after(() => worker.close());
   const refusalOf = async file => {
@@ -337,7 +338,6 @@ test('a file is refused for what it is, never for an embedding a format it is no
     const error = await refusalOf(file);
     assert.ok(error !== null, `${label} is refused`);
     assert.equal(error.details?.explained, true, `${label}: ${error.message}`);
-    assert.doesNotMatch(error.message, /no cell embedding/, label);
     for (const rule of rules) assert.match(error.message, rule, label);
   }
   // An AnnData store without obs (nor an embedding) is refused for its obs.
@@ -347,7 +347,6 @@ test('a file is refused for what it is, never for an embedding a format it is no
   const error = await failureOf(tree);
   assert.ok(error !== null);
   assert.match(error.message, /^This AnnData Zarr store breaks the AnnData format: .*obs is required/);
-  assert.doesNotMatch(error.message, /no cell embedding/);
 });
 
 test('a truncated HDF5 file names both sizes in bytes', async () => {

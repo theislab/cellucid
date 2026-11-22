@@ -20,8 +20,9 @@
  * - the rule that sets a run's parameters never asks more of a smaller
  *   latent than of a larger one.
  */
+// A case runs the build's check as a child process.
+import './helpers/process-of-its-own.mjs';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -34,11 +35,12 @@ import {
   EXACT_BELOW_CELLS, NEIGHBOR_SEARCH, RECALL_BAR, RECALL_SAMPLE, neighborProgramFor, neighborSearchParams,
 } from '../assets/js/numerics/programs/neighbor-search.js';
 import { makeStream } from '../assets/js/numerics/rng.js';
-import { twin } from '../assets/js/numerics/wasm/neighbors-twin.js';
+import { twin } from './helpers/neighbors-twin.mjs';
 import { numericsWasm, numericsWasm64 } from '../assets/workers/scripts.js';
 import { WORKER_ASSETS } from '../scripts/build-worker-bundles.mjs';
 import { MODULES, memory64Compiles, sectionsOf, shippedModule } from '../scripts/build-wasm-numerics.mjs';
 import { zigIsCached } from '../scripts/lib/wasm-toolchain.mjs';
+import { runChild } from './helpers/sync-child.mjs';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const [bytes32, bytes64] = MODULES.map(({ path: file }) => readFileSync(path.join(ROOT, file)));
@@ -257,7 +259,7 @@ test('the modules are what the pinned zig builds from the sources (where the bui
     t.skip('zig 0.13.0 is not in node_modules/.cache/wasm-codecs (node scripts/build-wasm-numerics.mjs fetches it), or this Node compiles no 64-bit memory');
     return;
   }
-  const run = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'build-wasm-numerics.mjs'), '--check', '--offline'], { encoding: 'utf8' });
+  const run = runChild(process.execPath, [path.join(ROOT, 'scripts', 'build-wasm-numerics.mjs'), '--check', '--offline'], { encoding: 'utf8' });
   assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`);
 });
 

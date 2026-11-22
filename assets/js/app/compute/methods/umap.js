@@ -73,6 +73,7 @@ export const UMAP = defineMethod({
     { role: 'umap', structure: 'uns.record', final: true },
   ],
   name: {
+    form: 'named',
     base: params => USUAL_NAMES[params.n_components],
     // scanpy's keys: a name the person gave is the key of both; the usual name's record leaves the prefix off.
     keys: (base, given) => ({ embedding: base, umap: given || !base.startsWith(EMBEDDING_PREFIX) ? base : base.slice(EMBEDDING_PREFIX.length) }),
@@ -85,9 +86,10 @@ export const UMAP = defineMethod({
     { key: 'dimensions', label: 'Dimensions', type: 'integer' },
     { key: 'non_finite', label: 'Cells not placed', type: 'integer' },
   ],
-  diagnostics: summary => (summary.non_finite > 0
+  notes: summary => (summary.non_finite > 0
     ? [`${formatCountOf(summary.non_finite, 'cell')} with a latent value that is not finite ${summary.non_finite === 1 ? 'has' : 'have'} no position.`]
     : []),
+  diagnostics: [],
   describe: (params, outcome, quote = PLAIN_QUOTE) => {
     const name = typeof outcome?.name === 'string' ? `: ${quote.bare(outcome.name)}` : '';
     const made = typeof outcome?.cells === 'number' ? `, ${formatCountOf(outcome.cells, 'cell')}` : '';

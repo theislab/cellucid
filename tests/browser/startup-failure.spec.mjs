@@ -1,3 +1,5 @@
+import { readFile } from 'node:fs/promises';
+import { createServer } from 'node:net';
 
 import { expect, test } from './helpers/test.mjs';
 import { appUrl, ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
@@ -159,7 +161,7 @@ test('a browser whose graphics process hands back a lost context is told to relo
  * `expireStartupDeadlines` is called, which the tests do once the request they
  * hold is in flight; the steps before it have released theirs by then. The
  * opening's own stall measure has the same length but stands down while a
- * step's deadline runs (`onStartupStepDeadline` in `app/startup-phase.js`), so
+ * step's deadline runs (`onStartupStepDeadline` in `utils/startup-step-deadline.js`), so
  * exactly one held timer, the waiting step's deadline, is what the tests
  * expire.
  */
@@ -206,29 +208,93 @@ async function expireStartupDeadlines(page) {
   expect(await page.evaluate(() => window.__expireStartupDeadlines())).toBe(1);
 }
 
-test('a startup request that never answers names its phase and URL', async ({
-  page
-}) => {
-  await holdStartupDeadlines(page);
-  // The same-origin health probe is held open forever: it neither answers nor
-  // fails, which is the stall that would leave the page waiting with no word.
-  const stalled = await stallRequests(page, '**/_cellucid/health');
+/**
+ * A sample catalog that names `session` as its default dataset's starting
+ * view (bytes and digest are never checked: the request is held).
+ */
+async function catalogWithStartingView(page) {
+  const catalog = JSON.parse(await readFile(new URL('./fixtures/catalog/datasets.json', import.meta.url), 'utf8'));
+  catalog.datasets[0].session = { path: 'current-ui.cellucid-session', bytes: 10, sha256: '0'.repeat(64) };
+  await page.route('**/tests/browser/fixtures/catalog/datasets.json', route => route.fulfill({
+    body: JSON.stringify(catalog), contentType: 'application/json', status: 200,
+  }));
+}
 
-  await page.goto('/', { waitUntil: 'domcontentloaded' });
-  await stalled.inFlight;
-  await expireStartupDeadlines(page);
-  const failure = page.locator('#cellucid-startup-failure');
-  await expect(failure).toBeVisible();
-  await expect(failure).toHaveAttribute('role', 'alert');
-  await expect(failure).toContainText(
-    'Startup stalled while checking the data server'
-  );
-  await expect(failure).toContainText('/_cellucid/health did not answer within 60 s');
-  await expect(page.locator('html')).toHaveAttribute(
-    'data-startup-phase',
-    'health'
-  );
-});
+// Every network wait of the start is a step with a deadline: held open, each ends at its deadline saying what it
+// waited for and where. A wait for the page's own server, the catalog or a sample's starting view stops the start
+// (the startup failure screen); one for what a link opens fails that opening over the empty viewer, and Cellucid
+// runs.
+const SAMPLES = `sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}`;
+const LINKED_FILE = appUrl('/tests/browser/fixtures/current-ui-smoke.h5ad');
+/**
+ * A server on this machine that takes every connection and never answers:
+ * `inFlight` settles once the first connection has arrived.
+ */
+async function silentServer() {
+  const sockets = new Set();
+  let arrived = () => {};
+  const inFlight = new Promise(resolve => { arrived = resolve; });
+  const server = createServer(socket => {
+    sockets.add(socket);
+    arrived();
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  return {
+    origin: `http://127.0.0.1:${server.address().port}`,
+    inFlight,
+    close: () => {
+      for (const socket of sockets) socket.destroy();
+      server.close();
+    },
+  };
+}
+
+for (const { name, search = '', held = null, address: named = null, phase, doing, stops, prepare = null, silentServer: silent = false } of [
+  { name: 'the page\'s own server', search: '', held: '**/_cellucid/health', address: '/_cellucid/health', phase: 'health', doing: 'checking the data server', stops: true },
+  { name: 'the sample catalog', search: SAMPLES, held: '**/tests/browser/fixtures/catalog/datasets.json', address: '/tests/browser/fixtures/catalog/datasets.json', phase: 'catalog', doing: 'reading the dataset catalog', stops: true },
+  {
+    name: 'a sample\'s starting view', search: `${SAMPLES}&dataset=current-ui`, held: '**/tests/browser/fixtures/catalog/current-ui.cellucid-session',
+    address: '/tests/browser/fixtures/catalog/current-ui.cellucid-session', phase: 'session', doing: 'reading the published default session', stops: true,
+    prepare: catalogWithStartingView,
+  },
+  // A server that takes the connection and never answers (the reader's worker asks it, and Firefox routes no
+  // request a worker makes, so the silence is the server's own in every engine).
+  { name: 'a Cellucid server a link names', silentServer: true, phase: 'health', doing: 'checking the data server', stops: false },
+  { name: 'the data a link names', search: `${SAMPLES}&data=${encodeURIComponent(LINKED_FILE)}`, held: '**/tests/browser/fixtures/current-ui-smoke.h5ad', address: LINKED_FILE, phase: 'catalog', doing: 'opening the data link', stops: false },
+]) {
+  test(`a startup request that never answers names its phase and URL: ${name}`, async ({ page }) => {
+    await holdStartupDeadlines(page);
+    if (prepare !== null) await prepare(page);
+    // Held open forever: it neither answers nor fails, the stall that would leave the page waiting with no word.
+    const server = silent ? await silentServer() : null;
+    try {
+      const stalled = server ?? await stallRequests(page, held);
+      const address = server?.origin ?? named;
+      const opened = server === null ? search : `remote=${encodeURIComponent(server.origin)}`;
+      await page.goto(`/?${opened}`, { waitUntil: 'domcontentloaded' });
+      await stalled.inFlight;
+      await expect(page.locator('html')).toHaveAttribute('data-startup-phase', phase);
+      await expireStartupDeadlines(page);
+      if (stops) {
+        const failure = page.locator('#cellucid-startup-failure');
+        await expect(failure).toBeVisible();
+        await expect(failure).toHaveAttribute('role', 'alert');
+        await expect(failure).toContainText(`Startup stalled while ${doing}`);
+        await expect(failure).toContainText(address);
+        await expect(page.locator('html')).toHaveAttribute('data-startup-phase', phase);
+      } else {
+        const failed = page.locator('.opening-overlay[data-state="failed"]');
+        await expect(failed).toBeVisible();
+        await expect(failed.locator('.welcome-details-text')).toContainText(`Startup stalled while ${doing}`);
+        await expect(failed.locator('.welcome-details-text')).toContainText(address);
+        await expect(page.locator('#cellucid-startup-failure')).toHaveCount(0);
+        await expect(page.locator('html')).toHaveAttribute('data-startup-phase', 'ready');
+      }
+    } finally {
+      server?.close();
+    }
+  });
+}
 
 test('a failed opening stays in view above the sidebar, which open on a phone fills the screen', async ({
   page
@@ -285,6 +351,8 @@ test('a dataset that stops arriving before its first view is a data failure, not
   );
   await stalled.inFlight;
   await expect(page.locator('html')).toHaveAttribute('data-startup-phase', 'dataset');
+  // The plot runs while the start's dataset is read: the start is ready only once that read settles.
+  await expect.poll(() => page.evaluate(() => window._cellucidViewer.getFrameScheduleState().lastCause)).not.toBeNull();
   expect(await page.evaluate(() => window.__expireStartupDeadlines())).toBeGreaterThanOrEqual(1);
   // Cellucid runs without it: the opening fails over the empty viewer, with
   // the ways on, and the startup failure screen is not shown.

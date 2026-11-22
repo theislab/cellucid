@@ -4,53 +4,90 @@
  * (`../methods/index.js`).
  *
  * The row holds a Method select (hidden while its family has one method),
- * the method's options (`analysis/options/render-options-form.js`: the
+ * the method's options (`analysis/ui/components/render-options-form.js`: the
  * essentials, then "More options", an (i) an option), one **status line**
  * and Run.
  *
  * - **The status line** is one line that never wraps, so it holds only
  *   words of a known length: at rest what a run would need first, its cells
  *   and about how long it takes ("Needs neighbors · about 12 s", "561,947
- *   cells · about 3 s"), or that Run would be refused; while a run of this
- *   family is running or waiting, that ("Leiden clusters · 42% · ~5 s",
- *   "Queued, 2nd · UMAP"), with a Cancel named for what it cancels beside
- *   Run. **Its (i)** holds the rest: the steps of the run as priced (what
- *   is made first, what is found computed already, each one's time, the
- *   memory) or as they run, and the whole sentence of a refusal or a
- *   failure.
+ *   cells · about 3 s"), the first of: a limit, what it needs first (two
+ *   steps or more counted, "Needs 2 steps first"; or the choice where
+ *   Automatic passed over a stored latent space, "Needs PCA or a latent
+ *   space"), what its passes fetch ("Reads 1.4 GB"), its cells; or that
+ *   Run would be refused, or that the price failed (Run stays: it is no
+ *   refusal); while a run of this family is running or waiting, that
+ *   ("Leiden clusters · 42% · ~5 s", "Queued, 2nd · UMAP"), with a Cancel
+ *   named for what it cancels beside Run. **Its (i)** holds the rest: the
+ *   steps of the run as priced (what is made first, what is found computed
+ *   already, each one's time, the stored arrays Automatic passed over and
+ *   what picking one skips, the memory, and for a run that reads the matrix
+ *   what it reads, the values it computes from, the total it normalizes to,
+ *   the genes, the passes and what is read from the file) or as they run,
+ *   and the whole sentence of a refusal or a failure.
  * - **What is announced** is the line as a polite live region hears it: a
  *   run's title, its step and each quarter of its way. The percent a
  *   person sees moves several times a second and is not read out.
  * - **The form is a draft**, page chrome: nothing is recorded while options
  *   change. Run dispatches the method's action with every option, and that
- *   is the step.
+ *   is the step. What its selects offer of the data (the matrices, the
+ *   labelings, the gene columns, the results of another method, the genes of
+ *   each gene family) and what Automatic reads now are the lists a run
+ *   resolves by (`../candidates.js`); a select's `auto` says what the last
+ *   price resolved it to.
+ * - **Normalized to** stands above the options while the method at its
+ *   options normalizes the counts (the last price's recipe holds a
+ *   `target_sum`): the session's Expression values target, the same setting
+ *   as Data mapping › Expression values, dispatched as there
+ *   (`expression.transform.set`) and following every change of it.
  * - **Nothing here waits for a computation.** Run returns at once; the
  *   queue's events move the line.
+ * - **A mount answers only while it stands.** The Analysis panel takes a
+ *   row down and draws it anew (another gene list, the panel let go), while
+ *   what a mount started still answers: a run's dispatch ends when its
+ *   result lands, minutes later, a read of gene names or a price returns.
+ *   Each of those does nothing once its mount is gone (`whileMounted`), so a
+ *   gone mount never prices, says or writes anything over the one drawn
+ *   after it. The method chosen and each method's options live with the
+ *   row; a mount's form writes the options of the method it was drawn for
+ *   only, never the row's method of the moment.
  *
  * @module app/compute/ui/family-row
  */
 
 import { ActionRefused } from '../../actions/dispatcher.js';
-import { reportActionFailure, isQuietFailure } from '../../actions/control-dispatch.js';
-import { renderOptionsForm } from '../../analysis/options/render-options-form.js';
+import { dispatchFromControl, reportActionFailure, isQuietFailure } from '../../actions/control-dispatch.js';
+import { QC_FAMILY_KEYS, countGeneFamilies } from '../../analysis/shared/gene-sets.js';
+import { renderOptionsForm } from '../../analysis/ui/components/render-options-form.js';
 import { createFieldGroups } from '../../analysis/ui/analysis-types/field-groups.js';
-import { createButton, createField, createInfoTip, createSelect, createStatusLine, renderFactList } from '../../ui/components/controls.js';
-import { setControlAvailability } from '../../ui/core/control-availability.js';
+import { createButton, createField, createInfoTip, createSegmented, createSelect, createStatusLine, renderFactList } from '../../ui/components/controls.js';
+import { PLACES, placePath } from '../../../words/place-names.js';
+import { expressionMatrixName } from '../../../data/data-mapping.js';
+import { targetSumWords } from '../../../data/expression-transform.js';
+import { setControlAvailability } from '../../utils/control-availability.js';
 import { isCancellation } from '../../../utils/abort.js';
 import { debounce } from '../../../utils/debounce.js';
 import { countNoun, formatBytes, formatCompactCount, formatCountOf, formatDuration, formatPercent, formatRemaining } from '../../../utils/format-units.js';
 import { upperFirst } from '../../../utils/text-case.js';
-import { automaticGraphKey, automaticLatentKey, graphCandidates, latentCandidates } from '../candidates.js';
-import { STATUS_TIP, methodTipKey } from '../methods/define-method.js';
+import {
+  automaticGeneColumn, automaticGraphKey, automaticLabelingKey, automaticLatentKey, geneAxisOfMatrix, geneColumnCandidates,
+  graphCandidates, labelingCandidates, latentCandidates, matrixCandidates, matrixRead, resultCandidates, storedResultKeys,
+} from '../candidates.js';
+import { INPUT_KINDS, STATUS_TIP, methodTipKey } from '../methods/define-method.js';
+import { methodOf } from '../methods/index.js';
+import { resultName } from '../results.js';
 
 /** How long the form rests before its price is asked again: a person typing a number asks once. */
-const PRICE_AFTER_MS = 150;
+export const PRICE_AFTER_MS = 150;
 
 /** The line of a form Run would refuse; the refusal's own sentence is behind the line's (i) and on Run. */
 const REFUSED_LINE = 'Cannot run as set';
 
+/** The line of a form whose price failed (a read it needs could not be made): its sentence is behind the line's (i). */
+const UNPRICED_LINE = 'Could not price this run';
+
 /** "2nd", "3rd", "11th": a run's place in the queue. */
-export function ordinal(place) {
+function ordinal(place) {
   const tens = place % 100;
   const suffix = tens >= 11 && tens <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][place % 10] ?? 'th';
   return `${place}${suffix}`;
@@ -77,9 +114,12 @@ export function queueLineParts(run) {
     const steady = run.phase === null ? title : `${title} · ${run.phase}`;
     return { steady, moving: '', announced: steady };
   }
-  const moving = [formatPercent(Math.floor(run.progress * 100))];
+  // The whole percents passed: a share that is a whole percent is that percent, not the one below it that the
+  // binary product of a decimal share can fall to (0.29 × 100 is 28.999999999999996).
+  const percent = Math.floor(Number((run.progress * 100).toPrecision(12)));
+  const moving = [formatPercent(percent)];
   if (run.remainingMs !== null) moving.push(formatRemaining(run.remainingMs));
-  const quarters = Math.floor((run.progress * 100) / QUARTER) * QUARTER;
+  const quarters = Math.floor(percent / QUARTER) * QUARTER;
   return { steady: title, moving: moving.join(' · '), announced: quarters === 0 ? title : `${title} · ${formatPercent(quarters)}` };
 }
 
@@ -97,40 +137,150 @@ export function queueLine(run) {
 const about = ms => (ms === null ? 'time not known yet' : `about ${formatDuration(ms)}`);
 
 /**
+ * A price's time on its status line, in words of a known length: in its largest unit, rounded up under a minute
+ * ("about 2 s", "about 12 min", "about 1.3 h", as the narrowest places say a time: `formatRemaining` compact), a
+ * second at the least; null where it is not known (a program that states no rate and has not run here), which the
+ * line then leaves out: "time not known yet" beside the longest title does not fit the narrowest sidebar. The exact
+ * time, or that it is not known, is behind the (i).
+ */
+const lineTime = ms => (ms === null ? null : `about ${formatRemaining(Math.max(ms, 1000), { compact: true }).replace(/^~/, '')}`);
+
+/**
  * The status line of a price: only words whose length is known (a method's
- * title, a count, a time), so the line fits the narrowest sidebar whatever
- * the dataset names its arrays. What it reads is in the form above it and
- * in the steps behind the (i).
+ * title, a count, a size, a time), so the line fits the narrowest sidebar
+ * whatever the dataset names its arrays. It says the first of: a limit,
+ * what is made first (one step needed named, "Needs PCA"; one made again
+ * or two or more counted, "Updates 1 step first", "Needs 2 steps first";
+ * where an option of the form left to Automatic passed over a stored
+ * latent space that would make nothing first, the line is that choice
+ * alone, "Needs PCA or a latent space", as the time is the first way's),
+ * what the run's passes fetch over the link, the cells; then the time in
+ * its largest unit where it is known (`lineTime`), or that it is computed
+ * already. The rest is in the form above it and behind the (i), which
+ * names the steps, the exact time and the arrays passed over.
+ * `tests/browser/compute-status-line.spec.mjs` lays out every line it can
+ * say at the narrowest sidebar.
  *
- * @param {{steps: ReadonlyArray<{title: string, why: string, reuse: boolean}>, cells: number, ms: number|null, limit: object|null}} price
+ * @param {{steps: ReadonlyArray<{method: string, title: string, why: string, reuse: boolean}>, cells: number, ms: number|null,
+ *   limit: object|null, fetchBytes?: number, passedOver: ReadonlyArray<{method: string, instead: string[]}>}} price
  * @returns {string}
  */
 export function priceLine(price) {
   if (price.limit !== null) return 'May not fit in this browser';
   const first = price.steps.slice(0, -1).filter(step => !step.reuse);
-  const titles = steps => steps.map(step => step.title).join(' and ');
-  const stale = first.filter(step => step.why === 'out of date');
-  const needed = first.filter(step => step.why !== 'out of date');
+  // Both ways, the step the method reads or a latent space (what a plan passes over): the time is the first way's
+  // only, and is behind the (i).
+  if (offersLatent(price, first)) return `Needs ${first.at(-1).title} or a latent space`;
   const parts = [];
-  if (stale.length > 0) parts.push(`Updates ${titles(stale)} first`);
-  if (needed.length > 0) parts.push(`Needs ${titles(needed)}`);
-  if (first.length === 0) parts.push(formatCountOf(price.cells, 'cell'));
-  parts.push(price.steps.every(step => step.reuse) ? 'computed already' : about(price.ms));
+  if (first.length >= CHAIN_COUNTED) parts.push(`Needs ${formatCountOf(first.length, 'step')} first`);
+  // A step made again is counted: "Updates" and a title beside the time do not fit the narrowest sidebar.
+  else if (first.length === 1) parts.push(first[0].why === 'out of date' ? 'Updates 1 step first' : `Needs ${first[0].title}`);
+  if (first.length === 0) parts.push((price.fetchBytes ?? 0) > 0 ? `Reads ${formatBytes(price.fetchBytes)}` : formatCountOf(price.cells, 'cell'));
+  const time = price.steps.every(step => step.reuse) ? 'computed already' : lineTime(price.ms);
+  if (time !== null) parts.push(time);
   return parts.join(' · ');
 }
 
+/**
+ * From this many steps made first a line counts them: two titles beside the time do not fit the narrowest sidebar
+ * ("Needs gene selection and PCA · about 1.8 s" runs past it).
+ */
+const CHAIN_COUNTED = 2;
+
+/**
+ * Whether an option of the asked method left to Automatic passed over a stored latent space (`price.passedOver`, which
+ * a plan records for its latent input) whose naming makes nothing first: the other way to run this form.
+ *
+ * @param {{steps: ReadonlyArray<{method: string}>, passedOver: ReadonlyArray<{method: string, instead: string[]}>}} price
+ * @param {ReadonlyArray<{method: string}>} first - The steps made first
+ * @returns {boolean}
+ */
+function offersLatent(price, first) {
+  const asked = price.steps.at(-1).method;
+  return first.length > 0 && price.passedOver.some(entry => entry.method === asked && first.every(step => entry.instead.includes(step.method)));
+}
+
+/**
+ * The rows of the (i) for the stored arrays a run's options left to Automatic passed over: each, and what naming it
+ * leaves out.
+ *
+ * @param {Object} price - `price.js` `priceOfPlans`
+ * @returns {Array<{label: string, value: string}>}
+ */
+function passedOverRows(price) {
+  const asked = price.steps.at(-1).method;
+  return price.passedOver.map(({ method: id, option, keys, instead }) => {
+    const method = methodOf(id);
+    const kind = method.inputs.find(input => input.option === option).kind;
+    const label = method.options.entry(option).label;
+    const where = id === asked ? label : `the ${label} of ${method.title}`;
+    const leaves = instead.length === 0 ? '' : ` to skip ${instead.map(each => methodOf(each).title).join(' and ')}`;
+    return { label: `Stored ${INPUT_KINDS[kind].words}`, value: `${keys.join(', ')}: pick ${keys.length === 1 ? 'it' : 'one'} in ${where}${leaves}` };
+  });
+}
+
+/**
+ * What a run reads, in the rows of the table behind the status line's (i):
+ * the matrix and whether it holds counts, the values it computes from, the
+ * total it normalizes to, the genes, the passes and what is read from the
+ * file. Nothing for a run that reads no matrix.
+ *
+ * @param {Object} price - `price.js` `priceOfPlans`
+ * @param {{holdsCounts: (matrix: string) => boolean|null, target: {rule: string, sum: number, cells: number|null}}} data
+ */
+function readRows(price, { holdsCounts, target }) {
+  const rows = [];
+  if (price.reads !== null) {
+    const { matrix, modality } = price.reads;
+    const counts = holdsCounts(matrix);
+    const named = `${modality === null ? '' : `${modality}: `}${expressionMatrixName(matrix)}`;
+    rows.push({ label: 'Reads', value: counts === false ? `${named} as stored (not counts)` : counts === true ? `${named} (counts)` : named });
+    rows.push({ label: 'Values', value: valuesWords(price.resolved, counts) });
+  }
+  if (price.resolved?.target_sum !== undefined) {
+    rows.push({
+      label: 'Normalized to',
+      value: target.rule === 'median'
+        ? `the median, ${targetSumWords(target.sum)} counts over ${formatCountOf(/** @type {number} */ (target.cells), 'cell')}`
+        : `${targetSumWords(price.resolved.target_sum)} counts`,
+    });
+  }
+  if (price.genes !== null && price.genes !== undefined) {
+    rows.push({ label: 'Genes', value: price.genes.key === null ? 'every gene' : `${price.genes.key}${price.genes.computed ? ' (computed)' : ''}` });
+  }
+  if (price.passes > 0) {
+    const fromFile = price.matrixReads < price.passes ? `, ${price.matrixReads} from the file` : '';
+    rows.push({ label: 'Passes over the matrix', value: `${price.passes}${fromFile}` });
+    if (price.residentBytes > 0) rows.push({ label: 'Held while it runs', value: formatBytes(price.residentBytes) });
+  }
+  if (price.downloadBytes > 0) {
+    rows.push({ label: 'Read from the file', value: price.keptBytes > 0 ? `${formatBytes(price.downloadBytes)} (${formatBytes(price.keptBytes)} kept already)` : formatBytes(price.downloadBytes) });
+  }
+  if (price.keepsBytes > 0) rows.push({ label: 'Kept by this browser', value: `adds ${formatBytes(price.keepsBytes)}` });
+  return rows;
+}
+
+/** The values a run computes from, by its recipe: counts, normalized and log1p, Pearson residuals, or as stored. */
+function valuesWords(resolved, counts) {
+  if (resolved?.values === 'pearson_residuals' || resolved?.flavor === 'pearson_residuals') return `Pearson residuals (θ ${resolved.theta})`;
+  if (resolved?.target_sum !== undefined) return `counts normalized to ${targetSumWords(resolved.target_sum)}, log1p`;
+  if (resolved?.values === 'stored' || resolved?.log_base !== undefined || counts === false) return 'as stored';
+  return 'counts';
+}
+
 /** The steps of a price as the rows of the table behind the status line's (i). */
-function priceRows(price) {
+function priceRows(price, data) {
   const why = { needs: 'made first', 'out of date': 'out of date, made again first' };
   const rows = price.steps.map(step => ({
     label: upperFirst(step.title),
     value: step.reuse ? 'computed already' : [why[step.why], about(step.ms)].filter(part => part !== undefined).join(' · '),
   }));
+  rows.push(...passedOverRows(price));
   rows.push({ label: 'Cells', value: formatCountOf(price.cells, 'cell') });
   if (price.steps.some(step => !step.reuse)) {
+    rows.push(...readRows(price, data));
     rows.push({ label: 'Time', value: price.ms !== null && price.estimated ? `${about(price.ms)} (an estimate)` : about(price.ms) });
     if (price.peakBytes > 0) rows.push({ label: 'Memory', value: `up to ${formatBytes(price.peakBytes)}` });
-    if (price.downloadBytes > 0) rows.push({ label: 'Read from the file', value: formatBytes(price.downloadBytes) });
     rows.push({ label: 'Runs on', value: formatCountOf(price.workers, 'worker') });
   }
   return rows;
@@ -150,20 +300,24 @@ function runRows(run) {
 /**
  * @param {object} options
  * @param {{id: string, title: string, tip: string, methods: ReadonlyArray<any>}} options.family - Of `familiesWithMethods()`
- * @param {{queue: any, priceRun: Function}} options.compute - Compute's handle (`../actions.js`)
+ * @param {{queue: any, priceRun: Function, geneNames: Function}} options.compute - Compute's handle (`../actions.js`)
  * @param {{dispatch: Function}} options.actions
  * @param {any} options.state
- * @param {{subscribe: Function}} options.computed - The computed data (`../computed-data.js`)
+ * @param {{subscribe: Function, value: Function}} options.computed - The computed data (`../computed-data.js`)
  * @param {() => any} options.getDataLayer - The analyses' data layer, for a field's categories
  * @param {() => ({subscribe: Function}|null)} options.getHistory - The open dataset's history: a step or a move
  *   changes what a run would read (the cells shown, the data mapping), and so its price
- * @returns {{mount: (container: HTMLElement) => void, shown: (inSight: boolean) => void, unmount: () => void}}
+ * @returns {{mount: (container: HTMLElement) => void, shown: (inSight: boolean) => void, unmount: () => void,
+ *   focusMethod: (methodId: string) => void}}
  */
 export function createFamilyRow({ family, compute, actions, state, computed, getDataLayer, getHistory }) {
   /** The options as the person left them, by method: kept while the page lives, never recorded. */
   const drafts = new Map();
+  /** The method the row is set to, which its next mount draws; what a mount prices and runs is its form's own. */
   let method = family.methods[0];
   let mounted = null;
+  /** A method asked for before the row was mounted (`focusMethod`): chosen, and its Run focused, when it is. */
+  let asked = null;
 
   const draftOf = each => {
     // "Show when done" is on in the form: a person who runs a method here wants to see it.
@@ -171,13 +325,20 @@ export function createFamilyRow({ family, compute, actions, state, computed, get
     return drafts.get(each.id);
   };
 
-  function mount(container) {
+  function mountRow(container) {
     const abort = new AbortController();
+    /**
+     * `callback`, doing nothing once this mount is gone: what the mount started (a run's dispatch, a read, a
+     * price) may answer after the panel took it down, and its form, line and drafts are not the row's any more.
+     */
+    const whileMounted = callback => (...args) => (abort.signal.aborted ? undefined : callback(...args));
     const root = document.createElement('div');
     root.className = 'compute-family';
     root.dataset.family = family.id;
 
     let form = null;
+    /** The method `form` is drawn for: what its price, its drafts and the context it reads are of. */
+    let formOf = null;
     let pricing = null;
     /**
      * The last word of a run of this family that failed or was refused, until the form or the queue changes.
@@ -188,15 +349,25 @@ export function createFamilyRow({ family, compute, actions, state, computed, get
 
     const fieldGroups = createFieldGroups({
       dataLayer: getDataLayer(),
-      onReady: () => { form?.setContext(context); refreshPrice(); },
-      onError: error => reportActionFailure(error, { category: 'analysis' }),
+      onReady: whileMounted(() => { refreshContext(); refreshPrice(); }),
+      onError: whileMounted(error => reportActionFailure(error, { category: 'analysis' })),
     });
+    /** The last price of the form as it stands: what its Automatic choices resolved to, and whether it normalizes. */
+    let lastPrice = null;
+    /** The genes of each gene family on a gene axis, by the axis, for the dataset's candidates they were read under. */
+    let familyCountsOf = { of: null, byAxis: new Map() };
+    /** The input of the method shown that an option names. */
+    const inputOf = entry => formOf.inputs.find(input => input.option === entry.key) ?? null;
+    /** The matrix a record reads: the one it names, else the one Automatic reads. */
+    const matrixOf = record => matrixRead(state, record.matrix ?? null)?.key ?? null;
     const context = {
+      // The matrix a record's `matrix` reads and whether it holds counts, as a run's plan reads it.
+      matrixRead: named => matrixRead(state, named),
       arrayChoices(entry) {
         if (entry.kind === 'latent') {
           const automatic = automaticLatentKey(state);
           return {
-            automatic: automatic === null ? 'Automatic: none found' : `Automatic: ${automatic}`,
+            automatic: automatic !== null ? `Automatic: ${automatic}` : inputOf(entry)?.makes ? 'Automatic: computes one' : 'Automatic: none found',
             choices: latentCandidates(state).map(({ key, width }) => ({ value: key, label: `${key} · ${formatCountOf(width, 'column')}` })),
           };
         }
@@ -206,22 +377,132 @@ export function createFamilyRow({ family, compute, actions, state, computed, get
           choices: graphCandidates(state).map(({ key, entries }) => ({ value: key, label: entries === null ? key : `${key} · ${formatCompactCount(entries)} ${countNoun(entries, 'entry', 'entries')}` })),
         };
       },
+      matrixChoices() {
+        const automatic = matrixRead(state, null);
+        return {
+          automatic: automatic === null ? 'Automatic: none' : `Automatic: ${expressionMatrixName(automatic.key)}${automatic.counts === false ? ' as stored' : ''}`,
+          choices: matrixCandidates(state).map(matrix => ({ value: matrix.key, label: `${expressionMatrixName(matrix.key)}${matrix.counts === true ? ' · counts' : ''}`, counts: matrix.counts })),
+        };
+      },
+      labelingChoices(entry) {
+        const automatic = automaticLabelingKey(state, entry.automatic);
+        return {
+          // A labeling read of no field (none named, none found by its name) takes every cell together: said as what
+          // the run does, beside a switch that asks for groups ("Per sample", with no sample field).
+          automatic: `Automatic: ${automatic ?? INPUT_KINDS.labeling.none}`,
+          choices: labelingCandidates(state).map(({ key }) => ({ value: key, label: key })),
+        };
+      },
+      genesChoices(entry, record) {
+        const matrix = matrixOf(record);
+        if (matrix === null) return { automatic: 'Automatic: none', choices: [] };
+        const at = geneAxisOfMatrix(state, matrix);
+        const automatic = automaticGeneColumn(state, computed.value(), at);
+        return {
+          automatic: automatic !== null ? `Automatic: ${automatic.key}` : inputOf(entry)?.makes ? 'Automatic: computes one' : `Automatic: ${INPUT_KINDS.genes.none}`,
+          choices: geneColumnCandidates(state, computed.value(), at).map(({ key, result }) => ({ value: key, label: result === null ? key : `${key} (computed)` })),
+        };
+      },
+      resultChoices(entry, record) {
+        const input = inputOf(entry);
+        if (input === null) return { automatic: 'Automatic: none', choices: [] };
+        const value = computed.value();
+        const held = resultCandidates(value, input, record);
+        const newest = held.filter(({ keys }) => keys !== null).at(-1);
+        const automatic = newest !== undefined ? `Automatic: ${resultName(newest.result)}`
+          : storedResultKeys(state, value, input, record) !== null ? 'Automatic: the file\'s own'
+            : input.makes ? 'Automatic: computes one' : 'Automatic: none';
+        return {
+          automatic,
+          choices: held.map(({ result, keys }) => ({ value: resultName(result), label: resultName(result), ...(keys === null ? { unusable: 'other options' } : {}) })),
+        };
+      },
+      resolvedChoice(entry, record) {
+        // Said once the price of this very record has resolved it.
+        if (lastPrice === null || lastPrice.method !== formOf || lastPrice.record !== JSON.stringify(record)) return null;
+        return lastPrice.price.resolved?.[entry.key] ?? null;
+      },
+      familyCounts(entry, record) {
+        if (!formOf.inputs.some(input => input.kind === 'families' && input.option === entry.key)) return null;
+        const matrix = matrixOf(record);
+        if (matrix === null) return null;
+        const at = geneAxisOfMatrix(state, matrix);
+        const candidates = state.getMappingCandidates();
+        if (familyCountsOf.of !== candidates) familyCountsOf = { of: candidates, byAxis: new Map() };
+        const byAxis = familyCountsOf.byAxis;
+        const key = `${at.modality ?? ''}\u0000${at.axis}`;
+        if (!byAxis.has(key)) {
+          byAxis.set(key, null);
+          // The names are read once an opening: the chips say their counts when they are.
+          compute.geneNames(at).then(whileMounted(names => {
+            if (familyCountsOf.byAxis !== byAxis) return;
+            byAxis.set(key, countGeneFamilies(names, QC_FAMILY_KEYS));
+            refreshContext();
+          }), whileMounted(error => {
+            byAxis.delete(key);
+            if (!isCancellation(error)) reportActionFailure(error, { category: 'analysis' });
+          }));
+        }
+        return byAxis.get(key);
+      },
       cellsChoices: () => ({
         pages: (state.getHighlightPages?.() ?? []).map(page => page.name),
         fields: getDataLayer().getAvailableVariables('categorical_obs').map(info => info.key),
       }),
       categoriesOf: field => fieldGroups.groups(field),
     };
+    /** Let the form read the data again, keeping the record it reconciles to as its own method's draft. */
+    function refreshContext() {
+      if (form === null) return;
+      drafts.set(formOf.id, form.setContext(context));
+    }
 
     let methodSelect = null;
     if (family.methods.length > 1) {
       methodSelect = createSelect({ name: `compute-${family.id}-method`, options: family.methods.map(each => ({ value: each.id, label: upperFirst(each.title) })) });
       methodSelect.value = method.id;
       methodSelect.addEventListener('change', () => {
-        method = family.methods.find(each => each.id === methodSelect.value);
-        showForm();
+        showForm(family.methods.find(each => each.id === methodSelect.value));
       }, { signal: abort.signal });
       root.append(createField({ label: 'Method', control: methodSelect, tip: family.tip, className: 'field-select' }));
+    }
+    // Normalized to: the session's Expression values target, shown while the method normalizes the counts.
+    const target = createSegmented({
+      label: 'Normalized to',
+      options: [{ value: 'fixed', label: '10,000' }, { value: 'median', label: 'Median' }],
+      value: state.getExpressionTransform?.()?.target.rule ?? 'fixed',
+      onChange: next => { void dispatchFromControl('expression.transform.set', { target: next }, { failure: 'Could not change the total cells are normalized to', category: 'data' }); },
+    });
+    target.root.dataset.computeTarget = '';
+    const targetInfo = createInfoTip({ tip: 'compute-normalized-to', label: 'About Normalized to' });
+    const targetNow = document.createElement('p');
+    targetNow.className = 'info-tip-now compute-target-now';
+    targetNow.dataset.infoTipLive = '';
+    targetInfo.popover.querySelector('.info-tip-header')?.after(targetNow);
+    // A labelled control as the form's own segmented options are: its label and (i) on one line, the control under it.
+    const targetRow = document.createElement('div');
+    targetRow.className = 'control-block compute-target';
+    const targetLabelRow = document.createElement('div');
+    targetLabelRow.className = 'field-label-row';
+    const targetLabel = document.createElement('span');
+    targetLabel.className = 'field-label';
+    targetLabel.textContent = 'Normalized to';
+    targetLabelRow.append(targetLabel, targetInfo.button);
+    targetRow.append(targetLabelRow, target.root);
+    targetRow.hidden = true;
+    /** The seat as the session's target stands, with what its (i) says of it now. */
+    function showTarget() {
+      const transform = state.getExpressionTransform?.() ?? null;
+      if (transform === null) return;
+      target.setValue(transform.target.rule);
+      const lines = [];
+      if (transform.target.rule === 'median') {
+        lines.push(`The median now: ${targetSumWords(transform.target.sum)} counts, over ${formatCountOf(/** @type {number} */ (transform.target.cells), 'cell')}.`);
+        if ((state.medianCellsNow?.() ?? 0) > /** @type {number} */ (transform.target.cells)) lines.push(`Retake it over more cells in ${placePath(PLACES.dataMapping, PLACES.expressionValues)}.`);
+      }
+      if (!transform.normalize) lines.push(`The values shown are not normalized now (${placePath(PLACES.dataMapping, PLACES.expressionValues)} › Normalize is off); Compute normalizes to this target all the same.`);
+      targetNow.textContent = lines.join(' ');
+      targetNow.hidden = lines.length === 0;
     }
     const formSlot = document.createElement('div');
     const status = createStatusLine({ text: '' });
@@ -244,7 +525,7 @@ export function createFamilyRow({ family, compute, actions, state, computed, get
     const actionsRow = document.createElement('div');
     actionsRow.className = 'compute-actions';
     actionsRow.append(run, cancel);
-    root.append(formSlot, statusRow, info.popover, actionsRow);
+    root.append(targetRow, targetInfo.popover, formSlot, statusRow, info.popover, actionsRow);
     container.append(root);
 
     const ownRun = () => compute.queue.state().runs.find(each => each.family === family.id) ?? null;
@@ -300,24 +581,43 @@ export function createFamilyRow({ family, compute, actions, state, computed, get
     }
 
     /** Ask what a run of the form as it stands would read and cost, and say it, once the form rests. */
-    const refreshPrice = debounce(async () => {
+    const priceSoon = debounce(async () => {
         pricing?.abort();
         if (!inSight || state.getMappingCandidates?.() === null) return;
         const asked = new AbortController();
         pricing = asked;
-        const of = method;
+        const of = formOf;
+        // A price of another form than the one shown (the method changed meanwhile) says nothing; the unmount
+        // aborts `asked`.
+        const stale = () => asked.signal.aborted || of !== formOf;
         try {
-          const price = await compute.priceRun(of.action, draftOf(of), { signal: asked.signal });
-          if (asked.signal.aborted || of !== method) return;
+          const record = draftOf(of);
+          const price = await compute.priceRun(of.action, record, { signal: asked.signal });
+          if (stale()) return;
+          const resolvedBefore = lastPrice === null || lastPrice.method !== of ? null : JSON.stringify(lastPrice.price.resolved);
+          lastPrice = { method: of, record: JSON.stringify(record), price };
+          // The selects' Automatic say what this price resolved them to.
+          if (JSON.stringify(price.resolved) !== resolvedBefore) refreshContext();
+          targetRow.hidden = price.resolved?.target_sum === undefined;
           setControlAvailability(run, null);
           if (showStatus()) return;
           const limit = price.limit === null ? null
             : price.smaller === null ? price.limit.words
               : `${price.limit.words} ${formatCountOf(price.smaller.cells, 'cell')} would fit: ${about(price.smaller.ms)}.`;
-          say(priceLine(price), limit === null ? 'muted' : 'warning', limit, priceRows(price));
+          const normalizedTo = state.getExpressionTransform?.()?.target ?? { rule: 'fixed', sum: price.resolved?.target_sum, cells: null };
+          say(priceLine(price), limit === null ? 'muted' : 'warning', limit, priceRows(price, { holdsCounts: matrix => matrixRead(state, matrix)?.counts ?? null, target: normalizedTo }));
         } catch (error) {
-          if (asked.signal.aborted || isCancellation(error)) return;
+          if (stale() || isCancellation(error)) return;
+          // Nothing of an earlier price stands for this form: not its line, its steps, what its Automatic resolved to,
+          // nor its Normalized to.
+          const pricedBefore = lastPrice !== null;
+          lastPrice = null;
+          targetRow.hidden = true;
+          if (pricedBefore) refreshContext();
           if (!(error instanceof ActionRefused)) {
+            // A price that failed is no refusal: Run stays, and its own run says what fails then.
+            setControlAvailability(run, null);
+            if (!showStatus()) say(UNPRICED_LINE, 'warning', error.message, []);
             reportActionFailure(error, { category: 'analysis' });
             return;
           }
@@ -326,33 +626,44 @@ export function createFamilyRow({ family, compute, actions, state, computed, get
           if (!showStatus()) say(REFUSED_LINE, 'warning', error.message, []);
         }
     }, PRICE_AFTER_MS);
+    const refreshPrice = whileMounted(() => priceSoon());
 
-    function showForm() {
+    /** Draw the form of `next`, the row's method from now on, its options the draft kept for it. */
+    function showForm(next) {
       form?.destroy();
+      // The price of the form before answers nothing now.
+      pricing?.abort();
+      method = next;
+      formOf = next;
       lastWord = null;
+      lastPrice = null;
+      targetRow.hidden = true;
       form = renderOptionsForm({
-        schema: method.options,
-        value: draftOf(method),
+        schema: next.options,
+        value: draftOf(next),
         context,
         onChange: record => {
-          drafts.set(method.id, record);
+          drafts.set(next.id, record);
           lastWord = null;
           refreshPrice();
         },
       });
       formSlot.replaceChildren(form.root);
-      run.setAttribute('aria-label', `Run ${method.title}`);
-      run.dataset.tip = methodTipKey(method.id);
+      if (methodSelect !== null) methodSelect.value = next.id;
+      run.setAttribute('aria-label', `Run ${next.title}`);
+      run.dataset.tip = methodTipKey(next.id);
       refreshPrice();
     }
 
     run.addEventListener('click', () => {
-      const of = method;
+      const of = formOf;
       lastWord = null;
       // The dispatch ends when the result has landed, minutes from now: nothing here waits for it.
       actions.dispatch(of.action, { ...draftOf(of) }).then(() => refreshPrice(), error => {
         if (isQuietFailure(error)) return;
-        if (error instanceof ActionRefused) {
+        // A refusal is this row's last word while it stands; once the panel took it down, it is said where every
+        // control's refusal is.
+        if (error instanceof ActionRefused && !abort.signal.aborted) {
           lastWord = { line: REFUSED_LINE, sentence: error.message };
           showStatus();
         } else {
@@ -373,10 +684,24 @@ export function createFamilyRow({ family, compute, actions, state, computed, get
       }),
       // What a run would read changes with what is computed (a graph now exists) and with the data mapping.
       computed.subscribe(() => {
-        form?.setContext(context);
+        refreshContext();
         refreshPrice();
       }),
     ];
+    // Both seats of the target follow every change of it (this one, Data mapping's, a restore, Undo), and the
+    // price follows the total it normalizes to.
+    const stopExpression = state.on?.('expression:changed', () => {
+      showTarget();
+      refreshPrice();
+    }) ?? (() => {});
+    stops.push(stopExpression);
+    // The catalog says more of the data (whether each matrix holds counts, once its completion reads their values):
+    // what Automatic reads and what is ruled out follow it, as the run's plan does (`candidates.js` `matrixRead`).
+    stops.push(state.on?.('mapping:choices-changed', () => {
+      refreshContext();
+      refreshPrice();
+    }) ?? (() => {}));
+    showTarget();
 
     // The history of the dataset shown exists from its first step on: followed from when the row is next in sight.
     let followed = null;
@@ -391,19 +716,28 @@ export function createFamilyRow({ family, compute, actions, state, computed, get
       });
     };
     follow();
-    showForm();
+    showForm(method);
+    /** Show `id`'s form and put the keyboard on its Run. */
+    function choose(id) {
+      const next = family.methods.find(each => each.id === id);
+      if (next === undefined) throw new RangeError(`${family.title} has no method ${id}.`);
+      if (next !== formOf) showForm(next);
+      run.focus({ preventScroll: false });
+    }
     mounted = {
+      choose,
       shown(visible) {
         inSight = visible;
         if (visible) {
           follow();
-          form?.setContext(context);
+          refreshContext();
+          showTarget();
           refreshPrice();
         }
       },
       unmount() {
         abort.abort();
-        refreshPrice.cancel();
+        priceSoon.cancel();
         pricing?.abort();
         for (const stop of stops) stop();
         unfollow();
@@ -417,7 +751,26 @@ export function createFamilyRow({ family, compute, actions, state, computed, get
   }
 
   return {
-    mount,
+    mount(container) {
+      mountRow(container);
+      if (asked !== null) {
+        const id = asked;
+        asked = null;
+        mounted.choose(id);
+      }
+    },
+    /**
+     * Show the method `methodId`'s form and focus its Run, now when the row
+     * is open, else when it opens: page chrome, as choosing it in the
+     * Method select is (the empty view's Compute one asks for UMAP).
+     *
+     * @param {string} methodId
+     */
+    focusMethod(methodId) {
+      if (!family.methods.some(each => each.id === methodId)) throw new RangeError(`${family.title} has no method ${methodId}.`);
+      if (mounted === null) asked = methodId;
+      else mounted.choose(methodId);
+    },
     shown: inSight => mounted?.shown(inSight),
     unmount() {
       mounted?.unmount();

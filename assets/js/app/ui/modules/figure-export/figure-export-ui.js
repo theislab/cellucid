@@ -8,7 +8,7 @@
  */
 
 import { figureAutoTitle, gridPanelsDifferInField } from './utils/figure-title.js';
-import { setControlAvailability } from '../../core/control-availability.js';
+import { setControlAvailability } from '../../../utils/control-availability.js';
 import { createElement, clearElement } from '../../../utils/dom-utils.js';
 import { createButton, createDecimalInput, createDisclosure, createGroup, createInfoTip, createStatusLine, readDecimalInput, writeDecimalInput } from '../../components/controls.js';
 import { formatCount, formatCountOf } from '../../../../utils/format-units.js';
@@ -27,10 +27,10 @@ import {
   figureSizeText,
   figureWidthPxOf,
   formatMm,
-} from './utils/figure-size.js';
+} from '../../../exports/figure/figure-size.js';
 import { highlightLegendEntry } from './utils/highlight-legend.js';
 import { buildSelectionBadge, drawCanvasSelectionBadge } from './utils/selection-badge.js';
-import { buildRenderModeFidelityWarnings } from './utils/render-mode.js';
+import { buildRenderModeFidelityWarnings } from '../../../exports/figure/render-mode.js';
 import { reducePointsByDensity } from './utils/density-reducer.js';
 import {
   matchesLodMembershipPresentation,
@@ -41,7 +41,7 @@ import { drawCanvasLegend } from './components/legend-builder.js';
 import { computeSourceAxisBounds, drawCanvasAxes, figureViewHasAxes } from './components/axes-builder.js';
 import { drawCanvasCentroidOverlay } from './components/centroid-overlay.js';
 import { drawCanvasVectorFieldOf, vectorFieldLegendKey } from './components/vector-field-figure.js';
-import { readShownVectorFieldOverlay } from './utils/overlay-fidelity.js';
+import { readShownVectorFieldOverlay } from '../../../exports/figure/overlay-fidelity.js';
 import { createPlotPlacement, figureSourceAspect } from './utils/plot-fit.js';
 import { createViewportPointDiameter } from './utils/point-size.js';
 import { drawCanvasOrientationIndicator } from './components/orientation-indicator.js';
@@ -54,8 +54,8 @@ import {
   figureDrawsBackdropLook,
   peekBackdropLookPreview,
 } from './components/backdrop-look-export.js';
-import { applyColorblindSimulationToImageData } from './utils/colorblindness.js';
-import { assertCropRect01 } from './utils/crop.js';
+import { applyColorblindSimulationToImageData } from '../../../exports/figure/colorblindness.js';
+import { assertCropRect01 } from '../../../exports/figure/crop.js';
 import { panelShapeAgainstCells } from './utils/cells-frame.js';
 import {
   assertFigureExportSessionSettings,
@@ -68,7 +68,7 @@ import {
   FIGURE_EXPORT_SETTING_RANGES,
   FIGURE_EXPORT_SIZE_PRESETS,
   trackCommittedNumber,
-} from './utils/session-settings.js';
+} from '../../../exports/figure/session-settings.js';
 import { getActions } from '../../../actions/index.js';
 import { ActionRefused } from '../../../actions/dispatcher.js';
 import { hexOfRgb01, isHexColor } from '../../../../utils/hex-color.js';
@@ -77,14 +77,14 @@ import {
   buildViewerBackgroundFidelityWarnings,
   readActiveReferenceGridAppearance,
   VIEWER_BACKGROUND_LABELS,
-} from './utils/viewer-background.js';
+} from '../../../exports/figure/viewer-background.js';
 import {
   buildOverlayFidelityWarnings,
-} from './utils/overlay-fidelity.js';
+} from '../../../exports/figure/overlay-fidelity.js';
 import { assertCameraState } from '../../../../rendering/camera-state-contract.js';
 import { cancel, onAbort } from '../../../../utils/abort.js';
 import { promiseWithResolvers } from '../../../../utils/promise-resolvers.js';
-import { openADatasetTo } from '../../no-dataset.js';
+import { positionsRefusal, positionsUnavailableReason, requirePositions } from '../../../dataset/positions-availability.js';
 import { debounce } from '../../../../utils/debounce.js';
 
 const PREVIEW_PRESENTATION_SETTLE_MS = 120;
@@ -250,7 +250,7 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
   }
   // Generic UI control snapshotting skips this subtree: a session records the
   // panel's settings through exportSessionSettings()/importSessionSettings()
-  // (utils/session-settings.js), exactly and without derived values.
+  // (app/exports/figure/session-settings.js), exactly and without derived values.
   container.setAttribute('data-state-serializer-skip', 'true');
 
   if (container.__cellucidCleanup !== undefined) {
@@ -315,7 +315,7 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
   };
   container.__cellucidCleanup = destroy;
 
-  // The figure's width as a journal prints it (`utils/figure-size.js`): the
+  // The figure's width as a journal prints it (`app/exports/figure/figure-size.js`): the
   // figure fills it at its own height, and its text keeps its point sizes.
   const presets = FIGURE_EXPORT_SIZE_PRESETS.map(value => ({
     value,
@@ -908,7 +908,8 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
 
   listen(previewModeSelect, 'change', schedulePreviewDraw);
 
-  // Redraw preview on option changes (no sample rebuild).
+  // Redraw preview on option changes (no sample rebuild): every control the
+  // preview reads, so it never shows a figure other than the file's.
   const previewInputs = [
     widthInput,
     titleInput,
@@ -916,6 +917,7 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
     yLabelInput,
     includeAxesCheckbox,
     includeLegendCheckbox,
+    referenceGridCheckbox,
     legendPosSelect,
     backgroundSelect,
     backgroundColorInput,
@@ -1062,7 +1064,7 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
   listen(shapeNoteFitBtn, 'click', fitFrameToCells);
 
   // ---------------------------------------------------------------------------
-  // The figure's width (millimetres) and its text (points): `utils/figure-size.js`
+  // The figure's width (millimetres) and its text (points): `app/exports/figure/figure-size.js`
   // ---------------------------------------------------------------------------
 
   /** The width box's millimetres, or null while it holds no width (said on Export). */
@@ -1342,15 +1344,19 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
 
   // The point size is the viewer's renderState pointSize (WYSIWYG).
 
-  // A figure of no cells is empty, so Export follows the runtime's cells as
-  // well as the export in flight.
+  // A figure of no cells, or of cells no view places, is empty, so Export
+  // follows the live view's positions (`ui-coordinator.js`
+  // `publishPositions`; until then there are no cells) as well as the export
+  // in flight.
   let exportBusy = false;
-  let cellsPresent = false;
+  /** @type {import('../../../dataset/positions-availability.js').Positions} */
+  let livePositions = 'no-dataset';
 
   function syncExportAvailability() {
     // While an export runs the button stops it: there is always a way out.
-    exportBtn.disabled = !exportBusy && !cellsPresent;
-    exportBtn.title = cellsPresent ? '' : openADatasetTo('export a figure');
+    const reason = positionsUnavailableReason(livePositions, 'export a figure');
+    exportBtn.disabled = !exportBusy && reason !== null;
+    exportBtn.title = reason ?? '';
   }
 
   function setBusy(busy) {
@@ -1360,14 +1366,13 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
   }
 
   /**
-   * @param {boolean} present
+   * Where the live view's positions stand (`ui-coordinator.js` `publishPositions`).
+   * @param {import('../../../dataset/positions-availability.js').Positions} next
    */
-  function setCellsPresent(present) {
-    if (typeof present !== 'boolean') {
-      throw new TypeError('Figure-export cell presence must be one boolean.');
-    }
+  function setPositions(next) {
+    requirePositions(next);
     if (cleanupComplete) return;
-    cellsPresent = present;
+    livePositions = next;
     syncExportAvailability();
   }
   syncExportAvailability();
@@ -3197,6 +3202,8 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
 
   // An agent's, a notebook's or a replay's export (`figure.export`): the Download button's, with the settings as they are.
   cleanupFns.push(getActions().provide('figure.export', async (params, { signal }) => {
+    const refusal = positionsRefusal(livePositions, 'export a figure');
+    if (refusal !== null) throw new ActionRefused(refusal, { code: 'unavailable', type: 'figure.export' });
     if (exportInFlight) {
       throw new ActionRefused('A figure export is running already; wait for it to finish.', { code: 'busy', type: 'figure.export' });
     }
@@ -3493,9 +3500,9 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
 
   /**
    * Every figure-export setting as one plain JSON object
-   * (`utils/session-settings.js`).
+   * (`app/exports/figure/session-settings.js`).
    *
-   * @returns {import('./utils/session-settings.js').FigureExportSessionSettings}
+   * @returns {import('../../../exports/figure/session-settings.js').FigureExportSessionSettings}
    */
   function exportSessionSettings() {
     const settings = {
@@ -3760,5 +3767,5 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
   }
   for (const type of ['input', 'change', 'click', 'pointerup', 'keyup']) listen(container, type, observeSettings);
 
-  return { setCellsPresent, destroy, exportSessionSettings, importSessionSettings, renderExportPicture };
+  return { setPositions, destroy, exportSessionSettings, importSessionSettings, renderExportPicture };
 }

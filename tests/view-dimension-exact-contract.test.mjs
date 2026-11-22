@@ -25,6 +25,7 @@ import { cancellationKind, isCancellation } from '../assets/js/utils/abort.js';
 import { getNotificationCenter } from '../assets/js/app/notification-center.js';
 import { stillFieldText } from '../assets/js/app/unplaced-cells-notice.js';
 import { PARTICLE_RENDER_VS, VELOCITY_STILL_SPEED } from '../assets/js/rendering/overlays/velocity/velocity-shaders.js';
+import { sceneOf } from './helpers/scene.mjs';
 
 function createDeferred() {
   let reject;
@@ -109,6 +110,11 @@ function createLayoutManagerStub({
       return ref.key;
     },
     setViewLayout(viewId, layoutKey) {
+      // The live view may show no layout (a dataset with no embedding on).
+      if (layoutKey === null) {
+        viewLayouts.set(viewId, null);
+        return;
+      }
       publish(viewId, dimensionOf(layoutKey));
       viewLayouts.set(viewId, layoutKey);
     },
@@ -333,6 +339,58 @@ test('a view\'s dimension is derived from the representation it shows', () => {
   );
 });
 
+test('a live view with no layout takes its first one, and leaving the last takes it back to none', async () => {
+  const first = Float32Array.from([-0.5, -0.5, 0.5, 0.5]);
+  const { calls, context, manager, state } = createDimensionState({ positionsResult: first });
+  // Cells open with no embedding on: no layout, no dimension, no positions.
+  manager.viewLayouts.set('live', null);
+  state.positionsArray = null;
+  state.positionsDimension = null;
+  const viewerCalls = [];
+  state.viewer.updatePositions = (positions, dimensionLevel, layoutKey) => viewerCalls.push(['updatePositions', positions, dimensionLevel, layoutKey]);
+  state.viewer.clearPositions = () => viewerCalls.push(['clearPositions']);
+  state.clearCentroids = () => viewerCalls.push(['clearCentroids']);
+  assert.equal(state.getViewDimensionLevel('live'), null);
+  assert.equal(state.getDimensionLevel(), null);
+
+  await state.setViewRepresentation('live', '2d', { followsDefault: true });
+  // The viewer is told which layout these first positions belong to.
+  assert.deepEqual(viewerCalls, [['updatePositions', first, 2, '2d']]);
+  assert.equal(state.positionsArray, first);
+  assert.equal(state.getViewDimensionLevel('live'), 2);
+  assert.deepEqual(calls.notifications.at(-1), { viewId: 'live', layoutKey: '2d', dimension: 2, previousLayoutKey: null });
+
+  viewerCalls.length = 0;
+  await state.clearViewRepresentation('live');
+  assert.deepEqual(viewerCalls, [['clearPositions'], ['clearCentroids']]);
+  assert.equal(manager.getViewLayout('live'), null);
+  assert.equal(state.positionsArray, null);
+  assert.equal(state.getViewDimensionLevel('live'), null);
+  assert.equal(context.followsDefault, true);
+  assert.deepEqual(calls.notifications.at(-1), { viewId: 'live', layoutKey: null, dimension: null, previousLayoutKey: '2d' });
+  // Only the live view can show no layout.
+  await assert.rejects(state.clearViewRepresentation('snapshot-1'), /Only the live view/);
+});
+
+test('a first layout that fails to publish leaves the live view with none', async () => {
+  const { calls, manager, state } = createDimensionState({
+    positionsResult: Float32Array.from([-0.5, -0.5, 0.5, 0.5]),
+    viewerDimensionError: null,
+  });
+  manager.viewLayouts.set('live', null);
+  state.positionsArray = null;
+  state.positionsDimension = null;
+  const viewerCalls = [];
+  state.viewer.updatePositions = (positions, dimensionLevel, layoutKey) => viewerCalls.push(['updatePositions', dimensionLevel, layoutKey]);
+  state.viewer.clearPositions = () => viewerCalls.push(['clearPositions']);
+  state.viewer.setViewEmbedding = () => { throw new Error('the viewer refused the embedding'); };
+  await assert.rejects(state.setViewRepresentation('live', '2d', { followsDefault: true }), /the viewer refused the embedding/);
+  assert.deepEqual(viewerCalls, [['updatePositions', 2, '2d'], ['clearPositions']]);
+  assert.equal(manager.getViewLayout('live'), null);
+  assert.equal(state.positionsArray, null);
+  assert.equal(calls.notifications.length, 0);
+});
+
 test('representation rejection is explicit and atomic before any publication', async () => {
   const loadError = new Error('coordinate load failed');
   const { calls, context, manager, state } = createDimensionState({
@@ -550,7 +608,7 @@ test('real DataState rejects deferred coordinates after dataset-owner replacemen
     -1, -1,
     1, 1,
   ]);
-  state.initScene(priorPositions, { fields: [] });
+  state.initScene(sceneOf(state, priorPositions), { fields: [] });
 
   const representationChange = state.showDefaultRepresentation('live', 3);
   const replacementManager = createDimensionManager();
@@ -559,7 +617,7 @@ test('real DataState rejects deferred coordinates after dataset-owner replacemen
     0.25, 0.25,
   ]);
   state.setDimensionManager(replacementManager);
-  state.initScene(replacementPositions, { fields: [] });
+  state.initScene(sceneOf(state, replacementPositions), { fields: [] });
 
   deferredPositions.resolve(Float32Array.from([
     -2, -2, -2,
@@ -591,7 +649,7 @@ test('real DataState rejects deferred coordinates after terminal viewer disposal
     labelLayer: null,
   });
   state.setDimensionManager(manager);
-  state.initScene(new Float32Array(4), { fields: [] });
+  state.initScene(sceneOf(state, new Float32Array(4)), { fields: [] });
 
   const representationChange = state.showDefaultRepresentation('live', 3);
   runtime.dispose();
@@ -614,7 +672,7 @@ test('real DataState rejects deferred vectors after manager and dataset replacem
     labelLayer: null,
   });
   state.setDimensionManager(dimensionManager);
-  state.initScene(new Float32Array(4), { fields: [] });
+  state.initScene(sceneOf(state, new Float32Array(4)), { fields: [] });
 
   const deferredField = createDeferred();
   const disposed = [];
@@ -658,7 +716,7 @@ test('real DataState rejects deferred vectors after manager and dataset replacem
     { silent: true },
   );
 
-  state.initScene(new Float32Array(4), { fields: [] });
+  state.initScene(sceneOf(state, new Float32Array(4)), { fields: [] });
   state.setVectorFieldManager(replacementVectorManager);
   deferredField.resolve(Float32Array.from([
     1, 0,
@@ -681,7 +739,7 @@ test('a vector field is refused for a representation it is not bound to', async 
   const runtime = createRuntimeViewer();
   const state = createDataState({ viewer: runtime.viewer, labelLayer: null });
   state.setDimensionManager(createDimensionManager());
-  state.initScene(new Float32Array(4), { fields: [] });
+  state.initScene(sceneOf(state, new Float32Array(4)), { fields: [] });
   state.setVectorFieldManager({
     getAvailableFields: () => [{
       id: 'velocity',
@@ -728,7 +786,7 @@ function vectorNoticeScene(t, loadField) {
   const runtime = createRuntimeViewer();
   const state = createDataState({ viewer: runtime.viewer, labelLayer: null });
   state.setDimensionManager(createDimensionManager());
-  state.initScene(new Float32Array(4), { fields: [] });
+  state.initScene(sceneOf(state, new Float32Array(4)), { fields: [] });
   state.setVectorFieldManager({
     getAvailableFields: () => [{ id: 'velocity', label: 'velocity' }],
     getDefaultFieldId: () => 'velocity',

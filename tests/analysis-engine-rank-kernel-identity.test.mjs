@@ -14,12 +14,10 @@ import {
   computeRanks,
   DistinctValueIndex,
   MAX_TABULATED_DISTINCT_VALUES,
-  medianInPlace,
   mannWhitneyPValue,
   mannWhitneyU,
   sampleMoments,
   selectSorted,
-  welchTTest,
   welchTTestFromMoments,
   mean,
   variance
@@ -35,6 +33,7 @@ import {
 } from '../assets/js/app/analysis/stats/statistical-tests.js';
 import { computeStats as numberUtilsComputeStats } from '../assets/js/app/analysis/shared/number-utils.js';
 import { MultiVariableAnalysis } from '../assets/js/app/analysis/stats/multi-variable-analysis.js';
+import { exp, log2, pow } from '../assets/js/numerics/det-math.js';
 
 // ---------------------------------------------------------------------------
 // Deterministic generators
@@ -317,9 +316,9 @@ test('sample moments equal the two-pass definition and drive Welch unchanged', (
       referenceA.mean, referenceA.variance, n1,
       referenceMoments(group2).mean, referenceMoments(group2).variance, n2
     );
-    // welchTTest subtracts the means less one pivot (the first value): the
+    // The Welch test subtracts the means less one pivot (the first value): the
     // definition's numbers to their last bits.
-    const actual = welchTTest(group1, group2);
+    const actual = tTest(group1, group2);
     assertRelative(actual.statistic, expected.statistic, 1e-12, `trial ${trial} welch statistic`, 1);
     assertRelative(actual.df, expected.df, 1e-12, `trial ${trial} welch df`);
     assertRelative(actual.pValue, expected.pValue, 1e-9, `trial ${trial} welch p`);
@@ -469,7 +468,7 @@ test('differential expression reports the same numbers through the operation han
       assert.ok(
         Object.is(
           result.log2FoldChange,
-          Math.log2((referenceA.mean + 0.01) / (referenceB.mean + 0.01))
+          log2((referenceA.mean + 0.01) / (referenceB.mean + 0.01))
         ),
         `trial ${trial} log2FC`
       );
@@ -563,27 +562,6 @@ test('numeric array validation still rejects every non-numeric container', () =>
   assert.equal(typeof tTest(new Float32Array([1, 2, 3]), [4, 5, 6]).pValue, 'number');
   assert.equal(typeof tTest(new Int16Array([1, 2, 3]), [4, 5, 6]).pValue, 'number');
   assert.equal(typeof tTest([1, 2, 3], [4, 5, 6]).pValue, 'number');
-});
-
-test('medianInPlace equals the median of the comparator-sorted sample', () => {
-  const random = mulberry32(77);
-  for (let trial = 0; trial < 3000; trial++) {
-    const count = 1 + Math.floor(random() * 80);
-    const values = new Float64Array(count + 5);
-    for (let i = 0; i < count; i++) {
-      // Few levels, so ties — the case selection must not miscount — dominate.
-      values[i] = trial % 3 === 0
-        ? Math.floor(random() * 4)
-        : (random() - 0.3) * 1e3;
-    }
-    const sorted = Array.from(values.subarray(0, count)).sort((a, b) => a - b);
-    const middle = Math.floor(count / 2);
-    const expected = count % 2 === 0
-      ? (sorted[middle - 1] + sorted[middle]) / 2
-      : sorted[middle];
-    assert.ok(Object.is(medianInPlace(values, count), expected), `trial ${trial}`);
-  }
-  assert.ok(Number.isNaN(medianInPlace(new Float64Array(3), 0)));
 });
 
 test('DistinctValueIndex numbers values exactly as SameValueZero keys would', () => {
@@ -697,7 +675,7 @@ test('density curves weighted by distinct values match the per-value kernel sum'
     let sum = 0;
     for (const d of values) {
       const u = (xi - d) / h;
-      sum += Math.exp(-0.5 * u * u) / Math.sqrt(2 * Math.PI);
+      sum += exp(-0.5 * u * u) / Math.sqrt(2 * Math.PI);
     }
     return sum / (values.length * h);
   });
@@ -712,8 +690,8 @@ test('density curves weighted by distinct values match the per-value kernel sum'
     );
     const n = values.length;
     const meanValue = values.reduce((a, b) => a + b, 0) / n;
-    const sd = Math.sqrt(values.reduce((a, b) => a + (b - meanValue) ** 2, 0) / n);
-    const h = 1.06 * sd * Math.pow(n, -0.2);
+    const sd = Math.sqrt(values.reduce((a, b) => a + (b - meanValue) * (b - meanValue), 0) / n);
+    const h = 1.06 * sd * pow(n, -0.2);
     const expected = referenceDensity(values, trace.x, h);
     for (let i = 0; i < expected.length; i++) {
       if (exact) {

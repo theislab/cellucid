@@ -560,31 +560,6 @@ function cameraSplines(keyframes, times, easing, periodic) {
 // ---------------------------------------------------------------------------
 
 /**
- * Interpolate a camera state across the full keyframe path.
- *
- * @param {import('./keyframe-store.js').Keyframe[]} keyframes
- * @param {number}  globalT   0 = start, 1 = end.
- * @param {Object}  options
- * @param {string}  options.positionMethod   'catmull-rom' | 'linear' | 'bezier'
- * @param {string}  options.rotationMethod   'slerp' | 'linear'
- * @param {string}  options.easing           'linear' | 'ease-in-out' | 'ease-in' | 'ease-out'
- * @returns {Object|null}  Camera state object for viewer.setCameraState(), or null.
- */
-export function interpolateCameraState(keyframes, globalT, options) {
-  assertKeyframes(keyframes);
-  if (keyframes.length === 0) return null;
-  if (!Number.isFinite(globalT) || globalT < 0 || globalT > 1) {
-    throw new RangeError(
-      `Camera path progress must be a finite number from 0 through 1; received ${String(globalT)}.`
-    );
-  }
-  return interpolatePlannedCameraState(
-    createCameraPathPlan(keyframes, options),
-    globalT
-  );
-}
-
-/**
  * Interpolate along an already-validated plan.
  *
  * Only the progress is checked here, because it is the one input a frame loop

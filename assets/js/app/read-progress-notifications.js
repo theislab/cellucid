@@ -30,7 +30,7 @@
  * @module app/read-progress-notifications
  */
 
-import { getNotificationCenter } from './notification-center.js';
+import { notices } from '../utils/notices.js';
 import { isJobRead } from './jobs/cancellable-job.js';
 import { GROWTH_READ_REASON, getReadActivityLog } from '../data/read-activity-log.js';
 import { getOpeningProgress } from '../data/opening-progress.js';
@@ -109,12 +109,12 @@ function describeReads(reads) {
 /**
  * Show the reads nothing else shows as one progress notification.
  *
- * @param {{log?: Object, notifications?: Object, opening?: Object}} [options]
+ * @param {{log?: Object, notifications?: import('../utils/notices.js').NoticeCards, opening?: Object}} [options]
  * @returns {() => void} Stop showing them
  */
 export function showReadProgress({
   log = getReadActivityLog(),
-  notifications = getNotificationCenter(),
+  notifications = notices,
   opening = getOpeningProgress(),
 } = {}) {
   /** @type {Map<number, Object>} The reads shown, running, by activity id */

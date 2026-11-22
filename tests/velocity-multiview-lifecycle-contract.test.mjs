@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { planLinearTexture } from '../assets/js/rendering/linear-texture.js';
 
@@ -11,17 +10,14 @@ import {
   buildOverlayContext,
 } from '../assets/js/rendering/overlays/overlay-context.js';
 import {
-  getNotificationCenter,
-} from '../assets/js/app/notification-center.js';
-import {
   PARTICLE_UPDATE_VS,
   TRAIL_FADE_FS,
 } from '../assets/js/rendering/overlays/velocity/velocity-shaders.js';
-
-const viewerSource = readFileSync(
-  new URL('../assets/js/rendering/viewer.js', import.meta.url),
-  'utf8',
-);
+import { residentDerivedTextureBytes } from './helpers/velocity-overlay.mjs';
+import { drawUniforms } from './helpers/fake-webgl2.mjs';
+import { glslFloatDeclaration } from './helpers/glsl-scalar.mjs';
+import { recordNotices } from './helpers/recorded-notices.mjs';
+import { viewerInNode } from './helpers/viewer-in-node.mjs';
 
 test('velocity constructor and config preserve the exact min/max point-size invariant transactionally', () => {
   assert.throws(
@@ -183,19 +179,17 @@ test('velocity disposal retains failed handles and only publishes disposed after
 });
 
 test('velocity disposal retries notification ownership without deleting detached textures twice', t => {
-  const notifications = getNotificationCenter();
-  const originalDismiss = notifications.dismiss;
+  // The page's notice cards, answering a dismissal that fails once.
   let failDismissOnce = true;
-  notifications.dismiss = id => {
-    assert.equal(id, 'spawn-loading');
-    if (failDismissOnce) {
-      failDismissOnce = false;
-      throw new Error('synthetic disposal notification failure');
-    }
-    return true;
-  };
-  t.after(() => {
-    notifications.dismiss = originalDismiss;
+  recordNotices({
+    dismiss: id => {
+      assert.equal(id, 'spawn-loading');
+      if (failDismissOnce) {
+        failDismissOnce = false;
+        throw new Error('synthetic disposal notification failure');
+      }
+      return true;
+    },
   });
 
   const spawnTexture = { id: 'spawn' };
@@ -295,17 +289,108 @@ test('velocity disposal detaches vector texture descriptors into the retry queue
   assert.equal(deleteAttempts, 2);
 });
 
-test('steady velocity flow performs no synchronous WebGL state queries', () => {
-  const source = VelocityOverlay.prototype._renderFlow.toString();
-  assert.doesNotMatch(
-    source,
-    /getParameter|readPixels|clientWaitSync/,
-  );
-  assert.doesNotMatch(source, /for \(const restore|=>\s*gl\./);
-  assert.doesNotMatch(
-    buildOverlayContext.toString(),
-    /Array\.from|const matrixKeys = \[/,
-  );
+/** Float render targets, for the trails (`antialias-setting-contract`'s set). */
+const FLOAT_TARGET_EXTENSIONS = ['EXT_color_buffer_float', 'OES_texture_float_linear', 'EXT_float_blend'];
+
+/**
+ * The real viewer (`helpers/viewer-in-node.mjs`) with the vector field shown
+ * and its particles flowing, frames at `hz`.
+ */
+async function flowingVelocity(t, hz = 60) {
+  const harness = await viewerInNode(t, { extensions: FLOAT_TARGET_EXTENSIONS });
+  const { viewer } = harness;
+  const cells = 500;
+  harness.publishCells(cells, 3);
+  viewer.setVectorFieldData('velocity', 'X_umap', {
+    cellCount: cells, components: 3, maxMagnitude: 0.02, vectors: new Float32Array(cells * 3).fill(0.01),
+  });
+  viewer.setActiveVectorField('velocity');
+  viewer.setVectorFieldOverlayEnabled(true);
+  viewer.start();
+  for (let frame = 0; frame < 40; frame++) {
+    harness.frame(1000 / hz);
+    await harness.tasks();
+  }
+  assert.equal(viewer.getFrameScheduleState().animationCause, 'overlay-flow', 'the particles flow');
+  return harness;
+}
+
+test('a steady flowing frame reads nothing back from the GPU and makes no array in the overlays', async t => {
+  const harness = await flowingVelocity(t);
+  const from = harness.context.calls.length;
+  const made = harness.framesMake(10);
+  // A fence polled with no wait (`gl-utils.js` `fenceHasPassed`, the frame
+  // pacing's) waits for nothing; every other read back makes the page wait
+  // for the GPU.
+  const asked = harness.context.calls.slice(from)
+    .filter(([name, , , timeout]) => /^(getParameter|getError|readPixels|getBufferSubData)$/.test(name) || (name === 'clientWaitSync' && timeout !== 0))
+    .map(([name]) => name);
+  assert.deepEqual(asked, [], `no read back from the GPU in a steady frame: ${asked}`);
+  const inOverlays = Object.values(made).flatMap(sites => Object.keys(sites)).filter(site => site.startsWith('rendering/overlays/'));
+  assert.deepEqual(inOverlays, [], 'the overlays make no array while they flow');
+});
+
+test('velocity simulation and complete trail aging keep their per-second rates at any frame rate', async t => {
+  // What a second of flow does, from the uniforms each frame is drawn with:
+  // a particle's survival at the slowest and the fastest speed (the shader's
+  // own drop chance, evaluated; between them it mixes the two per-frame
+  // chances, with no power per particle), how much of its old velocity it
+  // keeps, and how much of a trail is left.
+  const perSecond = {};
+  for (const hz of [30, 60, 144]) {
+    const harness = await flowingVelocity(t, hz);
+    const from = harness.context.calls.length;
+    harness.frame(1000 / hz);
+    const values = new Map();
+    for (const draw of drawUniforms(harness.context, from)) for (const [name, value] of draw.values) values.set(name, value[0]);
+    const survival = speedNorm => (1 - glslFloatDeclaration(PARTICLE_UPDATE_VS, 'dropChance', {
+      u_dropChanceSlow: values.get('u_dropChanceSlow'), u_dropChanceFast: values.get('u_dropChanceFast'), speedNorm,
+    })) ** hz;
+    perSecond[hz] = {
+      slow: survival(0),
+      fast: survival(1),
+      velocityKept: (1 - values.get('u_velocityBlend')) ** hz,
+      trail: ['u_fadeR', 'u_fadeG', 'u_fadeB', 'u_fadeAlpha'].map(name => values.get(name) ** hz),
+    };
+    // A fade never brightens a trail.
+    for (const name of ['u_fadeR', 'u_fadeG', 'u_fadeB', 'u_fadeAlpha']) assert.ok(values.get(name) <= 1, `${hz} Hz ${name}`);
+    harness.viewer.dispose();
+  }
+  const close = (a, b) => Math.abs(a - b) <= 1e-9 * Math.max(1, Math.abs(b));
+  for (const hz of [30, 144]) {
+    for (const key of ['slow', 'fast', 'velocityKept']) {
+      assert.ok(close(perSecond[hz][key], perSecond[60][key]), `${key} at ${hz} Hz: ${perSecond[hz][key]} against ${perSecond[60][key]}`);
+    }
+    perSecond[hz].trail.forEach((left, channel) => assert.ok(close(left, perSecond[60].trail[channel]), `trail channel ${channel} at ${hz} Hz`));
+  }
+});
+
+test('a velocity frame the overlay cannot prepare is reported and turns the overlay off, in the points and the smoke branches', async t => {
+  const prepare = VelocityOverlay.prototype.prepareFrame;
+  t.after(() => { VelocityOverlay.prototype.prepareFrame = prepare; });
+  for (const mode of ['points', 'smoke']) {
+    const harness = await flowingVelocity(t);
+    const { viewer } = harness;
+    const failures = [];
+    viewer.setVelocityRenderFailureHandler(error => failures.push(error.message));
+    viewer.setRenderMode(mode);
+    let refuse = true;
+    VelocityOverlay.prototype.prepareFrame = function (...args) {
+      if (refuse) {
+        refuse = false;
+        throw new Error('the overlay could not prepare its frame');
+      }
+      return prepare.apply(this, args);
+    };
+    harness.frame();
+    VelocityOverlay.prototype.prepareFrame = prepare;
+    assert.deepEqual(failures, ['the overlay could not prepare its frame'], `${mode}: reported once`);
+    harness.frame();
+    await harness.tasks();
+    assert.notEqual(viewer.getFrameScheduleState().animationCause, 'overlay-flow', `${mode}: the overlay is off`);
+    assert.deepEqual(harness.reported, [], `${mode}: nothing escapes the frame`);
+    viewer.dispose();
+  }
 });
 
 function createSimulationGl() {
@@ -678,22 +763,6 @@ test('velocity camera motion history is isolated and elapsed-time normalized per
 
   assert.equal(live.cameraMotionAmount, 0);
   assert.equal(snapshot.cameraMotionAmount, 0);
-
-  const retentionAt30 = Array.from(
-    { length: 30 },
-    () => overlay._getEffectiveTrailFade(live, 1 / 30),
-  ).reduce((product, value) => product * value, 1);
-  const retentionAt60 = Array.from(
-    { length: 60 },
-    () => overlay._getEffectiveTrailFade(live, 1 / 60),
-  ).reduce((product, value) => product * value, 1);
-  const retentionAt144 = Array.from(
-    { length: 144 },
-    () => overlay._getEffectiveTrailFade(live, 1 / 144),
-  ).reduce((product, value) => product * value, 1);
-
-  assert.ok(Math.abs(retentionAt30 - retentionAt60) < 1e-12);
-  assert.ok(Math.abs(retentionAt60 - retentionAt144) < 1e-12);
 });
 
 test('velocity camera-motion threshold and smoothing are refresh-rate invariant', () => {
@@ -735,71 +804,6 @@ test('velocity camera-motion threshold and smoothing are refresh-rate invariant'
 
   assert.ok(Math.abs(at30 - at60) < 1e-12);
   assert.ok(Math.abs(at60 - at144) < 1e-12);
-});
-
-test('velocity simulation and complete trail aging preserve 60 Hz timing contracts', () => {
-  assert.match(
-    PARTICLE_UPDATE_VS,
-    /dropChance = mix\(\s*u_dropChanceSlow,\s*u_dropChanceFast,\s*speedNorm/,
-  );
-  assert.match(
-    PARTICLE_UPDATE_VS,
-    /mix\(a_velocity, velocity, u_velocityBlend\)/,
-  );
-  assert.doesNotMatch(
-    PARTICLE_UPDATE_VS,
-    /pow\(|dropChance \* dt \* 60\.0|mix\(a_velocity, velocity, 0\.25\)/,
-  );
-  const simulationSource = VelocityOverlay.prototype._advanceParticles.toString();
-  assert.match(
-    simulationSource,
-    /normalizeVelocityDropChance\(this\.config\.dropRate, frameScale\)/,
-  );
-  assert.match(simulationSource, /1 - Math\.pow\(0\.75, frameScale\)/);
-
-  assert.match(TRAIL_FADE_FS, /uniform float u_frameScale/);
-  for (const factorUniform of [
-    'u_fadeR',
-    'u_fadeG',
-    'u_fadeB',
-    'u_fadeAlpha',
-  ]) {
-    assert.match(TRAIL_FADE_FS, new RegExp(`uniform float ${factorUniform}`));
-  }
-  assert.doesNotMatch(TRAIL_FADE_FS, /pow\(/);
-  const passFadeSource = VelocityOverlay.prototype._passFade.toString();
-  assert.match(passFadeSource, /trailChannelFades\(\s*fadeAt60Hz,/);
-  const channelFadeSource = trailChannelFades.toString();
-  for (const calibratedFactor of ['0.025', '0.005', '0.035']) {
-    assert.match(channelFadeSource, new RegExp(`fadeAt60Hz[^;]*${calibratedFactor}`));
-  }
-  assert.match(channelFadeSource, /Math\.min\(1,/);
-  assert.doesNotMatch(
-    TRAIL_FADE_FS,
-    /ambientGlow|hdrBoost|temperatureShift|\+\s*ambient/,
-  );
-  assert.match(
-    TRAIL_FADE_FS,
-    /fragColor = vec4\(\s*prev\.r \* u_fadeR,\s*prev\.g \* u_fadeG,\s*prev\.b \* u_fadeB,\s*prev\.a \* u_fadeAlpha/,
-  );
-  assert.ok(
-    TRAIL_FADE_FS.indexOf('if (u_frameScale <= 0.0)') <
-      TRAIL_FADE_FS.indexOf('if (prev.a < 0.001)'),
-  );
-
-  for (const probability of [0, 0.003, 0.1, 0.2]) {
-    const survivalAt30 = Math.pow(
-      1 - (1 - Math.pow(1 - probability, 2)),
-      30,
-    );
-    const survivalAt60 = Math.pow(1 - probability, 60);
-    const survivalAt144 = Math.pow(
-      1 - (1 - Math.pow(1 - probability, 60 / 144)),
-      144,
-    );
-    assert.ok(Math.abs(survivalAt30 - survivalAt60) < 1e-12);
-    assert.ok(Math.abs(survivalAt60 - survivalAt144) < 1e-12);
-  }
 });
 
 test('extreme chromatic trail channels remain non-amplifying before elapsed-time normalization', () => {
@@ -972,7 +976,7 @@ test('field transitions reuse exact same-cell spawn ownership and inactive publi
 
   overlay.setActiveField('field-b');
 
-  assert.equal(overlay.getActiveFieldId(), 'field-b');
+  assert.equal(overlay._activeFieldId, 'field-b');
   assert.equal(spawn.dirty, false);
   assert.equal(spawn.ready, true);
   assert.equal(spawn.version, 4);
@@ -1018,18 +1022,8 @@ test('field transitions reuse exact same-cell spawn ownership and inactive publi
     publicationOverlay.hasFieldForLayout('field-b', '3d'),
     true,
   );
-  assert.match(
-    VelocityOverlay.prototype.setVectorFieldData.toString(),
-    /texture: null/,
-  );
-  assert.match(
-    VelocityOverlay.prototype.setVectorFieldData.toString(),
-    /_queueDerivedTextureDelete/,
-  );
-  assert.doesNotMatch(
-    VelocityOverlay.prototype.setVectorFieldData.toString(),
-    /deleteTexture\(existing\.texture\)/,
-  );
+  // How the replaced field's texture is retired (queued, never deleted where
+  // a failure would throw out of the publication) is the next case's.
 });
 
 test('velocity field replacement publishes before retrying a delete-then-throw retirement', t => {
@@ -1166,7 +1160,7 @@ test('null velocity field retires derived view textures and same-null publicatio
     /synthetic inactive visibility deletion failure/,
   );
 
-  assert.equal(overlay.getActiveFieldId(), null);
+  assert.equal(overlay._activeFieldId, null);
   assert.equal(overlay._fieldsById.get('field-a').get('3d').texture, vectorTexture);
   assert.equal(overlay._positionTexturePool.size, 0);
   assert.equal(overlay._positionsRefByView.size, 0);
@@ -1440,12 +1434,12 @@ test('geometry retirement failure remains byte-accounted and retryable without a
     overlay._pendingDerivedTextureDeletes.get(textureInfo.texture),
     24n,
   );
-  assert.equal(overlay._getResidentDerivedTextureBytes(), 24n);
+  assert.equal(residentDerivedTextureBytes(overlay), 24n);
   assert.equal(diagnostics.length, 1);
 
   assert.equal(overlay._flushPendingDerivedTextureDeletes(), null);
   assert.equal(overlay._pendingDerivedTextureDeletes.size, 0);
-  assert.equal(overlay._getResidentDerivedTextureBytes(), 0n);
+  assert.equal(residentDerivedTextureBytes(overlay), 0n);
   assert.equal(deleteCalls, 2);
 });
 
@@ -1571,7 +1565,7 @@ test('disable retires every derived view texture exactly and retries failed dele
   });
 
   // Positions 2 x 3 x 4 bytes, spawn table 2 x 4, visibility 2 x 1 (R8UI).
-  assert.equal(overlay._getResidentDerivedTextureBytes(), 34n);
+  assert.equal(residentDerivedTextureBytes(overlay), 34n);
   assert.throws(
     () => overlay.setEnabled(false),
     /synthetic visibility deletion failure/,
@@ -1585,11 +1579,11 @@ test('disable retires every derived view texture exactly and retries failed dele
   assert.equal(spawn.tableSize, 0);
   assert.equal(spawn.ready, false);
   assert.equal(spawn.version, 2);
-  assert.equal(overlay._getResidentDerivedTextureBytes(), 2n);
+  assert.equal(residentDerivedTextureBytes(overlay), 2n);
 
   overlay.setEnabled(false);
 
-  assert.equal(overlay._getResidentDerivedTextureBytes(), 0n);
+  assert.equal(residentDerivedTextureBytes(overlay), 0n);
   assert.equal(spawn.version, 2);
   assert.equal(
     deleteCalls.filter(texture => texture === visibilityTexture).length,
@@ -1602,48 +1596,6 @@ test('disable retires every derived view texture exactly and retries failed dele
   assert.equal(spawn.dirty, true);
   assert.equal(spawn.ready, false);
   assert.equal(spawn.version, 3);
-});
-
-test('viewer settles velocity preparation and context construction failures, including non-rendering branches', () => {
-  const renderStart = viewerSource.indexOf('  function render(timestamp) {');
-  const renderEnd = viewerSource.indexOf(
-    '\n  function renderSingleView(',
-    renderStart,
-  );
-  assert.ok(renderStart >= 0 && renderEnd > renderStart);
-  const renderSource = viewerSource.slice(renderStart, renderEnd);
-  assert.equal(
-    (renderSource.match(
-      /prepareVelocityFrame\(_renderVelocityViewIds\)/g,
-    ) ?? []).length,
-    5,
-  );
-  assert.doesNotMatch(
-    renderSource,
-    /vectorFieldOverlay\.prepareFrame/,
-  );
-
-  const singleStart = viewerSource.indexOf(
-    '  function renderSingleView(',
-    renderEnd,
-  );
-  const singleEnd = viewerSource.indexOf(
-    '\n    // Draw highlights',
-    singleStart,
-  );
-  const singleSource = viewerSource.slice(singleStart, singleEnd);
-  assert.match(
-    singleSource,
-    /try \{\s*overlayCtx = buildOverlayContext\(overlayOpts\)/,
-  );
-  assert.match(
-    singleSource,
-    /catch \(error\) \{\s*settleVelocityRenderFailure\(error\)/,
-  );
-  assert.match(
-    singleSource,
-    /if \(overlayCtx !== null\) \{\s*overlayOpts\.target = overlayCtx/,
-  );
 });
 
 test('dirty or empty visibility generations cannot render stale velocity particles', () => {
@@ -1785,10 +1737,6 @@ test('velocity frame residency evicts every dormant render target before the nex
   assert.deepEqual(disposed, ['live', 'snap_1']);
   assert.deepEqual(Array.from(overlay._fboByView.keys()), ['snap_2']);
   assert.equal(overlay._residentFBOBytes, 300n);
-  assert.doesNotMatch(
-    VelocityOverlay.prototype.prepareFrame.toString(),
-    /Array\.from|const failures = \[\]|=>\s*viewIds\.includes/,
-  );
 });
 
 test('velocity context loss fences pending idle spawn publication without GL churn', () => {
@@ -1873,18 +1821,16 @@ test('velocity context loss fences pending idle spawn publication without GL chu
 });
 
 test('velocity context loss fences every spawn owner even when one notification dismissal fails', t => {
-  const notifications = getNotificationCenter();
-  const originalDismiss = notifications.dismiss;
+  // The page's notice cards, answering a dismissal of the first that fails.
   const dismissCalls = [];
-  notifications.dismiss = id => {
-    dismissCalls.push(id);
-    if (id === 'first') {
-      throw new Error('synthetic context-loss dismissal failure');
-    }
-    return true;
-  };
-  t.after(() => {
-    notifications.dismiss = originalDismiss;
+  recordNotices({
+    dismiss: id => {
+      dismissCalls.push(id);
+      if (id === 'first') {
+        throw new Error('synthetic context-loss dismissal failure');
+      }
+      return true;
+    },
   });
   const createSpawn = notificationId => ({
     buildToken: {},

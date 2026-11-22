@@ -13,6 +13,7 @@ import { ActionRefused } from '../dispatcher.js';
 import { describeUnavailableGene, resolveExactGene } from '../../utils/gene-lookup.js';
 import { getFieldRegistry } from '../../utils/field-registry.js';
 import { StateValidator } from '../../utils/state-validator.js';
+import { validateFieldKey } from '../../../data/field-key.js';
 import { categoryDisplayName, categoryLabel, listNames, quoteName } from './names.js';
 
 const KIND_WORDS = Object.freeze({ category: 'categorical', continuous: 'continuous' });
@@ -211,7 +212,7 @@ export function requireNewCategoryLabel(label) {
  */
 export function requireNewName(state, source, name, exceptIndex = -1) {
   try {
-    StateValidator.validateFieldKey(name);
+    validateFieldKey(name);
   } catch (error) {
     throw new ActionRefused(`${quoteName(name)} cannot be a field name: ${error.message}.`, { code: 'bad-name' });
   }

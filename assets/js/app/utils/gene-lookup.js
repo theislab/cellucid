@@ -76,7 +76,7 @@ export function rankGeneMatches(loweredKeys, query) {
  *   not be; `geneCount`: the genes listed
  * @returns {'pending'|'failed'|'no-genes'|null}
  */
-export function geneListRefusal({ pending, failure, geneCount }) {
+function geneListRefusal({ pending, failure, geneCount }) {
   if (typeof pending !== 'boolean') throw new TypeError('Gene list pending must be a boolean.');
   if (failure !== null && !(failure instanceof Error)) throw new TypeError('Gene list failure must be an Error or null.');
   if (!Number.isSafeInteger(geneCount) || geneCount < 0) throw new TypeError('Gene count must be a non-negative safe integer.');

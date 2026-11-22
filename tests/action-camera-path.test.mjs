@@ -14,6 +14,7 @@ import { ActionRefused } from '../assets/js/app/actions/dispatcher.js';
 import { cancelled } from '../assets/js/utils/abort.js';
 import { exampleOf } from '../assets/js/app/actions/schema.js';
 import { cameraStateForOrbitPose } from '../assets/js/rendering/camera-state-contract.js';
+import { until } from './helpers/until.mjs';
 import {
   destroyMounted,
   installModuleEnvironment,
@@ -477,9 +478,7 @@ test('camera-path.play plays the path to its end as one step, camera-path.stop e
 
       // Played to its end: the step lasts the playback and ends at the last keyframe.
       const playing = dispatch('camera-path.play', {});
-      for (let wait = 0; wait < 20 && module.camera.getPlaybackController().getState() !== 'PLAYING'; wait++) {
-        await new Promise(resolve => setImmediate(resolve));
-      }
+      await until(() => module.camera.getPlaybackController().getState() === 'PLAYING', 'the path to play');
       assert.equal(module.camera.getPlaybackController().getState(), 'PLAYING');
       assert.equal((await dispatch('camera-path.get', {})).outcome.playing, 'playing');
       clock += 1500;
@@ -509,15 +508,13 @@ test('camera-path.play plays the path to its end as one step, camera-path.stop e
       // the camera where the path stopped.
       await dispatch('camera-path.playback.set', { loop: false });
       const interrupted = dispatch('camera-path.play', {});
-      for (let wait = 0; wait < 20 && module.camera.getPlaybackController().getState() !== 'PLAYING'; wait++) {
-        await new Promise(resolve => setImmediate(resolve));
-      }
+      await until(() => module.camera.getPlaybackController().getState() === 'PLAYING', 'the path to play');
       clock += 1000;
       environment.drainFrames();
-      const stopped = await Promise.race([
-        dispatch('camera-path.stop', {}),
-        new Promise((_, reject) => setTimeout(() => reject(new Error('camera-path.stop waited behind camera-path.play')), 2000)),
-      ]);
+      // Awaited with no deadline: a stop queued behind the play answers once
+      // the play ended (its outcome then stopped nothing) or never (a test
+      // that finishes nothing, which the runner's stall bound fails).
+      const stopped = await dispatch('camera-path.stop', {});
       assert.deepEqual(stopped.outcome, { stopped: true });
       // No history here: a change says it made no step for that, a control
       // makes none to begin with.
@@ -554,9 +551,7 @@ test('the person\'s Stop of an agent\'s turn stops a playing path where the film
       await dispatch('camera-path.duration.set', { seconds: 2 });
       const turn = { origin: 'agent', agent: 'Claude', turn: 'turn-f104' };
       const playing = actions.dispatch('camera-path.play', {}, turn);
-      for (let wait = 0; wait < 20 && module.camera.getPlaybackController().getState() !== 'PLAYING'; wait++) {
-        await new Promise(resolve => setImmediate(resolve));
-      }
+      await until(() => module.camera.getPlaybackController().getState() === 'PLAYING', 'the path to play');
       assert.equal(module.camera.getPlaybackController().getState(), 'PLAYING');
       clock += 1000;
       environment.drainFrames();

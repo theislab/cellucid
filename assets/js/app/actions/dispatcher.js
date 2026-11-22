@@ -210,6 +210,10 @@ function requireMeta(meta, chained = null) {
     // What the turn was asked to do, in a few words (the turn's label).
     turnLabel: actsInTurns && turn !== null ? optionalText(meta?.turnLabel, 'turnLabel') : null,
     signal: meta?.signal ?? null,
+    // The dataset is set to names and summaries only, as the agent's tool call says: an action that says
+    // its words for its reader says no number the data guard withholds (`agent/bridge/data-guard.js`
+    // `SAID_FOR_THE_READER`).
+    summariesOnly: meta?.summariesOnly === true,
     // Set only by the history when it applies a recorded step again: the
     // step it rewrites, the recorded step a replay applies, and a pass
     // through its own gate.
@@ -690,7 +694,7 @@ export function createActionDispatcher({ catalog }) {
       let prepared;
       try {
         planned = await ordered(definition, exactMeta, controller, async () => {
-          reading = recording === null ? null : await recording.reading({ definition, params: exactParams, meta: exactMeta });
+          reading = recording === null ? null : await recording.reading({ definition, params: exactParams, meta: exactMeta, signal });
           const answer = await implementation.plan(exactParams, ctx);
           if (reading !== null && answer?.reads !== undefined) reading.narrow(answer.reads);
           return answer;
@@ -752,7 +756,7 @@ export function createActionDispatcher({ catalog }) {
       // meanwhile has a history of its own, which never puts back or records the replaced one's
       // change (that history, retired, keeps nothing to put back: its dataset is gone).
       const recording = reading === null ? recorder : readingRecorder;
-      const token = recording === null ? null : await recording.before({ definition, params: exactParams, meta: exactMeta, reading });
+      const token = recording === null ? null : await recording.before({ definition, params: exactParams, meta: exactMeta, reading, signal: controller.signal });
       entry.applying = true;
       let outcome;
       try {

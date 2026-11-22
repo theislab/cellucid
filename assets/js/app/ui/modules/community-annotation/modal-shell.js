@@ -23,7 +23,7 @@ import { showConfirmDialog } from '../../components/confirm-dialog.js';
 import { wireAppDialog } from '../../components/app-dialog.js';
 import { claimCommunityAnnotationModal } from '../community-annotation-modal-owner.js';
 import { el } from './dom.js';
-import { createDomId } from '../../components/dom-id.js';
+import { createDomId } from '../../../utils/dom-id.js';
 import { runExactCleanup } from './cleanup.js';
 import { onAbort, requireSignalOrNull } from '../../../../utils/abort.js';
 

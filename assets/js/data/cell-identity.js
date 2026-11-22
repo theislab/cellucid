@@ -44,8 +44,9 @@
  */
 
 import { formatCountOf } from '../utils/format-units.js';
-import { allocateTypedArray } from './sparse-column-index.js';
+import { allocateTypedArray } from '../utils/large-arrays.js';
 import { orderByKey } from '../utils/radix-order.js';
+import { log2 } from '../numerics/det-math.js';
 
 /**
  * The 32-bit finalizer every subsampling hash uses (MurmurHash3 `fmix32`):
@@ -300,7 +301,7 @@ export function createCellIdentity({ nObs, kept = null, openOrder = null, choice
     let cursor = 0;
     let previous = -1;
     // The bits cost a pass over `kept`; a search, about log2 of it a cell.
-    const byBits = kept !== null && (keptRanks !== null || originals.length * Math.log2(kept.length + 1) > kept.length);
+    const byBits = kept !== null && (keptRanks !== null || originals.length * log2(kept.length + 1) > kept.length);
     if (byBits) rankBits();
     for (let i = 0; i < originals.length; i++) {
       const original = originals[i];

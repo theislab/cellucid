@@ -114,7 +114,7 @@ function divisibilityDepth(m) {
  *
  * @param {object} options
  * @param {object} options.appearance - a `kind: 'studio'` appearance from
- *   `utils/viewer-background.js`
+ *   `app/exports/figure/viewer-background.js`
  * @param {object} options.renderState - the pane's export render state; its
  *   `backdrop` is the geometry the viewer drew the pane with
  * @param {{ x: number; y: number; width: number; height: number }} options.plotRect

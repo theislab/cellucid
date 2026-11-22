@@ -35,6 +35,7 @@ import { createColorsDomain } from '../assets/js/app/state/domains/colors.js';
 import { viewIdsOf, viewOwner } from '../assets/js/app/state/domains/view-list.js';
 import { hashValue } from '../assets/js/app/history/value-pool.js';
 import { loadsAsReader } from './helpers/dimension-loads.mjs';
+import { sceneOf } from './helpers/scene.mjs';
 
 const POINTS = 9;
 const LAYOUT = 'X_umap_2d';
@@ -85,7 +86,7 @@ async function createScene() {
   state.setDimensionManager(manager);
   state.initVarData({ fields: [] });
   manager.setViewLayout('live', LAYOUT);
-  state.initScene(manager.getResidentPositions(LAYOUT), {
+  state.initScene(sceneOf(state, manager.getResidentPositions(LAYOUT)), {
     fields: [{
       key: 'cell_type',
       kind: 'category',

@@ -10,17 +10,25 @@
  *   share.
  * - **The barrier.** A worker with no unit left arrives. The last to arrive
  *   merges every unit's partial, in unit order, into the block, decides
- *   whether the gang leaves (a stop was asked, a unit failed), resets the
+ *   whether the gang leaves (a unit failed), resets the
  *   counter and wakes the rest; every worker then reads the same merged
  *   numbers and the same decision. The decision is taken once, by one
  *   worker, so no two workers can take different ones.
- * - **Stop.** Whoever started the gang stores a stop; a worker whose unit
- *   threw stores a failure. Workers look before each unit and at each
- *   checkpoint, take no more units, and leave together at the barrier.
+ * - **Failure.** A worker whose unit threw stores it. Workers look before
+ *   each unit and at each checkpoint, take no more units, and leave
+ *   together at the barrier. (Whoever started the gang stops it by ending
+ *   its workers, which is also what gives its arena back: `gang.js`.)
  * - **Lending.** One word a worker: whoever owns the workers stores in it
  *   that the worker has other work waiting (a task of its own message
  *   queue). The worker looks between units, at checkpoints and while it
- *   waits at the barrier, and goes back to its messages for one task.
+ *   waits at the barrier, and goes back to its messages for one task. The
+ *   first worker, which is handed what the run is fed while it runs, goes
+ *   back to its messages at every look of the barrier as well.
+ * - **A stream's flow**, one word a stream the program reads: `READY`, the
+ *   blocks in their slots so far. The first worker, which is handed the
+ *   stream's pieces and copies them into the slots, stores `b + 1` once
+ *   block `b` is whole and wakes whoever waits; any other worker waits for
+ *   it in short timed waits, looking at failure and lending between them.
  * - **The partials**, one row a unit, written by the worker that ran the
  *   unit, and what the last call answered.
  *
@@ -31,19 +39,17 @@
  */
 
 import { yieldToMacrotask } from '../../utils/yield-macrotask.js';
-import { mergeParts, unitsOf } from '../program.js';
+import { callWidthsOf, mergeParts } from '../program.js';
 
 const GENERATION = 0;
 const ARRIVED = 1;
 const NEXT_UNIT = 2;
-const STOP = 3;
+const FAILURE = 3;
 const LEAVE = 4;
 const HEADER_WORDS = 8;
 
-/** A stop asked by whoever started the gang. */
-export const STOP_ASKED = 1;
 /** A unit threw in one of the workers. */
-export const STOP_FAILED = 2;
+const FAILED = 1;
 
 /**
  * How long a worker sleeps at the barrier before it looks whether it is
@@ -52,19 +58,20 @@ export const STOP_FAILED = 2;
  */
 const BARRIER_LOOK_MS = 20;
 
-/** Bytes of the words before the partials: the header and one lending word a member, to a multiple of 8. */
-const wordsBytes = members => Math.ceil((HEADER_WORDS + members) / 2) * 8;
+/** Words of one stream's flow: the blocks in their slots (`READY`). */
+const STREAM_WORDS = 1;
 
-/** Float64 numbers the block holds for the partials of one call, and for what a call answers. */
-function widthsOf(program, S) {
-  let parts = 0;
-  let merged = 0;
-  for (const [name, phase] of Object.entries(program.phases)) {
-    parts = Math.max(parts, unitsOf(program, name, S) * phase.partial);
-    merged = Math.max(merged, phase.merged);
-  }
-  return { parts, merged };
+/** The streams of a program in one order, the order their words lie in. */
+const streamNamesOf = program => Object.keys(program.streams).sort();
+
+/** Bytes of the words before the partials: the header, one lending word a member and the streams' words, to a multiple of 8. */
+const wordsBytes = (members, streams) => Math.ceil((HEADER_WORDS + members + STREAM_WORDS * streams) / 2) * 8;
+
+/** The Int32 word of stream `name`'s `READY` in a control block of `program` run by `members` workers. */
+function readyWordOf(program, members, name) {
+  return HEADER_WORDS + members + STREAM_WORDS * streamNamesOf(program).indexOf(name);
 }
+
 
 /**
  * A control block for one run of `program` by `members` workers.
@@ -75,13 +82,8 @@ function widthsOf(program, S) {
  * @returns {SharedArrayBuffer}
  */
 export function makeControl(program, S, members) {
-  const { parts, merged } = widthsOf(program, S);
-  return new SharedArrayBuffer(wordsBytes(members) + (parts + merged) * 8);
-}
-
-/** Ask the gang of `control` to stop (`STOP_ASKED`), or say a unit failed (`STOP_FAILED`); the first said stands. */
-export function storeStop(control, code) {
-  Atomics.compareExchange(new Int32Array(control, 0, HEADER_WORDS), STOP, 0, code);
+  const { parts, merged } = callWidthsOf(program, S);
+  return new SharedArrayBuffer(wordsBytes(members, streamNamesOf(program).length) + (parts + merged) * 8);
 }
 
 /**
@@ -106,21 +108,29 @@ export class Control {
    * @param {Readonly<Record<string, number>>} S
    * @param {number} members - Workers of the gang
    * @param {number} member - This worker
+   * @param {{receives?: boolean}} [options] - `receives`: this worker is handed what the run is fed (its inputs, its
+   *   streams' pieces) while it runs, so it goes back to its messages at every look while it waits at the barrier
    */
-  constructor(control, program, S, members, member) {
-    const { parts, merged } = widthsOf(program, S);
-    const start = wordsBytes(members);
-    this.words = new Int32Array(control, 0, HEADER_WORDS + members);
+  constructor(control, program, S, members, member, { receives = false } = {}) {
+    const { parts, merged } = callWidthsOf(program, S);
+    const streams = streamNamesOf(program);
+    const start = wordsBytes(members, streams.length);
+    this.words = new Int32Array(control, 0, HEADER_WORDS + members + STREAM_WORDS * streams.length);
+    /** Each stream's `READY` word, by name. @type {Record<string, number>} */
+    this.ready = Object.fromEntries(streams.map(name => [name, readyWordOf(program, members, name)]));
     /** Every unit's partial of the call under way, one row a unit. */
     this.parts = new Float64Array(control, start, parts);
     this.merged = new Float64Array(control, start + parts * 8, merged);
     this.members = members;
     this.lent = HEADER_WORDS + member;
+    this.receives = receives;
+    /** By phase: the views its calls merge (`_viewsOf`). @type {Map<Readonly<import('../program.js').Phase>, {parts: Float64Array, merged: Float64Array}>} */
+    this.byPhase = new Map();
   }
 
-  /** Whether a stop was asked or a unit failed. */
-  stopAsked() {
-    return Atomics.load(this.words, STOP) !== 0;
+  /** Whether a unit failed in one of the workers. */
+  failed() {
+    return Atomics.load(this.words, FAILURE) !== 0;
   }
 
   /** Whether this worker has other work waiting in its message queue. */
@@ -128,20 +138,65 @@ export class Control {
     return Atomics.load(this.words, this.lent) !== 0;
   }
 
-  /** This worker's unit threw. */
-  fail() {
-    Atomics.compareExchange(this.words, STOP, 0, STOP_FAILED);
+  /**
+   * Wait until block `block` of stream `name` is in its slot, going back to
+   * this worker's messages while it is lent. Answers false when a unit
+   * failed meanwhile: the worker then takes no unit and arrives at the
+   * barrier, where every worker leaves together. The worker that fills the
+   * slots does not wait here (`readyBlock`).
+   *
+   * It answers at once unless the worker is lent while it waits; only then
+   * a promise (a promise for every call would be garbage on the worker's
+   * thread: `member.js` `runUnit`).
+   *
+   * @param {string} name
+   * @param {number} block
+   * @returns {boolean|Promise<boolean>}
+   */
+  awaitBlock(name, block) {
+    const { words } = this;
+    const ready = this.ready[name];
+    for (;;) {
+      const filled = Atomics.load(words, ready);
+      if (filled > block) return true;
+      if (this.failed()) return false;
+      Atomics.wait(words, ready, filled, BARRIER_LOOK_MS);
+      if (this.lendAsked()) return this._lentThenAwaitBlock(name, block);
+    }
+  }
+
+  /** `awaitBlock`, once the worker has been back to its messages for one task. */
+  async _lentThenAwaitBlock(name, block) {
+    await yieldToMacrotask();
+    return this.awaitBlock(name, block);
   }
 
   /**
-   * The next unit of a call of `units`, or -1: none is left, or the gang is
-   * stopping.
+   * Block `block` of stream `name` is whole in its slot: the workers that
+   * wait for it go on.
+   *
+   * @param {string} name
+   * @param {number} block
+   */
+  readyBlock(name, block) {
+    Atomics.store(this.words, this.ready[name], block + 1);
+    Atomics.notify(this.words, this.ready[name]);
+  }
+
+  /** This worker's unit threw. */
+  fail() {
+    Atomics.store(this.words, FAILURE, FAILED);
+  }
+
+  /**
+   * The next unit of a call of `units`, or -1: none is left, or a unit
+   * failed.
    *
    * @param {number} units
    * @returns {number}
    */
   take(units) {
-    if (this.stopAsked()) return -1;
+    if (this.failed()) return -1;
     const u = Atomics.add(this.words, NEXT_UNIT, 1);
     return u < units ? u : -1;
   }
@@ -149,26 +204,30 @@ export class Control {
   /**
    * Arrive at the barrier of a call and wait for every worker, going back
    * to this worker's messages while it is lent. Answers 0 when the gang goes
-   * on (`this.merged` then holds the call's answer), else why it leaves
-   * (`STOP_ASKED`, `STOP_FAILED`).
+   * on (`this.merged` then holds the call's answer), else not 0: a unit
+   * failed, and every worker leaves.
+   *
+   * It answers at once unless the worker is lent while it waits; only then
+   * a promise (`awaitBlock`).
    *
    * @param {Readonly<import('../program.js').Phase>|null} phase - Null: a call that answers nothing
    * @param {number} units
-   * @returns {Promise<number>}
+   * @returns {number|Promise<number>}
    */
-  async arrive(phase, units) {
+  arrive(phase, units) {
     const { words } = this;
     const generation = Atomics.load(words, GENERATION);
     if (Atomics.add(words, ARRIVED, 1) === this.members - 1) {
-      let leave = Atomics.load(words, STOP);
+      let leave = Atomics.load(words, FAILURE);
       let failure = null;
       if (leave === 0 && phase !== null) {
         try {
-          mergeParts(phase, this.parts.subarray(0, units * phase.partial), units, this.merged.subarray(0, phase.merged));
+          const { parts, merged } = this._viewsOf(phase, units);
+          mergeParts(phase, parts, units, merged);
         } catch (error) {
           failure = error;
           this.fail();
-          leave = STOP_FAILED;
+          leave = FAILED;
         }
       }
       Atomics.store(words, LEAVE, leave);
@@ -179,10 +238,45 @@ export class Control {
       if (failure !== null) throw failure;
       return leave;
     }
+    return this._passed(generation);
+  }
+
+  /**
+   * Wait at the barrier until generation `generation` has passed: at once,
+   * or a promise once the worker is lent (`arrive`).
+   *
+   * @param {number} generation
+   * @returns {number|Promise<number>}
+   */
+  _passed(generation) {
+    const { words } = this;
     while (Atomics.load(words, GENERATION) === generation) {
       Atomics.wait(words, GENERATION, generation, BARRIER_LOOK_MS);
-      if (this.lendAsked()) await yieldToMacrotask();
+      if (this.receives || this.lendAsked()) return this._lentThenPassed(generation);
     }
     return Atomics.load(words, LEAVE);
+  }
+
+  /** `_passed`, once the worker has been back to its messages for one task. */
+  async _lentThenPassed(generation) {
+    await yieldToMacrotask();
+    return this._passed(generation);
+  }
+
+  /**
+   * The views of the partials and the answer a call of `phase` merges, made
+   * once a phase and kept: a call makes nothing (`awaitBlock`).
+   *
+   * @param {Readonly<import('../program.js').Phase>} phase
+   * @param {number} units - A phase's units are the same in every call (`units(S)`)
+   * @returns {{parts: Float64Array, merged: Float64Array}}
+   */
+  _viewsOf(phase, units) {
+    let views = this.byPhase.get(phase);
+    if (views === undefined) {
+      views = { parts: this.parts.subarray(0, units * phase.partial), merged: this.merged.subarray(0, phase.merged) };
+      this.byPhase.set(phase, views);
+    }
+    return views;
   }
 }

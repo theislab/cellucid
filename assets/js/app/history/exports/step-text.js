@@ -235,7 +235,7 @@ function listOf(records) {
  * @param {{steps: Map<string, object>|object[]}} tracker
  * @param {string} stepId
  */
-export function pathOf(tracker, stepId) {
+function pathOf(tracker, stepId) {
   const byId = tracker.steps instanceof Map ? tracker.steps : new Map(tracker.steps.map(step => [step.id, step]));
   const path = [];
   for (let step = byId.get(stepId); step !== undefined; step = step.parent === null ? undefined : byId.get(step.parent)) {

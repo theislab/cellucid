@@ -14,10 +14,9 @@
  */
 
 import { createGraph } from './graph.js';
-import { formatAgo } from './model.js';
 import { idNumber } from '../../../history/model.js';
 import { wireAppDialog } from '../../components/app-dialog.js';
-import { formatCountOf } from '../../../../utils/format-units.js';
+import { formatCountOf, formatAgo } from '../../../../utils/format-units.js';
 import { ICONS, createIconButton } from '../../components/controls.js';
 
 /**

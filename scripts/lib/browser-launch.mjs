@@ -15,7 +15,7 @@
  * @module scripts/lib/browser-launch
  */
 
-import { classifyRasterizer } from '../../assets/js/app/ui/modules/benchmark/renderer-identity.js';
+import { classifyRasterizer } from '../../assets/js/rendering/renderer-identity.js';
 
 /**
  * Whether the command line asks for a software renderer (`--software-gl`).

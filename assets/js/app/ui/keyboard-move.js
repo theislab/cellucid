@@ -155,7 +155,7 @@ export function announceKeyboardMove(ownerDocument, message) {
  * @param {(aimed: object, index: number, total: number) => void} options.onCommit
  * @param {(picked: boolean) => void} options.onPickStateChange
  * @param {string} options.emptyMessage Spoken when there is nowhere to go.
- * @returns {{handleKeydown: (event: KeyboardEvent) => boolean, cancel: (options?: {silent?: boolean}) => void, isPicked: () => boolean}}
+ * @returns {{handleKeydown: (event: KeyboardEvent) => boolean, cancel: (options?: {silent?: boolean}) => void}}
  */
 export function createKeyboardMove(options) {
   if (
@@ -315,7 +315,6 @@ export function createKeyboardMove(options) {
 
   return {
     handleKeydown,
-    cancel,
-    isPicked: () => targets !== null
+    cancel
   };
 }

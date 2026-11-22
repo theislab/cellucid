@@ -178,35 +178,37 @@ test('edge samples match upstream exactly', () => {
 });
 
 test('precomputed grid densities are read back in order, and only when they match', async () => {
-  const { plotlyViolinPlan, plotlyViolinDensitySlice, plotlyViolinKernelDensity } = await import(
+  const { plotlyViolinSteps, plotlyViolinDensitySteps } = await import(
     '../assets/js/app/analysis/plots/plotly-violin-density.js'
   );
+  const { finishSteps } = await import('../assets/js/app/analysis/shared/concurrency-utils.js');
   const random = lcg(47);
   const values = quantizedSample(8_000, 0.6, random).concat(normalSample(3_000, random));
-  const plan = plotlyViolinPlan(values);
-  const { t, v } = plotlyViolinDensitySlice(plan, 0, plan.count);
-  const sorted = Array.from(plan.sorted);
-  const reference = upstream({ bandwidth: plan.bandwidth }, null, sorted);
-  // The transcribed kernel sum is the vendored one, bit for bit, at every point.
-  const transcribed = plotlyViolinKernelDensity(plan.sorted, plan.bandwidth);
+  const { calc, grid, kernel } = finishSteps(plotlyViolinSteps(values));
+  const { t, v } = finishSteps(plotlyViolinDensitySteps(kernel, grid, 0, grid.count));
+  const sorted = Array.from(calc.sorted);
+  const reference = upstream({ bandwidth: grid.bandwidth }, null, sorted);
+  // The transcribed kernel sum is the vendored one, bit for bit, at every
+  // point: the grid's, and a grid shifted off it.
+  const shifted = finishSteps(plotlyViolinDensitySteps(kernel, { ...grid, start: grid.start + 0.013 }, 0, grid.count));
   for (let k = 0; k < t.length; k++) {
     assert.ok(Object.is(v[k], reference(t[k])), `grid point ${k}`);
-    assert.ok(Object.is(transcribed(t[k] + 0.013), reference(t[k] + 0.013)), `off-grid point ${k}`);
+    assert.ok(Object.is(shifted.v[k], reference(shifted.t[k])), `off-grid point ${k}`);
   }
 
-  const table = { bandwidth: plan.bandwidth, count: sorted.length, t, v: new Float64Array(v.length).fill(-1) };
+  const table = { bandwidth: grid.bandwidth, count: sorted.length, t, v: new Float64Array(v.length).fill(-1) };
   const trace = { _input: { _precomputedKDE: table } };
-  const fromTable = vendored({ bandwidth: plan.bandwidth }, trace, sorted);
+  const fromTable = vendored({ bandwidth: grid.bandwidth }, trace, sorted);
   for (let k = 0; k < t.length; k++) {
     assert.equal(fromTable(t[k]), -1, `grid point ${k} is read from the table`);
   }
   // A point that is not the next grid point is summed.
-  const offGrid = vendored({ bandwidth: plan.bandwidth }, trace, sorted);
+  const offGrid = vendored({ bandwidth: grid.bandwidth }, trace, sorted);
   assert.ok(Object.is(offGrid(t[3]), reference(t[3])));
   // A table for another bandwidth or another sample size is never read.
   for (const mismatch of [
-    vendored({ bandwidth: plan.bandwidth * 1.5 }, trace, sorted),
-    vendored({ bandwidth: plan.bandwidth }, trace, sorted.slice(1)),
+    vendored({ bandwidth: grid.bandwidth * 1.5 }, trace, sorted),
+    vendored({ bandwidth: grid.bandwidth }, trace, sorted.slice(1)),
   ]) {
     assert.notEqual(mismatch(t[0]), -1);
   }

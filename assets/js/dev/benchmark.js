@@ -21,10 +21,11 @@ import {
   MAX_SYNTHETIC_COUNT,
   MIN_SYNTHETIC_COUNT
 } from '../app/ui/modules/benchmark/generation-contract.js';
-import { PLACES } from '../app/ui/place-names.js';
-import { formatCountOf, formatCount, countNoun, formatCompactCount as formatNumber, formatDuration } from '../utils/format-units.js';
+import { PLACES } from '../words/place-names.js';
+import { formatCountOf, formatCount, countNoun, formatCompactCount as formatNumber } from '../utils/format-units.js';
 import { allocateLargeArray } from '../utils/large-arrays.js';
 import { webStorage, webStorageKeeps } from '../utils/web-storage.js';
+import { mediaMatches } from '../utils/media-query.js';
 import { realmHosts } from '../formats/io/hosts.js';
 
 const glbBufferPromises = new Map();
@@ -164,8 +165,7 @@ function createSeededUnitStream(seed) {
   };
 }
 
-let activeSyntheticSeed = DEFAULT_SYNTHETIC_SEED;
-let syntheticUnitRandom = createSeededUnitStream(activeSyntheticSeed);
+let syntheticUnitRandom = createSeededUnitStream(DEFAULT_SYNTHETIC_SEED);
 
 /**
  * Restart the generation stream so a generator call is reproducible from its
@@ -174,7 +174,7 @@ let syntheticUnitRandom = createSeededUnitStream(activeSyntheticSeed);
  * datasets.
  */
 function restartSyntheticStream() {
-  syntheticUnitRandom = createSeededUnitStream(activeSyntheticSeed);
+  syntheticUnitRandom = createSeededUnitStream(DEFAULT_SYNTHETIC_SEED);
 }
 
 /**
@@ -584,24 +584,7 @@ export class SyntheticDataGenerator {
    * @returns {number} Active seed.
    */
   static get seed() {
-    return activeSyntheticSeed;
-  }
-
-  /**
-   * Vary the dataset deliberately. Comparing two runs is only meaningful when
-   * they share a seed, so this is the single place a run declares that it
-   * wants a different point cloud rather than getting one by accident.
-   *
-   * @param {number} seed - Safe-integer seed.
-   * @returns {number} The accepted seed.
-   */
-  static setSeed(seed) {
-    if (!Number.isSafeInteger(seed)) {
-      throw new TypeError('Synthetic generation seed must be one safe integer.');
-    }
-    activeSyntheticSeed = seed;
-    restartSyntheticStream();
-    return activeSyntheticSeed;
+    return DEFAULT_SYNTHETIC_SEED;
   }
 
   /**
@@ -1676,9 +1659,7 @@ export { PerformanceTracker } from
  *
  * Usage:
  *   const analyzer = new BottleneckAnalyzer(gl, renderer, viewer);
- *   await analyzer.runAnalysis({ warmupFrames: 30, testFrames: 120 });
- *   const report = analyzer.getReport();
- *   console.log(analyzer.formatReport());
+ *   const report = await analyzer.runAnalysis({ warmupFrames: 30, testFrames: 120 });
  */
 export class BottleneckAnalyzer {
   /**
@@ -1710,9 +1691,6 @@ export class BottleneckAnalyzer {
 
     // GPU timing results
     this.gpuTimings = [];
-
-    // Frame metrics for analysis
-    this.frameMetrics = [];
 
     // Configuration
     this.config = {
@@ -1820,7 +1798,7 @@ export class BottleneckAnalyzer {
 
     // Phase 6: Thermal throttling check
     console.log('[BottleneckAnalyzer] Phase 6: Thermal analysis...');
-    const thermalAnalysis = this._analyzeThermal();
+    const thermalAnalysis = this._analyzeThermal(baseline);
 
     // Phase 7: Jank/stutter analysis
     console.log('[BottleneckAnalyzer] Phase 7: Jank analysis...');
@@ -1828,7 +1806,7 @@ export class BottleneckAnalyzer {
 
     // Phase 8: JS/CPU pressure analysis
     console.log('[BottleneckAnalyzer] Phase 8: JS/CPU analysis...');
-    const jsAnalysis = this._analyzeJSPressure();
+    const jsAnalysis = this._analyzeJSPressure(baseline);
 
     const analysisTime = performance.now() - analysisStart;
 
@@ -1870,7 +1848,6 @@ export class BottleneckAnalyzer {
       total: []
     };
     this.gpuTimings = [];
-    this.frameMetrics = [];
     this.results = null;
 
     if (this.gpuTimer) {
@@ -2359,12 +2336,14 @@ export class BottleneckAnalyzer {
   }
 
   /**
-   * Phase 6: Thermal throttling analysis
+   * Phase 6: Thermal throttling analysis, over the baseline's frames in the
+   * order they were drawn. The baseline is passed in: `results` is reset at
+   * the start of the analysis and holds this run only once it is compiled.
+   *
+   * @param {{rawFrameTimes?: number[]}} baseline - Phase 1's measurement
    */
-  _analyzeThermal() {
-    const frameTimes = this.frameMetrics.length > 0
-      ? this.frameMetrics
-      : (this.results?.baseline?.rawFrameTimes || []);
+  _analyzeThermal(baseline) {
+    const frameTimes = baseline.rawFrameTimes ?? [];
 
     if (frameTimes.length < 20) {
       return { detected: false, message: 'Insufficient data for thermal analysis' };
@@ -2500,8 +2479,10 @@ export class BottleneckAnalyzer {
 
   /**
    * Phase 8: JS/CPU pressure analysis - detect main thread issues
+   *
+   * @param {{avgFrameTime?: number}} baseline - Phase 1's measurement
    */
-  _analyzeJSPressure() {
+  _analyzeJSPressure(baseline) {
     const result = {
       gcPressure: 'unknown',
       memoryTrend: 'unknown',
@@ -2544,7 +2525,7 @@ export class BottleneckAnalyzer {
 
     // Check for PerformanceObserver long task data (if we had collected it)
     // For now, estimate from frame times
-    const avgFrameTime = this.results?.baseline?.avgFrameTime || 0;
+    const avgFrameTime = baseline.avgFrameTime ?? 0;
     if (avgFrameTime > 100) {
       result.mainThreadBlocked = true;
       result.issues.push('Main thread appears blocked - frames taking >100ms');
@@ -3137,613 +3118,9 @@ export class BottleneckAnalyzer {
   }
 
   /**
-   * Get the analysis results
-   */
-  getReport() {
-    return this.results;
-  }
-
-  /**
-   * Format report as human-readable string
-   */
-  formatReport() {
-    if (!this.results) {
-      return '[BottleneckAnalyzer] No analysis results available. Run runAnalysis() first.';
-    }
-
-    const r = this.results;
-    const s = r.summary;
-    const b = r.bottleneckType;
-    const gpuMemoryLabel = s.rendering.gpuMemoryEstimated
-      ? 'GPU Memory (estimate)'
-      : 'GPU Memory';
-
-    const lines = [
-      '╔══════════════════════════════════════════════════════════════════╗',
-      '║            BOTTLENECK ANALYSIS REPORT                            ║',
-      '╠══════════════════════════════════════════════════════════════════╣',
-      '',
-      '┌─────────────────────────────────────────────────────────────────┐',
-      '│ PERFORMANCE SUMMARY                                            │',
-      '├─────────────────────────────────────────────────────────────────┤',
-      `│ FPS:              ${s.performance.fps.toFixed(1).padStart(8)} │ P95 Frame Time: ${s.performance.p95FrameTimeMs.toFixed(2).padStart(8)}ms │`,
-      `│ Avg Frame Time:   ${s.performance.avgFrameTimeMs.toFixed(2).padStart(8)}ms │ Consistency:    ${s.performance.consistency.padStart(8)} │`,
-      '└─────────────────────────────────────────────────────────────────┘',
-      '',
-      '┌─────────────────────────────────────────────────────────────────┐',
-      '│ RENDERING STATS                                                │',
-      '├─────────────────────────────────────────────────────────────────┤',
-      `│ Visible Points: ${this._formatNumber(s.rendering.visiblePoints).padStart(12)} │ ${gpuMemoryLabel}: ${s.rendering.gpuMemoryMB.padStart(8)}MB │`,
-      `│ LOD Level:      ${String(Math.round(s.rendering.lodLevel)).padStart(12)} │ Draw Calls: ${String(Math.round(s.rendering.drawCalls)).padStart(8)} │`,
-      '└─────────────────────────────────────────────────────────────────┘',
-      '',
-      '┌─────────────────────────────────────────────────────────────────┐',
-      '│ BOTTLENECK IDENTIFICATION                                      │',
-      '├─────────────────────────────────────────────────────────────────┤',
-      `│ Primary Bottleneck: ${b.primary.type.padEnd(44)} │`,
-      `│ Evidence: ${(b.primary.evidence || 'N/A').substring(0, 54).padEnd(54)} │`,
-      `│ Point size response: ${s.bottleneck.pointSizeResponse.padEnd(43)} │`
-    ];
-
-    if (b.contributing.length > 0) {
-      lines.push('├─────────────────────────────────────────────────────────────────┤');
-      lines.push('│ Contributing Factors:                                         │');
-      for (const c of b.contributing) {
-        lines.push(`│   • ${c.type}: ${c.evidence.substring(0, 48).padEnd(48)} │`);
-      }
-    }
-
-    lines.push('└─────────────────────────────────────────────────────────────────┘');
-    lines.push('');
-
-    // Overhead breakdown
-    lines.push('┌─────────────────────────────────────────────────────────────────┐');
-    lines.push('│ OVERHEAD BREAKDOWN                                            │');
-    lines.push('├─────────────────────────────────────────────────────────────────┤');
-    lines.push(`│ LOD Selection:      ${String(s.overhead.lodMs).padStart(8)}ms                                 │`);
-    lines.push(`│ Frustum Culling:    ${String(s.overhead.frustumCullingMs).padStart(8)}ms                                 │`);
-    lines.push('└─────────────────────────────────────────────────────────────────┘');
-    lines.push('');
-
-    // Recommendations
-    const recs = r.recommendations;
-    lines.push('┌─────────────────────────────────────────────────────────────────┐');
-    lines.push(`│ RECOMMENDATIONS (Urgency: ${recs.urgency.toUpperCase()})                               │`);
-    lines.push(`│ Current: ${recs.currentFps.toFixed(1)} FPS → Target: ${recs.targetFps} FPS (gap: ${recs.gapToTarget.toFixed(1)} FPS)        │`);
-    lines.push('├─────────────────────────────────────────────────────────────────┤');
-
-    for (const rec of recs.recommendations.slice(0, 3)) {
-      lines.push(`│ [${rec.category}] ${rec.title.padEnd(50)} │`);
-      for (const action of rec.actions.slice(0, 2)) {
-        const truncated = action.length > 60 ? action.substring(0, 57) + '...' : action;
-        lines.push(`│   → ${truncated.padEnd(58)} │`);
-      }
-    }
-
-    lines.push('└─────────────────────────────────────────────────────────────────┘');
-    lines.push('');
-    lines.push('╚══════════════════════════════════════════════════════════════════╝');
-
-    return lines.join('\n');
-  }
-
-  /**
-   * Format large numbers with K/M suffix
-   */
-  _formatNumber(num) {
-    return formatNumber(num);
-  }
-
-  /**
-   * Export results to JSON
-   */
-  exportJSON() {
-    return JSON.stringify(this.results, null, 2);
-  }
-
-  // ========================
-  // VISUAL METRICS PANEL
-  // ========================
-
-  /**
-   * Show the metrics panel overlay in the browser
-   * @param {Object} options - Display options
-   * @returns {HTMLElement} The panel element
-   */
-  showMetricsPanel(options = {}) {
-    const {
-      position = 'top-right',  // 'top-left', 'top-right', 'bottom-left', 'bottom-right'
-      opacity = 0.95,
-      scale = 1.0
-    } = options;
-
-    // Remove existing panel if any
-    this.hideMetricsPanel();
-
-    if (!this.results) {
-      console.warn('[BottleneckAnalyzer] No results to display. Run runAnalysis() first.');
-      return null;
-    }
-
-    const panel = this._createMetricsPanel(position, opacity, scale);
-    document.body.appendChild(panel);
-    this._metricsPanel = panel;
-
-    return panel;
-  }
-
-  /**
-   * Hide/remove the metrics panel
-   */
-  hideMetricsPanel() {
-    if (this._metricsPanel && this._metricsPanel.parentNode) {
-      this._metricsPanel.parentNode.removeChild(this._metricsPanel);
-    }
-    this._metricsPanel = null;
-  }
-
-  /**
-   * Create the metrics panel HTML element
-   * @private
-   */
-  _createMetricsPanel(position, opacity, scale) {
-    const r = this.results;
-    const s = r.summary;
-    const b = r.bottleneckType;
-    const recs = r.recommendations;
-
-    // Position styles
-    const positionStyles = {
-      'top-left': 'top: 10px; left: 10px;',
-      'top-right': 'top: 10px; right: 10px;',
-      'bottom-left': 'bottom: 10px; left: 10px;',
-      'bottom-right': 'bottom: 10px; right: 10px;'
-    };
-
-    // Urgency colors
-    const urgencyColors = {
-      critical: '#ef4444',
-      high: '#f97316',
-      medium: '#eab308',
-      low: '#22c55e'
-    };
-
-    // FPS color based on performance
-    const fpsColor = s.performance.fps >= 60 ? '#22c55e' :
-                     s.performance.fps >= 45 ? '#84cc16' :
-                     s.performance.fps >= 30 ? '#eab308' :
-                     s.performance.fps >= 15 ? '#f97316' : '#ef4444';
-
-    // Create bar chart for overhead breakdown
-    const maxOverhead = Math.max(
-      parseFloat(s.overhead.lodMs) || 0,
-      parseFloat(s.overhead.frustumCullingMs) || 0,
-      1 // minimum to avoid division by zero
-    );
-
-    const lodBarWidth = ((parseFloat(s.overhead.lodMs) || 0) / maxOverhead * 100);
-    const frustumBarWidth = ((parseFloat(s.overhead.frustumCullingMs) || 0) / maxOverhead * 100);
-
-    const panel = document.createElement('div');
-    panel.id = 'bottleneck-metrics-panel';
-    panel.style.cssText = `
-      position: fixed;
-      ${positionStyles[position] || positionStyles['top-right']}
-      z-index: 99999;
-      font-family: 'SF Mono', 'Monaco', 'Inconsolata', 'Fira Code', monospace;
-      font-size: ${12 * scale}px;
-      color: #e5e7eb;
-      background: rgba(17, 24, 39, ${opacity});
-      border: 1px solid rgba(75, 85, 99, 0.5);
-      border-radius: 8px;
-      padding: ${12 * scale}px;
-      min-width: ${320 * scale}px;
-      max-width: ${420 * scale}px;
-      box-shadow: 0 4px 20px rgba(0, 0, 0, 0.5);
-      backdrop-filter: blur(8px);
-      -webkit-user-select: none;
-      user-select: none;
-    `;
-
-    panel.innerHTML = `
-      <style>
-        #bottleneck-metrics-panel .section {
-          margin-bottom: ${10 * scale}px;
-          padding: ${8 * scale}px;
-          background: rgba(31, 41, 55, 0.5);
-          border-radius: 6px;
-        }
-        #bottleneck-metrics-panel .section-title {
-          font-size: ${10 * scale}px;
-          font-weight: 600;
-          text-transform: uppercase;
-          letter-spacing: 0.5px;
-          color: #9ca3af;
-          margin-bottom: ${6 * scale}px;
-          display: flex;
-          align-items: center;
-          gap: ${4 * scale}px;
-        }
-        #bottleneck-metrics-panel .metric-row {
-          display: flex;
-          justify-content: space-between;
-          align-items: center;
-          padding: ${2 * scale}px 0;
-        }
-        #bottleneck-metrics-panel .metric-label {
-          color: #9ca3af;
-        }
-        #bottleneck-metrics-panel .metric-value {
-          font-weight: 600;
-          color: #f3f4f6;
-        }
-        #bottleneck-metrics-panel .big-number {
-          font-size: ${28 * scale}px;
-          font-weight: 700;
-          line-height: 1;
-        }
-        #bottleneck-metrics-panel .bar-container {
-          height: ${6 * scale}px;
-          background: rgba(55, 65, 81, 0.5);
-          border-radius: 3px;
-          overflow: hidden;
-          margin-top: ${2 * scale}px;
-        }
-        #bottleneck-metrics-panel .bar {
-          height: 100%;
-          border-radius: 3px;
-          transition: width 0.3s ease;
-        }
-        #bottleneck-metrics-panel .badge {
-          display: inline-block;
-          padding: ${2 * scale}px ${6 * scale}px;
-          border-radius: 4px;
-          font-size: ${10 * scale}px;
-          font-weight: 600;
-          text-transform: uppercase;
-        }
-        #bottleneck-metrics-panel .recommendation {
-          padding: ${6 * scale}px;
-          background: rgba(55, 65, 81, 0.3);
-          border-radius: 4px;
-          margin-top: ${4 * scale}px;
-          border-left: 3px solid;
-        }
-        #bottleneck-metrics-panel .close-btn {
-          position: absolute;
-          top: ${8 * scale}px;
-          right: ${8 * scale}px;
-          width: ${20 * scale}px;
-          height: ${20 * scale}px;
-          border: none;
-          background: rgba(75, 85, 99, 0.5);
-          color: #9ca3af;
-          border-radius: 4px;
-          cursor: pointer;
-          display: flex;
-          align-items: center;
-          justify-content: center;
-          font-size: ${14 * scale}px;
-        }
-        #bottleneck-metrics-panel .close-btn:hover {
-          background: rgba(239, 68, 68, 0.5);
-          color: #fff;
-        }
-        #bottleneck-metrics-panel .header {
-          display: flex;
-          align-items: center;
-          gap: ${8 * scale}px;
-          margin-bottom: ${12 * scale}px;
-          padding-right: ${24 * scale}px;
-        }
-        #bottleneck-metrics-panel .header-title {
-          font-size: ${14 * scale}px;
-          font-weight: 700;
-          color: #f3f4f6;
-        }
-      </style>
-
-      <button class="close-btn" onclick="this.parentElement.remove()">×</button>
-
-      <div class="header">
-        <svg width="${16 * scale}" height="${16 * scale}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <path d="M12 20V10M18 20V4M6 20v-4"/>
-        </svg>
-        <span class="header-title">BOTTLENECK ANALYSIS</span>
-        <span class="badge" style="background: ${urgencyColors[recs.urgency]}20; color: ${urgencyColors[recs.urgency]};">
-          ${recs.urgency}
-        </span>
-      </div>
-
-      <!-- Performance Summary -->
-      <div class="section">
-        <div class="section-title">
-          <svg width="${12 * scale}" height="${12 * scale}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>
-          </svg>
-          Performance
-        </div>
-        <div style="display: flex; align-items: baseline; gap: ${8 * scale}px;">
-          <span class="big-number" style="color: ${fpsColor};">${s.performance.fps.toFixed(1)}</span>
-          <span style="color: #9ca3af;">FPS</span>
-          <span style="margin-left: auto; color: #6b7280;">
-            ${s.performance.avgFrameTimeMs.toFixed(1)}ms avg
-          </span>
-        </div>
-        <div class="bar-container" style="margin-top: ${8 * scale}px;">
-          <div class="bar" style="width: ${Math.min(s.performance.fps / 60 * 100, 100)}%; background: ${fpsColor};"></div>
-        </div>
-        <div class="metric-row" style="margin-top: ${6 * scale}px;">
-          <span class="metric-label">P95 Frame</span>
-          <span class="metric-value">${s.performance.p95FrameTimeMs.toFixed(1)}ms</span>
-        </div>
-        <div class="metric-row">
-          <span class="metric-label">Consistency</span>
-          <span class="metric-value">${s.performance.consistency}</span>
-        </div>
-      </div>
-
-      <!-- Bottleneck Identification -->
-      <div class="section">
-        <div class="section-title">
-          <svg width="${12 * scale}" height="${12 * scale}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <path d="M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"/>
-            <line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/>
-          </svg>
-          Primary Bottleneck
-        </div>
-        <div style="display: flex; align-items: center; gap: ${8 * scale}px;">
-          <span class="badge" style="background: #ef444420; color: #ef4444; font-size: ${12 * scale}px;">
-            ${b.primary.type}
-          </span>
-          <span style="color: #9ca3af; font-size: ${10 * scale}px;">
-            ${b.primary.evidence ? b.primary.evidence.substring(0, 35) + '...' : ''}
-          </span>
-        </div>
-        <div class="metric-row" style="margin-top: ${8 * scale}px;">
-          <span class="metric-label">Point Size Response</span>
-          <span class="metric-value">${s.bottleneck.pointSizeResponse}</span>
-        </div>
-        ${b.contributing.length > 0 ? `
-          <div style="margin-top: ${8 * scale}px; padding-top: ${8 * scale}px; border-top: 1px solid rgba(75, 85, 99, 0.3);">
-            <div style="color: #6b7280; font-size: ${10 * scale}px; margin-bottom: ${4 * scale}px;">Contributing:</div>
-            ${b.contributing.map(c => `
-              <span class="badge" style="background: #f9731620; color: #f97316; margin-right: ${4 * scale}px;">
-                ${c.type}
-              </span>
-            `).join('')}
-          </div>
-        ` : ''}
-      </div>
-
-      <!-- Rendering Stats -->
-      <div class="section">
-        <div class="section-title">
-          <svg width="${12 * scale}" height="${12 * scale}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <circle cx="12" cy="12" r="3"/><path d="M12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42"/>
-          </svg>
-          Rendering
-        </div>
-        <div class="metric-row">
-          <span class="metric-label">Visible Points</span>
-          <span class="metric-value">${this._formatNumber(s.rendering.visiblePoints)}</span>
-        </div>
-        <div class="metric-row">
-          <span class="metric-label">LOD Level</span>
-          <span class="metric-value">${Math.round(s.rendering.lodLevel)}</span>
-        </div>
-        <div class="metric-row">
-          <span class="metric-label">GPU Memory${s.rendering.gpuMemoryEstimated ? ' (estimate)' : ''}</span>
-          <span class="metric-value">${s.rendering.gpuMemoryMB}MB</span>
-        </div>
-        <div class="metric-row">
-          <span class="metric-label">Draw Calls</span>
-          <span class="metric-value">${Math.round(s.rendering.drawCalls)}</span>
-        </div>
-      </div>
-
-      <!-- Overhead Breakdown -->
-      <div class="section">
-        <div class="section-title">
-          <svg width="${12 * scale}" height="${12 * scale}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="9" y1="21" x2="9" y2="9"/>
-          </svg>
-          Overhead Breakdown
-        </div>
-
-        <div class="metric-row">
-          <span class="metric-label">LOD Selection</span>
-          <span class="metric-value">${s.overhead.lodMs}ms</span>
-        </div>
-        <div class="bar-container">
-          <div class="bar" style="width: ${lodBarWidth}%; background: #3b82f6;"></div>
-        </div>
-
-        <div class="metric-row" style="margin-top: ${6 * scale}px;">
-          <span class="metric-label">Frustum Culling</span>
-          <span class="metric-value">${s.overhead.frustumCullingMs}ms</span>
-        </div>
-        <div class="bar-container">
-          <div class="bar" style="width: ${frustumBarWidth}%; background: #8b5cf6;"></div>
-        </div>
-      </div>
-
-      <!-- Top Recommendation -->
-      ${recs.recommendations.length > 0 ? `
-        <div class="section" style="margin-bottom: 0;">
-          <div class="section-title">
-            <svg width="${12 * scale}" height="${12 * scale}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/>
-            </svg>
-            Top Recommendation
-          </div>
-          <div class="recommendation" style="border-color: ${urgencyColors[recs.urgency]};">
-            <div style="font-weight: 600; color: #f3f4f6; margin-bottom: ${4 * scale}px;">
-              ${recs.recommendations[0].title}
-            </div>
-            <div style="color: #9ca3af; font-size: ${11 * scale}px;">
-              ${recs.recommendations[0].actions[0]}
-            </div>
-          </div>
-        </div>
-      ` : ''}
-
-      <div style="margin-top: ${10 * scale}px; text-align: center; color: #6b7280; font-size: ${9 * scale}px;">
-        Gap to 60 FPS: <span style="color: ${urgencyColors[recs.urgency]};">${recs.gapToTarget.toFixed(1)} FPS</span>
-        &nbsp;|&nbsp; Analysis time: ${formatDuration(r.analysisTimeMs)}
-      </div>
-    `;
-
-    return panel;
-  }
-
-  /**
-   * Create a live stats monitor that updates continuously
-   * @param {Object} options - Monitor options
-   * @returns {Object} Controller with start/stop methods
-   */
-  createLiveMonitor(options = {}) {
-    const {
-      position = 'top-left',
-      updateInterval = 100,  // ms
-      showGraph = true,
-      graphWidth = 150,
-      graphHeight = 40
-    } = options;
-
-    let panel = null;
-    let intervalId = null;
-    let frameTimes = [];
-    const maxFrameTimes = graphWidth;
-
-    const controller = {
-      start: () => {
-        if (panel) return;
-
-        panel = document.createElement('div');
-        panel.id = 'live-stats-monitor';
-        panel.style.cssText = `
-          position: fixed;
-          ${position.includes('top') ? 'top: 10px;' : 'bottom: 10px;'}
-          ${position.includes('left') ? 'left: 10px;' : 'right: 10px;'}
-          z-index: 99999;
-          font-family: 'SF Mono', 'Monaco', 'Inconsolata', 'Fira Code', monospace;
-          font-size: 11px;
-          color: #e5e7eb;
-          background: rgba(17, 24, 39, 0.9);
-          border: 1px solid rgba(75, 85, 99, 0.5);
-          border-radius: 6px;
-          padding: 8px 12px;
-          min-width: 180px;
-          backdrop-filter: blur(8px);
-        `;
-
-        document.body.appendChild(panel);
-
-        let lastTime = performance.now();
-        const update = () => {
-          const now = performance.now();
-          const dt = now - lastTime;
-          lastTime = now;
-
-          if (dt > 0 && dt < 1000) {
-            frameTimes.push(dt);
-            if (frameTimes.length > maxFrameTimes) {
-              frameTimes.shift();
-            }
-          }
-
-          if (
-            !this.renderer ||
-            typeof this.renderer.hasStats !== 'function' ||
-            !this.renderer.hasStats('benchmark')
-          ) {
-            throw new Error(
-              'Live benchmark monitoring requires published statistics for view "benchmark".'
-            );
-          }
-          const stats = this.renderer.getStats('benchmark');
-          const avgFrameTime = frameTimes.length > 0
-            ? frameTimes.reduce((a, b) => a + b) / frameTimes.length
-            : 0;
-          const fps = avgFrameTime > 0 ? 1000 / avgFrameTime : 0;
-          const fpsColor = fps >= 60 ? '#22c55e' : fps >= 30 ? '#eab308' : '#ef4444';
-
-          let graphHtml = '';
-          if (showGraph && frameTimes.length > 1) {
-            const maxTime = Math.max(...frameTimes, 33.33);
-            const points = frameTimes.map((t, i) => {
-              const x = (i / (maxFrameTimes - 1)) * graphWidth;
-              const y = graphHeight - (t / maxTime) * graphHeight;
-              return `${x},${y}`;
-            }).join(' ');
-
-            graphHtml = `
-              <svg width="${graphWidth}" height="${graphHeight}" style="display: block; margin-top: 6px;">
-                <rect width="100%" height="100%" fill="rgba(31, 41, 55, 0.5)" rx="3"/>
-                <line x1="0" y1="${graphHeight - (16.67 / maxTime) * graphHeight}" x2="${graphWidth}" y2="${graphHeight - (16.67 / maxTime) * graphHeight}" stroke="#22c55e" stroke-width="1" stroke-dasharray="2,2" opacity="0.5"/>
-                <polyline points="${points}" fill="none" stroke="${fpsColor}" stroke-width="1.5"/>
-              </svg>
-            `;
-          }
-
-          panel.innerHTML = `
-            <div style="display: flex; justify-content: space-between; align-items: baseline;">
-              <span style="font-size: 18px; font-weight: 700; color: ${fpsColor};">${fps.toFixed(1)}</span>
-              <span style="color: #6b7280;">FPS</span>
-              <span style="margin-left: auto; color: #9ca3af;">${avgFrameTime.toFixed(1)}ms</span>
-            </div>
-            ${graphHtml}
-            <div style="display: flex; justify-content: space-between; margin-top: 6px; color: #9ca3af; font-size: 10px;">
-              <span>Points: ${this._formatNumber(stats.visiblePoints || 0)}</span>
-              <span>LOD: ${stats.lodLevel ?? '-'}</span>
-              <span>DC: ${stats.drawCalls || 0}</span>
-            </div>
-            <div style="text-align: right; margin-top: 4px;">
-              <button onclick="window._liveMonitorController?.stop()" style="
-                border: none;
-                background: rgba(75, 85, 99, 0.5);
-                color: #9ca3af;
-                padding: 2px 6px;
-                border-radius: 3px;
-                font-size: 9px;
-                cursor: pointer;
-              ">Stop</button>
-            </div>
-          `;
-        };
-
-        intervalId = setInterval(update, updateInterval);
-        update();
-
-        // Store controller globally for stop button
-        window._liveMonitorController = controller;
-      },
-
-      stop: () => {
-        if (intervalId) {
-          clearInterval(intervalId);
-          intervalId = null;
-        }
-        if (panel && panel.parentNode) {
-          panel.parentNode.removeChild(panel);
-        }
-        panel = null;
-        frameTimes = [];
-        delete window._liveMonitorController;
-      },
-
-      isRunning: () => !!intervalId
-    };
-
-    return controller;
-  }
-
-  /**
    * Dispose resources
    */
   dispose() {
-    this.hideMetricsPanel();
     if (this.gpuTimer) {
       this.gpuTimer.dispose();
       this.gpuTimer = null;
@@ -4260,6 +3637,7 @@ export class BenchmarkReporter {
 
     const doc = document;
     const win = window;
+    const media = query => (typeof win.matchMedia === 'function' ? mediaMatches(win, query) : undefined);
 
     return {
       // Document info
@@ -4333,9 +3711,9 @@ export class BenchmarkReporter {
         stylesheetCount: doc.styleSheets?.length || 0,
         computedStylesSupported: !!win.getComputedStyle,
         cssSupportsSupported: !!CSS?.supports,
-        prefersColorScheme: win.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light',
-        prefersReducedMotion: win.matchMedia?.('(prefers-reduced-motion: reduce)').matches,
-        prefersContrast: win.matchMedia?.('(prefers-contrast: more)').matches ? 'more' : 'no-preference'
+        prefersColorScheme: media('(prefers-color-scheme: dark)') ? 'dark' : 'light',
+        prefersReducedMotion: media('(prefers-reduced-motion: reduce)'),
+        prefersContrast: media('(prefers-contrast: more)') ? 'more' : 'no-preference'
       },
 
       // History state
@@ -4578,54 +3956,6 @@ export class BenchmarkReporter {
       groups[type].totalDuration += r.duration || 0;
     }
     return groups;
-  }
-
-  /**
-   * Collect battery information (if available)
-   */
-  async _collectBatteryInfo() {
-    if (typeof navigator === 'undefined' || !navigator.getBattery) {
-      return null;
-    }
-
-    try {
-      const battery = await navigator.getBattery();
-      return {
-        charging: battery.charging,
-        level: battery.level,
-        levelPercent: +(battery.level * 100).toFixed(0),
-        chargingTime: battery.chargingTime === Infinity ? 'Infinity' : battery.chargingTime,
-        dischargingTime: battery.dischargingTime === Infinity ? 'Infinity' : battery.dischargingTime
-      };
-    } catch {
-      return null;
-    }
-  }
-
-  /**
-   * Collect storage quota information (if available)
-   */
-  async _collectStorageQuota() {
-    if (typeof navigator === 'undefined' || !navigator.storage?.estimate) {
-      return null;
-    }
-
-    try {
-      const estimate = await navigator.storage.estimate();
-      return {
-        quota: estimate.quota,
-        quotaMB: estimate.quota ? +(estimate.quota / 1024 / 1024).toFixed(2) : null,
-        quotaGB: estimate.quota ? +(estimate.quota / 1024 / 1024 / 1024).toFixed(2) : null,
-        usage: estimate.usage,
-        usageMB: estimate.usage ? +(estimate.usage / 1024 / 1024).toFixed(2) : null,
-        usagePercent: estimate.quota && estimate.usage
-          ? +((estimate.usage / estimate.quota) * 100).toFixed(2)
-          : null,
-        usageDetails: estimate.usageDetails || null
-      };
-    } catch {
-      return null;
-    }
   }
 
   /**
@@ -4972,18 +4302,6 @@ export class BenchmarkReporter {
   }
 
   /**
-   * Get issues filtered by severity
-   * @param {Array} issues - Array of issues
-   * @param {string} minSeverity - Minimum severity to include
-   * @returns {Array} Filtered issues
-   */
-  static filterIssuesBySeverity(issues, minSeverity = 'info') {
-    const severityOrder = { critical: 0, warning: 1, info: 2, suggestion: 3 };
-    const minLevel = severityOrder[minSeverity] ?? 2;
-    return issues.filter(i => severityOrder[i.severity] <= minLevel);
-  }
-
-  /**
    * Get issue summary counts by severity
    * @param {Array} issues - Array of issues
    * @returns {Object} Counts by severity
@@ -5136,44 +4454,5 @@ export class BenchmarkReporter {
     if (typeof val === 'boolean') return val ? 'true' : 'false';
     if (typeof val === 'number') return String(val);
     return String(val);
-  }
-
-  /**
-   * Async version that includes battery and storage quota info
-   */
-  async buildReportAsync(context = {}) {
-    const report = this.buildReport(context);
-
-    // Collect async data
-    const [battery, storageQuota] = await Promise.all([
-      this._collectBatteryInfo(),
-      this._collectStorageQuota()
-    ]);
-
-    // Add to report data
-    report.battery = battery;
-    report.storageQuota = storageQuota;
-
-    // Add minimal text lines for async data
-    const asyncLines = [];
-    if (battery) {
-      asyncLines.push(`Battery: ${battery.levelPercent}% ${battery.charging ? '(charging)' : ''}`);
-    }
-    if (storageQuota) {
-      asyncLines.push(`Storage: ${storageQuota.usageMB}MB / ${storageQuota.quotaGB}GB (${storageQuota.usagePercent}%)`);
-    }
-    if (asyncLines.length > 0) {
-      report.text += '\n' + asyncLines.join('\n');
-    }
-
-    // Update json/yaml methods to include async data
-    const fullReport = { ...report };
-    delete fullReport.text;
-    delete fullReport.json;
-    delete fullReport.yaml;
-    report.json = () => JSON.stringify(fullReport, null, 2);
-    report.yaml = () => this._toYaml(fullReport);
-
-    return report;
   }
 }

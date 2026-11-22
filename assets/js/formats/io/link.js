@@ -37,6 +37,25 @@
  *   measured: 22_decisions_link_model_and_request_planning.md), so plans
  *   price a request at no less (`requestCostMs`, `requestMs`): the floor of a read is the
  *   longer of its requests over that rate and its bytes over the bandwidth.
+ * - **A pass's time a request** (`passRequestMs`): over a stretch of
+ *   requests of background work (a matrix pass, an index built ahead of
+ *   need) that keep the background concurrency under way at every end,
+ *   requests waiting or not (a pass keeps exactly that many under way and
+ *   none queued), the time between completions less their bytes' transfer,
+ *   over every end of the stretch: what the host takes a request of such
+ *   work. A server on this machine answers one request at a time while the
+ *   reader thread takes each answer in, so a pass of thousands of small
+ *   requests takes them at this pace, not at its round trips over the
+ *   requests under way (measured: 40_decisions_compute.md). Kept once the
+ *   stretch ends, until the next stretch of a window of ends or more
+ *   replaces it: no price is made while the reads that measure it run. The
+ *   page keeps it for the host across visits (`data/host-link-memory.js`),
+ *   so a revisit's passes are priced at it before one of its own measures
+ *   the host; a host never visited has none until its first pass.
+ *   Requests a page's view waits for are not counted: an opening's bursts
+ *   are timed by whatever else the reader thread does as they come and by
+ *   requests of other kinds, and measure anything from a third to twice a
+ *   pass's (measured: 40_decisions_compute.md).
  * - **Bandwidth** (`bytesPerMs`): the fastest of the latest requests'
  *   deliveries, each over one request (its bytes over its whole time, round
  *   trip included: a lower bound) or over the stretch of requests
@@ -122,6 +141,9 @@
  * HTTP/1.1 a read a view waits for then still finds a connection at once. The
  * protocol is known
  *
+ * - from the address: a browser asks for an `http:` address over HTTP/1.1
+ *   (HTTP/2 and HTTP/3 only over TLS), a host on this machine or on a local
+ *   network among them;
  * - from the browser's Resource Timing entries (`nextHopProtocol`,
  *   `watchProtocol`), where the host lets the page see them: `http/1.1`
  *   brings the concurrency back to the six connections; `h2` or `h3` proves
@@ -130,8 +152,14 @@
  *   bursts: requests that began together, with a connection already open
  *   (another request completed before them). Over HTTP/1.1 the request after
  *   the six connections waits for one of them to come free, so the burst's
- *   seventh completion lands at least a round trip after its first. When it
- *   lands within half a round trip, the host multiplexes. When the first six
+ *   seventh completion lands at least a round trip after its first, and two
+ *   after the burst began. When it lands within half a round trip of the
+ *   first and within one and a half of the burst's beginning (a round trip
+ *   of the burst's own where it is shorter than the link's), the host
+ *   multiplexes: completions are timed as this thread handles them, and a
+ *   thread busy as they came handles them together, late, so closeness alone
+ *   proves nothing; a late handling never moves one earlier than the burst's
+ *   beginning allows. When the first six
  *   complete together (within a quarter of a round trip) and the seventh,
  *   no larger than they are, only half a round trip or more later, the burst
  *   is the browser's queue (over HTTP/2 a request as small as those that
@@ -195,7 +223,7 @@ export function clockTickMs() {
  * @param {() => void} callback
  * @returns {() => void}
  */
-export function afterRealTime(ms, callback) {
+function afterRealTime(ms, callback) {
   const timer = setTimeout(callback, ms);
   return () => clearTimeout(timer);
 }
@@ -211,7 +239,7 @@ export const MIN_STALL_TIMEOUT_MS = 1000;
  * first byte can take longer than one second (measured:
  * 22_decisions_link_model_and_request_planning.md).
  */
-export const FIRST_ANSWER_TIMEOUT_MS = 3000;
+const FIRST_ANSWER_TIMEOUT_MS = 3000;
 
 /**
  * How long a request to a web host may stay silent before it is taken for
@@ -459,6 +487,19 @@ export class LinkMeter {
     this._saturatedBytes = new Float64Array(RECENT_REQUESTS);
     this._saturatedCount = 0;
     this._loadedRequest = null;
+    /** Requests of background work in flight (`begin({background: true})`). */
+    this._backgroundInFlight = 0;
+    /**
+     * The stretch of ends of background work under way now (`passRequestMs`):
+     * its ends, its first end and its last, and the bytes of every end after
+     * the first.
+     */
+    this._passEnds = 0;
+    this._passFirstAt = 0;
+    this._passLastAt = 0;
+    this._passBytes = 0;
+    /** What the last stretch of a window of ends or more measured, kept once it ended (null: none yet). */
+    this._passRequest = null;
     /** The fastest delivery measured on this link (bytes a millisecond), whenever it was. */
     this._fastestBytesPerMs = 0;
     /** The `LINK_EVIDENCE` fastest transfer-bound deliveries, one an end, whenever they were, descending: `connectionRoundTripBytes`. */
@@ -631,11 +672,18 @@ export class LinkMeter {
   }
 
   /**
-   * Learn the protocol of requests whose URL starts with `url` from the
-   * Resource Timing entry the browser records for the first of them (where it
-   * records one). Returns a function that stops watching.
+   * Learn the protocol of requests whose URL starts with `url`: HTTP/1.1 for
+   * an `http:` address, which no browser asks for over HTTP/2 or HTTP/3 (both
+   * only over TLS: HTTP/2 by ALPN, RFC 9113 section 3, and HTTP/3 over
+   * QUIC); otherwise from the Resource Timing entry the browser records for
+   * the first of them (where it records one). Returns a function that stops
+   * watching.
    */
   watchProtocol(url) {
+    if (/^http:/i.test(url)) {
+      this.noteProtocol('http/1.1');
+      return () => {};
+    }
     if (typeof PerformanceObserver !== 'function' ||
         !(PerformanceObserver.supportedEntryTypes ?? []).includes('resource')) {
       return () => {};
@@ -684,7 +732,17 @@ export class LinkMeter {
     if (burst.members < k) return;
     const latency = this.latencyMs;
     const first = burst.ends[0].at;
-    if (burst.ends[k - 1].at - first < latency / 2) {
+    // An end is timed when this thread handles it, which may be later than its bytes came (the thread was busy, and
+    // ends that came meanwhile are handled together): ends close together prove nothing alone. Over HTTP/1.1 the
+    // (connections + 1)-th completion came no sooner than two round trips after the burst began (it waited for a
+    // connection to come free, then made its own round trip), and a late handling only puts it later: one handled
+    // within one and a half round trips of the burst's beginning (and its clock's tick) came over a host that
+    // multiplexes. The round trip it is held to is the burst's own where that is shorter than the link's (its first
+    // completion's time): the link's shortest is of earlier requests, an upper bound of a round trip now, and a
+    // burst whose round trips were shorter would complete its queued request within one and a half of the longer.
+    const kth = burst.ends[k - 1].at;
+    const roundTrip = Math.min(latency, first - burst.openedAt + 2 * this._halfTick);
+    if (kth - first < roundTrip / 2 && kth - burst.openedAt + 2 * this._halfTick < 1.5 * roundTrip) {
       this._queuedBursts = 0;
       this._multiplexing();
       return;
@@ -704,9 +762,16 @@ export class LinkMeter {
     }
   }
 
-  /** A request starts; returns its start time, for `end`. */
-  begin() {
+  /**
+   * A request starts; returns its start time, for `end`. `background`: it is
+   * work nobody waits for yet (a matrix pass, an index built ahead of need),
+   * as `end` is told too (`passRequestMs`).
+   *
+   * @param {{background?: boolean}} [options]
+   */
+  begin({ background = false } = {}) {
     const started = this._clock();
+    if (background) this._backgroundInFlight++;
     // Begun with every connection the host is known to give busy (six an
     // address over HTTP/1.1, the file's mirrors each their own six), it
     // waits in the browser's queue first: its time is not a round trip.
@@ -748,12 +813,17 @@ export class LinkMeter {
    * `begin()` returned for it, when its round trip is timed from later (a
    * source that first asked the page for the bytes, `range-cache.js`): the
    * request belongs to the burst it began in, whenever it reached the host.
+   * `background`: as `begin` was told.
    */
-  end(started, bytes, begun = started) {
+  end(started, bytes, begun = started, background = false) {
     // Every slot busy as it ended (its own included) and requests waiting
     // for one: the reads asked more than the host was taking, so the time
     // between completions is the host's, not the reads' own pauses.
     const saturated = this._inFlight >= Math.max(1, this.backgroundConcurrency) && this._queued > 0;
+    // Background work keeping its concurrency under way as it ended, its own
+    // included (`passRequestMs`): whether requests wait beside it or not.
+    const passLoaded = background && this._backgroundInFlight >= Math.max(1, this.backgroundConcurrency);
+    if (background) this._backgroundInFlight = Math.max(0, this._backgroundInFlight - 1);
     // Alone on the link from its start to its end (`connectionBytesPerMs`).
     const alone = this._aloneSince === begun && this._inFlight === 1;
     this._aloneSince = null;
@@ -784,6 +854,7 @@ export class LinkMeter {
       }
       this._measure(at - started, bytes, this._inFlight + 1, onConnection > 0, warmAt > 0, alone);
       this._noteSaturated(saturated, at, bytes);
+      if (background) this._notePassEnd(passLoaded, at, bytes);
       // Begun once a request had completed: on a connection already made.
       if (this._firstEndAt !== null && begun >= this._firstEndAt) {
         this._warmTrips[this._warmCount % RECENT_REQUESTS] = at - started + this._halfTick;
@@ -805,6 +876,8 @@ export class LinkMeter {
       this._stretchBytes[this._stretchCount % RECENT_REQUESTS] = this._busyBytes;
       this._stretchCount++;
     }
+    // A request of a pass that failed or was canceled measured nothing: its stretch breaks.
+    if (background && bytes === null) this._notePassEnd(false, at, 0);
     if (this._burst !== null && this.multiplexed === null) this._burstEnded(this._burst, begun, at, bytes);
     if (this._inFlight === 0 && this._burst?.done === false) this._burst.done = true;
   }
@@ -838,16 +911,60 @@ export class LinkMeter {
       const first = this._saturatedCount % RECENT_REQUESTS;
       let bytes = 0;
       for (let i = 0; i < RECENT_REQUESTS; i++) if (i !== first) bytes += this._saturatedBytes[i];
-      // At the fastest delivery this link has shown: these small requests'
-      // own delivery is their pace (taking their transfer at it would explain
-      // their whole time away), and a transfer counted at the fastest is the
-      // least it can be. With nothing faster seen than them, nothing is left
-      // to price: a request is priced as before.
-      const fastest = Math.max(this.bytesPerMs, this._fastestBytesPerMs);
-      const transfer = fastest > 0 ? bytes / fastest : 0;
-      this._loadedRequest = Math.max(0, this._saturatedAt[last] - this._saturatedAt[first] - transfer) / (RECENT_REQUESTS - 1);
+      this._loadedRequest = this._requestMsOver(this._saturatedAt[last] - this._saturatedAt[first], bytes, RECENT_REQUESTS);
     }
     return this._loadedRequest;
+  }
+
+  /**
+   * An end of a request of background work with the background concurrency
+   * under way (`loaded`) or not: a break ends the stretch, and one of a
+   * window of ends or more leaves what it measured (`passRequestMs`).
+   * @private
+   */
+  _notePassEnd(loaded, at, bytes) {
+    if (!loaded) {
+      if (this._passEnds >= RECENT_REQUESTS) this._passRequest = this._requestMsOver(this._passLastAt - this._passFirstAt, this._passBytes, this._passEnds);
+      this._passEnds = 0;
+      return;
+    }
+    if (this._passEnds === 0) {
+      this._passFirstAt = at;
+      this._passBytes = 0;
+    } else {
+      this._passBytes += bytes;
+    }
+    this._passLastAt = at;
+    this._passEnds++;
+  }
+
+  /**
+   * The time the host takes a request of background work that keeps the
+   * background concurrency under way (module doc): over the stretch under
+   * way, once it holds a window of ends (`RECENT_REQUESTS`), else as the
+   * last such stretch measured it over all its ends; null before one.
+   *
+   * @returns {number|null}
+   */
+  get passRequestMs() {
+    if (this._passEnds >= RECENT_REQUESTS) return this._requestMsOver(this._passLastAt - this._passFirstAt, this._passBytes, this._passEnds);
+    return this._passRequest;
+  }
+
+  /**
+   * The time a request of `ends` ends under load spanning `spanMs`, after the
+   * first of them delivered `bytes` (`loadedRequestMs`, `passRequestMs`): the
+   * span less those bytes' transfer at the fastest delivery this link has
+   * shown, shared among the requests. These small requests' own delivery is
+   * their pace (taking their transfer at it would explain their whole time
+   * away), and a transfer counted at the fastest is the least it can be.
+   * With nothing faster seen than them, nothing is left to price: a request
+   * is priced as before. @private
+   */
+  _requestMsOver(spanMs, bytes, ends) {
+    const fastest = Math.max(this.bytesPerMs, this._fastestBytesPerMs);
+    const transfer = fastest > 0 ? bytes / fastest : 0;
+    return Math.max(0, spanMs - transfer) / (ends - 1);
   }
 
   /** One completed request's round trip and delivery; `sharing`: the requests it shared the bandwidth with, itself included; `warm`: begun on a connection set up already; `alone`: nothing else was in flight from its start to its end. @private */
@@ -1204,6 +1321,7 @@ export class LinkMeter {
       connectionBytesPerMs: this.connectionBytesPerMs > 0 ? this.connectionBytesPerMs : null,
       requestCostMs: this.requestCostMs,
       loadedRequestMs: this.loadedRequestMs,
+      passRequestMs: this.passRequestMs,
       readsAhead: this.readsAhead,
       // A local file (its prior is a disk): priced as this machine at rest,
       // whatever a busy machine made its reads measure
@@ -1221,7 +1339,7 @@ export class LinkMeter {
  * bytesPerMs}`), `meter` with what it measures replaced by the held link at
  * rest -- its round trip (the shortest, on a connection already made and
  * under load alike), its rate, known as a link that kept full is, and
- * nothing a request costs past its round trip. Everything a plan derives
+ * nothing a request costs past its round trip, a pass's requests too. Everything a plan derives
  * from those (`mergeGapBytes`, `roundTripBytes`, `maxRequestBytes`,
  * `readsAhead`, `snapshot`) is derived as ever, by `meter`'s own rules, and
  * what `meter` knows without timing anything stays (its prior, its
@@ -1247,5 +1365,6 @@ export function plannedLink(meter) {
     bandwidthMeasured: at(true),
     connectionBytesPerMs: at(0),
     loadedRequestMs: at(0),
+    passRequestMs: at(null),
   });
 }

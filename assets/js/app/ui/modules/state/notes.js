@@ -13,7 +13,8 @@
  * @module ui/modules/state/notes
  */
 
-import { authorOf, formatStepTime } from './model.js';
+import { formatStepTime } from '../../../../utils/format-units.js';
+import { authorOf } from './model.js';
 import { renderInlineMarkdown } from '../../../agent/chat/markdown.js';
 import { createButton } from '../../components/controls.js';
 

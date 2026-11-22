@@ -36,6 +36,7 @@ import { dismissWelcome } from './helpers/welcome.mjs';
 import { keptCollected, keptStoreDirectories } from './helpers/origin-storage.mjs';
 import { act } from './helpers/compute-rows.mjs';
 import { lookAt } from './helpers/walk.mjs';
+import { waitForHistory } from './helpers/state-history.mjs';
 
 const START_URL = `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=kept-stores-dialog`;
 
@@ -457,7 +458,7 @@ test('a saved state is listed under its dataset\'s name, and removed when chosen
   // A window that keeps nothing says so on the row instead (covered by the last test).
   test.skip(!(await pageWritesStorage(page)), 'this window gives a page no storage that lasts');
   // The dataset's history has begun once it opened; a named save of it is kept at once.
-  await expect.poll(() => page.evaluate(() => window._cellucidHistories.current()?.active !== null)).toBe(true);
+  await waitForHistory(page);
   await page.evaluate(() => window._cellucidHistories.savedStates.saveAs('Probe'));
   // Heard by the row.
   await expect(page.locator('#kept-stores-text')).toHaveAttribute('title', /1 saved state/);

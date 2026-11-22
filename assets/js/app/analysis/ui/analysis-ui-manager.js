@@ -268,15 +268,6 @@ export class AnalysisUIManager {
     }
   }
 
-  /**
-   * Get container for a specific mode
-   * @param {string} modeId - Mode ID
-   * @returns {HTMLElement|null}
-   */
-  getContainer(modeId) {
-    return this._uis.get(modeId)?.container || null;
-  }
-
   // ===========================================================================
   // Mode Switching
   // ===========================================================================
@@ -313,14 +304,6 @@ export class AnalysisUIManager {
 
     this._activeMode = modeId;
     return true;
-  }
-
-  /**
-   * Get the currently active mode
-   * @returns {string|null}
-   */
-  getActiveMode() {
-    return this._activeMode;
   }
 
   /**
@@ -566,15 +549,6 @@ export class AnalysisUIManager {
   peekUI(modeId) {
     const entry = this._uis.get(modeId);
     return entry?.initialized ? entry.ui : null;
-  }
-
-  /**
-   * Get active UI instance
-   * @returns {Object|null}
-   */
-  getActiveUI() {
-    if (!this._activeMode) return null;
-    return this._uis.get(this._activeMode)?.ui || null;
   }
 
   /**

@@ -899,19 +899,6 @@ export class GitHubAuthSession extends EventEmitter {
     return this._token !== null && this._user !== null;
   }
 
-  async fetchUser({ signal = null } = {}) {
-    const token = this._token;
-    if (!token) return null;
-    const owner = this._createRequestOwner(signal, token);
-    try {
-      const user = await this._fetchUserForOwner(owner);
-      this._publishAuthenticatedOwner(owner, user);
-      return { ...user };
-    } finally {
-      owner.cleanup();
-    }
-  }
-
   async ensureWorkerCompatible({ signal = null } = {}) {
     const owner = this._createRequestOwner(signal);
     try {

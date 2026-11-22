@@ -22,6 +22,7 @@ import { log2Exact, readUintLE } from './binary.js';
 import { walkBtreeV2 } from './btree-v2.js';
 import { Hdf5UnsupportedError, formatError } from './errors.js';
 import { formatCountOf } from '../../utils/format-units.js';
+import { exponentOf } from '../../numerics/det-math.js';
 
 /**
  * @typedef {Object} FractalHeap
@@ -89,7 +90,7 @@ export async function openFractalHeap(file, address, signal = null) {
 
   const offsetBytes = Math.ceil(maxHeapBits / 8);
   const maxDirectOffsetBytes = Math.ceil(log2Exact(maxDirectBlockSize) / 8);
-  const managedLimitBytes = Math.floor(Math.log2(Math.max(1, maxManagedSize)) / 8) + 1;
+  const managedLimitBytes = Math.floor(exponentOf(Math.max(1, maxManagedSize)) / 8) + 1;
   const heap = {
     address,
     idLength,

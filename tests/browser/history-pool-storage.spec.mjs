@@ -9,6 +9,7 @@
 import { closePageWithApplicationRetirement, expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { continueOffer as offerCard, continueWhereLeftOff, dismissWelcome } from './helpers/welcome.mjs';
+import { waitForHistory } from './helpers/state-history.mjs';
 
 const DATASET_URL = `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=history-pool-storage-ci`;
 
@@ -32,7 +33,7 @@ async function openDataset(page) {
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
   await dismissWelcome(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
-  await expect.poll(() => page.evaluate(() => window._cellucidHistories.current()?.active != null)).toBe(true);
+  await waitForHistory(page);
 }
 
 /** The highlight groups shown, each with its cells (original positions). */

@@ -3,7 +3,7 @@
  * `figure-export.set`) gives the figure's width in millimetres or as a
  * journal column, and the figure fills it exactly at its own height; text is
  * set in points and keeps its printed size; the SVG states millimetres, a
- * PNG is the width at its DPI. One model (`utils/figure-size.js`), used by the
+ * PNG is the width at its DPI. One model (`app/exports/figure/figure-size.js`), used by the
  * layout both renderers draw (`fillSingleViewWidth`, `fillGridWidth`,
  * `computeFigureLayout` with `height: null`) and by the preview.
  */
@@ -25,7 +25,7 @@ import {
   figureSizeText,
   figureWidthPxOf,
   mmOfFigurePx,
-} from '../assets/js/app/ui/modules/figure-export/utils/figure-size.js';
+} from '../assets/js/app/exports/figure/figure-size.js';
 import { estimateTextWidth } from '../assets/js/app/ui/modules/figure-export/utils/text-measure.js';
 
 const CATEGORIES = ['Ductal', 'Ngn3 low EP', 'Ngn3 high EP', 'Pre-endocrine', 'Beta', 'Alpha', 'Delta', 'Epsilon'];

@@ -4,9 +4,9 @@
  * This module provides the SINGLE source of truth for all PlotRegistry operations.
  * All UI files should import from here instead of creating local wrappers.
  *
- * The raw plugin registry (from plugin-contract.js) has different method names:
- * - getForType() instead of getForDataType()
- * - getOptions() instead of mergeOptions()
+ * The raw plugin registry (from plugin-contract.js) names its options merge
+ * getOptions(), which this module calls mergeOptions(), and has no lookup by
+ * data type (getForDataType()).
  *
  * This wrapper provides consistent, user-friendly method names that match
  * what the UI code expects.
@@ -134,12 +134,6 @@ export const PlotRegistry = {
    * @returns {boolean}
    */
   has: (id) => getPlotRegistry().has(id),
-
-  /**
-   * Get list of all plot type IDs
-   * @returns {string[]}
-   */
-  getIds: () => getPlotRegistry().getAll().map(p => p.id),
 
   /**
    * Register a new plot type

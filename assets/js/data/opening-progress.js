@@ -41,7 +41,7 @@
  */
 
 import { getReadActivityLog } from './read-activity-log.js';
-import { textWithPublicLinks } from './sources/link-text.js';
+import { textWithPublicLinks } from '../formats/io/link-text.js';
 import { getTransferLog } from './transfer-log.js';
 import { hostPaceNow } from './host-link-memory.js';
 import { realmHosts } from '../formats/io/hosts.js';
@@ -49,7 +49,7 @@ import { formatBytes, formatDuration, formatRemaining } from '../utils/format-un
 import { createDeadline } from '../utils/deadline.js';
 import { onWaitingOnPerson, whileWaitingOnPerson } from '../utils/person-wait.js';
 import { afterWelcome } from '../utils/startup-sequence.js';
-import { STARTUP_STEP_DEADLINE_MS, onStartupStepDeadline } from '../app/startup-phase.js';
+import { STARTUP_STEP_DEADLINE_MS, onStartupStepDeadline } from '../utils/startup-step-deadline.js';
 import { isCancellation, cancelled, onAbort } from '../utils/abort.js';
 import { lowerFirst } from '../utils/text-case.js';
 import { createListenerSet } from '../utils/listener-set.js';
@@ -395,7 +395,7 @@ export class OpeningProgress {
       opening.step = step;
     }
     // What is opened is shown, logged and said in failures: a link in it
-    // is named by its public form (`sources/link-credentials.js`).
+    // is named by its public form (`formats/io/link-credentials.js`).
     const holder = { title: textWithPublicLinks(title.trim()), saysOutcome: saysOutcome !== false };
     opening.holders.push(holder);
     opening.joins += 1;

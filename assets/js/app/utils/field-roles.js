@@ -29,7 +29,10 @@
  *
  * A computation that is not told which latent space to read takes the best
  * ranked `obsm` array ({@link latentRepresentation}): an integrated latent
- * before PCA, PCA before LSI, never an array named as an embedding.
+ * before PCA, PCA before LSI, never an array named as an embedding. One that
+ * needs counts and is not told which matrix to read takes the matrix of
+ * counts ({@link countsMatrix}): a layer named as counts, then `raw`, then
+ * `X`.
  *
  * @module app/utils/field-roles
  */
@@ -103,7 +106,7 @@ const IDENTITY_ROLES = Object.freeze(new Set(['cell type', 'annotation', 'lineag
  * person, the sample, Seurat's original identity, then the library and the
  * technical batch.
  */
-export const SAMPLE_FIELD_TIERS = Object.freeze([
+const SAMPLE_FIELD_TIERS = Object.freeze([
   /(^|_)(donors?|patients?|individuals?|subjects?)($|_)/,
   /(^|_)samples?($|_)/,
   /^orig_ident$/,
@@ -295,6 +298,57 @@ export function librarySizeFields(fields) {
 }
 
 /**
+ * Names of a layer that holds each cell's raw counts, best first: scanpy's
+ * and scvi-tools' `counts`, `raw_counts`, a layer of UMIs, then any layer
+ * named as counts (`spliced_counts`, `counts_rna`). A layer named otherwise
+ * is never taken as the counts, whatever it holds: scVelo's `spliced`,
+ * `unspliced` and `ambiguous` hold whole numbers and are not a cell's
+ * counts.
+ */
+const COUNTS_LAYER_TIERS = Object.freeze([
+  /^counts$/,
+  /^raw_counts$/,
+  /^(umis?|umi_counts?)$/,
+  /(^|_)counts($|_)/,
+]);
+
+/**
+ * The matrix a computation that needs counts reads, in the data mapping's
+ * words (`X`, `raw`, `layer:<name>`), or '' when no matrix holds counts: a
+ * layer named as counts ({@link COUNTS_LAYER_TIERS}; among equals the
+ * smaller name in code-point order), then `raw` (`raw.X`), then `X`. A
+ * matrix takes part only when its stored values are known to be counts
+ * (`counts`: the Data mapping's, `data/anndata/probe.js`; null while not
+ * known, which takes no part). A counts layer comes before
+ * `raw`, so a file whose `raw` holds every gene and whose counts layer only
+ * the genes of its `X` reads the layer, on `X`'s genes; a computation's
+ * Matrix option names `raw` to read every gene.
+ *
+ * @param {ReadonlyArray<{key: string, counts: boolean|null}>} matrices - Of one modality
+ * @returns {string}
+ */
+export function countsMatrix(matrices) {
+  let best = null;
+  for (const { key, counts } of matrices) {
+    if (counts !== true) continue;
+    let rank;
+    if (key.startsWith('layer:')) {
+      const name = normalizedFieldName(key.slice('layer:'.length));
+      rank = COUNTS_LAYER_TIERS.findIndex(pattern => pattern.test(name));
+      if (rank === -1) continue;
+    } else if (key === 'raw') {
+      rank = COUNTS_LAYER_TIERS.length;
+    } else if (key === 'X') {
+      rank = COUNTS_LAYER_TIERS.length + 1;
+    } else {
+      continue;
+    }
+    if (best === null || rank < best.rank || (rank === best.rank && key < best.key)) best = { key, rank };
+  }
+  return best?.key ?? '';
+}
+
+/**
  * Names of an `obsm` array that is a latent space cells are compared in,
  * best first. A latent a batch integration made stands for the cells better
  * than the components it was made from: scvi-tools' models (`X_scVI`,
@@ -321,6 +375,21 @@ const LATENT_TIERS = Object.freeze([
 const EMBEDDING_NAME = /(^|_)(umap|t_?sne|draw_graph|phate|tri_?map|pac_?map|mde|spatial)($|_)/;
 
 /**
+ * Where the name rule stands an `obsm` array: `null` when it is never a
+ * latent space (named as an embedding, or of three columns or fewer), else
+ * its tier in {@link LATENT_TIERS}, -1 when no name of a tier is its own.
+ *
+ * @param {{key: string, width?: number|null}} entry
+ * @returns {number|null}
+ */
+function latentTier({ key, width = null }) {
+  if (width !== null && width <= 3) return null;
+  const name = normalizedFieldName(key.includes(':') ? key.slice(key.indexOf(':') + 1) : key);
+  if (EMBEDDING_NAME.test(name)) return null;
+  return LATENT_TIERS.findIndex(pattern => pattern.test(name));
+}
+
+/**
  * The latent space a computation reads when it is told none: the best-ranked
  * `obsm` array by its name ({@link LATENT_TIERS}), or '' when no name ranks.
  * An array named as an embedding, and one of three columns or fewer, is
@@ -332,14 +401,23 @@ const EMBEDDING_NAME = /(^|_)(umap|t_?sne|draw_graph|phate|tri_?map|pac_?map|mde
  */
 export function latentRepresentation(entries) {
   const ranked = [];
-  for (const { key, width = null } of entries) {
-    if (width !== null && width <= 3) continue;
-    const namespaced = key.includes(':');
-    const name = normalizedFieldName(namespaced ? key.slice(key.indexOf(':') + 1) : key);
-    if (EMBEDDING_NAME.test(name)) continue;
-    const tier = LATENT_TIERS.findIndex(pattern => pattern.test(name));
-    if (tier !== -1) ranked.push({ key, tier, namespaced });
+  for (const entry of entries) {
+    const tier = latentTier(entry);
+    if (tier !== null && tier !== -1) ranked.push({ key: entry.key, tier, namespaced: entry.key.includes(':') });
   }
   ranked.sort((a, b) => a.tier - b.tier || Number(a.namespaced) - Number(b.namespaced) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
   return ranked[0]?.key ?? '';
+}
+
+/**
+ * The `obsm` arrays the name rule passes over: each could be a latent
+ * space (neither named as an embedding nor of three columns or fewer), but
+ * no name of {@link LATENT_TIERS} is its own, so it is never read unless
+ * named. In the order given.
+ *
+ * @param {Array<{key: string, width?: number|null}>} entries the `obsm` arrays a latent space can be read from
+ * @returns {string[]}
+ */
+export function unrankedLatents(entries) {
+  return entries.filter(entry => latentTier(entry) === -1).map(entry => entry.key);
 }

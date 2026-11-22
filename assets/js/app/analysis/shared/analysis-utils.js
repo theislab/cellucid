@@ -10,7 +10,6 @@
  * @module shared/analysis-utils
  */
 
-import { setOwnDataProperty } from '../../../utils/exact-record.js';
 import { downloadBlob } from '../../utils/download.js';
 import { toCSVCell } from '../operations/csv-export.js';
 import { formatCountOf } from '../../../utils/format-units.js';
@@ -96,63 +95,12 @@ export function getRequirementText(requirements) {
 // =============================================================================
 
 /**
- * Generic function to convert an array of objects to CSV format
- *
- * @param {Object[]} data - Array of objects to convert
- * @param {Object} [options] - Options
- * @param {string[]} [options.columns] - Column keys to include (default: all keys from first object)
- * @param {Object} [options.headers] - Custom headers { key: 'Header Label' }
- * @param {Function} [options.formatValue] - Custom value formatter (receives value, key, row)
- * @returns {string} CSV content
- *
- * @example
- * const data = [
- *   { name: 'Gene A', pValue: 0.001, log2FC: 2.5 },
- *   { name: 'Gene B', pValue: 0.05, log2FC: -1.2 }
- * ];
- * const csv = toCSV(data, {
- *   columns: ['name', 'pValue', 'log2FC'],
- *   headers: { name: 'Gene', pValue: 'P-value', log2FC: 'Log2 Fold Change' }
- * });
- */
-export function toCSV(data, options = {}) {
-  if (!data || data.length === 0) {
-    return '';
-  }
-
-  const {
-    columns = Object.keys(data[0]),
-    headers = {},
-    formatValue = (v) => v
-  } = options;
-
-  // Header row
-  const headerRow = columns.map(col => (
-    toCSVCell(Object.hasOwn(headers, col) ? headers[col] : col)
-  )).join(',');
-
-  // Data rows
-  const dataRows = data.map(row =>
-    columns.map(col => {
-      const value = formatValue(
-        Object.hasOwn(row, col) ? row[col] : undefined,
-        col,
-        row
-      );
-      return toCSVCell(value);
-    }).join(',')
-  );
-
-  return [headerRow, ...dataRows].join('\n');
-}
-
-/**
  * Download a CSV file.
  *
  * @param {string|Blob} csv - CSV text, or the file the CSV writer built
  *   (operations/csv-export.js)
  * @param {string} filename - Filename without extension
- * @param {Object} [notifications] - Notification center for success message
+ * @param {import('../../../utils/notices.js').NoticeCards} [notifications] - Where the success notice is published (`utils/notices.js`)
  */
 export function downloadCSV(csv, filename, notifications) {
   const blob = csv instanceof Blob ? csv : new Blob([csv], { type: 'text/csv' });
@@ -161,29 +109,6 @@ export function downloadCSV(csv, filename, notifications) {
   if (notifications) {
     notifications.success('Data exported as CSV', { category: 'download' });
   }
-}
-
-/**
- * Convert differential expression results to CSV
- *
- * @param {Object[]} results - DE results array
- * @returns {string} CSV content
- */
-export function deResultsToCSV(results) {
-  const rows = ['gene,meanA,meanB,log2FoldChange,pValue,adjustedPValue'];
-
-  for (const r of results) {
-    rows.push([
-      toCSVCell(r.gene),
-      toCSVCell(r.meanA),
-      toCSVCell(r.meanB),
-      toCSVCell(r.log2FoldChange),
-      toCSVCell(r.pValue),
-      toCSVCell(r.adjustedPValue)
-    ].join(','));
-  }
-
-  return rows.join('\n');
 }
 
 /**
@@ -239,89 +164,3 @@ export function correlationResultsToCSV(results, metadata = {}) {
 // FORM VALUE EXTRACTION
 // =============================================================================
 
-/**
- * Get form values from a form element by name attributes
- *
- * @param {HTMLElement} formContainer - Container with form inputs
- * @param {string[]} fieldNames - Names of fields to extract
- * @returns {Object} Key-value pairs of form values
- *
- * @example
- * const values = getFormValues(form, ['method', 'threshold', 'geneCount']);
- * // { method: 'wilcox', threshold: '0.05', geneCount: '100' }
- */
-export function getFormValues(formContainer, fieldNames) {
-  const values = {};
-
-  for (const name of fieldNames) {
-    const el = formContainer.querySelector(`[name="${name}"]`);
-    if (el) {
-      if (el.type === 'checkbox') {
-        setOwnDataProperty(values, name, el.checked);
-      } else {
-        setOwnDataProperty(values, name, el.value);
-      }
-    }
-  }
-
-  return values;
-}
-
-/**
- * Get form values with automatic type conversion
- *
- * @param {HTMLElement} formContainer - Container with form inputs
- * @param {Object} fieldConfig - Configuration for each field
- * @returns {Object} Typed form values
- *
- * @example
- * const values = getTypedFormValues(form, {
- *   geneCount: { type: 'int', default: 100 },
- *   threshold: { type: 'float', default: 0.05 },
- *   method: { type: 'string', default: 'wilcox' }
- * });
- */
-export function getTypedFormValues(formContainer, fieldConfig) {
-  const values = {};
-
-  for (const [name, config] of Object.entries(fieldConfig)) {
-    if (
-      config === null ||
-      typeof config !== 'object' ||
-      Array.isArray(config)
-    ) {
-      throw new TypeError(
-        `Field ${name} configuration must be an object`
-      );
-    }
-    const el = formContainer.querySelector(`[name="${name}"]`);
-    const type = Object.hasOwn(config, 'type') ? config.type : undefined;
-    const defaultValue = Object.hasOwn(config, 'default')
-      ? config.default
-      : undefined;
-    let value = el?.value ?? defaultValue;
-
-    switch (type) {
-      case 'int':
-        value = parseInt(value, 10);
-        if (!Number.isFinite(value)) value = defaultValue;
-        break;
-      case 'float':
-        value = parseFloat(value);
-        if (!Number.isFinite(value)) value = defaultValue;
-        break;
-      case 'bool':
-      case 'boolean':
-        value = el?.type === 'checkbox' ? el.checked : value === 'true';
-        break;
-      case 'string':
-      default:
-        // Keep as string
-        break;
-    }
-
-    setOwnDataProperty(values, name, value);
-  }
-
-  return values;
-}

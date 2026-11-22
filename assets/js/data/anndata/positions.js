@@ -9,7 +9,7 @@
  * @module data/anndata/positions
  */
 
-import { allocateTypedArray } from '../sparse-column-index.js';
+import { allocateTypedArray } from '../../utils/large-arrays.js';
 
 /** Distinct-or-repeated whole positions within `[0, extent)`, as an array. */
 export function requirePositions(values, extent, label) {

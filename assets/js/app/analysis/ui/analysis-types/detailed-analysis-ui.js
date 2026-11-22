@@ -13,31 +13,28 @@
  */
 
 import { createStatusLine } from '../../../ui/components/controls.js';
-import { BaseAnalysisUI } from '../base-analysis-ui.js';
+import { BaseAnalysisUI, writePerCellCSV } from '../base-analysis-ui.js';
 // Import PlotRegistry from canonical shared directory
 import { PlotRegistry } from '../../shared/plot-registry-utils.js';
 import { BasePlot } from '../../plots/plot-base.js';
 import {
   createPlotTypeSelector,
-  createAnalysisModal,
-  openModal,
-  closeModal,
+  offerPanes,
   renderPlotOptions,
   preparePageStatistics,
   renderSummaryStats,
-  renderStatisticalAnnotations,
-  createExpandButton
+  renderStatisticalAnnotations
 } from '../components/index.js';
 import { createVariableSelectorComponent } from '../shared/variable-selector.js';
 import { PageSelectorComponent } from '../shared/page-selector.js';
 import { loadPlotly } from '../../plots/plotly-loader.js';
 import { createLayoutEngine } from '../../plots/layout-engine.js';
-import { PlotlyRenderSlot } from '../../shared/plotly-render-slot.js';
+import { createPlotPanel } from '../components/plot-panel.js';
 import { setOwnDataProperty } from '../../../../utils/exact-record.js';
 import { excludeMissingCategoricalValues } from '../../data/data-layer.js';
-import { PLACES } from '../../../ui/place-names.js';
+import { PLACES } from '../../../../words/place-names.js';
 import { analysisCostKind, runProgressively } from '../../shared/progressive-cells.js';
-import { failureDetails, joinFailure, sayFailure } from '../../../../utils/errors.js';
+import { joinFailure, sayFailure } from '../../../../utils/errors.js';
 import { listNames, namedError, quoteName } from '../../../actions/targets/names.js';
 import { promiseWithResolvers } from '../../../../utils/promise-resolvers.js';
 
@@ -91,6 +88,22 @@ function requireSavedPlotOptions(entries) {
 }
 
 /**
+ * The drawing of a committed view (`DetailedAnalysisUI._committedView`): its
+ * plot type with its options, over the pages it read; the value label rides
+ * with the committed plot for its CSV.
+ * @param {{config: Object, pageData: Object[], layoutEngine: Object}} committed
+ */
+function drawingOf({ config, pageData, layoutEngine }) {
+  return {
+    plotType: config.plotType,
+    pageData,
+    options: config.plotOptions,
+    layoutEngine,
+    valueLabel: BasePlot.getValueLabel(pageData)
+  };
+}
+
+/**
  * Detailed Analysis UI Component
  * Extends BaseAnalysisUI with detailed-specific functionality.
  */
@@ -136,9 +149,24 @@ export class DetailedAnalysisUI extends BaseAnalysisUI {
     // controls change before the debounced run fetches matching data.
     /** @type {{config: Object, pageData: Object[], layoutEngine: Object}|null} */
     this._committedView = null;
-    this._previewPlotSlot = null;
-    this._modalPlotSlot = null;
-    this._pendingModalCloseTasks = new Set();
+    /**
+     * The committed plot: its preview, its expanded view and their exports
+     * (`ui/components/plot-panel.js`). `_modal` is the expanded view while it is
+     * open, from its opening to the start of its close.
+     */
+    this._plotPanel = createPlotPanel({
+      notifications: this._notifications,
+      fileName: 'detailed-analysis',
+      table: () => this._committedTable(),
+      whileBusy: (region, run) => this._whileBusy(region, run),
+      track: (task, context) => this._trackInteractiveTask(task, context),
+      onOpen: modal => {
+        this._modal = modal;
+      },
+      onClose: modal => {
+        if (this._modal === modal) this._modal = null;
+      }
+    });
     this._destroyPromise = null;
     this._modalRenderGeneration = 0;
 
@@ -183,10 +211,9 @@ export class DetailedAnalysisUI extends BaseAnalysisUI {
     // The running, canceled or failed state of the plot's job.
     this._container.appendChild(this._getJobStatusView().root);
 
-    // The cells the shown plot used (a first pass's sample, or all), and
-    // how the open cells were chosen.
-    this._container.appendChild(this._getCellsUsedLine().root);
-    this._container.appendChild(this._getCellChoiceChip());
+    // The shown plot's one status line: the cells it used and how the open
+    // cells were chosen, the rest behind its (i).
+    this._container.appendChild(this._getResultLine().root);
 
     // Preview container
     this._previewContainer = document.createElement('div');
@@ -628,80 +655,6 @@ export class DetailedAnalysisUI extends BaseAnalysisUI {
     }
   }
 
-  _reportPlotLifecycleError(context, error) {
-    if (!(error instanceof Error)) {
-      error = new TypeError(`${context} failed with a non-Error value`);
-    }
-    this._notifications.error(
-      `${context} failed: ${sayFailure(error)}`,
-      { ...failureDetails(error), category: 'analysis', title: 'Analysis error' }
-    );
-  }
-
-  _createPlotSlot(host, candidateClassName) {
-    return new PlotlyRenderSlot({
-      host,
-      candidateClassName,
-      onResizeError: error => {
-        this._reportPlotLifecycleError('Plot resize', error);
-      }
-    });
-  }
-
-  _ensurePreviewPlotSlot() {
-    if (this._previewPlotSlot !== null) return this._previewPlotSlot;
-    if (!(this._previewContainer instanceof HTMLElement)) {
-      throw new TypeError('Detailed preview requires an initialized container');
-    }
-    this._previewPlotSlot = this._createPlotSlot(
-      this._previewContainer,
-      'analysis-preview-plot'
-    );
-    return this._previewPlotSlot;
-  }
-
-  _trackModalCloseTask(task) {
-    if (!task || typeof task.then !== 'function') {
-      return Promise.resolve(task);
-    }
-    this._pendingModalCloseTasks ??= new Set();
-    this._pendingModalCloseTasks.add(task);
-    task.then(
-      () => this._pendingModalCloseTasks.delete(task),
-      () => this._pendingModalCloseTasks.delete(task)
-    );
-    return task;
-  }
-
-  _destroyModalPlotOwner(modal) {
-    const slot = modal?._analysisPlotSlot ?? null;
-    if (this._modal === modal) this._modal = null;
-    if (this._modalPlotSlot === slot) this._modalPlotSlot = null;
-    modal._analysisPlotSlot = null;
-    if (slot === null) return Promise.resolve();
-    return this._trackModalCloseTask(slot.destroy());
-  }
-
-  _ensureModalPlotSlot(modal) {
-    if (!(modal?._plotContainer instanceof HTMLElement)) {
-      throw new TypeError('Detailed modal requires an exact plot container');
-    }
-    if (modal._analysisPlotSlot != null) {
-      this._modalPlotSlot = modal._analysisPlotSlot;
-      return modal._analysisPlotSlot;
-    }
-    const slot = this._createPlotSlot(
-      modal._plotContainer,
-      'analysis-modal-plot-candidate'
-    );
-    modal._analysisPlotSlot = slot;
-    this._modalPlotSlot = slot;
-    if (modal._beforeClose == null) {
-      modal._beforeClose = () => this._destroyModalPlotOwner(modal);
-    }
-    return slot;
-  }
-
   _scheduleUpdate(delay = 300) {
     this._modalRenderGeneration += 1;
     return super._scheduleUpdate(delay);
@@ -816,42 +769,24 @@ export class DetailedAnalysisUI extends BaseAnalysisUI {
       const layoutEngine = createLayoutEngine({
         pageCount: pageData.length,
         pageIds: pageData.map(pd => pd.pageId),
-        pageNames: pageData.map(pd => pd.pageName),
-        syncXAxis: true,
-        syncYAxis: true,
         // The engine takes the colors of the pages it draws, no other.
         customColors: new Map(pageData.filter(pd => pageColors.has(pd.pageId)).map(pd => [pd.pageId, pageColors.get(pd.pageId)]))
       });
 
       // Get plot type
-      const plotType = PlotRegistry.get(config.plotType);
-      if (!plotType) {
+      if (!PlotRegistry.get(config.plotType)) {
         throw new Error(`Unknown plot type: ${config.plotType}`);
       }
 
-      const mergedOptions = PlotRegistry.mergeOptions(
-        config.plotType,
-        config.plotOptions
-      );
-
       if (!this._isCurrentAnalysisRequest(requestId)) return;
-      const previewSlot = this._ensurePreviewPlotSlot();
-      const previewPlotDiv = await previewSlot.render(
-        {
-          pageData,
-          valueLabel: BasePlot.getValueLabel(pageData),
-          render: candidate => plotType.render(
-            pageData,
-            mergedOptions,
-            candidate,
-            layoutEngine,
-            { signal: job.signal }
-          )
-        },
-        {
-          isCurrent: () => this._isCurrentAnalysisRequest(requestId)
-        }
-      );
+      if (!(this._previewContainer instanceof HTMLElement)) {
+        throw new TypeError('Detailed preview requires an initialized container');
+      }
+      const previewPlotDiv = await this._plotPanel.render({
+        host: this._previewContainer,
+        isCurrent: () => this._isCurrentAnalysisRequest(requestId),
+        drawing: { ...drawingOf({ config, pageData, layoutEngine }), run: { signal: job.signal } }
+      });
       if (previewPlotDiv === null) return;
 
       this._previewContainer.classList.remove('loading');
@@ -859,7 +794,7 @@ export class DetailedAnalysisUI extends BaseAnalysisUI {
       this._currentPageData = pageData;
       this._committedView = Object.freeze({ config, pageData, layoutEngine });
       // A gene read for a sample of the open cells is summarized on its
-      // cells with a value (NaN elsewhere): the chip says which.
+      // cells with a value (NaN elsewhere): the result line's (i) says which.
       const geneSample = config.dataSource.type === 'gene_expression' ? (this.dataLayer.state?.getGeneSample?.() ?? null) : null;
       this._showCellChoice(this.dataLayer.state?.cellIdentity ?? null, geneSample === null ? null : { cells: geneSample.cells, of: geneSample.of, groups: [] });
 
@@ -868,7 +803,7 @@ export class DetailedAnalysisUI extends BaseAnalysisUI {
 
       // Update modal if open
       if (this._modal?._plotContainer) {
-        await this._updateModal(plotType, mergedOptions, requestId);
+        await this._updateModal(requestId);
       }
 
     } catch (err) {
@@ -879,50 +814,40 @@ export class DetailedAnalysisUI extends BaseAnalysisUI {
     }
   }
 
-  async _updateModal(plotType, options, requestId) {
+  async _updateModal(requestId) {
     if (!this._isCurrentAnalysisRequest(requestId)) return;
     const modal = this._modal;
     const plotContainer = modal?._plotContainer;
     if (!plotContainer) return;
     const committed = this._committedView;
-    await this._whileBusy(
-      modal._body,
-      () => this._redrawModal(modal, committed, plotType, options, requestId)
-    );
+    await this._plotPanel.redrawExpanded({
+      fill: () => this._whileBusy(
+        modal._body,
+        () => this._redrawModal(modal, committed, requestId)
+      )
+    });
   }
 
   /** @private */
-  async _redrawModal(modal, committed, plotType, options, requestId) {
-    const { config, pageData, layoutEngine } = committed;
+  async _redrawModal(modal, committed, requestId) {
+    const { config, pageData } = committed;
     this._renderModalHeading(modal, config, pageData);
 
-    const slot = this._ensureModalPlotSlot(modal);
-    await slot.waitForCommittedLeases();
+    // An export of the plot shown finishes before the plot is replaced.
+    await this._plotPanel.slotOf('expanded').waitForCommittedLeases();
     if (
       !this._isCurrentAnalysisRequest(requestId) ||
       this._modal !== modal
     ) {
-      return;
+      return false;
     }
-    const candidate = await slot.render(
-      {
-        pageData,
-        valueLabel: BasePlot.getValueLabel(pageData),
-        render: plotCandidate => plotType.render(
-          pageData,
-          options,
-          plotCandidate,
-          layoutEngine
-        )
-      },
-      {
-        isCurrent: () => (
-          this._isCurrentAnalysisRequest(requestId) &&
-          this._modal === modal
-        )
-      }
-    );
-    if (candidate === null) return;
+    const candidate = await this._plotPanel.paint('expanded', drawingOf(committed), {
+      isCurrent: () => (
+        this._isCurrentAnalysisRequest(requestId) &&
+        this._modal === modal
+      )
+    });
+    if (candidate === null) return false;
 
     // Large pages' summary and tests are computed by the analysis workers.
     if (modal._statsContent || modal._annotationsContent) {
@@ -931,12 +856,12 @@ export class DetailedAnalysisUI extends BaseAnalysisUI {
         !this._isCurrentAnalysisRequest(requestId) ||
         this._modal !== modal
       ) {
-        return;
+        return false;
       }
     }
 
     const modalAfter = this._modal;
-    if (!modalAfter) return;
+    if (!modalAfter) return false;
 
     if (modalAfter._statsContent) {
       renderSummaryStats(
@@ -953,6 +878,7 @@ export class DetailedAnalysisUI extends BaseAnalysisUI {
         config.dataSource.type
       );
     }
+    return true;
   }
 
   // ===========================================================================
@@ -986,25 +912,12 @@ export class DetailedAnalysisUI extends BaseAnalysisUI {
 
   async _cleanupPreviousAnalysis(requestId = null) {
     const modal = this._modal;
-    const tasks = [];
     const errors = [];
-    for (const slot of [
-      this._previewPlotSlot,
-      modal?._analysisPlotSlot
-    ]) {
-      if (slot === null || slot === undefined) continue;
-      try {
-        tasks.push(slot.invalidate());
-      } catch (error) {
-        errors.push(error);
-      }
+    try {
+      await this._plotPanel.invalidate();
+    } catch (error) {
+      errors.push(error);
     }
-    const outcomes = await Promise.allSettled(tasks);
-    errors.push(
-      ...outcomes
-        .filter(outcome => outcome.status === 'rejected')
-        .map(outcome => outcome.reason)
-    );
     const publicationCurrent = (
       requestId === null ||
       this._isCurrentAnalysisIntent(requestId)
@@ -1041,13 +954,7 @@ export class DetailedAnalysisUI extends BaseAnalysisUI {
     this._actionsContainer.innerHTML = '';
     this._actionsContainer.hidden = false;
 
-    const expandBtn = createExpandButton(() => {
-      this._trackInteractiveTask(
-        this._openExpandedView(),
-        'Expanded analysis view'
-      );
-    });
-    this._actionsContainer.appendChild(expandBtn);
+    this._actionsContainer.appendChild(this._plotPanel.expandButton(() => this._openExpandedView()));
   }
 
   // ===========================================================================
@@ -1072,6 +979,8 @@ export class DetailedAnalysisUI extends BaseAnalysisUI {
         config.plotOptions,
         this._handlePlotOptionChange
       );
+      // The options column stands or goes before the plot is laid out in the room it leaves.
+      offerPanes(modal, ['options']);
     }
   }
 
@@ -1079,44 +988,24 @@ export class DetailedAnalysisUI extends BaseAnalysisUI {
     const committed = this._committedView;
     if (committed === null) return;
     const generation = ++this._modalRenderGeneration;
-    let modal = null;
-    modal = createAnalysisModal({
-      beforeClose: () => this._destroyModalPlotOwner(modal),
-      onClose: () => {
-        if (this._modal === modal) this._modal = null;
-      },
-      onCloseError: error => {
-        this._reportPlotLifecycleError('Expanded view cleanup', error);
-      },
-      onExportPNG: () => this._trackInteractiveTask(
-        this._exportPNG(),
-        'PNG export'
-      ),
-      onExportSVG: () => this._trackInteractiveTask(
-        this._exportSVG(),
-        'SVG export'
-      ),
-      onExportCSV: () => this._trackInteractiveTask(
-        this._exportCSV(),
-        'CSV export'
-      )
+    await this._plotPanel.expand({
+      fill: modal => {
+        this._renderModalHeading(modal, committed.config, committed.pageData);
+        return this._whileBusy(
+          modal._body,
+          () => this._drawExpandedView(modal, committed, generation)
+        );
+      }
     });
-    this._modal = modal;
-    this._renderModalHeading(modal, committed.config, committed.pageData);
-    // Closed while it opened: its close has begun and its plot owner is
-    // gone, so nothing is drawn into it.
-    if (!openModal(modal)) return;
-    if (modal._plotContainer) {
-      await this._whileBusy(
-        modal._body,
-        () => this._drawExpandedView(modal, committed, generation)
-      );
-    }
   }
 
-  /** @private */
+  /**
+   * Draw the committed view into the open expanded view: whether it drew
+   * (`plot-panel.js`'s `fill`), false when closed or superseded meanwhile.
+   * @private
+   */
   async _drawExpandedView(modal, committed, generation) {
-    const { config, pageData, layoutEngine } = committed;
+    const { config, pageData } = committed;
     try {
       await loadPlotly();
       // Closed while Plotly loaded: its close took its plot owner, and a
@@ -1126,39 +1015,20 @@ export class DetailedAnalysisUI extends BaseAnalysisUI {
         this._modal !== modal ||
         generation !== this._modalRenderGeneration
       ) {
-        return;
+        return false;
       }
 
-      const plotType = PlotRegistry.get(config.plotType);
-      if (!plotType) {
+      if (!PlotRegistry.get(config.plotType)) {
         throw new RangeError(`Unknown plot type: ${config.plotType}`);
       }
-      const mergedOptions = PlotRegistry.mergeOptions(
-        config.plotType,
-        config.plotOptions
-      );
-
-      const slot = this._ensureModalPlotSlot(modal);
-      const candidate = await slot.render(
-        {
-          pageData,
-          valueLabel: BasePlot.getValueLabel(pageData),
-          render: plotCandidate => plotType.render(
-            pageData,
-            mergedOptions,
-            plotCandidate,
-            layoutEngine
-          )
-        },
-        {
-          isCurrent: () => (
-            !this._isDestroyed &&
-            this._modal === modal &&
-            generation === this._modalRenderGeneration
-          )
-        }
-      );
-      if (candidate === null) return;
+      const candidate = await this._plotPanel.paint('expanded', drawingOf(committed), {
+        isCurrent: () => (
+          !this._isDestroyed &&
+          this._modal === modal &&
+          generation === this._modalRenderGeneration
+        )
+      });
+      if (candidate === null) return false;
 
       // Large pages' summary and tests are computed by the analysis workers.
       if (modal._statsContent || modal._annotationsContent) {
@@ -1168,7 +1038,7 @@ export class DetailedAnalysisUI extends BaseAnalysisUI {
           this._modal !== modal ||
           generation !== this._modalRenderGeneration
         ) {
-          return;
+          return false;
         }
       }
 
@@ -1187,62 +1057,35 @@ export class DetailedAnalysisUI extends BaseAnalysisUI {
           config.dataSource.type
         );
       }
+      return true;
     } catch (err) {
       if (
-        this._modal === modal &&
-        generation === this._modalRenderGeneration
+        this._modal !== modal ||
+        generation !== this._modalRenderGeneration
       ) {
-        console.error('[DetailedAnalysisUI] Modal render failed:', err);
-        await modal._analysisPlotSlot?.invalidate();
-        modal._plotContainer.innerHTML = '';
-        modal._plotContainer.appendChild(createStatusLine({
-          tone: 'danger',
-          text: `${joinFailure(`The plot could not be drawn`, sayFailure(err))} Run the analysis again to redraw it.`
-        }).root);
+        return false;
       }
+      console.error('[DetailedAnalysisUI] Modal render failed:', err);
+      await this._plotPanel.invalidate('expanded');
+      modal._plotContainer.innerHTML = '';
+      modal._plotContainer.appendChild(createStatusLine({
+        tone: 'danger',
+        text: `${joinFailure(`The plot could not be drawn`, sayFailure(err))} Run the analysis again to redraw it.`
+      }).root);
+      return true;
     }
   }
 
   // ===========================================================================
-  // Export Functions - Override to use detailed-specific containers
+  // Export
   // ===========================================================================
 
-  _getActivePlotSlot() {
-    return this._modal?._analysisPlotSlot ?? this._previewPlotSlot;
-  }
-
   /**
-   * Export PNG - delegates to base class with detailed-specific container
-   * @override
+   * The committed plot's values, one row a cell: the expanded view's CSV.
+   * @private
    */
-  async _exportPNG() {
-    const slot = this._getActivePlotSlot();
-    if (slot == null) return;
-    await slot.withCommittedPlot(candidate => (
-      super._exportPNG(candidate, { filename: 'detailed-analysis' })
-    ));
-  }
-
-  /**
-   * Export SVG - delegates to base class with detailed-specific container
-   * @override
-   */
-  async _exportSVG() {
-    const slot = this._getActivePlotSlot();
-    if (slot == null) return;
-    await slot.withCommittedPlot(candidate => (
-      super._exportSVG(candidate, { filename: 'detailed-analysis' })
-    ));
-  }
-
-  /**
-   * Export CSV - delegates to base class with detailed-specific data
-   * @override
-   */
-  async _exportCSV() {
-    const slot = this._getActivePlotSlot();
-    if (slot == null) return;
-    await slot.withCommittedPlot((_candidate, renderResult) => {
+  _committedTable() {
+    return this._plotPanel.withCommittedPlot(async (_candidate, renderResult) => {
       const payload = renderResult?.payload;
       if (
         !Array.isArray(payload?.pageData) ||
@@ -1253,11 +1096,11 @@ export class DetailedAnalysisUI extends BaseAnalysisUI {
           'Detailed CSV export requires exact committed plot data'
         );
       }
-      return super._exportCSV(
-        payload.pageData,
-        payload.valueLabel,
-        'detailed-analysis-data.csv'
-      );
+      if (payload.pageData.length === 0) return null;
+      return {
+        name: 'detailed-analysis-data',
+        csv: await writePerCellCSV('page-data', payload.pageData, payload.valueLabel, this.dataLayer.state.cellIdentity)
+      };
     });
   }
 
@@ -1281,7 +1124,7 @@ export class DetailedAnalysisUI extends BaseAnalysisUI {
   // ===========================================================================
 
   // _cleanupPreviousAnalysis(), onPagesChanged(), onHighlightChanged(),
-  // getConfig(), setConfig() - inherited from BaseAnalysisUI
+  // setConfig() - inherited from BaseAnalysisUI
 
   /**
    * Destroy and cleanup
@@ -1335,43 +1178,19 @@ export class DetailedAnalysisUI extends BaseAnalysisUI {
 
     // Clean up detailed-specific state
     this._savedPlotOptions.clear();
-    const previewSlot = this._previewPlotSlot;
-    const modal = this._modal;
     void Promise.resolve().then(async () => {
+      // The panel destroys the preview and closes the expanded view after
+      // every close still running.
       const cleanupTasks = [
         ...selectorTasks,
-        ...(this._pendingModalCloseTasks ?? [])
+        this._plotPanel.destroy()
       ];
-      if (previewSlot !== null && previewSlot !== undefined) {
-        if (typeof previewSlot.destroy !== 'function') {
-          errors.push(
-            new TypeError(
-              'Detailed Analysis preview plot owner must implement destroy()'
-            )
-          );
-        } else {
-          try {
-            cleanupTasks.push(previewSlot.destroy());
-          } catch (error) {
-            errors.push(error);
-          }
-        }
-      }
-      if (modal !== null && modal !== undefined) {
-        try {
-          cleanupTasks.push(closeModal(modal));
-        } catch (error) {
-          errors.push(error);
-        }
-      }
       const outcomes = await Promise.allSettled(cleanupTasks);
       errors.push(
         ...outcomes
           .filter(outcome => outcome.status === 'rejected')
           .map(outcome => outcome.reason)
       );
-      this._previewPlotSlot = null;
-      this._modalPlotSlot = null;
       this._modal = null;
       this._committedView = null;
       try {

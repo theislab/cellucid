@@ -66,12 +66,11 @@ function liveState() {
     _pushTransparencyToViewer() {},
     _pushCentroidsToViewer() {},
     _syncActiveContext() {},
-    updateFilteredCount() {},
     updateFilterSummary() {},
     _notifyVisibilityChange() {},
   });
   for (const key of Object.getOwnPropertyNames(FieldSummaryMethods.prototype)) {
-    if (key !== 'constructor' && key !== 'updateFilteredCount') state[key] = FieldSummaryMethods.prototype[key];
+    if (key !== 'constructor') state[key] = FieldSummaryMethods.prototype[key];
   }
   return { state, cluster, gene };
 }

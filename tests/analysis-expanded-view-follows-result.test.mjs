@@ -39,6 +39,8 @@ function publisher() {
   ui._currentPageData = null;
   ui._requestedPlotOptions = null;
   ui._activeAnalysisRequestId = null;
+  ui._notifications = { error() {}, success() {} };
+  ui._plotPanel = ui._createPlotPanel();
   ui.renders = [];
   ui._renderExpandedViewContent = async (modal, result) => {
     ui.renders.push({ modal, result });
@@ -138,7 +140,6 @@ test('a newer result published during the first draw owns the overlay; the super
     await withFakeDOM(async () => {
       const ui = publisher();
       ui._lastResult = RESULT_A;
-      ui._notifications = { error() {}, success() {} };
       const drawn = [];
       const busyDuringDraw = [];
       ui._renderExpandedViewContent = FormBasedAnalysisUI.prototype._renderExpandedViewContent;
@@ -268,7 +269,6 @@ test('an overlay closed while it opens draws nothing into the dialog its close t
 
       const form = publisher();
       form._lastResult = RESULT_A;
-      form._notifications = { error() {}, success() {} };
       const opening = form._openExpandedView();
       await settleClose();
       await opening;
@@ -315,15 +315,15 @@ test('Detailed analysis makes no plot in an overlay closed while Plotly loaded',
       document.head = document.createElement('head');
       document.getElementById = () => null;
       const ui = new DetailedAnalysisUI({ comparisonModule: {}, dataLayer: {} });
-      const modal = { _plotContainer: document.createElement('div'), _analysisPlotSlot: null };
+      const modal = { _plotContainer: document.createElement('div') };
       const committed = Object.freeze({
         config: { dataSource: { type: 'categorical_obs', variable: 'cell_type' }, pages: ['page-a'], plotType, plotOptions: {} },
         pageData: [{ pageId: 'page-a', variableInfo: { name: 'cell_type' } }],
         layoutEngine: {},
       });
       const slotsMade = [];
-      ui._ensureModalPlotSlot = target => {
-        slotsMade.push(target);
+      ui._plotPanel.slotOf = view => {
+        slotsMade.push(view);
         throw new Error('a plot slot was made');
       };
       // The overlay's close ran its `beforeClose` while Plotly loaded: it no longer owns the UI.
@@ -389,7 +389,7 @@ test('a preview\'s Expand opens only its published result: disabled while the re
   ui._openCells = () => null;
   ui._resultGeneSample = () => null;
   ui._publishDerivedResultsSafely = () => {};
-  ui._createExpandButton = () => document.createElement('button');
+  ui._plotPanel = { expandButton: () => document.createElement('button') };
   ui._resultContainer = document.createElement('div');
   const button = ui._renderPreviewExpandAction(RESULT_A);
   assert.equal(button.disabled, true, 'drawn before its result is published: not yet');

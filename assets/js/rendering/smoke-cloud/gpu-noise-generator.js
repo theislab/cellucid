@@ -888,7 +888,6 @@ class GPUCloudNoiseGenerationTransaction {
     this._scheduledCancellation = null;
     this._state = 'pending';
     this._settled = false;
-    this._taskDurations = [];
     this._taskTimings = [];
     /** @type {ReturnType<typeof promiseWithResolvers<GPUCloudNoiseGenerationTransaction>>} */
     const completion = promiseWithResolvers();
@@ -924,10 +923,6 @@ class GPUCloudNoiseGenerationTransaction {
 
   get settled() {
     return this._settled;
-  }
-
-  getTaskDurations() {
-    return this._taskDurations.slice();
   }
 
   getTaskTimings() {
@@ -1009,7 +1004,6 @@ class GPUCloudNoiseGenerationTransaction {
         && endedAt >= startedAt
       ) {
         const duration = endedAt - startedAt;
-        this._taskDurations.push(duration);
         this._taskTimings.push(Object.freeze({
           duration,
           failed,

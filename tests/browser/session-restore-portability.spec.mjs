@@ -38,6 +38,8 @@ import { dismissWelcome } from './helpers/welcome.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { clickSaveSession, clickLoadSession } from './helpers/session-buttons.mjs';
 import { chooseFiles } from './helpers/file-input.mjs';
+import { notificationsMark, notificationsShown } from './helpers/what-pages-said.mjs';
+import { waitForHistory } from './helpers/state-history.mjs';
 
 const DATASET_URL =
   `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}`
@@ -136,48 +138,22 @@ function deriveInAnotherEngine(camera) {
 }
 
 /**
- * Keep every notification element the page ever publishes.
- *
- * A count of what is on screen is not a count of what was announced: a toast
- * expires (the second "Session fully restored." one after 2.2 s), so a retrying
- * on-screen count goes green once it has gone. The recorder holds each element
- * past its removal, and a notification updated in place (a progress entry
- * that completes or fails) is still one element.
+ * What the page said is read from the one record of its notifications
+ * (`helpers/what-pages-said.mjs`): each kept past its removal, a toast that
+ * expires included, and a progress entry that completes or fails in place
+ * one notification. A step reads what the page published since it began
+ * (`beginStep`); a navigation begins a new record.
  */
-async function recordNotifications(page) {
-  await page.addInitScript(() => {
-    const published = [];
-    window.__publishedNotifications = published;
-    new MutationObserver(records => {
-      for (const record of records) {
-        for (const node of record.addedNodes) {
-          if (
-            node.nodeType === Node.ELEMENT_NODE
-            && node.classList.contains('notification')
-            && !published.includes(node)
-          ) {
-            published.push(node);
-          }
-        }
-      }
-    }).observe(document, { childList: true, subtree: true });
-  });
+const stepMarks = new WeakMap();
+
+async function beginStep(page) {
+  stepMarks.set(page, await notificationsMark(page));
 }
 
-async function forgetNotifications(page) {
-  await page.evaluate(() => {
-    window.__publishedNotifications.length = 0;
-  });
-}
-
-/** Title and message of every recorded notification, as last published. */
-function publishedNotifications(page) {
-  return page.evaluate(() => window.__publishedNotifications.map(element => ({
-    title: element.querySelector('.notification-title')?.textContent.trim()
-      ?? '',
-    message: element.querySelector('.notification-message')?.textContent
-      .trim() ?? '',
-  })));
+/** Title and message, now, of every notification published since the step began. */
+async function publishedNotifications(page) {
+  const notices = await notificationsShown(page, { since: stepMarks.get(page) ?? null });
+  return notices.map(({ title, message }) => ({ title, message }));
 }
 
 async function expectAnnounced(page, predicate, count, description) {
@@ -217,14 +193,14 @@ test('a session saved by another engine restores, and says so once', async ({
   page,
 }, testInfo) => {
   const productErrors = observeProductErrors(page);
-  await recordNotifications(page);
   await openDataset(page);
   await poseCamera(page);
   const savedOrbit = await readLiveOrbit(page);
   // A kept view, so the multiview graph replays and re-applies the live
   // camera after it.
   await page.locator('#split-keep-view-btn').click();
-  await expect(page.locator('#split-view-badges-list > *')).not.toHaveCount(0);
+  // The live view's row is there before the keep: the kept view is the second row.
+  await expect(page.locator('#split-view-badges-list .split-badge')).toHaveCount(2);
 
   const sessionBytes = await rewriteSession(
     await saveSession(page, testInfo, 'saved.cellucid-session'),
@@ -240,7 +216,7 @@ test('a session saved by another engine restores, and says so once', async ({
       orbit: { ...camera.orbit, radius: camera.orbit.radius * 1.7 },
     });
   });
-  await forgetNotifications(page);
+  await beginStep(page);
 
   const chooserPromise = page.waitForEvent('filechooser');
   await clickLoadSession(page);
@@ -264,7 +240,8 @@ test('a session saved by another engine restores, and says so once', async ({
   expect((await publishedNotifications(page)).filter(notice => notice.title !== 'Loading')).toEqual([
     { title: 'Loaded "Tracker 1 (shared)" beside yours', message: RESTORED },
   ]);
-  await expect(page.locator('#split-view-badges-list > *')).not.toHaveCount(0);
+  // The kept view comes back beside the live view.
+  await expect(page.locator('#split-view-badges-list .split-badge')).toHaveCount(2);
   expect(await readLiveOrbit(page)).toEqual(savedOrbit);
   expect(productErrors).toEqual([]);
 });
@@ -276,7 +253,6 @@ test('a session saved on one route restores on the same dataset opened from a li
   // catalog opened from a web address (another origin, the link source)
   // accepts a session saved on the sample catalog.
   const productErrors = observeProductErrors(page);
-  await recordNotifications(page);
   await openDataset(page);
   await poseCamera(page);
   const savedOrbit = await readLiveOrbit(page);
@@ -289,7 +265,7 @@ test('a session saved on one route restores on the same dataset opened from a li
   );
   await openCollapsedPanels(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
-  await forgetNotifications(page);
+  await beginStep(page);
 
   const chooserPromise = page.waitForEvent('filechooser');
   await clickLoadSession(page);
@@ -322,7 +298,6 @@ test('a session reopens the dataset it records, from a sample or a link', async 
   // The manifest records where the dataset was opened from, so loading the
   // session with another dataset (or none) open opens its own one first.
   const productErrors = observeProductErrors(page);
-  await recordNotifications(page);
   await openDataset(page);
   await poseCamera(page);
   const sampleOrbit = await readLiveOrbit(page);
@@ -336,7 +311,7 @@ test('a session reopens the dataset it records, from a sample or a link', async 
   await expect(page.locator('#dataset-name')).not.toHaveText(
     'Current UI fixture',
   );
-  await forgetNotifications(page);
+  await beginStep(page);
   await loadSessionFile(page, 'sample.cellucid-session', sampleSession);
   await expectAnnounced(page, restored, 1, 'the sample reopens and restores');
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
@@ -360,7 +335,7 @@ test('a session reopens the dataset it records, from a sample or a link', async 
 
   await openDataset(page);
   await page.locator('#dataset-select').selectOption('__none__');
-  await forgetNotifications(page);
+  await beginStep(page);
   await loadSessionFile(page, 'link.cellucid-session', linkSession);
   await expectAnnounced(page, restored, 1, 'the link reopens and restores');
   await expect(page.locator('#data-address')).toHaveValue(link);
@@ -398,7 +373,6 @@ test('a published sample view: applied, refused, of an earlier version, of anoth
   // One session is saved once; each step publishes a variant of it as the
   // sample's starting view and starts the page again, which is its subject.
   const productErrors = observeProductErrors(page);
-  await recordNotifications(page);
   await openDataset(page);
   await poseCamera(page);
   const savedOrbit = await readLiveOrbit(page);
@@ -497,7 +471,7 @@ test('a published sample view: applied, refused, of an earlier version, of anoth
       expect(published.filter(({ message }) => /session format|earlier version|newer version/i.test(message))).toEqual([]);
       await expect(page.locator('#notification-center .notification-error')).toHaveCount(0);
       // The dataset's history starts from what is shown, after the line is said.
-      await expect.poll(() => page.evaluate(() => window._cellucidHistories?.current()?.active != null)).toBe(true);
+      await waitForHistory(page);
     }
     expect(productErrors.slice(errorsBefore)).toEqual([]);
   });

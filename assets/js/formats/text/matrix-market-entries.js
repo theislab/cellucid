@@ -16,6 +16,8 @@
  * @module formats/text/matrix-market-entries
  */
 
+import { pow } from '../../numerics/det-math.js';
+
 /** A MatrixMarket file that is damaged or not one Cellucid reads. */
 export class MatrixMarketError extends Error {
   constructor(message, { unsupported = false } = {}) {
@@ -51,7 +53,7 @@ function parseNumber(bytes, start, end) {
 }
 
 /** Powers of ten a decimal fraction is divided by, exactly representable (10^0 … 10^22). */
-const POWERS_OF_TEN = Float64Array.from({ length: 23 }, (_, k) => 10 ** k);
+const POWERS_OF_TEN = Float64Array.from({ length: 23 }, (_, k) => pow(10, k));
 
 /** A space or a tab, the separators of an entry line. */
 function isBlank(c) {

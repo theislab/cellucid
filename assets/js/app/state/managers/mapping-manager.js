@@ -62,7 +62,7 @@ import { cellsSteady, trackCellWork } from '../../../data/open-cells-work.js';
 import { sameJson } from '../../utils/same-json.js';
 import { awaitWithSignal, cancelled, isCancellation, throwIfAborted } from '../../../utils/abort.js';
 import { RAW_VALUES } from '../../../data/expression-transform.js';
-import { NO_DATASET_OPEN } from '../../ui/no-dataset.js';
+import { NO_DATASET_OPEN } from '../../../words/no-dataset.js';
 import { promiseWithResolvers } from '../../../utils/promise-resolvers.js';
 
 /** Where the current mapping came from. */
@@ -136,6 +136,8 @@ export class DataStateMappingMethods {
     this._mappingPublication = (this._mappingPublication ?? 0) + 1;
     // What a computation made is mounted after the dataset is shown (`adoptComputedArrays`).
     this._computedArrays = null;
+    // Its catalog is its own: a completion of the one before settles, adopting nothing (`beginMappingCompletion`).
+    this._endMappingCompletion();
     // A dataset opens with its values as stored (its gene loader is the
     // matrix's own, `setVarFieldLoader`); one read again with other cells
     // gets its transform back with every other domain (`session/view-carry.js`).
@@ -187,13 +189,15 @@ export class DataStateMappingMethods {
    * (`log1pRefuted`, `defaultLog1p`) is read as stored from then on, as a
    * person setting Values to As stored would (`applyDataMapping`). A catalog
    * that has not read the values (a resize's, before it is completed) never
-   * sets it back.
+   * sets it back. Resolves once that change has settled (at once when there
+   * is none), so what waits for the completion reads the mapping it leaves.
    *
    * @this {import('../core/data-state.js').DataState}
    * @param {Object} candidates
+   * @returns {Promise<void>}
    */
   adoptMappingCandidates(candidates) {
-    if (this.dataMapping === null) return;
+    if (this.dataMapping === null) return Promise.resolve();
     if (candidates === null || candidates.kind !== ANNDATA_KIND) {
       throw new TypeError('A data-mapping candidate catalog must be of kind "anndata".');
     }
@@ -201,13 +205,102 @@ export class DataStateMappingMethods {
     this._mappingCandidates = candidates;
     const origin = this._mappingOrigin;
     const refuted = (candidates.log1pRefuted ?? []).map(entry => entry.matrix).filter(matrix => Object.hasOwn(this.dataMapping.log1p, matrix));
+    let follows = Promise.resolve();
     if (refuted.length > 0 && (origin === 'default' || origin === 'best_guess') && before != null && sameJson(this.dataMapping.log1p, before.defaults.log1p)) {
       const log1p = Object.fromEntries(Object.entries(this.dataMapping.log1p).filter(([matrix]) => !refuted.includes(matrix)));
-      void this.applyDataMapping({ ...this.dataMapping, log1p }, { origin }).catch(error => {
+      follows = this.applyDataMapping({ ...this.dataMapping, log1p }, { origin }).then(() => {}, error => {
         if (!isCancellation(error)) console.warn('[DataState] The expression matrices could not be read as stored:', error);
       });
     }
     this.emit('mapping:choices-changed');
+    return follows;
+  }
+
+  /**
+   * A completion of the catalog of the dataset shown starts
+   * (`app/dataset/publication.js` `completePublishedMapping`): until it
+   * settles, what a matrix's values tell (whether it holds counts, whether
+   * they refute the file's `uns['log1p']`) is not known yet, and a reading
+   * that depends on it waits (`whenMappingCompleted`). Its handle settles
+   * it once, either way: `adopt(candidates)` adopts the completed catalog
+   * (`adoptMappingCandidates`, with the mapping change its values call
+   * for), `fail(error)` leaves the counts not known
+   * and keeps why (`mappingCompletionFailure`). A completion started after
+   * it, or another dataset published, takes its place: the handle then
+   * settles its waiters and changes nothing.
+   *
+   * @this {import('../core/data-state.js').DataState}
+   * @returns {{adopt: (candidates: Object) => void, fail: (error: unknown) => void}}
+   */
+  beginMappingCompletion() {
+    this._endMappingCompletion();
+    const completion = promiseWithResolvers();
+    this._mappingCompletion = completion;
+    const current = () => this._mappingCompletion === completion;
+    const settle = () => {
+      if (current()) this._mappingCompletion = null;
+      completion.resolve();
+    };
+    return Object.freeze({
+      adopt: candidates => {
+        let follows = Promise.resolve();
+        try {
+          if (current()) follows = this.adoptMappingCandidates(candidates);
+        } finally {
+          void follows.finally(settle);
+        }
+      },
+      fail: error => {
+        if (current()) this._mappingCompletionFailure = { error };
+        settle();
+      },
+    });
+  }
+
+  /**
+   * Settle the completion under way, if any, and forget the last one's
+   * failure: the catalog shown is another (`beginMappingCompletion`,
+   * `publishDatasetMapping`).
+   *
+   * @this {import('../core/data-state.js').DataState}
+   * @private
+   */
+  _endMappingCompletion() {
+    const ending = this._mappingCompletion;
+    this._mappingCompletion = null;
+    this._mappingCompletionFailure = null;
+    ending?.resolve();
+  }
+
+  /**
+   * Once no completion of the catalog shown is under way: what it tells is
+   * then the catalog's (each matrix's counts, or not known when it failed:
+   * `mappingCompletionFailure`). At once when none is. Refused as closed
+   * when another dataset is published meanwhile, so nothing goes on with
+   * what a dataset no longer shown would have told.
+   *
+   * @this {import('../core/data-state.js').DataState}
+   * @param {AbortSignal|null} [signal]
+   * @returns {Promise<void>}
+   */
+  async whenMappingCompleted(signal = null) {
+    const publication = this._mappingPublication;
+    while (this._mappingCompletion !== null) {
+      await awaitWithSignal(this._mappingCompletion.promise, signal);
+      if (this._mappingPublication !== publication) throw cancelled('closed', 'Another dataset was opened while its matrices\' counts were read.');
+    }
+  }
+
+  /**
+   * Why the last completion of the catalog shown failed (`error`: what its
+   * read ended with), or null: it succeeded, is under way, or was never
+   * asked.
+   *
+   * @this {import('../core/data-state.js').DataState}
+   * @returns {{error: unknown}|null}
+   */
+  mappingCompletionFailure() {
+    return this._mappingCompletionFailure;
   }
 
   /**
@@ -216,19 +309,23 @@ export class DataStateMappingMethods {
    * The catalog lists both alike; what identifies the dataset itself (the
    * session fingerprint's cell order) is taken over what the file stores.
    *
+   * An obs column a computation made is listed by the key the page lists it
+   * under; it is never taken as the cells' totals the expression values are
+   * normalized by (`expression-values.js` `libraryTotalCandidates`).
+   *
    * @this {import('../core/data-state.js').DataState}
-   * @param {{obsm: Iterable<string>, obsp: Iterable<string>}} arrays
+   * @param {{obs: Iterable<string>, obsm: Iterable<string>, obsp: Iterable<string>}} arrays
    */
-  adoptComputedArrays({ obsm, obsp }) {
-    this._computedArrays = Object.freeze({ obsm: new Set(obsm), obsp: new Set(obsp) });
+  adoptComputedArrays({ obs, obsm, obsp }) {
+    this._computedArrays = Object.freeze({ obs: new Set(obs), obsm: new Set(obsm), obsp: new Set(obsp) });
   }
 
   /**
-   * Whether a computation made the array `key` of `slot` (`obsm` or
+   * Whether a computation made the array `key` of `slot` (`obs`, `obsm` or
    * `obsp`), not the file.
    *
    * @this {import('../core/data-state.js').DataState}
-   * @param {'obsm'|'obsp'} slot
+   * @param {'obs'|'obsm'|'obsp'} slot
    * @param {string} key
    * @returns {boolean}
    */
@@ -518,14 +615,16 @@ export class DataStateMappingMethods {
   }
 
   /**
-   * The embedding reference of the representation a view shows.
+   * The embedding reference of the representation a view shows; null for a
+   * live view that shows none.
    *
    * @this {import('../core/data-state.js').DataState}
    * @param {string} viewId
-   * @returns {{key: string, columns: number[]}}
+   * @returns {{key: string, columns: number[]}|null}
    */
   getViewEmbeddingRef(viewId) {
-    return layoutEmbeddingRef(this.dimensionManager, this.getViewLayoutKey(viewId));
+    const layoutKey = this.getViewLayoutKey(viewId);
+    return layoutKey === null ? null : layoutEmbeddingRef(this.dimensionManager, layoutKey);
   }
 
   /**
@@ -534,12 +633,14 @@ export class DataStateMappingMethods {
    * @this {import('../core/data-state.js').DataState}
    * @param {string} viewId
    * @returns {{dimension: number, name: string, label: string, layoutKey: string, isDefault: boolean}|null}
-   *   Null while no dataset layout is published for the view.
+   *   Null while no dataset layout is published for the view, and while the
+   *   live view shows none.
    */
   describeViewEmbedding(viewId) {
     const dimensionManager = this.dimensionManager;
     if (dimensionManager === null || !dimensionManager.viewLayouts?.has(viewId)) return null;
     const layoutKey = dimensionManager.getViewLayout(viewId);
+    if (layoutKey === null) return null;
     const layout = dimensionManager.getLayout(layoutKey);
     return {
       dimension: layout.dimension,
@@ -633,29 +734,44 @@ export class DataStateMappingMethods {
   }
 
   /**
-   * Where each view goes when `next` replaces the current representations:
+   * Where each view goes when `next` replaces the current representations,
+   * the one rule for every change of them (a person's, a session's, an
+   * agent's, a notebook's push, a computed embedding landing or leaving):
    * a view whose representation is disabled moves to its dimension's new
    * default (its first enabled representation when the mapping names no
    * default), else to the dataset's opening representation; a view that
    * follows its dimension's default moves with it. Other views stay.
    *
+   * A live view that shows no layout (`from` null) moves to `next`'s
+   * opening representation when it names one, else stays. When `next`
+   * names none for a view whose layout leaves, the live view moves to no
+   * layout (`to` null) and every kept view is retired (`to` null): they
+   * need a layout.
+   *
    * @this {import('../core/data-state.js').DataState}
    * @param {{enabled: string[], defaults: Map<number, string>}} next
-   * @returns {Array<{viewId: string, from: string, to: string, followsDefault: boolean}>}
+   * @returns {Array<{viewId: string, from: string|null, to: string|null, followsDefault: boolean}>}
    */
   planRepresentationMoves(next) {
     const dimensionManager = this.dimensionManager;
     const openingFor = dimension => next.defaults.get(dimension)
       ?? next.enabled.find(key => dimensionManager.getLayout(key).dimension === dimension)
       ?? null;
+    // The opening the dataset's preferred dimension names, else the highest
+    // dimension's; none when `next` names no default.
     const datasetOpening = (() => {
+      if (next.defaults.size === 0) return null;
       const preferred = dimensionManager.getDefaultDimension();
-      if (next.defaults.has(preferred)) return next.defaults.get(preferred);
+      if (preferred !== null && next.defaults.has(preferred)) return next.defaults.get(preferred);
       return next.defaults.get(Math.max(...next.defaults.keys()));
     })();
     const moves = [];
     for (const viewId of this.viewContexts.keys()) {
       const from = dimensionManager.getViewLayout(viewId);
+      if (from === null) {
+        if (datasetOpening !== null) moves.push({ viewId, from, to: datasetOpening, followsDefault: true });
+        continue;
+      }
       const dimension = dimensionManager.getLayout(from).dimension;
       if (!next.enabled.includes(from)) {
         const to = openingFor(dimension) ?? datasetOpening;
@@ -678,7 +794,8 @@ export class DataStateMappingMethods {
    *
    * @this {import('../core/data-state.js').DataState}
    * @param {Object} next - A DataMapping that `describeDataMappingRefusal` accepts.
-   * @returns {number}
+   * @returns {number} Views moved, a view taken to no layout and each kept
+   *   view retired included
    */
   previewRepresentationMoves(next) {
     const canonical = validateDataMapping(next, { label: 'Previewed data mapping' });
@@ -796,7 +913,7 @@ export class DataStateMappingMethods {
       const moves = this.planRepresentationMoves(planned);
 
       // Stage: every layout a view moves to is pinned and loaded first.
-      for (const layoutKey of new Set(moves.map(move => move.to))) {
+      for (const layoutKey of new Set(moves.map(move => move.to).filter(to => to !== null))) {
         releases.push(dimensionManager.pinLayout(layoutKey));
         try {
           await awaitWithSignal(dimensionManager.getPositions(layoutKey), signal);
@@ -820,10 +937,16 @@ export class DataStateMappingMethods {
       // other groups. A view leaving a disabled layout moves while that
       // layout is still drawn, so the new set is published before the moves
       // and restored after them on failure.
+      // A move to no layout (nothing left the views could show) goes last,
+      // once everything that can fail has: the kept views are retired (the
+      // step's `views` value holds them, for Undo) and the live view shows
+      // no layout.
       const moved = [];
+      const emptied = moves.some(move => move.to === null);
       dimensionManager.setRepresentations(planned.enabled, planned.defaults);
       try {
         for (const move of moves) {
+          if (move.to === null) continue;
           const followed = this.viewFollowsDefault(move.viewId);
           await this.setViewRepresentation(move.viewId, move.to, {
             followsDefault: move.followsDefault,
@@ -835,6 +958,7 @@ export class DataStateMappingMethods {
         await groups.commit();
         // Stopped as the last group committed: put back like any failure.
         throwIfAborted(signal);
+        if (emptied) await this.clearViewRepresentation('live');
       } catch (error) {
         requireCurrent();
         const restoreErrors = await groups.rollback();
@@ -845,9 +969,13 @@ export class DataStateMappingMethods {
         }
         for (const move of moved.reverse()) {
           try {
-            await this.setViewRepresentation(move.viewId, move.from, {
-              followsDefault: move.followed,
-            });
+            if (move.from === null) {
+              await this.clearViewRepresentation(move.viewId);
+            } else {
+              await this.setViewRepresentation(move.viewId, move.from, {
+                followsDefault: move.followed,
+              });
+            }
           } catch (restoreError) {
             restoreErrors.push(restoreError);
           }

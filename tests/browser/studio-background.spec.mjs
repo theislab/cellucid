@@ -6,9 +6,10 @@
  *   studio swept, the other drawn once on each surface) with
  *   finite uniforms and no WebGL error, on the surface the pane should have:
  *   the floor for a 3-D pane in orbit or free-fly, the dot surface otherwise.
- * - Switching through all six backgrounds in a multiview grid, mid-fade, is
- *   stable, keeps the page color equal to the canvas color, and the scene
- *   goes quiet afterwards — also after a floor ↔ dots crossfade.
+ * - Switching through every background in a multiview grid, mid-fade, is
+ *   stable, gives every background a page color equal to the canvas color,
+ *   and the scene goes quiet afterwards — also after a floor ↔ dots
+ *   crossfade.
  */
 
 import { expect, test } from './helpers/test.mjs';
@@ -375,18 +376,18 @@ test('switching through every background in a grid is stable and the scene goes 
     )).toBe(background);
   }
 
-  for (const background of ['studio', 'studio-dark']) {
+  for (const background of VIEWER_BACKGROUNDS) {
     await setControl(page, 'background-select', background);
-    // The page behind the canvas is exactly the color the canvas clears to.
-    const [r, g, b] = STUDIO_PALETTES[background].surface;
-    await expect.poll(() => page.evaluate(
-      () => getComputedStyle(document.body).backgroundColor,
-    )).toBe(`rgb(${r}, ${g}, ${b})`);
+    // Every background has a page color, and it is exactly the color the
+    // canvas clears to: no seam shows at the canvas edge while it loads.
     const clear = await page.evaluate(() => Array.from(
       window._cellucidViewer.getPresentedViewState('live').renderState.bgColor,
       channel => Math.round(channel * 255),
     ));
-    expect(clear).toEqual([r, g, b]);
+    await expect.poll(() => page.evaluate(
+      () => getComputedStyle(document.body).backgroundColor,
+    ), background).toBe(`rgb(${clear.join(', ')})`);
+    if (background in STUDIO_PALETTES) expect(clear).toEqual([...STUDIO_PALETTES[background].surface]);
   }
 
   // The fade settles: nothing is drawn once it is over.

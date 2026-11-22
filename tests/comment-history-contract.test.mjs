@@ -56,6 +56,10 @@ const RULES = [
   ['CI run', /\bactions\/runs\/\d+|\brun #?\d{8,}\b|\b4[0-4]\d{9}\b/],
   ['private path', /\bcellucid-private\b/],
   ['plan pointer', /\bHistory v2 ?§/],
+  ['plan pointer', /\bbuild plan\b/i],
+  ['plan pointer', /\b[A-Z]{1,2} §\s?\d/],
+  ['wave', /\bwave \d+\b/i],
+  ['package id', /\bW\d+R\d+\b/],
 ];
 
 /** The history found on each line of `lines` (comment text), as `{ line, rule, text }`. */
@@ -306,6 +310,10 @@ test('each rule fails on a planted id, in a comment, a JSDoc, a test title, a te
     ['CI run', '// https://github.com/x/y/actions/runs/998877'],
     ['private path', '// in cellucid-private/plans'],
     ['plan pointer', '// History v2 §3.8'],
+    ['plan pointer', '// the bars of the build plan'],
+    ['plan pointer', '// as G §10 says'],
+    ['wave', "// wave 0's fixture"],
+    ['package id', '// moved here by W1R18'],
   ];
   for (const [rule, comment] of planted) {
     assert.deepEqual(historyIn(commentLinesOf(`const a = 1;\n${comment}\n`)).map(f => [f.rule, f.line]), [[rule, 2]], comment);

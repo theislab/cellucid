@@ -2,6 +2,9 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
+import { annData, dataFrame, dense, mapping, openStore, strings } from './helpers/anndata-store.mjs';
+import { resolveCellSubset } from '../assets/js/data/anndata/subsample-plan.js';
+
 import {
   DataSourceError,
   DataSourceErrorCode,
@@ -10,7 +13,9 @@ import {
 } from '../assets/js/data/data-source.js';
 import { toWire } from '../assets/js/utils/error-wire.js';
 import { rebuildReaderError } from '../assets/js/data/anndata-reader-client.js';
-import { describeDataSourceFailure, describeOpeningFailure } from '../assets/js/app/ui/modules/dataset-connections.js';
+import {
+  describeDataSourceFailure, describeOpeningFailure, isSettledDataSourceFailure,
+} from '../assets/js/app/ui/modules/dataset-connections.js';
 import { describeStartupFailure } from '../assets/js/app/startup-failure.js';
 import { explainFormatError } from '../assets/js/data/anndata/open.js';
 import { Hdf5UnsupportedError, openHdf5 } from '../assets/js/formats/hdf5/index.js';
@@ -182,8 +187,42 @@ test('a subsample this dataset cannot be read with is a settled refusal said in 
   assert.equal(classifyDataSourceFailure(offline), 'unreachable');
   assert.equal(isSettledDataSourceFailure(offline), false);
   assert.equal(isSettledDataSourceFailure(new DataSourceError('gone', DataSourceErrorCode.NOT_FOUND, 'link')), true);
-  // The subsample plan refuses that way: every refusal of the request is explained and settled.
-  const source = readFileSync(new URL('../assets/js/data/anndata/subsample-plan.js', import.meta.url), 'utf8');
-  assert.doesNotMatch(source, /throw new Error\(`?'?A (spatial|stratified) subsample/);
-  assert.match(source, /throw subsampleRefused\(`A spatial subsample needs the embedding/);
+});
+
+test('every request a dataset cannot meet is refused by the subsample plan as a settled refusal in its own words', async () => {
+  const nObs = 40;
+  const withEmbedding = annData({
+    obs: dataFrame({ _index: strings(Array.from({ length: nObs }, (_, i) => `c${i}`)), score: dense(new Float32Array(nObs), [nObs]) }),
+    var: dataFrame({ _index: strings(['g0']) }),
+    obsm: mapping({
+      X_umap: dense(Float32Array.from({ length: nObs * 2 }, (_, i) => i % 7), [nObs, 2], { chunks: [16, 2] }),
+      X_labels: strings(Array.from({ length: nObs }, (_, i) => `l${i}`)),
+    }),
+  });
+  const withoutEmbedding = annData({
+    obs: dataFrame({ _index: strings(Array.from({ length: nObs }, (_, i) => `c${i}`)) }),
+    var: dataFrame({ _index: strings(['g0']) }),
+  });
+  const request = extra => ({ mode: 'subsample', k: 10, seed: 0, strict: true, ...extra });
+  const cases = [
+    [withEmbedding, request({ method: 'stratified', field: 'nope' })],
+    [withEmbedding, request({ method: 'stratified', field: 'score' })],
+    [withEmbedding, request({ method: 'spatial', embedding: 'X_sparse' })],
+    [withEmbedding, request({ method: 'spatial', embedding: 'X_labels' })],
+    [withEmbedding, request({ method: 'spatial', embedding: 'X_umap', columns: [0, 5] })],
+    [withoutEmbedding, request({ method: 'spatial' })],
+  ];
+  for (const [tree, asked] of cases) {
+    const { root } = await openStore(tree);
+    const refusal = await resolveCellSubset(root, asked, {}).then(() => null, error => error);
+    const name = JSON.stringify(asked);
+    assert.notEqual(refusal, null, `${name} is refused`);
+    // Written for the person, settled (asking again meets it again), and said as the refusal it is, across the
+    // reader worker's wire too.
+    for (const error of [refusal, rebuildReaderError(toWire(refusal))]) {
+      assert.equal(isExplainedFailure(error), true, name);
+      assert.equal(isSettledDataSourceFailure(error), true, name);
+      assert.equal(describeDataSourceFailure('"messy"', 'could not be read again with these cells', error), `"messy" could not be read again with these cells: ${refusal.message}`);
+    }
+  }
 });

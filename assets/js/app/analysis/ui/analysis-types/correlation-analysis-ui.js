@@ -306,12 +306,8 @@ export class CorrelationAnalysisUI extends FormBasedAnalysisUI {
 
   _renderModalStats(container) {
     const results = this._lastResult?.data;
-    if (!Array.isArray(results) || results.length === 0) {
-      container.innerHTML = '<p class="empty-state">Statistics not available</p>';
-      return;
-    }
-
-    container.innerHTML = '';
+    container.replaceChildren();
+    if (!Array.isArray(results) || results.length === 0) return;
 
     const table = document.createElement('table');
     table.className = 'analysis-stats-table';
@@ -467,23 +463,6 @@ export class CorrelationAnalysisUI extends FormBasedAnalysisUI {
 
     table.appendChild(tbody);
     container.appendChild(table);
-  }
-
-
-  // ===========================================================================
-  // Export Helpers
-  // ===========================================================================
-
-  async _exportPlotPNG() {
-    if (await this._refuseStaleExport('PNG')) return;
-    const plotEl = this._plotContainerId ? document.getElementById(this._plotContainerId) : null;
-    if (!plotEl) return;
-
-    await this._exportPNG(plotEl, {
-      filename: 'correlation',
-      width: 1200,
-      height: 800
-    });
   }
 
   /** Every page's correlation: its statistics, the method and the cells. */

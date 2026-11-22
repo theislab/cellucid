@@ -81,7 +81,7 @@
  *   no open tab holds (the Session panel's Stored dialog).
  *
  * A **kept journal** (`openKeptJournal`: the downloaded parts of a remote
- * file, `formats/io/kept-parts.js`) is the one kind kept as it is written:
+ * file, `data/kept/kept-parts.js`) is the one kind kept as it is written:
  * its manifest is written first, and its contents are the records of its
  * `j.bin` (each appended after the bytes it names in `d.bin`, framed by its
  * length and CRC-32 with its bytes' page checksums), read as far as they are
@@ -102,9 +102,8 @@ import { blobReader } from '../../../formats/zarr/stores/mapped.js';
 import { CHECK_PAGE_BYTES, PageChecksums, checkedRead } from '../../../formats/io/page-checks.js';
 import { formatBytes, formatCountOf } from '../../../utils/format-units.js';
 import { createOpaqueId } from '../../../utils/opaque-id.js';
-import { addressOf, fileIdentityOf, persistsAcrossVisits } from '../../sources/identity.js';
-import { ARRAY_PIECE_BYTES } from '../../../utils/large-arrays.js';
-import { allocateTypedArray } from '../../sparse-column-index.js';
+import { addressOf, fileIdentityOf, persistsAcrossVisits } from '../../../formats/io/identity.js';
+import { ARRAY_PIECE_BYTES, allocateTypedArray } from '../../../utils/large-arrays.js';
 import { KeptBytesMissing, readWhole, requireHeld, writeAt, writeWhole } from '../../../formats/io/sync-access.js';
 import { openFileWritable } from '../../../utils/file-writable.js';
 import { keptCatalog } from '../../kept/catalog.js';
@@ -352,7 +351,7 @@ async function directoriesOf(parent) {
  * What making a kept directory again costs, as a rank: a gene index run
  * (`../kept-column-index.js`) is built again from the rows of its file it
  * covers, read in parts, and a file's downloaded parts
- * (`formats/io/kept-parts.js`) are downloaded again as they are read; a
+ * (`data/kept/kept-parts.js`) are downloaded again as they are read; a
  * converted store or a file downloaded whole only by reading or downloading
  * its whole file again (and converting it).
  */
@@ -556,7 +555,7 @@ function oneAtATime(work) {
  *   an R object, a MatrixMarket folder), `download` (a file a host serves
  *   only whole), `gene-index` (the gene index of a matrix stored cell by
  *   cell, for one cell order), `parts` (the parts of a file read in place
- *   that readers downloaded: `formats/io/kept-parts.js`, every journal of
+ *   that readers downloaded: `data/kept/kept-parts.js`, every journal of
  *   them one item); the list is open to other kinds
  * @property {string} file - The file it is of (`fileOf`, a digest): a
  *   converted store and its download, and every gene index of one file, are
@@ -685,7 +684,7 @@ async function removeKeptItems(wanted, environment) {
 /**
  * Whether each of the kept directories `directories` has one holder and no
  * more: this tab's (its page, or the reader that found it). Journals only
- * this tab uses may be merged (`formats/io/kept-parts.js`).
+ * this tab uses may be merged (`data/kept/kept-parts.js`).
  *
  * @param {string[]} directories
  * @param {Object} [environment]
@@ -892,6 +891,18 @@ export async function findKeptStore(identity, environment = globalThis, { tab = 
 }
 
 /**
+ * @typedef {Object} FoundJournal - A kept journal as it is found
+ *   (`findKeptStores`): its ranges, each read through its page checksums, and
+ *   what its records say of a folder's objects (`parseKeptJournal`)
+ * @property {Array<{key: string, start: number, length: number, read: (offset: number, length: number) => Promise<Uint8Array>}>} ranges
+ * @property {Map<string, {size: number|null, validator: string|null}>} objects
+ * @property {Set<string>} absent
+ * @property {number} confirmed
+ * @property {number} bytes
+ * @property {number} saves
+ */
+
+/**
  * Every complete directory kept under one identity (`findKeptStore`), each
  * checked against its manifest and held (`release` lets it go): a gene
  * index is kept as several directories under its file's identity, one per
@@ -900,7 +911,7 @@ export async function findKeptStore(identity, environment = globalThis, { tab = 
  * @param {Object} identity
  * @param {Object} [environment]
  * @param {{tab?: string, first?: boolean}} [options]
- * @returns {Promise<Array<{directory: string, manifest: Object, blobs: Map<string, Object>, release: () => void, discard: () => Promise<void>}>>}
+ * @returns {Promise<Array<{directory: string, manifest: Object, blobs: Map<string, Object>, journal: FoundJournal|null, release: () => void, discard: () => Promise<void>}>>}
  */
 export async function findKeptStores(identity, environment = globalThis, { tab = THIS_TAB, first = false } = {}) {
   const found = [];
@@ -1560,7 +1571,7 @@ async function opfsSpace(parent, identity, environment, onDirectory, tab, upTo) 
 }
 
 // ---------------------------------------------------------------------------
-// Kept journals: bytes kept as they arrive (`formats/io/kept-parts.js`)
+// Kept journals: bytes kept as they arrive (`data/kept/kept-parts.js`)
 // ---------------------------------------------------------------------------
 
 /**

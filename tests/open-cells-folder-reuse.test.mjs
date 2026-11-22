@@ -20,6 +20,7 @@ import test from 'node:test';
 // them, and the share opens in the file's cell order, of which the cells
 // open before are no prefix.
 import { LINK_AT_REST, holdMachineAtRest } from './helpers/machine-at-rest.mjs';
+import { until } from './helpers/until.mjs';
 
 import { annData, array, categorical, dataFrame, dense, mapping, sparse, strings, zarrEntries } from './helpers/anndata-store.mjs';
 import { priorityPositions } from '../assets/js/data/anndata/priority-layout.js';
@@ -82,7 +83,7 @@ function storeFiles({ priority = false } = {}) {
  * (null: none; a string: its ETag; `{etag, modified}`: an ETag and a write
  * time), and every request is recorded.
  */
-function serveStore(t, files, validator, { delayOf = () => 0 } = {}) {
+function serveStore(t, files, validator, { heldUntil = () => null } = {}) {
   const original = globalThis.fetch;
   const requests = [];
   globalThis.fetch = async (input, init = {}) => {
@@ -91,8 +92,7 @@ function serveStore(t, files, validator, { delayOf = () => 0 } = {}) {
     const key = decodeURIComponent(url.slice(BASE.length));
     const record = { key, method, sent: performance.now(), answered: null };
     requests.push(record);
-    const delay = delayOf(key, method);
-    if (delay > 0) await new Promise(resolve => setTimeout(resolve, delay));
+    await heldUntil(key, method);
     record.answered = performance.now();
     const bytes = files.get(key);
     if (bytes === undefined) return new Response('absent', { status: 404 });
@@ -130,10 +130,7 @@ function handler() {
 const request = k => ({ mode: 'subsample', method: 'uniform', k, seed: 7, strict: true, genes: 'all' });
 
 async function indexBuilt(call) {
-  for (let wait = 0; (await call('geneReadPlan', 'X')).built !== true; wait++) {
-    assert.ok(wait < 1000, 'the index is built');
-    await new Promise(resolve => setTimeout(resolve, 5));
-  }
+  await until(async () => (await call('geneReadPlan', 'X')).built === true, 'the index to be built');
 }
 
 for (const [label, validatorOf] of [
@@ -176,21 +173,28 @@ for (const [label, validatorOf] of [
 test('a growth step reads beside the folder\'s version check, not after it; read from a folder found changed, it is opened anew', async t => {
   // A step of a progressive opening must not wait one round trip for a HEAD of
   // `.zmetadata` before its first read, in series (about 4% of a 3G
-  // opening). The HEAD answers slowly here: the step's reads go out first.
+  // opening). The HEAD is held here until a read of the step has gone out.
   const files = storeFiles({ priority: true });
   let version = 1;
-  let slowHead = false;
+  let holdHead = false;
+  const heldHeads = [];
   const requests = serveStore(t, files, () => `"served-${version}"`, {
-    delayOf: (key, method) => (slowHead && key === '.zmetadata' && method === 'HEAD' ? 250 : 0),
+    heldUntil: (key, method) => (holdHead && key === '.zmetadata' && method === 'HEAD'
+      ? new Promise(resolve => { heldHeads.push(resolve); })
+      : null),
   });
   const call = handler();
   const source = { url: BASE, name: 'store.zarr' };
   // The store's own order: each step reads the next rows of its order.
   const grown = k => ({ ...request(k), seed: PRIORITY_SEED });
   await call('open', { source, cellSubset: grown(100) });
-  slowHead = true;
+  holdHead = true;
   let before = requests.length;
-  const raised = await call('open', { source, cellSubset: grown(900), reopen: true });
+  const raising = call('open', { source, cellSubset: grown(900), reopen: true });
+  await until(() => heldHeads.length > 0 && requests.slice(before).some(item => item.key !== '.zmetadata'), 'a read of the step beside the version check');
+  holdHead = false;
+  for (const answer of heldHeads.splice(0)) answer();
+  const raised = await raising;
   assert.equal(raised.sameVersion, true, 'unchanged: taken over');
   assert.equal(raised.nObs, 900);
   let step = requests.slice(before);

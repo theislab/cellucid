@@ -1,0 +1,208 @@
+/**
+ * The examples of Compute's kernels (`kernel.examples`,
+ * `app/compute/methods/define-method.js`), as runs of the whole method: an
+ * example resolved from its options on its shape, as the page resolves a
+ * plan (`exampleEntry`); run through the page's own engine path
+ * (`runOnChain`: the chain `app/compute/chain.js` plans, opened by
+ * `app/worker-pool/kernel-run.js` `openChain` on the page's worker pool,
+ * each input filled from the arrays the example draws, a matrix as the
+ * blocks of `numerics/pass/blocks.js` `blocksOf`, then the kernel's
+ * `elements` and `summary` as `app/compute/run.js` takes them); and said as
+ * the digests of every element and the summary (`recordOf`), which a run
+ * elsewhere is compared with.
+ *
+ * It imports only the app's modules, so a page imports it as well as Node:
+ * `tests/compute-kernel-examples.test.mjs` runs it on Node's threads, and
+ * `tests/browser/compute-determinism.spec.mjs` in each engine.
+ */
+import { arraysOf, arraysRead, emptyFill, runChain } from '../../assets/js/app/compute/chain.js';
+import { elementsOf, keysAt, outputsOf, summaryOf } from '../../assets/js/app/compute/methods/define-method.js';
+import { passGenesOf } from '../../assets/js/app/compute/price.js';
+import { openChain } from '../../assets/js/app/worker-pool/kernel-run.js';
+import { fillHandoff, fillStream, readHandoff } from '../../assets/js/numerics/engine/handoff.js';
+import { blocksOf } from '../../assets/js/numerics/pass/blocks.js';
+import { BY_CELLS } from '../../assets/js/numerics/pass/cuts.js';
+import { makeStream } from '../../assets/js/numerics/rng.js';
+import { sha256Hex } from '../../assets/js/utils/sha256.js';
+
+/** The seed every example is drawn from. */
+export const EXAMPLE_SEED = 1;
+
+/**
+ * One example of `method` as a run's entry (`compute-inline.mjs`
+ * `computeInline` takes it, and so does `runOnChain`): its options over the
+ * defaults, resolved by the kernel on the example's shape, the keys it
+ * writes, and by input role the input read, the parts handed over and what
+ * the fill answers beside them. `orientation`: a matrix read by cells (the
+ * default) or by genes.
+ *
+ * @param {Object} method - Of `METHODS`
+ * @param {{name: string, params: Object, run: Function}} example
+ * @param {{orientation?: number}} [how]
+ */
+export function exampleEntry(method, example, { orientation = BY_CELLS } = {}) {
+  const { shape, inputs } = example.run(makeStream(EXAMPLE_SEED));
+  const asked = { ...method.options.defaults(), ...example.params };
+  const resolved = method.kernel.resolve(asked, shape);
+  const keys = keysAt(method, { params: { ...asked, ...resolved.params } }).written;
+  const read = {};
+  const arrays = {};
+  const answers = {};
+  for (const [role, { parts, answers: said, columns, ...input }] of Object.entries(inputs)) {
+    read[role] = { ...input, columns: columns ?? resolved.columns[role] ?? null };
+    arrays[role] = parts.matrix === undefined ? { ...parts } : { ...parts, orientation };
+    // A latent read at some of its columns is handed over as those columns of each row, as the reader fills it.
+    const kind = method.inputs.find(each => each.role === role)?.kind;
+    if (kind === 'latent' && read[role].columns !== null) arrays[role].values = columnsOf(parts.values, shape.width, read[role].columns);
+    if (said !== undefined) answers[role] = said;
+  }
+  return { method, resolved, shape, keys, inputs: read, arrays, answers };
+}
+
+/** Columns `[from, to)` of each row of a latent of `width` columns. */
+function columnsOf(values, width, [from, to]) {
+  const rows = values.length / width;
+  const out = new values.constructor(rows * (to - from));
+  for (let row = 0; row < rows; row++) out.set(values.subarray(row * width + from, row * width + to), row * (to - from));
+  return out;
+}
+
+/** Every example of every method: `[method, example]`, in the order of `methods` and of each kernel's list. */
+export const examplesOf = methods => methods.flatMap(method => (method.kernel.examples ?? []).map(example => [method, example]));
+
+/**
+ * The stream of each pass of `entry`'s method over the matrix it holds,
+ * cut to `slotEntries` a block (the cut's own when not said): by pass
+ * (`chain.js` `passKey`), the block source and the pass the chain plans by.
+ */
+function examplePasses(entry, slotEntries) {
+  const role = entry.method.inputs.find(input => input.kind === 'expression')?.role;
+  const sources = {};
+  const passes = {};
+  if (role === undefined) return { sources, passes };
+  const { matrix, orientation = BY_CELLS } = entry.arrays[role];
+  for (const [key, { genes }] of passGenesOf(entry)) {
+    const positions = genes === null ? null : entry.arrays[genes]?.positions ?? null;
+    const source = blocksOf(matrix, {
+      orientation, genes: positions ?? undefined,
+      ...(slotEntries === undefined ? {} : { slotEntries, unitEntries: Math.max(1, Math.floor(slotEntries / 8)) }),
+    });
+    sources[key] = source;
+    passes[key] = { cut: { integers: source.integers, plan: source.plan }, rows: matrix.rows, permuted: false, storeKey: 'stored', genes: positions, facts: null, readMs: () => 0 };
+  }
+  return { sources, passes };
+}
+
+/** What the store says of a categorical it took: the cells of each category, and those of none. */
+function aboutOf(element) {
+  if (element.column?.kind !== 'categorical') return {};
+  const sizes = new Array(element.column.categories.length).fill(0);
+  let missing = 0;
+  for (const code of element.column.codes) {
+    if (code >= 0) sizes[code]++;
+    else missing++;
+  }
+  return { sizes, missing };
+}
+
+/**
+ * Run `entry` on the page's engine: its chain opened on the worker pool
+ * (as many workers as the machine held gives it, on the transport the page
+ * has), each step's inputs filled from the entry's arrays, the outputs read
+ * into this thread; then the kernel's elements and summary, or what ended
+ * it.
+ *
+ * @param {ReturnType<typeof exampleEntry>} entry
+ * @param {{slotEntries?: number}} [how] - The entries a block of a stream holds
+ * @returns {Promise<{elements?: Object[], summary?: Object, ended: Object|null, workers: number, transport: string}>}
+ */
+export async function runOnChain(entry, { slotEntries } = {}) {
+  const { sources, passes } = examplePasses(entry, slotEntries);
+  const plan = runChain([{ ...entry, passes }]);
+  const [steps] = plan.methods;
+  const chain = await openChain(plan.steps);
+  try {
+    const outputs = new Map();
+    const summaries = [];
+    const filled = {};
+    let made = null;
+    for (const at of steps.steps) {
+      const inputs = {};
+      for (const fill of steps.fills.filter(each => each.step === at)) {
+        if (fill.pass !== undefined && fill.part !== 'order') {
+          const source = sources[fill.pass];
+          inputs[fill.input] = (target, stop) => fillStream(target, source, stop);
+          filled[fill.role] = { ...filled[fill.role], [fill.part]: { entries: source.integers.entries, rounded: 0 } };
+          continue;
+        }
+        const given = entry.arrays[fill.role]?.[fill.part];
+        const array = given ?? (fill.part === 'positions' ? Int32Array.from({ length: entry.shape.expression.genes }, (_, gene) => gene) : undefined);
+        if (array === undefined) throw new Error(`${entry.method.id}: its example gives no array for the part '${fill.part}' of its input '${fill.role}'.`);
+        inputs[fill.input] = (target, stop) => fillHandoff(target, array, stop);
+        if (fill.part === 'positions') filled[fill.role] = { ...filled[fill.role], positions: array };
+        const answer = entry.answers[fill.role]?.[fill.part];
+        if (answer !== undefined) filled[fill.role] = { ...filled[fill.role], [fill.part]: answer };
+      }
+      for (const empty of steps.empties.filter(each => each.step === at)) inputs[empty.input] = emptyFill;
+      const ran = await chain.run(at, { inputs, signal: null });
+      outputs.set(at, ran.outputs);
+      summaries.push(ran.summary);
+      made = ran.made;
+    }
+    // The outputs a method gives, read into this thread before the chain closes (the store reads them there).
+    const handed = arraysOf(steps, at => outputs.get(at));
+    const arrays = {};
+    for (const [role, parts] of Object.entries(handed)) {
+      arrays[role] = {};
+      for (const [part, handoff] of Object.entries(parts)) arrays[role][part] = ArrayBuffer.isView(handoff) ? handoff : await readHandoff(handoff, null);
+    }
+    const read = await arraysRead(steps, at => outputs.get(at));
+    const context = { resolved: entry.resolved, shape: entry.shape, keys: entry.keys, inputs: entry.inputs, arrays, summaries, read, filled };
+    const ended = entry.method.kernel.ended?.(context) ?? null;
+    const { workers, transport } = made;
+    if (ended !== null) return { ended, workers, transport };
+    const elements = elementsOf(entry.method, context);
+    const about = Object.fromEntries(outputsOf(entry.method, entry.resolved.params).map((output, at) => [output.role, aboutOf(elements[at])]));
+    return { elements, summary: summaryOf(entry.method, { ...context, about }), ended, workers, transport };
+  } finally {
+    await chain.close();
+  }
+}
+
+/** Every typed array of `value` by its path, and what else it holds as JSON. */
+function partsOf(value, path, arrays, plain) {
+  if (ArrayBuffer.isView(value)) {
+    arrays.push([path, value]);
+    return;
+  }
+  if (value !== null && typeof value === 'object') {
+    for (const [key, inner] of Object.entries(value)) partsOf(inner, path === '' ? key : `${path}.${key}`, arrays, plain);
+    return;
+  }
+  plain[path] = value;
+}
+
+/**
+ * What a run made, said so that two runs are compared by it: each element
+ * by its slot and key, every typed array in it as its type, length and
+ * SHA-256, the rest of it as it is; the summary as it is; or what ended
+ * the run.
+ *
+ * @param {{elements?: Object[], summary?: Object, ended?: Object|null}} made
+ * @returns {Promise<{summary: Object, digests: Record<string, string>}>}
+ */
+export async function recordOf(made) {
+  if (made.ended !== null && made.ended !== undefined) return { summary: { ended: made.ended }, digests: {} };
+  const digests = {};
+  for (const element of made.elements) {
+    const arrays = [];
+    const plain = {};
+    partsOf(element, '', arrays, plain);
+    const name = `${element.slot}/${element.key}`;
+    for (const [path, array] of arrays) {
+      digests[`${name} ${path}`] = `${array.constructor.name}[${array.length}] ${await sha256Hex(new Uint8Array(array.buffer, array.byteOffset, array.byteLength))}`;
+    }
+    digests[name] = JSON.stringify(plain);
+  }
+  return { summary: made.summary, digests };
+}

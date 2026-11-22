@@ -1,9 +1,9 @@
 /**
  * Every input and select the app turns off says why 
- * `ui/core/control-availability.js` is the one way, so the dimmed control's
+ * `app/utils/control-availability.js` is the one way, so the dimmed control's
  * tooltip and a refused `setting.set` give the owner's reason, never a guess
  * (such as "switched off by another setting" said of a dataset with no
- * vector field). A new `.disabled =` / `toggleAttribute('disabled')` in the app is
+ * vector field; the refusal: `setting-set-commits-like-release.test.mjs`). A new `.disabled =` / `toggleAttribute('disabled')` in the app is
  * refused here until it goes through `setControlAvailability`, or is listed
  * below as a button, an option or not a control at all.
  */
@@ -14,8 +14,8 @@ import test from 'node:test';
 import {
   setControlAvailability,
   unavailableReasonOf,
-} from '../assets/js/app/ui/core/control-availability.js';
-import { repositoryPath, sourceFiles } from './helpers/source-files.mjs';
+} from '../assets/js/app/utils/control-availability.js';
+import { sourceFiles } from './helpers/source-files.mjs';
 
 test('a control turned off carries its reason; turned on, its own title is back', () => {
   const control = { disabled: false, title: 'Opacity of the overlay' };
@@ -40,13 +40,6 @@ test('a control turned off carries its reason; turned on, its own title is back'
   assert.equal(unavailableReasonOf({ disabled: true, title: '' }), null, 'disabled another way: no reason known');
 });
 
-test('a refused setting gives the reason its owner gave', () => {
-  const source = readFileSync(repositoryPath('assets/js/app/state-serializer/ui-controls.js'), 'utf8');
-  assert.match(source, /import \{ unavailableReasonOf \} from '\.\.\/ui\/core\/control-availability\.js';/);
-  assert.match(source, /const reason = unavailableReasonOf\(element\) \?\? 'it is not ready yet';/);
-  assert.doesNotMatch(source, /switched off by another setting/);
-});
-
 /**
  * Receivers of `.disabled =` that are not an input or a select: a button
  * (its purpose says why it is dimmed: nothing to undo, no next page), an
@@ -69,7 +62,7 @@ const NOT_INPUT_OR_SELECT = new Map([
   ['app/ui/modules/data-mapping/dom.js', ['root.dataset', 'remove', 'isDefault', 'add']],
   ['app/ui/modules/state/saved-states-dialog.js', ['open', 'replay']],
   ['app/ui/modules/state/notes.js', ['ok']],
-  ['app/ui/modules/state/index.js', ['item', 'dom.recording']],
+  ['app/ui/modules/state/index.js', ['dom.recording']],
   ['app/ui/modules/state/branch-map-dialog.js', ['archive', 'remove']],
   ['app/ui/modules/state/tour.js', ['ui.previous', 'ui.next', 'ui.pause']],
   ['app/ui/modules/state/recently-deleted.js', ['dom.deletedEmpty']],
@@ -94,7 +87,7 @@ test('no input or select is turned off but through setControlAvailability', () =
   const listedSeen = new Set();
   for (const { path, relative } of sourceFiles('assets/js/app')) {
     const file = `app/${relative}`;
-    if (file === 'app/ui/core/control-availability.js') continue;
+    if (file === 'app/utils/control-availability.js') continue;
     const lines = readFileSync(path, 'utf8').split('\n');
     lines.forEach((line, index) => {
       if (/^\s*(\*|\/\/)/.test(line)) return;

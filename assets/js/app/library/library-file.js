@@ -54,8 +54,9 @@ import { actionStamps, appStamp } from '../session/app-stamp.js';
 import { recordFields } from '../history/model.js';
 import { keepAsSavedStates, listSavedStates, openSavedState, removeSavedStates } from '../history/autosave.js';
 import { defaultHistoryStore } from '../history/autosave-store.js';
-import { getActionCatalog } from '../actions/index.js';
-import { PLACES, placePath } from '../ui/place-names.js';
+import { getActionCatalog, getStateDomains } from '../actions/index.js';
+import { staleOfRecords } from '../history/provenance.js';
+import { PLACES, placePath } from '../../words/place-names.js';
 import { pageVersion } from '../utils/page-version.js';
 import { myDatasets, readRecord } from './my-datasets.js';
 import { isPlainRecord } from '../../utils/exact-record.js';
@@ -151,7 +152,7 @@ function branchOrder(a, b) {
  *
  * @returns {Promise<{blob: Blob, paused: boolean}>} `paused`: a paused draft was left out
  */
-async function savedStateAsSessionFile(id, { store, app, catalog }) {
+async function savedStateAsSessionFile(id, { store, app, catalog, domains }) {
   const source = await openSavedState(id, store);
   const eager = await source.readEager();
   const rest = await source.readRest();
@@ -174,12 +175,15 @@ async function savedStateAsSessionFile(id, { store, app, catalog }) {
   const steps = trackers.flatMap(tracker => [
     ...tracker.steps, ...tracker.journal.flatMap(entry => (entry.purged ? [] : [...entry.before.steps, ...entry.after.steps])),
   ]);
+  const staleAt = staleOfRecords({ trackers, valueOf: hash => values.get(hash), domains, catalog });
   const blob = await writeHistoryFile({
     header: source.header,
     app,
     actions: await actionStamps(steps, catalog),
     scope,
     history: { activeTracker: eager.history.activeTracker, trackers },
+    // Which steps are stale at each head, by the history's own rule over the saved state's values.
+    stale: trackers.flatMap(tracker => staleAt(tracker.id, tracker.headId)),
     valueOf: hash => values.get(hash),
     // A saved state's computed results are kept with its dataset in this browser (`data/kept/computed-store.js`),
     // which is not open here: each travels as its recipe, and is computed again where the file is opened.
@@ -204,14 +208,16 @@ async function savedStateAsSessionFile(id, { store, app, catalog }) {
  * @param {{datasets?: Iterable<string>|null, savedStates?: Iterable<string>,
  *   library?: ReturnType<typeof myDatasets>,
  *   store?: ReturnType<typeof import('../history/autosave-store.js').createHistoryStore>|null,
- *   version?: string, catalog?: {has: Function, get: Function}, now?: () => number}} [options] -
- *   `version`: the Cellucid version that writes (the page's by default)
+ *   version?: string, catalog?: {has: Function, get: Function},
+ *   domains?: ReturnType<typeof import('../actions/domains.js').createDomainRegistry>, now?: () => number}} [options] -
+ *   `version`: the Cellucid version that writes (the page's by default); `domains`: the state domains'
+ *   owners, whose parts say which steps are stale (the page's by default)
  * @returns {Promise<{blob: Blob, datasets: number, histories: number, paused: number}>} `paused`:
  *   how many histories had changes made while paused, which are left out
  */
 export async function exportLibrary({
   datasets = null, savedStates = undefined, library = myDatasets(), store = defaultHistoryStore(),
-  version = undefined, catalog = getActionCatalog(), now = Date.now,
+  version = undefined, catalog = getActionCatalog(), domains = getStateDomains(), now = Date.now,
 } = {}) {
   const listed = await library.list();
   const chosenIds = datasets === null ? null : new Set(datasets);
@@ -240,7 +246,7 @@ export async function exportLibrary({
   for (const state of wanted) {
     let written;
     try {
-      written = await savedStateAsSessionFile(state.id, { store, app, catalog });
+      written = await savedStateAsSessionFile(state.id, { store, app, catalog, domains });
     } catch (error) {
       const name = state.name ?? `the autosave of ${state.dataset.name ?? 'a dataset'}`;
       throw new Error(`${joinFailure(`the saved state "${name}" could not be read`, sayFailure(error))}`, { cause: error });

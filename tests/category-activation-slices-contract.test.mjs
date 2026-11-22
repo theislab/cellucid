@@ -197,3 +197,22 @@ test('the activation preparation keeps the centroids and totals the activation c
   await pending;
   assert.equal(other.centroidsByLayout.size, 0);
 });
+
+test('the activation preparation of a view that shows no layout makes no centroid and asks for no layout', async () => {
+  const n = 1000;
+  const { codes, categories } = dataset(n, 4, Uint8Array, 0xff, 3);
+  const field = { key: 'cluster', kind: 'category', categories, codes, centroidsByLayout: new Map(), _normalizedLayouts: new Set() };
+  const state = Object.assign(Object.create(DataStateColorMethods.prototype), {
+    pointCount: n,
+    activeViewId: 'live',
+    _datasetGeneration: 1,
+    // A file with no embedding on: the live view shows none.
+    getViewLayoutKey: () => null,
+    dimensionManager: {
+      getLayout: layoutKey => { throw new TypeError(`no layout is asked for (asked ${layoutKey})`); },
+      getResidentPositions: () => null,
+    },
+  });
+  await state.prepareCategoryFieldActivation(field);
+  assert.equal(field.centroidsByLayout.size, 0);
+});

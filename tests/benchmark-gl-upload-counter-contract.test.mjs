@@ -115,14 +115,12 @@ test('instrumentation shadows the prototype and restores it exactly', () => {
   }
 
   const handle = instrumentGlUploads(gl);
-  assert.equal(handle.installed, true);
   for (const name of INSTRUMENTED_METHOD_NAMES) {
     assert.equal(Object.hasOwn(gl, name), true, `${name} must be shadowed`);
     assert.notEqual(gl[name], prototypeMethods.get(name));
   }
 
   handle.restore();
-  assert.equal(handle.installed, false);
   for (const name of INSTRUMENTED_METHOD_NAMES) {
     assert.equal(
       Object.hasOwn(gl, name),

@@ -21,6 +21,8 @@ import { lowerBoundOf, sparseEntriesOf, splitColumnsByCellRanges } from '../../.
 import { isFiniteNumber } from '../shared/number-utils.js';
 import { benjaminiHochbergTestable, bonferroniAdjusted } from './statistical-tests.js';
 import { selectSorted } from '../operations/math-utils.js';
+import { P_CONVENTIONS, TEST_METHODS } from '../operations/gene-statistics.js';
+import { SCANPY_CORRECTIONS } from '../shared/rank-genes-groups.js';
 import { sharedCellCount } from '../shared/page-overlap.js';
 import { cellsReadFor, describeGroupInGeneSample, fillUnread, geneSampleUse } from '../shared/gene-sample-cells.js';
 import { SignaturePageScorer } from './signature-score.js';
@@ -85,7 +87,7 @@ function bonferroniTestable(pValues) {
  * group's own: a page's cell list is shared, and a group's cells are moved
  * to the analysis workers.
  */
-export function cellsWithin(cells, within) {
+function cellsWithin(cells, within) {
   if (within === null) return new Uint32Array(cells);
   let count = 0;
   for (let i = 0; i < cells.length; i++) if (within[cells[i]] !== 0) count++;
@@ -859,17 +861,17 @@ export class MultiVariableAnalysis {
     if (shared > 0) {
       throw new RangeError(`Differential expression groups must be disjoint; they share ${formatCountOf(shared, 'cell')}`);
     }
-    if (!['wilcox', 'ttest', 'ttest_overestim_var'].includes(method)) {
+    if (!TEST_METHODS.includes(method)) {
       throw new TypeError(`Unknown differential expression method: ${String(method)}`);
     }
     // Genes whose fit missed a sample for having too few cells with a value
     // of the gene, and the pseudobulk fit's model (pseudobulk only).
     let genesWithUnmeasuredSamples = 0;
     let pseudobulkModel = null;
-    if (!['exact', 'normal', 'normal_tie'].includes(pConvention)) {
+    if (!P_CONVENTIONS.includes(pConvention)) {
       throw new TypeError(`Unknown p-value convention: ${String(pConvention)}`);
     }
-    if (correction !== 'bh' && correction !== 'bonferroni') {
+    if (typeof correction !== 'string' || !Object.hasOwn(SCANPY_CORRECTIONS, correction)) {
       throw new TypeError(`Unknown multiple-testing correction: ${String(correction)}`);
     }
     if (!Number.isSafeInteger(minCells) || minCells < 2) {

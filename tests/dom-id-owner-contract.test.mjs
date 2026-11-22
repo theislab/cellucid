@@ -19,7 +19,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { createDomId } from '../assets/js/app/ui/components/dom-id.js';
+import { createDomId } from '../assets/js/app/utils/dom-id.js';
 
 function withCrypto(replacement, run) {
   const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'crypto');
@@ -125,7 +125,7 @@ test('there is exactly one DOM id generator in the tree', async () => {
   assert.deepEqual(
     offenders,
     [],
-    'DOM ids come from components/dom-id.js'
+    'DOM ids come from app/utils/dom-id.js'
   );
 });
 
@@ -133,7 +133,7 @@ test('there is exactly one DOM id generator in the tree', async () => {
 // mints (a set of every minted id would grow for the page's life).
 
 test('a minted id holds the reserved separator, and is recognised by it with nothing kept', async () => {
-  const { isGeneratedDomId, MINTED_ID_SEPARATOR } = await import('../assets/js/app/ui/components/dom-id.js');
+  const { isGeneratedDomId, MINTED_ID_SEPARATOR } = await import('../assets/js/app/utils/dom-id.js');
   assert.equal(MINTED_ID_SEPARATOR, '--');
   const id = createDomId('legend-range');
   assert.match(id, /^legend-range--[0-9a-z]+$/);
@@ -149,7 +149,7 @@ test('a minted id holds the reserved separator, and is recognised by it with not
   // No prefix may forge the separator.
   assert.throws(() => createDomId('a--b'), /prefix/);
   assert.throws(() => createDomId('trailing-'), /prefix/);
-  const source = readFileSync(new URL('../assets/js/app/ui/components/dom-id.js', import.meta.url), 'utf8');
+  const source = readFileSync(new URL('../assets/js/app/utils/dom-id.js', import.meta.url), 'utf8');
   assert.doesNotMatch(source, /new (?:Set|Map|WeakMap|WeakSet)\b/, 'nothing is kept per minted id');
 });
 

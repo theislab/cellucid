@@ -9,6 +9,8 @@ import { expectDownloadNamed } from './helpers/downloads.mjs';
 import { anndataZarrZip, fulfillFile } from './helpers/anndata-zarr-zip.mjs';
 import { appUrl } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
+import { resultFacts, resultLine } from './helpers/result-line.mjs';
+import { emptyAreas } from './helpers/expanded-view.mjs';
 
 const DATASET = 'analysis-composition';
 const ROOT = appUrl('/tests/browser/fixtures/generated-analysis-composition/');
@@ -118,9 +120,9 @@ test('composition: its fields, counts without a condition, a test across samples
     expect(plain.totalCells).toBe(480);
 
     await panel.locator('select[name="condition"]').selectOption('condition');
-    await expect(panel.locator('.analysis-stale-chip')).toBeVisible();
+    await expect(resultLine(panel)).toHaveText('Out of date');
     await run(panel);
-    await expect(panel.locator('.analysis-stale-chip')).toHaveCount(0);
+    await expect(resultLine(panel)).toHaveText('4 cell types · 480 cells');
     const tested = await page.evaluate(() => {
       const { composition } = window._comparisonModule.getUI('composition')._lastResult;
       return {
@@ -139,19 +141,23 @@ test('composition: its fields, counts without a condition, a test across samples
     expect(tested.units).toEqual(['s1', 's2', 's3 · healthy', 's3 · disease', 's4', 's5', 's6']);
     expect(tested.ratio[0]).toBeGreaterThan(0.5);
     for (const p of tested.adjusted) expect(p).toBeGreaterThanOrEqual(0);
-    await expect(panel.locator('.analysis-chip', { hasText: '1 split sample' })).toBeVisible();
+    // What limits the test is behind the line's (i), each with why.
+    let said = await resultFacts(page, panel);
+    expect(said.facts['1 split sample']).toContain('s3');
+    await said.close();
 
     // The display redraws without a run.
     await panel.locator('.analysis-options-form .disclosure-header', { hasText: 'More options' }).click();
     await panel.locator('.disclosure-header', { hasText: 'Display' }).click();
     await panel.getByRole('button', { name: 'Cell counts' }).click();
-    await expect(panel.locator('.analysis-stale-chip')).toHaveCount(0);
+    await expect(resultLine(panel)).not.toHaveText('Out of date');
     expect(await page.evaluate(() => window._comparisonModule.getUI('composition')._lastResult.data.bars.proportions)).toBe(false);
 
     // The expanded view: the per-type table, the per-sample view, one CSV per click.
     await panel.getByRole('button', { name: /Expand/ }).click();
     const modal = page.locator('.analysis-modal.open');
     await expect(modal.locator('.composition-table tbody tr')).toHaveCount(4);
+    await expect.poll(() => emptyAreas(modal)).toEqual([]);
     await modal.getByLabel('Plot', { exact: true }).selectOption({ label: 'Per sample' });
     await expect(modal.locator('.analysis-modal-plot .js-plotly-plot .boxlayer')).toHaveCount(1);
     // The analysis's display options stand beside the plot's, through a change of the plot's,
@@ -177,7 +183,10 @@ test('composition: its fields, counts without a condition, a test across samples
     await panel.locator('select[name="samples"]').selectOption('');
     await panel.locator('select[name="condition"]').selectOption('condition');
     await run(panel);
-    await expect(panel.locator('.analysis-chip', { hasText: 'Cells as replicates' })).toBeVisible();
+    await expect(resultLine(panel)).toHaveAttribute('data-tone', 'warning');
+    const said = await resultFacts(page, panel);
+    expect(Object.keys(said.facts)).toContain('Cells as replicates');
+    await said.close();
     const test = await page.evaluate(() => window._comparisonModule.getUI('composition')._lastResult.composition.test);
     expect(test.overall.df).toBe(3);
     expect(errors).toEqual([]);

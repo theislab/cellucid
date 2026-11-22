@@ -71,12 +71,14 @@ import { createComputedRefs } from './compute/refs.js';
 import { installSettingsActions } from './ui/modules/settings-actions.js';
 import { installLayoutActions } from './ui/modules/layout-actions.js';
 import { installReadActions } from './reads/index.js';
+import { readShownCaption } from './ui/modules/cinematic-camera/captions.js';
 import { describeOpenDataset } from './reads/dataset.js';
 import { installAnalysisActions } from './analysis/actions.js';
-import { getNotificationCenter } from './notification-center.js';
+import { placeNoticeCards } from './notification-center.js';
+import { notices } from '../utils/notices.js';
 import { installMatrixShareNotices } from './matrix-share-notices.js';
 import { showReadProgress } from './read-progress-notifications.js';
-import { showOpeningProgress } from './opening-progress-view.js';
+import { refreshEmptyViewer, showOpeningProgress } from './opening-progress-view.js';
 import { showSourceSignIn } from './source-sign-in-view.js';
 import { initPageMemory } from './page-memory.js';
 import { beginOpening } from '../data/opening-progress.js';
@@ -155,7 +157,7 @@ import {
   createStartupPhaseOwner
 } from './startup-phase.js';
 import { yieldToMacrotask } from '../utils/yield-macrotask.js';
-import { PLACES } from './ui/place-names.js';
+import { PLACES } from '../words/place-names.js';
 import { createStatusLine } from './ui/components/controls.js';
 import { loadAppCode } from './app-code.js';
 import { cancel, isCancellation, onAbort, quietUnhandledCancellations } from '../utils/abort.js';
@@ -244,11 +246,12 @@ void analytics.load();
 
     setDockableAccordions(initDockableAccordions({ sidebar, actions: getActions() }));
 
-    // The notification center is created before the first yield below, so
+    // The notice cards are placed before the first yield below, so
     // whatever fails or reports from here on has somewhere to be announced.
     // (This code starts at DOMContentLoaded: the page boot imports it then.)
-    const notifications = getNotificationCenter();
-    notifications.init();
+    // Every notice reaches them through the page's notices (`utils/notices.js`).
+    placeNoticeCards();
+    const notifications = notices;
     // A cancellation is never a failure: one that reaches no handler (a
     // choice superseded by a newer one) is not a page error (`utils/abort.js`).
     quietUnhandledCancellations(window);
@@ -513,8 +516,8 @@ void analytics.load();
       analytics.trackStartupFailure({ phase: startup.phase, error });
       const withoutLink = launchParameters.some(name => urlParams.has(name));
       // The reason itself is said; a refusal trying again cannot change
-      // (a file without an embedding, a folder without datasets.json) leads
-      // with opening Cellucid without the link.
+      // (a file with no cells, a folder without datasets.json) leads with
+      // opening Cellucid without the link.
       const { summary: said, settled } = describeOpeningFailure(summary, error, { withoutLink });
       const tryAgain = { label: 'Try again', run: () => window.location.reload() };
       const actions = [tryAgain];
@@ -1145,6 +1148,7 @@ void analytics.load();
     datasetPublicationOwner = createLatestDatasetPublicationContinuationOwner();
     const datasetPublication = createDatasetPublication({
       state,
+      refreshEmptyViewer,
       viewer,
       notifications,
       statsEl,
@@ -1384,7 +1388,8 @@ void analytics.load();
       viewer,
       dataSourceManager,
       documentRef: document,
-      getFigureExport: () => ui?.figureExport ?? null
+      getFigureExport: () => ui?.figureExport ?? null,
+      shownCaption: () => readShownCaption(document),
     }));
     // The data controls are live from here: a dataset the person chooses
     // from now on decides what startup opens (`defaultSample`).
@@ -1661,6 +1666,8 @@ void analytics.load();
         await startup.step(
           'ui',
           "the viewer's host",
+          // `dimensions` null: the dataset opened on no layout (it stores no
+          // embedding); the first one pushed or computed becomes the view.
           () => viewerHostSource.notifyReady({
             dimensions: state.getDimensionLevel()
           })

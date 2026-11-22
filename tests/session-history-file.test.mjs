@@ -35,7 +35,7 @@ async function golden() {
   const session = await goldenSession();
   const write = (overrides = {}) => writeHistoryFile({
     header: session.header, app: session.app, actions: session.actions, scope: session.scope,
-    history: { activeTracker: session.activeTracker, trackers: session.trackers }, valueOf: hash => session.values.get(hash),
+    history: { activeTracker: session.activeTracker, trackers: session.trackers }, stale: session.stale, valueOf: hash => session.values.get(hash),
     ...overrides,
   });
   return { ...session, write };
@@ -339,15 +339,27 @@ test('a file of another Cellucid is read part by part: a state part or a tracker
 test('steps of an action this catalogue lacks, or of parameters it cannot upgrade, are shown and not replayable', async () => {
   const session = await golden();
   const steps = session.trackers.flatMap(tracker => tracker.steps);
-  assert.equal((await foreignActions({ app: session.app, actions: session.actions }, steps, session.catalog)).size, 0);
+  const named = foreign => steps.filter(step => foreign(step) !== null).map(step => [step.type, step.v, foreign(step)]);
+  assert.deepEqual(named(await foreignActions({ app: session.app, actions: session.actions }, session.catalog)), []);
   const [stamp] = session.actions;
+  const other = 'Recorded with another version (0.9.8): shown, not replayable.';
+  // Another parameters shape at the version this catalogue is at: each step of that action and version.
   const changed = { app: { ...session.app, version: '0.9.8' }, actions: [{ ...stamp, params: 'f'.repeat(64) }, ...session.actions.slice(1)] };
-  const foreign = await foreignActions(changed, steps, session.catalog);
-  assert.deepEqual([...foreign], [[stamp.type, 'Recorded with another version (0.9.8): shown, not replayable.']]);
-  const unknown = await foreignActions(session, [{ type: 'hologram.show', v: 1 }], session.catalog);
-  assert.deepEqual([...unknown.keys()], ['hologram.show']);
-  const newer = await foreignActions(session, [{ type: stamp.type, v: 99 }], session.catalog);
-  assert.match(newer.get(stamp.type), /newer Cellucid/);
+  const ofStamp = steps.filter(step => step.type === stamp.type && step.v === stamp.version);
+  assert.ok(ofStamp.length > 0);
+  assert.deepEqual(named(await foreignActions(changed, session.catalog)), ofStamp.map(step => [step.type, step.v, other]));
+  // An action and version the file did not stamp.
+  assert.deepEqual(named(await foreignActions({ ...changed, actions: session.actions.slice(1) }, session.catalog)), ofStamp.map(step => [step.type, step.v, other]));
+  // A type this catalogue lacks, a newer version; never a step of no action.
+  const foreign = await foreignActions({ ...changed, actions: session.actions }, session.catalog);
+  assert.equal(foreign({ type: 'hologram.show', v: 1 }), other);
+  assert.equal(foreign({ type: stamp.type, v: 99 }), 'Recorded with a newer Cellucid (0.9.8): shown, not replayable.');
+  assert.equal(foreign({ type: null, v: null }), null);
+  assert.equal(foreign({ type: 'history.outside-change', v: 1 }), null);
+  // A saved state of this browser stamps no action: only what this catalogue itself cannot replay is named.
+  const unstamped = await foreignActions({ app: session.app, actions: null }, session.catalog);
+  assert.equal(unstamped({ type: stamp.type, v: stamp.version }), null);
+  assert.equal(unstamped({ type: 'hologram.show', v: 1 }), 'Recorded with another version (0.9.6): shown, not replayable.');
 });
 
 test('other formats, other files, truncation, trailing bytes and cancellation', async () => {

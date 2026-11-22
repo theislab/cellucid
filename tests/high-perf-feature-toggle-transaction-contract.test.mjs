@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 
 import { isContextLostError } from '../assets/js/rendering/gl-errors.js';
@@ -159,9 +158,6 @@ test('feature toggles are idempotent before retirement or cache invalidation', (
     fixture.renderer._invalidateViewStateRecord = () => {
       invalidations += 1;
     };
-    fixture.renderer.clearAllViewState = () => {
-      throw new Error('idempotent toggle must not retire view owners');
-    };
     fixture.renderer[method](value);
     assert.equal(invalidations, 0);
     assert.strictEqual(
@@ -177,9 +173,6 @@ test('successful toggles invalidate semantics in place, keeping the cull scratch
   const runs = cull.runs;
   const starts = cull.starts;
   const frustumPlanes = fixture.viewState.frustumPlanes;
-  fixture.renderer.clearAllViewState = () => {
-    throw new Error('feature toggles must not retire view state');
-  };
 
   fixture.renderer.setAdaptiveLOD(true);
   assert.equal(fixture.renderer.useAdaptiveLOD, true);
@@ -514,54 +507,6 @@ test('bottleneck default render parameters satisfy the exact renderer contract',
   assert.equal(params.overrideBounds, null);
   assert.equal(params.viewportWidth, 640);
   assert.equal(params.viewportHeight, 480);
-});
-
-test('renderer control source keeps UI controls coherent when synchronous preparation rejects', async () => {
-  // The renderer controls are owned by `ui/modules/render-controls`, not by the
-  // bootstrap: a session is restored by dispatching each control's own event,
-  // and their listeners have to already exist when that happens.
-  const controlsSource = await readFile(
-    new URL(
-      '../assets/js/app/ui/modules/render-controls.js',
-      import.meta.url,
-    ),
-    'utf8',
-  );
-  const controlsStart = controlsSource.indexOf(
-    '  listen(hpFrustumCullingCheckbox,',
-  );
-  const controlsEnd = controlsSource.indexOf(
-    '\n  applyPointSizeFromSlider();\n  updateLightingStrength();',
-    controlsStart,
-  );
-  assert.notEqual(controlsStart, -1);
-  assert.notEqual(controlsEnd, -1);
-  const controls = controlsSource.slice(controlsStart, controlsEnd);
-
-  assert.match(
-    controls,
-    /hpFrustumCullingCheckbox\.checked\s*=\s*previousEnabled/,
-  );
-  assert.match(
-    controls,
-    /hpLodEnabledCheckbox\.checked\s*=\s*previousEnabled/,
-  );
-  assert.match(
-    controls,
-    /hpLodForceInput\.value\s*=\s*previousForcedValue/,
-  );
-  // The forced-LOD row and its readout are derived from the value the renderer
-  // accepted rather than from a snapshot of whatever the markup happened to
-  // show, so a rollback cannot restore a state the renderer never held.
-  assert.equal(
-    (controls.match(/\n\s*syncForcedLodUi\(\);/g) ?? []).length,
-    4,
-    'every forced-LOD outcome re-derives the row and readout',
-  );
-  assert.match(
-    controlsSource,
-    /getNotificationCenter\(\)\.error\(/,
-  );
 });
 
 test('context loss terminally detaches all ownership without touching WebGL and makes dispose silent', () => {

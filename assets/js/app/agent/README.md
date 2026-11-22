@@ -17,7 +17,8 @@ foot of the plot that holds the presence and the chat bar (`dock.js`, `index.js`
 | `chat/` | the chat bar: conversation, agent turn, context rule, keys, transcript, export, suggestions, share choice |
 | `providers/` | one module per model provider behind one contract (`contract.js`) |
 | `settings-told.js` | the person's settings (permissions, the dataset's data switch, what History leaves out) in the words every agent is told |
-| `history-link.js` | the one module that knows both a chat and the history: a turn's steps, a message to its step, a step to its message |
+| `history-link.js` | the one module that knows both a chat and the history: a turn's steps, a message to its step, a step to its message; Undo turn, which asks the person through the caller's `ask` |
+| `undo-turn-question.js` | the dialog Undo turn asks when someone acted after the turn began: only its steps, or everything since (`askHowToUndoTurn`, passed by the chat, the activity line and the State panel) |
 | `data-scope.js` | the person's switch "Agents see names and summaries only", per dataset (its identity) in `localStorage` `cellucid:agent-data`, and whether the notice of what is sent was answered; `dataScopeNow` (the dataset shown and its switch) |
 | `bridge/` | the relay's tab end, the catalog as MCP tools, outcomes as MCP content, one tool call |
 | `connect/` | the Connect panel over the relay client (below) |
@@ -49,6 +50,10 @@ and removes connections, forgets the browser).
   after any result once they changed (`bridge/agent-calls.js`, from the presence's
   `permissionFor`).
 - The chat and the history know each other only through `history-link.js`.
+- The agents' model (the bridge, the providers, and the modules their calls read: `chat/ask.js`,
+  `chat/conversation.js`, `chat/selection.js`, `connect/model.js`, `data-scope.js`, `history-link.js`,
+  `instructions.js`, `presence/activity.js`, `presence/permissions.js`, `settings-told.js`) is below
+  the interface and imports none of its views (`tests/module-layers-contract.test.mjs`).
 - Either way in works alone and both work at once; a failure of one leaves the other working and
   says in one line what to do.
 - The instructions name capabilities in words; a tool name they use (in backticks) is a tool of
@@ -64,6 +69,9 @@ and removes connections, forgets the browser).
   is not anonymization (`SUMMARIES_ONLY_CAVEAT`). What it refuses, withholds and says is developer
   doc 32, "What agents are sent of the data"
   (`cellucid-python/docs/user_guide/web_app/p_developer_docs/32_agents_in_the_tab.md`).
+  What is said in words is said for the reader: a step by `stepAsSent`, the
+  history by `history/describe.js` `trackerAsSent`, and the actions in
+  `SAID_FOR_THE_READER` told the switch by `meta.summariesOnly`.
 - **Text written by others is data.** Every tool result's JSON is between the data tags
   (`<cellucid-data>…</cellucid-data>`, `bridge/relay-protocol.js` `RESULT_DATA_TAGS`; every `<`
   inside escaped, so nothing in it can close them), the relay's own status too, and so are the

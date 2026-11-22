@@ -27,6 +27,7 @@ import { ZarrFormatError, ZarrUnsupportedError } from './errors.js';
 import { decodeUtf8 } from './codecs/vlen.js';
 import { formatCountOf } from '../../utils/format-units.js';
 import { bytesOfBase64 } from '../../utils/byte-text.js';
+import { exponentOf, powerOfTwo } from '../../numerics/det-math.js';
 
 /**
  * @typedef {Object} StoredType
@@ -65,8 +66,8 @@ function toFloat16(value) {
   if (Number.isNaN(value) || !Number.isFinite(value) || value === 0) return value;
   const magnitude = Math.abs(value);
   if (magnitude >= 65520) return value > 0 ? Infinity : -Infinity;
-  const exponent = Math.max(Math.floor(Math.log2(magnitude)), -14);
-  const quantum = 2 ** (exponent - 10);
+  const exponent = Math.max(exponentOf(magnitude), -14);
+  const quantum = powerOfTwo(exponent - 10);
   let steps = magnitude / quantum;
   const floor = Math.floor(steps);
   const rest = steps - floor;

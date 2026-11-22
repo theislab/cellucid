@@ -74,6 +74,7 @@ const OTHER_DOM_KEYS = Object.freeze([
 ]);
 
 function makeElement(value = '') {
+  const listeners = new Map();
   return {
     checked: false,
     disabled: false,
@@ -81,9 +82,11 @@ function makeElement(value = '') {
     style: {},
     textContent: '',
     value,
-    addEventListener() {},
+    addEventListener(type, listener) { listeners.set(type, listener); },
     appendChild() {},
     removeEventListener() {},
+    /** What a person's change of the control fires. */
+    dispatch(type) { return listeners.get(type)?.({ target: this }); },
   };
 }
 
@@ -154,7 +157,6 @@ test('velocity controls accept the exact current HTML values', () => {
     state: makeState(),
     viewer: makeViewer(),
   });
-  assert.equal(typeof controls.syncAvailability, 'function');
   assert.equal(typeof controls.destroy, 'function');
   controls.destroy();
 });
@@ -323,7 +325,7 @@ test('multiple vector fields require an explicit sidebar selection', () => {
     assert.match(dom.velocityInfo.textContent, /select a vector field/i);
 
     dom.velocityFieldSelect.value = 'velocity_umap';
-    controls.syncAvailability();
+    dom.velocityFieldSelect.dispatch('change');
     assert.equal(dom.velocityEnabledCheckbox.disabled, false);
     assert.equal(dom.velocitySettings.hidden, true);
     controls.destroy();

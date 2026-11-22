@@ -43,7 +43,7 @@ import { createPlotPlacement } from '../utils/plot-fit.js';
  * Whether a figure draws the pane's look: a look is active for the pane and
  * the figure's paper is the viewer's own.
  *
- * @param {object|null} appearance - from `utils/viewer-background.js`
+ * @param {object|null} appearance - from `app/exports/figure/viewer-background.js`
  * @param {{ viewerPaper: boolean }|null} surface - `resolveReferenceGridSurface`
  * @param {object|null} renderState
  */

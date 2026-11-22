@@ -25,12 +25,8 @@ import { XdrReader } from './xdr.js';
 import { hostValues, parseItem, readHeader } from './parse.js';
 import { compressionOf, decompressed, rContainerOf, readInOrder } from './stream.js';
 
-export { RdsFormatError, RdsUnsupportedError } from './errors.js';
-export { NA_INTEGER, NULL_NODE, INLINE_ELEMENTS, SEXP, itemFlagsOf, parseItem, readHeader, deferredStrings, formatRealAsR, hostValues } from './parse.js';
-export { XdrReader } from './xdr.js';
-export { compressionOf, decompressed, isUncompressed, rContainerOf, readInOrder } from './stream.js';
-export { bunzip2 } from './bzip2.js';
-export { unxz } from './xz.js';
+export { NA_INTEGER, INLINE_ELEMENTS, hostValues } from './parse.js';
+export { isUncompressed } from './stream.js';
 
 /**
  * @typedef {Object} RFile

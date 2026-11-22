@@ -10,7 +10,7 @@
  * @module data/anndata/reader/matrix-rows
  */
 
-import { allocateTypedArray } from '../../sparse-column-index.js';
+import { allocateTypedArray } from '../../../utils/large-arrays.js';
 import { isGroup } from '../../../formats/store.js';
 import { encodingType } from '../elements.js';
 import { SLAB_BYTES } from '../values.js';
@@ -85,30 +85,6 @@ export class AnnDataReaderMatrixRowMethods {
       linkMs: priced ? linkReadMs(read, link) : null,
       decodedBytes: read.decodedBytes,
     };
-  }
-
-  /**
-   * The non-zero genes of cells (rows) of one matrix, in the order asked,
-   * all at once: `readMatrixRows`'s parts gathered, each row a view of its
-   * part.
-   *
-   * @this {import('../reader.js').AnnDataReader}
-   * @param {string} element
-   * @param {ReadonlyArray<number>} cells
-   * @param {{signal?: AbortSignal|null}} [options] - `signal` cancels the read
-   * @returns {Promise<Array<{genes: Int32Array, values: Float32Array}>>}
-   */
-  async getMatrixRows(element, cells, { signal = null } = {}) {
-    const rows = new Array(cells.length);
-    await this.readMatrixRows(element, cells, {
-      signal,
-      onPart: ({ first, count, pointers, genes, values }) => {
-        for (let i = 0; i < count; i++) {
-          rows[first + i] = { genes: genes.subarray(pointers[i], pointers[i + 1]), values: values.subarray(pointers[i], pointers[i + 1]) };
-        }
-      },
-    });
-    return rows;
   }
 
   /**

@@ -1,6 +1,5 @@
 import './helpers/anndata-reader-in-process.mjs';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 
 import { getNotificationCenter } from '../assets/js/app/notification-center.js';
@@ -16,11 +15,9 @@ import { debug } from '../assets/js/utils/debug.js';
 import { loadsAsReader } from './helpers/dimension-loads.mjs';
 import { settle } from './helpers/virtual-time.mjs';
 import { cancelled, cancellationKind, isCancellation } from '../assets/js/utils/abort.js';
+import { promiseWithResolvers } from '../assets/js/utils/promise-resolvers.js';
+import { datasetChanges } from './helpers/dataset-changes.mjs';
 
-const outcomeModuleUrl = new URL(
-  '../assets/js/app/dataset-reload-outcome.js',
-  import.meta.url
-);
 
 /**
  * A dataset identity's `embeddings` metadata: one item per `[id,
@@ -219,7 +216,7 @@ function installActiveAnnDataAdapter(t, adapter, sourceType = 'anndata') {
   });
 }
 
-async function runLocalSelection(t, { activateDataset }) {
+async function runLocalSelection(t, { activateDataset, loadFromFile = null }) {
   const browserState = installBrowserStubs(t);
   const notificationEvents = captureNotifications(t);
   const originalDebugError = debug.error;
@@ -242,7 +239,7 @@ async function runLocalSelection(t, { activateDataset }) {
     getType() {
       return 'local-user';
     },
-    loadFromFile: async () => metadata,
+    loadFromFile: loadFromFile ?? (async () => metadata),
   };
   const userSource = {
     candidateCreations: 0,
@@ -258,22 +255,24 @@ async function runLocalSelection(t, { activateDataset }) {
   const sources = new Map([['local-user', userSource]]);
   let populateCalls = 0;
 
-  initDatasetConnections({
-    datasetIntents: createTestDatasetIntents(async (
+  const datasetIntents = createTestDatasetIntents(async (
+    datasetId,
+    sourceType,
+    loadMethod,
+    source
+  ) => {
+    const ready = await activateDataset({
       datasetId,
-      sourceType,
+      datasetIntents,
       loadMethod,
-      source
-    ) => {
-      const ready = await activateDataset({
-        datasetId,
-        loadMethod,
-        source,
-        sourceType,
-      });
-      if (ready === true) sources.set(sourceType, source);
-      return ready;
-    }),
+      source,
+      sourceType,
+    });
+    if (ready === true) sources.set(sourceType, source);
+    return ready;
+  });
+  initDatasetConnections({
+    datasetIntents,
     clearDataset: async () => true,
     dom: {
       select: { focus() {} },
@@ -308,7 +307,7 @@ async function runLocalSelection(t, { activateDataset }) {
 }
 
 test('required dataset reload reports failure before rejecting the original error', async () => {
-  const { reportRequiredDatasetReloadFailure } = await import(outcomeModuleUrl);
+  const { reportRequiredDatasetReloadFailure } = await import('../assets/js/app/dataset-reload-outcome.js');
   const reloadError = new Error('required positions failed');
   const events = [];
 
@@ -330,7 +329,7 @@ test(
   'required dataset reload preserves its primary error when failure reporting also rejects',
   async () => {
     const { reportRequiredDatasetReloadFailure } =
-      await import(outcomeModuleUrl);
+      await import('../assets/js/app/dataset-reload-outcome.js');
     const reloadError = new Error('exact required reload failure');
     const reportingError = new Error('exact failure reporter rejection');
 
@@ -349,7 +348,7 @@ test(
 
 test('dataset positions must exactly match the canonical cell axis before publication', async () => {
   const { validateDatasetPositionPayload } =
-    await import(outcomeModuleUrl);
+    await import('../assets/js/app/dataset-reload-outcome.js');
   const identity = { stats: { n_cells: 3 } };
 
   assert.throws(
@@ -385,7 +384,7 @@ test('dataset positions must exactly match the canonical cell axis before public
 
 test('position staging rejects a misaligned raw payload before normalization or scene work', async () => {
   const { stageDatasetPositionPayload } =
-    await import(outcomeModuleUrl);
+    await import('../assets/js/app/dataset-reload-outcome.js');
   const controller = new AbortController();
   let renderLoads = 0;
   const manager = {
@@ -417,7 +416,7 @@ test('position staging rejects a misaligned raw payload before normalization or 
 
 test('position staging validates raw and rendered buffers and is owner-abortable', async () => {
   const { stageDatasetPositionPayload } =
-    await import(outcomeModuleUrl);
+    await import('../assets/js/app/dataset-reload-outcome.js');
   const controller = new AbortController();
   const calls = [];
   const manager = {
@@ -524,7 +523,7 @@ test('position staging validates raw and rendered buffers and is owner-abortable
 
 test('dataset reload transactions reject stale commits across local selection epochs', async () => {
   const { createLatestDatasetReloadCoordinator } =
-    await import(outcomeModuleUrl);
+    await import('../assets/js/app/dataset-reload-outcome.js');
   const source = {};
   let identity = {
     baseUrl: 'anndata://first/',
@@ -585,7 +584,7 @@ test('dataset reload transactions reject stale commits across local selection ep
 
 test('a dataset change supersedes the one in flight the moment it begins', async () => {
   const { createLatestDatasetReloadCoordinator } =
-    await import(outcomeModuleUrl);
+    await import('../assets/js/app/dataset-reload-outcome.js');
   const changes = createLatestDatasetReloadCoordinator(() => ({
     baseUrl: null,
     datasetId: null,
@@ -638,7 +637,7 @@ test('a dataset change supersedes the one in flight the moment it begins', async
 
 test('a change that may not touch the dataset never overrides a later action', async () => {
   const { createLatestDatasetReloadCoordinator } =
-    await import(outcomeModuleUrl);
+    await import('../assets/js/app/dataset-reload-outcome.js');
   const changes = createLatestDatasetReloadCoordinator(() => ({
     baseUrl: null,
     datasetId: null,
@@ -681,7 +680,7 @@ test('a change that may not touch the dataset never overrides a later action', a
 
 test('the startup opening is no choice of the person\'s: a connection asked for before it began still replaces it', async () => {
   const { createLatestDatasetReloadCoordinator } =
-    await import(outcomeModuleUrl);
+    await import('../assets/js/app/dataset-reload-outcome.js');
   const changes = createLatestDatasetReloadCoordinator(() => ({
     baseUrl: null,
     datasetId: null,
@@ -710,7 +709,7 @@ test('the startup opening is no choice of the person\'s: a connection asked for 
 
 test('retiring the changes stops the one in flight and admits no other', async () => {
   const { createLatestDatasetReloadCoordinator } =
-    await import(outcomeModuleUrl);
+    await import('../assets/js/app/dataset-reload-outcome.js');
   const changes = createLatestDatasetReloadCoordinator(() => ({
     baseUrl: null,
     datasetId: null,
@@ -753,7 +752,7 @@ test('retiring the changes stops the one in flight and admits no other', async (
 test(
   'publication continuation remains current until a newer runtime actually publishes',
   async () => {
-    const { createLatestDatasetPublicationContinuationOwner, createLatestDatasetReloadCoordinator } = await import(outcomeModuleUrl);
+    const { createLatestDatasetPublicationContinuationOwner, createLatestDatasetReloadCoordinator } = await import('../assets/js/app/dataset-reload-outcome.js');
     const source = {};
     let identity = {
       baseUrl: 'anndata://first/',
@@ -814,7 +813,7 @@ for (const runtimeKind of ['dataset', 'synthetic']) {
         createLatestDatasetPublicationContinuationOwner,
         createLatestDatasetReloadCoordinator,
         handleDatasetReloadFailure
-      } = await import(outcomeModuleUrl);
+      } = await import('../assets/js/app/dataset-reload-outcome.js');
       const source = {};
       let identity = {
         baseUrl: 'anndata://live-a/',
@@ -887,7 +886,7 @@ for (const runtimeKind of ['dataset', 'synthetic']) {
 
 test('dataset reload identity capture requires one exact explicit shape', async () => {
   const { createLatestDatasetReloadCoordinator } =
-    await import(outcomeModuleUrl);
+    await import('../assets/js/app/dataset-reload-outcome.js');
   for (const captureIdentity of [
     () => null,
     () => ({
@@ -954,7 +953,7 @@ test('reload owner suppresses stale failure reporting and cancels bookkeeping', 
   const {
     createLatestDatasetReloadCoordinator,
     handleDatasetReloadFailure
-  } = await import(outcomeModuleUrl);
+  } = await import('../assets/js/app/dataset-reload-outcome.js');
   let identity = {
     source: {},
     baseUrl: 'anndata://first/',
@@ -990,7 +989,7 @@ test('reload owner suppresses stale failure reporting and cancels bookkeeping', 
 test(
   'stale reload preserves exact supersession when bookkeeping cancellation fails',
   async () => {
-    const { createLatestDatasetReloadCoordinator, handleDatasetReloadFailure } = await import(outcomeModuleUrl);
+    const { createLatestDatasetReloadCoordinator, handleDatasetReloadFailure } = await import('../assets/js/app/dataset-reload-outcome.js');
     let identity = {
       source: {},
       baseUrl: 'anndata://first/',
@@ -1033,7 +1032,7 @@ test(
 );
 
 test('published-state settlement gives superseded reloads one cancel and no success', async () => {
-  const { settlePublishedDatasetStateOutcome } = await import(outcomeModuleUrl);
+  const { settlePublishedDatasetStateOutcome } = await import('../assets/js/app/dataset-reload-outcome.js');
 
   for (const {
     current,
@@ -1103,18 +1102,16 @@ test('published-state settlement gives superseded reloads one cancel and no succ
   assert.equal(completions, 2);
 
   assert.equal(
-    (await import(outcomeModuleUrl)).settleInitialPublishedDatasetStateOutcome,
+    (await import('../assets/js/app/dataset-reload-outcome.js')).settleInitialPublishedDatasetStateOutcome,
     undefined,
     'startup settles its published state through the one reload path'
   );
 });
 
-test('reload owner adopts one committed identity before published-state success', async () => {
-  const { createLatestDatasetReloadCoordinator, settlePublishedDatasetStateOutcome } = await import(outcomeModuleUrl);
-  const oldSource = {};
-  const newSource = {};
+test('a reload stops being current when the identity under it changes, and a superseded one settles its published state as cancelled', async () => {
+  const { createLatestDatasetReloadCoordinator, settlePublishedDatasetStateOutcome } = await import('../assets/js/app/dataset-reload-outcome.js');
   let identity = {
-    source: oldSource,
+    source: {},
     baseUrl: 'anndata://old/',
     datasetId: 'old',
     selectionIdentity: null
@@ -1124,55 +1121,19 @@ test('reload owner adopts one committed identity before published-state success'
   );
   const transaction = coordinator.begin();
   transaction.assertCurrent();
-
   identity = {
-    source: newSource,
+    source: {},
     baseUrl: 'anndata://new/',
     datasetId: 'new',
     selectionIdentity: null
   };
   assert.equal(transaction.isCurrent(), false);
-  transaction.adoptCurrentIdentity();
-  assert.equal(transaction.isCurrent(), true);
-  assert.throws(
-    () => transaction.adoptCurrentIdentity(),
-    /already adopted/i
-  );
-
-  let cancellations = 0;
-  let completions = 0;
-  await settlePublishedDatasetStateOutcome({
-    outcome: { status: 'ready-state-restored' },
-    transaction,
-    cancel() {
-      cancellations += 1;
-    },
-    complete() {
-      completions += 1;
-    }
-  });
-  assert.equal(cancellations, 0);
-  assert.equal(completions, 1);
 
   const superseded = coordinator.begin();
-  assert.equal(transaction.signal.aborted, true);
-  assert.throws(
-    () => transaction.adoptCurrentIdentity(),
-    error => isCancellation(error)
-  );
-  superseded.assertCurrent();
-
-  identity = {
-    source: {},
-    baseUrl: 'anndata://reentrant-publication/',
-    datasetId: 'reentrant-publication',
-    selectionIdentity: null
-  };
-  superseded.adoptCurrentIdentity();
-  const listenerReplacement = coordinator.begin();
+  const newer = coordinator.begin();
   assert.equal(superseded.signal.aborted, true);
-  cancellations = 0;
-  completions = 0;
+  let cancellations = 0;
+  let completions = 0;
   await assert.rejects(
     settlePublishedDatasetStateOutcome({
       outcome: { status: 'ready-state-restored' },
@@ -1188,47 +1149,47 @@ test('reload owner adopts one committed identity before published-state success'
   );
   assert.equal(cancellations, 1);
   assert.equal(completions, 0);
-  listenerReplacement.assertCurrent();
+  newer.assertCurrent();
 });
 
-test('manual session replacement is a ready state outcome without an error banner', async () => {
-  const mainSource = await readFile(
-    new URL('../assets/js/app/dataset/published-state.js', import.meta.url),
-    'utf8'
-  );
-  const restoreOwnerStart = mainSource.indexOf(
-    'async function restoreAdvertisedDatasetState({ requestStep, signal })'
-  );
-  const restoreOwnerEnd = mainSource.indexOf(
-    '\n  return Object.freeze({',
-    restoreOwnerStart
-  );
-  const restoreOwner = mainSource.slice(
-    restoreOwnerStart,
-    restoreOwnerEnd
-  );
-  const classificationIndex = restoreOwner.indexOf(
-    'classifyAdvertisedDatasetStateRestoreError(error'
-  );
-  const consoleErrorIndex = restoreOwner.indexOf(
-    'console.error(',
-    classificationIndex
-  );
-  assert.ok(classificationIndex >= 0);
-  assert.ok(consoleErrorIndex > classificationIndex);
-  assert.match(
-    restoreOwner.slice(classificationIndex, consoleErrorIndex),
-    /if \(classified !== null\) return classified;/
-  );
-  assert.doesNotMatch(
-    restoreOwner.slice(classificationIndex, consoleErrorIndex),
-    /notifications\.error|console\.error/
-  );
+test('manual session replacement is a ready state outcome without an error banner', async t => {
+  // A session the person loads while the sample's starting view is restored replaces that restore
+  // (`superseded`), and Cancel on its progress stops it (`user`): each is a ready outcome of its own, said by
+  // nobody, never the "sample view unavailable" error or a console error.
+  const { createPublishedDatasetState } = await import('../assets/js/app/dataset/published-state.js');
+  const { sha256Hex } = await import('../assets/js/utils/sha256.js');
+  const bytes = new TextEncoder().encode('a starting view');
+  const descriptor = {
+    datasetId: 'shown', identityId: 'shown', selectionRevision: 1, sessionBytes: bytes.length,
+    sessionSha256: await sha256Hex(bytes), sessionUrl: 'https://example.test/shown.cellucid-session', sourceType: 'local-demo',
+  };
+  const said = [];
+  const logged = [];
+  t.mock.method(console, 'error', (...args) => logged.push(args));
+  for (const [kind, status] of [['superseded', 'ready-state-replaced'], ['user', 'ready-state-canceled']]) {
+    const owner = createPublishedDatasetState({
+      dataSourceManager: { getCurrentStateDescriptor: () => descriptor, getCurrentIdentityId: () => descriptor.identityId },
+      sessionSerializer: {
+        cancelRestoreAndWait: async () => {},
+        restorePublishedDefaultState: async () => { throw cancelled(kind, 'Another session was loaded.'); },
+      },
+      notifications: { error: message => said.push(message), info: message => said.push(message) },
+      getUi: () => ({ refreshUiAfterStateLoad: async () => {} }),
+      getPublicationRevision: () => 1,
+    });
+    assert.deepEqual(
+      await owner.restoreAdvertisedDatasetState({ requestStep: async () => bytes, signal: new AbortController().signal }),
+      { status },
+    );
+  }
+  await settle();
+  assert.deepEqual(said, []);
+  assert.deepEqual(logged, []);
 });
 
 test('reload failure handling requires exact transaction and handler ownership', async () => {
   const { handleDatasetReloadFailure } =
-    await import(outcomeModuleUrl);
+    await import('../assets/js/app/dataset-reload-outcome.js');
   const error = new Error('candidate failed');
   const transaction = {
     isCurrent: () => true,
@@ -1268,9 +1229,10 @@ test('post-publication UI errors remain truthful ready outcomes', async () => {
     createDatasetRuntimeRetirementOwner,
     settlePublishedDatasetUi
   } =
-    await import(outcomeModuleUrl);
+    await import('../assets/js/app/dataset-reload-outcome.js');
   let readyFinalizations = 0;
   const ready = await settlePublishedDatasetUi({
+    isCurrent: () => true,
     synchronize() {},
     finalize() {
       readyFinalizations++;
@@ -1284,6 +1246,7 @@ test('post-publication UI errors remain truthful ready outcomes', async () => {
   const reported = [];
   let impairedFinalizations = 0;
   const impaired = await settlePublishedDatasetUi({
+    isCurrent: () => true,
     synchronize() {
       throw uiError;
     },
@@ -1300,6 +1263,7 @@ test('post-publication UI errors remain truthful ready outcomes', async () => {
   const retirementError = new Error('coordinate cache release failed');
   const retirementReports = [];
   const retirementImpaired = await settlePublishedDatasetUi({
+    isCurrent: () => true,
     synchronize() {},
     finalize() {
       throw retirementError;
@@ -1312,6 +1276,7 @@ test('post-publication UI errors remain truthful ready outcomes', async () => {
 
   const combinedReports = [];
   const combined = await settlePublishedDatasetUi({
+    isCurrent: () => true,
     synchronize() {
       throw uiError;
     },
@@ -1352,6 +1317,7 @@ test('post-publication UI errors remain truthful ready outcomes', async () => {
 
   await assert.rejects(
     settlePublishedDatasetUi({
+      isCurrent: () => true,
       synchronize() {},
       finalize() {},
       reportFailure() {},
@@ -1364,9 +1330,10 @@ test('post-publication UI errors remain truthful ready outcomes', async () => {
 test(
   'superseded published UI synchronization finalizes silently without impaired-controls diagnostics',
   async () => {
-    const { settlePublishedDatasetUi } = await import(outcomeModuleUrl);
+    const { settlePublishedDatasetUi } = await import('../assets/js/app/dataset-reload-outcome.js');
     const events = [];
     const outcome = await settlePublishedDatasetUi({
+      isCurrent: () => false,
       synchronize() {
         throw cancelled('superseded',
           'Dataset reload was superseded by a newer selection.'
@@ -1388,12 +1355,13 @@ test(
 test(
   'superseded published UI synchronization preserves a finalization failure without reporting stale diagnostics',
   async () => {
-    const { settlePublishedDatasetUi } = await import(outcomeModuleUrl);
+    const { settlePublishedDatasetUi } = await import('../assets/js/app/dataset-reload-outcome.js');
     const finalizationError = new Error(
       'exact stale publication finalization failure'
     );
     const reports = [];
     const outcome = await settlePublishedDatasetUi({
+      isCurrent: () => false,
       synchronize() {
         throw cancelled('superseded',
           'Dataset reload was superseded by a newer selection.'
@@ -1495,7 +1463,7 @@ test('dimension metadata replacement validates completely before mutation', () =
   assert.equal(manager.getDefaultLayoutKey(), 'X_umap_3d');
   assert.equal(manager.hasLayout('X_umap_1d'), false);
   assert.deepEqual(
-    manager.getLayoutsForDimension(3).map(layout => layout.path),
+    manager.getRegisteredLayouts().filter(layout => layout.dimension === 3).map(layout => layout.path),
     ['obsm/0/0-1-2'],
   );
 });
@@ -1759,785 +1727,112 @@ test('position loading reads only an AnnData dataset, with exactly its own optio
   );
 });
 
-test('in-place reload stages one generation before reversible publication', async () => {
-  const mainSource = await readFile(
-    new URL('../assets/js/app/dataset/reload.js', import.meta.url),
-    'utf8'
-  );
-  const start = mainSource.indexOf(
-    'async function reloadActiveDatasetInPlace'
-  );
-  const end = mainSource.indexOf(
-    '/**\n   * Start the first tracker of the dataset shown',
-    start
-  );
-  assert.ok(start >= 0 && end > start);
-  const reloadSource = mainSource.slice(start, end);
-  const publicationSource = await readFile(
-    new URL('../assets/js/app/dataset/publication.js', import.meta.url),
-    'utf8'
-  );
+/** What a dataset change publishes of its own: the address, the data sources' selection, the runtime. */
+const PUBLICATION_EFFECTS = new Set(['commit selection', 'commit runtime', 'publish selection', 'synchronize interface', 'restore starting view', 'begin history']);
+const published = effects => effects.filter(effect => PUBLICATION_EFFECTS.has(effect) || effect[0] === 'address');
+const indexOf = (effects, name) => effects.findIndex(effect => effect === name || effect[0] === name);
 
-  assert.match(
-    publicationSource,
-    /!baseUrl\.endsWith\('\/'\)/
-  );
-  assert.doesNotMatch(
-    publicationSource,
-    /baseUrl\.endsWith\('\/'\)\s*\?\s*baseUrl\s*:\s*`\$\{baseUrl\}\//,
-    'application staging must reject a non-directory source URL, not repair it'
-  );
-  const selectionStageIndex = reloadSource.indexOf(
-    'dataSourceManager.stageDatasetSelection('
-  );
-  const urlStageIndex = reloadSource.indexOf(
-    'prepareUrlForDatasetSelection({'
-  );
-  const runtimeStageIndex = reloadSource.indexOf(
-    'runtimeStage = await stageDatasetRuntime({'
-  );
-  const candidateBindingIndex = reloadSource.indexOf(
-    'createCandidateAnnDataBinding('
-  );
-  const ownerRecheckIndex = reloadSource.indexOf(
-    'reloadTransaction.assertCurrent();',
-    runtimeStageIndex
-  );
-  const priorStateSettlementIndex = reloadSource.indexOf(
-    'await cancelPublishedDatasetStateAndWait();',
-    ownerRecheckIndex
-  );
-  const publicationOwnerRecheckIndex = reloadSource.indexOf(
-    'reloadTransaction.assertCurrent();',
-    priorStateSettlementIndex
-  );
-  const stagingCatch = reloadSource.indexOf('} catch (err) {');
-  const stagingCatchEnd = reloadSource.indexOf(
-    '// All fallible dataset I/O and validation has completed',
-    stagingCatch
-  );
-  const stagingCatchSource = reloadSource.slice(
-    stagingCatch,
-    stagingCatchEnd
-  );
-  assert.ok(
-    selectionStageIndex >= 0 &&
-    urlStageIndex > selectionStageIndex &&
-    candidateBindingIndex > urlStageIndex &&
-    runtimeStageIndex > candidateBindingIndex &&
-    ownerRecheckIndex > runtimeStageIndex &&
-    priorStateSettlementIndex > ownerRecheckIndex &&
-    publicationOwnerRecheckIndex > priorStateSettlementIndex &&
-    stagingCatch > publicationOwnerRecheckIndex
-  );
-  assert.match(
-    reloadSource.slice(runtimeStageIndex, stagingCatch),
-    /baseUrl:\s*selectionStage\.baseUrl[\s\S]*candidateAnnDataBinding,[\s\S]*expectedIdentityId:\s*selectionStage\.identityId[\s\S]*signal:\s*reloadTransaction\.signal\s*\}/
-  );
-  assert.match(stagingCatchSource, /if \(runtimeStage !== null\)/);
-  assert.equal(
-    stagingCatchSource.match(
-      /runtimeRetirementOwner\.retire\(\s*runtimeStage\.dimensionManager\s*\)/g
-    )?.length,
-    1
-  );
-  assert.match(
-    stagingCatchSource,
-    /dataSourceManager\.discardDatasetSelection\(selectionStage\)/
-  );
-  assert.doesNotMatch(
-    reloadSource.slice(selectionStageIndex, stagingCatchEnd),
-    /urlPublication\.commit|commitDatasetSelection|commitDatasetRuntimeStage/
-  );
-
-  const urlCommitIndex = reloadSource.indexOf(
-    'urlPublication.commit()',
-    stagingCatchEnd
-  );
-  const managerCommitIndex = reloadSource.indexOf(
-    'dataSourceManager.commitDatasetSelection(selectionStage)',
-    urlCommitIndex
-  );
-  const runtimeCommitIndex = reloadSource.indexOf(
-    'commitDatasetRuntimeStage(runtimeStage, { keepHistory })',
-    managerCommitIndex
-  );
-  const publicationContinuationIndex = reloadSource.indexOf(
-    'let managerPublicationError = null;',
-    runtimeCommitIndex
-  );
-  const managerPublishIndex = reloadSource.indexOf(
-    'dataSourceManager.publishDatasetSelection(managerPublication)',
-    runtimeCommitIndex
-  );
-  const successIndex = reloadSource.indexOf(
-    'complete: () => dataLoad.succeed({'
-  );
-  const uiSyncIndex = reloadSource.indexOf(
-    'const synchronizationOutcome = await synchronizePublishedDatasetUi('
-  );
-  const finalizationIndex = reloadSource.indexOf(
-    'dataSourceManager.finalizeDatasetSelection(managerPublication)',
-    uiSyncIndex
-  );
-  const stateRestoreIndex = reloadSource.indexOf(
-    'await restoreAdvertisedDatasetState({',
-    finalizationIndex
-  );
-  const stateSettlementIndex = reloadSource.indexOf(
-    'await settlePublishedDatasetStateOutcome({',
-    stateRestoreIndex
-  );
-  assert.ok(
-    urlCommitIndex > stagingCatchEnd &&
-    managerCommitIndex > urlCommitIndex &&
-    runtimeCommitIndex > managerCommitIndex &&
-    publicationContinuationIndex > runtimeCommitIndex &&
-    managerPublishIndex > publicationContinuationIndex &&
-    uiSyncIndex > managerPublishIndex &&
-    finalizationIndex > uiSyncIndex &&
-    stateRestoreIndex > finalizationIndex &&
-    stateSettlementIndex > stateRestoreIndex &&
-    successIndex > stateSettlementIndex
-  );
-  assert.doesNotMatch(
-    reloadSource.slice(runtimeCommitIndex),
-    /reloadTransaction\.adoptCurrentIdentity\(\)/
-  );
-  const managerPublicationCatch = reloadSource.slice(
-    reloadSource.indexOf('} catch (error) {', urlCommitIndex),
-    reloadSource.indexOf('let publication;', managerCommitIndex)
-  );
-  assert.match(managerPublicationCatch, /urlPublication\.rollback\(\)/);
-  assert.match(
-    managerPublicationCatch,
-    /runtimeRetirementOwner\.retire\(\s*runtimeStage\.dimensionManager\s*\)/
-  );
-  assert.match(
-    managerPublicationCatch,
-    /return handleDatasetReloadFailure\(\{/
-  );
-  assert.doesNotMatch(
-    reloadSource,
-    /state\.(?:setDimensionManager|setFieldLoader|setVarFieldLoader|initVarData|initScene|setVectorFieldManager)/
-  );
+test('a dataset change stages everything before it publishes, then publishes, settles the interface and lets the previous source go', async t => {
+  const change = datasetChanges(t);
+  assert.equal(await change.open(), true);
+  assert.deepEqual(change.effects, [
+    'ask before replacing',
+    // Staged: the data sources' selection and the runtime, the previous starting view stopped, the GPU's
+    // queued work waited for and the cells' GPU stores made, before anything is replaced.
+    'stage selection', 'stage runtime', 'stop the previous starting view', 'wait for the GPU', 'prepare GPU stores',
+    // Published in one step: the address, the selection, the runtime (and the dataset's history).
+    ['address', ''], 'commit selection', 'commit runtime', 'open history', 'publish selection',
+    // Then the interface settles on it, the previous source is let go, its starting view is read, and its
+    // history begins from what is shown.
+    'synchronize interface', 'finalize previous selection', 'restore starting view', 'begin history',
+  ]);
+  // The change asks the state for nothing but what it reads: the publication owns what is set on it.
+  assert.deepEqual(change.stateAsked, []);
+  // The starting view is read under the publication shown: a newer one ends it.
+  const [{ requestStep, signal }] = change.requests;
+  assert.equal(signal, change.shown().signal);
+  let given = null;
+  await requestStep('https://x.test/view.cellucid-session', operationSignal => { given = operationSignal; });
+  assert.equal(given, change.shown().signal);
 });
 
-test(
-  'every post-await dataset continuation rechecks its exact publication owner',
-  async () => {
-    const mainSource = await readFile(
-      new URL('../assets/js/app/main.js', import.meta.url),
-      'utf8'
-    );
-    const benchmarkSource = await readFile(
-      new URL('../assets/js/app/ui/modules/benchmark/benchmark-controls.js', import.meta.url),
-      'utf8'
-    );
-    const publicationSource = await readFile(
-      new URL('../assets/js/app/dataset/publication.js', import.meta.url),
-      'utf8'
-    );
-    const sliceOf = source => (startNeedle, endNeedle, from = 0) => {
-      const start = source.indexOf(startNeedle, from);
-      const end = source.indexOf(endNeedle, start);
-      assert.ok(start >= 0 && end > start, `expected ${startNeedle} before ${endNeedle}`);
-      return source.slice(start, end);
-    };
-    const slice = sliceOf(mainSource);
-    const benchmarkSlice = sliceOf(benchmarkSource);
-    const publicationSlice = sliceOf(publicationSource);
-    const reloadSource = await readFile(
-      new URL('../assets/js/app/dataset/reload.js', import.meta.url),
-      'utf8'
-    );
-    const reloadSlice = sliceOf(reloadSource);
-    const requireCheckAfter = (
-      source,
-      awaitNeedle,
-      checkNeedle,
-      from = 0
-    ) => {
-      const awaitIndex = source.indexOf(awaitNeedle, from);
-      const checkIndex = source.indexOf(checkNeedle, awaitIndex);
-      assert.ok(
-        awaitIndex >= 0 && checkIndex > awaitIndex,
-        `expected ${checkNeedle} after ${awaitNeedle}`
-      );
-      return checkIndex;
-    };
-    const requireBefore = (source, firstNeedle, secondNeedle, message) => {
-      const firstIndex = source.indexOf(firstNeedle);
-      const secondIndex = source.indexOf(secondNeedle);
-      assert.ok(
-        firstIndex >= 0 && secondIndex > firstIndex,
-        message
-      );
-    };
+test('the start\'s dataset stages and reads its starting view as the start\'s steps', async t => {
+  const change = datasetChanges(t);
+  assert.equal(await change.open(undefined, { startup: true }), true);
+  assert.deepEqual(change.effects.filter(effect => effect[0] === 'startup step'), [['startup step', 'dataset']]);
+  // The address the page was opened with already names it: unchanged.
+  assert.equal(indexOf(change.effects, 'address'), -1);
+  await change.requests[0].requestStep('https://x.test/view.cellucid-session', () => {});
+  assert.deepEqual(change.effects.at(-1), ['startup step', 'session']);
+});
 
-    const emptyPublication = publicationSlice(
-      'function publishEmptyDatasetRuntime',
-      'async function stageDatasetRuntime'
-    );
-    assert.match(
-      emptyPublication,
-      /publishRuntimeContinuation\(\{ runtimeKind: 'empty' \}\)/
-    );
-    requireBefore(
-      emptyPublication,
-      'requireRestorablePublication(restorationPublication)',
-      'retireDatasetInteractions();',
-      'empty-runtime restoration must reject a stale publication before mutation'
-    );
-    const datasetCommit = publicationSlice(
-      'function commitDatasetRuntimeStage',
-      'function commitSyntheticRuntimeStage'
-    );
-    requireBefore(
-      datasetCommit,
-      'requireRestorablePublication(restorationPublication)',
-      'retireDatasetInteractions({ keepHistory });',
-      'dataset restoration must reject a stale publication before mutation'
-    );
-    const syntheticCommit = publicationSlice(
-      'function commitSyntheticRuntimeStage',
-      'function restorePreviousRuntime'
-    );
-    requireBefore(
-      syntheticCommit,
-      'requireRestorablePublication(restorationPublication)',
-      'retireDatasetInteractions();',
-      'synthetic restoration must reject a stale publication before mutation'
-    );
-    const publicationOwner = publicationSlice(
-      'function publishRuntimeContinuation',
-      'function requireRestorablePublication'
-    );
-    assert.match(
-      publicationOwner,
-      /datasetPublicationOwner\.publish\(details\)/
-    );
-    assert.match(
-      publicationOwner,
-      /datasetPublicationGeneration = publication\.generation/
-    );
-
-    const uiSynchronization = publicationSlice(
-      'async function synchronizePublishedDatasetUi',
-      '// Startup publishes the empty runtime'
-    );
-    // Kept views retire with the rest of the shown dataset's interactions,
-    // inside the synchronous commit, before the renderer receives the new
-    // points (retireDatasetInteractions); none is left for the UI settlement.
-    assert.doesNotMatch(uiSynchronization, /clearSnapshotViews|retireKeptViews/);
-    const retirement = publicationSlice(
-      'function retireDatasetInteractions',
-      'function publishEmptyDatasetRuntime'
-    );
-    requireBefore(
-      retirement,
-      'retireKeptViews();',
-      'retireInProgressHighlightSelection();',
-      'kept views retire first, so the live view is focused when the rest retire'
-    );
-    requireBefore(
-      retirement,
-      'retireInProgressHighlightSelection();',
-      'connectivityRuntimeOwner.prepareDatasetReplacement();',
-      'the in-progress selection retires before the edges'
-    );
-    const fieldSettlementCheck = requireCheckAfter(
-      uiSynchronization,
-      'await getUi()?.settleFieldInteractions?.()',
-      'assertCurrentDatasetPublication(publication)'
-    );
-    requireCheckAfter(
-      uiSynchronization,
-      'await getUi()?.settleFieldInteractions?.()',
-      'assertCurrentDatasetPublication(publication)'
-    );
-    requireCheckAfter(
-      uiSynchronization,
-      'await getComparisonModule().resetForDatasetReload({',
-      'assertCurrentDatasetPublication(publication)',
-      fieldSettlementCheck + 1
-    );
-    assert.doesNotMatch(
-      uiSynchronization,
-      /transaction\.(?:assertCurrent|isCurrent|signal)/
-    );
-
-    const reload = reloadSlice(
-      'async function reloadActiveDatasetInPlace',
-      'async function clearActiveDatasetInPlace'
-    );
-    const reloadUiCheck = requireCheckAfter(
-      reload,
-      'const synchronizationOutcome = await synchronizePublishedDatasetUi(',
-      'assertCurrentDatasetPublication(publication)'
-    );
-    const reloadManagerFinalization = reload.indexOf(
-      'dataSourceManager.finalizeDatasetSelection(managerPublication)'
-    );
-    assert.ok(
-      reloadManagerFinalization > reload.indexOf(
-        'const synchronizationOutcome = await synchronizePublishedDatasetUi('
-      ) &&
-      reloadUiCheck > reloadManagerFinalization,
-      'live publication must finalize its prior source before a stale continuation exits'
-    );
-    // Startup's sample-view requests are deadline-bound startup steps; both
-    // end with the publication that owns them.
-    assert.match(
-      reload,
-      /restoreAdvertisedDatasetState\(\{\s*requestStep: isStartupLoad\s*\? \(url, operation\) => startup\.step\('session', url, operation\)\s*: \(_url, operation\) => operation\(publication\.signal\),\s*signal: publication\.signal/s
-    );
-    assert.match(
-      reload,
-      /settlePublishedDatasetStateOutcome\(\{[\s\S]*transaction:\s*publication/
-    );
-    const reloadPublishedContinuation = reload.slice(
-      reload.indexOf('let managerPublicationError = null;')
-    );
-    assert.doesNotMatch(
-      reloadPublishedContinuation,
-      /reloadTransaction\.(?:adoptCurrentIdentity|assertCurrent|isCurrent|signal)/
-    );
-
-    const clear = reloadSlice(
-      'async function clearActiveDatasetInPlace',
-      '/**\n   * Start the first tracker of the dataset shown'
-    );
-    assert.match(
-      clear,
-      /emptyPublication\s*=\s*publishEmptyDatasetRuntime\(\)/
-    );
-    const clearUiSettlement = clear.indexOf(
-      'const synchronizationOutcome = await settlePublishedDatasetUi({'
-    );
-    requireCheckAfter(
-      clear,
-      'await getUi()?.settleFieldInteractions?.()',
-      'assertCurrentDatasetPublication(emptyPublication)'
-    );
-    requireCheckAfter(
-      clear,
-      'await getComparisonModule().resetForDatasetReload({',
-      'assertCurrentDatasetPublication(emptyPublication)'
-    );
-    const clearManagerFinalization = clear.indexOf(
-      'dataSourceManager.finalizeDatasetSelection(managerPublication)'
-    );
-    const clearPostSettlementCheck = clear.indexOf(
-      'assertCurrentDatasetPublication(emptyPublication)',
-      clearManagerFinalization
-    );
-    assert.ok(
-      clear.indexOf(
-        'assertCurrentDatasetPublication(emptyPublication)',
-        clearManagerFinalization
-      ) > clearManagerFinalization
-    );
-    assert.ok(
-      clearManagerFinalization > clearUiSettlement &&
-      clearPostSettlementCheck > clearManagerFinalization,
-      'None publication must keep its previous source alive until field interaction settlement, then finalize it before stale exit'
-    );
-    const clearPublishedContinuation = clear.slice(
-      clear.indexOf('let managerPublicationError = null;')
-    );
-    assert.doesNotMatch(
-      clearPublishedContinuation,
-      /reloadTransaction\.(?:adoptCurrentIdentity|assertCurrent|isCurrent|signal)/
-    );
-
-    const synthetic = benchmarkSlice(
-      'async function runBenchmark',
-      'async function generateSituationReport'
-    );
-    let syntheticSearch = requireCheckAfter(
-      synthetic,
-      'await ensureBenchmarkModule()',
-      'syntheticTransaction.isCurrent()'
-    );
-    // Generation is off-thread for every pattern, so the one await covers
-    // all of them, not the GLB branch alone.
-    syntheticSearch = requireCheckAfter(
-      synthetic,
-      'data = await generateSyntheticDataOffThread({',
-      'syntheticTransaction.isCurrent()',
-      syntheticSearch + 1
-    );
-    assert.match(
-      synthetic,
-      /generateSyntheticDataOffThread\(\{[\s\S]*?signal: syntheticTransaction\.signal/,
-      'a superseded run must terminate its generation worker'
-    );
-    syntheticSearch = requireCheckAfter(
-      synthetic,
-      'await cancelPublishedDatasetStateAndWait()',
-      'syntheticTransaction.isCurrent()',
-      syntheticSearch + 1
-    );
-    const syntheticSettlement = synthetic.indexOf(
-      'const synchronizationOutcome = await settlePublishedDatasetUi({'
-    );
-    const syntheticFinalCheck = synthetic.indexOf(
-      'syntheticPublication.isCurrent()',
-      syntheticSettlement
-    );
-    const firstPostSettlementWrite = synthetic.indexOf(
-      'if (renderModeSelect',
-      syntheticSettlement
-    );
-    assert.ok(
-      syntheticSettlement >= 0 &&
-      syntheticFinalCheck > syntheticSettlement &&
-      firstPostSettlementWrite > syntheticFinalCheck
-    );
-    assert.match(
-      synthetic.slice(syntheticFinalCheck, firstPostSettlementWrite),
-      /dismissSupersededBenchmark\(\)/
-    );
-    assert.doesNotMatch(
-      synthetic.slice(syntheticSettlement),
-      /syntheticTransaction\.(?:assertCurrent|isCurrent|signal)/
-    );
-    assert.match(
-      synthetic,
-      /const dismissSupersededBenchmark[\s\S]*notifications\.dismiss\(benchNotifId\)/
-    );
-
-    // A superseded run never exits in silence: `return false` with the run's
-    // own notification already dismissed would make a click that lands while
-    // a dataset change is still settling indistinguishable from a dead
-    // button. Every superseded exit names itself to the user.
-    assert.doesNotMatch(
-      synthetic,
-      /if \(!syntheticTransaction\.isCurrent\(\)\) return false;/,
-      'a superseded run must report itself rather than returning in silence'
-    );
-    assert.match(
-      synthetic,
-      /const dismissSupersededBenchmark[\s\S]*?return reportSupersededBenchmark\(\)/
-    );
-    assert.match(
-      benchmarkSlice('function reportSupersededBenchmark', 'async function runBenchmark'),
-      /notifications\.warning\(/
-    );
-
-    // `runBenchmark` rejects on publication failure, so a control that drops
-    // its promise turns that into an unhandled rejection nobody sees.
-    const controls = benchmarkSlice(
-      '// Wire up run button',
-      '// BOTTLENECK ANALYSIS (Single Button)'
-    );
-    assert.equal(
-      [...controls.matchAll(/\brunBenchmark\(/g)].length,
-      0,
-      'controls must start runs through one owner that handles rejection'
-    );
-    assert.equal(
-      [...controls.matchAll(/\bstartBenchmarkRun\(/g)].length,
-      2,
-      'the run button and the presets must both go through that owner'
-    );
-    assert.match(
-      benchmarkSlice('function startBenchmarkRun', '// Wire up run button'),
-      /runBenchmark\([\s\S]*?\)\.catch\(/
-    );
+test('a step that fails while the dataset is staged leaves the dataset shown: what was staged is let go, nothing is published', async t => {
+  for (const [failing, staged] of [
+    ['stage selection', []],
+    ['stage runtime', ['discard selection']],
+    ['stop the previous starting view', ['retire staged runtime', 'discard selection']],
+    ['wait for the GPU', ['retire staged runtime', 'discard selection']],
+  ]) {
+    const failure = new Error(`${failing} failed`);
+    const change = datasetChanges(t, { fail: { [failing]: failure } });
+    t.mock.method(console, 'error', () => {});
+    // The change fails with its own error, for the control that asked to say.
+    await assert.rejects(change.open(), error => error === failure, failing);
+    assert.deepEqual(published(change.effects), [], `${failing}: nothing published`);
+    const letGo = change.effects.slice(indexOf(change.effects, failing) + 1);
+    assert.deepEqual(letGo, ['release prepared GPU stores', ...staged], failing);
   }
-);
-
-test('scientific publication excludes fallible UI and global reset work', async () => {
-  const mainSource = await readFile(
-    new URL('../assets/js/app/dataset/publication.js', import.meta.url),
-    'utf8'
-  );
-  const commitStart = mainSource.indexOf(
-    'function commitDatasetRuntimeStage'
-  );
-  const synchronizeStart = mainSource.indexOf(
-    'function synchronizePublishedDatasetUi',
-    commitStart
-  );
-  const initialStart = mainSource.indexOf(
-    '// Startup publishes the empty runtime',
-    synchronizeStart
-  );
-  assert.ok(
-    commitStart >= 0 &&
-    synchronizeStart > commitStart &&
-    initialStart > synchronizeStart
-  );
-
-  // The commit itself; the interactions it retires first are their own
-  // owners' (retireDatasetInteractions).
-  const commitSource = mainSource.slice(
-    commitStart,
-    mainSource.indexOf('function commitSyntheticRuntimeStage', commitStart)
-  );
-  const synchronizeSource = mainSource.slice(
-    synchronizeStart,
-    initialStart
-  );
-  const ownerInitialization = mainSource.indexOf(
-    'const connectivityRuntimeOwner = initializeConnectivityControls({'
-  );
-  const ownerValidation = mainSource.indexOf(
-    "typeof connectivityRuntimeOwner.prepareDatasetReplacement !=="
-  );
-  const firstPublication = commitSource.indexOf(
-    'DATASET_BASE_URL = stage.baseUrl'
-  );
-
-  assert.ok(
-    ownerInitialization >= 0 &&
-    ownerValidation > ownerInitialization &&
-    ownerValidation < commitStart &&
-    firstPublication >= 0
-  );
-  assert.doesNotMatch(
-    commitSource,
-    /connectivityRuntimeOwner|connectivityCheckbox|connectivitySliders|connectivityControls|notifyUmapResolution|debug\.log|__resetConnectivityState/
-  );
-  assert.match(
-    synchronizeSource,
-    /connectivityRuntimeOwner\.synchronizeDatasetPublication\(\)/
-  );
-  assert.match(
-    synchronizeSource,
-    /getUi\(\)\.refreshDatasetUI\(activeMetadata\)/
-  );
-  const connectivitySynchronizationStart = mainSource.indexOf(
-    'function synchronizeDatasetPublication()'
-  );
-  const connectivitySynchronizationEnd = mainSource.indexOf(
-    "connectivityCheckbox.addEventListener('change'",
-    connectivitySynchronizationStart
-  );
-  const connectivitySynchronizationSource = mainSource.slice(
-    connectivitySynchronizationStart,
-    connectivitySynchronizationEnd
-  );
-  assert.doesNotMatch(commitSource, /clearKnnEdges/);
-  assert.doesNotMatch(mainSource, /__resetConnectivityState/);
-  assert.doesNotMatch(
-    mainSource,
-    /notifyUmapResolution|umap_resolution/
-  );
 });
 
-test('connectivity edge publication has one abortable generation owner', async () => {
-  const mainSource = await readFile(
-    new URL('../assets/js/app/ui/modules/connectivity-controls.js', import.meta.url),
-    'utf8'
-  );
-  const connectivityStart = mainSource.indexOf(
-    'function initializeConnectivityControls({'
-  );
-  const connectivityEnd = mainSource.indexOf(
-    '\n}\n',
-    connectivityStart
-  );
-  assert.ok(connectivityStart >= 0 && connectivityEnd > connectivityStart);
-  const connectivitySource = mainSource.slice(
-    connectivityStart,
-    connectivityEnd
-  );
+test('a failed commit of the selection puts the address back and lets the staged runtime go; a failed runtime commit puts back what was shown', async t => {
+  t.mock.method(console, 'error', () => {});
+  const refused = new Error('the selection could not be committed');
+  const selection = datasetChanges(t, { fail: { 'commit selection': refused } });
+  await assert.rejects(selection.open(), error => error === refused);
+  assert.deepEqual(selection.effects.slice(indexOf(selection.effects, 'address')), [
+    ['address', ''], 'commit selection', ['address', '?dataset=shown'], 'retire staged runtime',
+  ]);
+  const unpublished = new Error('the runtime could not be published');
+  const runtime = datasetChanges(t, { fail: { 'commit runtime': unpublished } });
+  await assert.rejects(runtime.open(), error => error === unpublished);
+  assert.deepEqual(runtime.effects.slice(indexOf(runtime.effects, 'commit runtime')), [
+    'commit runtime', 'restore previous runtime', 'roll back selection', ['address', '?dataset=shown'], 'retire staged runtime',
+  ]);
+});
 
-  assert.equal(connectivitySource.match(/loadEdges\(/g)?.length, 1);
-  assert.equal(
-    connectivitySource.match(/await ensureConnectivityEdgesLoaded\(\)/g)
-      ?.length,
-    2
-  );
-  // The graph in use is read from where its summary was published: the
-  // dataset's own graph (`obsp`) or a mapped graph's (`obsp/{p}`).
-  assert.match(
-    connectivitySource,
-    /loadEdges\(\s*owner\.url,\s*owner\.summary,\s*\{ signal: owner\.controller\.signal, readKey \}/s
-  );
-  assert.match(connectivitySource, /url: getGraphUrl\(\)/);
-  assert.match(connectivitySource, /owner\.url !== getGraphUrl\(\)/);
-  assert.match(
-    connectivitySource,
-    /publicationGeneration: getPublicationGeneration\(\)/
-  );
-  assert.match(connectivitySource, /summary: getGraphSummary\(\)/);
-  assert.match(connectivitySource, /datasetBaseUrl: getDatasetBaseUrl\(\)/);
-  assert.match(
-    connectivitySource,
-    /sourceType,\s*datasetId,\s*identityId,\s*managerBaseUrl,/s
-  );
-  assert.match(
-    connectivitySource,
-    /localSelectionIdentity: userSource\.getSelectionIdentity\(\)/
-  );
-  assert.match(
-    connectivitySource,
-    /localAdoptionIdentity: userSource\.getAdoptionIdentity\(\)/
-  );
-  assert.doesNotMatch(
-    connectivitySource,
-    /(?:sources|destinations|weights): edgeData\.\w+\.slice\(\)/
-  );
-  // The shown order is computed, never stored: the loaded arrays are not
-  // reordered or copied.
-  assert.doesNotMatch(connectivitySource, /shuffle/i);
-  assert.match(
-    connectivitySource,
-    /loadedEdgeData = publishedEdgeData/
-  );
-  assert.doesNotMatch(connectivitySource, /ratio-based approximation/i);
-  assert.doesNotMatch(
-    connectivitySource,
-    /combinedVisibilityBuffers|cachedCombinedVisibility/
-  );
-  assert.match(
-    connectivitySource,
-    /viewer\.getViewTransparency\(viewId\)/
-  );
-  assert.match(
-    connectivitySource,
-    /viewer\.getViewDimension\(viewId\)/
-  );
-  assert.match(
-    connectivitySource,
-    /getConnectivityVisibilityOwner\(\s*'live',\s*viewer\.getViewDimension\('live'\)\s*\)/s
-  );
-  assert.doesNotMatch(
-    connectivitySource,
-    /getCombinedVisibility|getLodVisibilityArray/
-  );
-  assert.match(
-    connectivitySource,
-    /viewer\.getCurrentLodMembership\(viewId,\s*dimensionLevel\)/
-  );
-  assert.match(
-    connectivitySource,
-    /viewer\.updateEdgeVisibilityV2FromLod\(\s*visibility\.transparency,\s*visibility\.lodMembership\s*\)/s
-  );
-  assert.match(
-    connectivitySource,
-    /viewer\.updateEdgeVisibilityV2ForViewFromLod\(\s*viewId,\s*visibility\.transparency,\s*visibility\.lodMembership\s*\)/s
-  );
-  assert.doesNotMatch(mainSource, /POINT_VISIBILITY_THRESHOLD/);
-  assert.match(
-    connectivitySource,
-    /viewer\.refreshEdgeSelectionForView\(viewId\)/
-  );
-  assert.match(
-    connectivitySource,
-    /viewer\.setEdgeVisibleTarget\(currentEdgeLimit\(\)\)/s
-  );
-  // The default target is applied against the graph's count when it is
-  // used: a graph read from a file has no count until its edges are read.
-  assert.match(
-    connectivitySource,
-    /userEdgeLimit \?\? CONNECTIVITY_DEFAULT_VISIBLE_TARGET,\s*getTotalEdges\(\)/
-  );
-  assert.match(connectivitySource, /viewer\.onLodChanged\(event =>/);
-  assert.match(
-    connectivitySource,
-    /updateEdgeVisibilityForView\(viewId\)/
-  );
-  assert.doesNotMatch(
-    connectivitySource,
-    /new Float32Array\(n\)/
-  );
+test('a change a newer one supersedes while it is staged publishes nothing of its own and lets its stage go', async t => {
+  const staging = promiseWithResolvers();
+  const change = datasetChanges(t, { hold: { 'stage runtime': staging.promise } });
+  const opening = change.open();
+  while (indexOf(change.effects, 'stage runtime') < 0) await new Promise(resolve => setImmediate(resolve));
+  change.begin();
+  staging.resolve();
+  await assert.rejects(opening, error => cancellationKind(error) === 'superseded');
+  assert.deepEqual(published(change.effects), []);
+  assert.deepEqual(change.effects.slice(indexOf(change.effects, 'stage runtime') + 1), ['release prepared GPU stores', 'retire staged runtime', 'discard selection']);
+  assert.equal(change.effects.some(effect => effect[0] === 'error notice'), false, 'said by nobody');
+});
 
-  const ensureStart = connectivitySource.indexOf(
-    'function ensureConnectivityEdgesLoaded()'
-  );
-  const checkboxStart = connectivitySource.indexOf(
-    "connectivityCheckbox.addEventListener('change'",
-    ensureStart
-  );
-  const ensureSource = connectivitySource.slice(ensureStart, checkboxStart);
-  const awaitLoad = ensureSource.indexOf('const edgeData = await loadEdges(');
-  const postAwaitOwnerCheck = ensureSource.indexOf(
-    'assertCurrentConnectivityLoadOwner(owner)',
-    awaitLoad
-  );
-  const rendererPublication = ensureSource.indexOf(
-    'rendererPublicationStarted = true',
-    postAwaitOwnerCheck
-  );
-  assert.ok(
-    awaitLoad >= 0 &&
-    postAwaitOwnerCheck > awaitLoad &&
-    rendererPublication > postAwaitOwnerCheck
-  );
-  assert.match(ensureSource, /Object\.freeze\(owner\)/);
+test('a publication a newer one supersedes while its interface settles lets the previous source go, then stops', async t => {
+  const settling = promiseWithResolvers();
+  const change = datasetChanges(t, { hold: { 'synchronize interface': settling.promise } });
+  const opening = change.open();
+  while (indexOf(change.effects, 'synchronize interface') < 0) await new Promise(resolve => setImmediate(resolve));
+  change.supersedePublication();
+  settling.resolve();
+  await assert.rejects(opening, error => isCancellation(error));
+  const after = change.effects.slice(indexOf(change.effects, 'synchronize interface') + 1);
+  assert.deepEqual(after, ['finalize previous selection'], 'no starting view, no history of its own');
+});
 
-  const resetStart = connectivitySource.indexOf(
-    'function prepareDatasetReplacement()'
-  );
-  const synchronizationStart = connectivitySource.indexOf(
-    'function synchronizeDatasetPublication()',
-    resetStart
-  );
-  const resetSource = connectivitySource.slice(
-    resetStart,
-    synchronizationStart
-  );
-  assert.match(resetSource, /abortConnectivityLoad\(\)/);
-  assert.match(resetSource, /loadedEdgeData = null/);
-  assert.match(resetSource, /connectivityToggleGeneration\+\+/);
-  assert.match(resetSource, /viewer\.clearEdgesV2\(\)/);
-  assert.match(resetSource, /viewer\.clearKnnEdges\(\)/);
-  const failedPublicationCleanupStart = connectivitySource.indexOf(
-    'function clearPublishedConnectivityEdges()'
-  );
-  assert.ok(
-    failedPublicationCleanupStart >= 0,
-    'a failed renderer publication must have one defined exact cleanup'
-  );
-  const failedPublicationCleanupEnd = connectivitySource.indexOf(
-    'function ensureConnectivityEdgesLoaded()',
-    failedPublicationCleanupStart
-  );
-  const failedPublicationCleanupSource = connectivitySource.slice(
-    failedPublicationCleanupStart,
-    failedPublicationCleanupEnd
-  );
-  assert.match(failedPublicationCleanupSource, /viewer\.clearEdgesV2\(\)/);
-  // The k-NN tool keeps its graph: it reads rows from the file, checked once
-  // for the graph in use; only replacing the graph (the reset) clears it.
-  assert.doesNotMatch(failedPublicationCleanupSource, /viewer\.clearKnnEdges\(\)/);
-  assert.match(failedPublicationCleanupSource, /edgesLoaded = false/);
-  assert.match(failedPublicationCleanupSource, /loadedEdgeData = null/);
-  // The payload is the only owner of the endpoints (no second reference).
-  assert.doesNotMatch(connectivitySource, /edgeSources|edgeDestinations/);
-  assert.match(
-    failedPublicationCleanupSource,
-    /activeConnectivityStatsViewId = null/
-  );
-  assert.doesNotMatch(
-    connectivitySource,
-    /visibleEdgePrefixSum|cachedConnectivityVisibility/
-  );
-  assert.match(
-    ensureSource,
-    /clearPublishedConnectivityEdges\(\)/
-  );
-  assert.doesNotMatch(ensureSource, /resetEdgeState\(\)/);
-  assert.match(
-    connectivitySource,
-    /isCancellation\(err\)/
-  );
-  const publicationSynchronizationSource = connectivitySource.slice(
-    synchronizationStart,
-    connectivitySource.indexOf(
-      'function publishConnectivityEdges',
-      synchronizationStart
-    )
-  );
-  assert.doesNotMatch(
-    publicationSynchronizationSource,
-    /viewer\.clearEdgesV2|viewer\.clearKnnEdges|resetEdgeState/
-  );
+test('showing no dataset stops the previous starting view, publishes the empty runtime, then lets the previous runtime go once the interface settles', async t => {
+  const change = datasetChanges(t);
+  assert.equal(await change.clear(), true);
+  assert.deepEqual(change.effects, [
+    'ask before replacing', 'stop the previous starting view', 'stage clear', ['address', ''], 'commit clear', 'publish empty runtime',
+    'publish selection', 'settle field interactions', 'synchronize edges', 'reset analyses', 'refresh dataset controls',
+    'retire previous runtime', 'finalize previous selection',
+  ]);
 });
 
 test('isolated local dataset candidates publish one truthful terminal outcome', async t => {
@@ -2583,8 +1878,10 @@ test('isolated local dataset candidates publish one truthful terminal outcome', 
   });
 
   await t.test('superseded reload dismisses without a failed terminal outcome', async t => {
-        const result = await runLocalSelection(t, {
-      activateDataset: async () => {
+    const result = await runLocalSelection(t, {
+      // A newer choice made while it is activated: it supersedes this one.
+      activateDataset: async ({ datasetIntents }) => {
+        datasetIntents.begin({ label: 'Opening another…', value: null });
         throw cancelled('superseded',
           'Dataset reload was superseded by a newer selection.'
         );
@@ -2599,6 +1896,22 @@ test('isolated local dataset candidates publish one truthful terminal outcome', 
       result.notificationEvents.some(event => event.kind === 'dismiss'),
       true
     );
+    assert.equal(result.candidate.disconnectCalls, 1);
+    assert.equal(result.populateCalls, 0);
+  });
+
+  await t.test('a cancellation the choice did not ask for is its failure, said on its opening', async t => {
+    // Nothing replaced the choice and nobody cancelled it: the file's read was stopped from under it.
+    const result = await runLocalSelection(t, {
+      loadFromFile: async () => {
+        throw cancelled('closed', 'The AnnData file was closed.');
+      },
+      activateDataset: async () => assert.fail('a file that did not open was activated')
+    });
+    const terminal = result.notificationEvents.filter(
+      event => event.kind === 'complete' || event.kind === 'fail'
+    );
+    assert.deepEqual(terminal.map(event => [event.kind, event.message]), [['fail', 'The AnnData file was closed.']]);
     assert.equal(result.candidate.disconnectCalls, 1);
     assert.equal(result.populateCalls, 0);
   });
@@ -2653,7 +1966,6 @@ test('local validation failures publish the validator error message exactly', as
   const validationError = new Error(
     'Zarr archive is missing required .zgroup metadata'
   );
-  validationError.getUserMessage = () => 'Could not load this dataset';
   const candidate = {
     datasetId: null,
     disconnectCalls: 0,
@@ -3034,4 +2346,19 @@ test('browser local-data wiring invokes only portable current transports', async
       ['zarr-archive', 'local-user-zip'],
     ]
   );
+});
+
+test('a cancellation ends a dataset change in silence only as its own stop; any other is its failure, in the cancellation\'s words', async () => {
+  const { isChangeStop, unaskedStopFailure } = await import('../assets/js/app/dataset-reload-outcome.js');
+  const closed = cancelled('closed', 'The AnnData file was closed.');
+  // Stopped (a newer choice, its Cancel, the page): its stop, whatever stopped what under it.
+  assert.equal(isChangeStop(closed, true), true);
+  // Not stopped: something under it stopped, and the change failed; the person's own stop is not that.
+  assert.equal(isChangeStop(closed, false), false);
+  assert.equal(isChangeStop(cancelled('user', 'Sign-in was dismissed.'), false), true);
+  assert.equal(isChangeStop(new Error('The file is not an AnnData file.'), true), false);
+  const failure = unaskedStopFailure(closed);
+  assert.equal(isCancellation(failure), false);
+  assert.equal(failure.message, 'The AnnData file was closed.');
+  assert.equal(failure.cause, closed);
 });

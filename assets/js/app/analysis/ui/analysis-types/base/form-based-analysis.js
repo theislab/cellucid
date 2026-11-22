@@ -4,14 +4,14 @@
  * correlation, composition, dot plot).
  *
  * The form is drawn from the analysis's options schema
- * (`options/option-schema.js`, `options/render-options-form.js`): its
+ * (`options/option-schema.js`, `ui/components/render-options-form.js`): its
  * essentials, then "More options" in collapsed groups, then the Run row (one
  * muted line saying why Run is disabled, when it is, and the Run button;
  * nothing under it). The options are one validated record
  * (`this._options`); sessions save `{options, selectedPages, view}`. Typing
  * never runs anything. An option change re-applies a display option to the
- * shown result, or marks the result stale (dimmed, with a "Stale · Run"
- * chip) until the next run. A result records what it was computed on, by
+ * shown result, or marks the result stale (dimmed, its line saying "Out of
+ * date") until the next run. A result records what it was computed on, by
  * content (`shared/result-provenance.js`: the dataset, the open cells, the
  * genes read for, the data mapping, the pages' cells, the visible cells for
  * an analysis of them, the deciding settings), and is stale exactly when
@@ -55,26 +55,24 @@
  */
 
 import { BaseAnalysisUI } from '../../base-analysis-ui.js';
-import { createButton, createStatusLine } from '../../../../ui/components/controls.js';
-import { renderOptionsForm } from '../../../options/render-options-form.js';
-import { transformWords } from '../../../../../data/expression-transform.js';
-import { PLACES, placePath } from '../../../../ui/place-names.js';
+import { createButton, createDetailedStatusLine, createStatusLine } from '../../../../ui/components/controls.js';
+import { renderOptionsForm } from '../../components/render-options-form.js';
+import { readsVisibleCells } from '../../../options/marker-options.js';
+import { transformShortWords, transformWords } from '../../../../../data/expression-transform.js';
+import { PLACES, placePath } from '../../../../../words/place-names.js';
 import { reconcileChoices, sameOptionValue, subsetOptions } from '../../../options/option-schema.js';
 import {
-  createAnalysisModal,
-  openModal,
   closeModal,
-  createExpandButton,
+  offerPanes,
   renderPlotOptions
 } from '../../components/index.js';
 import {
   applyFormControlAccessibility
 } from '../../components/control-accessibility.js';
 import { selectablePageIdSet } from '../../../shared/page-derivation-utils.js';
-import { loadPlotly, downloadImage } from '../../../plots/plotly-loader.js';
-import { downloadCSV } from '../../../shared/analysis-utils.js';
+import { loadPlotly } from '../../../plots/plotly-loader.js';
 import { PlotRegistry } from '../../../shared/plot-registry-utils.js';
-import { PlotlyRenderSlot } from '../../../shared/plotly-render-slot.js';
+import { createPlotPanel } from '../../components/plot-panel.js';
 import { isPlainRecord, requireExactKeys } from '../../../../../utils/exact-record.js';
 import { listNames, namedError, quoteName } from '../../../../actions/targets/names.js';
 import { analysisCostKind, getAnalysisCostModel, runProgressively } from '../../../shared/progressive-cells.js';
@@ -143,40 +141,6 @@ async function throwAfterModalCleanup(owner, modal, primaryError, context) {
   throw primaryError;
 }
 
-function throwAfterExportFailureNotification(
-  notifications,
-  primaryError,
-  format
-) {
-  let notificationError = null;
-  try {
-    if (
-      !(primaryError instanceof Error) ||
-      typeof primaryError.message !== 'string' ||
-      primaryError.message.length === 0 ||
-      primaryError.message !== primaryError.message.trim()
-    ) {
-      throw new TypeError('Analysis export failures must be exact Error instances');
-    }
-    if (!notifications || typeof notifications.error !== 'function') {
-      throw new TypeError('Analysis exports require an error notification owner');
-    }
-    notifications.error(
-      `${format} export failed: ${primaryError.message}`,
-      { category: 'download' }
-    );
-  } catch (error) {
-    notificationError = error;
-  }
-  if (notificationError !== null) {
-    throw new AggregateError(
-      [primaryError, notificationError],
-      `${format} export and failure notification both failed`
-    );
-  }
-  throw primaryError;
-}
-
 /**
  * Abstract base class for form-based analysis UIs
  * @extends BaseAnalysisUI
@@ -199,14 +163,16 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
     // UI containers (form-specific)
     this._formContainer = null;
     this._resultContainer = null;
-    this._plotContainerId = null;
-
-    // Modal support - matching Detailed Analysis pattern
-    this._modal = null;
-    this._modalPlotSlot = null;
+    /** The element the preview is drawn in (`_previewHostFor`). */
     this._previewPlotHost = null;
-    this._previewPlotSlot = null;
-    this._pendingModalCloseTasks = new Set();
+
+    /**
+     * The result's plot: its preview, its expanded view and their exports
+     * (`ui/components/plot-panel.js`). `_modal` is the expanded view while it is
+     * open, from its opening to the start of its close.
+     */
+    this._modal = null;
+    this._plotPanel = this._createPlotPanel();
     this._formDestroyTasks = new Set();
     this._destroyPromise = null;
     this._requestedPlotOptions = null;
@@ -247,7 +213,7 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
     /**
      * The revision of the visible cells (`visibleCellsNow`) the form was
      * last brought up to date for: the input of an analysis scoped to
-     * "Visible cells" (`_scopesByVisibleCells`), which moves only when the
+     * "Visible cells" (`marker-options.js` `readsVisibleCells`), which moves only when the
      * set of visible cells does, not on every visibility pass (a recolor
      * runs one).
      */
@@ -280,10 +246,14 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
       this._updateStale();
     };
     const unsubscribeExpression = typeof geneSampleState?.on === 'function' ? geneSampleState.on('expression:changed', onExpression) : null;
+    const onHighlyVariable = () => this._highlyVariableChanged();
+    const unsubscribeHighlyVariable = typeof geneSampleState?.on === 'function' ? geneSampleState.on('highly-variable:changed', onHighlyVariable) : null;
     this._stopGeneSampleWatch = () => {
       stopGeneSample();
       if (typeof unsubscribeExpression === 'function') unsubscribeExpression();
       else geneSampleState?.off?.('expression:changed', onExpression);
+      if (typeof unsubscribeHighlyVariable === 'function') unsubscribeHighlyVariable();
+      else geneSampleState?.off?.('highly-variable:changed', onHighlyVariable);
     };
     /** The form's read-only line of the values its genes are read in (`_valuesNote`). */
     this._valuesLine = null;
@@ -430,20 +400,24 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
 
   /**
    * Whether the data mapping marks highly variable genes (the "Only genes
-   * in: Highly variable" choice). Asked of each gene loader once: the first
-   * call starts the read and answers false; the answer redraws the form. A
-   * changed mapping makes a new loader, which is asked again.
+   * in: Highly variable" choice). Asked of each gene loader once, and again
+   * when the column it reads is another one (`'highly-variable:changed'`):
+   * the call that asks starts the read and answers what was last known
+   * (false at first); an answer that differs redraws the form. A changed
+   * mapping makes a new loader, which is asked again.
    * @protected
    */
   _highlyVariableAvailable() {
     const loader = this.dataLayer.state?.varFieldLoader ?? null;
     if (loader !== this._highlyVariable.loader) {
-      this._highlyVariable = { loader, marked: false };
+      this._highlyVariable = { loader, marked: loader === null ? false : this._highlyVariable.marked };
       if (loader !== null) {
         void loader.highlyVariableGenes().then(genes => {
           if (this._isDestroyed || this._highlyVariable.loader !== loader) return;
-          this._highlyVariable = { loader, marked: Array.isArray(genes) && genes.length > 0 };
-          if (this._highlyVariable.marked) this._refreshOptionsContext();
+          const marked = Array.isArray(genes) && genes.length > 0;
+          const changed = marked !== this._highlyVariable.marked;
+          this._highlyVariable = { loader, marked };
+          if (changed) this._refreshOptionsContext();
         }, error => {
           if (this._isDestroyed || this._highlyVariable.loader !== loader) return;
           this._notifications.error(`${joinFailure(`Highly variable genes could not be read`, sayFailure(error))}`, { ...failureDetails(error), category: 'analysis' });
@@ -451,6 +425,19 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
       }
     }
     return this._highlyVariable.marked;
+  }
+
+  /**
+   * The mapped highly variable column is another one under its key (a gene
+   * selection made again, `'highly-variable:changed'`): its genes are asked
+   * again, and the "Only genes in: Highly variable" choice follows what it
+   * marks.
+   * @private
+   */
+  _highlyVariableChanged() {
+    if (this._isDestroyed) return;
+    this._highlyVariable = { ...this._highlyVariable, loader: null };
+    this._highlyVariableAvailable();
   }
 
   /** Whether an option only changes how the shown result is drawn. @protected */
@@ -674,7 +661,7 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
       pageIds: [...pageIds],
       options: deciding,
       genesReadFor,
-      visible: this._scopesByVisibleCells(options) ? visibleCellsNow(state)?.cells ?? null : null,
+      visible: readsVisibleCells(options) ? visibleCellsNow(state)?.cells ?? null : null,
       values: this._valuesRead(options)?.transform ?? null,
     });
   }
@@ -687,10 +674,12 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
   /**
    * Why the shown result is stale, one sentence each: what differs between
    * what it was computed on and the page now. Empty when it is current (or
-   * there is none).
+   * there is none). `withheld`: said for an agent while the dataset is set to
+   * names and summaries only (`result-provenance.js` `staleReasons`).
+   * @param {{withheld?: boolean}} [options]
    * @returns {Promise<string[]>}
    */
-  async getStaleReasons() {
+  async getStaleReasons({ withheld = false } = {}) {
     if (this._lastResult === null || this._resultInputs === null) return [];
     const recorded = this._resultInputs.provenance;
     const sample = this.dataLayer?.state?.getGeneSample?.() ?? null;
@@ -699,7 +688,7 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
       [...this._selectedPages],
       sample === null ? null : { cells: sample.cells, of: sample.of }
     );
-    return staleReasons(recorded, now);
+    return staleReasons(recorded, now, { withheld });
   }
 
   /** Why the shown result is stale, in one line. @private */
@@ -732,9 +721,11 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
   }
 
   /**
-   * Dim the shown result and offer a run when it no longer matches the form,
-   * and withdraw a stale result from the derived results. Asked again before
-   * an answer arrives, only the latest answer is applied.
+   * Dim the shown result and say on its line that it is out of date, with
+   * why behind the line's (i), when it no longer matches the form (Run is
+   * the way to bring it up to date), and withdraw a stale result from the
+   * derived results. Asked again before an answer arrives, only the latest
+   * answer is applied.
    * @returns {Promise<void>}
    * @protected
    */
@@ -750,23 +741,9 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
     if (check !== this._staleCheck || this._isDestroyed) return;
     const stale = reasons.length > 0;
     this._syncStalePublication(stale);
+    this._showResultStale(stale ? this._staleReasonOf(reasons) : null);
     const container = this._resultContainer;
-    if (!(container instanceof HTMLElement)) return;
-    container.classList.toggle('analysis-result-stale', stale);
-    let chip = container.querySelector(':scope > .analysis-stale-chip');
-    if (!stale) {
-      if (chip !== null) chip.remove();
-      return;
-    }
-    if (chip === null) {
-      chip = document.createElement('button');
-      chip.type = 'button';
-      chip.className = 'analysis-chip analysis-chip-warning analysis-stale-chip';
-      chip.textContent = 'Stale · Run';
-      chip.addEventListener('click', () => this._runAgain());
-      container.prepend(chip);
-    }
-    chip.title = `${this._staleReasonOf(reasons)} Run again.`;
+    if (container instanceof HTMLElement) container.classList.toggle('analysis-result-stale', stale);
   }
 
   /**
@@ -814,11 +791,12 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
    * (`DataLayer.expressionTransformOf`, the "Expression matrix" option's,
    * else the mapped one's), `note` null; or, for an analysis that reads its
    * genes as stored whatever the setting (pseudobulk, UCell: an override),
-   * the values as stored and the line saying why. Null for a run that reads
-   * no gene values (`_readsGenes`).
+   * the values as stored and its values line (`{text, detail}`: a few words,
+   * and the sentence saying why). Null for a run that reads no gene values
+   * (`_readsGenes`).
    *
    * @param {Object} options
-   * @returns {{transform: import('../../../../../data/expression-transform.js').ExpressionTransform, note: string|null}|null}
+   * @returns {{transform: import('../../../../../data/expression-transform.js').ExpressionTransform, note: {text: string, detail: string}|null}|null}
    * @protected
    */
   _valuesRead(options) {
@@ -828,18 +806,33 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
   }
 
   /**
-   * The values line under the form ("Values: Normalized · log1p (Data
-   * mapping › Expression values)", `_valuesRead`'s words), for an analysis
-   * with an "Expression matrix" option; null otherwise.
+   * Whether the form says the values its genes are read in (the values
+   * line): an analysis with an "Expression matrix" option does.
+   * @returns {boolean}
+   * @protected
+   */
+  _showsValuesLine() {
+    return this._getOptionsSchema().keys.includes('matrix');
+  }
+
+  /**
+   * The values line under the form, as `{text, detail}`: "Values:
+   * Normalized · log1p", words of a known length that fit the narrowest
+   * panel, and in its (i) the values in full (the median target's number)
+   * and where they are set, or an override's sentence (`_valuesRead`). Null
+   * when the form has no values line or the run reads no gene values.
    * @param {Object} options
-   * @returns {string|null}
+   * @returns {{text: string, detail: string}|null}
    * @protected
    */
   _valuesNote(options) {
-    if (!this._getOptionsSchema().keys.includes('matrix')) return null;
+    if (!this._showsValuesLine()) return null;
     const read = this._valuesRead(options);
     if (read === null) return null;
-    return read.note ?? `Values: ${transformWords(read.transform)} (${placePath(PLACES.dataMapping, PLACES.expressionValues)})`;
+    return read.note ?? {
+      text: `Values: ${transformShortWords(read.transform)}`,
+      detail: `${transformWords(read.transform)}, as set in ${placePath(PLACES.dataMapping, PLACES.expressionValues)}.`,
+    };
   }
 
   /** `_valuesNote` of the options now, null when it cannot be said. @private */
@@ -856,7 +849,8 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
   /** Show the values line for the options now (a status line stays while empty). @private */
   _updateValuesLine() {
     if (this._valuesLine == null) return;
-    this._valuesLine.set(this._valuesNoteNow() ?? '', 'muted');
+    const note = this._valuesNoteNow();
+    this._valuesLine.set(note?.text ?? '', note?.detail ?? '', 'muted');
   }
 
   /**
@@ -1225,15 +1219,6 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
   }
 
   /**
-   * Render form-specific controls into the wrapper
-   * @abstract
-   * @param {HTMLElement} wrapper - Form wrapper element to render into
-   */
-  _renderFormControls(wrapper) {
-    throw new Error('_renderFormControls() must be implemented by subclass');
-  }
-
-  /**
    * Run the analysis implementation
    * @abstract
    * @param {Object} options - The validated options record
@@ -1280,29 +1265,39 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
     throw new Error('_showResult() must be implemented by subclass');
   }
 
-  _reportPlotResizeError(error) {
-    if (!(error instanceof Error)) {
-      error = new TypeError('Analysis plot resize failed with a non-Error value');
-    }
-    this._notifications.error(
-      `Plot resize failed: ${sayFailure(error)}`,
-      { ...failureDetails(error), category: 'analysis', title: 'Analysis error' }
-    );
-  }
-
-  _createOwnedPlotSlot(host, candidateClassName) {
-    return new PlotlyRenderSlot({
-      host,
-      candidateClassName,
-      onResizeError: error => this._reportPlotResizeError(error)
+  /**
+   * The result's plot panel: exports named by the analysis, its table as
+   * the CSV, a stale result's exports refused, and `_modal` following the
+   * expanded view.
+   * @private
+   */
+  _createPlotPanel() {
+    return createPlotPanel({
+      notifications: this._notifications,
+      fileName: () => `${this._getClassName()}_analysis`,
+      table: () => this.tableFile(),
+      whileBusy: (region, run) => this._whileBusy(region, run),
+      track: (task, context) => this._trackInteractiveTask(task, context),
+      // A stale result is not exported (CSV, PNG, SVG): its export would be read as current.
+      refuseExport: format => this._refuseStaleExport(format),
+      onOpen: modal => {
+        this._modal = modal;
+      },
+      onClose: modal => {
+        if (this._modal !== modal) return;
+        this._modal = null;
+        this._cancelChunkedTableRender();
+      }
     });
   }
 
-  async _ensurePreviewPlotSlot({
-    containerId,
-    height = null,
-    minWidth = null
-  }) {
+  /**
+   * The element the preview of `containerId` is drawn in: the one drawn in
+   * last while it is still in the result container, else a new one there
+   * (the container emptied first).
+   * @private
+   */
+  _previewHostFor(containerId) {
     if (!(this._resultContainer instanceof HTMLElement)) {
       throw new TypeError(
         'Analysis preview requires an initialized result container'
@@ -1315,50 +1310,24 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
     ) {
       throw new TypeError('Analysis preview container ID must be exact text');
     }
-    if (height !== null && (!Number.isFinite(height) || height <= 0)) {
-      throw new RangeError('Analysis preview height must be positive');
-    }
-    if (minWidth !== null && (!Number.isFinite(minWidth) || minWidth <= 0)) {
-      throw new RangeError('Analysis preview minimum width must be positive');
-    }
-    // A plot that needs more room than the panel gives (every name of a dot
-    // plot) is drawn wider, and its frame scrolls across.
-    const sizeHost = host => {
-      if (height !== null) host.style.height = `${height}px`;
-      host.style.minWidth = minWidth === null ? '' : `${minWidth}px`;
-    };
-
+    const kept = this._previewPlotHost;
     if (
-      this._previewPlotSlot != null &&
-      this._previewPlotHost?.isConnected !== false &&
-      this._previewPlotHost?.parentNode?.parentNode === this._resultContainer
+      kept instanceof HTMLElement &&
+      kept.isConnected !== false &&
+      kept.parentNode?.parentNode === this._resultContainer
     ) {
-      sizeHost(this._previewPlotHost);
-      return this._previewPlotSlot;
+      return kept;
     }
-
-    if (this._previewPlotSlot != null) {
-      await this._previewPlotSlot.destroy();
-      this._previewPlotSlot = null;
-      this._previewPlotHost = null;
-    }
-
     this._resultContainer.innerHTML = '';
     const previewContainer = document.createElement('div');
     previewContainer.className = 'analysis-preview-container';
-
     const host = document.createElement('div');
     host.className = 'analysis-preview-plot-host';
     host.id = containerId;
-    sizeHost(host);
     previewContainer.appendChild(host);
     this._resultContainer.appendChild(previewContainer);
-
-    const slot = this._createOwnedPlotSlot(host, 'analysis-preview-plot');
     this._previewPlotHost = host;
-    this._previewPlotSlot = slot;
-    this._plotContainerId = containerId;
-    return slot;
+    return host;
   }
 
   /**
@@ -1410,39 +1379,20 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
         'Analysis preview requires an exact result and plot type'
       );
     }
-    const plotDef = PlotRegistry.get(result.plotType);
-    if (!plotDef) {
-      throw new RangeError(`Unknown analysis plot type: ${result.plotType}`);
-    }
-    const mergedOptions = PlotRegistry.mergeOptions(
-      result.plotType,
-      structuredClone(plotOptions || {})
-    );
-    const slot = await this._ensurePreviewPlotSlot({
-      containerId,
-      height,
-      minWidth
-    });
-    if (!this._isCurrentAnalysisRequest(requestId)) return null;
-
+    const host = this._previewHostFor(containerId);
     this._resultContainer.hidden = false;
-    const candidate = await slot.render(
-      {
-        render: async plotCandidate => {
-          await loadPlotly();
-          return plotDef.render(
-            result.data,
-            mergedOptions,
-            plotCandidate,
-            null
-          );
-        },
-        onRendered
-      },
-      {
-        isCurrent: () => this._isCurrentAnalysisRequest(requestId)
+    const candidate = await this._plotPanel.render({
+      host,
+      height,
+      minWidth,
+      isCurrent: () => this._isCurrentAnalysisRequest(requestId),
+      drawing: {
+        plotType: result.plotType,
+        pageData: result.data,
+        options: structuredClone(plotOptions || {}),
+        ...(onRendered === undefined ? {} : { onRendered })
       }
-    );
+    });
     if (candidate === null) return null;
     if (expandable && this._isCurrentAnalysisRequest(requestId)) {
       this._renderPreviewExpandAction(result);
@@ -1470,7 +1420,7 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
 
     const actions = document.createElement('div');
     actions.className = 'analysis-actions';
-    const expandBtn = this._createExpandButton();
+    const expandBtn = this._plotPanel.expandButton(() => this._openExpandedView());
     expandBtn.title = 'Open in full view with statistics and export options';
     // The full view shows the published result: its preview is drawn first and the result is
     // published once its drawing has committed, so Expand waits for that (a click in between
@@ -1484,19 +1434,6 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
     return expandBtn;
   }
 
-  _trackModalCloseTask(task) {
-    if (!task || typeof task.then !== 'function') {
-      return Promise.resolve(task);
-    }
-    this._pendingModalCloseTasks ??= new Set();
-    this._pendingModalCloseTasks.add(task);
-    task.then(
-      () => this._pendingModalCloseTasks.delete(task),
-      () => this._pendingModalCloseTasks.delete(task)
-    );
-    return task;
-  }
-
   _registerFormDestroyTask(task) {
     if (!task || typeof task.then !== 'function') {
       return Promise.resolve(task);
@@ -1508,63 +1445,27 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
     return ownedTask;
   }
 
-  _destroyModalPlotOwner(modal) {
-    const slot = modal?._analysisPlotSlot ?? null;
-    if (this._modal === modal) this._modal = null;
-    if (this._modalPlotSlot === slot) this._modalPlotSlot = null;
-    modal._analysisPlotSlot = null;
-    if (slot === null) return Promise.resolve();
-    const task = slot.destroy();
-    return this._trackModalCloseTask(task);
-  }
-
+  /**
+   * The slot of the open expanded view, for an analysis that draws its own
+   * content there (a list with no plot): the panel's, made on first use.
+   * @param {HTMLElement} modal - The open expanded view
+   * @protected
+   */
   _ensureModalPlotSlot(modal) {
-    if (!(modal?._plotContainer instanceof HTMLElement)) {
-      throw new TypeError(
-        'Analysis modal must provide the _plotContainer element'
-      );
+    if (modal !== this._plotPanel.modal) {
+      throw new Error('An expanded view draws only while it is open');
     }
-    if (modal._analysisPlotSlot !== null &&
-        modal._analysisPlotSlot !== undefined) {
-      this._modalPlotSlot = modal._analysisPlotSlot;
-      return modal._analysisPlotSlot;
-    }
-    const slot = this._createOwnedPlotSlot(
-      modal._plotContainer,
-      'analysis-modal-plot-candidate'
-    );
-    modal._analysisPlotSlot = slot;
-    this._modalPlotSlot = slot;
-    // Whoever creates the slot owns its teardown: closing waits for a
-    // running render to settle before the modal is cleaned up.
-    if (modal._beforeClose == null) {
-      modal._beforeClose = () => this._destroyModalPlotOwner(modal);
-    }
-    return slot;
-  }
-
-  _createModalCloseErrorHandler() {
-    return error => {
-      if (!(error instanceof Error)) {
-        error = new TypeError(
-          'Analysis modal close failed with a non-Error value'
-        );
-      }
-      this._notifications.error(
-        `Expanded view cleanup failed: ${sayFailure(error)}`,
-        { ...failureDetails(error), category: 'analysis', title: 'Analysis cleanup error' }
-      );
-    };
+    return this._plotPanel.slotOf('expanded');
   }
 
   // ===========================================================================
-  // Modal Support Methods - Matching Detailed Analysis Pattern
+  // The expanded view
   // ===========================================================================
 
   /**
-   * Open expanded modal view with grid layout (Settings, Plot, Stats, Annotations)
-   * Matches the Detailed Analysis modal pattern exactly.
-   * Subclasses can override the _renderModal* methods for custom content.
+   * Open the expanded view of the published result: its options, plot,
+   * statistics and annotations (the `_renderModal*` methods), through the
+   * plot panel.
    */
   async _openExpandedView() {
     const result = this._lastResult;
@@ -1573,66 +1474,14 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
         'Expanded analysis view requires a completed analysis result'
       );
     }
-
-    let modal = null;
-    modal = createAnalysisModal({
-      beforeClose: () => this._destroyModalPlotOwner(modal),
-      onClose: () => {
-        if (this._modal === modal) {
-          this._modal = null;
-          this._cancelChunkedTableRender();
-        }
-      },
-      onCloseError: this._createModalCloseErrorHandler(),
-      onExportPNG: () => this._trackInteractiveTask(
-        this._exportModalPNG(),
-        'PNG export'
-      ),
-      onExportSVG: () => this._trackInteractiveTask(
-        this._exportModalSVG(),
-        'SVG export'
-      ),
-      onExportCSV: () => this._trackInteractiveTask(
-        this._refuseStaleExport('CSV').then(refused => (refused ? undefined : this._exportModalCSV())),
-        'CSV export'
-      )
+    const rendered = await this._plotPanel.expand({
+      fill: modal => this._renderExpandedViewContent(modal, result)
     });
-    this._modal = modal;
-
-    try {
-      for (const field of [
-        '_annotationsContent',
-        '_body',
-        '_optionsContent',
-        '_plotContainer',
-        '_statsContent',
-        '_title'
-      ]) {
-        if (!(modal[field] instanceof HTMLElement)) {
-          throw new TypeError(
-            `Analysis modal must provide the ${field} element`
-          );
-        }
-      }
-
-      // Closed while it opened: its close has begun and its plot owner is
-      // gone, so nothing is drawn into it.
-      if (!openModal(modal)) return;
-
-      const rendered = await this._renderExpandedViewContent(modal, result);
-      // An unrendered view is closed only when its result was discarded and
-      // nothing replaced it. A newer result supersedes this render but owns
-      // the same overlay: `_publishAnalysisResult()` is drawing it right now.
-      if (!rendered && this._modal === modal && this._lastResult === null) {
-        await closeModal(modal);
-      }
-    } catch (error) {
-      await throwAfterModalCleanup(
-        this,
-        modal,
-        error,
-        `${this.constructor.name} expanded analysis view`
-      );
+    // An unrendered view is closed only when its result was discarded and
+    // nothing replaced it. A newer result supersedes this render but owns
+    // the same overlay: `_publishAnalysisResult()` is drawing it right now.
+    if (!rendered && this._modal !== null && this._lastResult === null) {
+      await this._plotPanel.closeExpanded();
     }
   }
 
@@ -1665,8 +1514,9 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
     const subtitle = result.subtitle || '';
     modal._title.textContent = subtitle ? `${title}: ${subtitle}` : title;
 
-    // Render options panel (right side)
+    // The options column, decided before the plot is laid out in the room it leaves.
     this._renderModalOptions(modal._optionsContent);
+    offerPanes(modal, ['options']);
 
     await loadPlotly();
     if (
@@ -1897,38 +1747,25 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
   }
 
   /**
-   * Render plot in modal - Override for custom plot rendering
-   * @param {HTMLElement} container - Modal plot container
+   * Draw the result's plot in the open expanded view. An analysis that
+   * draws it otherwise overrides this.
+   * @param {HTMLElement} _container - The view's plot container (an override sizes its plot to it)
+   * @param {{isCurrent?: () => boolean, modal?: HTMLElement, result?: Object}} [context]
+   * @returns {Promise<HTMLElement|null>} The committed plot, or null when superseded
    */
   async _renderModalPlot(
-    container,
+    _container,
     {
       isCurrent = () => true,
-      modal = this._modal,
       result = this._lastResult
     } = {}
   ) {
-    // Default implementation - subclasses should override
     if (!result?.plotType || !result?.data) {
       throw new Error('Modal plot rendering requires exact plotType and data');
     }
-
-    const plotDef = PlotRegistry.get(result.plotType);
-    if (!plotDef) {
-      throw new Error(`Unknown modal plot type: ${result.plotType}`);
-    }
-
-    const mergedOptions = PlotRegistry.mergeOptions(result.plotType, result.options || {});
-    const slot = this._ensureModalPlotSlot(modal);
-    return slot.render(
-      {
-        render: candidate => plotDef.render(
-          result.data,
-          mergedOptions,
-          candidate,
-          null
-        )
-      },
+    return this._plotPanel.paint(
+      'expanded',
+      { plotType: result.plotType, pageData: result.data, options: result.options || {} },
       { isCurrent }
     );
   }
@@ -1936,8 +1773,8 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
   /**
    * The expanded view's options: the analysis's display options (those that
    * only change how its result is drawn, `_isDisplayOption`) as a form of
-   * their own, then the plot's own options; "No customization options" only
-   * when there is neither.
+   * their own, then the plot's own options; nothing when there is neither,
+   * and the view then offers no options column (`modal.js` `offerPanes`).
    * @param {HTMLElement} container - Modal options container
    * @param {Object} [plotOptions] - The plot options to show
    */
@@ -1948,12 +1785,6 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
     container.innerHTML = '';
     if (plotType !== null && (display === null || Object.keys(plotSchema ?? {}).length > 0)) {
       renderPlotOptions(container, plotType, plotOptions, this._handlePlotOptionChange);
-    } else if (display === null) {
-      const empty = document.createElement('p');
-      empty.className = 'empty-state';
-      empty.textContent = 'No customization options available.';
-      container.appendChild(empty);
-      return;
     }
     if (display === null) return;
     const form = renderOptionsForm({
@@ -2097,8 +1928,7 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
       throw new Error('Plot option updates require exact plotType and data');
     }
 
-    const plotDef = PlotRegistry.get(result.plotType);
-    if (!plotDef) {
+    if (!PlotRegistry.get(result.plotType)) {
       throw new Error(`Unknown plot option update type: ${result.plotType}`);
     }
 
@@ -2111,40 +1941,20 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
     ) {
       throw new TypeError('Plot option update requires an exact options object');
     }
-    const mergedOptions = PlotRegistry.mergeOptions(
-      result.plotType,
-      requestedOptions
-    );
+    const drawing = { plotType: result.plotType, pageData: result.data, options: requestedOptions };
 
     // Update modal plot (if open)
     if (this._modal !== null) {
       const modal = this._modal;
       try {
-        if (!(modal._plotContainer instanceof HTMLElement)) {
-          throw new TypeError('Analysis modal must provide the _plotContainer element');
-        }
-        await loadPlotly();
-        if (this._isDestroyed) return;
-        if (revision !== this._optionRenderRevision) return;
-        const modalSlot = this._ensureModalPlotSlot(modal);
-        const committed = await modalSlot.render(
-          {
-            render: candidate => plotDef.render(
-              result.data,
-              mergedOptions,
-              candidate,
-              null
-            )
-          },
-          {
-            isCurrent: () => (
-              !this._isDestroyed &&
-              this._modal === modal &&
-              this._lastResult === result &&
-              revision === this._optionRenderRevision
-            )
-          }
-        );
+        const committed = await this._plotPanel.paint('expanded', drawing, {
+          isCurrent: () => (
+            !this._isDestroyed &&
+            this._modal === modal &&
+            this._lastResult === result &&
+            revision === this._optionRenderRevision
+          )
+        });
         if (committed === null) return;
         if (!(modal._statsContent instanceof HTMLElement)) {
           throw new TypeError('Analysis modal must provide the _statsContent element');
@@ -2164,41 +1974,15 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
       }
     }
 
-    // Update inline/preview plot (if present)
-    const previewHost = this._previewPlotHost ?? (
-      this._plotContainerId
-        ? document.getElementById(this._plotContainerId)
-        : null
-    );
-
-    if (previewHost) {
-      await loadPlotly();
-      if (this._isDestroyed) return;
-      if (revision !== this._optionRenderRevision) return;
-      if (this._previewPlotSlot == null) {
-        this._previewPlotHost = previewHost;
-        this._previewPlotSlot = this._createOwnedPlotSlot(
-          previewHost,
-          'analysis-preview-plot'
-        );
-      }
-      const previewCommitted = await this._previewPlotSlot.render(
-        {
-          render: candidate => plotDef.render(
-            result.data,
-            mergedOptions,
-            candidate,
-            null
-          )
-        },
-        {
-          isCurrent: () => (
-            !this._isDestroyed &&
-            this._lastResult === result &&
-            revision === this._optionRenderRevision
-          )
-        }
-      );
+    // Update the preview (if drawn)
+    if (this._plotPanel.hasPreview) {
+      const previewCommitted = await this._plotPanel.paint('preview', drawing, {
+        isCurrent: () => (
+          !this._isDestroyed &&
+          this._lastResult === result &&
+          revision === this._optionRenderRevision
+        )
+      });
       if (previewCommitted === null) return;
     }
     if (revision !== this._optionRenderRevision) return;
@@ -2207,77 +1991,21 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
   }
 
   /**
-   * Render statistics in modal - Override for custom stats
+   * The expanded view's summary statistics; an analysis with none leaves the
+   * pane empty, and the view does not offer it (`modal.js` `offerPanes`).
    * @param {HTMLElement} container - Modal stats container
    */
   _renderModalStats(container) {
-    // Default implementation - empty, subclasses should override
-    container.innerHTML = '<p class="empty-state">Statistics not available</p>';
+    container.replaceChildren();
   }
 
   /**
-   * Render statistical annotations in modal - Override for custom annotations
+   * The expanded view's statistical analysis; an analysis with none leaves
+   * the pane empty, and the view does not offer it.
    * @param {HTMLElement} container - Modal annotations container
    */
   _renderModalAnnotations(container) {
-    // Default implementation - empty, subclasses should override
-    container.innerHTML = '<p class="empty-state">Statistical analysis not available</p>';
-  }
-
-  // ===========================================================================
-  // Modal Export Handlers
-  // ===========================================================================
-
-  /**
-   * Export modal plot as PNG
-   */
-  async _exportModalPNG() {
-    if (await this._refuseStaleExport('PNG')) return;
-    const modal = this._modal;
-    const slot = modal?._analysisPlotSlot ?? null;
-    if (!(modal?._plotContainer instanceof HTMLElement) || slot === null) {
-      throw new Error('PNG export requires an open analysis modal plot');
-    }
-
-    try {
-      await slot.withCommittedPlot(candidate => (
-        downloadImage(candidate, {
-          format: 'png',
-          width: 1200,
-          height: 800,
-          filename: `${this._getClassName()}_analysis`
-        })
-      ));
-    } catch (err) {
-      throwAfterExportFailureNotification(this._notifications, err, 'PNG');
-    }
-    this._notifications.success('Plot exported as PNG', { category: 'download' });
-  }
-
-  /**
-   * Export modal plot as SVG
-   */
-  async _exportModalSVG() {
-    if (await this._refuseStaleExport('SVG')) return;
-    const modal = this._modal;
-    const slot = modal?._analysisPlotSlot ?? null;
-    if (!(modal?._plotContainer instanceof HTMLElement) || slot === null) {
-      throw new Error('SVG export requires an open analysis modal plot');
-    }
-
-    try {
-      await slot.withCommittedPlot(candidate => (
-        downloadImage(candidate, {
-          format: 'svg',
-          width: 1200,
-          height: 800,
-          filename: `${this._getClassName()}_analysis`
-        })
-      ));
-    } catch (err) {
-      throwAfterExportFailureNotification(this._notifications, err, 'SVG');
-    }
-    this._notifications.success('Plot exported as SVG', { category: 'download' });
+    container.replaceChildren();
   }
 
   /**
@@ -2290,31 +2018,6 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
    */
   tableFile(_choice) {
     throw new Error('tableFile() must be implemented by subclass');
-  }
-
-  /** The expanded view's CSV: the result's table file, downloaded. */
-  async _exportModalCSV() {
-    let file;
-    try {
-      file = await this.tableFile();
-    } catch (err) {
-      this._notifications.error(`CSV export failed: ${sayFailure(err)}`, { ...failureDetails(err), category: 'download' });
-      return;
-    }
-    if (file !== null) downloadCSV(file.csv, file.name, this._notifications);
-  }
-
-  /**
-   * Create an expand button for use in result rendering
-   * @returns {HTMLElement} Expand button element
-   */
-  _createExpandButton() {
-    return createExpandButton(() => {
-      this._trackInteractiveTask(
-        this._openExpandedView(),
-        'Expanded analysis view'
-      );
-    });
   }
 
   // ===========================================================================
@@ -2349,10 +2052,10 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
     // The running, cancelled or failed state of the analysis's job.
     this._container.appendChild(this._getJobStatusView().root);
 
-    // The cells the shown result used (a first pass's sample, or all), and
-    // how the open cells were chosen.
-    this._container.appendChild(this._getCellsUsedLine().root);
-    this._container.appendChild(this._getCellChoiceChip());
+    // The shown result's one status line: what it says, the cells it used,
+    // how the open cells were chosen and whether it is stale, the rest behind
+    // its (i).
+    this._container.appendChild(this._getResultLine().root);
 
     // Result container (hidden initially)
     this._resultContainer = document.createElement('div');
@@ -2427,8 +2130,8 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
     // never an option of the analysis.
     this._valuesLine = null;
     if (this._valuesNoteNow() !== null) {
-      this._valuesLine = createStatusLine({ tone: 'muted' });
-      this._valuesLine.root.classList.add('analysis-values-line');
+      this._valuesLine = createDetailedStatusLine({ tip: 'data-mapping-expression-values', label: 'About the values the genes are read in' });
+      this._valuesLine.line.classList.add('analysis-values-line');
       wrapper.appendChild(this._valuesLine.root);
     }
 
@@ -2463,7 +2166,7 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
   }
 
   /**
-   * A run the person started (Run, Stale · Run, Run again): a step once it
+   * A run the person started (Run, Run again): a step once it
    * leaves a result (`_recordPersonChange`).
    * @private
    */
@@ -2546,13 +2249,16 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
   /**
    * The shown result as a table an agent reads: the top `top` rows (per
    * group where the result has groups), with the number of rows in all.
-   * Null without a result.
+   * Null without a result. `withheld`: read while the dataset is set to
+   * names and summaries only, its words name no median target's sum
+   * (`describeValues`).
    * @param {number} top
+   * @param {{withheld?: boolean}} [options]
    * @returns {{columns: string[], rows: Array<Array<string|number|boolean|null>>, total: number}|null}
    */
-  describeResult(top) {
+  describeResult(top, { withheld = false } = {}) {
     if (this._lastResult === null || this._lastResult === undefined) return null;
-    return this._resultTable(this._lastResult, top);
+    return this._resultTable(this._lastResult, top, { withheld });
   }
 
   /**
@@ -2560,8 +2266,11 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
    * implements it.
    * @abstract
    * @protected
+   * @param {unknown} _result
+   * @param {number} _top
+   * @param {{withheld: boolean}} _options
    */
-  _resultTable(_result, _top) {
+  _resultTable(_result, _top, _options) {
     throw new Error(`${this.constructor.name} must implement _resultTable()`);
   }
 
@@ -2792,9 +2501,11 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
     this._clearJobStatus();
     this._showCellsUsed(null);
     this._showCellChoice(null);
+    this._showResultSummary(null);
+    this._showResultStale(null);
     const cleanupTasks = [];
-    if (this._previewPlotSlot != null) {
-      cleanupTasks.push(this._previewPlotSlot.invalidate());
+    if (this._plotPanel.hasPreview) {
+      cleanupTasks.push(this._plotPanel.invalidate('preview'));
     } else if (this._resultContainer) {
       this._resultContainer.innerHTML = '';
     }
@@ -2803,19 +2514,11 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
         '.analysis-actions'
       );
       if (actions) actions.remove();
-      const staleChip = this._resultContainer.querySelector(':scope > .analysis-stale-chip');
-      if (staleChip !== null) staleChip.remove();
       this._resultContainer.classList.remove('analysis-result-stale');
       this._resultContainer.hidden = true;
     }
     this._resultInputs = null;
-    if (this._modal) {
-      const modal = this._modal;
-      const closeTask = closeModal(modal);
-      if (closeTask && typeof closeTask.then === 'function') {
-        cleanupTasks.push(this._trackModalCloseTask(closeTask));
-      }
-    }
+    if (this._modal) cleanupTasks.push(this._plotPanel.closeExpanded());
     this._lastResult = null;
     this._leftOutResult = null;
     this._publishDerivedResultsSafely(null);
@@ -2864,15 +2567,6 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
   }
 
   /**
-   * Whether these options read the cells the view shows ("Visible cells"),
-   * so a filter change is a change of input.
-   * @protected
-   */
-  _scopesByVisibleCells(options) {
-    return options?.cells === 'visible' || options?.within === 'visible';
-  }
-
-  /**
    * The revision of the cells the view shows (`visibleCellsNow`): it moves
    * exactly when the set of visible cells does. A key of what an analysis
    * scoped to them keeps. Null without a view.
@@ -2900,7 +2594,7 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
    * change of its input: its groups are read again and its result is stale.
    */
   onCellVisibilityChanged() {
-    if (!this._scopesByVisibleCells(this._options)) return;
+    if (!readsVisibleCells(this._options)) return;
     if (!this._syncVisibleCells()) return;
     this._refreshOptionsContext();
     this._updateStale();
@@ -2951,7 +2645,7 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
     this._syncOpenCells();
     if (!this._missedInputChange) return;
     this._missedInputChange = false;
-    if (this._scopesByVisibleCells(this._options)) this._syncVisibleCells();
+    if (readsVisibleCells(this._options)) this._syncVisibleCells();
     this._updatePageSelectorCounts();
     this._refreshOptionsContext();
     this._updateStale();
@@ -2979,27 +2673,12 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
 
     this._destroyPromise = Promise.resolve().then(async () => {
       const errors = [];
+      // The panel destroys the preview and closes the expanded view after
+      // every close still running.
       const tasks = [
         ...(this._formDestroyTasks ?? []),
-        ...(this._pendingModalCloseTasks ?? [])
+        this._plotPanel.destroy()
       ];
-      const previewSlot = this._previewPlotSlot;
-      if (previewSlot != null) {
-        try {
-          tasks.push(previewSlot.destroy());
-        } catch (error) {
-          errors.push(error);
-        }
-      }
-
-      const modal = this._modal;
-      if (modal != null) {
-        try {
-          tasks.push(closeModal(modal));
-        } catch (error) {
-          errors.push(error);
-        }
-      }
 
       const outcomes = await Promise.allSettled(tasks);
       errors.push(
@@ -3011,13 +2690,10 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
       this._optionsForm?.destroy();
       this._optionsForm = null;
       this._runRow = null;
-      this._previewPlotSlot = null;
       this._previewPlotHost = null;
-      this._modalPlotSlot = null;
       this._modal = null;
       this._formContainer = null;
       this._resultContainer = null;
-      this._plotContainerId = null;
       this._requestedPlotOptions = null;
 
       try {

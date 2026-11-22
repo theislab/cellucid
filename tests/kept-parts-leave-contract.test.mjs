@@ -1,6 +1,6 @@
 /**
  * What a reader fetched of a remote file is kept as it arrives
- * (`formats/io/kept-parts.js`, a journal: `space.js` `openKeptJournal`),
+ * (`data/kept/kept-parts.js`, a journal: `space.js` `openKeptJournal`),
  * whatever the visit's length: a tab closed at once, a worker ended or a
  * browser that crashes once it is written loses none of it, and a later
  * visit fetches none of it again; nothing waits for the reads to go quiet
@@ -18,7 +18,7 @@ import test from 'node:test';
 import { opfsOnDisk, createLocks } from './helpers/opfs-on-disk.mjs';
 import { createByteReader } from '../assets/js/formats/io/byte-reader.js';
 import { httpByteSource } from '../assets/js/formats/io/byte-source.js';
-import { confirmFileVersion, flushKeptParts, keptPartsOf, withKeptParts } from '../assets/js/formats/io/kept-parts.js';
+import { confirmFileVersion, flushKeptParts, keptPartsOf, withKeptParts } from '../assets/js/data/kept/kept-parts.js';
 import { keptCatalog } from '../assets/js/data/kept/catalog.js';
 import { parseKeptJournal } from '../assets/js/data/anndata/transcode/kept-journal.js';
 import { ResponseClock } from '../assets/js/formats/io/link.js';

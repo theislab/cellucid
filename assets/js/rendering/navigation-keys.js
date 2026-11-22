@@ -104,10 +104,6 @@ export function createHeldKeys() {
       entry.since = null;
       return true;
     },
-    /** Whether one of `codes` is down now. */
-    isDown(codes) {
-      return codes.some(code => keys.get(code)?.since != null);
-    },
     /** Whether a movement key is down now, or was pressed since the last frame. */
     isMovementDown() {
       for (const code of keys.keys()) if (MOVEMENT_KEY_CODES.has(code)) return true;

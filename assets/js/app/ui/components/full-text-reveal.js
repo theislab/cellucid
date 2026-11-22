@@ -12,12 +12,14 @@
  * The attribute's value, when not empty, is the text to show (an element
  * whose shown text is shorter than what it stands for); empty, the
  * element's own text. A second click on the same element, a click elsewhere,
- * Escape, scrolling or resizing closes it.
+ * Escape, a person's scroll or a resize closes it; the sidebar's own scroll to
+ * keep its place (`ui/core/sidebar-anchor.js`) leaves it beside its element.
  *
  * @module ui/components/full-text-reveal
  */
 
 import { computeInfoPopoverPosition } from './info-popovers.js';
+import { scrolledToKeepPlace } from '../core/sidebar-anchor.js';
 
 const SELECTOR = '[data-full-text]';
 
@@ -60,15 +62,20 @@ export function initFullTextReveal({ root }) {
     popover.textContent = fullTextOf(element);
     // Inside an open modal the popover belongs to it (the top layer).
     (element.closest('dialog[open]') ?? root.body).appendChild(popover);
+    owner = element;
+    placeAtOwner();
+  }
+
+  /** The popover beside its element, inside the window. */
+  function placeAtOwner() {
     const position = computeInfoPopoverPosition({
-      triggerRect: element.getBoundingClientRect(),
+      triggerRect: owner.getBoundingClientRect(),
       popoverRect: popover.getBoundingClientRect(),
       viewportWidth: view.innerWidth,
       viewportHeight: view.innerHeight,
     });
     popover.style.left = `${position.left}px`;
     popover.style.top = `${position.top}px`;
-    owner = element;
   }
 
   root.addEventListener('click', event => {
@@ -90,9 +97,12 @@ export function initFullTextReveal({ root }) {
   root.addEventListener('keydown', event => {
     if (event.key === 'Escape' && popover !== null) close();
   }, { signal, capture: true });
-  for (const type of ['scroll', 'resize']) {
-    view.addEventListener(type, () => { if (popover !== null) close(); }, { signal, capture: true, passive: true });
-  }
+  view.addEventListener('scroll', event => {
+    if (popover === null) return;
+    if (event.target instanceof view.Element && scrolledToKeepPlace(event.target)) placeAtOwner();
+    else close();
+  }, { signal, capture: true, passive: true });
+  view.addEventListener('resize', () => { if (popover !== null) close(); }, { signal, capture: true, passive: true });
 
   return {
     destroy() {

@@ -3,7 +3,7 @@
  * action of the catalogue has its implementation (`getActions().provide`
  * by the module that owns the state), every state domain has its owner
  * (`getStateDomains().provide`), and every method of the live DataState and
- * of the live viewer is classified (`app/actions/classification.js`), the
+ * of the live viewer is classified (`tests/helpers/action-classification.mjs`), the
  * same lists the Node contracts read from the sources. An action defined
  * without an implementation, a domain without an owner or a method added
  * without a classification fails here, by name.
@@ -31,7 +31,7 @@ test('once a dataset is open, every action is provided, every domain owned and e
     const { stateFingerprint } = await import('/assets/js/app/state/domains/fingerprint.js');
     const {
       DATA_STATE_METHODS, VIEWER_METHODS, unclassified, staleClassifications,
-    } = await import('/assets/js/app/actions/classification.js');
+    } = await import('/tests/helpers/action-classification.mjs');
     const state = window._cellucidState;
     const prototype = Object.getPrototypeOf(state);
     const stateNames = Object.getOwnPropertyNames(prototype).filter(name => name !== 'constructor' && !name.startsWith('_'));
@@ -55,9 +55,9 @@ test('once a dataset is open, every action is provided, every domain owned and e
   expect(facts.catalogue).toBeGreaterThan(100);
   expect(facts.unprovided, 'actions of the catalogue with no implementation on the page: provide each from the module that owns its state (getActions().provide)').toEqual([]);
   expect(facts.missing, 'state domains with no owner on the page: provide each from the module that owns it (getStateDomains().provide)').toEqual([]);
-  expect(facts.unclassifiedState, 'DataState methods with no classification: add each to DATA_STATE_METHODS (app/actions/classification.js)').toEqual([]);
+  expect(facts.unclassifiedState, 'DataState methods with no classification: add each to DATA_STATE_METHODS (tests/helpers/action-classification.mjs)').toEqual([]);
   expect(facts.staleState, 'classified DataState methods the page does not have: remove them from DATA_STATE_METHODS').toEqual([]);
-  expect(facts.unclassifiedViewer, 'viewer methods with no classification: add each to VIEWER_METHODS (app/actions/classification.js)').toEqual([]);
+  expect(facts.unclassifiedViewer, 'viewer methods with no classification: add each to VIEWER_METHODS (tests/helpers/action-classification.mjs)').toEqual([]);
   expect(facts.staleViewer, 'classified viewer methods the page does not have: remove them from VIEWER_METHODS').toEqual([]);
   expect(facts.viewerCount).toBeGreaterThan(100);
   expect(facts.stable, 'a page at rest has one fingerprint').toBe(true);

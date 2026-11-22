@@ -83,7 +83,7 @@ test('leiden: after neighbors of the same latent it writes a categorical of clus
     assert.deepEqual({ ...made.summary, modularity: null }, { cells: CELLS, clusters: sizes.length, modularity: null, largest: sizes[0], smallest: sizes.at(-1), edgeless: 0 });
     const modularity = modularityOf(graph, column.codes, resolution);
     assert.ok(Math.abs(made.summary.modularity - modularity) < 1e-12, `resolution ${resolution}: the summary says ${made.summary.modularity}, the labels give ${modularity}`);
-    assert.deepEqual(METHOD.diagnostics(made.summary), []);
+    assert.deepEqual(METHOD.notes(made.summary), []);
 
     // Against networkx's Louvain run to convergence on scanpy's graph of the same latent, and against the groups planted.
     const louvain = REFERENCE.louvain[at];
@@ -108,5 +108,5 @@ test('leiden: on a graph handed over, a cell with no edge is in no cluster, and 
   assert.deepEqual(Array.from(column.codes), [0, 0, 0, 1, 1, 1, -1, -1, -1], 'a categorical\'s missing value for a cell in no cluster');
   assert.deepEqual(column.categories, ['0', '1']);
   assert.deepEqual({ ...made.summary, modularity: null }, { cells: 6, clusters: 2, modularity: null, largest: 3, smallest: 3, edgeless: 3 });
-  assert.equal(METHOD.diagnostics(made.summary).length, 1);
+  assert.equal(METHOD.notes(made.summary).length, 1);
 });

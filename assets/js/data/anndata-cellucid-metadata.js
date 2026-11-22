@@ -19,12 +19,13 @@
  * | `gene_sets` | the gene sets a package pulled from the viewer or wrote from an applied history, by name; never read |
  * | `pulled` | what each column a package's pull wrote came from, by column; never read |
  * | `computed` | the computed results a copy of the dataset or a package's apply wrote into it (Save AnnData with this state, `apply_cellucid_session_to_anndata`, `cellucid_apply_session()`), each `{id, method, recipe, keys}`: JSON text; read at opening as which results the file holds and under which keys (a state that names one of them finds it in the file, `app/compute/computed-data.js`), and when a copy is planned; one this viewer cannot read is not used, never refused |
+ * | `analyses` | the analysis results a copy of the dataset or a package's apply wrote into it as scanpy keeps them (a Marker genes result as `uns['rank_genes_groups']`, the next `rank_genes_groups_2`, …), each `{kind, key, provenance}` with the cells it was computed on: JSON text; read when a copy is planned (a key it lists is Cellucid's, written again unchanged or, asked to, replaced); never read at opening |
  * | `totalCounts` | `{field, over}`: the obs field holding each cell's total count (its library size), `over` `'all genes'` (the writer's caller's column, before any gene was selected), `'source panel'` (the writer's caller's column, over every gene of the source's gene panel: more than the file stores, not the whole transcriptome) or `'stored genes'` (the sum of X's rows as written); a MuData's maps each modality to its own record, `field` named as the viewer shows it (`rna:total_counts`) |
  * | `priority` | `{seed, specVersion, nObs, levels}`: the file stores its cells in priority order (`anndata/priority-layout.js`): the subsampling specification's `uniform` rank under `seed`, `specVersion` that specification's version, `nObs` the cell count it was written with, `levels` the ascending prefix sizes `varm['cellucid_prefix_counts']` counts at |
  *
  * Every key is optional, and a file without `uns['cellucid']` opens exactly as
  * any AnnData file does. The packages keep their own records under
- * `history_applied`, `gene_sets`, `pulled` and `computed` on the AnnData a
+ * `history_applied`, `gene_sets`, `pulled`, `computed` and `analyses` on the AnnData a
  * person works with, so that object opens again in the viewer as it is
  * (`show_anndata(adata)` after a pull or an apply). A key that is present must be exactly right, and a key
  * not in the table refuses the file, so a misspelt default never passes
@@ -49,7 +50,7 @@ export const CELLUCID_UNS_SCHEMA = 1;
 /** The keys `uns['cellucid']` may hold (a copy's changes are checked against them, `anndata/write/copy.js`). */
 export const CELLUCID_UNS_KEYS = Object.freeze([
   'schema', 'id', 'name', 'description', 'citation', 'source', 'defaults', 'outlierQuantiles', 'totalCounts', 'priority',
-  'history_applied', 'gene_sets', 'pulled', 'computed',
+  'history_applied', 'gene_sets', 'pulled', 'computed', 'analyses',
 ]);
 const TOTAL_COUNTS_KEYS = Object.freeze(['field', 'over']);
 /**
@@ -57,7 +58,7 @@ const TOTAL_COUNTS_KEYS = Object.freeze(['field', 'over']);
  * measured (`all genes`), every gene of the source's gene panel, more than the file stores but not
  * the whole transcriptome (`source panel`), or the genes the file stores (`stored genes`).
  */
-export const TOTAL_COUNTS_OVER = Object.freeze(['all genes', 'source panel', 'stored genes']);
+const TOTAL_COUNTS_OVER = Object.freeze(['all genes', 'source panel', 'stored genes']);
 const OUTLIER_KEYS = Object.freeze(['latentKey', 'minPoints', 'fields']);
 const CITATION_KEYS = Object.freeze(['text', 'url']);
 

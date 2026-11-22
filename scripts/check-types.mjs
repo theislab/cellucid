@@ -8,7 +8,8 @@
  * - it is a syntax error, or
  * - its code is in `DEFECT_FAMILIES`: a diagnostic that means a defect, or a
  *   JSDoc that says something untrue, whatever the typing style of the file, or
- * - its file is in a folder of `FULLY_CHECKED`, where every diagnostic fails.
+ * - its file is in a folder of `FULLY_CHECKED`, or is a module it names,
+ *   where every diagnostic fails.
  *
  * Every other diagnostic is typing style in a folder that is not yet fully
  * checked: counted in the last line, and not a failure. There is no baseline
@@ -105,9 +106,11 @@ const DEFECT_FAMILIES = [
 const DEFECT_ADVICE = new Map(DEFECT_FAMILIES.flatMap(family => family.codes.map(code => [code, family.advice])));
 
 /**
- * Folders in which every diagnostic fails the check. New code starts in one;
- * an existing folder joins when it is clean (`--folder <path>` lists what is
- * left). Paths under `assets/js`, each covering its subtree.
+ * Folders, and modules, in which every diagnostic fails the check. New code
+ * starts in one; an existing folder joins when it is clean (`--folder <path>`
+ * lists what is left), and so does a module whose folder is not clean yet
+ * (`--all`). Paths under `assets/js`: a folder covers its subtree, a module
+ * (a path ending in `.js`) itself.
  */
 export const FULLY_CHECKED = Object.freeze([
   'app/actions/definitions',
@@ -115,8 +118,10 @@ export const FULLY_CHECKED = Object.freeze([
   'app/agent/providers',
   'app/compute',
   'app/dataset',
+  'app/exports/figure',
   'app/jobs',
   'app/notification-center',
+  'app/notification-center.js',
   'app/registries/user-defined-fields',
   'app/session/codecs',
   'app/state/actions',
@@ -130,12 +135,16 @@ export const FULLY_CHECKED = Object.freeze([
   'numerics',
   'rendering/overlays/shared',
   'rendering/shaders',
+  'utils/notices.js',
+  'words',
   'workers',
 ]);
 
 const SYNTAX_ADVICE = 'A syntax error: the file does not parse as JavaScript.';
 
 const underFolder = (file, folder) => file.startsWith(`${folder}/`);
+/** Whether `file` is covered by an entry of `FULLY_CHECKED`: a folder's subtree, or the module it names. */
+const coveredBy = (file, entry) => (entry.endsWith('.js') ? file === entry : underFolder(file, entry));
 
 function compilerOptionsOf(repositoryRoot) {
   const configPath = `${repositoryRoot}/tsconfig.json`;
@@ -154,7 +163,7 @@ function compilerOptionsOf(repositoryRoot) {
  * @param {object} [request]
  * @param {string[]|null} [request.files] - Root files, absolute; the files `tsconfig.json` includes when null.
  * @param {string} [request.sourceFolder] - The folder, from the repository's root, the fully checked folders are under.
- * @param {readonly string[]} [request.fullyChecked] - Folders under `sourceFolder` where every diagnostic fails.
+ * @param {readonly string[]} [request.fullyChecked] - Folders and modules under `sourceFolder` where every diagnostic fails.
  * @param {string|null} [request.buildInfoFile] - Where the compiler keeps what it learnt, for a faster next run.
  * @returns {{failures: object[], others: object[], fileCount: number, folderCount: number, seconds: number}}
  *   Each diagnostic: `{file, line, column, code, message, sourceLine, reason, fails}`.
@@ -182,13 +191,13 @@ export function checkTypes({
     .map(source => relative(posix(source.fileName)))
     .filter(file => file && underFolder(file, sourceFolder) && file.endsWith('.js'));
 
-  // A folder that names no file would be a check that checks nothing.
-  for (const folder of fullyChecked) {
-    if (!checkedFiles.some(file => underFolder(file, `${sourceFolder}/${folder}`))) {
-      throw new Error(`FULLY_CHECKED names ${sourceFolder}/${folder}, which holds no checked .js file.`);
+  // An entry that names no file would be a check that checks nothing.
+  for (const entry of fullyChecked) {
+    if (!checkedFiles.some(file => coveredBy(file, `${sourceFolder}/${entry}`))) {
+      throw new Error(`FULLY_CHECKED names ${sourceFolder}/${entry}, which holds no checked .js file.`);
     }
   }
-  const fullFolderOf = file => fullyChecked.find(folder => underFolder(file, `${sourceFolder}/${folder}`)) ?? null;
+  const fullFolderOf = file => fullyChecked.find(entry => coveredBy(file, `${sourceFolder}/${entry}`)) ?? null;
 
   const global = [...program.getOptionsDiagnostics(), ...program.getGlobalDiagnostics()];
   if (global.length > 0) {
@@ -284,7 +293,7 @@ function main(argv) {
       + 'they do not fail the check.');
     process.exitCode = 1;
   } else {
-    console.log(`Type check: clean. ${result.fileCount} files, ${result.folderCount} folders fully checked (${time}).`);
+    console.log(`Type check: clean. ${result.fileCount} files, ${result.folderCount} folders and modules fully checked (${time}).`);
   }
 }
 

@@ -18,7 +18,7 @@
  */
 
 import { firstNonBinaryByte } from '../../../rendering/alpha-visibility.js';
-import { fillNeutralGray } from '../core/constants.js';
+import { fillNeutralGray } from '../../../rendering/neutral-gray.js';
 
 /** Colors arrays handed to a snapshot view; never written again. */
 const SNAPSHOT_PUBLISHED_COLORS = new WeakSet();

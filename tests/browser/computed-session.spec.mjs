@@ -5,8 +5,9 @@
  * actions, on a file a person picked:
  *
  * - the Share dialog asks about intermediates only when the branches chosen
- *   hold one, and its choices decide what the file carries: the results a
- *   person asked for follow Results, a neighbor graph follows Intermediates;
+ *   hold one, What's inside names them by their methods on one line, and its
+ *   choices decide what the file carries: the results a person asked for
+ *   follow Results, a neighbor graph follows Intermediates;
  * - a file with every value opens in another browser with the clusters
  *   listed and the view colored by them as the sender left it, cell for
  *   cell, and nothing is computed there;
@@ -25,6 +26,12 @@
  * it again, so it is in the file with its values even when the dialog says
  * Results are computed on open, and the other browser shows the values that
  * were pushed.
+ *
+ * And a MuData file a person picked: results computed from a modality's own
+ * embedding (`rna:X_umap`, as the cells are shown it) are listed beside the
+ * modality's own columns (`rna:leiden`), color a view, and travel the same
+ * way to a browser that computed none of them; so does QC metrics of the
+ * RNA's counts, a column of the modality (`rna:total_counts`).
  */
 
 import { readFile } from 'node:fs/promises';
@@ -38,12 +45,15 @@ import { chooseFiles } from './helpers/file-input.mjs';
 import { openCollapsedPanels, openSessionSectionsOnLoad } from './helpers/panels.mjs';
 import { workersKeepFiles } from './helpers/origin-storage.mjs';
 import { waitForPageAtRest, whenActionsDone } from './helpers/dataset-ready.mjs';
+import { waitForHistory } from './helpers/state-history.mjs';
 import { installComputed } from './helpers/computed.mjs';
 import { sessionManifest } from './helpers/session-files.mjs';
 import { clickLoadSession } from './helpers/session-buttons.mjs';
+import { removeUnpacked, unpackedCorpus } from './helpers/formats-corpus.mjs';
+import { lookAt } from './helpers/walk.mjs';
 
 // A file a person picks (300 cells): the same file is opened in both browsers.
-const FIXTURE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'data-mapping-full.h5ad');
+const FIXTURE = Object.freeze({ file: path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'data-mapping-full.h5ad'), name: 'data-mapping-full', cells: 300 });
 const START_URL = `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=computed-session`;
 
 function collectBrowserErrors(page) {
@@ -55,18 +65,16 @@ function collectBrowserErrors(page) {
   return errors;
 }
 
-async function openApp(page) {
+/** The page opened on the sample, then the file `dataset` picked (its path, its name, its cells), its history recording. */
+async function openApp(page, dataset = FIXTURE) {
   await openSessionSectionsOnLoad(page);
   await page.goto(START_URL, { waitUntil: 'domcontentloaded' });
   await dismissWelcome(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
   await openCollapsedPanels(page);
-  await chooseFiles(page.locator('#user-data-file-input'), FIXTURE);
-  await expect.poll(() => page.evaluate(() => window._cellucidState.pointCount)).toBe(300);
-  await page.waitForFunction(() => {
-    const history = window._cellucidHistories?.current();
-    return history?.dataset?.name === 'data-mapping-full' && history.active != null;
-  });
+  await chooseFiles(page.locator('#user-data-file-input'), dataset.file);
+  await expect.poll(() => page.evaluate(() => window._cellucidState.pointCount)).toBe(dataset.cells);
+  await waitForHistory(page, { dataset: dataset.name });
   await whenActionsDone(page);
   await waitForPageAtRest(page);
   await installComputed(page);
@@ -77,6 +85,7 @@ const settled = async page => {
   await waitForPageAtRest(page);
 };
 const categoricalOptions = page => page.locator('#categorical-field option').allTextContents();
+const continuousOptions = page => page.locator('#continuous-field option').allTextContents();
 const choice = (page, name, label) => page.locator(`[data-share-choice="${name}"]`).getByRole('button', { name: label, exact: true });
 
 /** Share… with the dialog's choices changed by `choose`, then Save file: the file's bytes. */
@@ -138,11 +147,11 @@ async function shownOf(page) {
  * Another browser: the same dataset opened where nothing was computed, then
  * the file loaded. Returns what that page shows.
  */
-async function openedElsewhere(browser, bytes, name, key) {
+async function openedElsewhere(browser, bytes, name, key, dataset = FIXTURE) {
   const context = await browser.newContext();
   const page = await context.newPage();
   const errors = collectBrowserErrors(page);
-  await openApp(page);
+  await openApp(page, dataset);
   expect(await categoricalOptions(page)).not.toContain(key);
   await countComputations(page);
   const chooserPromise = page.waitForEvent('filechooser');
@@ -157,11 +166,24 @@ async function openedElsewhere(browser, bytes, name, key) {
   await settled(page);
   const shown = await shownOf(page);
   const listed = await categoricalOptions(page);
+  const numbers = await continuousOptions(page);
   await closeContextWithApplicationRetirement(context);
-  return { ...shown, listed, errors };
+  return { ...shown, listed, numbers, errors };
 }
 
-test('what Compute made travels in a session file: with its values nothing is computed in the other browser; as its recipe it is listed and computed again when first needed', async ({ page, browser }) => {
+/** What's inside, opened: its Intermediates line, held to one line and pictured (`walk.mjs`). */
+async function intermediatesInside(page, testInfo, name) {
+  const inside = page.locator('#history-share-inside');
+  if (await inside.isHidden()) await page.locator('#history-share-inside-btn').click();
+  await expect(inside).toBeVisible();
+  await lookAt(page, testInfo, name, {
+    subject: '#history-share-dialog', part: '#history-share-inside', box: '#history-share-dialog',
+    oneLine: '#history-share-inside tr[data-row="Intermediates"] > td',
+  });
+  return inside.locator('tr[data-row="Intermediates"] > td').textContent();
+}
+
+test('what Compute made travels in a session file: with its values nothing is computed in the other browser; as its recipe it is listed and computed again when first needed', async ({ page, browser }, testInfo) => {
   test.setTimeout(300_000);
   const errors = collectBrowserErrors(page);
   await openApp(page);
@@ -189,6 +211,10 @@ test('what Compute made travels in a session file: with its values nothing is co
   const withResults = await saveFile(page, async () => {
     await expect(page.locator('#history-share-intermediates-row')).toBeVisible();
     await expect(choice(page, 'intermediates', 'Compute on open')).toHaveAttribute('aria-pressed', 'true');
+    expect(await intermediatesInside(page, testInfo, 'share-intermediates-recipe')).toBe('1 (neighbors), computed again when first needed');
+    await choice(page, 'intermediates', 'Include').click();
+    expect(await intermediatesInside(page, testInfo, 'share-intermediates-values')).toBe('1 (neighbors), with their values');
+    await choice(page, 'intermediates', 'Compute on open').click();
   });
   // A file says its intermediates only when they are included.
   expect((await sessionManifest(withResults)).scope).toMatchObject({ content: 'history', results: 'include' });
@@ -273,6 +299,62 @@ test('an embedding a notebook pushed is in the file with its values whatever the
   expect(held.values).toEqual(pushed.values);
   expect(otherErrors).toEqual([]);
   await closeContextWithApplicationRetirement(context);
+});
+
+test('on a MuData a person picked, results computed from a modality\'s own embedding are listed beside the modality\'s columns, color a view, and travel in a session to a browser that computed none of them', async ({ page, browser }) => {
+  test.setTimeout(240_000);
+  const made = [];
+  try {
+    const dataset = { file: await unpackedCorpus('mudata', 'mudata-0.4.1', 'citeseq-subset.h5mu', made), name: 'citeseq-subset', cells: 44 };
+    const errors = collectBrowserErrors(page);
+    await openApp(page, dataset);
+    // The modality's own columns and embedding, as the cells are shown them.
+    expect(await categoricalOptions(page)).toContain('rna:leiden');
+    // A graph from the RNA's own UMAP, named as the cells are shown it, and clusters and a UMAP from that graph.
+    const neighbors = await act(page, 'compute.neighbors', { use_rep: 'rna:X_umap', n_neighbors: 10 });
+    const graph = neighbors.arrays.find(array => array.slot === 'obsp' && array.key.includes('connectivities')).key;
+    const leiden = await act(page, 'compute.leiden', { graph });
+    const key = leiden.arrays.find(array => array.slot === 'obs').key;
+    await act(page, 'compute.umap', { graph, maxiter: 30 });
+    await settled(page);
+    // QC metrics of the mapped modality's counts: a column of the RNA's own, shown on the cells under its name, colors a view.
+    const qc = await act(page, 'compute.qc-metrics', {});
+    const totals = qc.arrays.find(array => array.slot === 'obs' && /^total_counts(_\d+)?$/.test(array.key));
+    expect(totals.modality).toBe('rna');
+    const totalsShown = `rna:${totals.key}`;
+    await settled(page);
+    await expect.poll(() => continuousOptions(page)).toContain(totalsShown);
+    await page.locator('#continuous-field').selectOption({ label: totalsShown });
+    await settled(page);
+    await page.waitForFunction(name => {
+      const field = window._cellucidState.getActiveField();
+      return field?.key === name && field.values?.length === window._cellucidState.pointCount;
+    }, totalsShown);
+    // Listed beside the modality's own clusters, each under its own name.
+    await expect.poll(() => categoricalOptions(page)).toEqual(expect.arrayContaining(['rna:leiden', key]));
+    await page.locator('#categorical-field').selectOption({ label: key });
+    await settled(page);
+    await countComputations(page);
+    const here = await shownOf(page);
+    expect(here.key).toBe(key);
+    expect(here.states).toEqual({ leiden: 'ready', neighbors: 'ready', umap: 'ready', 'qc-metrics': 'ready' });
+    expect(here.clusters.filter(cluster => cluster !== undefined && cluster !== null)).toHaveLength(dataset.cells);
+
+    // Every value in the file: shown at once in a browser that computed none of it, cell for cell.
+    const withAll = await saveFile(page, () => choice(page, 'intermediates', 'Include').click());
+    expect(await carried(withAll)).toEqual({ final: [true], intermediate: [true], results: 4 });
+    expect(errors).toEqual([]);
+    const all = await openedElsewhere(browser, withAll, 'mudata.cellucid-session', key, dataset);
+    expect(all.listed).toEqual(expect.arrayContaining(['rna:leiden', key]));
+    expect(all.numbers).toContain(totalsShown);
+    expect(all.clusters).toEqual(here.clusters);
+    expect(all.presented).toEqual(here.presented);
+    expect(all.states).toEqual({ leiden: 'ready', neighbors: 'ready', umap: 'ready', 'qc-metrics': 'ready' });
+    expect(all.finished).toBe(0);
+    expect(all.errors).toEqual([]);
+  } finally {
+    await removeUnpacked(made);
+  }
 });
 
 test.describe('in a window whose storage lasts', () => {

@@ -1,28 +1,10 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 
 import {
   buildOverlayContext,
 } from '../assets/js/rendering/overlays/overlay-context.js';
-
-const viewerSource = await readFile(
-  new URL('../assets/js/rendering/viewer.js', import.meta.url),
-  'utf8',
-);
-
-function snapshotUpdateSource() {
-  const start = viewerSource.indexOf(
-    '    updateSnapshotAttributes(id, attrs) {',
-  );
-  const end = viewerSource.indexOf(
-    '\n    removeSnapshotView(id) {',
-    start,
-  );
-  assert.ok(start >= 0);
-  assert.ok(end > start);
-  return viewerSource.slice(start, end);
-}
+import { viewerInNode } from './helpers/viewer-in-node.mjs';
 
 function createRenderParams(useAlphaTexture = false) {
   const matrix = new Float32Array(16);
@@ -83,43 +65,66 @@ function createContextOptions({
   };
 }
 
-test('snapshot attribute publication uses the narrowest renderer transaction for candidate and rollback', () => {
-  const source = snapshotUpdateSource();
+test('a kept view\'s colors and visibility go to the GPU by the narrowest write, and a failed one leaves the view as it was', async t => {
+  const harness = await viewerInNode(t);
+  const { viewer, context, gl } = harness;
+  const cells = 500;
+  harness.publishCells(cells, 3);
+  const kept = harness.keepView();
+  viewer.setViewLayout('grid', 'live');
+  viewer.start();
+  for (let frame = 0; frame < 3; frame++) {
+    harness.frame();
+    await harness.tasks();
+  }
+  /** The GPU writes one update makes. */
+  const writes = attributes => {
+    const from = context.calls.length;
+    viewer.updateSnapshotAttributes(kept, attributes);
+    return context.calls.slice(from).map(([name]) => name)
+      .filter(name => /^(bufferData|bufferSubData|tex(Storage|Image|SubImage)[23]D)$/.test(name));
+  };
+  // Colors alone: one buffer write. Visibility alone: one texture write, and
+  // none when no byte moved. Both: the view's buffer whole.
+  assert.deepEqual(writes({ colors: new Uint8Array(cells * 4).fill(9) }), ['bufferSubData']);
+  const hidden = new Uint8Array(cells).fill(1);
+  hidden[3] = 0;
+  assert.deepEqual(writes({ transparency: hidden }), ['texSubImage3D']);
+  assert.deepEqual(writes({ transparency: Uint8Array.from(hidden) }), []);
+  assert.deepEqual(writes({ colors: new Uint8Array(cells * 4).fill(7), transparency: new Uint8Array(cells).fill(1) }).sort(),
+    ['bufferData', 'bufferSubData', 'texStorage3D', 'texSubImage3D'].sort());
 
-  assert.match(
-    source,
-    /if\s*\(\s*colorsChanged\s*&&\s*transparencyChanged\s*\)\s*\{[\s\S]*?updateSnapshotBuffer\(/,
-  );
-  assert.match(
-    source,
-    /if\s*\(\s*colorsChanged\s*\)\s*\{[\s\S]*?updateSnapshotColors\(\s*exactId,\s*colors\s*\)/,
-  );
-  // An alpha-only publication reports whether a byte moved.
-  assert.match(
-    source,
-    /return hpRenderer\.updateSnapshotAlphas\(\s*exactId,\s*transparency\s*\)/,
-  );
-  assert.match(source, /if \(visibilityMoved\) \{\n\s*highlightTools\.handleTransparencyChange\(exactId\);/);
-  // The renderer keeps the accepted transparency by reference, so once the
-  // view's own owner holds the accepted bytes it is handed back to it: the
-  // caller's array is application state, rewritten in place.
-  assert.match(
-    source,
-    /if \(transparencyChanged\) \{\s*snap\.transparency\.set\(nextTransparency\);\s*hpRenderer\._adoptSnapshotAlphasOwner\(exactId, snap\.transparency\);\s*\}/,
-  );
-  assert.equal(
-    source.match(/publishSnapshotPointAttributes\(/g)?.length,
-    2,
-    'the exact dispatcher must serve candidate publication and restoration',
-  );
-  assert.match(
-    source,
-    /publishSnapshotPointAttributes\(\s*nextColors,\s*nextTransparency\s*\)/,
-  );
-  assert.match(
-    source,
-    /publishSnapshotPointAttributes\(\s*snap\.colors,\s*snap\.transparency\s*\)/,
-  );
+  // The caller's array is application state, rewritten in place: the view
+  // keeps the bytes it accepted.
+  writes({ transparency: hidden });
+  hidden.fill(0);
+  assert.equal(viewer.getViewTransparency(kept)[3], 0);
+  assert.equal(viewer.getViewTransparency(kept)[4], 1);
+  assert.deepEqual(writes({ transparency: Uint8Array.from(viewer.getViewTransparency(kept)) }), [], 'the renderer holds the same bytes');
+
+  // A write the GPU refuses once fails the update; the accepted bytes are
+  // written back, and the view keeps what it showed.
+  const upload = gl.texSubImage3D;
+  let refuse = true;
+  const uploads = [];
+  gl.texSubImage3D = function (...args) {
+    if (refuse) {
+      refuse = false;
+      throw new Error('the GPU refused the upload');
+    }
+    uploads.push(Uint8Array.from(args[10]));
+    return upload.apply(this, args);
+  };
+  try {
+    assert.throws(() => viewer.updateSnapshotAttributes(kept, { transparency: new Uint8Array(cells).fill(0) }), /refused the upload/);
+  } finally {
+    gl.texSubImage3D = upload;
+  }
+  assert.equal(uploads.length, 1, 'the accepted bytes are written back');
+  assert.equal(uploads[0][3], 0, 'the cell hidden before is hidden');
+  assert.notEqual(uploads[0][4], 0, 'and its neighbor shown');
+  assert.equal(viewer.getViewTransparency(kept)[4], 1, 'the accepted visibility stands');
+  assert.deepEqual(writes({ transparency: new Uint8Array(cells).fill(0) }), ['texSubImage3D'], 'and the next update is taken');
 });
 
 test('the overlay context carries no point-alpha owner (overlays keep their own visibility)', () => {

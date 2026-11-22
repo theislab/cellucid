@@ -25,7 +25,8 @@ import { cellTablesBySet, matrixMarketFileSets, prefixesOf } from '../assets/js/
 import geo, { geoDatasets, geoSupplementaryUrl, parseGeoFileList } from '../assets/js/data/sources/providers/geo.js';
 import { getProviderRegistry } from '../assets/js/data/sources/registry.js';
 import { openDatasetStore } from '../assets/js/data/anndata/open.js';
-import { decompressed, readInOrder, readRFile } from '../assets/js/formats/rds/index.js';
+import { readRFile } from '../assets/js/formats/rds/index.js';
+import { decompressed, readInOrder } from '../assets/js/formats/rds/stream.js';
 import { createByteReader } from '../assets/js/formats/io/byte-reader.js';
 import { bytesByteSource } from '../assets/js/formats/io/byte-source.js';
 import { openZipArchive } from '../assets/js/formats/zip/index.js';

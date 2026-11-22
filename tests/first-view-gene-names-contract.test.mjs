@@ -8,7 +8,9 @@
  * the gene list is read -- the var index of the shown matrix, and nothing
  * else (a CELLxGENE-shaped file: Ensembl ids in the index, symbols in
  * `var['feature_name']`, which is read only when Data mapping chooses it) --
- * and the pending state ends.
+ * and the pending state ends. A change of the gene list resets what the
+ * analyses computed from it; a change of the highly variable genes alone
+ * does not.
  */
 import './helpers/anndata-reader-in-process.mjs';
 import assert from 'node:assert/strict';
@@ -18,13 +20,14 @@ import test from 'node:test';
 import { DataState } from '../assets/js/app/state/core/data-state.js';
 import { createMappingLayoutProvider } from '../assets/js/app/state/managers/mapping-manager.js';
 import { AnnDataFileSource } from '../assets/js/data/anndata-file-source.js';
-import { loadDatasetGeneration, loadMappingCandidates } from '../assets/js/data/data-loaders.js';
+import { createVarFieldLoader, loadDatasetGeneration, loadMappingCandidates, varLoaderMappingOf } from '../assets/js/data/data-loaders.js';
 import { getDataSourceManager } from '../assets/js/data/data-source-manager.js';
 import { DimensionManager } from '../assets/js/data/dimension-manager.js';
 import { MAPPING_CANDIDATES_ROUTE, resolveAnnDataMapping } from '../assets/js/data/dataset-mapping.js';
 import { getReadActivityLog } from '../assets/js/data/read-activity-log.js';
 import { recordReadActivities } from './helpers/read-activities.mjs';
 import { beginCellsChange, cellWorkRunning, cellWorkSettled } from '../assets/js/data/open-cells-work.js';
+import { settle } from './helpers/virtual-time.mjs';
 
 const FIXTURES = new URL('./fixtures/gene-read/', import.meta.url);
 const EXPECTED = JSON.parse(readFileSync(new URL('cellxgene-shaped.expected.json', FIXTURES), 'utf8'));
@@ -80,12 +83,20 @@ function publish({ generation, candidates, mapping }) {
     },
   });
   state.pointCount = generation.identity.stats.n_cells;
+  // The obs table and the color buffers as published, no field read: what a view's coloring is put back over.
+  const cells = generation.identity.stats.n_cells;
+  state.obsData = { fields: [] };
+  state.colorsArray = new Uint8Array(cells * 4);
+  state.categoryTransparency = new Uint8Array(cells).fill(1);
+  state.cellVisibilityMask = new Uint8Array(cells).fill(1);
   const dimensionManager = new DimensionManager({ baseUrl: BASE });
   dimensionManager.initFromMetadata(generation.identity.embeddings);
   dimensionManager.setLayoutProvider(createMappingLayoutProvider(candidates));
   dimensionManager.publishCellCount(generation.identity.stats.n_cells);
   state.setDimensionManager(dimensionManager);
   state.initVarData({ fields: [] });
+  // The genes' loader as the app publishes it (`app/dataset/publication.js`): no gene name read.
+  state.setVarFieldLoader(createVarFieldLoader(`${BASE}var`, { pointCount: cells, mapping: varLoaderMappingOf(mapping) }));
   state.beginGeneListing(generation.identity.stats.n_genes > 0);
   state._resetViewContexts();
   state.publishDatasetMapping({ mapping, candidates, origin: 'default' });
@@ -94,13 +105,14 @@ function publish({ generation, candidates, mapping }) {
     createVectorFieldManager: () => { throw new Error('not exercised'); },
     getConnectivityGraph: () => ({ summary: null, url: null, edges: null }),
     replaceConnectivityGraph: () => { throw new Error('not exercised'); },
-    resetGeneAnalysis: () => {},
+    resetGeneAnalysis: () => { analysisResets += 1; },
   });
+  let analysisResets = 0;
   const events = [];
   for (const name of ['mapping:changed', 'genes:listed', 'mapping:choices-changed']) {
     state.on(name, payload => events.push([name, payload]));
   }
-  return { state, events };
+  return { state, events, analysisResets: () => analysisResets };
 }
 
 test('the first view reads no gene name: opening, the identity and the generation', async t => {
@@ -156,6 +168,58 @@ test('choosing a var column as gene names in Data mapping names the genes by it,
   assert.deepEqual(opened.fields.map(field => field.key), EXPECTED.symbols);
 });
 
+test('the analyses are reset when the genes change; a change of the highly variable genes alone keeps the gene list, its values and the var axis, and its loader marks the new column', async t => {
+  await openActive(t);
+  const { state, analysisResets } = publish(await stageFirstView());
+  await state.listPublishedGenes();
+  // What a listener reads when told: the gene loader of the column marked now.
+  const marked = [];
+  state.on('highly-variable:changed', () => marked.push(state.varFieldLoader));
+  const axisChanges = [];
+  state.on('var-axis:changed', payload => axisChanges.push(payload));
+  const genes = state.varData.fields.map(field => field.key);
+  const listed = { varData: state.varData, generation: state.getVarAxisGeneration(), reads: nameReads().length, loader: state.varFieldLoader };
+  // A boolean var column chosen as the highly variable genes, as a computed gene selection is when it lands: the
+  // same genes with the same values, so nothing the analyses computed is of another gene list. They are told
+  // which genes are marked now.
+  assert.equal(state.getDataMapping().highlyVariable, null);
+  assert.equal(await listed.loader.highlyVariableGenes(), null);
+  assert.equal(await state.applyDataMapping({ ...state.getDataMapping(), highlyVariable: 'feature_is_filtered' }, { origin: 'user' }), true);
+  assert.equal(analysisResets(), 0);
+  assert.equal(state.getDataMapping().highlyVariable, 'feature_is_filtered');
+  assert.deepEqual(marked, [state.varFieldLoader]);
+  // The gene list shown is kept: not read again, not published anew, its views and values as they were.
+  assert.equal(nameReads().length, listed.reads, 'no gene list is read');
+  assert.equal(state.varData, listed.varData);
+  assert.equal(state.getVarAxisGeneration(), listed.generation);
+  assert.deepEqual(axisChanges, []);
+  assert.deepEqual(state.varData.fields.map(field => field.key), genes);
+  // Its loader is made anew for the column: it marks the genes the column marks, the earlier one none.
+  assert.notEqual(state.varFieldLoader, listed.loader);
+  const flags = await state.varFieldLoader.highlyVariableGenes();
+  assert.ok(Array.isArray(flags) && flags.every(gene => genes.includes(gene)), 'the genes the column marks, named on the gene list');
+  // A change stopped as it is published is put back, and the analyses are told the earlier genes are marked again.
+  const before = state.getDataMapping();
+  const loaderBefore = state.varFieldLoader;
+  const stop = new AbortController();
+  const stopOnce = () => { state.off('highly-variable:changed', stopOnce); stop.abort(); };
+  state.on('highly-variable:changed', stopOnce);
+  await assert.rejects(state.applyDataMapping({ ...before, highlyVariable: null }, { origin: 'user', signal: stop.signal }), { name: 'AbortError' });
+  assert.equal(state.getDataMapping(), before);
+  assert.equal(state.varFieldLoader, loaderBefore);
+  assert.equal(marked.at(-1), loaderBefore);
+  assert.equal(analysisResets(), 0);
+  assert.equal(state.varData, listed.varData);
+  assert.deepEqual(axisChanges, []);
+  // Other gene names are another gene list: it is read and published, and what was computed from the earlier one
+  // is let go.
+  assert.equal(await state.applyDataMapping({ ...state.getDataMapping(), geneNames: 'column:feature_name' }, { origin: 'user' }), true);
+  assert.equal(analysisResets(), 1);
+  assert.ok(nameReads().length > listed.reads, 'the gene list of the other names is read');
+  assert.equal(state.getVarAxisGeneration(), listed.generation + 1);
+  assert.deepEqual(state.varData.fields.map(field => field.key), EXPECTED.symbols);
+});
+
 test('a mapping change waits for the gene list, then applies', async t => {
   await openActive(t);
   const { state } = publish(await stageFirstView());
@@ -175,7 +239,8 @@ test('a data-mapping change waits for a change of the open cells under way, and 
   // A progressive opening growing: the change reads nothing until it ends.
   const end = beginCellsChange();
   const applied = state.applyDataMapping(next, { origin: 'user' });
-  await new Promise(resolve => setTimeout(resolve, 20));
+  // Idle: whatever the change could read without waiting has been read.
+  await settle();
   assert.deepEqual(nameReads(), ['gene names of var'], 'nothing is read while the open cells change');
   assert.equal(state.getDataMapping().geneNames, 'index');
   end();

@@ -18,7 +18,7 @@
  * aspect (or the framing crop's) and the view fills it: never letterboxed.
  * The Figure Export panel's figure fills a width: payload.width is the
  * figure's width in figure pixels (1/96 inch, from the panel's millimetres,
- * `utils/figure-size.js`) and payload.height is null; the figure is exactly
+ * `app/exports/figure/figure-size.js`) and payload.height is null; the figure is exactly
  * that wide at its own height (`fillSingleViewWidth`, `fillGridWidth`).
  * A picture of a view gives a box instead (payload.height a number): for a
  * single view the PLOT's bounding box, the plot the largest rectangle of the

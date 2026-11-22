@@ -13,10 +13,21 @@
  * - Offset 0 is no buffer's (a kernel in C reads it as a null pointer): the
  *   arena's first page is left unused. Every buffer starts at a multiple of
  *   16 bytes. A buffer laid `over` another starts where that one starts.
- * - **Scratch** is one a worker. A WebAssembly program's scratch lies in the
- *   arena, where its kernels can point at it: one slot a worker of a gang on
- *   shared memory, one slot in each worker's own arena otherwise. A
- *   JavaScript program's scratch is typed arrays each worker makes itself.
+ * - **A stream's parts** (`role: 'stream'`) lie once a slot: slot `s` of a
+ *   part at its offset plus `s` times its size (each slot 16-byte aligned),
+ *   for the step only. They are not cleared (the reader fills them), and no
+ *   unit writes them but one of a phase that overwrites a part in place
+ *   (`../program.js` `Phase.overwrites`), in the slot its call reads. A step
+ *   whose streams its members hold themselves (on handed-over buffers each
+ *   holds its share of a block outside its arena: `share.js`) lays out none
+ *   of them.
+ * - **Scratch** is one a worker, made only where a unit of a phase that
+ *   names it runs (`scratch.js`). A WebAssembly program's scratch lies in
+ *   the arena, where its kernels can point at it: on shared memory slot `m`
+ *   is member `m`'s, and a buffer lies in the first slots, one for each
+ *   member that can run a unit that uses it (`scratch.js` `scratchSlotsOf`);
+ *   one slot in each worker's own arena otherwise. A JavaScript program's
+ *   scratch is typed arrays each worker makes itself.
  * - **What a step starts from.** Its state, its outputs and its scratch are
  *   zero when it starts; in an arena an earlier step wrote, the step's
  *   `zero` ranges are cleared first.
@@ -28,13 +39,16 @@
  * buffer of a WebAssembly memory when a step's units call the WebAssembly
  * kernels. A memory is 32-bit while the arena fits one (`MEMORY32_BYTES`);
  * past that it is 64-bit, the kernels are their 64-bit build, and a pointer
- * (`c.at`) is a BigInt.
+ * (`c.at`) is a BigInt. A JavaScript program's arena larger than the engine
+ * grants one buffer is made in a WebAssembly memory as well, which a typed
+ * array views whole (`utils/large-arrays.js`).
  *
  * @module numerics/engine/layout
  */
 
-import { formatCountOf } from '../../utils/format-units.js';
-import { makeMemory } from '../../utils/large-arrays.js';
+import { formatBytes, formatCountOf } from '../../utils/format-units.js';
+import { FoldTile, SCATTERED, foldTileOf, tilesOf } from '../program.js';
+import { makeMemory, wideMemoryAvailable } from '../../utils/large-arrays.js';
 
 /** Bytes of one WebAssembly page, and of the arena's unused first page. */
 export const ARENA_PAGE_BYTES = 65536;
@@ -44,6 +58,16 @@ export const ARENA_PAGE_BYTES = 65536;
  * the maximum their 32-bit module declares for the memory it imports.
  */
 export const MEMORY32_BYTES = 65535 * ARENA_PAGE_BYTES;
+
+/** The most pages any 32-bit WebAssembly memory holds (2^32 bytes), whoever imports it. */
+const NARROW_MEMORY_PAGES = 65536;
+
+/**
+ * The `code` of the error `makeArena` throws when the engine grants no
+ * arena (a `RangeError`, with the `bytes` asked for): what the page lowers
+ * its memory allowance by (`app/worker-pool/kernel-run.js`).
+ */
+export const ARENA_REFUSED = 'arena-refused';
 
 /** Every buffer starts at a multiple of this (a 128-bit load is aligned). */
 const ALIGN_BYTES = 16;
@@ -55,16 +79,30 @@ const aligned = bytes => Math.ceil(bytes / ALIGN_BYTES) * ALIGN_BYTES;
  * @property {number} bytes - The arena's size
  * @property {Readonly<Record<string, number>>} at - Byte offset of each buffer that is not scratch
  * @property {ReadonlyArray<Readonly<Record<string, number>>>} scratch - Byte
- *   offsets of the scratch buffers, one record a slot (none: scratch is each worker's own)
+ *   offsets of the scratch buffers in the arena, one record a slot, each holding the buffers laid out in that slot
+ *   (none: scratch is each worker's own)
  * @property {ReadonlyArray<readonly [number, number]>} zero - The byte ranges of the step's state and outputs
  * @property {ReadonlyArray<readonly [number, number]>} guarded - The byte ranges of the step's buffers that are not scratch
+ * @property {Readonly<Record<string, StreamSlots>>} streams - Where each stream's parts lie, slot by slot (none, where
+ *   each member holds its own share of a block: `ChainStep.streamsInArena`)
+ */
+
+/**
+ * @typedef {Object} StreamSlots
+ * @property {number} slots - How many blocks of the stream the arena holds at once
+ * @property {Readonly<Record<string, ReadonlyArray<number>>>} at - By part: its byte offset in each slot
+ * @property {number} bytes - What its slots take of the arena, every part of every slot
  */
 
 /**
  * @typedef {Object} ChainStep
  * @property {Readonly<Record<string, Readonly<import('../program.js').BufferSpec>>>} specs - `buffersOf(program, S)`
  * @property {Readonly<Record<string, {step: number, output: string}>>} links - By input: the earlier step's output it reads
- * @property {number} slots - Scratch slots in the arena (`scratchSlotsOf`)
+ * @property {Readonly<Record<string, number>>} scratchSlots - By scratch buffer: the first slots of the arena it lies
+ *   in (`scratch.js` `scratchSlotsOf`; none for a buffer each worker makes itself)
+ * @property {Readonly<Record<string, number>>} [streamSlots] - By stream the step reads: the blocks its slots hold at once
+ * @property {boolean} [streamsInArena] - Whether its streams' slots lie in the arena (true), or are held by each member
+ *   outside it (false: a gang on handed-over buffers)
  */
 
 /**
@@ -114,7 +152,7 @@ export function chainLayout(steps) {
   let bytes = ARENA_PAGE_BYTES;
   /** Each step's regions, by buffer name. @type {Array<Record<string, {from: number, to: number, until: number}>>} */
   const regions = [];
-  const layouts = steps.map(({ specs, links, slots }, at) => {
+  const layouts = steps.map(({ specs, links, scratchSlots, streamSlots = {}, streamsInArena = true }, at) => {
     live = live.filter(region => region.until >= at);
     /** @type {Record<string, {from: number, to: number, until: number}>} */
     const own = {};
@@ -126,7 +164,7 @@ export function chainLayout(steps) {
     /** @type {Array<[number, number]>} */
     const guarded = [];
     for (const spec of Object.values(specs)) {
-      if (spec.role === 'scratch' || spec.over !== null) continue;
+      if (spec.role === 'scratch' || spec.role === 'stream' || spec.over !== null) continue;
       const link = Object.hasOwn(links, spec.name) ? links[spec.name] : undefined;
       if (link !== undefined) {
         own[spec.name] = regions[link.step][link.output];
@@ -146,17 +184,45 @@ export function chainLayout(steps) {
     for (const spec of Object.values(specs)) {
       if (spec.role === 'output') own[spec.name].until = Math.max(own[spec.name].until, lastReader.get(`${at}:${spec.name}`) ?? at);
     }
+    /** @type {Record<string, {slots: number, at: Record<string, number[]>, bytes: number}>} */
+    const streams = {};
+    for (const spec of Object.values(specs)) {
+      if (spec.role !== 'stream') continue;
+      const count = streamSlots[spec.stream];
+      if (!Number.isSafeInteger(count) || count < 1) throw new TypeError(`Step ${at}: stream '${spec.stream}' is laid out in one slot or more, not ${String(count)}.`);
+      streams[spec.stream] ??= { slots: count, at: {}, bytes: 0 };
+      if (!streamsInArena) continue;
+      const stride = aligned(spec.bytes);
+      const region = place(stride * count, at);
+      streams[spec.stream].at[spec.name] = Array.from({ length: count }, (_, slot) => region.from + slot * stride);
+      streams[spec.stream].bytes += stride * count;
+      // Read-only to every unit: the guard watches them as it watches an input.
+      for (let slot = 0; slot < count; slot++) guarded.push([region.from + slot * stride, region.from + slot * stride + spec.bytes]);
+    }
     const scratch = [];
-    for (let slot = 0; slot < slots; slot++) {
+    for (const spec of Object.values(specs)) {
+      const count = scratchSlots[spec.name] ?? 0;
+      if (spec.role !== 'scratch' && count > 0) throw new TypeError(`Step ${at}: '${spec.name}' is laid out in scratch slots, and is no scratch buffer.`);
+      if (!Number.isSafeInteger(count) || count < 0) throw new TypeError(`Step ${at}: scratch '${spec.name}' lies in ${String(count)} slots, not a whole number.`);
+    }
+    for (let slot = 0; slot < Math.max(0, ...Object.values(scratchSlots)); slot++) {
       /** @type {Record<string, number>} */
       const slotOffsets = {};
       for (const spec of Object.values(specs)) {
-        if (spec.role === 'scratch') slotOffsets[spec.name] = place(spec.bytes, at).from;
+        if (spec.role === 'scratch' && (scratchSlots[spec.name] ?? 0) > slot) slotOffsets[spec.name] = place(spec.bytes, at).from;
       }
       scratch.push(Object.freeze(slotOffsets));
     }
     for (const region of live) bytes = Math.max(bytes, region.to);
-    return { at: Object.freeze(offsets), scratch: Object.freeze(scratch), zero: Object.freeze(joinedRanges(zero)), guarded: Object.freeze(joinedRanges(guarded)) };
+    return {
+      at: Object.freeze(offsets),
+      scratch: Object.freeze(scratch),
+      zero: Object.freeze(joinedRanges(zero)),
+      guarded: Object.freeze(joinedRanges(guarded)),
+      streams: Object.freeze(Object.fromEntries(Object.entries(streams).map(([name, { slots: count, at: parts, bytes: held }]) => [
+        name, Object.freeze({ slots: count, at: Object.freeze(Object.fromEntries(Object.entries(parts).map(([part, offsets]) => [part, Object.freeze(offsets)]))), bytes: held }),
+      ]))),
+    };
   });
   return { bytes, steps: layouts.map(layout => Object.freeze({ bytes, ...layout })) };
 }
@@ -165,31 +231,14 @@ export function chainLayout(steps) {
  * The layout of one run in an arena of its own.
  *
  * @param {Readonly<Record<string, Readonly<import('../program.js').BufferSpec>>>} specs - `buffersOf(program, S)`
- * @param {number} scratchSlots - Scratch slots in the arena (`scratchSlotsOf`)
+ * @param {Readonly<Record<string, number>>} scratchSlots - By scratch buffer: the slots of the arena it lies in
+ *   (`scratch.js` `scratchSlotsOf`)
+ * @param {Readonly<Record<string, number>>} [streamSlots] - By stream: the blocks its slots hold at once
+ * @param {boolean} [streamsInArena] - Whether its streams' slots lie in the arena (`ChainStep`)
  * @returns {Readonly<Layout>}
  */
-export function layoutOf(specs, scratchSlots) {
-  return chainLayout([{ specs, links: {}, slots: scratchSlots }]).steps[0];
-}
-
-/** The bytes one worker's scratch holds. */
-export function scratchBytesOf(specs) {
-  let bytes = 0;
-  for (const spec of Object.values(specs)) if (spec.role === 'scratch') bytes += aligned(spec.bytes);
-  return bytes;
-}
-
-/**
- * How many scratch slots a run's arena holds: for a WebAssembly program one
- * a worker that uses the arena (every worker of a gang on shared memory, the
- * one worker of an arena of its own); none for a JavaScript program.
- *
- * @param {Readonly<import('../program.js').Program>} program
- * @param {number} workersOfArena
- * @returns {number}
- */
-export function scratchSlotsOf(program, workersOfArena) {
-  return program.wasm ? workersOfArena : 0;
+export function layoutOf(specs, scratchSlots, streamSlots = {}, streamsInArena = true) {
+  return chainLayout([{ specs, links: {}, scratchSlots, streamSlots, streamsInArena }]).steps[0];
 }
 
 /**
@@ -204,50 +253,107 @@ export function scratchSlotsOf(program, workersOfArena) {
  * kernels' binaries import it (a worker that keeps it to itself can still
  * make one; it only cannot be posted from a page that is not isolated),
  * 64-bit when `wide`. Otherwise a `SharedArrayBuffer` when `shared`, else an
- * `ArrayBuffer`. Throws the engine's `RangeError` when it grants none.
+ * `ArrayBuffer`; where the engine grants no buffer that large, a
+ * WebAssembly memory (shared when `shared`; 64-bit past what a 32-bit one
+ * holds, where the engine makes those), which a typed array views whole.
+ * Throws a `RangeError` of code `ARENA_REFUSED` when the engine grants none.
  *
  * @param {number} bytes
  * @param {{shared: boolean, memory: boolean, wide?: boolean}} kind
  * @returns {Arena}
  */
-export function makeArena(bytes, { shared, memory, wide = false }) {
+export function makeArena(bytes, kind) {
+  try {
+    return arenaOf(bytes, kind);
+  } catch (refused) {
+    if (!(refused instanceof RangeError)) throw refused;
+    throw Object.assign(new RangeError(`This computation needs ${formatBytes(bytes)} of memory in one piece, and the browser granted none that large.`, { cause: refused }), { code: ARENA_REFUSED, bytes });
+  }
+}
+
+/** `makeArena`, throwing the engine's own refusal. */
+function arenaOf(bytes, { shared, memory, wide = false }) {
   if (memory) {
     const made = makeMemory(Math.ceil(bytes / ARENA_PAGE_BYTES), { shared: true, wide });
     return { buffer: made.buffer, memory: made, wide };
   }
-  return { buffer: shared ? new SharedArrayBuffer(bytes) : new ArrayBuffer(bytes), memory: null, wide: false };
+  try {
+    return { buffer: shared ? new SharedArrayBuffer(bytes) : new ArrayBuffer(bytes), memory: null, wide: false };
+  } catch (refused) {
+    if (!(refused instanceof RangeError) || typeof WebAssembly?.Memory !== 'function') throw refused;
+    // A JavaScript program reads its arena through typed arrays only: no pointer, so no kernel build follows the width.
+    const pages = Math.ceil(bytes / ARENA_PAGE_BYTES);
+    const pastNarrow = pages > NARROW_MEMORY_PAGES;
+    if (pastNarrow && !wideMemoryAvailable()) throw refused;
+    try {
+      const made = makeMemory(pages, { shared, wide: pastNarrow });
+      return { buffer: made.buffer, memory: null, wide: false };
+    } catch {
+      throw refused;
+    }
+  }
 }
 
 /**
- * A run's buffers as typed arrays over an arena, with their byte offsets.
+ * A run's buffers as typed arrays over an arena, with their byte offsets;
+ * and apart, this worker's scratch the layout put in its slot of the arena
+ * (a unit is handed only the scratch its phase names: `scratch.js`
+ * `ScratchHeld`, which makes the rest where it is used).
  *
  * @param {Readonly<Record<string, Readonly<import('../program.js').BufferSpec>>>} specs
  * @param {Readonly<Layout>} layout
  * @param {Arena} arena
- * @param {number} slot - This worker's scratch slot in the arena (unused
- *   when the layout has none: its scratch is then made here, its own)
- * @returns {{v: Record<string, any>, at: Record<string, any>}} `at`: BigInts in a 64-bit memory
+ * @param {number} slot - This worker's scratch slot in the arena
+ * @returns {{v: Record<string, any>, at: Record<string, any>, scratch: {v: Record<string, any>, at: Record<string, any>}}}
+ *   `at`: BigInts in a 64-bit memory
  */
 export function viewsOf(specs, layout, arena, slot) {
   /** @type {Record<string, any>} */
   const v = {};
   /** @type {Record<string, any>} */
   const at = {};
-  const inArena = layout.scratch.length > 0;
+  const scratch = { v: /** @type {Record<string, any>} */ ({}), at: /** @type {Record<string, any>} */ ({}) };
+  const inSlot = layout.scratch[slot] ?? {};
   for (const spec of Object.values(specs)) {
-    let offset;
-    if (spec.role !== 'scratch') {
-      offset = layout.at[spec.name];
-    } else if (inArena) {
-      offset = layout.scratch[slot][spec.name];
-    } else {
-      v[spec.name] = new spec.Type(spec.length);
-      continue;
-    }
-    at[spec.name] = arena.wide ? BigInt(offset) : offset;
-    v[spec.name] = new spec.Type(/** @type {ArrayBuffer} */ (arena.buffer), offset, spec.length);
+    // A stream's parts are viewed slot by slot, in the calls that read a block (`slotViewsOf`).
+    if (spec.role === 'stream') continue;
+    if (spec.role === 'scratch' && !Object.hasOwn(inSlot, spec.name)) continue;
+    const offset = spec.role === 'scratch' ? inSlot[spec.name] : layout.at[spec.name];
+    const into = spec.role === 'scratch' ? scratch : { v, at };
+    into.at[spec.name] = arena.wide ? BigInt(offset) : offset;
+    into.v[spec.name] = new spec.Type(/** @type {ArrayBuffer} */ (arena.buffer), offset, spec.length);
   }
-  return { v, at };
+  return { v, at, scratch };
+}
+
+/**
+ * Each stream's parts as typed arrays over an arena, slot by slot: what a
+ * call that reads block `b` of a stream is handed (`slot b % slots`), with
+ * the parts' byte offsets.
+ *
+ * @param {Readonly<Record<string, Readonly<import('../program.js').BufferSpec>>>} specs
+ * @param {Readonly<Layout>} layout
+ * @param {Arena} arena
+ * @returns {Record<string, Array<{v: Record<string, any>, at: Record<string, any>}>>} By stream, one a slot
+ */
+export function slotViewsOf(specs, layout, arena) {
+  /** @type {Record<string, Array<{v: Record<string, any>, at: Record<string, any>}>>} */
+  const views = {};
+  for (const [stream, { slots, at }] of Object.entries(layout.streams)) {
+    views[stream] = Array.from({ length: slots }, (_, slot) => {
+      /** @type {Record<string, any>} */
+      const v = {};
+      /** @type {Record<string, any>} */
+      const offsets = {};
+      for (const [part, slotOffsets] of Object.entries(at)) {
+        const spec = specs[part];
+        offsets[part] = arena.wide ? BigInt(slotOffsets[slot]) : slotOffsets[slot];
+        v[part] = new spec.Type(/** @type {ArrayBuffer} */ (arena.buffer), slotOffsets[slot], spec.length);
+      }
+      return { v, at: offsets };
+    });
+  }
+  return views;
 }
 
 /**
@@ -271,10 +377,327 @@ export function joinedRanges(ranges) {
   return joined;
 }
 
+/** The kinds of byte range a unit's writes fall into (`unitWritesInto`). */
+const WRITE_KINDS = Object.freeze(['state', 'output', 'owned', 'made']);
+
+/** The ranges a `RangeList` holds before it joins them, and then grows or hands them on. */
+const RANGE_LIST_RANGES = 16;
+
+/**
+ * Byte ranges of an arena, `[from, to)` pairs, gathered one after another
+ * into one array kept from call to call: an executor that adds a unit's
+ * writes to it each unit makes nothing for them (`unitWritesInto`). Once it
+ * is full it joins what it holds in place (sorted, overlapping and touching
+ * ones joined, as `joinedRanges` does). If the joined ranges still fill it,
+ * a list given `onFull` hands them to it, which empties the list (a gang's
+ * member sends them on: `member.js` `Mesh`), so the list never holds more
+ * than `RANGE_LIST_RANGES`; one given none grows.
+ */
+export class RangeList {
+  /**
+   * @param {((list: RangeList) => void)|null} [onFull] - Takes the joined ranges of a full list and empties it
+   */
+  constructor(onFull = null) {
+    /** The pairs, `from` at `2i` and `to` at `2i + 1`. */
+    this.pairs = new Float64Array(2 * RANGE_LIST_RANGES);
+    this.count = 0;
+    this.onFull = onFull;
+  }
+
+  /** The bytes a list that hands its ranges on holds: what a plan counts of one (`chain.js`). */
+  static get bytes() {
+    return 2 * RANGE_LIST_RANGES * Float64Array.BYTES_PER_ELEMENT;
+  }
+
+  /** Empty, its array kept. */
+  clear() {
+    this.count = 0;
+  }
+
+  /**
+   * One more range.
+   *
+   * @param {number} from
+   * @param {number} to
+   */
+  add(from, to) {
+    const { pairs } = this;
+    // A range that starts within the last one, as a unit's next range does where its units write in order, joins it.
+    if (this.count > 0 && from >= pairs[2 * this.count - 2] && from <= pairs[2 * this.count - 1]) {
+      if (to > pairs[2 * this.count - 1]) pairs[2 * this.count - 1] = to;
+      return;
+    }
+    if (2 * this.count === pairs.length) {
+      this.join();
+      if (2 * this.count === this.pairs.length) {
+        if (this.onFull !== null) {
+          this.onFull(this);
+          if (this.count !== 0) throw new Error('A full range list is handed on and emptied.');
+        } else {
+          const grown = new Float64Array(2 * this.pairs.length);
+          grown.set(this.pairs);
+          releasePiece(this.pairs);
+          this.pairs = grown;
+        }
+      }
+    }
+    this.pairs[2 * this.count] = from;
+    this.pairs[2 * this.count + 1] = to;
+    this.count++;
+  }
+
+  /** Its ranges sorted by start, overlapping and touching ones joined, in place. */
+  join() {
+    const { pairs } = this;
+    // Insertion sort by start: the ranges come mostly in order, unit after unit.
+    for (let i = 1; i < this.count; i++) {
+      const from = pairs[2 * i];
+      const to = pairs[2 * i + 1];
+      let j = i - 1;
+      for (; j >= 0 && pairs[2 * j] > from; j--) {
+        pairs[2 * j + 2] = pairs[2 * j];
+        pairs[2 * j + 3] = pairs[2 * j + 1];
+      }
+      pairs[2 * j + 2] = from;
+      pairs[2 * j + 3] = to;
+    }
+    let kept = 0;
+    for (let i = 0; i < this.count; i++) {
+      const from = pairs[2 * i];
+      const to = pairs[2 * i + 1];
+      if (kept > 0 && from <= pairs[2 * kept - 1]) {
+        if (to > pairs[2 * kept - 1]) pairs[2 * kept - 1] = to;
+      } else {
+        pairs[2 * kept] = from;
+        pairs[2 * kept + 1] = to;
+        kept++;
+      }
+    }
+    this.count = kept;
+  }
+
+  /** The bytes its ranges cover, joined first (`join`): what a call's units send of them. */
+  covered() {
+    this.join();
+    let bytes = 0;
+    for (let i = 0; i < this.count; i++) bytes += this.pairs[2 * i + 1] - this.pairs[2 * i];
+    return bytes;
+  }
+
+  /**
+   * The ranges as pairs, sorted and joined (`join`): what a call sends, made
+   * once a call (or once a full list is handed on).
+   *
+   * @returns {Array<[number, number]>}
+   */
+  joined() {
+    this.join();
+    /** @type {Array<[number, number]>} */
+    const ranges = [];
+    for (let i = 0; i < this.count; i++) ranges.push([this.pairs[2 * i], this.pairs[2 * i + 1]]);
+    return ranges;
+  }
+
+  /** Give back its array: the run is over. */
+  release() {
+    releasePiece(this.pairs);
+    this.count = 0;
+  }
+}
+
+/**
+ * Where a unit's writes are gathered by kind (`unitWritesInto`), each a
+ * `RangeList`, kept by an executor for its run. A kind given no list
+ * (`null`) is not gathered: a gang's member on handed-over buffers sends its
+ * state and its outputs and keeps nothing of the rest.
+ *
+ * It is also where a phase's `writes` tells them (`../program.js`
+ * `WritesInto`): `unitWritesInto` names the unit it asks for, and each
+ * `write(buffer, from, to)` is checked against the buffers and gathered as
+ * bytes of the arena as it is told, so a unit's writes make nothing.
+ */
+export class WrittenRanges {
+  /**
+   * @param {{state?: RangeList|null, output?: RangeList|null, owned?: RangeList|null, made?: RangeList|null}} [lists] - By
+   *   kind, its list; each kind not given gets a list that grows
+   */
+  constructor(lists = {}) {
+    this.state = lists.state === undefined ? new RangeList() : lists.state;
+    this.output = lists.output === undefined ? new RangeList() : lists.output;
+    this.owned = lists.owned === undefined ? new RangeList() : lists.owned;
+    this.made = lists.made === undefined ? new RangeList() : lists.made;
+    // The unit whose writes it is told, as `unitWritesInto` names it.
+    /** @type {Readonly<import('../program.js').Program>|null} */
+    this.program = null;
+    /** @type {Readonly<Record<string, Readonly<import('../program.js').BufferSpec>>>} */
+    this.specs = {};
+    /** @type {Readonly<Layout>|null} */
+    this.layout = null;
+    /** @type {import('../program.js').PhaseCall|null} */
+    this.call = null;
+    this.u = 0;
+    this.slot = -1;
+  }
+
+  /**
+   * One range the unit `unitWritesInto` named may write, elements
+   * `[from, to)` of `name`: checked against the buffers and gathered by kind,
+   * as bytes of the arena.
+   *
+   * @param {string} name
+   * @param {number} from
+   * @param {number} to
+   */
+  write(name, from, to) {
+    const { specs, u, slot } = this;
+    const program = /** @type {Readonly<import('../program.js').Program>} */ (this.program);
+    const layout = /** @type {Readonly<Layout>} */ (this.layout);
+    const call = /** @type {import('../program.js').PhaseCall} */ (this.call);
+    const { overwrites } = call.phase;
+    const spec = Object.hasOwn(specs, name) ? specs[name] : undefined;
+    if (spec === undefined) throw new TypeError(`${unitNamed(program, call, u)}: writes names '${String(name)}', which is not a buffer.`);
+    if (spec.role === 'scratch') throw new TypeError(`${unitNamed(program, call, u)}: writes names scratch '${name}'; a worker's scratch is its own and is not declared.`);
+    if (spec.role === 'input' && !spec.consumed) throw new TypeError(`${unitNamed(program, call, u)}: writes names input '${name}', which is not declared consumed.`);
+    const overwritten = overwrites.includes(name);
+    if (spec.role === 'stream' && !overwritten) throw new TypeError(`${unitNamed(program, call, u)}: writes names '${name}', a part of stream '${spec.stream}', which no unit of this phase overwrites.`);
+    // Handed over, every member runs every unit of a call that overwrites its block: anything else it wrote would be
+    // written by every member and posted by none.
+    if (overwrites.length > 0 && !overwritten) throw new TypeError(`${unitNamed(program, call, u)}: writes names '${name}'; a call that overwrites its block writes what it overwrites of it (${overwrites.join(', ')}) and nothing else.`);
+    if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from < 0 || to < from || to > spec.length) {
+      throw new RangeError(`${unitNamed(program, call, u)}: writes [${from}, ${to}) of '${name}', which holds ${formatCountOf(spec.length, 'element')}.`);
+    }
+    const size = spec.Type.BYTES_PER_ELEMENT;
+    if (overwritten) {
+      const slots = layout.streams[spec.stream]?.at[name];
+      // Held by each member outside the arena, what it overwrites stays with that member.
+      if (slots === undefined) return;
+      if (!Number.isSafeInteger(slot) || slot < 0 || slot >= slots.length) throw new TypeError(`${unitNamed(program, call, u)}: overwrites '${name}' in slot ${String(slot)}, and the stream lies in ${formatCountOf(slots.length, 'slot')}.`);
+      if (to > from) this.made?.add(slots[slot] + from * size, slots[slot] + to * size);
+      return;
+    }
+    const owning = spec.owned !== null && call.phase.owns.includes(name);
+    if (owning && to > from && (from < u * spec.owned.row || to > (u + 1) * spec.owned.row)) {
+      throw new RangeError(`${unitNamed(program, call, u)}: writes [${from}, ${to}) of '${name}', which it owns: unit ${u} writes its own part only, [${u * spec.owned.row}, ${(u + 1) * spec.owned.row}).`);
+    }
+    const start = layout.at[name];
+    if (to > from) (spec.role === 'output' ? this.output : owning ? this.owned : this.state)?.add(start + from * size, start + to * size);
+  }
+
+  /** The bytes of its arrays as they are now. */
+  get bytes() {
+    let bytes = 0;
+    for (const kind of WRITE_KINDS) bytes += this[kind]?.pairs.byteLength ?? 0;
+    return bytes;
+  }
+
+  /** Every kind empty, the arrays kept. */
+  clear() {
+    for (const kind of WRITE_KINDS) this[kind]?.clear();
+  }
+
+  /** Give back every kind's array: the run is over. */
+  release() {
+    for (const kind of WRITE_KINDS) this[kind]?.release();
+  }
+}
+
+/**
+ * The tiles of a fold's call that hold elements, in tile order, as a gang's
+ * member on handed-over buffers holds them (`member.js` `foldHanded`): each
+ * tile's number and its `[from, to)` of the buffer it folds into, three
+ * integers a tile, and the hull of the call's tiles, `[least from, most to)`,
+ * which says whether a later call's tiles lie apart from them. Its array is
+ * as long as the program's largest fold call needs and kept from call to
+ * call; the tiles are found once a call (`../program.js` `foldTileOf`).
+ */
+export class FoldTiles {
+  /**
+   * @param {Readonly<import('../program.js').Program>} program
+   * @param {Readonly<Record<string, number>>} S
+   */
+  constructor(program, S) {
+    this.triples = new Int32Array(3 * FoldTiles.mostOf(program, S));
+    /** Where each tile is asked (`../program.js` `foldTileOf`), kept for the run. */
+    this.tile = new FoldTile();
+    /** The tiles that hold elements, the buffer they fold into, and the hull of their elements. */
+    this.count = 0;
+    this.folds = '';
+    this.from = 0;
+    this.to = 0;
+  }
+
+  /** The most tiles a fold call of `program` has. */
+  static mostOf(program, S) {
+    let most = 0;
+    for (const name of Object.keys(program.phases)) most = Math.max(most, tilesOf(program, name, S));
+    return most;
+  }
+
+  /** The bytes of one for `program`: what a plan counts of it (`chain.js`). */
+  static bytesOf(program, S) {
+    return 3 * FoldTiles.mostOf(program, S) * Int32Array.BYTES_PER_ELEMENT;
+  }
+
+  /**
+   * The tiles of fold call `call`.
+   *
+   * @param {Readonly<import('../program.js').Program>} program
+   * @param {import('../program.js').PhaseCall} call
+   * @param {Readonly<Record<string, number>>} S
+   * @param {import('../program.js').StreamPlans} P
+   * @param {number} length - Elements of the buffer it folds into
+   */
+  fill(program, call, S, P, length) {
+    const { triples, tile } = this;
+    const tiles = tilesOf(program, call.name, S);
+    let count = 0;
+    let from = length;
+    let to = 0;
+    for (let t = 0; t < tiles; t++) {
+      if (!foldTileOf(program, call.name, S, call.a, t, P, length, tile)) continue;
+      triples[3 * count] = t;
+      triples[3 * count + 1] = tile.from;
+      triples[3 * count + 2] = tile.to;
+      if (tile.from < from) from = tile.from;
+      if (tile.to > to) to = tile.to;
+      count++;
+    }
+    this.count = count;
+    this.folds = /** @type {string} */ (call.phase.folds);
+    this.from = from;
+    this.to = to;
+  }
+
+  /** Whether `later`'s tiles fold into the same buffer as these and lie apart from all of them. */
+  apartFrom(later) {
+    return later.folds === this.folds && (later.count === 0 || this.count === 0 || later.to <= this.from || later.from >= this.to);
+  }
+
+  /** Give back the array: the run is over. */
+  release() {
+    releasePiece(this.triples);
+  }
+}
+
+/** A unit, named as a refusal of its writes names it (`unitWritesInto`). */
+const unitNamed = (program, call, u) => `Program '${program.id}', phase '${call.name}', unit ${u}`;
+
 /**
  * What one unit may write, as byte ranges of the arena, checked against the
- * buffers: `state` (and a consumed input's) ranges, which every worker must
- * see before the next call, apart from an output's, which no unit reads.
+ * buffers, added to `into` by kind: `state` (and a consumed input's) ranges,
+ * which every worker must see before the next call, apart from an output's,
+ * which no unit reads, from an owned buffer's in a call that owns it, which
+ * stay with the worker that wrote them until the plan gathers them
+ * (`owned`), and from what a call that overwrites its block writes of it
+ * (`made`, in the slot `slot` the call reads; none where each member holds
+ * its block outside the arena, where they stay with that member). A call
+ * that overwrites its block writes nothing else.
+ *
+ * Nothing is made for a unit: its phase's `writes` tells each range to
+ * `into` (`WrittenRanges` `write`), which gathers it at once. A gang's member
+ * asks this of every unit it runs, and what it made each unit would be
+ * garbage its thread may not collect while it holds an arena (developer doc
+ * 40, the gang's garbage). A refusal's words are made only when it refuses.
  *
  * @param {Readonly<import('../program.js').Program>} program
  * @param {Readonly<Record<string, Readonly<import('../program.js').BufferSpec>>>} specs
@@ -282,37 +705,101 @@ export function joinedRanges(ranges) {
  * @param {import('../program.js').PhaseCall} call
  * @param {Readonly<Record<string, number>>} S
  * @param {number} u
- * @returns {{scattered: boolean, state: Array<[number, number]>, output: Array<[number, number]>}}
+ * @param {import('../program.js').StreamPlans} P - The plan arrays of the run's streams
+ * @param {number} slot - The slot of its stream a call that reads one reads, or -1
+ * @param {WrittenRanges} into
+ * @returns {boolean} Whether the phase's units write scattered elements: then `into` has every output whole, and its
+ *   units' writes are not declared
  */
-export function unitWrites(program, specs, layout, call, S, u) {
-  const declared = call.phase.writes(S, call.a, u);
-  const where = `Program '${program.id}', phase '${call.name}', unit ${u}`;
-  /** @type {Array<[number, number]>} */
-  const state = [];
-  /** @type {Array<[number, number]>} */
-  const output = [];
-  if (declared === 'scattered') {
+export function unitWritesInto(program, specs, layout, call, S, u, P, slot, into) {
+  const { writes } = call.phase;
+  if (writes === SCATTERED) {
     for (const spec of Object.values(specs)) {
-      if (spec.role === 'output') output.push([layout.at[spec.name], layout.at[spec.name] + spec.bytes]);
+      if (spec.role === 'output') into.output?.add(layout.at[spec.name], layout.at[spec.name] + spec.bytes);
     }
-    return { scattered: true, state, output: joinedRanges(output) };
+    return true;
   }
-  if (!Array.isArray(declared)) throw new TypeError(`${where}: writes must answer a list of [buffer, from, to], or 'scattered'.`);
-  for (const entry of declared) {
-    if (!Array.isArray(entry) || entry.length !== 3) throw new TypeError(`${where}: a write is [buffer, from, to].`);
-    const [name, from, to] = entry;
-    const spec = Object.hasOwn(specs, name) ? specs[name] : undefined;
-    if (spec === undefined) throw new TypeError(`${where}: writes names '${String(name)}', which is not a buffer.`);
-    if (spec.role === 'scratch') throw new TypeError(`${where}: writes names scratch '${name}'; a worker's scratch is its own and is not declared.`);
-    if (spec.role === 'input' && !spec.consumed) throw new TypeError(`${where}: writes names input '${name}', which is not declared consumed.`);
-    if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from < 0 || to < from || to > spec.length) {
-      throw new RangeError(`${where}: writes [${from}, ${to}) of '${name}', which holds ${formatCountOf(spec.length, 'element')}.`);
-    }
-    const start = layout.at[name];
-    const size = spec.Type.BYTES_PER_ELEMENT;
-    (spec.role === 'output' ? output : state).push([start + from * size, start + to * size]);
+  into.program = program;
+  into.specs = specs;
+  into.layout = layout;
+  into.call = call;
+  into.u = u;
+  into.slot = slot;
+  const answer = writes(S, call.a, u, P, into);
+  if (answer !== undefined) {
+    throw new TypeError(`${unitNamed(program, call, u)}: writes tells each range to its last argument (into.write(buffer, from, to)) and answers nothing, not ${Array.isArray(answer) ? `an array (${JSON.stringify(answer)})` : String(answer)}; a phase whose units write scattered elements says so of itself, writes: '${SCATTERED}'.`);
   }
-  return { scattered: false, state: joinedRanges(state), output: joinedRanges(output) };
+  return false;
+}
+
+/**
+ * What one unit may write, as byte ranges of the arena by kind, each sorted
+ * and joined (`unitWritesInto`, whose ranges these are): what the write
+ * guard checks a unit against (`inline.js`).
+ *
+ * @param {Readonly<import('../program.js').Program>} program
+ * @param {Readonly<Record<string, Readonly<import('../program.js').BufferSpec>>>} specs
+ * @param {Readonly<Layout>} layout
+ * @param {import('../program.js').PhaseCall} call
+ * @param {Readonly<Record<string, number>>} S
+ * @param {number} u
+ * @param {import('../program.js').StreamPlans} [P] - The plan arrays of the run's streams
+ * @param {number} [slot] - The slot of its stream a call that reads one reads
+ * @returns {{scattered: boolean, state: Array<[number, number]>, output: Array<[number, number]>, owned: Array<[number, number]>, made: Array<[number, number]>}}
+ */
+export function unitWrites(program, specs, layout, call, S, u, P = {}, slot = -1) {
+  const into = (unitWritesKept ??= new WrittenRanges());
+  into.clear();
+  const scattered = unitWritesInto(program, specs, layout, call, S, u, P, slot, into);
+  return { scattered, state: into.state.joined(), output: into.output.joined(), owned: into.owned.joined(), made: into.made.joined() };
+}
+
+/** What `unitWrites` gathers a unit's writes in, kept from one unit to the next (it answers arrays of its own). @type {WrittenRanges|null} */
+let unitWritesKept = null;
+
+/**
+ * Give back the buffers of a piece, or of any array, this thread is done
+ * with: each is detached, which frees its bytes at once. A buffer left to the collector
+ * would stay in an idle thread for as long as it collects nothing, uncounted
+ * (developer doc 40). One this thread passed on to another is detached
+ * already.
+ *
+ * @param {...(ArrayBufferView|undefined)} views
+ */
+export function releasePiece(...views) {
+  for (const view of views) {
+    const buffer = /** @type {(ArrayBuffer & {detached?: boolean, transfer?: (length: number) => ArrayBuffer})|undefined} */ (view?.buffer);
+    if (buffer !== undefined && typeof buffer.transfer === 'function' && buffer.detached === false) buffer.transfer(0);
+  }
+}
+
+/**
+ * The bytes of a fold's tile, elements `[from, to)` of the buffer it folds
+ * into (`spec`), in the arena: what the tile's units may change of it.
+ *
+ * @param {Readonly<import('../program.js').BufferSpec>} spec
+ * @param {Readonly<Layout>} layout
+ * @param {number} from - `../program.js` `foldTileOf`'s range
+ * @param {number} to
+ * @returns {[number, number]}
+ */
+export function tileBytes(spec, layout, from, to) {
+  const size = spec.Type.BYTES_PER_ELEMENT;
+  return [layout.at[spec.name] + from * size, layout.at[spec.name] + to * size];
+}
+
+/**
+ * The bytes of owned parts `[first, end)` of `spec` in the arena.
+ *
+ * @param {Readonly<import('../program.js').BufferSpec>} spec - An owned state buffer
+ * @param {Readonly<Layout>} layout
+ * @param {number} first
+ * @param {number} end
+ * @returns {[number, number]}
+ */
+export function ownedBytes(spec, layout, first, end) {
+  const part = spec.owned.row * spec.Type.BYTES_PER_ELEMENT;
+  return [layout.at[spec.name] + first * part, layout.at[spec.name] + end * part];
 }
 
 /**
@@ -323,13 +810,13 @@ export function unitWrites(program, specs, layout, call, S, u) {
  *
  * @param {ArrayLike<number>} weights - One a unit, each 0 or more
  * @param {number} members
- * @returns {Uint32Array}
+ * @param {Uint32Array} [bounds] - Where to write them (`members + 1`): a member's own, held for its run
+ * @returns {Uint32Array} `bounds`
  */
-export function assignedRuns(weights, members) {
+export function assignedRuns(weights, members, bounds = new Uint32Array(members + 1)) {
   const units = weights.length;
   let total = 0;
   for (let u = 0; u < units; u++) total += weights[u];
-  const bounds = new Uint32Array(members + 1);
   let u = 0;
   let before = 0;
   for (let m = 1; m < members; m++) {

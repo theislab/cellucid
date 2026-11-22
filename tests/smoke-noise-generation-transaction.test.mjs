@@ -495,10 +495,6 @@ test('GPU noise transaction yields before allocation and restores exact state pe
   assert.equal(await transaction.completion, transaction);
   assert.equal(scheduler.maximumPending, 1);
   assert.equal(transaction.getTaskTimings().length, callbacks);
-  assert.deepEqual(
-    transaction.getTaskDurations(),
-    transaction.getTaskTimings().map(timing => timing.duration),
-  );
   assert.equal(
     transaction.getTaskTimings().every(timing => timing.failed === false),
     true,

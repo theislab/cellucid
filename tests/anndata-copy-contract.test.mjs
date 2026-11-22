@@ -24,10 +24,17 @@
  *   transposition in many passes writes the same bytes as one, the prefix
  *   counts of a priority-ordered file are those of its rows, and the
  *   changes (obs columns by original position, `uns`, `uns['cellucid']`)
- *   are written where they belong and refused where they cannot be.
+ *   are written where they belong and refused where they cannot be; a
+ *   record array and a data frame written into `uns` (a Marker genes result
+ *   as scanpy keeps it) read back, through what a copy is planned against,
+ *   as the values given, and anndata reads them as scanpy's own.
  */
+// Its Python checks (`helpers/anndata-copy-python.mjs`) run Python in a child process.
+import './helpers/process-of-its-own.mjs';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 
 import { createZipWriter } from '../assets/js/formats/zip/writer.js';
@@ -46,11 +53,14 @@ import { CELL_CHUNK, GENE_ENTRY_CHUNK, WHOLE_CHUNK, chunkShapeOf, codecsOf, role
 import { writeAnnDataCopy } from '../assets/js/data/anndata/write/copy.js';
 import { readCopyTarget } from '../assets/js/data/anndata/write/copy-target.js';
 import { currentLayoutView, isOlderAnnDataLayout } from '../assets/js/data/anndata/older-layouts.js';
-import { PRIORITY_ORIGINAL_COLUMN, prefixLevels, readPriorityLayout } from '../assets/js/data/anndata/priority-layout.js';
+import { prefixLevels, readPriorityLayout } from '../assets/js/data/anndata/priority-layout.js';
+import { PRIORITY_ORIGINAL_COLUMN } from '../assets/js/data/anndata/reserved-names.js';
 import { AnnDataReader } from '../assets/js/data/anndata/reader.js';
 import { compareCopy, copyToMemory, memorySink, openCopy, openSource } from './helpers/anndata-copy.mjs';
-import { annData, array, categorical, countingStore, dense, mapping, minimalAnnData, openStore, sparse, stringFrame, strings } from './helpers/anndata-store.mjs';
+import { annData, array, categorical, countingStore, dense, group, mapping, minimalAnnData, openStore, sparse, stringFrame, strings } from './helpers/anndata-store.mjs';
 import { viewGroup } from '../assets/js/data/anndata/views/view-nodes.js';
+import { SKIP as NO_PYTHON, python } from './helpers/anndata-copy-python.mjs';
+import { settle } from './helpers/virtual-time.mjs';
 
 const FIXTURES = new URL('./fixtures/', import.meta.url);
 
@@ -469,7 +479,8 @@ test('every R object, MatrixMarket folder and served store the corpus holds is c
       sources.push([entry.path, async () => ({ file: new File([await bytesOf(entry.path)], entry.path.split('/')[1], { lastModified: 1 }) })]);
     }
   }
-  for (const name of ['cellranger2', 'cellranger3', 'kb']) {
+  // `noembedding`: a folder with no table of the cells, which opens with nothing drawn.
+  for (const name of ['cellranger2', 'cellranger3', 'kb', 'noembedding']) {
     sources.push([`mtx/${name}`, async () => {
       const files = new Map();
       for (const entry of corpus.entries) {
@@ -480,17 +491,26 @@ test('every R object, MatrixMarket folder and served store the corpus holds is c
       return { files, rootName: name };
     }]);
   }
-  // Objects Cellucid refuses to open (no embedding, a Seurat v2, an on-disk BPCells matrix) are no source of a copy.
-  const refusedToOpen = new Set(['rds/seurat2.rds', 'rds/seurat5_bpcells.rds', 'rds/seurat5_noembedding.rds', 'rds/se.rds']);
+  // Objects Cellucid refuses to open (a Seurat v2, an on-disk BPCells matrix) are no source of a copy; one
+  // with no reduction (`seurat5_noembedding.rds`, the SummarizedExperiment `se.rds`) opens and is copied.
+  const refusedToOpen = new Set(['rds/seurat2.rds', 'rds/seurat5_bpcells.rds']);
+  let withoutEmbedding = 0;
   const layouts = new Set();
   for (const [name, make] of sources) {
     if (refusedToOpen.has(name)) continue;
     const opened = await openDatasetStore({ source: await make() }, { decodedChunkCacheBytes: 1 << 26, transcoding: transcoded });
     const { bytes, result } = await copyToMemory(opened.root);
-    const seen = await compareCopy(opened.root, (await openCopy(bytes)).root);
+    const copy = (await openCopy(bytes)).root;
+    const seen = await compareCopy(opened.root, copy);
     assert.ok(seen.arrays > 10, `${name}: arrays were compared`);
     layouts.add(result.layout);
+    if (['rds/seurat5_noembedding.rds', 'rds/se.rds', 'mtx/noembedding'].includes(name)) {
+      // obsm is written, empty, as anndata and Seurat read it.
+      assert.deepEqual([...copy.get('obsm').keys()], [], `${name}: an empty obsm`);
+      withoutEmbedding++;
+    }
   }
+  assert.equal(withoutEmbedding, 3, 'the inputs with no embedding are among the copies');
   assert.deepEqual([...layouts].sort(), ['anndata', 'mudata'], 'single-assay and multi-assay objects alike');
   // A store a Python or R server presents (`cellucid serve`), held in memory as served.
   for (const name of ['file', 'h5mu', 'loom', 'object', 'outs']) {
@@ -666,6 +686,123 @@ test('changes are written where they belong: obs columns by original position, u
   assert.ok(reader.obsKeys.includes('original'));
 });
 
+test('var changes on the raw matrix\'s gene axis go to raw/var: a new column after the frame\'s own, one of its name replaced in place, var as stored; anndata reads them as adata.raw.var', async t => {
+  const genes = ['CD3E', 'NKG7'];
+  const rawGenes = ['XIST', 'CD3E', 'NEAT1', 'NKG7'];
+  const nObs = 3;
+  const { root } = await openStore(minimalAnnData({
+    nObs, genes,
+    extra: {
+      raw: group({
+        X: dense(new Float32Array(nObs * rawGenes.length), [nObs, rawGenes.length]),
+        var: stringFrame(rawGenes, { gene_ids: strings(rawGenes.map(gene => `id_${gene}`)), mine: array(Uint8Array.of(1, 1, 1, 1), { dtype: '|b1' }) }),
+      }),
+    },
+  }));
+  const flags = (...set) => ({ kind: 'booleans', values: Uint8Array.from(rawGenes, gene => (set.includes(gene) ? 1 : 0)) });
+  // The plan reads raw.var's columns as a slot's keys (`elements['raw.var']`), what a gene set's column is checked against.
+  const target = await readCopyTarget(root, []);
+  assert.deepEqual(target.elements['raw.var'][''], ['gene_ids', 'mine']);
+  assert.deepEqual(target.elements.var[''], []);
+  const { bytes } = await copyToMemory(root, {
+    changes: { varAxis: 'raw', var: [{ name: 'cellucid_gene_set__Raw', column: flags('NKG7', 'NEAT1') }, { name: 'mine', column: flags('XIST') }] },
+  });
+  const copy = await openCopy(bytes);
+  const rawVar = copy.root.get('raw/var');
+  assert.deepEqual(rawVar.attrs['column-order'], ['gene_ids', 'mine', 'cellucid_gene_set__Raw']);
+  assert.deepEqual([...await rawVar.get('cellucid_gene_set__Raw').read()], [0, 0, 1, 1]);
+  assert.deepEqual([...await rawVar.get('mine').read()], [1, 0, 0, 0]);
+  assert.deepEqual(await rawVar.get('gene_ids').read(), rawGenes.map(gene => `id_${gene}`));
+  assert.deepEqual(await rawVar.get('_index').read(), rawGenes);
+  assert.deepEqual(copy.root.get('var').attrs['column-order'], []);
+  assert.equal(copy.root.get('var/cellucid_gene_set__Raw'), null);
+  // A frame's length is raw.var's genes, not var's; a dataset without a raw matrix has no raw.var to write.
+  await assert.rejects(writeAnnDataCopy(root, memorySink(), { changes: { varAxis: 'raw', var: [{ name: 'x', column: { kind: 'booleans', values: new Uint8Array(genes.length) } }] } }),
+    /raw\.var column 'x' has 2 values for 4 rows/);
+  const { root: plain } = await openStore(minimalAnnData({ nObs, genes }));
+  await assert.rejects(writeAnnDataCopy(plain, memorySink(), { changes: { varAxis: 'raw', var: [{ name: 'x', column: { kind: 'booleans', values: new Uint8Array(4) } }] } }),
+    /^TypeError: The dataset has no raw\.var frame to add columns to\.$/);
+  await assert.rejects(writeAnnDataCopy(plain, memorySink(), { changes: { varAxis: 'genes', var: [] } }), /A gene axis is 'var' or 'raw', not 'genes'/);
+  if (NO_PYTHON) {
+    t.diagnostic(`anndata's reading not checked: ${NO_PYTHON}`);
+    return;
+  }
+  const folder = mkdtempSync(path.join(tmpdir(), 'cellucid-raw-var-'));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  const file = path.join(folder, 'copy.zarr.zip');
+  writeFileSync(file, bytes);
+  const read = python(String.raw`
+import json, sys
+import anndata, zarr
+given = json.load(sys.stdin)
+adata = anndata.read_zarr(zarr.storage.ZipStore(given["file"], mode="r"))
+raw = adata.raw.var
+print(json.dumps({"var": list(adata.var.columns), "raw": list(raw.columns), "names": [str(v) for v in adata.raw.var_names],
+                  "dtype": str(raw["cellucid_gene_set__Raw"].dtype), "set": [bool(v) for v in raw["cellucid_gene_set__Raw"]],
+                  "mine": [bool(v) for v in raw["mine"]]}))
+`, { file });
+  assert.deepEqual(read, { var: [], raw: ['gene_ids', 'mine', 'cellucid_gene_set__Raw'], names: rawGenes, dtype: 'bool', set: [false, false, true, true], mine: [true, false, false, false] });
+});
+
+test('a record array and a data frame written into uns read back as given, as a copy plans against them, and anndata reads them as scanpy keeps a marker result', async t => {
+  const genes = ['CD3E', 'MS4A1', 'NKG7'];
+  const groups = ['T cell', 'Ä B'];
+  const records = fields => ({ $records: { rows: 3, fields } });
+  const record = {
+    params: { groupby: 'cell_type', reference: 'rest', method: 'wilcoxon', use_raw: false, corr_method: 'benjamini-hochberg' },
+    // Text of different widths in each field (a field's width is its longest value), one not ASCII.
+    names: records([{ name: groups[0], values: ['NKG7', 'CD3E', 'MS4A1'] }, { name: groups[1], values: ['MS4A1', 'CD3E', 'NKG7'] }]),
+    scores: records([{ name: groups[0], values: Float32Array.of(3.5, 1, Number.NaN) }, { name: groups[1], values: Float32Array.of(2, -1, -4) }]),
+    pvals: records([{ name: groups[0], values: Float64Array.of(1e-300, 0.5, Number.NaN) }, { name: groups[1], values: Float64Array.of(0.01, 0.2, 0.9) }]),
+    pts: { $frame: { index: genes, columns: [{ name: groups[0], values: Float64Array.of(0.5, 0, 0.25) }, { name: groups[1], values: Float64Array.of(0.1, 0.9, 0) }] } },
+  };
+  const { root } = await openStore(minimalAnnData({ nObs: 4, genes }));
+  const { bytes } = await copyToMemory(root, { changes: { uns: { rank_genes_groups: record } } });
+  const copy = await openCopy(bytes);
+  const node = copy.root.get('uns/rank_genes_groups/names');
+  assert.equal(node.attrs['encoding-type'], 'rec-array');
+  // Fixed-width Unicode, 4 bytes a character, as wide as each field's longest name.
+  assert.deepEqual(node.dtype.fields.map(field => [field.name, field.dtype.kind, field.dtype.bytes]), [[groups[0], 'string', 20], [groups[1], 'string', 20]]);
+  assert.equal(copy.root.get('uns/rank_genes_groups/pts').attrs['encoding-type'], 'dataframe');
+  const target = await readCopyTarget(copy.root, [], {}, { analyses: ['rank_genes_groups', 'absent'] });
+  assert.deepEqual(target.analyses, { rank_genes_groups: record, absent: null });
+  assert.ok(target.elements.uns[''].includes('rank_genes_groups'));
+  if (NO_PYTHON) {
+    t.diagnostic(`anndata's reading not checked: ${NO_PYTHON}`);
+    return;
+  }
+  const folder = mkdtempSync(path.join(tmpdir(), 'cellucid-rank-genes-groups-'));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  const file = path.join(folder, 'copy.zarr.zip');
+  writeFileSync(file, bytes);
+  const read = python(String.raw`
+import json, sys, math
+import numpy as np, pandas as pd, anndata, zarr
+given = json.load(sys.stdin)
+record = anndata.read_zarr(zarr.storage.ZipStore(given["file"], mode="r")).uns["rank_genes_groups"]
+number = lambda v: None if math.isnan(v) else float(v)
+out = {"params": {k: (v.item() if isinstance(v, np.generic) else v) for k, v in record["params"].items()}}
+for key in ("names", "scores", "pvals"):
+    array = record[key]
+    out[key] = {"fields": list(array.dtype.names), "kinds": [array.dtype[name].kind + str(array.dtype[name].itemsize) for name in array.dtype.names],
+                "values": {name: [str(v) if key == "names" else number(v) for v in array[name]] for name in array.dtype.names}}
+pts = record["pts"]
+out["pts"] = {"frame": isinstance(pts, pd.DataFrame), "index": [str(v) for v in pts.index], "columns": [str(c) for c in pts.columns],
+              "values": {str(c): [float(v) for v in pts[c]] for c in pts.columns}}
+print(json.dumps(out))
+`, { file });
+  assert.deepEqual(read.params, record.params);
+  assert.deepEqual(read.names.fields, groups);
+  // Names as anndata gives a record array's text (objects), float32 scores, float64 p-values.
+  assert.deepEqual(read.names.kinds, ['O8', 'O8']);
+  assert.deepEqual(read.scores.kinds, ['f4', 'f4']);
+  assert.deepEqual(read.pvals.kinds, ['f8', 'f8']);
+  assert.deepEqual(read.names.values, { [groups[0]]: ['NKG7', 'CD3E', 'MS4A1'], [groups[1]]: ['MS4A1', 'CD3E', 'NKG7'] });
+  assert.deepEqual(read.scores.values, { [groups[0]]: [3.5, 1, null], [groups[1]]: [2, -1, -4] });
+  assert.deepEqual(read.pvals.values, { [groups[0]]: [1e-300, 0.5, null], [groups[1]]: [0.01, 0.2, 0.9] });
+  assert.deepEqual(read.pts, { frame: true, index: genes, columns: groups, values: { [groups[0]]: [0.5, 0, 0.25], [groups[1]]: [0.1, 0.9, 0] } });
+});
+
 test('an obs column renamed in place keeps its place and values; its old name is free for a new column; the plan reads the store as stored', async () => {
   const nObs = 6;
   const { root } = await openStore(minimalAnnData({
@@ -686,7 +823,7 @@ test('an obs column renamed in place keeps its place and values; its old name is
   assert.deepEqual(before.unsKeys.sort(), ['cluster_colors', 'label_colors']);
   assert.deepEqual(before.colors, { cluster: ['#111111', '#222222', '#333333'], label: null, absent: null });
   assert.deepEqual(before.obsColumns, ['cluster', 'label', 'score', 'flag']);
-  assert.deepEqual(before.varColumns, []);
+  assert.deepEqual(before.elements.var[''], []);
   assert.deepEqual(before.cellucid, null);
   assert.deepEqual(Object.keys(before.columns), ['cluster', 'label', 'score', 'flag']);
   assert.deepEqual({ ...before.columns.cluster, codes: [...before.columns.cluster.codes] }, { kind: 'categorical', categories: ['a', 'b', 'c'], codes: [0, 1, 0, 2, 1, -1], ordered: false });
@@ -876,6 +1013,9 @@ test('a MuData copy writes obs changes on the cells, var changes on the modality
   };
   await refused({ var: [{ name: 'x', column: { kind: 'booleans', values: new Uint8Array(genes) } }], varModality: 'atac' }, /'atac' is not a modality of the dataset \(prot, rna\)/);
   await refused({ var: [{ name: 'x', column: { kind: 'booleans', values: new Uint8Array(genes) } }], varModality: 'prot' }, /var of 'prot' column 'x' has \d+ values/);
+  // The raw matrix's genes are the modality's own: one that holds no raw matrix has no raw.var to write.
+  assert.equal(root.get('mod/prot/raw'), null);
+  await refused({ var: [{ name: 'x', column: { kind: 'booleans', values: new Uint8Array(proteins) } }], varAxis: 'raw', varModality: 'prot' }, /^TypeError: The dataset has no raw\.var frame to add columns to\.$/);
   const byDefault = await copyToMemory(root, { changes: { var: [{ name: 'hv', column: { kind: 'booleans', values: new Uint8Array(genes) } }] } });
   assert.ok((await openCopy(byDefault.bytes)).root.get('mod/rna/var/hv') !== null, 'the default modality (rna)');
 });
@@ -895,7 +1035,7 @@ test('ZIP fields at exactly 0xFFFFFFFF take their ZIP64 fields, and read back', 
 });
 
 test('a read made once (a copy\'s, a cell export\'s) keeps nothing in this browser\'s kept parts', async () => {
-  const { withKeptParts } = await import('../assets/js/formats/io/kept-parts.js');
+  const { withKeptParts } = await import('../assets/js/data/kept/kept-parts.js');
   const kept = [];
   const parts = { open() {}, ready: Promise.resolve(), measuredBy() {}, keep: (offset, bytes) => kept.push([offset, bytes.length]) };
   const source = withKeptParts({ read: async (offset, length) => new Uint8Array(length) }, parts);
@@ -1006,7 +1146,8 @@ test('the worker\'s sink posts batches and waits for the page once a window of t
   assert.deepEqual(posts.map(post => post.copy), [7, 7]);
   let third = false;
   const waiting = acknowledged.sink.write(part()).then(() => { third = true; });
-  await new Promise(resolve => setTimeout(resolve, 5));
+  // Idle: a write that did not wait for the page would have ended by now.
+  await settle();
   assert.equal(third, false, 'a write waits while the window is full');
   acknowledged.acknowledge();
   await waiting;

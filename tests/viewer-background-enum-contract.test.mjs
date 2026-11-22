@@ -2,23 +2,25 @@
  * Every owner of the viewer background enum agrees with
  * `assets/js/rendering/viewer-backgrounds.js`.
  *
- * The enum is restated where a module cannot be imported — the
- * `#background-select` options and `<html data-viewer-background>` default in
- * `index.html`, the classic bootstrap script `theme-init.js`, and the page
- * colors in `assets/css` — and imported everywhere else. A background added
+ * The enum is restated only where a module cannot be imported: the classic
+ * bootstrap script `theme-init.js` (run here as the page runs it), the
+ * `#background-select` menu and the page colors of `assets/css`. The page
+ * reads those two against the module in the browser
+ * (`browser/startup-defaults.spec.mjs` the menu, its groups and labels;
+ * `browser/studio-background.spec.mjs` a page color equal to the canvas's for
+ * every background). Everywhere else the enum is imported. A background added
  * to one place only would be a menu entry the renderer rejects, a stored
  * preference the bootstrap refuses, a seam between the page and the canvas,
- * or an export that cannot say what the viewer drew. Each case fails here.
+ * or an export that cannot say what the viewer drew.
  */
 
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
-import vm from 'node:vm';
 
 import {
-  DEFAULT_VIEWER_BACKGROUND,
-  GRID_VIEWER_BACKGROUNDS,
   LOOK_VIEWER_BACKGROUNDS,
   STUDIO_VIEWER_BACKGROUNDS,
   VIEWER_BACKGROUND_GROUPS,
@@ -30,26 +32,18 @@ import {
 } from '../assets/js/rendering/viewer-backgrounds.js';
 import { STUDIO_PALETTES, studioColor01 } from '../assets/js/rendering/studio-backdrop.js';
 import { BACKDROP_LOOKS, BACKDROP_LOOK_IDS } from '../assets/js/rendering/backdrops/backdrop-looks.js';
+
+/** The backgrounds that draw the reference grid box. */
+const GRID_VIEWER_BACKGROUNDS = ['grid', 'grid-dark'];
 import { assertViewerBackground } from '../assets/js/rendering/viewer/viewer-contracts.js';
+import { runThemeBootstrap } from './helpers/theme-bootstrap.mjs';
 import {
   readActiveReferenceGridAppearance,
   readActiveViewerBackground,
   VIEWER_BACKGROUND_LABELS as EXPORT_LABELS,
-} from '../assets/js/app/ui/modules/figure-export/utils/viewer-background.js';
+} from '../assets/js/app/exports/figure/viewer-background.js';
 
-const repositoryRoot = new URL('../', import.meta.url);
-const read = (relativePath) => readFile(new URL(relativePath, repositoryRoot), 'utf8');
-
-function backgroundSelectOptions(html) {
-  const select = html.match(/<select id="background-select"[^>]*>([\s\S]*?)<\/select>/);
-  assert.ok(select, 'index.html must declare #background-select');
-  return [...select[1].matchAll(/<option value="([^"]+)"( selected)?>([^<]+)<\/option>/g)]
-    .map(([, value, selected, label]) => ({ value, selected: Boolean(selected), label }));
-}
-
-function hexOf(rgb8) {
-  return `#${rgb8.map((channel) => channel.toString(16).padStart(2, '0')).join('')}`;
-}
+const SOURCE_ROOT = fileURLToPath(new URL('../assets/js/', import.meta.url));
 
 test('the enum is twelve exact, distinct backgrounds in menu order', () => {
   assert.deepEqual(VIEWER_BACKGROUNDS, [
@@ -72,7 +66,6 @@ test('the enum is twelve exact, distinct backgrounds in menu order', () => {
     VIEWER_BACKGROUND_GROUPS.flatMap((group) => group.backgrounds),
     [...VIEWER_BACKGROUNDS],
   );
-  assert.equal(DEFAULT_VIEWER_BACKGROUND, 'studio');
   assert.ok(Object.isFrozen(VIEWER_BACKGROUNDS));
   assert.deepEqual(Object.keys(VIEWER_BACKGROUND_LABELS), [...VIEWER_BACKGROUNDS]);
   assert.deepEqual([...LOOK_VIEWER_BACKGROUNDS].sort(), [...BACKDROP_LOOK_IDS].sort());
@@ -86,63 +79,28 @@ test('the enum is twelve exact, distinct backgrounds in menu order', () => {
   assert.equal(isViewerBackground(undefined), false);
 });
 
-test('the #background-select options are the enum, in order, with its labels', async () => {
-  const html = await read('index.html');
-  const options = backgroundSelectOptions(html);
-  assert.deepEqual(options.map((option) => option.value), [...VIEWER_BACKGROUNDS]);
-  for (const option of options) {
-    assert.equal(option.label, VIEWER_BACKGROUND_LABELS[option.value]);
-  }
-  const selected = options.filter((option) => option.selected);
-  assert.equal(selected.length, 1);
-  assert.equal(selected[0].value, DEFAULT_VIEWER_BACKGROUND);
-  const declared = html.match(/<html[^>]*data-viewer-background="([^"]+)"/);
-  assert.ok(declared, 'index.html must declare the bootstrap background');
-  assert.equal(declared[1], DEFAULT_VIEWER_BACKGROUND);
-  // Each <optgroup> holds exactly its group's backgrounds, in order.
-  const select = html.match(/<select id="background-select"[^>]*>([\s\S]*?)<\/select>/)[1];
-  const groups = [...select.matchAll(/<optgroup label="([^"]+)">([\s\S]*?)<\/optgroup>/g)]
-    .map(([, label, body]) => ({
-      label,
-      backgrounds: [...body.matchAll(/<option value="([^"]+)"/g)].map(([, value]) => value),
-    }));
-  assert.deepEqual(groups, VIEWER_BACKGROUND_GROUPS.map((group) => ({
-    label: group.label,
-    backgrounds: [...group.backgrounds],
-  })));
-});
-
-test('the bootstrap script accepts exactly the enum', async () => {
-  const source = await read('assets/js/app/ui/core/theme-init.js');
-  const run = (stored, declared = 'grid') => {
-    const root = { dataset: { theme: 'light', viewerBackground: declared } };
-    const context = {
-      document: { documentElement: root, body: { dataset: {} } },
-      localStorage: {
-        getItem: (key) => (key === 'cellucid_viewer_background' ? stored : null),
-      },
-    };
-    context.globalThis = context;
-    vm.runInNewContext(source, context);
-    return { root, failure: context.__cellucidThemeBootstrapFailure };
-  };
+test('the bootstrap script accepts exactly the enum', () => {
+  const run = (stored, declared = 'grid') => runThemeBootstrap({
+    root: { dataset: { theme: 'light', viewerBackground: declared } },
+    stored: { cellucid_viewer_background: stored },
+  });
   for (const mode of VIEWER_BACKGROUNDS) {
-    const { root, failure } = run(mode);
-    assert.equal(failure, undefined, `bootstrap rejected "${mode}"`);
+    const { root, failure, bootstrapFailure } = run(mode);
+    assert.equal(failure, null);
+    assert.equal(bootstrapFailure, undefined, `bootstrap rejected "${mode}"`);
     assert.equal(root.dataset.viewerBackground, mode);
   }
   // A stored value outside the enum (another version wrote it) is no choice:
   // the page starts on the declared background.
   const unknown = run('sepia');
-  assert.equal(unknown.failure, undefined);
+  assert.equal(unknown.bootstrapFailure, undefined);
   assert.equal(unknown.root.dataset.viewerBackground, 'grid');
   // A declared default outside it is the page's own error, naming the enum.
-  const { failure } = run(null, 'sepia');
+  const { bootstrapFailure } = run(null, 'sepia');
   // The bootstrap runs in its own realm, so its TypeError is that realm's.
-  assert.equal(failure?.name, 'TypeError');
-  for (const mode of VIEWER_BACKGROUNDS) {
-    assert.match(failure.message, new RegExp(`"${mode}"`));
-  }
+  assert.equal(bootstrapFailure?.name, 'TypeError');
+  const named = [...bootstrapFailure.message.matchAll(/"([^"]+)"/g)].map(match => match[1]);
+  assert.deepEqual(named.filter(name => name !== 'sepia'), [...VIEWER_BACKGROUNDS]);
 });
 
 test('the renderer boundary accepts exactly the enum', () => {
@@ -156,54 +114,27 @@ test('the renderer boundary accepts exactly the enum', () => {
   }
 });
 
-test('module owners import the enum instead of restating it', async () => {
-  for (const relativePath of [
-    'assets/js/rendering/viewer/viewer-contracts.js',
-    'assets/js/app/ui/modules/render-controls.js',
-    'assets/js/app/ui/modules/visualization-reset.js',
-    'assets/js/app/ui/modules/figure-export/utils/viewer-background.js',
-  ]) {
-    const source = await read(relativePath);
-    assert.match(source, /\/viewer-backgrounds\.js';/, relativePath);
-    assert.doesNotMatch(
-      source,
-      /\[\s*'(?:white|grid|black)',\s*'(?:grid|grid-dark|white)'/,
-      `${relativePath} restates the background list`
-    );
-  }
-});
-
-test('every background has a page color, and studio pages match the canvas exactly', async () => {
-  const globalCss = await read('assets/css/base/_global.css');
-  const tokens = await read('assets/css/tokens/_colors.css');
-  const typings = await read('types/design-tokens.d.ts');
-  const tokenValue = (name) => {
-    const match = tokens.match(new RegExp(`--${name}:\\s*(#[0-9a-f]{6});`));
-    assert.ok(match, `missing --${name}`);
-    return match[1];
+test('no module restates the enum: one home, and the classic bootstrap that cannot import it', () => {
+  // A list of three or more backgrounds written out anywhere else would be a
+  // second enum to keep in step. The bootstrap (`theme-init.js`) runs as a
+  // classic script before any module, so it alone restates it, and its cases
+  // above hold it to the module's.
+  const restating = [];
+  const walk = (directory) => {
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      const path = join(directory, entry.name);
+      if (entry.isDirectory()) walk(path);
+      else if (entry.name.endsWith('.js')) {
+        const text = readFileSync(path, 'utf8');
+        for (const [list] of text.matchAll(/\[(?:\s*'[a-z-]+',?)+\s*\]/g)) {
+          const named = [...list.matchAll(/'([a-z-]+)'/g)].filter(([, value]) => isViewerBackground(value));
+          if (named.length >= 3) restating.push(relative(SOURCE_ROOT, path));
+        }
+      }
+    }
   };
-  for (const mode of VIEWER_BACKGROUNDS) {
-    assert.match(
-      globalCss,
-      new RegExp(`:root\\[data-viewer-background="${mode}"\\] body \\{ background: var\\(--[a-z-]+\\); \\}`),
-      `no page color for "${mode}"`
-    );
-  }
-  for (const mode of STUDIO_VIEWER_BACKGROUNDS) {
-    const token = `viewer-bg-${mode}`;
-    assert.match(globalCss, new RegExp(`data-viewer-background="${mode}"\\] body \\{ background: var\\(--${token}\\)`));
-    // The canvas is cleared to the palette surface; the page must be the
-    // same 8-bit color or a seam shows at the canvas edge while loading.
-    assert.equal(tokenValue(token), hexOf(STUDIO_PALETTES[mode].surface));
-    assert.match(typings, new RegExp(`'${token}'`));
-  }
-  // A baked look clears to its surface; the page is the same color.
-  for (const mode of LOOK_VIEWER_BACKGROUNDS) {
-    const token = `viewer-bg-${mode}`;
-    assert.match(globalCss, new RegExp(`data-viewer-background="${mode}"\\] body \\{ background: var\\(--${token}\\)`));
-    assert.equal(tokenValue(token), hexOf(BACKDROP_LOOKS[mode].surface));
-    assert.match(typings, new RegExp(`'${token}'`));
-  }
+  walk(SOURCE_ROOT);
+  assert.deepEqual([...new Set(restating)].sort(), ['app/ui/core/theme-init.js', 'rendering/viewer-backgrounds.js']);
 });
 
 test('figure export reads every background and knows which layer each draws', () => {
@@ -246,18 +177,13 @@ test('each background has one twin in the other theme, at the same place in its 
   assert.equal(backgroundForTheme('white', 'dark'), 'black');
 });
 
-test('the bootstrap gives an unchosen background the theme\'s twin, and keeps a chosen one', async () => {
-  const source = await read('assets/js/app/ui/core/theme-init.js');
-  const run = ({ theme, background }) => {
-    const root = { dataset: { theme: 'light', viewerBackground: 'studio' } };
-    const stored = { cellucid_theme: theme, cellucid_viewer_background: background };
-    const context = {
-      document: { documentElement: root, body: { dataset: {} } },
-      localStorage: { getItem: (key) => stored[key] ?? null },
-    };
-    context.globalThis = context;
-    vm.runInNewContext(source, context);
-    assert.equal(context.__cellucidThemeBootstrapFailure, undefined);
+test('the bootstrap gives an unchosen background the theme\'s twin, and keeps a chosen one', () => {
+  const run = ({ theme, background, declared = 'studio' }) => {
+    const { root, bootstrapFailure } = runThemeBootstrap({
+      root: { dataset: { theme: 'light', viewerBackground: declared } },
+      stored: { cellucid_theme: theme, cellucid_viewer_background: background },
+    });
+    assert.equal(bootstrapFailure, undefined);
     return root.dataset.viewerBackground;
   };
   assert.equal(run({ theme: 'dark', background: null }), 'studio-dark');
@@ -265,13 +191,6 @@ test('the bootstrap gives an unchosen background the theme\'s twin, and keeps a 
   assert.equal(run({ theme: 'dark', background: 'atelier' }), 'atelier');
   for (const [index, background] of VIEWER_BACKGROUNDS.entries()) {
     // The bootstrap's own twin rule agrees with the module's for every background.
-    const root = { dataset: { theme: 'light', viewerBackground: background } };
-    const context = {
-      document: { documentElement: root, body: { dataset: {} } },
-      localStorage: { getItem: (key) => (key === 'cellucid_theme' ? 'dark' : null) },
-    };
-    context.globalThis = context;
-    vm.runInNewContext(source, context);
-    assert.equal(root.dataset.viewerBackground, backgroundForTheme(background, 'dark'), `at ${index}`);
+    assert.equal(run({ theme: 'dark', background: null, declared: background }), backgroundForTheme(background, 'dark'), `at ${index}`);
   }
 });

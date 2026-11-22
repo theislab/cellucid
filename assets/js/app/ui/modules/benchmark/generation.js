@@ -24,10 +24,8 @@ import { cancelled, onAbort } from '../../../../utils/abort.js';
  *
  * The worker evaluates its own instance of the generator module, so the
  * dataset is built from `DEFAULT_SYNTHETIC_SEED` — the same constant the main
- * thread would have used, which is what makes the two paths byte-identical.
- * A `SyntheticDataGenerator.setSeed()` performed on the main thread does not
- * cross this boundary: the request carries no seed field, so nothing here can
- * silently observe a different one.
+ * thread uses, which is what makes the two paths byte-identical; the request
+ * carries no seed field.
  *
  * @param {Object} options - Exact request.
  * @param {string} options.pattern - One of `SYNTHETIC_PATTERNS`.

@@ -24,7 +24,7 @@ import { DataStateViewMethods } from '../assets/js/app/state/managers/view-manag
 import { FieldOverlayPublicMethods } from '../assets/js/app/state/managers/field/overlay-public.js';
 import { createHistorySharing } from '../assets/js/app/ui/modules/state/share.js';
 import { abortReason, cancelled, onAbort } from '../assets/js/utils/abort.js';
-import { settlesSoon } from './helpers/settles.mjs';
+import { outcomeOf } from './helpers/settles.mjs';
 
 const STOP = () => cancelled('user', 'The person stopped Claude.');
 
@@ -79,8 +79,7 @@ test('a view\'s embedding stopped while its coordinates are read ends at once an
   await new Promise(resolve => setImmediate(resolve));
   const reason = STOP();
   stop.abort(reason);
-  const outcome = await settlesSoon(changing);
-  assert.ok(outcome !== null, 'it ended without its coordinates');
+  const outcome = await outcomeOf(changing);
   assert.equal(outcome.error, reason);
   assert.deepEqual(published, [], 'nothing published');
   assert.equal(viewLayouts.get('live'), '2d');
@@ -134,8 +133,7 @@ test('a field copy stopped while its source field is read makes nothing', async 
   assert.equal(asked[0], stop.signal, 'the read is given the signal');
   const reason = STOP();
   stop.abort(reason);
-  const outcome = await settlesSoon(copying);
-  assert.ok(outcome !== null);
+  const outcome = await outcomeOf(copying);
   assert.equal(outcome.error, reason);
   assert.equal(made, 0);
   assert.equal(state.obsData.fields.length, 1);
@@ -198,16 +196,15 @@ test('a report stopped while it shows a step for a picture ends at once and come
   while (jumps.length < 2) await new Promise(resolve => setImmediate(resolve));
   const reason = STOP();
   stop.abort(reason);
-  const outcome = await settlesSoon(reporting);
-  assert.ok(outcome !== null, 'it ended without the jump\'s own end');
+  const outcome = await outcomeOf(reporting);
   assert.equal(outcome.error, reason);
   assert.deepEqual(jumps, [['s1', true], ['s2', true], ['s3', false]], 'no further step; the step shown before comes back, whatever stopped');
   assert.deepEqual(pictured, ['s1']);
   assert.equal(tracker.headId, 's3');
   // The action gives the report its signal, and the panel gives a jump its caller's.
   const panel = source('app/ui/modules/state/index.js');
-  assert.match(panel, /provide\('history\.report', \(params, \{ confirm, signal \}\) => reportAction\(params, confirm, signal\)\)/);
-  assert.match(panel, /sharing\.report\(\{ pictures: choice, signal \}\)/);
+  assert.match(panel, /provide\('history\.report', \(params, \{ confirm, signal, meta \}\) => reportAction\(params, confirm, signal, meta\?\.summariesOnly === true\)\)/);
+  assert.match(panel, /sharing\.report\(\{ pictures: choice, signal, withheld: as === 'text' && summariesOnly \}\)/);
   assert.match(panel, /jump: \(stepId, how\) => actions\.act\('history\.jump', \{ step: stepId \}, how\)/);
 });
 

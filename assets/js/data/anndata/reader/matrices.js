@@ -6,13 +6,15 @@
  *
  * A method group of `AnnDataReader` (`reader.js`), mixed onto its
  * prototype: `this` is the reader. It writes `_matrices` (least recently
- * read first), `_rows`, `_pointerReads` and `_carried`, and its release
- * clears `_keptRuns`, `_storeOrdered` and `_restricted`.
+ * read first), `_rows` and `_carried` (the column pointers read ahead,
+ * `_pointerReads`, it only reads), and its release clears `_keptRuns`,
+ * `_storeOrdered` and `_restricted`.
  *
  * @module data/anndata/reader/matrices
  */
 
-import { allocateTypedArray, sparseColumnOf } from '../../sparse-column-index.js';
+import { allocateTypedArray } from '../../../utils/large-arrays.js';
+import { sparseColumnOf } from '../../sparse-column-index.js';
 import { abortReason, awaitWithSignal, SharedWork } from '../../../utils/abort.js';
 import { residencyBudgetBytes } from '../../memory-budget.js';
 import { isGroup } from '../../../formats/store.js';
@@ -193,7 +195,9 @@ export class AnnDataReaderMatrixMethods {
     try {
       return await awaitWithSignal(state.rows, signal);
     } catch (error) {
-      if (this._rows === state) this._rows = null;
+      // An access that failed is opened anew by the next read; one this
+      // read left (its signal) is still the others'.
+      if (!signal?.aborted && this._rows === state) this._rows = null;
       throw error;
     }
   }
@@ -255,7 +259,9 @@ export class AnnDataReaderMatrixMethods {
       valuesOnDemand: !readsAhead,
       // What a request costs on the link, for reading genes' value ranges.
       link: link === null ? null : () => link.snapshot(),
-      yieldControl: waited => this._yieldToForeground(waited),
+      yieldControl: waited => this._backgroundTurn(waited),
+      // A gene begins to wait for an index that waits for its turn: it goes on.
+      onWaiting: () => this._wakeWaiting(),
       // Its own work measured (`PassRates`: what a share weighs its pass by, `_restrictsWhole`).
       onWork: work => this._passRates.noteIndex(work),
     };
@@ -366,8 +372,9 @@ export class AnnDataReaderMatrixMethods {
             label: geneIndexActivityLabel(label, rescan, geneLayoutOf(matrix, { nObs: nRows, nVars: sourceVars, decodedChunkBytes: this._decodedChunkBytes })),
             background: rescan === null,
           }) ?? null,
-          readOptions: { activity: loadOptions.activity ?? null },
-          pointers: this._pointerReads.get(element) ?? null,
+          // The access's own reads stop once every read waiting for it withdrew (`SharedWork`).
+          readOptions: { signal: loadOptions.signal, activity: loadOptions.activity ?? null },
+          pointers: this._pointerReads.has(element) ? awaitWithSignal(this._pointerReads.get(element), loadOptions.signal) : null,
           keptRows: kept,
           roundTripBytes: () => this._link?.roundTripBytes ?? 0,
         })).then(columns => (resolved.prefix === null || resolved.prefix === undefined ? columns : this._prefixColumns(columns, resolved, loadOptions)));
@@ -385,11 +392,6 @@ export class AnnDataReaderMatrixMethods {
     let columns;
     try {
       columns = await load.join(readOptions.signal ?? null);
-    } catch (error) {
-      // Pointers read ahead that failed are read again by the next attempt
-      // (not when this read was only cancelled).
-      if (!readOptions.signal?.aborted) this._pointerReads.delete(element);
-      throw error;
     } finally {
       if (state.load === load && load.settled) state.load = null;
     }
@@ -449,11 +451,10 @@ export class AnnDataReaderMatrixMethods {
    * @this {import('../reader.js').AnnDataReader}
    * @private
    */
-  async _prefixColumns(columns, resolved, _readOptions) {
-    const read = this._prefixReads?.get(resolved.key) ?? null;
-    if (columns.readEntries === undefined || read === null) return columns;
+  async _prefixColumns(columns, resolved, readOptions) {
+    if (columns.readEntries === undefined || !this._prefixReads.has(resolved.key)) return columns;
     // The counts of the opened level, read as the dataset opened (`startPrefixReads`).
-    const prefixRead = await read;
+    const prefixRead = await this._prefixReads.read(resolved.key, readOptions);
     if (prefixRead === null) return columns;
     const { counts, levelRows } = prefixRead;
     if (counts.length !== resolved.sourceVars) {

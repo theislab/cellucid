@@ -5,6 +5,7 @@ import {
   HighlightTools,
 } from '../assets/js/rendering/highlight-renderer.js';
 import { KnnExpansion } from '../assets/js/rendering/selection-gesture-queries.js';
+import { settle } from './helpers/virtual-time.mjs';
 
 function createKnnTools() {
   const removedClasses = [];
@@ -207,7 +208,8 @@ test('a failed row read ends the expansion with its error; a dropped one is stop
   const back = new KnnExpansion({ graph, seed: 0, transparency });
   assert.equal(back.expandTo(1, Infinity), false);
   assert.equal(back.expandTo(0, Infinity), true);
-  await new Promise(resolve => setTimeout(resolve, 5));
+  // Idle: a dropped read that still landed would have changed the cells by now.
+  await settle();
   assert.deepEqual(back.cells().toArray(), [0]);
   await back.completeTo(2);
   assert.deepEqual(back.cells().toArray(), [0, 1, 2]);

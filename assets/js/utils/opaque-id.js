@@ -13,7 +13,7 @@
  * from, and existing bundles stay readable.
  *
  * This is for opaque *domain* identifiers - a keyframe, a saved query. DOM ids
- * come from `ui/components/dom-id.js`, which needs no randomness at all. The
+ * come from `app/utils/dom-id.js`, which needs no randomness at all. The
  * cross-tab annotation lock and the GitHub mutation ownership token
  * deliberately keep requiring `randomUUID`, and say so where they demand it:
  * those identities are about ownership rather than uniqueness, and their

@@ -39,11 +39,10 @@
  */
 
 import { createVisibilityGatedRender, isPanelShown } from '../../ui/core/visibility-gate.js';
-import { getNotificationCenter } from '../../notification-center.js';
+import { notices } from '../../../utils/notices.js';
 import {
   validatePageRequirements,
-  getRequirementText,
-  downloadCSV
+  getRequirementText
 } from '../shared/analysis-utils.js';
 import { getComputeManager } from '../operations/compute-manager.js';
 import { OperationType } from '../operations/operations.js';
@@ -57,17 +56,18 @@ import { analysisWorkerCount } from '../shared/performance-config.js';
 import { selectablePageIdSet } from '../shared/page-derivation-utils.js';
 import { closeModal } from './components/modal.js';
 import { createControlScope } from './components/control-accessibility.js';
-import { purgePlot, downloadImage } from '../plots/plotly-loader.js';
+import { purgePlot } from '../plots/plotly-loader.js';
 import { CancellableJob, createRequestIdTracker } from '../../jobs/cancellable-job.js';
 import { isCancellation, onAbort, throwIfAborted } from '../../../utils/abort.js';
 import { createJobStatusView } from '../../jobs/job-status-view.js';
 import { createStatusLine } from '../../ui/components/controls.js';
+import { createResultLine, mostPressingTone } from './components/result-line.js';
 import { describeCellsUsed } from '../shared/progressive-cells.js';
 import { describeOpenCellChoice } from '../shared/open-cell-choice.js';
-import { createGeneReadNote } from '../../ui/modules/gene-read-control.js';
+import { revealGeneReadControl } from '../../ui/modules/gene-read-control.js';
 import { isPlainRecord, requireExactKeys } from '../../../utils/exact-record.js';
 import { failureDetails, joinFailure, sayFailure } from '../../../utils/errors.js';
-import { noDatasetOpenTo } from '../../ui/no-dataset.js';
+import { noDatasetOpenTo } from '../../../words/no-dataset.js';
 import { debounce } from '../../../utils/debounce.js';
 import { formatCountOf } from '../../../utils/format-units.js';
 import { promiseWithResolvers } from '../../../utils/promise-resolvers.js';
@@ -239,7 +239,7 @@ export class BaseAnalysisUI {
       this._instanceId.length > 0 ? this._instanceId : 'analysis'
     );
 
-    this._notifications = getNotificationCenter();
+    this._notifications = notices;
 
     // UI containers
     this._container = null;
@@ -289,10 +289,15 @@ export class BaseAnalysisUI {
     this._jobStatus = null;
     /** @type {CancellableJob|null} The job the status view shows */
     this._shownJob = null;
-    // What the cells-used line says (`_showCellsUsed`) and the gene sample
-    // the shown result read genes for (`_showCellChoice`).
+    // What the result line says (`_renderResultLine`): the cells the shown
+    // result used, the gene sample it read genes for and how the open cells
+    // were chosen, what the analysis says of it, and whether it is stale.
+    this._resultLine = null;
     this._cellsUsed = null;
     this._cellsUsedGenes = null;
+    this._cellChoice = null;
+    this._resultSummary = null;
+    this._resultStale = null;
     this._activeAnalysisRequestId = null;
     this._analysisInvalidationOwner = null;
     this._interactiveTasks = new Set();
@@ -460,14 +465,6 @@ export class BaseAnalysisUI {
     return getRequirementText(requirements);
   }
 
-  /**
-   * Check if this analysis type's requirements are met
-   * @returns {boolean}
-   */
-  meetsRequirements() {
-    return this.validateRequirements(this._selectedPages).valid;
-  }
-
   // ===========================================================================
   // Abstract Methods (must be implemented by subclasses)
   // ===========================================================================
@@ -514,16 +511,6 @@ export class BaseAnalysisUI {
       this._selectedPages = selectablePageIds;
       this._currentConfig.pages = [...selectablePageIds];
     }
-  }
-
-  /**
-   * Get current configuration
-   * @returns {Object}
-   */
-  getConfig() {
-    requireAnalysisConfig(this._currentConfig);
-    requireMatchingPages(this._selectedPages, this._currentConfig.pages);
-    return cloneSettings(this._currentConfig);
   }
 
   /**
@@ -732,17 +719,6 @@ export class BaseAnalysisUI {
    */
   getSelectedPages() {
     return [...this._selectedPages];
-  }
-
-  /**
-   * Validate the shape and current ownership of selected page IDs.
-   * @param {unknown} pageIds
-   * @param {string} label
-   * @protected
-   */
-  _requireSelectedPageIds(pageIds, label) {
-    requirePageIds(pageIds, label);
-    this._requireAvailableSelectedPages(pageIds, label);
   }
 
   /**
@@ -1169,44 +1145,47 @@ export class BaseAnalysisUI {
   }
 
   /**
-   * The line saying which cells the shown result used (a progressive run's
-   * first pass, or every cell), created on first use; the UI places `root`
-   * beside its result.
-   * @returns {{root: HTMLElement, set: Function}}
+   * The one status line of the shown result (`components/result-line.js`),
+   * created on first use and hidden until a result is shown; the UI places
+   * `root` under its Run, above its result. It says the result in a few
+   * words and holds the rest behind its (i): what the analysis says of its
+   * result (`_showResultSummary`), whether it is out of date
+   * (`_showResultStale`), the cells it used (`_showCellsUsed`) and how the
+   * open cells were chosen (`_showCellChoice`).
+   * @returns {ReturnType<typeof createResultLine>}
    * @protected
    */
-  _getCellsUsedLine() {
-    if (this._cellsUsedLine == null) {
-      this._cellsUsedLine = createStatusLine({ tone: 'muted' });
-      this._cellsUsedLine.root.classList.add('analysis-cells-used');
-      this._cellsUsedLine.root.hidden = true;
+  _getResultLine() {
+    if (this._resultLine == null) {
+      this._resultLine = createResultLine();
+      this._renderResultLine();
     }
-    return this._cellsUsedLine;
+    return this._resultLine;
   }
 
   /**
-   * What says how the cells of a result were chosen, created on first use
-   * and hidden until a result is shown; the UI places it beside its result,
-   * with the cells-used line: a chip naming how the open cells were chosen
-   * (`shared/open-cell-choice.js`), and, when the result read genes for a
-   * sample of them, one line naming it as a link to where more are read
-   * (`gene-read-control.js` `createGeneReadNote`, its exact words in its (i)).
-   * @returns {HTMLDivElement}
+   * What the analysis says of its shown result, on the result line: its
+   * words of a known length (what was compared or drawn), the tone of the
+   * most pressing thing it decided, the rows of the (i)'s table (a group
+   * left out and why, in words a first-time user reads) and the buttons
+   * that act on it (Recompute). Null when it says nothing of its own.
+   * @param {import('./components/result-line.js').ResultSay|null} summary
    * @protected
    */
-  _getCellChoiceChip() {
-    if (this._cellChoiceRow == null) {
-      this._cellChoiceRow = document.createElement('div');
-      this._cellChoiceRow.className = 'analysis-cell-choice-row';
-      this._cellChoiceRow.hidden = true;
-      this._cellChoiceChip = document.createElement('span');
-      this._cellChoiceChip.className = 'analysis-chip analysis-cell-choice';
-      this._cellChoiceChip.hidden = true;
-      this._geneReadNote = createGeneReadNote({ className: 'analysis-gene-read', tip: 'gene-sample', label: 'About the cells genes were read for' });
-      this._geneReadNote.root.hidden = true;
-      this._cellChoiceRow.append(this._cellChoiceChip, this._geneReadNote.root);
-    }
-    return this._cellChoiceRow;
+  _showResultSummary(summary) {
+    this._resultSummary = summary;
+    this._renderResultLine();
+  }
+
+  /**
+   * Whether the shown result no longer matches what it was computed on, and
+   * why: the result line then says so first.
+   * @param {string|null} reason - A sentence, or null when it is current
+   * @protected
+   */
+  _showResultStale(reason) {
+    this._resultStale = reason;
+    this._renderResultLine();
   }
 
   /**
@@ -1214,7 +1193,7 @@ export class BaseAnalysisUI {
    * every cell is open and every open cell's genes were read (or no result
    * is shown, `identity` null); else the subsample's method and share (a
    * warning when they are not a random sample of the file) and the gene
-   * sample the result read genes for.
+   * sample the result read genes for, with the way to read genes for more.
    * @param {import('../../../data/cell-identity.js').CellIdentity|null} identity
    * @param {{cells: number, of: number, groups?: Array}|null} [genes] - The
    *   gene sample the result read genes for (`shared/gene-sample-cells.js`),
@@ -1222,32 +1201,10 @@ export class BaseAnalysisUI {
    * @protected
    */
   _showCellChoice(identity, genes = null) {
-    // The cells-used line says the first pass on the gene sample (`_showCellsUsed`).
+    // The cells used say the first pass on the gene sample (`describeCellsUsed`).
     this._cellsUsedGenes = genes;
-    this._renderCellsUsed();
-    const row = this._cellChoiceRow;
-    if (row == null) return;
-    const chip = this._cellChoiceChip;
-    const choice = describeOpenCellChoice(identity, { genes: identity === null ? null : genes });
-    if (choice === null) {
-      row.hidden = true;
-      chip.hidden = true;
-      chip.textContent = '';
-      chip.removeAttribute('title');
-      delete chip.dataset.cellChoice;
-      this._geneReadNote.root.hidden = true;
-      return;
-    }
-    row.hidden = false;
-    chip.className = `analysis-chip analysis-cell-choice analysis-chip-${choice.tone}`;
-    chip.dataset.cellChoice = choice.method;
-    chip.hidden = choice.text === null;
-    chip.textContent = choice.text ?? '';
-    if (choice.title === null) chip.removeAttribute('title');
-    else chip.title = choice.title;
-    const note = choice.genes ?? null;
-    this._geneReadNote.root.hidden = note === null;
-    if (note !== null) this._geneReadNote.set(note.text, note.detail);
+    this._cellChoice = describeOpenCellChoice(identity, { genes: identity === null ? null : genes });
+    this._renderResultLine();
   }
 
   /**
@@ -1255,8 +1212,7 @@ export class BaseAnalysisUI {
    * or stopped before every cell), or every cell; nothing when no result is
    * shown (`shared/progressive-cells.js`). When the result read genes for a
    * sample of the open cells (the gene sample `_showCellChoice` was given),
-   * the line says it used each group's cells among that sample, never
-   * "every cell".
+   * it used each group's cells among that sample, never "every cell".
    * @param {{m: number, n: number}|null} sample
    * @param {number} [openCells]
    * @param {'refining'|'stopped'|null} [state]
@@ -1265,32 +1221,62 @@ export class BaseAnalysisUI {
    */
   _showCellsUsed(sample, openCells = 0, state = null, shown = false) {
     this._cellsUsed = { sample, openCells, state, shown };
-    this._renderCellsUsed();
+    this._renderResultLine();
   }
 
   /**
-   * Draw the cells-used line from the cells the result used
-   * (`_showCellsUsed`) and the gene sample it read genes for
-   * (`_showCellChoice`), whichever of the two was said last.
+   * Draw the result line from what was said of the shown result, whichever
+   * was said last. Its words are the first of: out of date; a first pass
+   * under way or stopped; what the analysis says of its result; the cells it
+   * used; how the open cells were chosen. Its tone is the most pressing of
+   * them all, and its (i) holds each.
    * @private
    */
-  _renderCellsUsed() {
-    const line = this._cellsUsedLine;
+  _renderResultLine() {
+    const line = this._resultLine;
     if (line == null) return;
     const used = this._cellsUsed ?? null;
-    if (used === null || (used.sample === null && !used.shown)) {
-      line.set('');
-      line.root.hidden = true;
-      delete line.root.dataset.cellsUsed;
+    const shown = used !== null && (used.sample !== null || used.shown);
+    const cells = shown ? describeCellsUsed(used.sample, used.openCells, used.state, this._cellsUsedGenes ?? null) : null;
+    const choice = this._cellChoice ?? null;
+    const summary = this._resultSummary ?? null;
+    const stale = this._resultStale ?? null;
+    const words = [
+      stale === null ? null : 'Out of date',
+      used?.state === null || used?.state === undefined ? null : cells?.text ?? null,
+      summary?.text ?? null,
+      cells?.text ?? null,
+      choice?.text ?? null,
+      choice?.genes?.text ?? null,
+    ].find(text => text !== null && text !== undefined) ?? null;
+    line.line.dataset.cellsUsed = !shown ? '' : used.sample !== null ? 'sample' : this._cellsUsedGenes == null ? 'all' : 'genes';
+    line.line.dataset.cellChoice = choice?.method ?? '';
+    if (words === null) {
+      line.set(null);
       return;
     }
-    const genes = this._cellsUsedGenes ?? null;
-    // On every cell genes are read for, the gene sample's line says it
-    // (`_showCellChoice`): nothing here.
-    const said = describeCellsUsed(used.sample, used.openCells, used.state, genes);
-    line.set(said ?? '', used.state === 'stopped' ? 'warning' : 'muted');
-    line.root.hidden = said === null;
-    line.root.dataset.cellsUsed = used.sample !== null ? 'sample' : genes === null ? 'all' : 'genes';
+    const facts = [];
+    if (stale !== null) facts.push({ label: 'Out of date', value: `${stale} Run it again to bring it up to date.` });
+    facts.push(...(summary?.facts ?? []));
+    if (cells !== null) facts.push({ label: 'Cells', value: cells.detail });
+    if (choice?.title !== null && choice?.title !== undefined) facts.push({ label: 'Open cells', value: choice.title });
+    if (choice?.genes !== null && choice?.genes !== undefined) facts.push({ label: 'Genes read for', value: choice.genes.detail });
+    const actions = [...(summary?.actions ?? [])];
+    if (choice?.genes !== null && choice?.genes !== undefined) {
+      actions.push({ label: 'Read genes for more cells', onClick: () => { revealGeneReadControl(document); } });
+    }
+    line.set({
+      text: words,
+      tone: mostPressingTone([
+        stale === null ? null : 'warning',
+        used?.state === 'stopped' ? 'warning' : null,
+        summary?.tone,
+        choice?.tone,
+        choice?.genes === null || choice?.genes === undefined ? null : 'warning',
+      ]),
+      facts,
+      actions,
+    });
   }
 
   /**
@@ -1553,111 +1539,6 @@ export class BaseAnalysisUI {
       this._busyReleases.delete(region);
       release();
     }
-  }
-
-  // ===========================================================================
-  // Export Functionality
-  // ===========================================================================
-
-  /**
-   * Export plot as PNG
-   * @param {HTMLElement} [container] - Plot container (optional, uses preview by default)
-   * @param {Object} [options] - Export options
-   */
-  async _exportPNG(container, options = {}) {
-    const plotContainer = container || this._modal?._plotContainer ||
-      this._previewContainer?.querySelector('.analysis-preview-plot');
-
-    if (!plotContainer) return;
-
-    try {
-      await downloadImage(plotContainer, {
-        format: 'png',
-        width: options.width || 1200,
-        height: options.height || 800,
-        filename: options.filename || 'analysis'
-      });
-      this._notifications.success('Plot exported as PNG', { category: 'download' });
-    } catch (err) {
-      this._notifications.error('PNG export failed: ' + sayFailure(err), { ...failureDetails(err), category: 'download' });
-    }
-  }
-
-  /**
-   * Export plot as SVG
-   * @param {HTMLElement} [container] - Plot container
-   * @param {Object} [options] - Export options
-   */
-  async _exportSVG(container, options = {}) {
-    const plotContainer = container || this._modal?._plotContainer ||
-      this._previewContainer?.querySelector('.analysis-preview-plot');
-
-    if (!plotContainer) return;
-
-    try {
-      await downloadImage(plotContainer, {
-        format: 'svg',
-        width: options.width || 1200,
-        height: options.height || 800,
-        filename: options.filename || 'analysis'
-      });
-      this._notifications.success('Plot exported as SVG', { category: 'download' });
-    } catch (err) {
-      this._notifications.error('SVG export failed: ' + sayFailure(err), { ...failureDetails(err), category: 'download' });
-    }
-  }
-
-  /**
-   * Export data as CSV
-   * @param {Object[]} pageData - Page data to export
-   * @param {string} valueLabel - The value column's header: what the pages
-   *   hold, a gene's values with their units (`BasePlot.getValueLabel`)
-   * @param {string} [filename] - Output filename
-   */
-  async _exportCSV(pageData, valueLabel, filename = 'analysis-data.csv') {
-    if (!pageData || pageData.length === 0) return;
-
-    try {
-      const csv = await writePerCellCSV('page-data', pageData, valueLabel, this.dataLayer.state.cellIdentity);
-      const baseName = String(filename || 'analysis-data').replace(/\.csv$/i, '');
-      downloadCSV(csv, baseName, this._notifications);
-    } catch (err) {
-      this._notifications.error('CSV export failed: ' + sayFailure(err), { ...failureDetails(err), category: 'download' });
-    }
-  }
-
-  // ===========================================================================
-  // Modal Management
-  // ===========================================================================
-
-  /**
-   * Close the modal
-   */
-  _closeModal() {
-    if (!this._modal) return Promise.resolve();
-    return this._trackInteractiveTask(
-      closeModal(this._modal),
-      'Analysis modal close'
-    );
-  }
-
-  // ===========================================================================
-  // Data Fetching Helpers
-  // ===========================================================================
-
-  /**
-   * Fetch analysis data for current configuration
-   * @returns {Promise<Object[]|null>} Page data array or null
-   */
-  async _fetchAnalysisData() {
-    if (!this._canRunAnalysis()) return null;
-
-    const { type, variable } = this._currentConfig.dataSource;
-    return this.dataLayer.getDataForPages({
-      type,
-      variableKey: variable,
-      pageIds: this._selectedPages
-    });
   }
 
   // ===========================================================================

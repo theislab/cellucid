@@ -87,3 +87,23 @@ test('opening a dataset reads no matrix value; whether each holds counts is read
   // The choices are the opening's: only what is said of the matrices is new.
   assert.deepEqual(completed.defaults, opened.defaults);
 });
+
+test('a completion whose first values could not be read says so, and the next ask reads them again', async () => {
+  let failing = true;
+  const { reader, fetched } = await openReader(dataset(), {
+    onChunk: key => {
+      if (failing && key.startsWith('raw/X/data/')) {
+        failing = false;
+        throw new Error(`${key} did not answer`);
+      }
+    },
+  });
+  const adapter = new BaseAnnDataAdapter(reader);
+  await adapter.initialize();
+  await assert.rejects(adapter.completeMappingCandidates(), /The first values of .*raw\.X could not be read/);
+  assert.equal(adapter.getMappingCandidates().raw.X.counts, null, 'nothing is guessed in its place');
+  const completed = await adapter.completeMappingCandidates();
+  assert.equal(completed.raw.X.counts, true, 'asked again, it is read again');
+  assert.ok(fetched.some(key => key.startsWith('raw/X/data/')));
+  assert.equal(await adapter.completeMappingCandidates(), completed, 'and kept once read');
+});

@@ -1,5 +1,5 @@
 /**
- * The exponential and the logarithm to far more digits than a double holds,
+ * The exponential, the logarithms and the cube root to far more digits than a double holds,
  * in integer arithmetic alone (BigInt fixed point), so a test can say how far
  * a double-precision function is from the true value with no other numeric
  * library as its witness.
@@ -79,12 +79,44 @@ export function exactLog(x) {
   return e * LN2 + twoAtanh(divide(m - ONE, m + ONE));
 }
 
+const LN10 = exactLog(10n * ONE);
+
+/** The logarithm to base 2 of a fixed-point value above 0. */
+export function exactLog2(x) {
+  return divide(exactLog(x), LN2);
+}
+
+/** The logarithm to base 10 of a fixed-point value above 0. */
+export function exactLog10(x) {
+  return divide(exactLog(x), LN10);
+}
+
+/** The cube root of a fixed-point value, rounded down in magnitude to the last fraction bit: Newton's method in integers. */
+export function exactCbrt(x) {
+  if (x < 0n) return -exactCbrt(-x);
+  if (x === 0n) return 0n;
+  // (v / 2^BITS)^(1/3) = (v · 2^(2 BITS))^(1/3) / 2^BITS.
+  const n = x << (2n * BITS);
+  let r = 1n << (BigInt(n.toString(2).length) / 3n + 1n);
+  for (;;) {
+    const next = (2n * r + n / (r * r)) / 3n;
+    if (next >= r) break;
+    r = next;
+  }
+  while (r * r * r > n) r--;
+  while ((r + 1n) * (r + 1n) * (r + 1n) <= n) r++;
+  return r;
+}
+
 /** The true value of each function at the double `x`, as fixed point. */
 export const EXACT = Object.freeze({
   exp: x => exactExp(fixedOf(x)),
   log: x => exactLog(fixedOf(x)),
   log1p: x => exactLog(ONE + fixedOf(x)),
   expm1: x => exactExp(fixedOf(x)) - ONE,
+  log2: x => exactLog2(fixedOf(x)),
+  log10: x => exactLog10(fixedOf(x)),
+  cbrt: x => exactCbrt(fixedOf(x)),
 });
 
 /** The true `x^b` for doubles `x > 0` and `b`, as fixed point. */

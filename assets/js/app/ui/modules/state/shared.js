@@ -8,7 +8,7 @@
  */
 
 import { showConfirmDialog } from '../../components/confirm-dialog.js';
-import { getNotificationCenter } from '../../../notification-center.js';
+import { notices } from '../../../../utils/notices.js';
 import { failureDetails, isReported, sayFailure } from '../../../../utils/errors.js';
 import { ActionRefused } from '../../../actions/dispatcher.js';
 
@@ -109,9 +109,8 @@ let lastEditToast = null;
  * @param {(() => void)|null} undo
  */
 export function toastEdit(text, undo) {
-  const center = getNotificationCenter();
-  if (lastEditToast !== null) center.dismiss(lastEditToast);
-  lastEditToast = center.success(text, {
+  if (lastEditToast !== null) notices.dismiss(lastEditToast);
+  lastEditToast = notices.success(text, {
     category: 'session',
     duration: 8000,
     ...(undo === null ? {} : { action: { label: 'Undo', run: undo } }),
@@ -134,5 +133,5 @@ export function reportHistoryFailure(what, error) {
   if (isReported(error)) return;
   // A refusal that says a problem inside Cellucid in its sentence (a replayed step's, its `reason`)
   // keeps that problem's words under Details, as the problem said on its own does (`failureDetails`).
-  getNotificationCenter().error(`${what} failed: ${sayFailure(error)}`, { category: 'session', ...failureDetails(error) });
+  notices.error(`${what} failed: ${sayFailure(error)}`, { category: 'session', ...failureDetails(error) });
 }

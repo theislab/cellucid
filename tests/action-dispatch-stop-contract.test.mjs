@@ -13,6 +13,9 @@
  * - A change whose result is prepared (`prepares`), stopped while its long
  *   work runs, ends at once too: that work holds no state. Work that
  *   finishes later all the same never lands.
+ * - A change stopped while it waits for a person's change on its domains
+ *   still settling (the history records that first) ends at once, at its
+ *   landing as at its plan: it has changed nothing.
  * - A change that keeps what it did when stopped (`keepsWhenStopped`: a
  *   camera path stays where the film stopped) answers and keeps its
  *   step; its implementation hears the signal and ends where it is.
@@ -25,6 +28,7 @@ import assert from 'node:assert/strict';
 import { deferred, makePage, NUMBER } from './history-fake-page.mjs';
 import { defineAction } from '../assets/js/app/actions/catalog.js';
 import { cancelled, isCancellation } from '../assets/js/utils/abort.js';
+import { settle } from './helpers/virtual-time.mjs';
 
 const AGENT = Object.freeze({ origin: 'agent', agent: 'Claude', turn: 'turn-1' });
 const NONE = Object.freeze({ type: 'object', additionalProperties: false, properties: {} });
@@ -168,6 +172,31 @@ test('a change stopped while its long work runs ends at once, and work that fini
   await dispatcher.idle();
   assert.equal(page.state.a, 0, 'its handler never ran');
   assert.equal(history.active.steps.size, steps, 'no step');
+});
+
+test('a change stopped while it waits for a person\'s change still settling ends at once, having changed nothing', async () => {
+  const { page, history, dispatcher } = await pageWithSlowActions();
+  const steps = history.active.steps.size;
+  const settled = deferred();
+  // The person sets a and b; the work each set off (a redraw) settles later.
+  page.state.a = 3;
+  const setA = dispatcher.recordObserved('a.set', { v: 3 }, {}, null, { after: settled.promise, person: true });
+  page.state.b = 1;
+  const incB = dispatcher.recordObserved('b.inc', {}, {}, null, { after: settled.promise, person: true });
+  // Waiting to land after the change of a, and to plan after the change of b (the colors it reads).
+  for (const [type, waits] of [['slow.set', 'to land'], ['slow.work', 'to plan']]) {
+    const waiting = dispatcher.dispatch(type, { v: 9 }, AGENT).then(() => 'answered', error => error);
+    await settle();
+    const reason = cancelled('user', 'The person stopped Claude.');
+    assert.equal(dispatcher.stop({ turn: AGENT.turn }, reason), 1);
+    assert.equal(await Promise.race([waiting, settle().then(() => 'still waiting')]), reason, `${type}, waiting ${waits}: ends at once`);
+  }
+  settled.resolve();
+  await Promise.all([setA, incB]);
+  await dispatcher.idle();
+  assert.equal(page.state.a, 3, 'its handler never ran');
+  const made = [...history.active.steps.values()].slice(steps);
+  assert.deepEqual(made.map(step => step.label), ['a = 3', 'b + 1'], 'the person\'s changes are steps, and nothing else');
 });
 
 test('an action not stopped is untouched: its change and its step stay', async () => {

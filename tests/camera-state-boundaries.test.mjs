@@ -8,9 +8,13 @@ const {
   isExactCameraState
 } = await import('../assets/js/rendering/camera-state-contract.js');
 const {
-  interpolateCameraState,
+  createCameraPathPlan,
+  interpolatePlannedCameraState,
   resolvePathTiming
 } = await import('../assets/js/app/ui/modules/cinematic-camera/interpolation-engine.js');
+/** A camera state on the path at `t`, as the playback makes it: the path planned once, then read at `t`. */
+const interpolateCameraState = (keyframes, t, options) => interpolatePlannedCameraState(createCameraPathPlan(keyframes, options), t);
+
 const { createCameraDomain } = await import('../assets/js/app/state/domains/camera.js');
 const { createViewsDomain } = await import('../assets/js/app/state/domains/views.js');
 

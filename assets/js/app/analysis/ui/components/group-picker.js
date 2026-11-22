@@ -16,7 +16,7 @@
  * @module analysis/ui/components/group-picker
  */
 
-import { createDomId } from '../../../ui/components/dom-id.js';
+import { createDomId } from '../../../utils/dom-id.js';
 import { buttonClassName } from '../../../ui/components/controls.js';
 import { formatCount, formatCountOf } from '../../../../utils/format-units.js';
 

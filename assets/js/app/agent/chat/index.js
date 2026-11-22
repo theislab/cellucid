@@ -63,7 +63,7 @@ import {
   unreadConversationNotice, usageOf,
 } from './conversation.js';
 import { runAgentTurn } from './agent-loop.js';
-import { setControlAvailability } from '../../ui/core/control-availability.js';
+import { setControlAvailability } from '../../utils/control-availability.js';
 import { createKeyStore } from './keys.js';
 import { effortKey, readChatPreferences, writeChatPreferences } from './preferences.js';
 import { createTranscriptView, sentText, tokensText, workingTextOf } from './transcript-view.js';
@@ -82,14 +82,16 @@ import { historySettings, offDomainsOf } from '../../history/history-settings.js
 import {
   historySeen, historySinceSentence, noteTurn, registerTurnLink, revealStep, turnSteps, turnsChanged, undoAgentTurn,
 } from '../history-link.js';
+import { askHowToUndoTurn } from '../undo-turn-question.js';
 import { catalogDocument } from '../../actions/catalog.js';
 import { getCurrentHistory, subscribeCurrentHistory } from '../../history/current.js';
 import { createOpaqueId } from '../../../utils/opaque-id.js';
 import { downloadBlob, fileTimestamp } from '../../utils/download.js';
 import { sayFailure } from '../../../utils/errors.js';
-import { getNotificationCenter } from '../../notification-center.js';
+import { notices } from '../../../utils/notices.js';
 import { pageVersion } from '../../utils/page-version.js';
 import { ICONS, createIconButton } from '../../ui/components/controls.js';
+import { watchEdits } from '../../ui/components/edits.js';
 import { cancel } from '../../../utils/abort.js';
 import { formatCount } from '../../../utils/format-units.js';
 import { provideShortcut } from '../../ui/onboarding/keyboard-shortcuts.js';
@@ -157,6 +159,8 @@ export function initAgentChat({
   let personInstructions = preferences.instructions;
   let budget = preferences.budget;
   let cacheLength = preferences.cache;
+  // A setting being typed shows what is typed until it is committed (`ui/components/edits.js`).
+  const settingEdits = watchEdits(dom.settings, { signal, onEnd: () => renderSettings() });
   /** providerId → {key, list, error, loading} */
   const modelLists = new Map();
   let conversation = createConversation();
@@ -416,8 +420,8 @@ export function initAgentChat({
     dom.effort.replaceChildren(new Option('Model\'s default', MODEL_DEFAULT), ...efforts.map(effort => new Option(EFFORT_LABELS[effort], effort)));
     dom.effort.value = chosenEffort(chosen, current) ?? MODEL_DEFAULT;
     setControlAvailability(dom.effort, turnRunning);
-    if (doc.activeElement !== dom.instructions) dom.instructions.value = personInstructions;
-    if (doc.activeElement !== dom.budget) dom.budget.value = budget === null ? '' : String(budget);
+    if (!settingEdits.editing(dom.instructions)) dom.instructions.value = personInstructions;
+    if (!settingEdits.editing(dom.budget)) dom.budget.value = budget === null ? '' : String(budget);
     // Only a provider that offers a choice of cache length shows it (Claude's; OpenAI caches by itself).
     dom.cacheRow.hidden = !(chosen.cacheLengths?.length > 1);
     dom.cache.value = cacheLength;
@@ -642,7 +646,7 @@ export function initAgentChat({
     // A kept conversation this version cannot show is said, never dropped silently.
     const tellUnread = (error = undefined) => {
       const notice = unreadConversationNotice(keptChats, error);
-      if (notice !== null) getNotificationCenter().warning(notice.message, { category: 'session', details: notice.details });
+      if (notice !== null) notices.warning(notice.message, { category: 'session', details: notice.details });
     };
     if (saved === null) tellUnread();
     if (saved !== null) {
@@ -858,7 +862,7 @@ export function initAgentChat({
     if (current === null || bound?.history !== current) return;
     try {
       // Others acted after it began: the person chooses only its steps or everything since (`history-link.js`).
-      await undoAgentTurn(current, turn);
+      await undoAgentTurn(current, turn, { ask: askHowToUndoTurn });
     } catch (error) {
       appendMessage(conversation, { role: 'note', turn: null, kind: 'error', text: `Undoing the turn failed: ${sayFailure(error)}` });
     }
@@ -1036,8 +1040,6 @@ export function initAgentChat({
   render();
 
   return Object.freeze({
-    /** Open or collapse the chat. */
-    setOpen: next => setOpen(next, { focus: false }),
     get open() { return open; },
     /**
      * A camera path started or stopped playing: while it plays, the open chat

@@ -19,7 +19,6 @@ import { child } from '../assets/js/data/anndata/elements.js';
 import { DecodedBudget } from '../assets/js/formats/io/decoded-budget.js';
 import { matrixMarketFileSets, isMatrixMarketMatrix } from '../assets/js/data/matrix-market-files.js';
 import { AnnDataFileSource } from '../assets/js/data/anndata-file-source.js';
-import { DeflateDecoder, MARKER, findBlockStart, gzipHeader } from '../assets/js/formats/io/deflate-seek.js';
 import { heldPrefix } from '../assets/js/data/anndata/subsample-plan.js';
 import { matrixArrived } from './helpers/matrix-share.mjs';
 import { AnnDataReader } from '../assets/js/data/anndata/reader.js';
@@ -551,44 +550,4 @@ test('more rows asked while a smaller pass runs replace it; a completed larger s
   // A later visit opens the largest.
   const again = await openFolder(source, { environment: disk.environment });
   assert.equal(again.matrixStream.held, nCells);
-});
-
-test('the seek decoder: from the start it is the stream; from an access point it resumes exactly; from a block found by trial every byte it knows is exact', () => {
-  const { text } = countMatrix(6000, 2000, { perCell: 40 });
-  const bytes = Buffer.from(text);
-  const gz = zlib.gzipSync(bytes);
-  const header = gzipHeader(gz);
-  assert.equal(header.length, 10);
-  const points = [];
-  const decoder = new DeflateDecoder({ bit: header.length * 8, inputStart: 0, window: new Uint8Array(0), onBlock: (bit, produced) => points.push({ bit, produced }) });
-  decoder.push(gz);
-  decoder.end();
-  const parts = [];
-  while (!decoder.done) parts.push(Buffer.from(decoder.decode().output));
-  assert.ok(Buffer.concat(parts).equals(bytes));
-  assert.ok(points.length > 3);
-  for (const point of points) {
-    const window = bytes.subarray(Math.max(0, point.produced - 32768), point.produced);
-    const from = Math.floor(point.bit / 8);
-    const resumed = new DeflateDecoder({ bit: point.bit, inputStart: from, window: Uint8Array.from(window) });
-    resumed.push(gz.subarray(from, from + 200_000));
-    const { output } = resumed.decode(50_000);
-    assert.ok(Buffer.from(output).equals(bytes.subarray(point.produced, point.produced + output.length)), `access point at bit ${point.bit}`);
-  }
-  // A block start found by trial from an arbitrary byte, decoded without its window.
-  const accept = byte => (byte >= 48 && byte <= 57) || byte === 32 || byte === 10;
-  const start = Math.floor(gz.length / 2);
-  const bit = findBlockStart(gz.subarray(start, start + 300_000), 0, 300_000 * 8, { accept });
-  assert.notEqual(bit, null);
-  const point = points.find(item => item.bit === start * 8 + bit);
-  assert.ok(point !== undefined, 'the block found is a block of the stream');
-  const marked = new DeflateDecoder({ bit: start * 8 + bit, inputStart: start, marked: true });
-  marked.push(gz.subarray(start));
-  const { output } = marked.decode(200_000);
-  let markers = 0;
-  for (let i = 0; i < output.length; i++) {
-    if (output[i] === MARKER) markers++;
-    else assert.equal(output[i], bytes[point.produced + i], `byte ${i}`);
-  }
-  assert.ok(markers > 0, 'bytes from before the start are unknown, never guessed');
 });

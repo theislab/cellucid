@@ -6,6 +6,7 @@
 
 import { FieldKind, FieldSource } from '../../../utils/field-constants.js';
 import { StateValidator } from '../../../utils/state-validator.js';
+import { validateFieldKey } from '../../../../data/field-key.js';
 import { getFieldRegistry } from '../../../utils/field-registry.js';
 import { requireObjectRecord } from '../../../../utils/exact-record.js';
 import { formatBound } from '../../../../utils/format-units.js';
@@ -87,7 +88,7 @@ function requireIdentifier(value, label) {
 
 function requireField(field, label) {
   requireObjectRecord(field, label);
-  StateValidator.validateFieldKey(field.key);
+  validateFieldKey(field.key);
   if (
     field.kind !== FieldKind.CATEGORY
     && field.kind !== FieldKind.CONTINUOUS
@@ -149,10 +150,10 @@ function requireCategoryInventory(field, label) {
 
 function requireOriginalKey(field) {
   if (Object.hasOwn(field, '_originalKey')) {
-    StateValidator.validateFieldKey(field._originalKey);
+    validateFieldKey(field._originalKey);
     return field._originalKey;
   }
-  StateValidator.validateFieldKey(field.key);
+  validateFieldKey(field.key);
   return field.key;
 }
 
@@ -341,7 +342,7 @@ export class FieldOverlayInternalMethods {
       source,
       originalKey
     );
-    StateValidator.validateFieldKey(displayKey);
+    validateFieldKey(displayKey);
     if (displayKey === originalKey) {
       field.key = originalKey;
       delete field._originalKey;

@@ -189,14 +189,21 @@ for (const csr of [false, true]) {
 test('a reopen the page cancels, sent before its restore, never replaces the restore', async () => {
   const { handle, call, nextId } = worker();
   await call('open', { source: storeFiles({ csr: true }), cellSubset: subsample(600) });
-  for (let delay = 0; delay < 12; delay++) {
+  // The cancel comes after 0, 1, 2, 4, … turns of the event loop, until the
+  // reopen had ended before it: every stage of the reopen is met, the same
+  // stages on every machine.
+  let ended = false;
+  for (let turns = 0; !ended; turns = Math.max(1, turns * 2)) {
     const id = nextId();
-    const cancelled = handle({ id, method: 'open', args: [{ source: storeFiles({ csr: true }), cellSubset: subsample(3000), reopen: true }] });
-    await new Promise(resolve => setTimeout(resolve, delay / 2));
+    let settled = false;
+    const cancelled = handle({ id, method: 'open', args: [{ source: storeFiles({ csr: true }), cellSubset: subsample(3000), reopen: true }] })
+      .finally(() => { settled = true; });
+    for (let turn = 0; turn < turns; turn++) await new Promise(resolve => setImmediate(resolve));
+    ended = settled;
     await handle({ cancel: id });
     const restored = await call('open', { source: storeFiles({ csr: true }), cellSubset: subsample(600), reopen: true });
     assert.equal(restored.nObs, 600);
     await cancelled;
-    assert.equal((await openCells(call)).length, 600, `the restore stays open (cancel after ${delay / 2} ms)`);
+    assert.equal((await openCells(call)).length, 600, `the restore stays open (cancel after ${turns} turns)`);
   }
 });

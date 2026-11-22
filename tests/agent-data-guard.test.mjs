@@ -18,11 +18,19 @@ import test from 'node:test';
 import { createActionCatalog, defineAction, isSteplessEffect } from '../assets/js/app/actions/catalog.js';
 import { getActionCatalog } from '../assets/js/app/actions/index.js';
 import {
-  CELL_LEVEL_READS, NOT_CELL_STATISTICS, OUTSIDE_RESULTS, SINGLE_CELL_COLUMN, SINGLE_CELL_STATISTICS, SUMMARY_READS, earlierResultContent,
-  resultDataOf as classOf, shapedInputReads, shapedRefusal, summariesOnlyRefusal, withoutSingleCellStatistics,
+  CELL_LEVEL_READS, OUTSIDE_RESULTS, SAID_FOR_THE_READER, SINGLE_CELL_COLUMN, SINGLE_CELL_STATISTICS, SUMMARY_READS,
+  earlierResultContent, resultDataOf as classOf, shapedInputReads, shapedRefusal, summariesOnlyRefusal, withoutSingleCellStatistics,
 } from '../assets/js/app/agent/bridge/data-guard.js';
 import { refusalText, resultDataOf, toolResultOf } from '../assets/js/app/agent/bridge/mcp-content.js';
-import { ActionRefused } from '../assets/js/app/actions/dispatcher.js';
+import { ActionRefused, createActionDispatcher } from '../assets/js/app/actions/dispatcher.js';
+import { createDomainRegistry } from '../assets/js/app/actions/domains.js';
+import { ACTION_DEFINITIONS } from '../assets/js/app/actions/definitions/index.js';
+import { createHistory } from '../assets/js/app/history/history.js';
+import { staleReasons as historyStaleReasons } from '../assets/js/app/history/provenance.js';
+import { providePersistenceActions } from '../assets/js/app/history/persistence-actions.js';
+import { createHistorySharing } from '../assets/js/app/ui/modules/state/share.js';
+import { trackerView } from '../assets/js/app/ui/modules/state/history-source.js';
+import { describeProvenance, staleReasons } from '../assets/js/app/analysis/shared/result-provenance.js';
 import { quoteName } from '../assets/js/app/actions/targets/names.js';
 import { toolIndexOf } from '../assets/js/app/agent/bridge/mcp-tools.js';
 import { runToolCall } from '../assets/js/app/agent/bridge/tool-call.js';
@@ -33,6 +41,22 @@ import {
 import { selectionContext, selectionOf, sameSelection, selectionLabel } from '../assets/js/app/agent/chat/selection.js';
 import { modelMessages, appendMessage, createConversation } from '../assets/js/app/agent/chat/conversation.js';
 import { parameterFacts } from '../assets/js/app/history/exports/step-text.js';
+import { METHODS, recipeOutcome } from '../assets/js/app/compute/methods/index.js';
+
+/**
+ * Keys named like a statistic that are not of cells: a setting's bounds,
+ * and a computation's options and the values its recipe records as its
+ * step answers them (`resolved`: gene selection's least mean is a cut-off
+ * asked, not a cell's value).
+ */
+const NOT_CELL_STATISTICS = Object.freeze({
+  'settings.list': ['min', 'max'],
+  ...Object.fromEntries(METHODS.map(method => [method.action, [...method.options.keys, ...Object.keys(method.recorded)].filter(key => SINGLE_CELL_COLUMN.test(key))])
+    .filter(([, keys]) => keys.length > 0)),
+});
+import { parameterGrid, resolvedParams, withheldParams } from '../assets/js/app/compute/methods/define-method.js';
+import { createExpressionDomain, transformOutcome } from '../assets/js/app/state/domains/expression.js';
+import { FIXED_TARGET, RAW_VALUES, describeValues, transformKey, transformKeyWords } from '../assets/js/data/expression-transform.js';
 
 function memoryStorage() {
   const values = new Map();
@@ -58,6 +82,11 @@ test('every read of the catalogue is classified by what its result holds, and no
   for (const type of [...Object.keys(CELL_LEVEL_READS), ...SUMMARY_READS, ...OUTSIDE_RESULTS]) {
     assert.ok(catalog.has(type), `${type} is classified but not an action`);
     assert.ok(isSteplessEffect(catalog.get(type).effect), `${type} answers with a step; only what answers with its result is classified`);
+  }
+  // What is said for its reader answers with its result, and is sent under the switch.
+  for (const type of SAID_FOR_THE_READER) {
+    assert.ok(catalog.has(type), `${type} is said for its reader but not an action`);
+    assert.equal(classOf(catalog.get(type)), 'summaries', type);
   }
   assert.deepEqual(Object.keys(CELL_LEVEL_READS).sort(), ['cells.values', 'view.picture']);
   // Every act outside the state is classified by name, never by its effect (fail closed).
@@ -145,11 +174,317 @@ test('every single-cell statistic a summary read names is classified (a minimum,
     walk(schema.items, type);
     for (const branch of schema.oneOf ?? []) walk(branch, type);
   };
-  for (const definition of getActionCatalog().list()) if (definition.result) walk(definition.result, definition.type);
+  // A table's columns are named by the data, not the schema: a result that holds one has its columns classified.
+  const tabled = new Set();
+  const tables = (schema, type) => {
+    if (schema === null || typeof schema !== 'object') return;
+    if (schema.properties?.columns !== undefined && schema.properties?.rows !== undefined) tabled.add(type);
+    for (const sub of Object.values(schema.properties ?? {})) tables(sub, type);
+    tables(schema.items, type);
+    for (const branch of schema.oneOf ?? []) tables(branch, type);
+  };
+  for (const definition of getActionCatalog().list()) {
+    if (definition.result) {
+      walk(definition.result, definition.type);
+      tables(definition.result, definition.type);
+    }
+  }
   for (const [type, key] of named) {
     assert.ok(SINGLE_CELL_STATISTICS[type]?.keys?.includes(key) || NOT_CELL_STATISTICS[type]?.includes(key), `${type}: "${key}" is a single-cell statistic or a setting's bound; classify it in data-guard.js`);
   }
   assert.ok(named.some(([type]) => type === 'field.summary'));
+  for (const type of tabled) {
+    if (classOf(getActionCatalog().get(type)) !== 'summaries') continue;
+    assert.equal(SINGLE_CELL_STATISTICS[type]?.columns, SINGLE_CELL_COLUMN, `${type} answers a table: classify its columns in data-guard.js`);
+  }
+  assert.ok(tabled.has('analysis.result') && tabled.has('compute.result'));
+});
+
+test('names and summaries only: a computed result\'s medians, their deviations and the thresholds placed from them are left out of its numbers and its tables; counts and the variance stay', () => {
+  const answer = {
+    result: 'obs/outlier', summary: { cells: 5, outliers: 1, no_deviation: 1, median_total: 2400, median_genes: null },
+    tables: [
+      { id: 'thresholds', columns: ['group', 'metric', 'cells', 'median', 'mad', 'lower', 'upper'], rows: [['A', 'log1p_total_counts', 5, 7.8, 0.2, 6.8, 8.8]], of: 1 },
+      { id: 'variance', columns: ['component', 'variance', 'variance_ratio', 'cumulative'], rows: [['PC1', 4, 0.4, 0.4]], of: 1 },
+    ],
+  };
+  const { json, leftOut } = withoutSingleCellStatistics('compute.result', answer);
+  assert.deepEqual(json.tables.map(table => table.columns), [['group', 'metric', 'cells'], ['component', 'variance', 'variance_ratio', 'cumulative']]);
+  assert.deepEqual(json.tables[0].rows, [['A', 'log1p_total_counts', 5]]);
+  assert.deepEqual(json.tables[1], answer.tables[1]);
+  assert.deepEqual(json.summary, { cells: 5, outliers: 1, no_deviation: 1, median_total: null, median_genes: null });
+  assert.deepEqual(leftOut.sort(), ['lower', 'mad', 'median', 'median_total', 'upper']);
+  // Of every method's numbers, those declared one cell's value are withheld: QC metrics' two medians and the 1st
+  // percentile of neighbors' recall; a count (metrics with no deviation) and a mean are not.
+  assert.deepEqual(SINGLE_CELL_STATISTICS['compute.result'].keys, ['median_total', 'median_genes', 'recall_p01']);
+  // QC metrics' step says its medians in its outcome: left out there too.
+  assert.deepEqual(withoutSingleCellStatistics('compute.qc-metrics', { cells: 5, median_total: 2400, median_genes: 900 }).json, { cells: 5, median_total: null, median_genes: null });
+  // A note said from a withheld number (neighbors' recall under its bar) is said again by its method without it.
+  const neighbors = METHODS.find(method => method.id === 'neighbors');
+  const recall = { cells: 5, recall_mean: 0.8125, recall_p01: 0.4321, under_bar: true, non_finite: 0 };
+  const read = { result: 'obsp/connectivities', method: 'neighbors', summary: recall, notes: neighbors.notes(recall) };
+  assert.ok(read.notes.join(' ').includes('43.2'), 'the note says the 1st percentile to a person');
+  const sent = withoutSingleCellStatistics('compute.result', read).json;
+  assert.ok(!sent.notes.join(' ').includes('43.2') && sent.notes.join(' ').includes('81.3'), sent.notes.join(' '));
+});
+
+/** The text a tool result sends, every part of it. */
+const sentText = result => result.content.filter(item => item.type === 'text').map(item => item.text).join('\n');
+
+/** Whether `text` holds the number `value` in any of its writings (grouped thousands, any decimals). */
+const holdsNumber = (text, value) => text.replaceAll(',', '').includes(String(Math.trunc(value)));
+
+/** A median target no other number of these steps holds. */
+const MEDIAN_TARGET = Object.freeze({ rule: 'median', sum: 2471.5, cells: 40000 });
+
+/**
+ * A step of `definition` as the history records it, and the one tool call that made it, under the switch or not:
+ * what the agent is sent.
+ */
+async function sentOfStep(definition, params, outcome, scopeOf) {
+  const step = { id: 's9', label: definition.describe(params, outcome), params, outcome, by: { turn: null } };
+  const name = toolIndexOf(createActionCatalog([definition])).keys().next().value;
+  const run = await runToolCall({
+    actions: { async dispatch() { return { outcome, step }; } },
+    tools: new Map([[name, definition]]), name, args: params, agent: 'Claude', turn: 't1', signal: null, scopeOf,
+  });
+  return { label: step.label, text: sentText(run.result) };
+}
+
+test('names and summaries only: a number the guard withholds reaches an agent by no step\'s label, outcome or the dataset\'s summary: each method\'s declared one-cell numbers and the median target, a step of Expression values', async () => {
+  const catalog = getActionCatalog();
+  const gaps = [];
+  // Every recipe of every method on counts normalized to the median target, as a run resolves one.
+  const shape = {
+    cells: 800, width: 20, entriesMost: 32_000, genesSelected: 200, target_sum: MEDIAN_TARGET.sum, totals: { source: 'summed' },
+    labeling: { categories: 3 }, expression: { genes: 200, selected: 200, entries: 16_000, orientation: 'genes', holdsCounts: true, varAxis: 'var' },
+  };
+  for (const [method, asked] of METHODS.flatMap(each => parameterGrid(each).map(point => [each, point]))) {
+    const definition = catalog.get(method.action);
+    let recipe;
+    try {
+      recipe = method.kernel.resolve(asked, shape).params;
+    } catch (error) {
+      if (error instanceof RangeError) continue;
+      throw error;
+    }
+    const params = resolvedParams(method, asked, recipe);
+    const withheld = [];
+    const summary = {};
+    for (const [at, entry] of method.summary.entries()) {
+      if (entry.when !== null && entry.when(params) !== true) continue;
+      if (entry.cellValue) {
+        summary[entry.key] = 7777.25 + 1111 * at;
+        withheld.push(summary[entry.key]);
+      } else {
+        summary[entry.key] = entry.type === 'boolean' ? true : entry.type === 'numbers' ? Array.from({ length: entry.length(params) }, () => 0.25) : entry.type === 'integer' ? 3 : 0.5;
+      }
+    }
+    if (recipe.target_sum !== undefined) {
+      withheld.push(MEDIAN_TARGET.sum);
+      // compute.result says its scanpy line for such a reader from the recipe without the median: scanpy's own
+      // normalize_total(adata), whose target_sum None is the median of the cells' totals.
+      const line = method.code(resolvedParams(method, asked, withheldParams(recipe)));
+      if (holdsNumber(line, MEDIAN_TARGET.sum) || !line.includes('normalize_total(')) gaps.push(`${method.id} at ${JSON.stringify(asked)}: its scanpy line for an agent under the switch is ${line}`);
+      if (withheldParams({ ...recipe, target_sum: FIXED_TARGET.sum }).target_sum !== FIXED_TARGET.sum) gaps.push(`${method.id}: the fixed 10,000 is a setting, and is said`);
+    }
+    // Its notes as a run says them (`run.js`), of the whole summary.
+    const outcome = { result: 'r1', name: 'n', arrays: [], ...summary, notes: method.notes(summary), ...recipeOutcome(method, asked, recipe) };
+    const off = await sentOfStep(definition, asked, outcome, OFF);
+    const on = await sentOfStep(definition, asked, outcome, ON);
+    for (const value of withheld) {
+      if (holdsNumber(on.text, value)) gaps.push(`${method.id} at ${JSON.stringify(asked)}: ${value} reaches an agent under the switch`);
+      if (!holdsNumber(off.text, value)) gaps.push(`${method.id} at ${JSON.stringify(asked)}: ${value} is not in what it answers with the switch off, so this walk sees nothing`);
+    }
+  }
+  assert.deepEqual(gaps, [], gaps.join('\n'));
+
+  // A step of Expression values: its label says the median it froze to a person, and no number to an agent.
+  const transform = catalog.get('expression.transform.set');
+  const value = { normalize: true, log1p: true, target: MEDIAN_TARGET };
+  const asked = { target: 'median' };
+  const person = await sentOfStep(transform, asked, transformOutcome(value, value), OFF);
+  const agent = await sentOfStep(transform, asked, transformOutcome(value, value), ON);
+  assert.ok(holdsNumber(person.label, MEDIAN_TARGET.sum) && holdsNumber(person.text, MEDIAN_TARGET.sum), person.label);
+  assert.ok(!holdsNumber(agent.text, MEDIAN_TARGET.sum), agent.text);
+  assert.ok(holdsNumber(agent.text, MEDIAN_TARGET.cells), 'the cells it was taken over are a count, and stay');
+  // The fixed target is a setting: said under the switch too.
+  const fixed = await sentOfStep(transform, { target: 'fixed' }, transformOutcome({ ...value, target: FIXED_TARGET }, { ...value, target: FIXED_TARGET }), ON);
+  assert.ok(holdsNumber(fixed.text, FIXED_TARGET.sum), fixed.text);
+
+  // The dataset's summary: a median target's total and the words that say it leave; its rule and cells stay.
+  const values = { normalize: true, log1p: true, target: { ...MEDIAN_TARGET }, shown: 'Normalized to the median (2,471.5) · log1p', offered: true, reason: null, totals: { stored: false, field: null, over: null, genes_summed: 200 } };
+  const summary = { name: 'd', genes: { count: 200, values } };
+  const { json, leftOut } = withoutSingleCellStatistics('dataset.summary', summary);
+  assert.ok(!holdsNumber(JSON.stringify(json), MEDIAN_TARGET.sum), JSON.stringify(json));
+  assert.deepEqual([json.genes.values.target.rule, json.genes.values.target.cells, json.genes.values.normalize], ['median', MEDIAN_TARGET.cells, true]);
+  assert.deepEqual(leftOut.sort(), ['genes.values.shown', 'genes.values.target.sum']);
+  const atFixed = { name: 'd', genes: { count: 200, values: { ...values, target: { ...FIXED_TARGET }, shown: 'Normalized · log1p' } } };
+  assert.equal(withoutSingleCellStatistics('dataset.summary', atFixed).json, atFixed, 'the fixed target is a setting, sent as it is');
+});
+
+/**
+ * A page with the real catalog, dispatcher and history, the real Expression values domain, and stand-ins for the
+ * computations that answer as a run does (`recipeOutcome`, a one-cell number planted in each summary): what the
+ * history records is what a page records.
+ */
+async function historyPage() {
+  const catalog = createActionCatalog(ACTION_DEFINITIONS);
+  const dispatcher = createActionDispatcher({ catalog });
+  const domains = createDomainRegistry();
+  let transform = RAW_VALUES;
+  const shown = {};
+  domains.provide('expression', createExpressionDomain({
+    state: { getExpressionTransform: () => transform, setExpressionTransform: async value => { transform = value; } }, refreshUi: () => {},
+  }));
+  // Each computation's result is a part of its own, as the computed domain says (`computed-value.js` `computedPartMade`).
+  shown.computed = {};
+  domains.provide('computed', {
+    capture: () => shown.computed, restore: value => { shown.computed = value; },
+    partMade: of => (typeof of.outcome?.result === 'string' ? { result: of.outcome.result } : undefined),
+    part: (value, which) => value?.[which.result] ?? null,
+  });
+  for (const id of domains.missing()) domains.provide(id, { capture: () => shown[id] ?? { id }, restore: value => { shown[id] = value; } });
+  dispatcher.provide('expression.transform.set', params => {
+    transform = {
+      normalize: params.normalize ?? transform.normalize, log1p: params.log1p ?? transform.log1p,
+      target: params.target === undefined ? transform.target : params.target === 'median' ? MEDIAN_TARGET : FIXED_TARGET,
+    };
+    return transformOutcome(transform, transform);
+  });
+  const shape = {
+    cells: 800, width: 20, entriesMost: 32_000, genesSelected: 200, target_sum: MEDIAN_TARGET.sum, totals: { source: 'summed' },
+    labeling: { categories: 3 }, expression: { genes: 200, selected: 200, entries: 16_000, orientation: 'genes', holdsCounts: true, varAxis: 'var' },
+  };
+  let made = 0;
+  for (const method of METHODS.filter(each => ['qc-metrics', 'highly-variable-genes'].includes(each.id))) {
+    dispatcher.provide(method.action, params => {
+      const recipe = method.kernel.resolve(params, shape).params;
+      const summary = {};
+      for (const entry of method.summary) {
+        if (entry.when !== null && entry.when(resolvedParams(method, params, recipe)) !== true) continue;
+        summary[entry.key] = entry.cellValue ? ONE_CELL : entry.type === 'integer' ? 3 : entry.type === 'boolean' ? true : 0.5;
+      }
+      made += 1;
+      shown.computed = { ...shown.computed, [`r${made}`]: made };
+      return { result: `r${made}`, name: method.id, arrays: [], ...summary, notes: [], ...recipeOutcome(method, params, recipe) };
+    }, { plan: () => ({}), prepare: () => ({}) });
+  }
+  let n = 0;
+  const history = createHistory({
+    dispatcher, domains, dataset: { id: 'demo', name: 'Demo', cellOrder: null },
+    newTrackerId: () => `t-00000000-0000-4000-8000-${String(++n).padStart(12, '0')}`,
+  });
+  const stop = providePersistenceActions({
+    dispatcher, histories: { current: () => history }, serializer: null, datasetFacts: () => ({ name: 'Demo', id: 'demo', cells: 800, genes: 200 }),
+    citation: async () => null, download: () => {}, version: () => '0.9.7',
+  });
+  await history.startTracker();
+  const tools = toolIndexOf(catalog);
+  const nameOf = type => [...tools].find(([, definition]) => definition.type === type)[0];
+  /** One agent's tool call, under the switch (`on`) or not: what it is sent, in words. */
+  const call = async (type, args, on) => {
+    const { result } = await runToolCall({
+      actions: dispatcher, tools, name: nameOf(type), args, agent: 'Claude', turn: 'turn-1', connection: { id: 'c1', kind: 'chat' }, signal: null,
+      scopeOf: on ? ON : OFF,
+    });
+    return { isError: result.isError, text: sentText(result) };
+  };
+  return { dispatcher, history, call, stop };
+}
+
+/** A summary number a computation declares one cell's own value (QC metrics' median total). */
+const ONE_CELL = 7777.25;
+
+test('names and summaries only: the history said to an agent says each step as the guard lets it out: no read, text, report, replay or name holds a number the guard withholds, which each holds with the switch off', async () => {
+  const { dispatcher, history, call, stop } = await historyPage();
+  const act = (type, params = {}) => dispatcher.dispatch(type, params);
+  // QC metrics (its median total), gene selection normalized to 10,000, the median target (2,471.5), and gene
+  // selection normalized to it; the first selection is out of date once the target changes, and its stale reason
+  // quotes the step that changed it.
+  await act('compute.qc-metrics');
+  await act('compute.highly-variable-genes', { flavor: 'seurat' });
+  await act('expression.transform.set', { normalize: true, log1p: true, target: 'median' });
+  await act('compute.highly-variable-genes', { flavor: 'seurat' });
+  const main = history.active.headId;
+  const [qc, , median, selected] = [...history.active.steps.values()].filter(step => step.parent !== null).map(step => step.id);
+  // An agent's branch, named after its change, and its turn.
+  assert.equal((await call('history.branch.create', { step: qc }, false)).isError, false);
+  assert.equal((await call('compute.qc-metrics', {}, false)).isError, false);
+  await act('history.jump', { step: main });
+  const withheld = [ONE_CELL, MEDIAN_TARGET.sum];
+  const holdsAny = text => withheld.some(value => holdsNumber(text, value));
+
+  const reads = [
+    ['history.get', { all_branches: true, fields: ['params', 'notes', 'bookmark'] }],
+    ['history.step', { step: qc }], ['history.step', { step: median }], ['history.step', { step: selected }],
+    ['history.stale', {}],
+    ['history.diff', { a: { step: qc }, b: { step: selected } }],
+    ['history.methods', {}],
+  ];
+  const gaps = [];
+  for (const [type, args] of reads) {
+    const off = await call(type, args, false);
+    const on = await call(type, args, true);
+    if (off.isError || on.isError) gaps.push(`${type} ${JSON.stringify(args)} failed: ${off.text} ${on.text}`);
+    if (!holdsAny(off.text)) gaps.push(`${type} ${JSON.stringify(args)} holds no withheld number with the switch off, so this walk sees nothing: ${off.text}`);
+    if (holdsAny(on.text)) gaps.push(`${type} ${JSON.stringify(args)} sends a withheld number under the switch: ${on.text}`);
+  }
+  // A search matches what it answers: the number is found in no step for such a reader.
+  const found = async on => JSON.parse(resultDataOf((await call('history.search', { text: '2,471.5' }, on)).text)).steps.length;
+  if (await found(false) === 0) gaps.push('history.search finds no step by the median with the switch off, so this walk sees nothing');
+  if (await found(true) !== 0) gaps.push('history.search finds steps by the median under the switch');
+  // The pseudocode names no number the guard withholds, and the names the history made of labels (the agent's
+  // branch and turn) are made from the label as the guard lets it out: said to every reader as they were made.
+  for (const type of ['history.pseudocode', 'history.summary']) {
+    for (const on of [false, true]) if (holdsAny((await call(type, {}, on)).text)) gaps.push(`${type} holds a withheld number (switch ${on ? 'on' : 'off'})`);
+  }
+  assert.match((await call('history.summary', {}, false)).text, /Claude: Computed QC metrics/);
+  // The stale reasons a computed result's row gives (`compute/results.js`, `compute.list` and `compute.result`) quote
+  // the step that changed its input as the history says it to such a reader.
+  const reasonsOf = withheldFor => history.stale(null, { withheld: withheldFor }).flatMap(entry => historyStaleReasons(entry)).join(' ');
+  if (!holdsAny(reasonsOf(false))) gaps.push('no stale reason quotes a withheld number with the switch off, so this walk sees nothing');
+  if (holdsAny(reasonsOf(true))) gaps.push(`a computed result's stale reasons quote a withheld number under the switch: ${reasonsOf(true)}`);
+  // A replay's report names each step it replayed as its reader reads it.
+  for (const on of [false, true]) {
+    await act('history.jump', { step: main });
+    const without = await call('history.branch.without', { step: median }, on);
+    if (without.isError) gaps.push(`history.branch.without failed: ${without.text}`);
+    else if (holdsAny(without.text) === on) gaps.push(`history.branch.without (switch ${on ? 'on' : 'off'}): ${without.text}`);
+  }
+  assert.deepEqual(gaps, [], gaps.join('\n'));
+
+  // The report given as text (`history.report`'s text): each step as the guard lets it out.
+  await act('history.jump', { step: main });
+  const sharing = createHistorySharing({
+    ownerDocument: { querySelector: () => null }, history: () => history, view: () => trackerView(history), read: async () => ({ text: '' }),
+    jump: async () => {}, datasetFacts: () => ({ name: 'Demo' }), pictures: null, reportDom: null, run: task => task(),
+  });
+  const report = async withheldFor => (await sharing.report({ pictures: 'none', withheld: withheldFor })).html;
+  assert.ok(holdsNumber(await report(false), MEDIAN_TARGET.sum) && holdsNumber(await report(false), ONE_CELL));
+  assert.ok(!holdsAny(await report(true)), 'the report as text an agent reads under the switch');
+  sharing.destroy();
+  stop();
+  history.destroy();
+});
+
+test('names and summaries only: the expression values said to such a reader name a median target without its sum, as a gene\'s values, an analysis\'s provenance and why it is stale; its cells and the fixed 10,000 stay', () => {
+  const record = { normalize: true, log1p: true, target: { ...MEDIAN_TARGET }, totals: 'the sum of its 200 genes of X' };
+  assert.ok(holdsNumber(describeValues(record), MEDIAN_TARGET.sum));
+  const said = describeValues(record, { withheld: true });
+  assert.ok(!holdsNumber(said, MEDIAN_TARGET.sum) && holdsNumber(said, MEDIAN_TARGET.cells), said);
+  const fixed = { ...record, target: { ...FIXED_TARGET } };
+  assert.equal(describeValues(fixed, { withheld: true }), describeValues(fixed), 'the fixed target is a setting');
+  const key = transformKey(record);
+  assert.ok(holdsNumber(transformKeyWords(key), MEDIAN_TARGET.sum) && !holdsNumber(transformKeyWords(key, { withheld: true }), MEDIAN_TARGET.sum));
+  const provenance = { dataset: 'demo', cells: null, genesReadFor: null, mapping: 'm', pages: [], visible: null, values: key, options: {} };
+  assert.ok(holdsNumber(describeProvenance(provenance).values, MEDIAN_TARGET.sum));
+  assert.ok(!holdsNumber(JSON.stringify(describeProvenance(provenance, { withheld: true })), MEDIAN_TARGET.sum));
+  const now = { ...provenance, values: transformKey(fixed) };
+  assert.ok(staleReasons(provenance, now).some(reason => holdsNumber(reason, MEDIAN_TARGET.sum)));
+  const reasons = staleReasons(provenance, now, { withheld: true });
+  assert.equal(reasons.length, 1);
+  assert.ok(!holdsNumber(reasons[0], MEDIAN_TARGET.sum), reasons[0]);
 });
 
 test('a value summary over groups an agent shaped by naming cells is refused under the switch, through fields and pages made from them; the person\'s groups stay summarisable', () => {
@@ -209,6 +544,11 @@ test('a value summary over groups an agent shaped by naming cells is refused und
     for (const cells of [undefined, 'all', 'visible', 'page:Mine', { field: 'cell_type', categories: ['T cells'] }]) assert.equal(shapedRefusal(compute, { cells }, scope), null, JSON.stringify(cells));
     assert.equal(shapedRefusal(compute, { cells: 'page:Probe ∪ Mine' }, { ...scope, summariesOnly: false }), null);
   }
+  // A grouping left to Automatic names no field before the run; once it ran, its outcome says the field it read.
+  const flags = catalog.get('compute.qc-flags');
+  assert.equal(shapedRefusal(flags, { groupby: null }, scope), null);
+  assert.match(shapedRefusal(flags, { groupby: null }, scope, [], { labelings: ['pushed'] }), /the field <cellucid-data>"pushed"<\/cellucid-data>/);
+  assert.equal(shapedRefusal(flags, { groupby: null }, scope, [], { labelings: ['cell_type'] }), null);
 });
 
 test('a change that answers with data is classified like a read: unclassified, it is refused under the switch', () => {

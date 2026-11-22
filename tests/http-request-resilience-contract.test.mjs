@@ -33,7 +33,7 @@ import { ReadActivity } from '../assets/js/formats/io/activity.js';
 import { httpStore, openZarr } from '../assets/js/formats/zarr/index.js';
 import { fetchWhenNotBusy } from '../assets/js/data/data-source.js';
 
-import { settle, virtualTime } from './helpers/virtual-time.mjs';
+import { onTimers, settle, virtualTime } from './helpers/virtual-time.mjs';
 
 const BASE = 'https://host.test/store.zarr/';
 
@@ -365,6 +365,9 @@ test('a long request counts its bytes into the read\'s activity as they arrive, 
   let attempts = 0;
   let seenMidway = null;
   const activity = new ReadActivity({ label: 'slow', kind: 'field' });
+  // Each piece arrives 20 ms after the last on a virtual clock, which the
+  // reader's link and its stall timers run on too.
+  const time = virtualTime();
   const fetch = async (url, init) => {
     attempts++;
     const [, a, b] = /bytes=(\d+)-(\d+)/.exec(init.headers.Range);
@@ -373,7 +376,7 @@ test('a long request counts its bytes into the read\'s activity as they arrive, 
     const first = attempts === 1;
     return new Response(new ReadableStream({
       async pull(controller) {
-        await new Promise(resolve => setTimeout(resolve, 20));
+        await time.sleep(20);
         if (first && pieces.length === 2) {
           controller.error(new TypeError('network connection was lost'));
           return;
@@ -386,8 +389,8 @@ test('a long request counts its bytes into the read\'s activity as they arrive, 
     }), { status: 206 });
   };
   const source = httpByteSource({ url: 'https://host.test/a.h5ad', size: bytes.length }, { fetch });
-  const reader = createByteReader(source);
-  const read = await reader.read(0, bytes.length, { activity });
+  const reader = createByteReader(source, { clock: time.now });
+  const read = await onTimers(time, () => reader.read(0, bytes.length, { activity }));
   assert.equal(read.length, bytes.length);
   assert.equal(attempts, 2, 'the dropped attempt was asked again');
   assert.equal(seenMidway, 20_000, 'two pieces counted before the request completed');

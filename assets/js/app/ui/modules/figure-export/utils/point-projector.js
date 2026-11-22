@@ -38,7 +38,7 @@
  * @module ui/modules/figure-export/utils/point-projector
  */
 
-import { requirePositionArray } from '../../../../../rendering/position-layout.js';
+import { requirePositionArray } from '../../../../../data/position-layout.js';
 import { BENEATH_ALPHA_BYTE, UNREAD_ALPHA_BYTE, requireColorAlphaMeaning } from '../../../../../rendering/alpha-visibility.js';
 import { createPlotPlacement, projectIntoSource } from './plot-fit.js';
 import { createViewportPointDiameter } from './point-size.js';

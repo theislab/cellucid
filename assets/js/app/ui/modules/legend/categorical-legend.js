@@ -14,8 +14,8 @@
 
 import { StyleManager } from '../../../../utils/style-manager.js';
 import { hexOfRgb01, rgb01OfHex } from '../../../../utils/hex-color.js';
-import { setControlAvailability } from '../../core/control-availability.js';
-import { getNotificationCenter } from '../../../notification-center.js';
+import { setControlAvailability } from '../../../utils/control-availability.js';
+import { notices } from '../../../../utils/notices.js';
 import { InlineEditor } from '../../components/inline-editor.js';
 import { showConfirmDialog } from '../../components/confirm-dialog.js';
 import { FieldKind, FieldSource, UNASSIGNED_LABEL } from '../../../utils/field-constants.js';
@@ -23,7 +23,7 @@ import { StateValidator } from '../../../utils/state-validator.js';
 import { categoryDisplayName, isUnnamedCategory } from '../../../actions/targets/names.js';
 import { getCommunityAnnotationSession } from '../../../community-annotations/session.js';
 import { syncCommunityAnnotationCacheContext } from '../../../community-annotations/runtime-context.js';
-import { annotationCategories, annotationFieldKey, annotationKeyable } from '../../../community-annotations/field-names.js';
+import { annotationCategories, annotationFieldKey, annotationKeyable, keyFieldCategories } from '../../../community-annotations/field-names.js';
 import {
   getCommunityAnnotationAccessStore,
   isAnnotationRepoConnected
@@ -47,6 +47,7 @@ import { requireExactKeys } from '../../../../utils/exact-record.js';
 import { categoryRgbAt, categoryShownAt } from '../../../utils/category-state.js';
 import { categoryCellLimitAt } from '../../../state/managers/category-cell-sample.js';
 import { createLatestDispatch, dispatchFromControl } from '../../../actions/control-dispatch.js';
+import { watchEdits } from '../../components/edits.js';
 import { undoKeys } from '../state/shared.js';
 
 const CATEGORY_DRAG_MIME = 'application/x-cellucid-category';
@@ -453,6 +454,26 @@ export function initCategoricalLegend(options) {
   const transientClosers = new Set();
   let destroyed = false;
 
+  // Dragging a native color picker fires `input` many times per frame, and
+  // every recolor rebuilds the whole color buffer: the swatch follows each
+  // event, the state takes at most one per frame (the latest value), and the
+  // release commits the last one. The drag is one step (`color.category`
+  // coalesces). Once every value pushed has settled (taken, or refused), the
+  // rows show the state again.
+  const colorDispatch = createLatestDispatch('color.category', {
+    failure: 'Could not change the color',
+    onSettled: () => syncCategoryState(),
+  });
+  // A color picked is left alone while the person picks it (`syncRows`); once
+  // the pick is committed, its row shows the state that commit leaves, when
+  // the commit has settled.
+  const colorEdits = watchEdits(legendEl, {
+    signal: lifecycle.signal,
+    onEnd: input => {
+      if (input.classList?.contains('legend-color-input') && !colorDispatch.pending) syncCategoryState();
+    },
+  });
+
   function readDatasetGeneration() {
     const generation = state.getDatasetGeneration();
     if (!Number.isSafeInteger(generation) || generation < 0) {
@@ -618,6 +639,12 @@ export function initCategoricalLegend(options) {
   let renderedMissingRow = null;
   /** @type {((visible: boolean) => void)|null} Keeps the Missing row's checkbox current. */
   let renderedMissingToggle = null;
+  /**
+   * What the rendered rows were built from (`basisOf`): a field shown again
+   * with the same basis keeps them (`showCategoricalLegend`).
+   * @type {{categories: unknown[], originalCategories: unknown[]|null, annotating: boolean, datasetGeneration: number}|null}
+   */
+  let renderedBasis = null;
 
   const syncCategoryHighlightButtons = () => {
     if (isRendering) return;
@@ -752,6 +779,17 @@ export function initCategoricalLegend(options) {
       renderCategoricalLegend(activeField, model);
       return;
     }
+    updateRowsInPlace(activeField, model);
+  }
+
+  /**
+   * The rows drawn for `field` show `model`: each row's counts, whether its
+   * category has cells left, its highlight button, its state (`syncRows`),
+   * the cells note and the Missing row. A change of which categories have
+   * cells while voting changes what the rows offer, so the legend is built
+   * again then.
+   */
+  function updateRowsInPlace(field, model) {
     renderedModel = model;
     const counts = model.counts;
     const visibleList = counts.visible;
@@ -780,13 +818,64 @@ export function initCategoricalLegend(options) {
         syncCategoryHighlightButton(entry.highlightBtn, idx, visible > 0);
       }
     }
-    syncRows(activeField, model);
-    if (renderedCellsNote !== null) setTextIfChanged(renderedCellsNote, describeCountedCells(state, activeField));
+    syncRows(field, model);
+    if (renderedCellsNote !== null) setTextIfChanged(renderedCellsNote, describeCountedCells(state, field));
     renderedMissingRow?.(counts);
-    if (annotationAvailabilityChanged) {
-      renderCategoricalLegend(activeField, model);
-      return;
+    if (annotationAvailabilityChanged) renderCategoricalLegend(field, model);
+  }
+
+  /**
+   * Whether the field is open to voting in the legend now (the annotation
+   * UI on, and the repository able to key and annotating the field).
+   */
+  function annotatingOf(field) {
+    const fieldAnnotated = annotationKeyable(annotationCategories(field))
+      && annotationSession.isFieldAnnotated(annotationFieldKey(field));
+    if (typeof fieldAnnotated !== 'boolean') {
+      throw new TypeError('Annotation field state must be boolean');
     }
+    return isCommunityAnnotationUiEnabled() && fieldAnnotated;
+  }
+
+  /** What a field's rows are built from: its categories as shown and as stored, the voting mode and the dataset. */
+  function basisOf(field, model, annotating) {
+    return {
+      categories: [...model.categories],
+      originalCategories: field._originalCategories === undefined ? null : [...field._originalCategories],
+      annotating,
+      datasetGeneration: readDatasetGeneration()
+    };
+  }
+
+  const sameList = (a, b) => (a === null || b === null
+    ? a === b
+    : a.length === b.length && a.every((value, index) => Object.is(value, b[index])));
+
+  /**
+   * Show `field`'s legend, as a choice of it does (the field chosen again
+   * included): rows already drawn for this field from the same basis stay
+   * the same elements and follow its state and counts in place, so a
+   * re-selection detaches nothing, keeps the list's scroll and leaves an
+   * open rename or color picker where it is. Otherwise the legend is built.
+   */
+  function showCategoricalLegend(field, model) {
+    if (destroyed) {
+      throw new Error('Categorical legend is destroyed');
+    }
+    requireCategoricalLegendModel(field, model);
+    if (renderedField === field && renderedBasis !== null) {
+      const basis = basisOf(field, model, annotatingOf(field));
+      if (
+        sameList(basis.categories, renderedBasis.categories)
+        && sameList(basis.originalCategories, renderedBasis.originalCategories)
+        && basis.annotating === renderedBasis.annotating
+        && basis.datasetGeneration === renderedBasis.datasetGeneration
+      ) {
+        updateRowsInPlace(field, model);
+        return;
+      }
+    }
+    renderCategoricalLegend(field, model);
   }
 
   function renderCategoricalLegend(field, model) {
@@ -817,6 +906,7 @@ export function initCategoricalLegend(options) {
       renderedField = field;
       renderedModel = model;
       renderedAnnotating = annotating;
+      renderedBasis = basisOf(field, model, annotating);
     } finally {
       isRendering = false;
     }
@@ -978,13 +1068,15 @@ export function initCategoricalLegend(options) {
    * The rows drawn show the field's state as it is now: each category's
    * checkbox, color and count limit, and the Missing row's checkbox (a
    * change made by an undo, an agent or a notebook reaches the rows here).
-   * A color picker being used is left alone: it shows what is chosen.
+   * A color the person is picking is left alone until they commit it: it
+   * shows what they choose (`ui/components/edits.js`). A committed one, the
+   * focus still on it, shows the state like every other.
    */
   function syncRows(field, model) {
     for (const [idx, entry] of renderedRows) {
       const shown = categoryShownAt(field._categoryVisible, idx);
       if (entry.checkbox.checked !== shown) entry.checkbox.checked = shown;
-      if (ownerDocument.activeElement !== entry.colorInput) {
+      if (!colorEdits.editing(entry.colorInput)) {
         const color = categoryRgbAt(field._categoryColors, idx);
         if (entry.colorInput.value !== hexOfRgb01(color)) paintSwatch(entry.swatch, entry.colorInput, color);
       }
@@ -1051,17 +1143,8 @@ export function initCategoricalLegend(options) {
     // A field whose categories the repository cannot key (a blank one, one
     // with spaces at its ends) is not open to it, and is shown as any other.
     const fieldKey = annotationFieldKey(field);
-    const repositoryCategories = annotationCategories(field);
-    const keyable = annotationKeyable(repositoryCategories);
-    if (keyable) annotationSession.setFieldCategories(fieldKey, repositoryCategories);
-    const fieldAnnotated = keyable && annotationSession.isFieldAnnotated(fieldKey);
-    if (typeof fieldAnnotated !== 'boolean') {
-      throw new TypeError('Annotation field state must be boolean');
-    }
-    const annotating = (
-      isCommunityAnnotationUiEnabled()
-      && fieldAnnotated
-    );
+    keyFieldCategories(annotationSession, field, fieldKey);
+    const annotating = annotatingOf(field);
     if (field._originalCategories !== undefined && (
       !Array.isArray(field._originalCategories)
       || field._originalCategories.length !== categories.length
@@ -1393,7 +1476,7 @@ export function initCategoricalLegend(options) {
             const result = done.outcome;
             const mergedLabel = ` → \"${result.merged}\"`;
             const suffix = result.in_place ? ' (edited in place)' : '';
-            getNotificationCenter().success(
+            notices.success(
               `Merged \"${fromLabel}\" into \"${toLabel}\"${mergedLabel}${suffix}`,
               { category: 'filter', duration: 2400 }
             );
@@ -1438,7 +1521,7 @@ export function initCategoricalLegend(options) {
             { failure: 'Could not rename the category' }
           ).then(done => {
             if (done?.outcome == null) return;
-            getNotificationCenter().success(`Category renamed to \"${newLabel}\"`, { category: 'filter', duration: 2000 });
+            notices.success(`Category renamed to \"${newLabel}\"`, { category: 'filter', duration: 2000 });
           });
         },
         onCancel: () => {
@@ -1502,7 +1585,7 @@ export function initCategoricalLegend(options) {
             const msg = done.outcome.in_place
               ? `Merged into \"${unassignedLabel}\" (edited in place)`
               : `Moved into \"${unassignedLabel}\"`;
-            getNotificationCenter().success(msg, { category: 'filter', duration: 2400 });
+            notices.success(msg, { category: 'filter', duration: 2400 });
           });
         },
         onCancel: () => {
@@ -1578,12 +1661,7 @@ export function initCategoricalLegend(options) {
       });
     };
 
-    // Dragging a native color picker fires `input` many times per frame, and
-    // every recolor rebuilds the whole color buffer: the swatch follows
-    // each event, the state takes at most one per frame (the latest value,
-    // `createLatestDispatch`), and the release commits the last one. The
-    // drag is one step (`color.category` coalesces).
-    const colorDispatch = createLatestDispatch('color.category', { failure: 'Could not change the color' });
+    // The swatch follows each `input` of a picker; the state takes the latest at most once a frame (`colorDispatch`).
     const applyColor = coalesceToFrame((catIdx, hex) => {
       if (destroyed) return;
       colorDispatch.push({ field: fieldRef, category: labels[catIdx], color: hex });
@@ -1810,6 +1888,7 @@ export function initCategoricalLegend(options) {
     renderedCellsNote = null;
     renderedMissingRow = null;
     renderedMissingToggle = null;
+    renderedBasis = null;
   }
 
   /**
@@ -1825,7 +1904,7 @@ export function initCategoricalLegend(options) {
 
   return {
     refreshCategoryCounts,
-    renderCategoricalLegend,
+    showCategoricalLegend,
     releaseCategoricalLegend,
     syncCategoryState,
     destroy: () => {

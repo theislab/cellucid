@@ -38,7 +38,7 @@
 }
 
 .analysis-window-panel > summary:hover,
-:where(.analysis-window-frame:has(> .accordion-panel-actions :hover)) > .analysis-window-panel > summary {
+:where(.analysis-window-frame > .accordion-panel-actions:has(> :hover)) + .analysis-window-panel > summary {
   background: var(--color-surface-secondary);
   color: var(--color-text-primary);
 }
@@ -62,13 +62,17 @@
   white-space: nowrap;
 }
 
-.analysis-window-frame:has(> .analysis-window-panel > summary:hover, > .accordion-panel-actions :hover)
-  > .accordion-panel-actions > .disclosure-chevron {
+/* The header's state, as its controls show it, is read from the controls' bar,
+   which comes just before the window's details: a `:has()` on the frame would
+   be checked again on each element added anywhere in the window, its plot's
+   labels included (assets/css/README.md). */
+.analysis-window-frame > .accordion-panel-actions:has(> :hover, + .analysis-window-panel > summary:hover)
+  > .disclosure-chevron {
   opacity: var(--opacity-70);
 }
 
-.analysis-window-frame:has(> .analysis-window-panel[open])
-  > .accordion-panel-actions > .disclosure-chevron {
+.analysis-window-frame > .accordion-panel-actions:has(+ .analysis-window-panel[open])
+  > .disclosure-chevron {
   transform: rotate(180deg);
   opacity: var(--opacity-80);
 }
@@ -85,12 +89,12 @@
     background-color var(--duration-fast) var(--easing-standard);
 }
 
-.analysis-window-frame:has(
-    > .analysis-window-panel > summary:hover,
-    > .analysis-window-panel > summary:focus,
-    > .accordion-panel-actions :hover,
-    > .accordion-panel-actions :focus
-  ) > .accordion-panel-actions > :is(.accordion-copy-btn, .accordion-maximize-btn, .accordion-close-btn) {
+.analysis-window-frame > .accordion-panel-actions:has(
+    + .analysis-window-panel > summary:hover,
+    + .analysis-window-panel > summary:focus,
+    > :hover,
+    > :focus-within
+  ) > :is(.accordion-copy-btn, .accordion-maximize-btn, .accordion-close-btn) {
   opacity: 1;
   background: color-mix(in srgb, var(--color-surface-elevated) 80%, transparent);
   border-color: color-mix(in srgb, var(--color-border-strong) 50%, transparent);

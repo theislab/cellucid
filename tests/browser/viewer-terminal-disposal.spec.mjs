@@ -501,30 +501,9 @@ test('viewer disposal fences RAF, attempts all owners, and retries only failures
   const pageErrors = [];
   page.on('pageerror', error => pageErrors.push(error.message));
   const proof = await page.evaluate(async () => {
-    // An edge payload as the reader worker builds it: the symmetric CSR of
-    // the pairs (weights as given, largest 1) through its own extraction.
-    const { extractConnectivityEdges } = await import('/assets/js/data/connectivity-edges.js');
-    const edgePayloadOf = (sources, destinations, weights, nCells) => {
-      const indptr = new Int32Array(nCells + 1);
-      for (let edge = 0; edge < sources.length; edge++) {
-        indptr[sources[edge] + 1]++;
-        indptr[destinations[edge] + 1]++;
-      }
-      for (let cell = 0; cell < nCells; cell++) indptr[cell + 1] += indptr[cell];
-      const fill = indptr.slice(0, nCells);
-      const indices = new Int32Array(indptr[nCells]);
-      const data = new Float32Array(indptr[nCells]);
-      // Edges come ordered by source, so every row is written ascending.
-      for (let edge = 0; edge < sources.length; edge++) {
-        const s = sources[edge];
-        const d = destinations[edge];
-        indices[fill[d]] = s;
-        data[fill[d]++] = weights[edge];
-        indices[fill[s]] = d;
-        data[fill[s]++] = weights[edge];
-      }
-      return extractConnectivityEdges({ format: 'csr', shape: [nCells, nCells], indptr, indices, data }, nCells);
-    };
+    // An edge payload as the reader worker builds it, the live cells and a
+    // kept view as the app publishes them (`viewer-payloads.mjs`).
+    const { edgePayloadOf, keptViewConfig, viewerData } = await import('/tests/browser/helpers/viewer-payloads.mjs');
     const viewer = window._cellucidViewer;
     const state = window._cellucidState;
     const renderer = viewer.getHPRenderer();
@@ -550,20 +529,7 @@ test('viewer disposal fences RAF, attempts all owners, and retries only failures
     const dataTransparency = new Uint8Array(
       viewer.getViewTransparency('live'),
     );
-    const snapshotPayload = state.getSnapshotPayload();
-    const snapshotConfig = {
-      label: 'Terminal resurrection candidate',
-      fieldKey: snapshotPayload.fieldKey,
-      fieldKind: snapshotPayload.fieldKind,
-      colors: snapshotPayload.colors,
-      transparency: snapshotPayload.transparency,
-      centroidPositions: snapshotPayload.centroidPositions,
-      centroidColors: snapshotPayload.centroidColors,
-      dimensionLevel,
-      sourceViewId: 'live',
-      meta: { filtersText: snapshotPayload.filtersText },
-      cameraState: viewer.getViewCameraState('live'),
-    };
+    const snapshotConfig = keptViewConfig(state.getSnapshotPayload(), viewer, { label: 'Terminal resurrection candidate', dimensionLevel });
     const edgeCells = dataPositions.length / 3;
     const edgeData = edgePayloadOf(Uint32Array.from([0]), Uint32Array.from([1]), Float32Array.from([1]), edgeCells);
     const highlightData = new Uint8Array(dataPositions.length / 3);
@@ -742,14 +708,16 @@ test('viewer disposal fences RAF, attempts all owners, and retries only failures
         };
       }
     };
+    // A payload the viewer takes, so the refusal is the disposal's alone.
+    const liveData = viewerData({
+      positions: dataPositions,
+      colors: dataColors,
+      transparency: dataTransparency,
+      dimensionLevel,
+      layoutKey,
+    });
     attemptTerminalMutation('setData', () => {
-      viewer.setData({
-        positions: dataPositions,
-        colors: dataColors,
-        transparency: dataTransparency,
-        dimensionLevel,
-        layoutKey,
-      });
+      viewer.setData(liveData);
     });
     attemptTerminalMutation('createSnapshotView', () => {
       viewer.createSnapshotView(snapshotConfig);

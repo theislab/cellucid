@@ -31,7 +31,7 @@ test('a visit is under way from its first focus to the focus put back, across it
   assert.equal(visitingViews(), false);
   await inEachView(state, ['live', 'snap_1', 'snap_2'], [0, 1, 2], async viewId => {
     seen.push([viewId, visitingViews()]);
-    await new Promise(resolve => setTimeout(resolve, 1));
+    await new Promise(resolve => setImmediate(resolve));
     seen.push([viewId, visitingViews()]);
   });
   assert.deepEqual(seen, [['live', true], ['live', true], ['snap_1', true], ['snap_1', true], ['snap_2', true], ['snap_2', true]]);

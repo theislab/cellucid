@@ -6,10 +6,9 @@
  * @module state/managers/highlight-manager
  */
 
-import { CellSet, copyCellList, isCellList, requireCellList } from '../../utils/cell-set.js';
+import { CellSet, copyCellList, isCellList, requireCellList } from '../../../data/cell-set.js';
 import { BaseManager } from '../core/base-manager.js';
 import { getPageColor, nextPageColor } from '../../utils/page-colors.js';
-import { highlightAccessorMethods } from './highlight-accessors.js';
 import {
   MIN_VISIBLE_ALPHA_BYTE,
   POINT_VISIBILITY_THRESHOLD,
@@ -1410,10 +1409,11 @@ export const highlightStateMethods = {
 
     const viewId = this.getActiveViewId();
     const dimensionLevel = this.getViewDimensionLevel(viewId);
-    const lodMembership = this.viewer.getCurrentLodMembership(
-      viewId,
-      dimensionLevel
-    );
+    // A view with no layout draws no level of detail: every highlighted
+    // visible cell counts.
+    const lodMembership = dimensionLevel === null
+      ? null
+      : this.viewer.getCurrentLodMembership(viewId, dimensionLevel);
 
     if (
       this._cachedHighlightCount !== null &&
@@ -1462,8 +1462,6 @@ export const highlightStateMethods = {
     if (!visibleOnly) this._cachedTotalHighlightCount = null;
   },
 };
-
-Object.assign(highlightStateMethods, highlightAccessorMethods);
 
 export class HighlightManager extends BaseManager {
   constructor(coordinator) {

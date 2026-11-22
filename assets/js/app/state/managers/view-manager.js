@@ -6,12 +6,13 @@
  * @module state/managers/view-manager
  */
 
+import { clearPublishedSnapshotViews } from '../../view-snapshot-publication.js';
 import { BaseManager } from '../core/base-manager.js';
 import { viewContextCoreMethods } from './view-context-core.js';
 import { viewContextViewerSyncMethods } from './view-context-viewer-sync.js';
-import { getNotificationCenter } from '../../notification-center.js';
+import { notices } from '../../../utils/notices.js';
 import { MappingLoadError } from '../../../data/data-mapping-candidates.js';
-import { PLACES } from '../../ui/place-names.js';
+import { PLACES } from '../../../words/place-names.js';
 import { isAbortSignal } from '../../../utils/abort.js';
 import { stillFieldText, unplacedCellsText } from '../../unplaced-cells-notice.js';
 import { representationOptionText } from '../../../data/representation-names.js';
@@ -235,15 +236,16 @@ export class DataStateViewMethods {
     // first of them named; views of it leave them out.
     if (typeof manager.setUnplacedCellsListener === 'function') {
       manager.setUnplacedCellsListener(({ label, count, names, added }) => {
-        getNotificationCenter().info(unplacedCellsText({ kind: 'layout', label, count, names, added }), { category: 'dimension' });
+        notices.info(unplacedCellsText({ kind: 'layout', label, count, names, added }), { category: 'dimension' });
       });
     }
+    // The live view opens on the dataset's opening layout, or on none when
+    // its mapping enables no embedding (it then follows the first default
+    // the mapping names, `planRepresentationMoves`).
     const openingLayout = manager.getDefaultLayoutKey();
-    if (openingLayout !== null) {
-      manager.setViewLayout('live', openingLayout);
-      const liveContext = this.viewContexts?.get?.('live');
-      if (liveContext) liveContext.followsDefault = true;
-    }
+    manager.setViewLayout('live', openingLayout);
+    const liveContext = this.viewContexts?.get?.('live');
+    if (liveContext) liveContext.followsDefault = true;
   }
 
   /**
@@ -290,13 +292,6 @@ export class DataStateViewMethods {
     return this.vectorFieldManager;
   }
 
-  /** @this {import('../core/data-state.js').DataState} */
-  hasAnyVectorFields() {
-    return this.vectorFieldManager === null
-      ? false
-      : this.vectorFieldManager.hasAny();
-  }
-
   /**
    * @this {import('../core/data-state.js').DataState}
    * @returns {{ id: string, label: string, layoutKeys: string[] }[]}
@@ -315,16 +310,6 @@ export class DataStateViewMethods {
     return this.vectorFieldManager === null
       ? null
       : this.vectorFieldManager.getDefaultFieldId();
-  }
-
-  /** @this {import('../core/data-state.js').DataState} */
-  hasVectorField(fieldId) {
-    if (typeof fieldId !== 'string' || fieldId.length === 0) {
-      throw new TypeError('Vector field id must be a non-empty string.');
-    }
-    return this.vectorFieldManager === null
-      ? false
-      : this.vectorFieldManager.hasField(fieldId);
   }
 
   /**
@@ -390,7 +375,7 @@ export class DataStateViewMethods {
     }
 
     const silent = options.silent;
-    const notifications = silent ? null : getNotificationCenter();
+    const notifications = silent ? null : notices;
     const descriptor = vectorFieldManager
       .getAvailableFields()
       .find((field) => field.id === fieldId);
@@ -469,9 +454,10 @@ export class DataStateViewMethods {
   }
 
   /**
-   * The dimension of the representation the active view shows.
+   * The dimension of the representation the active view shows; null when it
+   * shows none.
    * @this {import('../core/data-state.js').DataState}
-   * @returns {number} Dimension level (1, 2, or 3)
+   * @returns {1|2|3|null}
    */
   getDimensionLevel() {
     return this.getViewDimensionLevel(requireViewId(this.activeViewId));
@@ -479,28 +465,30 @@ export class DataStateViewMethods {
 
   /**
    * The dimension of the representation one view shows: always the
-   * dimension of its layout, never a separately stored value.
+   * dimension of its layout, never a separately stored value. Null exactly
+   * when the view shows no layout (only the live view can: no embedding is
+   * enabled).
    * @this {import('../core/data-state.js').DataState}
    * @param {string} viewId - View identifier
-   * @returns {number} Dimension level (1, 2, or 3)
+   * @returns {1|2|3|null}
    */
   getViewDimensionLevel(viewId) {
     const targetViewId = this._requireKnownView(viewId);
     requireMethod(this.dimensionManager, 'getViewLayout', 'Dimension manager');
+    const layoutKey = this.dimensionManager.getViewLayout(targetViewId);
+    if (layoutKey === null) return null;
     return requireDimensionLevel(
-      this.dimensionManager.getLayout(
-        this.dimensionManager.getViewLayout(targetViewId)
-      ).dimension,
+      this.dimensionManager.getLayout(layoutKey).dimension,
       `View "${targetViewId}" dimension`
     );
   }
 
   /**
    * The layout key of the representation a view shows, as the dimension
-   * manager published it.
+   * manager published it; null for a live view that shows none.
    * @this {import('../core/data-state.js').DataState}
    * @param {string} viewId - View identifier
-   * @returns {string}
+   * @returns {string|null}
    */
   getViewLayoutKey(viewId) {
     const targetViewId = requireViewId(viewId);
@@ -698,9 +686,12 @@ export class DataStateViewMethods {
       const nextLevel = requireDimensionLevel(nextLayout.dimension);
       const previousLayoutKey =
         dimensionManager.getViewLayout(targetViewId);
-      const previousLevel = requireDimensionLevel(
-        dimensionManager.getLayout(previousLayoutKey).dimension
-      );
+      // A live view with no layout takes its first one: no previous
+      // positions, level or centroid transition.
+      const fromNoLayout = previousLayoutKey === null;
+      const previousLevel = fromNoLayout
+        ? null
+        : requireDimensionLevel(dimensionManager.getLayout(previousLayoutKey).dimension);
       const previousFollowsDefault = context.followsDefault === true;
       const activeViewId = requireViewId(this.activeViewId);
       const isActiveView = targetViewId === activeViewId;
@@ -784,8 +775,9 @@ export class DataStateViewMethods {
         ? this.positionsArray
         : viewer.getViewPositions(targetViewId);
       if (
-        !(previousPositions instanceof Float32Array) ||
-        previousPositions.length !== this.pointCount * previousLevel
+        !fromNoLayout &&
+        (!(previousPositions instanceof Float32Array) ||
+          previousPositions.length !== this.pointCount * previousLevel)
       ) {
         throw new TypeError(
           `Published positions for view "${targetViewId}" are incomplete.`
@@ -825,7 +817,7 @@ export class DataStateViewMethods {
       try {
         positionPublicationAttempted = true;
         if (isLiveView) {
-          viewer.updatePositions(nextPositions, nextLevel);
+          viewer.updatePositions(nextPositions, nextLevel, nextLayoutKey);
         } else {
           viewer.setViewPositions(
             targetViewId,
@@ -899,7 +891,9 @@ export class DataStateViewMethods {
         };
         if (positionPublicationAttempted) {
           restore(() => {
-            if (isLiveView) {
+            if (isLiveView && fromNoLayout) {
+              viewer.clearPositions();
+            } else if (isLiveView) {
               viewer.updatePositions(
                 previousPositions,
                 previousLevel
@@ -941,7 +935,7 @@ export class DataStateViewMethods {
             );
           });
         }
-        if (viewerLayoutPublicationAttempted) {
+        if (viewerLayoutPublicationAttempted && !fromNoLayout) {
           restore(() => {
             viewer.setViewEmbedding(targetViewId, {
               dimension: previousLevel,
@@ -986,9 +980,47 @@ export class DataStateViewMethods {
     this.emit('view:representation-changed', Object.freeze({
       viewId,
       layoutKey,
-      dimension: this.dimensionManager.getLayout(layoutKey).dimension,
+      dimension: layoutKey === null ? null : this.dimensionManager.getLayout(layoutKey).dimension,
       previousLayoutKey,
     }));
+  }
+
+  /**
+   * Take the live view back to no layout: the data mapping no longer
+   * enables an embedding it could show (`planRepresentationMoves`). Every
+   * kept view is retired first, since a kept view always shows a layout (a
+   * step's `views` value holds them, for Undo). The cells stay as they are:
+   * colors, filters and highlights; their centroids go. Announced with
+   * `view:representation-changed` (layout and dimension null).
+   *
+   * @this {import('../core/data-state.js').DataState}
+   * @param {'live'} viewId
+   * @returns {Promise<void>}
+   */
+  async clearViewRepresentation(viewId) {
+    if (viewId !== 'live') {
+      throw new RangeError(`Only the live view can show no layout; view "${viewId}" always shows one.`);
+    }
+    while (this._dimensionChangeLock) {
+      await this._dimensionChangeLock;
+    }
+    const previousLayoutKey = this.dimensionManager.getViewLayout('live');
+    if (previousLayoutKey === null) return;
+    const { promise: dimensionChangeLock, resolve: unlockDimensionChange } = promiseWithResolvers();
+    this._dimensionChangeLock = dimensionChangeLock;
+    try {
+      if (this.viewContexts.size > 1) clearPublishedSnapshotViews({ state: this, viewer: this.viewer });
+      this.viewer.clearPositions();
+      this.dimensionManager.setViewLayout('live', null);
+      this.positionsArray = null;
+      this.positionsDimension = null;
+      this.viewContexts.get('live').followsDefault = true;
+      this.clearCentroids();
+    } finally {
+      unlockDimensionChange();
+      this._dimensionChangeLock = null;
+    }
+    this._notifyRepresentationChange('live', previousLayoutKey);
   }
 
   /**

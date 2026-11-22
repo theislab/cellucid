@@ -79,22 +79,6 @@ function qualifierOf(key, arrays) {
 }
 
 /**
- * A short name for one array key.
- *
- * @param {string} key - An AnnData obsm key.
- * @param {{arrays?: ReadonlyArray<{key: string, width: number|null}>}} [options] -
- *   `arrays`: every `obsm` array of the dataset (key and column count), so a
- *   name two of them would share names its key
- * @returns {string}
- */
-export function representationKeyName(key, { arrays = [] } = {}) {
-  const bare = key.replace(/\[[0-9,]+\]$/, '');
-  const qualifier = qualifierOf(bare, arrays);
-  const name = bareKeyName(obsmNamespace(bare).local);
-  return qualifier === null ? name : `${name} (${qualifier})`;
-}
-
-/**
  * A short name for one registered layout, unique among the dataset's arrays
  * (`arrays`): every menu, the Data mapping checklist, the agents' reads and a
  * figure's title name a representation by this one function

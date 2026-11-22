@@ -199,11 +199,20 @@ test('dimension metadata and configuration reject coercive normalization', () =>
     }),
     /default_dimension must be a dimension the embeddings defaults name/i
   );
+  // No item: a default or a default dimension left over is refused.
   assert.throws(
     () => new DimensionManager({
       embeddingsMetadata: { ...metadata(), items: {} },
     }),
-    /items must be a non-empty object/i
+    /defaults must name exactly one embedding per dimension/i
+  );
+  assert.throws(
+    () => new DimensionManager({ embeddingsMetadata: { items: {}, defaults: {}, default_dimension: 2 } }),
+    /default_dimension must be null when there is no embedding/i
+  );
+  assert.throws(
+    () => new DimensionManager({ embeddingsMetadata: { items: [], defaults: {}, default_dimension: null } }),
+    /items must be an object/i
   );
   const item = metadata().items.X_umap;
   for (const rejected of [
@@ -282,14 +291,14 @@ test('the current metadata contract registers one layout per embedding item, sev
   });
 
   assert.deepEqual(
-    manager.getLayoutsForDimension(2).map(layout => layout.layoutKey),
+    manager.getRegisteredLayouts().filter(layout => layout.dimension === 2).map(layout => layout.layoutKey),
     ['X_pca', 'X_pca_23', 'X_umap'],
   );
   assert.deepEqual(
-    manager.getLayoutsForDimension(3).map(layout => layout.layoutKey),
+    manager.getRegisteredLayouts().filter(layout => layout.dimension === 3).map(layout => layout.layoutKey),
     ['X_umap_3d'],
   );
-  assert.deepEqual(manager.getLayoutsForDimension(1), []);
+  assert.deepEqual(manager.getRegisteredLayouts().filter(layout => layout.dimension === 1), []);
   assert.deepEqual(
     manager.getRegisteredLayouts().map(layout => layout.layoutKey),
     ['X_pca', 'X_pca_23', 'X_umap', 'X_umap_3d'],
@@ -414,14 +423,15 @@ test('layout registration validates the whole batch before publishing any', () =
     [valid, { ...valid, layoutKey: 'x', provenance: { key: 'X', columns: [0] } }],
     [valid, { ...valid, layoutKey: 'x', provenance: { key: 'X', columns: [1, 1] } }],
     [valid, { ...valid, layoutKey: 'x', extra: true }],
-    [],
+    null,
   ]) {
     assert.throws(() => manager.registerLayouts(rejected));
     assert.equal(manager.hasLayout('tsne'), false);
   }
+  assert.deepEqual(manager.registerLayouts([]), [], 'an empty batch registers nothing');
   assert.deepEqual(manager.registerLayouts([valid]), ['tsne']);
   assert.deepEqual(
-    manager.getLayoutsForDimension(2).map(layout => layout.layoutKey),
+    manager.getRegisteredLayouts().filter(layout => layout.dimension === 2).map(layout => layout.layoutKey),
     ['X_umap', 'tsne'],
   );
   // Registering is not enabling: a second layout of a dimension is neither
@@ -477,7 +487,7 @@ test('the cell axis is published through one validating seam', () => {
 
   // Nothing is known before an identity states it or an embedding teaches it,
   // and that zero is what leaves the first payload ceiling-bounded.
-  assert.equal(manager.getCellCount(), 0);
+  assert.equal(manager.nCells, 0);
 
   // `stats.n_cells` reaching the manager as a raw property write is how a
   // wrong axis becomes a wrong byte bound. Every non-count is refused instead.
@@ -491,11 +501,11 @@ test('the cell axis is published through one validating seam', () => {
       /positive safe integer/,
       `publishing ${String(rejected)} must be refused`
     );
-    assert.equal(manager.getCellCount(), 0, 'a refused axis must not be stored');
+    assert.equal(manager.nCells, 0, 'a refused axis must not be stored');
   }
 
   assert.equal(manager.publishCellCount(120), 120);
-  assert.equal(manager.getCellCount(), 120);
+  assert.equal(manager.nCells, 120);
   // Republishing the same axis is the idempotent case, not a conflict.
   assert.equal(manager.publishCellCount(120), 120);
 
@@ -504,12 +514,12 @@ test('the cell axis is published through one validating seam', () => {
     () => manager.publishCellCount(121),
     /already 120/
   );
-  assert.equal(manager.getCellCount(), 120);
+  assert.equal(manager.nCells, 120);
 
   // Clearing is the documented way to reuse a manager, and it restores both
   // the axis and the right to publish one.
   manager.clearCache();
-  assert.equal(manager.getCellCount(), 0);
+  assert.equal(manager.nCells, 0);
   assert.equal(manager.publishCellCount(7), 7);
 });
 
@@ -524,13 +534,13 @@ test('publishing the cell axis before the metadata is refused, not discarded', (
     () => manager.initFromMetadata(metadata()),
     /must be installed before the cell axis is published/
   );
-  assert.equal(manager.getCellCount(), 120, 'the refused call must not clear');
+  assert.equal(manager.nCells, 120, 'the refused call must not clear');
 
   // The correct order is unaffected.
   const ordered = new DimensionManager();
   ordered.initFromMetadata(metadata());
   ordered.publishCellCount(120);
-  assert.equal(ordered.getCellCount(), 120);
+  assert.equal(ordered.nCells, 120);
   assert.deepEqual(ordered.getAvailableDimensions(), [2]);
 
   // A construction site that supplies metadata up front is already past the
@@ -545,7 +555,7 @@ test('publishing the cell axis before the metadata is refused, not discarded', (
   const learned = new DimensionManager({ embeddingsMetadata: metadata() });
   learned.nCells = 120;
   assert.equal(learned.initFromMetadata(metadata('X_umap_3d', 3)), undefined);
-  assert.equal(learned.getCellCount(), 0);
+  assert.equal(learned.nCells, 0);
 });
 
 test('position caches are keyed by layout and every shown or pinned layout survives eviction', async () => {
@@ -748,12 +758,12 @@ test('representations are published as one validated replacement', () => {
   const original = before();
 
   for (const [enabled, defaults, pattern] of [
-    [[], new Map([[2, 'X_umap']]), /At least one representation/],
-    ['X_umap', new Map([[2, 'X_umap']]), /At least one representation/],
+    [[], new Map([[2, 'X_umap']]), /2D default "X_umap" is not enabled/],
+    ['X_umap', new Map([[2, 'X_umap']]), /must be an array of layout keys/],
     [['X_umap', 'X_umap'], new Map([[2, 'X_umap']]), /enabled twice/],
     [['X_umap', 'nope'], new Map([[2, 'X_umap']]), /"nope" is not registered/],
-    [['X_umap'], new Map(), /non-empty Map/],
-    [['X_umap'], { 2: 'X_umap' }, /non-empty Map/],
+    [['X_umap'], new Map(), /needs a default to open on/],
+    [['X_umap'], { 2: 'X_umap' }, /a Map of dimension to layout/],
     [['X_umap'], new Map([[2, 'X_pca']]), /2D default "X_pca" is not enabled/],
     [['X_umap', 'X_umap_3d'], new Map([[3, 'X_umap']]), /2D and cannot be the 3D default/],
     [['X_umap'], new Map([[4, 'X_umap']]), /dimension/i],
@@ -802,7 +812,36 @@ test('before any representation is published there is nothing to open on', () =>
   assert.deepEqual(manager.getAvailableDimensions(), []);
   assert.equal(manager.getDefaultLayoutKey(), null);
   assert.equal(manager.getOpeningLayout(2), null);
-  assert.equal(manager.getDefaultDimension(), 3, 'the placeholder dimension');
+  assert.equal(manager.getDefaultDimension(), null);
+});
+
+test('a dataset that stores no embedding has no layout, no default, and a live view that shows none', () => {
+  const manager = new DimensionManager({ embeddingsMetadata: { items: {}, defaults: {}, default_dimension: null } });
+  assert.deepEqual(parseEmbeddingMetadata({ items: {}, defaults: {}, default_dimension: null }).layouts, []);
+  assert.deepEqual(manager.getRegisteredLayouts(), []);
+  assert.deepEqual(manager.getEnabledLayoutKeys(), []);
+  assert.equal(manager.getDefaultDimension(), null);
+  assert.equal(manager.getDefaultLayoutKey(), null);
+  manager.publishCellCount(5);
+  // Only the live view shows no layout; a kept view always shows one.
+  manager.setViewLayout('live', null);
+  assert.equal(manager.getViewLayout('live'), null);
+  assert.equal(manager.getViewDimension('live'), null);
+  assert.throws(() => manager.setViewLayout('snapshot-1', null), /Only the live view can show no layout/);
+  assert.throws(() => manager.copyViewLayout('live', 'snapshot-1'), /Only the live view can show no layout/);
+  // The first embedding: registered, enabled and the default, then shown.
+  manager.registerLayouts([{ layoutKey: 'X_umap', dimension: 2, label: 'X_umap', path: 'obsm/0/0-1', provenance: { key: 'X_umap', columns: [0, 1] }, origin: 'mapping' }]);
+  manager.setRepresentations(['X_umap'], new Map([[2, 'X_umap']]));
+  assert.equal(manager.getDefaultDimension(), 2);
+  assert.equal(manager.getDefaultLayoutKey(), 'X_umap');
+  manager.setViewLayout('live', 'X_umap');
+  assert.equal(manager.getViewDimension('live'), 2);
+  // The last one leaving: nothing enabled, no default, the live view empty again.
+  manager.setViewLayout('live', null);
+  manager.setRepresentations([], new Map());
+  assert.equal(manager.getDefaultDimension(), null);
+  assert.equal(manager.getDefaultLayoutKey(), null);
+  assert.equal(manager.getViewLayout('live'), null);
 });
 
 

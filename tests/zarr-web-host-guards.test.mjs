@@ -21,31 +21,28 @@ import { corpusEntries } from './helpers/zarr-corpus.mjs';
 const HIDDEN = /(^|\/)[_.]/;
 
 /**
- * A fetch serving `entries` as a static host, after `latencyMs`: `hides`
- * answers 404 for a key it matches (Jekyll hides `_` and `.` segments).
- * Records each request with when it started and ended. With `time`
- * (`helpers/virtual-time.mjs`) the latency and those times are on that
- * virtual clock, so they count round trips in a row whatever the load on the
- * machine; without it, on real timers (a sweep of cancels at real moments).
+ * A fetch serving `entries` as a static host, `latencyMs` late on `time` (a
+ * `virtualTime()`, `helpers/virtual-time.mjs`): `hides` answers 404 for a
+ * key it matches (Jekyll hides `_` and `.` segments). Records each request
+ * with when it started and ended on that clock, so they count round trips in
+ * a row whatever the load on the machine.
  */
-function hostFetch(entries, { hides = null, latencyMs = 0, log = [], time = null, missingStatus = 404 } = {}) {
-  const now = time?.now ?? (() => performance.now());
+function hostFetch(entries, { hides = null, latencyMs = 0, log = [], time = virtualTime(), missingStatus = 404 } = {}) {
   return async (url, init = {}) => {
     const key = decodeURIComponent(new URL(url).pathname.replace(/^\/host\//, ''));
-    const entry = { key, start: now(), end: null };
+    const entry = { key, start: time.now(), end: null };
     log.push(entry);
     if (latencyMs > 0) {
       await new Promise((resolve, reject) => {
-        const timer = time === null ? setTimeout(resolve, latencyMs) : null;
-        if (time !== null) time.sleep(latencyMs).then(resolve);
+        const cancel = time.after(latencyMs, resolve);
         init.signal?.addEventListener('abort', () => {
-          clearTimeout(timer);
+          cancel();
           reject(init.signal.reason);
         }, { once: true });
       });
     }
     if (init.signal?.aborted) throw init.signal.reason;
-    entry.end = now();
+    entry.end = time.now();
     const bytes = hides?.test(key) ? undefined : entries.get(key);
     if (bytes === undefined) return new Response(null, { status: missingStatus });
     return new Response(bytes, { status: 200 });
@@ -138,11 +135,14 @@ test('cancelling remote opens and reads at any moment leaves no unhandled reject
   try {
     for (const store of ['anndata/v2.zarr', 'anndata/v3.zarr', 'anndata/v3-sharded.zarr']) {
       const entries = await corpusEntries(store);
-      const fetch = hostFetch(entries, { latencyMs: 2 });
+      // The host and the cancels on one virtual clock: each cancel comes at
+      // the same moment of the opening on every machine.
+      const time = virtualTime();
+      const fetch = hostFetch(entries, { latencyMs: 2, time });
       for (const after of [0, 1, 3, 5, 8, 12]) {
         const controller = new AbortController();
         controllers.push(controller);
-        setTimeout(() => controller.abort(), after);
+        time.after(after, () => controller.abort());
         const signal = controller.signal;
         globalThis.fetch = fetch;
         const open = openDatasetStore({ source: { url: 'https://host.test/host/', name: 'x.zarr' } },

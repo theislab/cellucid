@@ -3,9 +3,12 @@
  * and their coordinates (`datasetFingerprint.cellOrder.digest`,
  * `app/session/session-context.js`).
  *
- * It is taken over **one embedding's stored values** (an `obsm` array's
- * selected columns, each value rounded to float32), each cell named by its
- * **original position** (`cell-identity.js`), and nothing else: not the
+ * It has two bases. Over **an embedding the file stores** (an `obsm`
+ * array's selected columns, each value rounded to float32), and, when the
+ * data mapping enables none the file stores, over **the cells' obs names**
+ * as stored (`cellOrder.embedding` and `cellOrder.dimension` are then null).
+ * Each cell is named by its **original position** (`cell-identity.js`), and
+ * nothing else: not the
  * display coordinates (whose frame depends on which cells were read first),
  * not the order a file stores the cells in or the app opens them in. So the
  * same cells of the same file digest alike whether they were opened whole,
@@ -22,6 +25,11 @@
  *   2 (`+0.0`, the zero word, for an axis the embedding does not have; every
  *   NaN as `0x7fc00000`) -- under seed `0x9e3779b1` (low lane) and
  *   `0x85ebca6b` (high lane).
+ * - Over the names, the four words are the cell's original position, the
+ *   name's hash and two zero words. The name's hash is MurmurHash3 (x86,
+ *   32-bit) of its UTF-8 bytes under seed 0, the reference algorithm: its
+ *   4-byte blocks read little-endian, a tail of 1 to 3 bytes, and the byte
+ *   length mixed in before the final mix (`nameHash`).
  * - A set of cells sums its cells' lanes, each modulo 2^32: the order of
  *   the cells does not matter, and a set's sums are the sums of its parts.
  * - The digest of a set of `n` cells is `fmix32(high ^ fmix32(n ^
@@ -32,19 +40,27 @@
  * (`embedding-payload.js`): a growth step adds only the rows it reads, a cut
  * keeps the sums of the blocks of rows it keeps (`CellOrderSums`), and
  * saving a session asks for the digest instead of folding every cell on the
- * page.
+ * page. The names are read only when that digest is asked for, in blocks,
+ * and only the sums are kept (`reader/names.js`).
  *
  * @module data/cell-order-digest
  */
 
 import { fmix32 } from './cell-identity.js';
-import { allocateTypedArray } from './sparse-column-index.js';
+import { allocateTypedArray } from '../utils/large-arrays.js';
 
 const SEED_LOW = 0x9e3779b1;
 const SEED_HIGH = 0x85ebca6b;
 const C1 = 0xcc9e2d51;
 const C2 = 0x1b873593;
 const CANONICAL_NAN = 0x7fc00000;
+
+/**
+ * The route below a dataset's base that names the names basis
+ * (`DimensionManager.getCellOrderDigest(null)` → the adapter's
+ * `getCellOrderDigest`), beside the `obsm/{i}/{cols}` route of an embedding.
+ */
+export const CELL_ORDER_NAMES_ROUTE = 'obs_names';
 
 /**
  * Open rows a block of sums covers: an opening cut in place keeps the sums
@@ -79,6 +95,37 @@ const SCRATCH_BITS = new Uint32Array(SCRATCH.buffer);
 function float32Bits(value) {
   SCRATCH[0] = value;
   return canonical(SCRATCH_BITS[0]);
+}
+
+const UTF8 = new TextEncoder();
+/** A name's UTF-8 bytes, grown to hold the longest name met (3 bytes a UTF-16 unit at most). */
+let nameBytes = new Uint8Array(256);
+
+/**
+ * The 32-bit hash of an obs name: MurmurHash3 (x86, 32-bit) of its UTF-8
+ * bytes under seed 0.
+ *
+ * @param {string} name
+ * @returns {number} An unsigned 32-bit integer
+ */
+export function nameHash(name) {
+  if (typeof name !== 'string') throw new TypeError('An obs name is a string.');
+  if (nameBytes.length < 3 * name.length) nameBytes = allocateTypedArray(Uint8Array, Math.max(3 * name.length, 2 * nameBytes.length), 'An obs name\'s bytes');
+  const bytes = nameBytes;
+  const length = UTF8.encodeInto(name, bytes).written;
+  const whole = length & ~3;
+  let h = 0;
+  for (let at = 0; at < whole; at += 4) {
+    h = step(h, scramble(bytes[at] | (bytes[at + 1] << 8) | (bytes[at + 2] << 16) | (bytes[at + 3] << 24)));
+  }
+  const tail = length & 3;
+  if (tail > 0) {
+    let k = bytes[whole];
+    if (tail > 1) k |= bytes[whole + 1] << 8;
+    if (tail > 2) k |= bytes[whole + 2] << 16;
+    h ^= scramble(k);
+  }
+  return fmix32(h ^ length);
 }
 
 /**
@@ -118,6 +165,46 @@ export function addCellOrderSums(sums, values, width, originalOf) {
   sums.low = low >>> 0;
   sums.high = high >>> 0;
   return sums;
+}
+
+/**
+ * Add cells to running lane sums over their obs names (the names basis).
+ *
+ * @param {{low: number, high: number}} sums - Updated in place
+ * @param {ArrayLike<string>} names - One obs name per cell, as stored
+ * @param {(row: number) => number} originalOf - The original position of row `row` of `names`
+ */
+export function addCellOrderNameSums(sums, names, originalOf) {
+  let low = sums.low | 0;
+  let high = sums.high | 0;
+  for (let row = 0; row < names.length; row++) {
+    const position = scramble(originalOf(row) >>> 0);
+    const name = scramble(nameHash(names[row]));
+    // The two words after the name are zero (scrambled, still zero).
+    const a = step(step(step(step(SEED_LOW, position), name), 0), 0);
+    const b = step(step(step(step(SEED_HIGH, position), name), 0), 0);
+    low = (low + fmix32(a ^ 16)) | 0;
+    high = (high + fmix32(b ^ 16)) | 0;
+  }
+  sums.low = low >>> 0;
+  sums.high = high >>> 0;
+  return sums;
+}
+
+/**
+ * The digest of some cells' obs names in one pass (a test, a tool).
+ *
+ * @param {ArrayLike<string>} names
+ * @param {Uint32Array|null} [originals=null] - The original position of each
+ *   row; null when row `i` is original position `i`
+ * @returns {string}
+ */
+export function cellOrderNameDigest(names, originals = null) {
+  if (originals !== null && originals.length !== names.length) {
+    throw new RangeError('A cell-order digest names one original position per cell.');
+  }
+  const sums = addCellOrderNameSums({ low: 0, high: 0 }, names, originals === null ? row => row : row => originals[row]);
+  return cellOrderDigestOf(sums, names.length);
 }
 
 /**

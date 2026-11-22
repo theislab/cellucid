@@ -8,6 +8,7 @@ import { DetailedAnalysisUI } from '../assets/js/app/analysis/ui/analysis-types/
 import { GeneSignatureUI } from '../assets/js/app/analysis/ui/analysis-types/gene-signature-ui.js';
 import { GenesPanelUI } from '../assets/js/app/analysis/ui/analysis-types/genes-panel-ui.js';
 import { QuickInsights } from '../assets/js/app/analysis/ui/analysis-types/quick-insights-ui.js';
+import { createPlotPanel } from '../assets/js/app/analysis/ui/components/plot-panel.js';
 
 function deferred() {
   let reject;
@@ -74,6 +75,17 @@ function installBaseState(owner, container = null) {
   owner._isLoading = false;
 }
 
+/**
+ * A plot panel whose preview is `preview` (a slot's stand-in) and whose
+ * closes still running are `closing`: what an analysis's teardown waits for.
+ */
+function plotPanel({ preview = null, closing = [] } = {}) {
+  const panel = createPlotPanel({ notifications: { error() {}, success() {} }, fileName: 'analysis' });
+  panel._previewSlot = preview;
+  for (const task of closing) panel._pending.add(task);
+  return panel;
+}
+
 function installFormState(owner, container = null) {
   installBaseState(owner, container);
   owner._destroyPromise = null;
@@ -87,11 +99,8 @@ function installFormState(owner, container = null) {
       return null;
     },
   };
-  owner._plotContainerId = null;
   owner._previewPlotHost = null;
-  owner._previewPlotSlot = null;
-  owner._modalPlotSlot = null;
-  owner._pendingModalCloseTasks = new Set();
+  owner._plotPanel = plotPanel();
   owner._requestedPlotOptions = {};
   owner._optionRenderRevision = 0;
 }
@@ -192,16 +201,18 @@ test(
 
     let previewDestroyCalls = 0;
     owner._previewPlotHost = previewHost;
-    owner._previewPlotSlot = {
-      destroy() {
-        previewDestroyCalls += 1;
-        return previewRetirement.promise;
-      },
-    };
     const modalCloseTask = modalRenderRetirement.promise.then(() => {
       modalHost.isConnected = false;
     });
-    owner._pendingModalCloseTasks.add(modalCloseTask);
+    owner._plotPanel = plotPanel({
+      preview: {
+        destroy() {
+          previewDestroyCalls += 1;
+          return previewRetirement.promise;
+        },
+      },
+      closing: [modalCloseTask],
+    });
 
     const first = owner.destroy();
     const repeated = owner.destroy();
@@ -244,13 +255,14 @@ test(
     owner._pageSelector = null;
     owner._pageSelectContainer = null;
     owner._savedPlotOptions = new Map();
-    owner._previewPlotSlot = {
-      destroy() {
-        return previewRetirement.promise;
+    owner._plotPanel = plotPanel({
+      preview: {
+        destroy() {
+          return previewRetirement.promise;
+        },
       },
-    };
-    owner._modalPlotSlot = null;
-    owner._pendingModalCloseTasks = new Set([modalRetirement.promise]);
+      closing: [modalRetirement.promise],
+    });
     owner._committedView = null;
 
     const first = owner.destroy();
@@ -285,9 +297,7 @@ test(
     owner._pageSelector = null;
     owner._pageSelectContainer = null;
     owner._savedPlotOptions = new Map();
-    owner._previewPlotSlot = null;
-    owner._modalPlotSlot = null;
-    owner._pendingModalCloseTasks = new Set();
+    owner._plotPanel = plotPanel();
     owner._committedView = null;
     const requestId = owner._startAnalysisRequest();
     owner._registerAnalysisInvalidationCleanup(requestId, () => {
@@ -390,12 +400,14 @@ test(
       },
     };
     owner._previewPlotHost = host;
-    owner._previewPlotSlot = {
-      destroy() {
-        return previewRetirement.promise;
+    owner._plotPanel = plotPanel({
+      preview: {
+        destroy() {
+          return previewRetirement.promise;
+        },
       },
-    };
-    owner._pendingModalCloseTasks.add(modalRetirement.promise);
+      closing: [modalRetirement.promise],
+    });
 
     const first = owner.destroy();
     const repeated = owner.destroy();
@@ -436,11 +448,13 @@ test(
         return controllerTask;
       },
     };
-    owner._previewPlotSlot = {
-      destroy() {
-        return slotTask;
+    owner._plotPanel = plotPanel({
+      preview: {
+        destroy() {
+          return slotTask;
+        },
       },
-    };
+    });
     owner._cleanupPreviousAnalysis = () => baseTask;
 
     const destruction = owner.destroy();
@@ -476,13 +490,15 @@ for (const [label, UIClass] of [
         selector === '.analysis-preview-plot' ? candidate : null
       );
       const owner = Object.create(UIClass.prototype);
-      owner._previewPlotSlot = {
-        invalidate() {
-          return retirement.promise.then(() => {
-            candidate.isConnected = false;
-          });
+      owner._plotPanel = plotPanel({
+        preview: {
+          invalidate() {
+            return retirement.promise.then(() => {
+              candidate.isConnected = false;
+            });
+          },
         },
-      };
+      });
       owner._resultContainer = resultContainer;
       owner._lastResult = {};
       owner._currentPageData = {};

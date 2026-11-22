@@ -36,7 +36,7 @@
 
 import { residencyBudgetBytes } from '../../../../data/memory-budget.js';
 import { columnFormOf, noteColumnForm } from '../../../../data/column-forms.js';
-import { allocateTypedArray } from '../../../../data/sparse-column-index.js';
+import { allocateTypedArray } from '../../../../utils/large-arrays.js';
 import { hasCategoryFilter, hasOutlierFilter, hasRangeFilter } from '../filter-manager.js';
 
 const FIELD_ARRAY_KEYS = Object.freeze(['values', 'codes', 'outlierQuantiles']);
@@ -93,14 +93,6 @@ function holdsOnlyCopy(field) {
  */
 const inventoryIndexes = new WeakMap();
 
-/** Fields walked to index an inventory, since the module loaded (tests count the work). */
-let indexedFields = 0;
-
-/** @returns {number} Fields walked to index inventories so far (`inventoryIndex`). */
-export function indexedFieldCount() {
-  return indexedFields;
-}
-
 function inventoryIndex(fields) {
   const known = inventoryIndexes.get(fields);
   if (known !== undefined && known.length === fields.length) return known;
@@ -117,7 +109,6 @@ function inventoryIndex(fields) {
     // A user-defined field may share its source's arrays (`_sourceField`).
     if (Object.hasOwn(field, '_sourceField')) aliases.push(index);
   }
-  indexedFields += fields.length;
   const made = { length: fields.length, positions, aliases };
   inventoryIndexes.set(fields, made);
   return made;

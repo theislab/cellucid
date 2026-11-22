@@ -37,18 +37,19 @@
  * @module compute/gene-statistics
  */
 
+import { ascendingOrder, sortedAscending } from '../../../numerics/numeric-order.js';
 import {
   DistinctValueIndex,
   MAX_TABULATED_DISTINCT_VALUES,
   TwoSampleRankSum,
-  ascendingOrder,
   log2FoldChangeOfMeans,
   mannWhitneyPValue,
   mannWhitneyPValueScanpy,
-  sortedAscending,
   welchTTestFromMoments
 } from './math-utils.js';
+import { exp, expm1, log, log1p, log2 } from '../../../numerics/det-math.js';
 import { formatCountOf } from '../../../utils/format-units.js';
+import { SCANPY_METHODS } from '../shared/rank-genes-groups.js';
 
 /**
  * @typedef {Object} GeneSample
@@ -272,12 +273,12 @@ function sampleSumOfSquares(sample, described) {
  * @param {number} mean
  * @returns {number}
  */
-export function sumOfSquaresAbout(values, zeros, mean) {
+function sumOfSquaresAbout(values, zeros, mean) {
   let squares = 0;
   for (let k = 0; k < values.length; k++) {
     const value = values[k];
     if (value === 0 || !Number.isFinite(value)) continue;
-    squares += (value - mean) ** 2;
+    squares += (value - mean) * (value - mean);
   }
   return squares + zeros * (mean * mean);
 }
@@ -384,8 +385,8 @@ function feedTwoSampleBlocks(sampleA, sampleB, a, b, sums) {
  * fraction of each with a non-zero value (%), a log2 fold change, a score
  * (rank-sum z or Welch t), AUROC (Wilcoxon) and a probability — under the
  * default options the numbers the same test gives over the dense finite
- * values of each group (`mannWhitneyU`, `welchTTest` and `mean` in
- * math-utils): the means and the rank test's exactly, Welch's t to the last
+ * values of each group (math-utils `mannWhitneyU` and `mean`, and
+ * `stats/statistical-tests.js` `tTest`): the means and the rank test's exactly, Welch's t to the last
  * bits of its sums of squares' order. `statistic` is the test's own:
  * min(U1, U2), or t.
  *
@@ -397,7 +398,7 @@ function feedTwoSampleBlocks(sampleA, sampleB, a, b, sums) {
  */
 export function twoSampleDifferential(sampleA, sampleB, method, options = {}) {
   if (!TEST_METHODS.includes(method)) {
-    throw new RangeError('Differential expression method must be wilcox, ttest or ttest_overestim_var');
+    throw new RangeError(`Differential expression method must be one of ${TEST_METHODS.join(', ')}`);
   }
   const { pConvention = 'exact', foldChange = { mode: 'stored' } } = options;
   if (!P_CONVENTIONS.includes(pConvention)) throw new RangeError(`Unknown p-value convention ${pConvention}`);
@@ -560,14 +561,14 @@ const LOG1P_FOLD_CHANGE_EPSILON = 1e-9;
  */
 export function foldChangeOfMeans(meanA, meanB, minimum, foldChange) {
   if (foldChange.mode === 'log1p') {
-    const scale = foldChange.base == null ? 1 : Math.log(foldChange.base);
+    const scale = foldChange.base == null ? 1 : log(foldChange.base);
     const a = meanA * scale;
     const b = meanB * scale;
-    const termA = Math.expm1(a) + LOG1P_FOLD_CHANGE_EPSILON;
-    const termB = Math.expm1(b) + LOG1P_FOLD_CHANGE_EPSILON;
+    const termA = expm1(a) + LOG1P_FOLD_CHANGE_EPSILON;
+    const termB = expm1(b) + LOG1P_FOLD_CHANGE_EPSILON;
     const ratio = termA / termB;
     // scanpy's value wherever float64 holds it (two negative terms included).
-    if (ratio > 0 && ratio < Infinity) return Math.log2(ratio);
+    if (ratio > 0 && ratio < Infinity) return log2(ratio);
     if (!(termA > 0) || !(termB > 0)) return NaN;
     return (logExpm1PlusEpsilon(a, termA) - logExpm1PlusEpsilon(b, termB)) / Math.LN2;
   }
@@ -583,12 +584,13 @@ export function foldChangeOfMeans(meanA, meanB, minimum, foldChange) {
  * @returns {number}
  */
 function logExpm1PlusEpsilon(y, term) {
-  if (term < Infinity) return Math.log(term);
-  return y + Math.log1p((LOG1P_FOLD_CHANGE_EPSILON - 1) * Math.exp(-y));
+  if (term < Infinity) return log(term);
+  return y + log1p((LOG1P_FOLD_CHANGE_EPSILON - 1) * exp(-y));
 }
 
 export const P_CONVENTIONS = Object.freeze(['exact', 'normal', 'normal_tie']);
-export const TEST_METHODS = Object.freeze(['wilcox', 'ttest', 'ttest_overestim_var']);
+/** The tests computed here: the rows of scanpy's names (`SCANPY_METHODS`), so every test is one a saved AnnData can name. */
+export const TEST_METHODS = Object.freeze(Object.keys(SCANPY_METHODS));
 
 /**
  * A rank-sum comparison's score, AUROC and p-value.
@@ -608,13 +610,13 @@ export const TEST_METHODS = Object.freeze(['wilcox', 'ttest', 'ttest_overestim_v
  * @param {number} tieTerm - Σ(t³ − t) over the tie blocks of both
  * @param {'exact'|'normal'|'normal_tie'} convention
  */
-export function rankSumComparison(rankSum, n, m, tieTerm, convention) {
+function rankSumComparison(rankSum, n, m, tieTerm, convention) {
   const total = n + m;
   const u = rankSum - (n * (n + 1)) / 2;
   const auroc = u / (n * m);
   const tieFactor = convention === 'normal' || total < 2
     ? 1
-    : 1 - tieTerm / (total ** 3 - total);
+    : 1 - tieTerm / (total * total * total - total);
   const sd = Math.sqrt((n * m * (total + 1) / 12) * tieFactor);
   const score = sd > 0 ? (rankSum - (n * (total + 1)) / 2) / sd : 0;
   let pValue;
@@ -849,10 +851,10 @@ export function groupMarkers(sample, context, { method, minCells, pConvention = 
       if (group < 0) continue;
       const value = values[k];
       if (value === 0 || !Number.isFinite(value)) continue;
-      m2In[group] += (value - meanIn[group]) ** 2;
+      m2In[group] += (value - meanIn[group]) * (value - meanIn[group]);
     }
     for (let g = 0; g < groupCount; g++) {
-      if (nIn[g] > 0) m2In[g] += zeros[g] * meanIn[g] ** 2;
+      if (nIn[g] > 0) m2In[g] += zeros[g] * (meanIn[g] * meanIn[g]);
     }
     const restM2 = restMode ? restMoments(nIn, meanIn, m2In).m2 : null;
     for (let g = 0; g < groupCount; g++) {
@@ -872,7 +874,7 @@ export function groupMarkers(sample, context, { method, minCells, pConvention = 
     let ranked = 0;
     const addZeroBlock = () => {
       if (zerosAll === 0) return;
-      if (zerosAll > 1) tieTerm += zerosAll ** 3 - zerosAll;
+      if (zerosAll > 1) tieTerm += zerosAll * zerosAll * zerosAll - zerosAll;
       const averageRank = ranked + (zerosAll + 1) / 2;
       for (let g = 0; g < groupCount; g++) rankSum[g] += zeros[g] * averageRank;
       ranked += zerosAll;
@@ -885,7 +887,7 @@ export function groupMarkers(sample, context, { method, minCells, pConvention = 
       } else {
         tieCount = to - from;
       }
-      if (tieCount > 1) tieTerm += tieCount ** 3 - tieCount;
+      if (tieCount > 1) tieTerm += tieCount * tieCount * tieCount - tieCount;
       const averageRank = ranked + (tieCount + 1) / 2;
       if (rowCounts !== null) {
         for (let g = 0; g < groupCount; g++) rankSum[g] += rowCounts[rowStart + g] * averageRank;
@@ -916,7 +918,7 @@ export function groupMarkers(sample, context, { method, minCells, pConvention = 
     for (const g of pairs) {
       const block = zeros[g] + zeros[r];
       if (block === 0) continue;
-      if (block > 1) tieTerm[g] += block ** 3 - block;
+      if (block > 1) tieTerm[g] += block * block * block - block;
       rankSum[g] += zeros[g] * (ranked[g] + (block + 1) / 2);
       ranked[g] += block;
     }
@@ -939,7 +941,7 @@ export function groupMarkers(sample, context, { method, minCells, pConvention = 
       }
       const block = inG + inR;
       if (block === 0) continue;
-      if (block > 1) tieTerm[g] += block ** 3 - block;
+      if (block > 1) tieTerm[g] += block * block * block - block;
       rankSum[g] += inG * (ranked[g] + (block + 1) / 2);
       ranked[g] += block;
     }

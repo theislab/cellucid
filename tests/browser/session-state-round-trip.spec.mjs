@@ -46,10 +46,17 @@ const DATASET_URL =
  * running app says it has, re-derived from the live DOM, `DataState` and the
  * viewer. Typed arrays come back as plain arrays, so a membership that came
  * back permuted or truncated is a visible difference.
+ *
+ * It is read once every action asked of the page so far is done
+ * (`getActions().idle()`): a control's change is an action applied in its
+ * turn, and the domains are read here outside the dispatcher's order, so a
+ * read made at once can miss what was just asked (a kept view, a control).
+ * The session file is written in that order and holds it.
  */
 function domainState(page) {
   return page.evaluate(async () => {
-    const { getStateDomains } = await import('/assets/js/app/actions/index.js');
+    const { getActions, getStateDomains } = await import('/assets/js/app/actions/index.js');
+    await getActions().idle();
     const { captureEveryDomain, fingerprintOf } = await import('/assets/js/app/state/domains/fingerprint.js');
     const values = await captureEveryDomain(getStateDomains());
     const { domains: hashes } = await fingerprintOf(values);
@@ -188,6 +195,9 @@ test('a saved session restores to the exact state it recorded', async (
   // The app theme travels with a session (the antialiasing preference, a
   // device capability, does not).
   await page.locator('#theme-select').selectOption('dark');
+  // The forced level starts at Auto, below the ladder of the cells open.
+  await expect(page.locator('#hp-lod-force')).toHaveValue('-1');
+  await expect(page.locator('#hp-lod-force')).toHaveAttribute('max', '0');
   await setControl(page, 'hp-lod-enabled', false);
   // A forced level of the ladder of the cells open (draw-order.js
   // `lodLadder`): this dataset's 120 cells have one level, 0, and -1 is Auto.
@@ -215,7 +225,8 @@ test('a saved session restores to the exact state it recorded', async (
 
   // A kept view, so multiview is inside the comparison.
   await page.locator('#split-keep-view-btn').click();
-  await expect(page.locator('#split-view-badges-list > *')).not.toHaveCount(0);
+  // The live view's row is there before the keep: the kept view is the second row.
+  await expect(page.locator('#split-view-badges-list .split-badge')).toHaveCount(2);
 
   const saved = await domainState(page);
   const savedPath = await saveSession(page, testInfo, 'saved.cellucid-session');

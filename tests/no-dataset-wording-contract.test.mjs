@@ -4,10 +4,14 @@
  * before …", "History starts when …" and "The history starts once the
  * dataset is open." must not say the same state in different panels, "Load"
  * being the session file's verb. Every place says it through
- * `app/ui/no-dataset.js`.
+ * `words/no-dataset.js`.
+ *
+ * A dataset open whose views show no embedding is another state, said
+ * through `app/compute/no-embedding.js`: the two are never mixed, and the place
+ * it sends a person to is the row that computes one.
  */
 import assert from 'node:assert/strict';
-import { readdir, readFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -18,19 +22,13 @@ import {
   NO_DATASET_OPEN,
   noDatasetOpenTo,
   openADatasetTo,
-} from '../assets/js/app/ui/no-dataset.js';
+} from '../assets/js/words/no-dataset.js';
+import { EMBEDDING_ROW, noEmbeddingTo } from '../assets/js/app/compute/no-embedding.js';
+import { PLACES } from '../assets/js/words/place-names.js';
+import { analysisRows } from '../assets/js/app/analysis/options/analysis-rows.js';
+import { METHOD_FAMILIES } from '../assets/js/app/compute/methods/index.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-
-async function sources(dir) {
-  const out = [];
-  for (const entry of await readdir(dir, { withFileTypes: true })) {
-    const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) out.push(...await sources(full));
-    else if (entry.name.endsWith('.js')) out.push(full);
-  }
-  return out;
-}
 
 test('the page starts with the same words the modules say', async () => {
   const html = await readFile(path.join(ROOT, 'index.html'), 'utf8');
@@ -45,4 +43,15 @@ test('the wording: one fact, one verb, one place', () => {
   assert.equal(NO_DATASET_OPEN, 'No dataset is open.');
   assert.equal(openADatasetTo('keep views'), 'Open a dataset to keep views.');
   assert.equal(noDatasetOpenTo('analyze it'), 'No dataset is open. Open one in Session › Open data to analyze it.');
+});
+
+test('the place a no-embedding refusal names is the row that computes an embedding', () => {
+  // The place a refusal names is the Analysis panel's Compute section and the row of the family Compute one opens.
+  const compute = analysisRows({ families: METHOD_FAMILIES, computedTip: 'compute-computed' }).find(section => section.id === 'compute');
+  assert.equal(compute.title, PLACES.compute.name);
+  assert.equal(compute.rows.find(row => row.id === EMBEDDING_ROW)?.title, PLACES.embeddingsRow.name);
+  // No dataset and no embedding are two facts, each with its own way on.
+  assert.match(noEmbeddingTo('keep views'), new RegExp(`${PLACES.embeddingsRow.name} to keep views\\.$`));
+  assert.doesNotMatch(noEmbeddingTo('keep views'), /dataset/i);
+  assert.doesNotMatch(openADatasetTo('keep views'), /embedding/i);
 });

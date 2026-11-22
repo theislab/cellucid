@@ -2,7 +2,7 @@
  * Exact local-selection delivery to the connected Python, Jupyter or R host.
  */
 
-import { getNotificationCenter } from '../../../notification-center.js';
+import { notices } from '../../../../utils/notices.js';
 import { requireKeys } from '../../../../utils/exact-record.js';
 import { failureDetails, joinFailure, sayFailure } from '../../../../utils/errors.js';
 import { viewerHostWords } from '../../../../data/viewer-protocol.js';
@@ -60,7 +60,7 @@ export function showSelectionDeliveryFailure(error, source, runtime) {
     ? error
     : new TypeError('Viewer host selection delivery rejected with a non-Error value');
   console.error(`[Highlight] ${source} selection delivery failed`, exactError);
-  getNotificationCenter().error(
+  notices.error(
     `${joinFailure(`The selection is kept here, but ${viewerHostWords(runtime).name} was not told of it`, sayFailure(exactError))}`,
     { ...failureDetails(exactError), category: 'connectivity', duration: 8_000 }
   );

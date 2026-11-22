@@ -55,7 +55,11 @@
  * it was saved at) is read, for replay, but its result never follows it: a
  * later change of it makes no step stale.
  *
- * Stale is derived and never stored. The state a parameter's name resolves
+ * Stale is derived: the history never keeps it beside its steps. A session
+ * file carries the reading the history made when it wrote the file
+ * (`staleSteps`, the model's `StaleStep`), for a reader that cannot compare
+ * values by part (Python and R take it as it is); this app derives it again
+ * from the steps it loads. The state a parameter's name resolves
  * in (the field names, the view in focus) is the action's name context
  * (`context`), never recorded: a rename or a focus change makes no result
  * less current. Result inputs and name context together make deleting a step
@@ -64,9 +68,15 @@
  * @module app/history/provenance
  */
 
-import { pathTo } from './tree.js';
+import { liveTracker, pathTo } from './tree.js';
 import { domainName } from '../actions/domains.js';
+import { ACTION_READ_INPUTS } from '../actions/catalog.js';
 import { idNumber } from './model.js';
+import { createParts } from './parts.js';
+import { shapeOf } from './value-pool.js';
+
+/** The domain whose value names the fields and categories every other value names by label. */
+const NAMES = 'field-overlays';
 
 /**
  * The inputs a step records (`Step.reads`): each declared domain's hash as
@@ -100,18 +110,24 @@ export function readsOf(declared, shown, branchTip = null) {
  *   capturedOf?: (type: string) => readonly string[],
  *   prepares?: (type: string) => boolean,
  *   partOf?: (kind: 'read'|'made', domain: string, step: object, views: string|undefined) => (object|undefined),
- *   samePart?: (domain: string, a: string|undefined, b: string|undefined, of: object|undefined) => boolean}} [options] -
+ *   samePart?: (domain: string, a: string|undefined, b: string|undefined, of: object|undefined, names: [string|undefined, string|undefined]) => boolean,
+ *   named?: (domain: string) => boolean}} [options] -
  *   `branchMoved`: whether a `history` input's branch has moved on (or gone); `capturedOf`: the
  *   inputs an action captures (its definition's `captures`); `prepares`: whether an action's result
  *   is prepared from inputs read before its step lands (its definition's `prepares`); `partOf`: which
  *   part of a domain's value a step read or made (`views`: the `views` hash when it ran), undefined for
- *   the whole value; `samePart`: whether that part is the same under two hashes (`parts.js`). By
+ *   the whole value; `samePart`: whether that part is the same under two hashes (`parts.js`), each
+ *   value with the `field-overlays` hash of the state it is in (`names`); `named`: whether a domain's
+ *   part is told in those names (`parts.js` `named`), so a change of the names alone can change it. By
  *   default every value is compared whole, by its hash
  * @returns {Array<{step: object, cause: object|null, inputs: string[], causes: Record<string, object|null>, during: string[]}>}
  *   `causes`: each changed input's own cause (null for `history` and for a cause deleted); `during`: the
  *   inputs whose cause comes before the step (changed while its result was prepared)
  */
-export function staleOnPath(tracker, headId, { branchMoved = () => false, capturedOf = () => [], prepares = () => false, partOf = () => undefined, samePart = (domain, a, b) => a === b } = {}) {
+export function staleOnPath(tracker, headId, {
+  branchMoved = () => false, capturedOf = () => [], prepares = () => false, partOf = () => undefined,
+  samePart = (domain, a, b) => a === b, named = () => false,
+} = {}) {
   const path = pathTo(tracker, headId);
   const values = {};
   for (const step of path) Object.assign(values, step.after);
@@ -134,39 +150,63 @@ export function staleOnPath(tracker, headId, { branchMoved = () => false, captur
     }
     return lo;
   };
+  /** A domain's hash after the step at `index` of the path: as the last step up to it that changed it left it, else as the root holds it. */
+  const valueAt = (domain, index) => {
+    const list = changes.get(domain);
+    const count = list === undefined ? 0 : changesUpTo(list, index, false);
+    return (count === 0 ? path[0] : path[list[count - 1]]).after[domain];
+  };
+  /** The names (`field-overlays`) of the state after the step at `index`. */
+  const namesAt = index => valueAt(NAMES, index);
+  /**
+   * The steps that can change the part of `input` a step read: those that
+   * changed the domain, and for a part told in the names of its state, those
+   * that changed the names too (a category renamed in the filters' field).
+   */
+  const changing = new Map();
+  const changesOf = input => {
+    let list = changing.get(input);
+    if (list === undefined) {
+      const own = changes.get(input) ?? [];
+      list = named(input) && input !== NAMES ? [...new Set([...own, ...(changes.get(NAMES) ?? [])])].sort((a, b) => a - b) : own;
+      changing.set(input, list);
+    }
+    return list;
+  };
   /**
    * The step after `index` since which `input`'s part `of` is other than it
-   * is under `kept`: the first change after the last value on the path that
-   * still held it (a part that left and came back made nothing stale
-   * meanwhile). Null when no step after `index` changed the domain.
+   * is under `kept` (in the names `keptNames`): the first change after the
+   * last value on the path that still held it (a part that left and came
+   * back made nothing stale meanwhile). Null when no step after `index`
+   * changed it.
    */
-  const changeAfter = (input, index, kept, of) => {
-    const list = changes.get(input);
-    if (list === undefined) return null;
+  const changeAfter = (input, index, kept, keptNames, of) => {
+    const list = changesOf(input);
     const first = changesUpTo(list, index, false);
     for (let i = list.length - 1; i >= first; i--) {
-      if (samePart(input, kept, path[list[i]].after[input], of)) return i === list.length - 1 ? null : list[i + 1];
+      if (samePart(input, kept, valueAt(input, list[i]), of, [keptNames, namesAt(list[i])])) return i === list.length - 1 ? null : list[i + 1];
     }
     return first < list.length ? list[first] : null;
   };
   /**
    * The step before `index` that made `input`'s part `of` differ from what
-   * the step at `index` read: the first change after the last value on the
-   * path that still held what it read; else (the path never shows it) the
-   * last step before it that changed the part. Null when the part was what
-   * it read as the step landed, or no step before it changed it.
+   * the step at `index` read (in the names `recordedNames`): the first
+   * change after the last value on the path that still held what it read;
+   * else (the path never shows it) the last step before it that changed the
+   * part. Null when the part was what it read as the step landed, or no
+   * step before it changed it.
    */
-  const changeBefore = (input, index, recorded, of) => {
-    const list = changes.get(input);
-    if (list === undefined) return null;
+  const changeBefore = (input, index, recorded, recordedNames, of) => {
+    const list = changesOf(input);
     const count = changesUpTo(list, index, true);
     if (count === 0) return null;
-    const left = i => (i < 0 ? path[0].after[input] : path[list[i]].after[input]);
+    const at = i => (i < 0 ? 0 : list[i]);
+    const same = (a, b) => samePart(input, valueAt(input, at(a)), valueAt(input, at(b)), of, [namesAt(at(a)), namesAt(at(b))]);
     for (let i = count - 1; i >= -1; i--) {
-      if (samePart(input, recorded, left(i), of)) return i === count - 1 ? null : list[i + 1];
+      if (samePart(input, recorded, valueAt(input, at(i)), of, [recordedNames, namesAt(at(i))])) return i === count - 1 ? null : list[i + 1];
     }
     for (let i = count - 1; i >= 0; i--) {
-      if (!samePart(input, left(i - 1), left(i), of)) return list[i];
+      if (!same(i - 1, i)) return list[i];
     }
     return null;
   };
@@ -186,7 +226,7 @@ export function staleOnPath(tracker, headId, { branchMoved = () => false, captur
       let parts = null;
       for (const domain of step.touches) {
         const made = partOf('made', domain, step, views);
-        if (made !== undefined) parts = (parts ?? true) && samePart(domain, step.after[domain], values[domain], made);
+        if (made !== undefined) parts = (parts ?? true) && samePart(domain, step.after[domain], values[domain], made, [namesAt(index), values[NAMES]]);
       }
       if (parts !== true) return;
     }
@@ -203,20 +243,26 @@ export function staleOnPath(tracker, headId, { branchMoved = () => false, captur
       }
       const read = step.reads[input];
       // An input the step itself changed is compared with the value it landed on, then, from the
-      // value it left, with the head; any other with the head.
+      // value it left, with the head; any other with the head. Each value is in the names of its
+      // own state: what the step read in those it read, or found as it ran.
       const own = step.touches.includes(input);
+      const readNames = typeof step.reads[NAMES] === 'string' ? step.reads[NAMES] : namesAt(index - 1);
+      const landedNames = namesAt(index - 1);
       const kept = own ? step.after[input] : read;
-      // Which part it read is asked only once a hash differs.
-      if (kept === values[input] && (!own || read === step.before[input])) continue;
+      const keptNames = own ? namesAt(index) : readNames;
+      const inNames = named(input);
+      // Which part it read is asked only once a hash differs (or, for a part told in names, the names).
+      if (kept === values[input] && (!own || read === step.before[input])
+        && (!inNames || (keptNames === values[NAMES] && (!own || readNames === landedNames)))) continue;
       const of = partOf('read', input, step, views);
-      const before = own && !samePart(input, read, step.before[input], of);
-      const since = !samePart(input, kept, values[input], of);
+      const before = own && !samePart(input, read, step.before[input], of, [readNames, landedNames]);
+      const since = !samePart(input, kept, values[input], of, [keptNames, values[NAMES]]);
       if (!before && !since) continue;
       changed.push(input);
       // Read at its plan, it may have differed already when the step landed (changed while its result was prepared).
-      let at = prepared && (before || !own) ? changeBefore(input, index, read, of) : null;
+      let at = prepared && (before || !own) ? changeBefore(input, index, read, readNames, of) : null;
       if (at !== null) during.push(input);
-      else if (since) at = changeAfter(input, index, kept, of);
+      else if (since) at = changeAfter(input, index, kept, keptNames, of);
       causes[input] = at === null ? null : path[at];
       if (at !== null && (cause === null || at < cause)) cause = at;
     }
@@ -243,4 +289,86 @@ export function staleReasons(entry, { quote = text => `"${text}"` } = {}) {
     const when = entry.during?.includes(input) ? ' while this was computed' : '';
     return `${domainName(input)} changed at step ${idNumber(cause.id)} (${quote(cause.label)})${when}.`;
   });
+}
+
+/**
+ * What `staleOnPath` asks, from the history's catalog and parts: the inputs
+ * an action captures, whether it prepares, the part of a value a step made or
+ * read and whether that part is told in the names of its state
+ * (`parts.js`), and whether a kept view's branch has moved on. The one set of
+ * options every reading of staleness takes (the history's own actions, and a
+ * session file's `stale`).
+ *
+ * @param {{
+ *   catalog: {has: (type: string) => boolean, get: (type: string) => {captures: readonly string[], prepares: boolean}},
+ *   parts: ReturnType<typeof createParts>,
+ *   branchMoved: (branchTip: {tracker: string, branch: string, tip: string}) => boolean,
+ * }} options
+ */
+export function stalenessOptions({ catalog, parts, branchMoved }) {
+  return {
+    branchMoved,
+    capturedOf: type => (catalog.has(type) ? catalog.get(type).captures : []),
+    prepares: type => catalog.has(type) && catalog.get(type).prepares,
+    partOf: parts.which,
+    samePart: parts.same,
+    named: parts.named,
+  };
+}
+
+/**
+ * Every step of `tracker` stale at `headId`, as a session file records them
+ * (the model's `StaleStep`): its cause, and each input that changed with its
+ * own cause, whether it changed while the step was computed, and the
+ * sentence `staleReasons` says, in the order of `ACTION_READ_INPUTS`.
+ *
+ * @param {object} tracker - live
+ * @param {string} headId - the step the file shows of it
+ * @param {ReturnType<typeof stalenessOptions>} options
+ * @returns {Array<{tracker: string, step: string, cause: string|null,
+ *   inputs: Array<{input: string, cause: string|null, during: boolean, reason: string}>}>}
+ */
+export function staleSteps(tracker, headId, options) {
+  return staleOnPath(tracker, headId, options).map(entry => {
+    const said = staleReasons(entry);
+    const reasons = new Map(entry.inputs.map((input, index) => [input, said[index]]));
+    const inputs = ACTION_READ_INPUTS.filter(input => reasons.has(input)).map(input => ({
+      input, cause: entry.causes[input]?.id ?? null, during: entry.during.includes(input), reason: reasons.get(input),
+    }));
+    return { tracker: tracker.id, step: entry.step.id, cause: entry.cause?.id ?? null, inputs };
+  });
+}
+
+/**
+ * The stale steps of trackers held as records with their values (what a
+ * writer has where no history holds them: a saved state of this browser
+ * written as a file, a fixture), by the history's own rule: their steps' parts
+ * as `domains`' owners name them, over `valueOf`'s values (each read as its
+ * shape, `value-pool.js` `shapeOf`), and a kept view's branch as these
+ * trackers hold it.
+ *
+ * @param {{
+ *   trackers: object[],
+ *   valueOf: (hash: string) => unknown,
+ *   domains: ReturnType<typeof import('../actions/domains.js').createDomainRegistry>,
+ *   catalog: Parameters<typeof stalenessOptions>[0]['catalog'] & Parameters<typeof createParts>[0]['catalog'],
+ * }} options - the model's `Tracker` records (a manifest's, a snapshot's)
+ * @returns {(trackerId: string, headId: string) => ReturnType<typeof staleSteps>}
+ */
+export function staleOfRecords({ trackers, valueOf, domains, catalog }) {
+  const live = new Map(trackers.map(record => [record.id, liveTracker(record)]));
+  const shapes = new Map();
+  const pool = {
+    has: hash => valueOf(hash) !== undefined,
+    shape: hash => {
+      if (!shapes.has(hash)) shapes.set(hash, shapeOf(valueOf(hash)));
+      return shapes.get(hash);
+    },
+  };
+  const branchMoved = read => {
+    const branch = live.get(read.tracker)?.branches.get(read.branch);
+    return branch === undefined || branch.tip !== read.tip;
+  };
+  const options = stalenessOptions({ catalog, parts: createParts({ domains, pool, catalog }), branchMoved });
+  return (trackerId, headId) => staleSteps(live.get(trackerId), headId, options);
 }

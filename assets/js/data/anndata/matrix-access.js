@@ -50,18 +50,20 @@
  */
 
 import { isGroup } from '../../formats/store.js';
-import { allocateTypedArray, copyTypedArray, RowMajorColumnIndex, sparseColumnOf, sparseColumnOfDense, sparseIndexPlan } from '../sparse-column-index.js';
+import { RowMajorColumnIndex, sparseColumnOf, sparseColumnOfDense, sparseIndexPlan } from '../sparse-column-index.js';
 import { isAnnDataMatrixDataKind } from '../anndata-value-kinds.js';
 import { AnnDataFormatError, elementBytes, encodingType, shapeOf, validateArrayEncoding, valueKind } from './elements.js';
 import { checkPointers, sparseContract } from './sparse.js';
 import { SLAB_BYTES, readIntegers, readNumbers, writeFloat32 } from './values.js';
-import { keepSubsetEntries, keepSubsetRun, sortSubsetEntries } from './subset-entries.js';
+import { keepSubsetEntries, keepSubsetRun, rankLookupOf, sortSubsetEntries } from './subset-entries.js';
 import { releaseDecodeContext, retainDecodeContext, runOnDecodeWorker } from '../../formats/io/decode-pool.js';
 import { READ_AHEAD_BYTES_PER_MS, roundTripBytesOf } from '../../formats/io/link.js';
 import { subsetEntriesScript } from '../../../workers/scripts.js';
-import { canTransfer } from '../../utils/large-arrays.js';
+import { canTransfer, allocateTypedArray, copyTypedArray } from '../../utils/large-arrays.js';
 import { formatCountOf } from '../../utils/format-units.js';
 import { residencyBudgetBytes } from '../memory-budget.js';
+import { canonicalInto } from '../../numerics/pass/entries.js';
+import { orderByKey, sortByKeyWithValues } from '../../utils/radix-order.js';
 
 /** The kernel of a cell subset read by gene, for a decode worker to load. */
 const SUBSET_ENTRIES_MODULE = subsetEntriesScript().href;
@@ -206,14 +208,14 @@ function rowRunsOf(sorted) {
   return { starts: Float64Array.from(starts), ends: Float64Array.from(ends) };
 }
 
-/** Positions `0..n-1` of `values` ordered by value (ascending, stable). */
+/** Positions `0..n-1` of `values` (positions, each below 2^32) ordered by value (ascending, stable: a radix order). */
 function ascendingOrder(values) {
-  const order = allocateTypedArray(Uint32Array, values.length, 'Cell order');
-  for (let i = 0; i < order.length; i++) order[i] = i;
   let sorted = true;
   for (let i = 1; i < values.length && sorted; i++) sorted = values[i] > values[i - 1];
-  if (!sorted) order.sort((a, b) => values[a] - values[b] || a - b);
-  return { order, ascending: sorted };
+  if (!sorted) return { order: orderByKey(values instanceof Uint32Array ? values : Uint32Array.from(values)), ascending: false };
+  const order = allocateTypedArray(Uint32Array, values.length, 'Cell order');
+  for (let i = 0; i < order.length; i++) order[i] = i;
+  return { order, ascending: true };
 }
 
 /**
@@ -251,14 +253,13 @@ function checkedColumnEntries(rows, values, from, to, start, nObs) {
       ? { rows, values, count: rows.length }
       : { rows: rows.subarray(from, to), values: values.subarray(from, to), count: to - from };
   }
-  const order = allocateTypedArray(Uint32Array, to - from, 'Gene column order');
-  for (let i = 0; i < order.length; i++) order[i] = from + i;
-  order.sort((a, b) => rows[a] - rows[b] || a - b);
+  // The rows were checked whole numbers within the shape: a radix order of them, equal rows in stored order.
+  const order = orderByKey(Uint32Array.from(rows.subarray(from, to)));
   const sortedRows = allocateTypedArray(Float64Array, to - from, 'Gene column cells');
   const sortedValues = allocateTypedArray(Float64Array, to - from, 'Gene column values');
   for (let i = 0; i < order.length; i++) {
-    sortedRows[i] = rows[order[i]];
-    sortedValues[i] = values[order[i]];
+    sortedRows[i] = rows[from + order[i]];
+    sortedValues[i] = values[from + order[i]];
   }
   return { rows: sortedRows, values: sortedValues, count: to - from };
 }
@@ -349,6 +350,8 @@ function createIndexAccess(indexOptions, indexReadOptions, onIndexStart, storedB
         return index.sparseColumn(gene, { signal: options.signal ?? null });
       },
       entryCount: gene => index.entryCount(gene) ?? cost.defaultEntries,
+      // A column's stored entries as the index's first pass counted them, null before (no read: `knownGeneEntries`).
+      countedEntries: gene => index.entryCount(gene),
       readCost(genes) {
         let entries = 0;
         for (const gene of genes) entries += index.entryCount(gene) ?? cost.defaultEntries;
@@ -407,12 +410,15 @@ function addSparseFloat32(current, value) {
  * @property {(gene: number, options?: {signal?: AbortSignal|null, activity?: Object|null}) => Promise<Float32Array>} column
  * @property {(gene: number, options?: Object) => Promise<import('../sparse-column-index.js').SparseColumn>} sparseColumn
  * @property {(gene: number) => number} entryCount - Stored entries of a column (known or expected)
+ * @property {(gene: number) => number|null} [countedEntries] - Stored entries of a column as a gene index counted them,
+ *   null until its first pass has (an access through a row-major matrix's index)
  * @property {(genes: ReadonlyArray<number>) => number} readCost - Bytes reading these columns decodes or copies
  * @property {() => number} [passCost] - Of `readCost`, what is left of building the gene index: paid once by a run, whatever its reads (none for a layout read as stored)
  * @property {(gene: number) => number} [entryStart] - A CSC column's first stored entry
  * @property {(start: number, end: number, options?: Object) => Promise<[ArrayLike<number>, ArrayLike<number>]>} [readEntries] -
  *   The row indices and values of stored entries `[start, end)` (a CSC matrix: consecutive genes' entries are one range)
  * @property {boolean} [integerRows] - Whether `readEntries` gives integer row indices
+ * @property {boolean} [integerValues] - Whether the stored values are of an integer dtype
  * @property {(rows: ArrayLike<number>, values: ArrayLike<number>, from: number, to: number, start: number) => {rows: ArrayLike<number>, values: ArrayLike<number>, count: number}} [checkedEntries] -
  *   One gene's entries `from..to` of a range read from entry `start`, rows checked and sorted
  * @property {(gene: number, rows: ArrayLike<number>, from: number, to: number) => void} [requireEntries] -
@@ -505,7 +511,7 @@ export function geneLayoutOf(matrix, { nObs, nVars, decodedChunkBytes, columnInd
  * - `scan`: the stored bytes the index pass reads before the first gene is
  *   whole (`storedBytes`; null when the store cannot say without reading),
  *   those of them it fetches now (`fetchBytes`: none of what this browser
- *   keeps from an earlier reading of the file, `io/kept-parts.js`), the
+ *   keeps from an earlier reading of the file, `data/kept/kept-parts.js`), the
  *   bytes they decode to (`valueBytes`), and the entries it walks.
  * - `index`: the index the pass builds (`sparseIndexPlan`): `residentBytes`
  *   in memory, `storeBytes` for a store pass 2 fills (`passes` 2: its own
@@ -724,6 +730,8 @@ export async function openMatrixColumns(matrix, { format, label, nObs, nVars, de
         // Row indices of an integer dtype read as integers (64-bit ones as
         // exact numbers), so a subset needs no integer check of them.
         integerRows: sparse.indicesArray.dtype.kind !== 'float',
+        // Values of an integer dtype: whole numbers, some past what a float32 holds exactly.
+        integerValues: sparse.dataArray.dtype.kind !== 'float',
         checkedEntries: (rows, values, from, to, start) => checkedColumnEntries(rows, values, from, to, start, nObs),
         built: () => true,
         residentBytes: () => pointers.byteLength,
@@ -830,42 +838,29 @@ export async function openMatrixColumns(matrix, { format, label, nObs, nVars, de
 
 /**
  * @typedef {Object} SparseRow
- * @property {Int32Array} genes - Gene positions of the row's stored entries, ascending
+ * @property {Int32Array} genes - Gene positions of the row's entries, ascending (no stored zero)
  * @property {Float32Array} values - Their values (duplicates summed)
  */
 
 /**
- * One row's entries as a sparse row: positions sorted, duplicates summed (in
- * stored order), every stored entry kept. Costs the row's entries, never the
- * gene count.
+ * One row's entries as a sparse row: its canonical entries
+ * (`numerics/pass/entries.js` `canonicalInto`: positions sorted, duplicates
+ * summed in stored order, a stored zero and a sum of zero leaving no
+ * entry), so a row read here holds the same entries as the row of a matrix
+ * pass and as the gene columns it crosses (`sparseColumnOf`). Costs the
+ * row's entries, never the gene count.
  */
 function sparseRowFrom(genes, values, nVars, label) {
   const count = genes.length;
-  let sorted = true;
   for (let entry = 0; entry < count; entry++) {
     const gene = genes[entry];
     if (!(gene >= 0 && gene < nVars) || !Number.isInteger(gene)) {
       throw new AnnDataFormatError(`${label} gene index ${gene} is outside its ${nVars}-gene shape`);
     }
-    if (entry > 0 && gene < genes[entry - 1]) sorted = false;
   }
-  const order = allocateTypedArray(Uint32Array, count, 'Cell row order');
-  for (let i = 0; i < count; i++) order[i] = i;
-  if (!sorted) order.sort((a, b) => genes[a] - genes[b] || a - b);
   const outGenes = allocateTypedArray(Int32Array, count, 'Cell row genes');
   const outValues = allocateTypedArray(Float32Array, count, 'Cell row values');
-  let kept = 0;
-  for (let k = 0; k < count; k++) {
-    const entry = order[k];
-    const gene = genes[entry];
-    if (kept > 0 && outGenes[kept - 1] === gene) {
-      outValues[kept - 1] = addSparseFloat32(outValues[kept - 1], values[entry]);
-    } else {
-      outGenes[kept] = gene;
-      outValues[kept] = addSparseFloat32(0, values[entry]);
-      kept++;
-    }
-  }
+  const kept = canonicalInto(genes, values, 0, count, outGenes, outValues, 0);
   return kept === count
     ? { genes: outGenes, values: outValues }
     : { genes: outGenes.slice(0, kept), values: outValues.slice(0, kept) };
@@ -948,17 +943,8 @@ class SubsetEntries {
         const from = counts[g];
         const to = counts[g + 1];
         if (to - from < 2) continue;
-        const order = allocateTypedArray(Uint32Array, to - from, `${label} cell subset`);
-        for (let i = 0; i < order.length; i++) order[i] = from + i;
-        order.sort((a, b) => positions[a] - positions[b] || a - b);
-        const runPositions = allocateTypedArray(Int32Array, order.length, `${label} cell subset`);
-        const runValues = allocateTypedArray(Float64Array, order.length, `${label} cell subset`);
-        for (let i = 0; i < order.length; i++) {
-          runPositions[i] = positions[order[i]];
-          runValues[i] = raw[order[i]];
-        }
-        positions.set(runPositions, from);
-        raw.set(runValues, from);
+        // Positions are cells' (never negative): sorted where they are, by their unsigned view.
+        sortByKeyWithValues(new Uint32Array(positions.buffer, positions.byteOffset + from * 4, to - from), raw.subarray(from, to));
       }
     }
     const pointers = allocateTypedArray(Float64Array, nGenes + 1, `${label} cell subset`);
@@ -1154,15 +1140,21 @@ const RADIX = 1 << 16;
  * `inFlightEntries` entries.
  *
  * @param {MatrixColumns} columns
- * @param {ReadonlyArray<number>} cells
+ * @param {ReadonlyArray<number>|null} cells - Null with `retained`, which holds them
  * @param {ReadonlyArray<number>} genes
- * @param {{nObs: number, label: string, inFlightEntries: number, readOptions: Object, link?: (() => Object|null)|null}} context
- * @returns {Promise<CellSubset>}
+ * @param {{nObs: number, label: string, inFlightEntries: number, readOptions: Object, link?: (() => Object|null)|null,
+ *   retained?: {context: string, lookup: import('./subset-entries.js').SubsetLookup}|null, tally?: {rounded: number}|null,
+ *   into?: {positions: Int32Array, values: Float32Array}|null}} context -
+ *   `retained`: the cells (ascending) as the kernels look them up, held on the decode workers by the caller for
+ *   several reads (`retainPassRows`); `tally`: counts the kept values a float32 rounds; `into`: where the entries are
+ *   put together (a pass's block), else arrays made for them
+ * @returns {Promise<CellSubset & {busyMs: number}>} `busyMs`: this thread's time on the entries read, their reads and
+ *   the decode workers' work aside; `cellIndex` and `values` are views of `into` where it is given
  */
-async function subsetByColumns(columns, cells, genes, { nObs, label, inFlightEntries, readOptions, link = null }) {
+async function subsetByColumns(columns, cells, genes, { nObs, label, inFlightEntries, readOptions, link = null, retained = null, tally = null, into = null }) {
   // The cells' rows ascending with their positions: what the subset holds, not a lookup of every row.
-  const subset = subsetCells(cells);
-  const { ascending } = ascendingOrder(cells);
+  const subset = retained?.lookup ?? subsetCells(cells);
+  const { ascending } = retained === null ? ascendingOrder(cells) : { ascending: true };
   // Each gene's kept entries: a slice of one part (`partOf[g]`, from
   // `startOf[g]`, `countOf[g]` entries).
   const parts = [];
@@ -1179,10 +1171,11 @@ async function subsetByColumns(columns, cells, genes, { nObs, label, inFlightEnt
   };
   /** Keep gene `g`'s entries `from..to` of `rows`/`values` at `at`; returns the new end. */
   const keepGene = (g, rows, values, from, to, at, checked, integral) => {
-    let end = integral ? keepSubsetEntries(rows, values, from, to, subset, nObs, scratchPositions, scratchValues, at) : -1;
+    let end = integral ? keepSubsetEntries(rows, values, from, to, subset, nObs, scratchPositions, scratchValues, at, tally) : -1;
     if (end < 0) {
       // Duplicates summed, an unsorted gene sorted, every row checked.
       const entries = checked(rows, values, from, to);
+      if (tally !== null) for (let entry = 0; entry < entries.count; entry++) if (Math.fround(entries.values[entry]) !== entries.values[entry]) tally.rounded++;
       const column = sparseColumnOf(entries.rows, entries.values, entries.count, nObs);
       end = keepSubsetEntries(column.indices, column.values, 0, column.indices.length, subset, nObs, scratchPositions, scratchValues, at);
     }
@@ -1195,6 +1188,8 @@ async function subsetByColumns(columns, cells, genes, { nObs, label, inFlightEnt
   const closePart = kept => {
     parts.push({ positions: scratchPositions.slice(0, kept), values: scratchValues.slice(0, kept) });
   };
+  /** The time this thread spends on the entries read, their reads and the decode workers' work aside. */
+  let busyMs = 0;
 
   if (columns.readEntries !== undefined) {
     // Runs of genes in stored order: genes stored one after another, or
@@ -1219,9 +1214,10 @@ async function subsetByColumns(columns, cells, genes, { nObs, label, inFlightEnt
       }
     }
     const checked = start => (rows, values, from, to) => columns.checkedEntries(rows, values, from, to, start);
-    // The subset's cells go to each decode worker once, for every run.
-    const context = `cell-subset-${nextSubsetContext++}`;
-    retainDecodeContext(context, subset);
+    // The subset's cells go to each decode worker once, for every run (and
+    // for every read of a pass that holds them: `retained`).
+    const context = retained?.context ?? `cell-subset-${nextSubsetContext++}`;
+    if (retained === null) retainDecodeContext(context, subset);
     const kept = [];
     let failure = null;
     try {
@@ -1229,69 +1225,76 @@ async function subsetByColumns(columns, cells, genes, { nObs, label, inFlightEnt
         ? Promise.resolve([new Int32Array(0), new Float32Array(0)])
         : columns.readEntries(read.start, read.end, readOptions)), (read, [rows, values]) => {
         if (failure !== null) throw failure;
-        if (columns.requireEntries !== undefined) {
+        const started = performance.now();
+        try {
+          if (columns.requireEntries !== undefined) {
+            for (let k = read.from; k < read.to; k++) {
+              const gene = genes[order[k]];
+              const from = columns.entryStart(gene) - read.start;
+              columns.requireEntries(gene, rows, from, from + columns.entryCount(gene));
+            }
+          }
+          const check = checked(read.start);
+          if (!(columns.integerRows || isIntegralArray(rows))) {
+            // Rows that may not be integers: every gene through its checks.
+            scratch(read.end - read.start);
+            let at = 0;
+            for (let k = read.from; k < read.to; k++) {
+              const g = order[k];
+              const from = columns.entryStart(genes[g]) - read.start;
+              at = keepGene(g, rows, values, from, from + columns.entryCount(genes[g]), at, check, false);
+            }
+            closePart(at);
+            return;
+          }
+          const ranges = allocateTypedArray(Float64Array, 2 * (read.to - read.from), `${label} cell subset`);
           for (let k = read.from; k < read.to; k++) {
-            const gene = genes[order[k]];
-            const from = columns.entryStart(gene) - read.start;
-            columns.requireEntries(gene, rows, from, from + columns.entryCount(gene));
+            const from = columns.entryStart(genes[order[k]]) - read.start;
+            ranges[2 * (k - read.from)] = from;
+            ranges[2 * (k - read.from) + 1] = from + columns.entryCount(genes[order[k]]);
           }
+          const args = { rows, values, ranges, nObs, ascending, integers: tally !== null };
+          const owned = [rows, values].every(canTransfer);
+          const task = runOnDecodeWorker({
+            module: SUBSET_ENTRIES_MODULE,
+            name: 'keepSubsetRun',
+            args,
+            transfer: owned && rows.buffer !== values.buffer ? [rows.buffer, values.buffer] : [],
+            context,
+            size: rows.byteLength + values.byteLength,
+            signal: readOptions.signal ?? null,
+            activity: readOptions.activity ?? null,
+            inThread: () => keepSubsetRun(args, subset),
+          }).then(result => {
+            if (tally !== null) tally.rounded += result.rounded;
+            const part = parts.length;
+            parts.push({ positions: result.positions, values: result.values });
+            let at = 0;
+            for (let k = read.from; k < read.to; k++) {
+              const g = order[k];
+              partOf[g] = part;
+              startOf[g] = at;
+              countOf[g] = result.counts[k - read.from];
+              at += countOf[g];
+            }
+            // A gene whose rows do not ascend strictly: through its checks here
+            // (its entries numbered from the gene's first, for errors).
+            for (const refused of result.refused) {
+              const g = order[read.from + refused.gene];
+              scratch(refused.rows.length);
+              closePart(keepGene(g, refused.rows, refused.values, 0, refused.rows.length, 0,
+                checked(read.start + ranges[2 * refused.gene]), false));
+            }
+          });
+          task.catch(error => { failure ??= error; });
+          kept.push(task);
+        } finally {
+          busyMs += performance.now() - started;
         }
-        const check = checked(read.start);
-        if (!(columns.integerRows || isIntegralArray(rows))) {
-          // Rows that may not be integers: every gene through its checks.
-          scratch(read.end - read.start);
-          let at = 0;
-          for (let k = read.from; k < read.to; k++) {
-            const g = order[k];
-            const from = columns.entryStart(genes[g]) - read.start;
-            at = keepGene(g, rows, values, from, from + columns.entryCount(genes[g]), at, check, false);
-          }
-          closePart(at);
-          return;
-        }
-        const ranges = allocateTypedArray(Float64Array, 2 * (read.to - read.from), `${label} cell subset`);
-        for (let k = read.from; k < read.to; k++) {
-          const from = columns.entryStart(genes[order[k]]) - read.start;
-          ranges[2 * (k - read.from)] = from;
-          ranges[2 * (k - read.from) + 1] = from + columns.entryCount(genes[order[k]]);
-        }
-        const args = { rows, values, ranges, nObs, ascending };
-        const owned = [rows, values].every(canTransfer);
-        const task = runOnDecodeWorker({
-          module: SUBSET_ENTRIES_MODULE,
-          name: 'keepSubsetRun',
-          args,
-          transfer: owned && rows.buffer !== values.buffer ? [rows.buffer, values.buffer] : [],
-          context,
-          size: rows.byteLength + values.byteLength,
-          signal: readOptions.signal ?? null,
-          inThread: () => keepSubsetRun(args, subset),
-        }).then(result => {
-          const part = parts.length;
-          parts.push({ positions: result.positions, values: result.values });
-          let at = 0;
-          for (let k = read.from; k < read.to; k++) {
-            const g = order[k];
-            partOf[g] = part;
-            startOf[g] = at;
-            countOf[g] = result.counts[k - read.from];
-            at += countOf[g];
-          }
-          // A gene whose rows do not ascend strictly: through its checks here
-          // (its entries numbered from the gene's first, for errors).
-          for (const refused of result.refused) {
-            const g = order[read.from + refused.gene];
-            scratch(refused.rows.length);
-            closePart(keepGene(g, refused.rows, refused.values, 0, refused.rows.length, 0,
-              checked(read.start + ranges[2 * refused.gene]), false));
-          }
-        });
-        task.catch(error => { failure ??= error; });
-        kept.push(task);
       }, request);
       await Promise.all(kept);
     } finally {
-      releaseDecodeContext(context);
+      if (retained === null) releaseDecodeContext(context);
     }
   } else {
     const checked = (rows, values, from, to) => ({ rows: rows.subarray(from, to), values: values.subarray(from, to), count: to - from });
@@ -1313,11 +1316,15 @@ async function subsetByColumns(columns, cells, genes, { nObs, label, inFlightEnt
     }
   }
 
+  const assembled = performance.now();
   const pointers = allocateTypedArray(Float64Array, genes.length + 1, `${label} cell subset`);
   for (let g = 0; g < genes.length; g++) pointers[g + 1] = pointers[g] + countOf[g];
   const total = pointers[genes.length];
-  const cellIndex = allocateTypedArray(Int32Array, total, `${label} cell subset`);
-  const values = allocateTypedArray(Float32Array, total, `${label} cell subset`);
+  if (into !== null && total > into.positions.length) {
+    throw new RangeError(`${label}: ${formatCountOf(total, 'entry', 'entries')} of ${formatCountOf(genes.length, 'gene')} do not fit the ${formatCountOf(into.positions.length, 'entry', 'entries')} given for them.`);
+  }
+  const cellIndex = into === null ? allocateTypedArray(Int32Array, total, `${label} cell subset`) : into.positions.subarray(0, total);
+  const values = into === null ? allocateTypedArray(Float32Array, total, `${label} cell subset`) : into.values.subarray(0, total);
   for (let g = 0; g < genes.length; g++) {
     if (countOf[g] === 0) continue;
     const part = parts[partOf[g]];
@@ -1326,7 +1333,73 @@ async function subsetByColumns(columns, cells, genes, { nObs, label, inFlightEnt
     cellIndex.set(part.positions.subarray(from, to), pointers[g]);
     values.set(part.values.subarray(from, to), pointers[g]);
   }
-  return { pointers, cellIndex, values };
+  busyMs += performance.now() - assembled;
+  return { pointers, cellIndex, values, busyMs };
+}
+
+/**
+ * The pass rows of a gene-major (CSC) matrix pass, held on the decode
+ * workers for the pass's life (`passGenes`): the scope's stored rows
+ * ascending, each at its pass row (its position among them), as the
+ * kernels of `subset-entries.js` look them up. Rows below (`{below}`) for
+ * every stored row (`storedRows` null) and for the matrix's first rows,
+ * where a pass row is its stored row; else a rank bitmap (`rankLookupOf`).
+ * `bytes`: what the lookup holds, here and on each decode worker it is
+ * sent to (the structured copy of the same arrays). `release()` lets it go,
+ * here and on every worker.
+ *
+ * @param {Uint32Array|null} storedRows - Ascending, distinct; null: every row of the matrix
+ * @param {number} nObs - The matrix's rows
+ * @returns {{context: string, lookup: import('./subset-entries.js').SubsetLookup, bytes: number, release: () => void}}
+ */
+export function retainPassRows(storedRows, nObs) {
+  const n = storedRows?.length ?? nObs;
+  const lookup = storedRows === null || n === 0 || storedRows[n - 1] === n - 1
+    ? { below: n }
+    : rankLookupOf(storedRows, (Type, length) => allocateTypedArray(Type, length, 'Pass rows'));
+  const bytes = Object.values(lookup).reduce((sum, part) => sum + (ArrayBuffer.isView(part) ? part.byteLength : 0), 0);
+  const context = `matrix-pass-${nextSubsetContext++}`;
+  retainDecodeContext(context, lookup);
+  let held = true;
+  return {
+    context,
+    lookup,
+    bytes,
+    release() {
+      if (!held) return;
+      held = false;
+      releaseDecodeContext(context);
+    },
+  };
+}
+
+/**
+ * Some genes of a gene-major (CSC) matrix at the pass rows `retained`
+ * holds (`retainPassRows`), in a matrix pass's block form: each gene's
+ * canonical entries at the pass rows (a duplicate coordinate summed in
+ * stored order, a stored zero no entry, a NaN kept), read as a cell subset
+ * is read by gene (`subsetByColumns`: runs of genes stored one after
+ * another, each run kept on a decode worker), put together in `out` from
+ * entry 0; `out.ptr[k]` where gene `k` starts. A gene's entries are what `columns`
+ * says a read of it takes (`entryCount`, `requireEntries`: a prefix of a
+ * priority-ordered file reads its counted entries).
+ *
+ * @param {MatrixColumns} columns - `openMatrixColumns` of a CSC matrix (it reads entries in ranges)
+ * @param {ArrayLike<number>} genes - Stored gene positions, ascending
+ * @param {{ptr: Int32Array, minor: Int32Array, val: Float32Array}} out
+ * @param {{nObs: number, label: string, inFlightEntries: number, readOptions: Object, link?: (() => Object|null)|null,
+ *   retained: ReturnType<typeof retainPassRows>}} context
+ * @returns {Promise<{entries: number, rounded: number, busyMs: number}>} `rounded`: stored whole numbers a float32
+ *   does not hold; `busyMs`: the time this thread spent on the genes' entries, their reads and the decode workers' work aside
+ */
+export async function passGenes(columns, genes, out, { nObs, label, inFlightEntries, readOptions, link = null, retained }) {
+  if (columns.readEntries === undefined) throw new TypeError(`${label} is read by gene in a pass only when it is stored by gene (CSC).`);
+  const tally = columns.integerValues === true ? { rounded: 0 } : null;
+  const block = await subsetByColumns(columns, null, genes, {
+    nObs, label, inFlightEntries, readOptions, link, retained, tally, into: { positions: out.minor, values: out.val },
+  });
+  for (let k = 0; k <= genes.length; k++) out.ptr[k] = block.pointers[k];
+  return { entries: block.pointers[genes.length], rounded: tally?.rounded ?? 0, busyMs: block.busyMs };
 }
 
 /**
@@ -1337,6 +1410,8 @@ async function subsetByColumns(columns, cells, genes, { nObs, label, inFlightEnt
  * @property {(cell: number) => number} [entries] - A CSR matrix's stored entries of one row
  * @property {number} [entryBytes] - A CSR matrix's decoded bytes of one entry: its gene index and its value
  * @property {(cells: ReadonlyArray<number>, options?: Object) => Promise<SparseRow[]>} [rows] - Many rows at once, where read in ranges
+ * @property {(fileRows: Uint32Array, slotOf: Int32Array, out: {ptr: Int32Array, minor: Int32Array, val: Float32Array}, options?: Object) =>
+ *   Promise<{entries: number, rounded: number, busyMs: number}>} [passBlock] - Some rows in a matrix pass's block form
  */
 
 /**
@@ -1349,7 +1424,7 @@ async function subsetByColumns(columns, cells, genes, { nObs, label, inFlightEnt
  *   (entries a subset keeps requested at once)
  * @returns {Promise<MatrixRows>}
  */
-export async function openMatrixRows(matrix, { format, label, nObs, nVars, indexOptions, readOptions = {}, inFlightEntries = SLAB_BYTES }) {
+export async function openMatrixRows(matrix, { format, label, nObs, nVars, indexOptions, readOptions = {}, inFlightEntries = SLAB_BYTES, pointers: heldPointers = null }) {
   const weight = sourceWeight(indexOptions);
   if (isGroup(matrix)) {
     const sparse = sparseContract(matrix, format, `Sparse ${label}`);
@@ -1362,8 +1437,9 @@ export async function openMatrixRows(matrix, { format, label, nObs, nVars, index
     const indexLabel = `Sparse ${label} index`;
     const pointerLabel = `Sparse ${label} indptr`;
     if (sparse.format === 'csr') {
-      const raw = await readIntegers(sparse.indptrArray, 0, nObs + 1, pointerLabel, readOptions);
+      const raw = heldPointers ?? await readIntegers(sparse.indptrArray, 0, nObs + 1, pointerLabel, readOptions);
       const pointers = raw instanceof Float64Array ? raw : copyTypedArray(Float64Array, raw, pointerLabel);
+      if (pointers.length !== nObs + 1) throw new AnnDataFormatError(`Sparse ${label} has ${formatCountOf(pointers.length, 'row pointer')} for ${formatCountOf(nObs, 'row')}`);
       checkPointers(pointers, sparse.dataLength, `Sparse ${label}`);
       // Rows this close in the file are read as one range: a chunk is decoded
       // whole, so the gap between them costs nothing more, and a gap the
@@ -1434,6 +1510,69 @@ export async function openMatrixRows(matrix, { format, label, nObs, nVars, index
           return (touchedChunkBytes(sparse.indicesArray, starts, ends, runs.length) +
             touchedChunkBytes(sparse.dataArray, starts, ends, runs.length) +
             runs.length * request * entryBytes) * weight();
+        },
+        /**
+         * The rows `fileRows` (stored rows, ascending: a block of a matrix
+         * pass, `reader/matrix-pass.js`) written into `out` in the pass's
+         * block form: each row's entries of the selected genes (`slotOf`:
+         * a gene's selected position, -1 for a gene not selected), their
+         * canonical entries (`canonicalInto`), each value added at its
+         * stored precision; `out.ptr[k]` where row `k` starts. Nearby rows
+         * are read as one range, as `rows` reads them.
+         *
+         * @param {Uint32Array} fileRows
+         * @param {Int32Array} slotOf - One a gene of the stored matrix
+         * @param {{ptr: Int32Array, minor: Int32Array, val: Float32Array}} out
+         * @param {Object} [options] - Read options
+         * @returns {Promise<{entries: number, rounded: number, busyMs: number}>} `rounded`: stored whole numbers a
+         *   float32 does not hold; `busyMs`: the time this thread spent making the block, its reads aside
+         */
+        async passBlock(fileRows, slotOf, out, options = {}) {
+          const order = allocateTypedArray(Uint32Array, fileRows.length, 'Pass rows');
+          for (let k = 0; k < order.length; k++) order[k] = k;
+          const { gap, request } = pricing();
+          const runs = rowRuns(fileRows, order, pointers, gap, inFlightEntries, false);
+          const integers = sparse.dataArray.dtype.kind !== 'float';
+          let minor = new Int32Array(0);
+          let stored = new Float64Array(0);
+          let at = 0;
+          let rounded = 0;
+          let busyMs = 0;
+          out.ptr[0] = 0;
+          await pipelined(runs, inFlightEntries, read => (read.end === read.start
+            ? Promise.resolve([new Int32Array(0), new Float32Array(0)])
+            : Promise.all([
+              readIntegers(sparse.indicesArray, read.start, read.end, indexLabel, options),
+              readNumbers(sparse.dataArray, read.start, read.end, dataLabel, options),
+            ])), (read, [genes, values]) => {
+            const started = performance.now();
+            for (let k = read.from; k < read.to; k++) {
+              const row = fileRows[k];
+              const from = pointers[row] - read.start;
+              const to = pointers[row + 1] - read.start;
+              if (minor.length < to - from) {
+                minor = allocateTypedArray(Int32Array, to - from, `${label} pass row`);
+                stored = allocateTypedArray(Float64Array, to - from, `${label} pass row`);
+              }
+              let taken = 0;
+              for (let entry = from; entry < to; entry++) {
+                // A gene outside the matrix, or not a whole number, has no slot.
+                const slot = slotOf[genes[entry]];
+                if (slot === undefined) throw new AnnDataFormatError(`Sparse ${label} gene index ${genes[entry]} is outside its ${nVars}-gene shape`);
+                if (slot < 0) continue;
+                const value = values[entry];
+                if (integers && Math.fround(value) !== value) rounded++;
+                minor[taken] = slot;
+                stored[taken] = value;
+                taken++;
+              }
+              if (at + taken > out.minor.length) throw new RangeError(`A block of ${label} holds more entries than its slot (${out.minor.length}): its cut was made for other rows.`);
+              at = canonicalInto(minor, stored, 0, taken, out.minor, out.val, at);
+              out.ptr[k + 1] = at;
+            }
+            busyMs += performance.now() - started;
+          }, request);
+          return { entries: at, rounded, busyMs };
         },
         async subset(cells, genes, options = {}) {
           const slot = allocateTypedArray(Int32Array, nVars, `${label} cell subset`).fill(-1);
@@ -1562,6 +1701,60 @@ export async function openMatrixRows(matrix, { format, label, nObs, nVars, index
       const { order } = ascendingOrder(cells);
       const { runs, price } = denseRuns(cells, order);
       return (strips.size * stripRows * rowWidth * bytes + runs.length * price.request * bytes) * weight();
+    },
+    /**
+     * The rows `fileRows` (stored rows, ascending) written into `out` in a
+     * matrix pass's block form, as the sparse rows' `passBlock`: each row's
+     * selected genes that hold a value other than zero (a stored zero is no
+     * entry, as `canonicalInto` drops one), in ascending gene.
+     *
+     * @param {Uint32Array} fileRows
+     * @param {Int32Array} slotOf - One a gene: its selected position, -1 for a gene not selected
+     * @param {{ptr: Int32Array, minor: Int32Array, val: Float32Array}} out
+     * @param {Object} [options] - Read options
+     * @returns {Promise<{entries: number, rounded: number, busyMs: number}>}
+     */
+    async passBlock(fileRows, slotOf, out, options = {}) {
+      const order = allocateTypedArray(Uint32Array, fileRows.length, 'Pass rows');
+      for (let k = 0; k < order.length; k++) order[k] = k;
+      const { runs, price } = denseRuns(fileRows, order);
+      const selected = [];
+      for (let gene = 0; gene < nVars; gene++) if (slotOf[gene] >= 0) selected.push(gene);
+      const integers = matrix.dtype?.kind === 'int' || matrix.dtype?.kind === 'uint';
+      let at = 0;
+      let rounded = 0;
+      let busyMs = 0;
+      out.ptr[0] = 0;
+      await pipelined(
+        runs.map(read => ({ ...read, start: read.start * nVars, end: read.end * nVars, rowStart: read.start, rowEnd: read.end })),
+        inFlightEntries,
+        read => matrix.read([[read.rowStart, read.rowEnd], [0, nVars]], options),
+        (read, block) => {
+          if (!block || block.length !== (read.rowEnd - read.rowStart) * nVars) {
+            throw new Error(`Dense ${label} row payload length does not match the gene count`);
+          }
+          const started = performance.now();
+          for (let k = read.from; k < read.to; k++) {
+            const base = (fileRows[k] - read.rowStart) * nVars;
+            if (at + selected.length > out.minor.length) {
+              throw new RangeError(`A block of ${label} holds more entries than its slot (${out.minor.length}): its cut was made for other rows.`);
+            }
+            for (const gene of selected) {
+              const stored = block[base + gene];
+              const value = typeof stored === 'bigint' ? Number(stored) : stored;
+              if (value === 0) continue;
+              if (integers && Math.fround(value) !== value) rounded++;
+              out.minor[at] = slotOf[gene];
+              out.val[at] = value;
+              at++;
+            }
+            out.ptr[k + 1] = at;
+          }
+          busyMs += performance.now() - started;
+        },
+        price.request
+      );
+      return { entries: at, rounded, busyMs };
     },
     async subset(cells, genes, options = {}) {
       const { order, ascending } = ascendingOrder(cells);

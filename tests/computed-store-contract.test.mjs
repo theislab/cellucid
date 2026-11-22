@@ -3,12 +3,15 @@
  * `handoff.js`): what a computation made is kept in this browser and read
  * like stored data from then on.
  *
- * - every kind of element is stored and read again as it was given, by a
- *   later visit too, and an element read whole and stored again has the
- *   same digest;
- * - an array has one digest however it arrives (in hand, in shared memory,
- *   over a port in pieces of any size) and wherever its bytes are kept
- *   (with the record, in a file, in memory);
+ * - every kind of element, in every slot the store keeps, is stored and
+ *   read again as it was given, by a later visit too, and an element read
+ *   whole and stored again has the same digest;
+ * - a modality's own element is kept under the modality in every slot but a
+ *   graph's, and an element of raw's genes under `raw/`, as the slot table
+ *   says (`data/anndata/element-slots.js`);
+ * - an array has one digest however it arrives (in hand, over a port in
+ *   pieces of any size) and wherever its bytes are kept (with the record,
+ *   in a file, in memory);
  * - a small result takes no file; a large one is one file;
  * - two tabs asked for one result make it once;
  * - a write the browser refuses makes room and is made once more; refused
@@ -18,6 +21,8 @@
  *   are never read: the result is forgotten and made again;
  * - the results of a file without a version go with the opening that made
  *   them;
+ * - whether a result is kept is one read of the catalog; a store's first
+ *   question, or write, also files it, once;
  * - the reader worker stores and reads the open dataset's results through
  *   its method table, and lets them go with the dataset.
  *
@@ -33,6 +38,7 @@ import { MessageChannel } from 'node:worker_threads';
 import { createAnnDataReaderHandler } from '../assets/js/data/anndata-reader-worker.js';
 import { keptCatalog } from '../assets/js/data/kept/catalog.js';
 import { COMPUTED_DIRECTORY, specOfRead } from '../assets/js/data/kept/computed-format.js';
+import { ELEMENT_SLOT_NAMES } from '../assets/js/data/anndata/element-slots.js';
 import { memoryReport } from '../assets/js/data/memory-budget.js';
 import { listComputedResults, removeComputedResults } from '../assets/js/data/kept/computed-results.js';
 import { INLINE_RESULT_BYTES, createComputedStore } from '../assets/js/data/kept/computed-store.js';
@@ -45,6 +51,7 @@ import { KeptCopyDamage } from '../assets/js/formats/io/page-checks.js';
 import { openSender, receiveArray } from '../assets/js/numerics/engine/handoff.js';
 import { sha256Hex } from '../assets/js/utils/sha256.js';
 import { opfsOnDisk } from './helpers/opfs-on-disk.mjs';
+import { countingStorage } from './helpers/storage-calls.mjs';
 import { until } from './helpers/until.mjs';
 
 /** A file whose identity names its version (kept for later visits), and one whose does not. */
@@ -92,13 +99,6 @@ const nodeOf = (root, ...names) => names.reduce((node, name) => node.get(name), 
 
 const range = (Type, length, from = 0, step = 1) => Type.from({ length }, (_, i) => from + i * step);
 
-/** `values` as a handoff in shared memory. */
-function shared(values, type, row = 1) {
-  const buffer = new SharedArrayBuffer(values.byteLength + 64);
-  new values.constructor(buffer, 64, values.length).set(values);
-  return { type, length: values.length, row, shared: { buffer, byteOffset: 64 } };
-}
-
 /** `values` as a handoff over a port, sent in pieces of `rows` whole rows; `bound`: the length the handoff states (an upper bound). */
 function ported(values, type, row = 1, rows = 7, bound = values.length) {
   const { port1, port2 } = new MessageChannel();
@@ -133,7 +133,12 @@ test('every kind of element is stored, read again by a later visit as it was giv
       },
     },
     { slot: 'uns', key: 'note', role: 'final', value: { resolution: 1, words: ['a', 'b'] } },
+    // raw's genes (`raw/var`, `raw/varm`), the dataset's and a modality's.
+    { slot: 'raw.var', key: 'dispersions', role: 'final', column: { kind: 'numbers', values: Float32Array.of(0.5, NaN, 2, 1.25, 0) } },
+    { slot: 'raw.var', key: 'highly_variable', modality: 'rna', role: 'final', column: { kind: 'booleans', values: Uint8Array.of(1, 0, 0, 1, 1) } },
+    { slot: 'raw.varm', key: 'PCs', role: 'intermediate', array: { values: range(Float32Array, 5 * 2, 1, 0.5), shape: [5, 2] } },
   ];
+  assert.deepEqual([...new Set(elements.map(element => element.slot))].sort(), [...ELEMENT_SLOT_NAMES].sort(), 'an element of every slot the store keeps');
   const recipe = recipeOf('everything', { scope: { cells: null, n } });
   const first = open();
   const { id, record, stored } = await make(first, recipe, elements);
@@ -181,13 +186,20 @@ test('every kind of element is stored, read again by a later visit as it was giv
   assert.equal(nodeOf(root, 'obs', 'batch_size').attrs['encoding-type'], 'nullable-integer');
   assert.equal(nodeOf(root, 'uns').attrs['encoding-type'], 'dict');
 
-  // Each element whole, and stored again from what was read: the same digest, so the same element.
+  // Each element whole, as it was given, and stored again from what was read: the same digest, so the same element.
   const again = open(OTHER_FILE, 'tab-2:b');
   const claim = await again.claim(await idOf(recipeOf('again')));
+  const given = new Map(elements.map(element => [`${element.modality ?? ''}:${element.slot}/${element.key}`, element]));
   for (const element of stored) {
     const read = await later.read(id, element);
     for (const part of Object.values(read.parts)) assert.ok(ArrayBuffer.isView(part));
     const spec = specOfRead(element, read);
+    const { slot, key, modality, role, ...held } = given.get(`${element.modality ?? ''}:${element.slot}/${element.key}`);
+    const form = Object.keys(held)[0];
+    if (form === 'column' || form === 'array') {
+      assert.deepEqual(Object.keys(spec[form]).sort(), Object.keys(held[form]).sort(), `${slot}/${key}: read as the ${form} it was given`);
+      assert.deepEqual(Array.from(spec[form].values ?? spec[form].codes, Number), Array.from(held[form].values ?? held[form].codes, Number), `${slot}/${key}: its values`);
+    }
     const second = await again.put(claim.write, spec);
     assert.equal(second.digest, element.digest, `${element.slot}/${element.key} read and stored again`);
     assert.equal(second.bytes, element.bytes);
@@ -219,7 +231,6 @@ test('an array has one digest however it arrives and wherever its bytes are kept
   };
   const ways = {
     'in hand': array => array,
-    'shared memory': shared,
     'a port, three rows a piece': over(3),
     'a port, pieces that end inside a page': over(1021),
     'a port, one piece': over(rows),
@@ -247,7 +258,8 @@ test('an array has one digest however it arrives and wherever its bytes are kept
   assert.ok(inline.record.bytes < INLINE_RESULT_BYTES);
   assert.equal(files().length, kept.length, 'a small result takes no file');
   const bare = createComputedStore({ identity: OTHER_FILE, opening: 'tab-9:z', environment: {} });
-  const inMemory = await make(bare, recipeOf('small'), smallSpec(shared));
+  const inMemory = await make(bare, recipeOf('small'), smallSpec(over(7)));
+  await Promise.all(sends);
   assert.equal(inMemory.record.memory, true);
   assert.equal(inMemory.record.path, null);
   assert.equal(inMemory.stored[0].digest, inline.stored[0].digest);
@@ -273,16 +285,40 @@ test('a handoff states an upper bound: what was made is what is stored', async t
   await store.abort(claim.write);
 });
 
+test('a modality\'s own element is kept under the modality in every slot but a graph\'s, and an element of raw\'s genes under raw', async t => {
+  const { open } = storage(t);
+  const store = open();
+  const n = 6;
+  const elements = [
+    { slot: 'obs', key: 'total_counts', modality: 'rna', role: 'final', column: { kind: 'numbers', values: range(Float32Array, n, 10) } },
+    { slot: 'obsm', key: 'X_pca', modality: 'rna', role: 'intermediate', array: { values: range(Float32Array, n * 2), shape: [n, 2] } },
+    { slot: 'uns', key: 'pca', modality: 'rna', role: 'intermediate', value: { params: { zero_center: true }, variance: { $array: Float32Array.of(2, 1) } } },
+    { slot: 'raw.var', key: 'highly_variable', role: 'final', column: { kind: 'booleans', values: Uint8Array.of(1, 0, 0, 1, 1) } },
+    { slot: 'raw.varm', key: 'PCs', role: 'intermediate', array: { values: range(Float32Array, 5 * 2), shape: [5, 2] } },
+  ];
+  const { id, stored } = await make(store, recipeOf('placed', { scope: { cells: null, n } }), elements);
+  assert.deepEqual(stored.map(({ slot, key, modality }) => [slot, key, modality]), elements.map(({ slot, key, modality = null }) => [slot, key, modality]));
+  const { root } = await store.open(id);
+  t.after(() => root.close?.());
+  assert.deepEqual(await nodeOf(root, 'mod', 'rna', 'obs', 'total_counts').read(), elements[0].column.values);
+  assert.deepEqual(nodeOf(root, 'mod', 'rna', 'obsm', 'X_pca').shape, [n, 2]);
+  assert.deepEqual(await nodeOf(root, 'mod', 'rna', 'uns', 'pca', 'variance').read(), Float32Array.of(2, 1));
+  assert.deepEqual(Array.from(await nodeOf(root, 'raw', 'var', 'highly_variable').read(), Number), [1, 0, 0, 1, 1]);
+  assert.deepEqual(await nodeOf(root, 'raw', 'varm', 'PCs').read(), elements[4].array.values);
+  assert.equal(root.has('obs/total_counts'), false, 'a modality\'s column is not the dataset\'s');
+});
+
 test('an element that is not what its slot holds is refused before a byte is written', async t => {
   const { open, files } = storage(t);
   const store = open();
   const claim = await store.claim(await idOf(recipeOf('refusals')));
   const refuse = (spec, pattern) => assert.rejects(store.put(claim.write, spec), pattern);
-  await refuse({ slot: 'layers', key: 'x', role: 'final', array: { values: new Float32Array(2), shape: [1, 2] } }, /is in one of obs, var, obsm, varm, obsp, uns/);
+  await refuse({ slot: 'layers', key: 'x', role: 'final', array: { values: new Float32Array(2), shape: [1, 2] } }, /is in one of .*, not 'layers'/);
   await refuse({ slot: 'obs', key: 'a/b', role: 'final', column: { kind: 'numbers', values: new Float32Array(2) } }, /cannot appear in a file name/);
   await refuse({ slot: 'obs', key: 'x', role: 'kept', column: { kind: 'numbers', values: new Float32Array(2) } }, /is final or intermediate/);
   await refuse({ slot: 'obs', key: 'x', role: 'final', array: { values: new Float32Array(2), shape: [1, 2] } }, /is given as its column/);
-  await refuse({ slot: 'obs', key: 'x', modality: 'rna', role: 'final', column: { kind: 'numbers', values: new Float32Array(2) } }, /is the dataset's, not a modality's/);
+  await refuse({ slot: 'obsp', key: 'x', modality: 'rna', role: 'final', sparse: { format: 'csr', shape: [1, 1], indptr: Int32Array.of(0, 0), indices: new Int32Array(0), data: new Float32Array(0) } }, /is the dataset's, not a modality's/);
+  await refuse({ slot: 'raw.var', key: 'x', role: 'final', array: { values: new Float32Array(2), shape: [2, 1] } }, /is given as its column/);
   await refuse({ slot: 'obs', key: 'x', role: 'final', column: { kind: 'categorical', codes: Float32Array.of(0, 1), categories: ['a', 'b'], ordered: false } }, /holds whole numbers/);
   await refuse({ slot: 'obs', key: 'x', role: 'final', column: { kind: 'categorical', codes: Int32Array.of(0), categories: ['a', 'a'], ordered: false } }, /names each category once/);
   await refuse({ slot: 'obs', key: 'x', role: 'final', column: { kind: 'numbers', values: new BigInt64Array(2) } }, /64-bit integers/);
@@ -413,6 +449,38 @@ test('a realm without storage keeps every result in memory, and reads it the sam
   await anonymous.close();
 });
 
+test('whether a result is kept is one read of the catalog; a store\'s first question also files it, once, for every later question and write', async t => {
+  const disk = opfsOnDisk();
+  t.after(disk.cleanup);
+  const counted = countingStorage(disk);
+  const store = createComputedStore({ identity: FILE, opening: 'tab-1:a', environment: counted.environment, betweenPieces: async () => {} });
+  t.after(() => store.close());
+  const recipe = recipeOf('leiden');
+  const [missing, other, id] = [await idOf(recipeOf('x')), await idOf(recipeOf('y')), await idOf(recipe)];
+  /** A question of a result not kept: the path's entry, read in one transaction. */
+  const notKept = { files: {}, database: { transactions: 1, get: 1 }, locks: {} };
+  const first = await counted.during(() => store.record(missing));
+  assert.equal(first.result, null);
+  // The platform's steps a store takes once (a read that opens its catalog's database, the storage's root) and its
+  // own (its folder, held for its life), then the question itself: nothing more.
+  assert.deepEqual(first.calls, {
+    files: { getDirectory: 1, getDirectoryHandle: 2 },
+    database: { transactions: notKept.database.transactions + 1, get: notKept.database.get + 1 },
+    locks: { request: 1 },
+  });
+  for (const asked of [other, missing]) assert.deepEqual((await counted.during(() => store.record(asked))).calls, notKept);
+  // The write that follows files nothing again, and a kept result is answered by the same read with its record.
+  const claimed = await counted.during(() => store.claim(id));
+  assert.equal(claimed.calls.files.getDirectory, undefined, 'filed once: the storage\'s root is not asked again');
+  await store.put(claimed.result.write, { slot: 'obs', key: 'leiden', role: 'final', column: { kind: 'numbers', values: Float32Array.of(1, 2, 3) } });
+  const record = await store.finish(claimed.result.write, { recipe, method: 'leiden' });
+  for (let i = 0; i < 2; i++) {
+    const asked = await counted.during(() => store.record(id));
+    assert.equal(asked.result.id, record.id);
+    assert.deepEqual(asked.calls, { files: {}, database: { transactions: 1, get: 2 }, locks: {} });
+  }
+});
+
 test('a damaged page, a shortened file and a result of other code are never read: the result is forgotten and made again', async t => {
   const { open, catalog, disk, files } = storage(t);
   const values = range(Float32Array, 600_000);
@@ -522,9 +590,13 @@ test('what the Stored dialog lists of a dataset\'s results, and what it removes'
   const store = open();
   const big = key => [{ slot: 'obsm', key, role: 'final', array: { values: range(Float32Array, 600_000), shape: [300_000, 2] } }];
   const umap = await make(store, recipeOf('umap'), big('X_umap'));
-  const pca = await make(store, recipeOf('pca'), [{ ...big('X_pca')[0], role: 'intermediate' }, { slot: 'uns', key: 'pca', role: 'intermediate', value: { variance: [0.5, 0.25] } }], { made: { ms: 900 } });
+  // A run that read its matrix from kept parts of the file says what making it again would take once they are gone.
+  const pca = await make(store, recipeOf('pca'), [{ ...big('X_pca')[0], role: 'intermediate' }, { slot: 'uns', key: 'pca', role: 'intermediate', value: { variance: [0.5, 0.25] } }], { made: { ms: 900, workers: 3, remakeMs: 4200 } });
   const pushed = await make(store, recipeOf('pushed'), [{ slot: 'obs', key: 'label', role: 'final', column: { kind: 'categorical', codes: Int8Array.of(0, 1), categories: ['a', 'b'], ordered: false } }], { made: { ms: 5 } });
   assert.equal(pca.record.rank, 0, 'a result of intermediates only spares later work');
+  assert.deepEqual(pca.record.cost, { ms: 4200 }, 'weighed by what making it again costs');
+  assert.deepEqual([pca.record.made.ms, pca.record.made.workers, Object.hasOwn(pca.record.made, 'remakeMs')], [900, 3, false], 'made says what making it took');
+  assert.deepEqual(umap.record.cost, { ms: umap.record.made.ms }, 'a run that says nothing of a remake is weighed by what it took');
   assert.equal(pushed.record.rank, 0, 'values a notebook pushed are read from where they came');
   assert.deepEqual(pushed.record.cost, { ms: 0 });
   await catalog.setRefs({ id: 'history:1', kind: 'history', fileKey: umap.record.fileKey, address: null }, [umap.id, pca.id]);
@@ -694,9 +766,9 @@ test('where nothing lasts, a scope is held in memory while a result kept there o
   assert.equal(heldScopes(), 0);
 });
 
-test('a source is read and a target filled a piece at a time, the same in shared memory and over a port', async () => {
+test('a source is read and a target filled a piece at a time, the same in hand and over a port', async () => {
   const values = range(Float64Array, 50, 0.5);
-  // Read: in hand, shared and over a port give the same pieces' worth, in order.
+  // Read: in hand and over a port give the same pieces' worth, in order.
   const { signal } = new AbortController();
   const collect = async source => {
     const got = [];
@@ -707,11 +779,11 @@ test('a source is read and a target filled a piece at a time, the same in shared
     return { got, length };
   };
   const over = ported(values, 'f64', 5, 3);
-  const [hand, memory, port] = [await collect(values), await collect(shared(values, 'f64', 5)), await collect(over.handoff)];
+  const [hand, port] = [await collect(values), await collect(over.handoff)];
   await over.sent;
-  for (const read of [hand, memory, port]) assert.deepEqual(read, { got: Array.from(values), length: 50 });
+  for (const read of [hand, port]) assert.deepEqual(read, { got: Array.from(values), length: 50 });
 
-  // Fill: pieces in order, then rows met in another order, land where they belong on both transports.
+  // Fill: pieces in order, then rows met in another order, land where they belong.
   const fill = async target => {
     const writer = openTarget(target, signal);
     // A piece of the caller's stays the caller's, unless it is given.
@@ -722,9 +794,6 @@ test('a source is read and a target filled a piece at a time, the same in shared
     await writer.writeRows([5, 6, 7, 8], values.slice(25, 45));
     await writer.end(50);
   };
-  const region = shared(new Float64Array(50), 'f64', 5);
-  await fill(region);
-  assert.deepEqual(Array.from(new Float64Array(region.shared.buffer, region.shared.byteOffset, 50)), Array.from(values));
   const { port1, port2 } = new MessageChannel();
   const arrived = new Float64Array(50);
   const received = receiveArray(port1, piece => {
@@ -735,8 +804,12 @@ test('a source is read and a target filled a piece at a time, the same in shared
   assert.equal(await received, 50);
   assert.deepEqual(Array.from(arrived), Array.from(values));
   // A piece that is not whole rows of the target's type is refused.
-  await assert.rejects(openTarget(shared(new Float64Array(10), 'f64', 5)).write(0, new Float64Array(3)), /not whole rows/);
-  await assert.rejects(openTarget(shared(new Float64Array(10), 'f64', 5)).write(0, new Float32Array(5)), /not whole rows/);
+  const refusing = new MessageChannel();
+  const refuses = openTarget({ type: 'f64', length: 10, row: 5, port: refusing.port1 }, signal);
+  await assert.rejects(refuses.write(0, new Float64Array(3)), /not whole rows/);
+  await assert.rejects(refuses.write(0, new Float32Array(5)), /not whole rows/);
+  refuses.close();
+  refusing.port2.close();
   // An array over a port is never waited for without the signal that ends the wait.
   const unsignalled = new MessageChannel();
   await assert.rejects(readSource({ type: 'f64', length: 5, row: 1, port: unsignalled.port1 }, () => {}), TypeError);

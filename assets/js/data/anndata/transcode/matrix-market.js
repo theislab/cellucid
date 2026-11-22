@@ -28,9 +28,10 @@
  * `analysis/clustering/*\/clusters.csv`, any `*.csv`/`*.tsv` table of the
  * cells (`UMAP_1`/`UMAP_2`-style columns become `obsm`), and a cell list
  * that is itself a table (a sci-RNA-seq3 `cell_annotate.csv`, Parse's
- * `cell_metadata.csv`). Without one the folder is refused with how to
- * compute one, from the tables' first lines, before anything else is
- * read.
+ * `cell_metadata.csv`). Without one the folder opens with an empty `obsm`,
+ * mapped and shared as any other (GEO GSE158055: 5.8 MB of barcodes, a
+ * 9 MB table of cell types only, an 8.2 GB matrix, of which opening reads
+ * the map and the share).
  *
  * ## Map first, then the matrix share
  *
@@ -71,9 +72,9 @@
  * is the stream, whatever `G` is: a uniform sample's cells lie throughout the file,
  * so the pass reads to the last cell of the share (entries sorted by cell:
  * Cell Ranger, STARsolo, GEO's) and stops there, or to the end (sorted by
- * gene: kb-python, alevin-fry; or unsorted). Random access into one gzip
- * member without an index is not possible on these files
- * (`formats/io/deflate-seek.js` measures why).
+ * gene: kb-python, alevin-fry; or unsorted). One gzip member is inflated
+ * from its start: DEFLATE keeps no index, and a block found in the middle
+ * cannot know the bytes its matches copy from before it.
  *
  * The entries are written as they stream (`entries.js`): sorted by cell
  * they are the `csr_matrix` as they arrive; in any other order they are
@@ -87,7 +88,7 @@ import { forEachLine, lineText, splitFields, textPieces } from '../../../formats
 import { parseBanner, readMatrixMarket } from '../../../formats/text/matrix-market.js';
 import { MatrixMarketError } from '../../../formats/text/matrix-market-entries.js';
 import { writeModel } from './anndata-model.js';
-import { RObjectRefusal, noEmbeddingRefusal } from './refusals.js';
+import { RObjectRefusal } from './refusals.js';
 import { transcodeOnce } from './session.js';
 import { THIS_TAB, findKeptStores, openTranscodeSpace } from './space.js';
 import { makeRoom } from '../../kept/room.js';
@@ -95,16 +96,16 @@ import { keptAbout } from './kept-format.js';
 import { entriesFromJson, entriesToJson, keptStore } from './kept-store.js';
 import { cellPriority, matrixInOrder } from './priority.js';
 import { AnnDataStoreWriter } from './zarr-writer.js';
-import { embeddingColumns, joinTable, mayHoldEmbedding, readTable } from './tables.js';
+import { joinTable, readTable } from './tables.js';
 import { EntryCollector } from './entries.js';
-import { PREFIX_COUNTS_KEY } from '../priority-layout.js';
+import { PREFIX_COUNTS_KEY } from '../reserved-names.js';
 import { columnIndexResidentBytes } from '../matrix-access.js';
 import { residencyBudgetBytes } from '../../memory-budget.js';
 import { defaultModality } from '../../data-mapping.js';
 import { matrixMarketFileSets } from '../../matrix-market-files.js';
 import { isFolderMarkerName } from '../../input-formats.js';
 import { formatCountOf } from '../../../utils/format-units.js';
-import { allocateTypedArray } from '../../sparse-column-index.js';
+import { allocateTypedArray } from '../../../utils/large-arrays.js';
 import { StringIndex } from '../../../utils/string-index.js';
 import { abortReason, cancel, isCancellation, onAbort, throwIfAborted } from '../../../utils/abort.js';
 
@@ -464,7 +465,7 @@ export function shareFit({ nCells, nFeatures, entries }, budgetBytes = residency
  * @param {string[]} roots - The paths the share replaces (`X`, `mod/<name>/X`, their prefix counts)
  * @param {string} name
  */
-export function composite(map, share, roots, name) {
+function composite(map, share, roots, name) {
   const replaced = key => roots.some(root => key === root || key.startsWith(`${root}/`));
   const tagged = (entry, tag) => (entry.blob === undefined ? entry : { ...entry, blob: `${tag}${entry.blob}` });
   const entries = new Map();
@@ -545,10 +546,10 @@ export async function transcodeMatrixMarketFolder(source, context) {
     own?.finish();
     const facts = map.object.stream;
     // A kept store whose matrix is whole.
-    if (facts == null) return map;
+    if (facts == null) return { ...map, matrixPath: set.matrix };
     // Read after the map, in the reader worker (`anndata-reader-worker.js`).
     const matrixStream = await createMatrixStream(map, facts, { identity, about, folderName, readerOf, context });
-    return { ...map, store: matrixStream.store(), matrixStream };
+    return { ...map, store: matrixStream.store(), matrixStream, matrixPath: set.matrix };
   } catch (thrown) {
     // A MatrixMarket file Cellucid does not read is said in its own words.
     const error = thrown instanceof MatrixMarketError
@@ -560,31 +561,18 @@ export async function transcodeMatrixMarketFolder(source, context) {
 }
 
 /**
- * Write the map: the lists, the cell tables, an X with no entry yet. Refused
- * from the tables' first lines when none can give an embedding (GEO
- * GSE158055: 5.8 MB of barcodes, a 9 MB table of cell types only, an 8.2 GB
- * matrix), before the lists, the tables or the matrix are read.
+ * Write the map: the lists, the cell tables (an embedding among them, or
+ * none), an X with no entry yet.
  */
 async function buildMap(space, { set, tables, readerOf, folderName, matrixBytes, mapBytes, context, signal, activity }) {
-  const refusal = () => noEmbeddingRefusal(`This MatrixMarket matrix (${set.matrix})`, {
-    outs: /feature_bc_matrix|gene_bc_matrices/.test(set.matrix),
-    fromLink: context.fromLink === true,
-  });
-  const [size, embeddable, cellHead] = await Promise.all([
+  const [size, cellHead] = await Promise.all([
     sizeOf(readerOf(set.matrix), context),
-    Promise.all(tables.map(path => mayHoldEmbedding(readerOf(path), { signal, activity }).catch(error => {
-      if (signal?.aborted) throw error;
-      // A table that cannot be read so is read whole.
-      return true;
-    }))),
     // A cell list named as a table (`.csv`, an annotation or metadata
-    // table) may be one: its first lines say. A barcode list is not read
-    // before the refusal.
+    // table) may be one: its first lines say.
     MAYBE_CELL_TABLE.test(split(set.cells).name) ? headRows(readerOf(set.cells), { signal, activity }) : [],
   ]);
   // A cell list that is a table of the cells is one of the tables too.
   const cellTable = isCellTable(cellHead);
-  if (!embeddable.includes(true) && !(cellTable && embeddingColumns(cellHead[0], () => true).length > 0)) throw refusal();
   const dimensions = [size.rows, size.columns];
   const read = new Map();
   const [featureRows, cells] = await Promise.all([
@@ -638,7 +626,6 @@ async function buildMap(space, { set, tables, readerOf, folderName, matrixBytes,
   let matrices;
   try {
     await readCellTables(cellTable ? [set.cells, ...tables] : tables, cells, model, readerOf, { signal, activity, read });
-    if (model.obsm.length === 0) throw refusal();
     matrices = await matrixRead;
   } catch (error) {
     // The matrix read stops (and is waited for: nothing of it is left running).
@@ -695,6 +682,11 @@ async function buildMap(space, { set, tables, readerOf, folderName, matrixBytes,
  *   matrix, shared with every caller (`createMatrixStream`)
  * @property {() => void} letGo - Let go of the shares a larger one replaced,
  *   once no reader reads their store: removed when nobody else holds them
+ *   (a share a pass holds goes once its last hold is released)
+ * @property {number} entries - The matrix's stored entries
+ * @property {() => {store: Object, held: number, key: string, release: () => void}} hold - The share kept now,
+ *   held for a reader of its store that is not the page's (a matrix pass): `letGo` leaves it until `release`.
+ *   `key` names the share: another one replacing it has another key
  */
 
 /**
@@ -714,7 +706,12 @@ async function buildMap(space, { set, tables, readerOf, folderName, matrixBytes,
  * - a pass reads the most rows any caller waiting asks for;
  * - a completed share replaces the one before it, whose directory is let go
  *   once no reader reads it (`letGo`): one share kept for a folder's
- *   version, the largest (`keptShare` keeps it so across visits too).
+ *   version, the largest (`keptShare` keeps it so across visits too);
+ * - a share is held while a reader other than the page's reads its store
+ *   (`hold`: a matrix pass reads the rows of a computation's cells, and
+ *   never swaps the page's reader); a larger share made for the page
+ *   meanwhile replaces it for the page, and the held one goes once its
+ *   last hold is released.
  *
  * A progressive opening asks once, for the cells it grows to, not for each
  * step's (`AnnDataReader.shareRows`).
@@ -728,8 +725,8 @@ async function createMatrixStream(map, facts, { identity, about, folderName, rea
   const onStore = context.onStore ?? null;
   const shareIdentity = { matrixShare: identity };
   const roots = shareRoots(facts);
-  /** The share the store holds: `{entries, blobs, held, directory, release}`, or null. */
-  let share = memory ? null : await keptShare(shareIdentity, environment, tab, onStore);
+  /** The share the store holds: `{entries, blobs, held, directory, release, key, holds, going}`, or null. */
+  let share = memory ? null : asShare(await keptShare(shareIdentity, environment, tab, onStore));
   let store = share === null ? map.store : composite(map, share, roots, folderName);
   /** Shares a larger one replaced, let go once no reader reads them (`letGo`). */
   const replaced = [];
@@ -743,7 +740,7 @@ async function createMatrixStream(map, facts, { identity, about, folderName, rea
     pass.done = readShare(rows, { facts, shareIdentity, about, readerOf, context, environment, memory, tab, signal: pass.stop.signal, onProgress })
       .then(made => {
         if (share !== null) replaced.push(share);
-        share = made;
+        share = asShare(made);
         store = composite(map, made, roots, folderName);
       })
       .finally(() => {
@@ -815,12 +812,45 @@ async function createMatrixStream(map, facts, { identity, about, folderName, rea
     },
     letGo() {
       for (const old of replaced.splice(0)) {
-        old.release?.();
-        if (old.directory != null) onStore?.({ directory: old.directory, state: 'replaced' });
+        if (old.holds > 0) old.going = true;
+        else goes(old);
       }
     },
+    entries: facts.entries,
+    hold() {
+      const held = share;
+      if (held === null) throw new Error('The matrix holds no rows yet: a pass holds a share once one is read (ensure).');
+      const heldStore = store;
+      held.holds++;
+      let released = false;
+      return {
+        store: heldStore,
+        held: held.held,
+        key: held.key,
+        release() {
+          if (released) return;
+          released = true;
+          held.holds--;
+          if (held.holds === 0 && held.going) goes(held);
+        },
+      };
+    },
+  };
+  /** A replaced share, read by nobody now, removed. */
+  const goes = old => {
+    old.going = false;
+    old.release?.();
+    if (old.directory != null) onStore?.({ directory: old.directory, state: 'replaced' });
   };
   return stream;
+}
+
+/** Shares made in this thread, naming each (`MatrixStream.hold`). */
+let sharesMade = 0;
+
+/** A share as the stream keeps it: named, with the holds of the readers of its store. */
+function asShare(made) {
+  return made === null ? null : Object.assign(made, { key: `share-${++sharesMade}`, holds: 0, going: false });
 }
 
 /** The largest matrix share kept for the folder's version, held; the others removed once nobody uses them. */

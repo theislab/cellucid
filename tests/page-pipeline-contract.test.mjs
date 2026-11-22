@@ -20,13 +20,15 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { COLORMAP_TABLE_BUCKETS, CONTINUOUS_COLORMAPS } from '../assets/js/data/palettes.js';
-import { NEUTRAL_GRAY_UINT8 } from '../assets/js/app/state/core/constants.js';
+import { NEUTRAL_GRAY_UINT8 } from '../assets/js/rendering/neutral-gray.js';
 import { BENEATH_ALPHA_BYTE, UNREAD_ALPHA_BYTE } from '../assets/js/rendering/alpha-visibility.js';
 import { scanContinuousColumn, writeContinuousColors } from '../assets/js/app/state/managers/continuous-colors.js';
 import { createMulberry32 } from '../assets/js/app/utils/random-utils.js';
 import { columnFormOf, filledForm, noteColumnForm, resizedForm, sparseFormOf } from '../assets/js/data/column-forms.js';
 import { resizedCellArray } from '../assets/js/app/state/managers/open-cells.js';
 import { annData, dataFrame, dense, mapping, sparse, strings, zarrEntries } from './helpers/anndata-store.mjs';
+import { sceneOf } from './helpers/scene.mjs';
+import { log10 } from '../assets/js/numerics/det-math.js';
 
 /**
  * The per-cell rule: gray beneath for NaN, a non-positive value on a log
@@ -36,8 +38,8 @@ import { annData, dataFrame, dense, mapping, sparse, strings, zarrEntries } from
 function referenceColors(values, domain, colormap, readRows = values.length) {
   const colors = new Uint8Array(values.length * 4);
   const useLog = domain.scale === 'log';
-  const logMin = useLog ? Math.log10(domain.min) : 0;
-  const denom = useLog ? Math.log10(domain.max) - logMin : domain.max - domain.min;
+  const logMin = useLog ? log10(domain.min) : 0;
+  const denom = useLog ? log10(domain.max) - logMin : domain.max - domain.min;
   const floor = domain.neutralAtOrBelow ?? Number.NaN;
   const sample = [0, 0, 0];
   for (let i = 0; i < values.length; i++) {
@@ -50,7 +52,7 @@ function referenceColors(values, domain, colormap, readRows = values.length) {
       colors.set([NEUTRAL_GRAY_UINT8, NEUTRAL_GRAY_UINT8, NEUTRAL_GRAY_UINT8, BENEATH_ALPHA_BYTE], i * 4);
       continue;
     }
-    const t = denom === 0 ? 0.5 : useLog ? (Math.log10(v) - logMin) / denom : (v - domain.min) / denom;
+    const t = denom === 0 ? 0.5 : useLog ? (log10(v) - logMin) / denom : (v - domain.min) / denom;
     colormap.sampleInto(t, sample);
     colors.set([...sample.map(channel => Math.round(channel * 255)), 255], i * 4);
   }
@@ -318,7 +320,7 @@ async function geneScene(n) {
   state.setDimensionManager(manager);
   state.initVarData({ fields: [{ key: 'G', kind: 'continuous', path: 'var/0' }] });
   manager.setViewLayout('live', 'X_umap');
-  state.initScene(manager.getResidentPositions('X_umap'), { fields: [] });
+  state.initScene(sceneOf(state, manager.getResidentPositions('X_umap')), { fields: [] });
   state.setCellIdentity(createCellIdentity({ nObs: n, kept: null }));
   state.setCellPriority(OPEN_ORDER_PRIORITY);
   return { state, pushed };
@@ -417,7 +419,7 @@ test('an inactive gene keeps its form alone and is made again from it without a 
 });
 
 test('a categorical grown in place proves only the codes of the cells added', async () => {
-  const { carryCategoryCodesProof, requireCategoryCodesInInventory } = await import('../assets/js/app/state/managers/category-codes.js');
+  const { carryCategoryCodesProof, requireCategoryCodesInInventory } = await import('../assets/js/data/category-codes.js');
   const describe = index => `bad code at ${index}`;
   const before = Uint8Array.from({ length: 1000 }, (_, i) => i % 5);
   requireCategoryCodesInInventory(before, 5, describe);

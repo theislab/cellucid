@@ -36,6 +36,8 @@
  * chooser); that `cancel` is stopped here the same way.
  */
 
+import { addInitScriptOnce } from './init-scripts.mjs';
+
 /** Contexts handled already: the fixture meets a test's own context twice. */
 const handled = new WeakSet();
 
@@ -46,7 +48,7 @@ const handled = new WeakSet();
 export async function ignoreEmulatedFileChooserCancel(context, browserName) {
   if (browserName !== 'firefox' || handled.has(context)) return;
   handled.add(context);
-  await context.addInitScript(() => {
+  await addInitScriptOnce(context, '__cellucidFileChooserCancelIgnored', () => {
     window.addEventListener('cancel', event => {
       const target = event.target;
       if (event.isTrusted && target instanceof HTMLInputElement && target.type === 'file') {

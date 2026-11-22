@@ -62,9 +62,13 @@ export class DataState extends EventEmitter {
     // (`initScene`, `setCellPriority`).
     this.cellPriority = DEFAULT_CELL_PRIORITY;
     // Live view's normalized positions, `positionsDimension` components per
-    // cell (see rendering/position-layout.js). The two are assigned together.
-    this.positionsArray = new Float32Array(0);
-    this.positionsDimension = 3;
+    // cell (see data/position-layout.js); both null while the live view
+    // shows no layout (no dataset, or no embedding enabled). The two are
+    // assigned together.
+    /** @type {Float32Array|null} */
+    this.positionsArray = null;
+    /** @type {1|2|3|null} */
+    this.positionsDimension = null;
     this.colorsArray = new Uint8Array(0);
     // Per-cell visibility of the active view: exactly 0 (hidden) or 1
     // (shown). Every filter is a binary predicate, so one byte a cell holds
@@ -115,10 +119,15 @@ export class DataState extends EventEmitter {
     // published with publishDatasetMapping(), changed with applyDataMapping().
     this.dataMapping = null;
     this._mappingCandidates = null;
-    /** The arrays of the catalog a computation made (`adoptComputedArrays`). @type {Readonly<{obsm: Set<string>, obsp: Set<string>}>|null} */
+    /** The arrays of the catalog a computation made (`adoptComputedArrays`). @type {Readonly<{obs: Set<string>, obsm: Set<string>, obsp: Set<string>}>|null} */
     this._computedArrays = null;
     this._mappingOrigin = null;
     this._mappingPublicationOrigin = null;
+    // The completion of the catalog under way (`beginMappingCompletion`), and why the last one failed.
+    /** @type {{promise: Promise<void>, resolve: (value?: void) => void}|null} */
+    this._mappingCompletion = null;
+    /** @type {{error: unknown}|null} */
+    this._mappingCompletionFailure = null;
     // How many datasets (or none) were published: a mapping change belongs to one.
     this._mappingPublication = 0;
     // Embeddings that failed their load-time check: obsm key -> reason.

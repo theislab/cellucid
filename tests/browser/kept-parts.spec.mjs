@@ -1,6 +1,6 @@
 /**
  * The parts of a remote file downloaded before are kept in this browser
- * across visits (`formats/io/kept-parts.js`), in the app: a dataset stored
+ * across visits (`data/kept/kept-parts.js`), in the app: a dataset stored
  * cell by cell (CSR) opened by link, two genes read; then a later visit (a
  * reload: a new page and reader worker, the same browser storage) opens it
  * again and reads the same two genes with no byte of the file downloaded --
@@ -24,18 +24,13 @@ import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { anndataZarrZip } from './helpers/anndata-zarr-zip.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { keptCollected, workersKeepFiles } from './helpers/origin-storage.mjs';
-import { waitForPageAtRest } from './helpers/dataset-ready.mjs';
+import { readsEnded, readsKept, serveVersioned } from './helpers/versioned-host.mjs';
 
 // A context that keeps an origin-private file system, as an ordinary
 // browser window does (`helpers/test.mjs` `persistentStorage`).
 test.use({ persistentStorage: true });
 
-/**
- * The files' host: a remote one. A server on this machine (the test's own,
- * on a loopback address) is read in place and nothing of it is kept
- * (`kept-parts.js` `sameMachine`), so the files are answered here, as the
- * remote host would answer them.
- */
+/** The files' host: a remote one (`helpers/versioned-host.mjs`). */
 const REMOTE = 'https://data.kept-parts.test';
 
 const CELLS = 2400;
@@ -63,44 +58,6 @@ function csrDataset() {
   });
 }
 
-/**
- * The file with a version (ETag and Last-Modified); every request and every
- * body byte counted. A `HEAD` with a range is answered as S3 answers it
- * (206, `Content-Range`: the version and that ranges are read, no body); a
- * host that ignores the range on a `HEAD` costs the probe one 1-byte range
- * request more, at every opening.
- */
-function serveVersioned(route, bytes, counter) {
-  const request = route.request();
-  const headers = {
-    'Access-Control-Allow-Origin': '*',
-    'Access-Control-Expose-Headers': 'ETag, Last-Modified, Content-Range, Content-Length',
-    'Accept-Ranges': 'bytes',
-    'Content-Type': 'application/octet-stream',
-    ETag: '"kept-v1"',
-    'Last-Modified': 'Tue, 27 Oct 2026 10:00:00 GMT',
-  };
-  if (request.method() === 'HEAD') {
-    counter.heads++;
-    const ranged = /^bytes=0-$/.test(request.headers().range ?? '');
-    return route.fulfill({
-      status: ranged ? 206 : 200,
-      headers: { ...headers, 'Content-Length': String(bytes.length), ...(ranged ? { 'Content-Range': `bytes 0-${bytes.length - 1}/${bytes.length}` } : {}) },
-      body: '',
-    });
-  }
-  counter.gets++;
-  const range = /^bytes=(\d+)-(\d*)$/.exec(request.headers().range ?? '');
-  if (range === null) {
-    counter.bytes += bytes.length;
-    return route.fulfill({ status: 200, headers, body: Buffer.from(bytes) });
-  }
-  const start = Number(range[1]);
-  const end = Math.min(range[2] === '' ? bytes.length - 1 : Number(range[2]), bytes.length - 1);
-  counter.bytes += end - start + 1;
-  return route.fulfill({ status: 206, headers: { ...headers, 'Content-Range': `bytes ${start}-${end}/${bytes.length}` }, body: Buffer.from(bytes.subarray(start, end + 1)) });
-}
-
 async function chooseGene(page, name) {
   const search = page.locator('#gene-expression-search');
   await search.click();
@@ -117,38 +74,6 @@ async function geneValues(page) {
     const state = window._cellucidState;
     return Array.from(state.varData.fields[state.activeVarFieldIndex].values);
   });
-}
-
-/**
- * Wait until the page's reads have ended: the page at rest (startup over,
- * the gene list read, the viewer settled) and no read operation under way
- * (`data/read-activity-log.js`, the page's own module). A spec that sees
- * no request for a while sees only that none was made in that while.
- */
-async function readsEnded(page) {
-  await waitForPageAtRest(page, { timeout: 120_000 });
-  await expect.poll(() => page.evaluate(async () => {
-    const { getReadActivityLog } = await import('/assets/js/data/read-activity-log.js');
-    const reading = getReadActivityLog().entries().map(activity => activity.label);
-    return reading.length === 0 ? 'ended' : `reading: ${reading.join(', ')}`;
-  }), { timeout: 60_000 }).toBe('ended');
-}
-
-/**
- * Wait until what the page's reads fetched is kept: its reads ended, and no
- * journal of parts still written. A reader closes its journal once its
- * reads go quiet (`formats/io/kept-parts.js`), letting go of the journal's
- * `#writing` lock (`space.js` `openKeptJournal`), and a later visit reads
- * only a closed journal.
- */
-async function readsKept(page) {
-  await readsEnded(page);
-  await expect.poll(() => page.evaluate(async () => {
-    const writing = (await navigator.locks.query()).held
-      .map(lock => lock.name)
-      .filter(name => name.endsWith('#writing'));
-    return writing.length === 0 ? 'kept' : `writing: ${writing.join(', ')}`;
-  }), { timeout: 60_000 }).toBe('kept');
 }
 
 /**

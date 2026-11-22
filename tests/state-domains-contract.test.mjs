@@ -129,7 +129,7 @@ function fakeOpenCells() {
   return { openCells, log, ask: cells => openCells.setGenesAsked(cells) };
 }
 
-test('open cells: a subsample by its specification, genes asked for on these cells; restore reads them again', async () => {
+test('open cells: a subsample by its specification, genes asked for on these cells; restore reads them again; a step reads how many cells genes were read for only where the genes\' values as shown decide what it took', async () => {
   const { openCells, log, ask } = fakeOpenCells();
   const domain = createCellsDomain({ openCells });
   const every = domain.capture();
@@ -169,6 +169,23 @@ test('open cells: a subsample by its specification, genes asked for on these cel
   assert.equal(openCellsValueOf(null), null);
   assert.equal(openCellsValueOf({ nObs: 100, kept: Uint32Array.of(1), spec: { method: 'uniform', k: 1, seed: 0 }, chunks: { target: 100 } }), null);
   assert.deepEqual(requestOfOpenCellsValue(null), { mode: 'all' });
+
+  // What a step read of it: the cells genes were read for decide only the genes' values as shown.
+  const read = (type, { followed, genes = [], filters = null } = {}) => domain.partRead({
+    type, outcome: followed === undefined ? {} : { followed }, genes,
+    found: name => (filters === null ? undefined : { views: { focus: 0 }, filters: { views: [filters] }, visibility: { views: [] } }[name]),
+  });
+  const geneRange = { field: { source: 'var', key: 'CD3E' }, range: { min: 1, max: 2 } };
+  const hidden = { field: { source: 'obs', key: 'cell_type' }, hidden: ['T cells'] };
+  assert.deepEqual(read('compute.pca'), { part: 'open' }, 'a computation reads its matrix from its source');
+  assert.deepEqual(read('compute.pca', { filters: [hidden] }), { part: 'open' });
+  assert.equal(read('compute.pca', { filters: [hidden, geneRange] }), undefined, 'under a gene\'s range the visible cells follow the genes read');
+  assert.deepEqual(read('highlight.category', { filters: [hidden] }), { part: 'open' });
+  assert.equal(read('highlight.range', { filters: [hidden], genes: ['CD3E'] }), undefined, 'a gene it names');
+  assert.equal(read('analysis.run', { followed: 'expression', filters: [hidden] }), undefined, 'an analysis reads the genes\' values');
+  assert.equal(read('field.duplicate'), undefined);
+  assert.equal(domain.part(sub, { part: 'open' }), sub.open);
+  assert.deepEqual(domain.part({ ...sub, genes: 20 }, { part: 'open' }), domain.part(sub, { part: 'open' }), 'more genes read is the same open cells');
 });
 
 test('every state domain has exactly one owner module, and installing provides each', () => {
@@ -442,7 +459,7 @@ test('renames and deletions are entries by name; their registries round-trip the
   ]);
   const copy = new RenameRegistry();
   copy.fromEntries(entries);
-  assert.deepEqual(copy.toJSON(), renames.toJSON());
+  assert.deepEqual(copy.toEntries(), entries);
   assert.equal(copy.getDisplayCategory('obs', 'n', 1), 'one');
   assert.equal(copy.getDisplayCategory('obs', 'n', '1'), '1');
 
@@ -453,7 +470,7 @@ test('renames and deletions are entries by name; their registries round-trip the
   assert.deepEqual(deletions, [{ source: 'obs', key: 'batch', purged: false }, { source: 'var', key: 'MT-CO1', purged: true }]);
   const deletedCopy = new DeleteRegistry();
   deletedCopy.fromEntries(deletions);
-  assert.deepEqual(deletedCopy.toJSON(), deleted.toJSON());
+  assert.deepEqual(deletedCopy.toEntries(), deletions);
   assert.throws(() => deletedCopy.fromEntries([{ source: 'obs', key: 'a', purged: false }, { source: 'obs', key: 'a', purged: true }]), /deleted twice/);
 });
 

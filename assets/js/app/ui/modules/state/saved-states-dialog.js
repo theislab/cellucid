@@ -17,14 +17,13 @@
  * @module ui/modules/state/saved-states-dialog
  */
 
-import { formatAgo } from './model.js';
 import { reportHistoryFailure } from './shared.js';
 import { formatWhen } from '../../../history/exports/report.js';
 import { ICONS, createButton, createIconButton } from '../../components/controls.js';
 import { wireAppDialog } from '../../components/app-dialog.js';
-import { setControlAvailability } from '../../core/control-availability.js';
+import { setControlAvailability } from '../../../utils/control-availability.js';
 import { InlineEditor } from '../../components/inline-editor.js';
-import { formatBytes, formatCountOf } from '../../../../utils/format-units.js';
+import { formatBytes, formatCountOf, formatAgo } from '../../../../utils/format-units.js';
 import { upperFirst } from '../../../../utils/text-case.js';
 
 /**

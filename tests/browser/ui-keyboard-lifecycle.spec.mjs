@@ -1666,6 +1666,29 @@ test('the signed-in community panel names its legend, its settings and its GitHu
       annotationSettings.locator('input[type="number"]')
     ).toHaveAccessibleName('Min annotators');
 
+    // Min annotators is bounded only by what the consensus contract carries: an author's 100 is not capped or
+    // clamped, a step up from it is not refused, and input the field cannot mean keeps the count in force.
+    {
+      const minInput = annotationSettings.locator('input[type="number"]');
+      const before = await minInput.inputValue();
+      await minInput.fill('100');
+      await minInput.blur();
+      await expect(minInput).toHaveValue('100');
+      await minInput.focus();
+      await minInput.press('ArrowUp');
+      await minInput.blur();
+      await expect(minInput).toHaveValue('101');
+      for (const typed of ['2.5', '-1', '1e3']) {
+        await minInput.fill(typed);
+        await minInput.blur();
+        await expect(minInput, typed).toHaveValue('101');
+      }
+      // Back to the count the rest of this walk reads.
+      await minInput.fill(before);
+      await minInput.blur();
+      await expect(minInput).toHaveValue(before);
+    }
+
     const derived = section.locator('.disclosure').filter({
       has: page.locator('.disclosure-title', { hasText: /^Consensus column$/i })
     });

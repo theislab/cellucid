@@ -44,7 +44,7 @@ import { webStorage } from '../utils/web-storage.js';
  * Mackinlay 1991; Nielsen 1993). It sizes a progressive opening's first view;
  * it limits nothing: the opening grows to every cell asked for.
  */
-export const FIRST_VIEW_TARGET_MS = 1000;
+const FIRST_VIEW_TARGET_MS = 1000;
 
 /**
  * Where the measure is kept across visits. `v2`: an opening's cells in the

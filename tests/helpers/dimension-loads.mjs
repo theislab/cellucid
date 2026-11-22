@@ -3,7 +3,7 @@
  * the reader worker hands them: in display coordinates (fitted with
  * `normalizePositions`, in place) with the transform that maps them.
  */
-import { normalizePositions } from '../../assets/js/rendering/gl-utils.js';
+import { normalizePositions } from '../../assets/js/data/position-layout.js';
 
 export function loadsAsReader(manager, produce) {
   manager.loadLayout = async layoutKey => {

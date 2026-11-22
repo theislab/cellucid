@@ -36,7 +36,7 @@ import { QuickInsights } from '../assets/js/app/analysis/ui/analysis-types/quick
 import { AnalysisWindowManager } from '../assets/js/app/analysis/ui/analysis-window-manager.js';
 import { createRequestIdTracker } from '../assets/js/app/jobs/cancellable-job.js';
 import { cancelled, isCancellation } from '../assets/js/utils/abort.js';
-import { settlesSoon, staysPending } from './helpers/settles.mjs';
+import { outcomeOf, staysPending } from './helpers/settles.mjs';
 
 const AGENT = Object.freeze({ origin: 'agent', agent: 'Claude', turn: 'turn-analysis' });
 const STOP = () => cancelled('user', 'The person stopped Claude.');
@@ -140,8 +140,7 @@ test('an analysis setting stopped while the update it set off runs ends at once,
   const reason = STOP();
   assert.equal(dispatcher.stop({ turn: AGENT.turn }, reason), 1);
   // Not released: the action ends without its update's own end.
-  const outcome = await settlesSoon(setting);
-  assert.ok(outcome !== null, 'the stopped action ended without waiting for its update');
+  const outcome = await outcomeOf(setting);
   assert.equal(outcome.error, reason);
   assert.equal(page.state.c, 0, 'put back');
   assert.deepEqual(held.runs, ['started', 'cancelled'], 'its update was stopped');
@@ -181,8 +180,7 @@ test('an analysis window opened by a stopped action: its first update stops and 
   await window.started;
   const reason = STOP();
   assert.equal(dispatcher.stop({ turn: AGENT.turn }, reason), 1);
-  const outcome = await settlesSoon(opening);
-  assert.ok(outcome !== null, 'the stopped opening ended without waiting for the window\'s update');
+  const outcome = await outcomeOf(opening);
   assert.equal(outcome.error, reason);
   assert.equal(page.state.c, 0, 'put back');
   assert.deepEqual(window.runs, ['started', 'cancelled']);
@@ -214,8 +212,7 @@ test('a run stopped while it waits to start (the gene sample settling) never sta
   await holding.promise;
   const reason = STOP();
   assert.equal(dispatcher.stop({ turn: AGENT.turn }, reason), 1);
-  const outcome = await settlesSoon(running);
-  assert.ok(outcome !== null, 'the stopped run ended without waiting for the gene sample');
+  const outcome = await outcomeOf(running);
   assert.equal(outcome.error, reason);
   hold.resolve();
   await new Promise(resolve => setImmediate(resolve));
@@ -234,8 +231,7 @@ test('Quick insights stopped while it settles: its own job is cancelled too', as
   const settling = ui.whenSettled({ signal: stop.signal });
   const reason = STOP();
   stop.abort(reason);
-  const outcome = await settlesSoon(settling);
-  assert.ok(outcome !== null);
+  const outcome = await outcomeOf(settling);
   assert.equal(outcome.error, reason);
   assert.ok(isCancellation(outcome.error));
   assert.equal(cancelledJobs, 1);
@@ -250,8 +246,8 @@ test('an unstopped settle waits for the work and resolves; a settle with nothing
   const settling = ui.whenSettled({ signal: stop.signal });
   assert.equal(await staysPending(settling), true, 'it waits for the work');
   work.resolve();
-  assert.deepEqual(await settlesSoon(settling), { value: undefined });
-  assert.deepEqual(await settlesSoon(analysisOn(BaseAnalysisUI.prototype).whenSettled()), { value: undefined });
+  assert.deepEqual(await outcomeOf(settling), { value: undefined });
+  assert.deepEqual(await outcomeOf(analysisOn(BaseAnalysisUI.prototype).whenSettled()), { value: undefined });
 });
 
 test('every settle wait of the analysis actions is given the action\'s signal', () => {

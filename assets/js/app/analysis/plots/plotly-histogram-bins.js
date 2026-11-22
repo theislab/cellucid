@@ -30,6 +30,7 @@
  */
 
 import { finiteNumbers } from '../shared/number-utils.js';
+import { finishSteps } from '../shared/concurrency-utils.js';
 
 /** Plotly `Lib.findBin` rounding tolerance for explicit bins. */
 const FIND_BIN_ROUNDING = 1e-9;
@@ -38,13 +39,20 @@ const FIND_BIN_ROUNDING = 1e-9;
 const DIRECT_BINS = 1024;
 
 /**
- * The representative sample of finite values for explicit bins.
+ * Values one step of the work covers (`histogramSampleSteps`): where the
+ * page's thread may be handed back, small against a slice and large against
+ * what a pause costs.
+ */
+const HISTOGRAM_STEP = 4096;
+
+/**
+ * The representative sample of finite values for explicit bins, as steps.
  *
  * @param {ArrayLike<number>} values - Finite numbers
  * @param {{start: number, size: number}} bins - The trace's `xbins`
- * @returns {{x: Float64Array, y: Float64Array}} Values and `sum` weights
+ * @returns {import('../shared/concurrency-utils.js').Steps<{x: Float64Array, y: Float64Array}>} Values and `sum` weights
  */
-export function plotlyHistogramSample(values, bins) {
+function* plotlyHistogramSampleSteps(values, bins) {
   const { start, size } = bins;
   if (!Number.isFinite(start) || !(size > 0) || !Number.isFinite(size)) {
     throw new RangeError('Histogram bins need a finite start and a positive finite size');
@@ -57,29 +65,33 @@ export function plotlyHistogramSample(values, bins) {
   const max = new Float64Array(DIRECT_BINS);
   /** @type {Map<number, {first: number, min: number, max: number, count: number}>} */
   const others = new Map();
-  for (let i = 0; i < values.length; i++) {
-    const value = values[i];
-    const bin = Math.floor((value - start) / size + FIND_BIN_ROUNDING);
-    if (bin >= 0 && bin < DIRECT_BINS) {
-      if (count[bin] === 0) {
-        first[bin] = value;
-        min[bin] = value;
-        max[bin] = value;
-      } else {
-        if (value < min[bin]) min[bin] = value;
-        if (value > max[bin]) max[bin] = value;
+  for (let from = 0; from < values.length; from += HISTOGRAM_STEP) {
+    const to = Math.min(values.length, from + HISTOGRAM_STEP);
+    for (let i = from; i < to; i++) {
+      const value = values[i];
+      const bin = Math.floor((value - start) / size + FIND_BIN_ROUNDING);
+      if (bin >= 0 && bin < DIRECT_BINS) {
+        if (count[bin] === 0) {
+          first[bin] = value;
+          min[bin] = value;
+          max[bin] = value;
+        } else {
+          if (value < min[bin]) min[bin] = value;
+          if (value > max[bin]) max[bin] = value;
+        }
+        count[bin]++;
+        continue;
       }
-      count[bin]++;
-      continue;
+      const group = others.get(bin);
+      if (group === undefined) {
+        others.set(bin, { first: value, min: value, max: value, count: 1 });
+      } else {
+        group.count++;
+        if (value < group.min) group.min = value;
+        if (value > group.max) group.max = value;
+      }
     }
-    const group = others.get(bin);
-    if (group === undefined) {
-      others.set(bin, { first: value, min: value, max: value, count: 1 });
-    } else {
-      group.count++;
-      if (value < group.min) group.min = value;
-      if (value > group.max) group.max = value;
-    }
+    yield;
   }
   const x = [];
   const y = [];
@@ -115,22 +127,31 @@ export function plotlyHistogramSample(values, bins) {
 
 /**
  * The shared bins of a histogram's pages and each page's representative
- * sample: everything the histogram traces carry. Computed on the calling
- * thread for small pages and by an analysis worker for large ones.
+ * sample: everything the histogram traces carry, as steps. Run by an
+ * analysis worker for large pages and in slices on the page's thread for
+ * small ones (`types/histogram.js`).
  *
  * @param {ArrayLike<number>[]} pages - Each page's values
  * @param {number} nbins
- * @returns {HistogramSamples}
+ * @returns {import('../shared/concurrency-utils.js').Steps<HistogramSamples>}
  */
-export function histogramSamples(pages, nbins) {
+export function* histogramSampleSteps(pages, nbins) {
   let min = Infinity;
   let max = -Infinity;
-  const finitePages = pages.map(finiteNumbers);
+  const finitePages = [];
+  for (const values of pages) {
+    finitePages.push(finiteNumbers(values));
+    yield;
+  }
   for (const values of finitePages) {
-    for (let i = 0; i < values.length; i++) {
-      const v = values[i];
-      if (v < min) min = v;
-      if (v > max) max = v;
+    for (let from = 0; from < values.length; from += HISTOGRAM_STEP) {
+      const to = Math.min(values.length, from + HISTOGRAM_STEP);
+      for (let i = from; i < to; i++) {
+        const v = values[i];
+        if (v < min) min = v;
+        if (v > max) max = v;
+      }
+      yield;
     }
   }
   if (!Number.isFinite(min) || !Number.isFinite(max)) {
@@ -138,8 +159,20 @@ export function histogramSamples(pages, nbins) {
   }
   const size = (max - min) / nbins;
   const binned = size > 0 && Number.isFinite(size);
-  const samples = finitePages.map(values => (
-    values.length > 0 && binned ? plotlyHistogramSample(values, { start: min, size }) : null
-  ));
+  const samples = [];
+  for (const values of finitePages) {
+    samples.push(values.length > 0 && binned ? yield* plotlyHistogramSampleSteps(values, { start: min, size }) : null);
+  }
   return { min, max, size, samples };
+}
+
+/**
+ * `histogramSampleSteps` run whole, on the calling thread.
+ *
+ * @param {ArrayLike<number>[]} pages
+ * @param {number} nbins
+ * @returns {HistogramSamples}
+ */
+export function histogramSamples(pages, nbins) {
+  return finishSteps(histogramSampleSteps(pages, nbins));
 }

@@ -48,8 +48,7 @@ import { fileFormatOfName, inputFormat, openableNamesText, readsFromHead, titleO
 import { formatCountOf, formatDuration } from '../../utils/format-units.js';
 import { keepDownload, keptAtAddress } from '../anndata/transcode/space.js';
 import { decompressed } from '../../formats/rds/stream.js';
-import { writeVersion } from './identity.js';
-import { noEmbeddingRefusal, tenxEmbeddingHint } from '../anndata/views/refusal.js';
+import { writeVersion } from '../../formats/io/identity.js';
 import { isCancellation } from '../../utils/abort.js';
 import { embedderPolicy } from '../../utils/embedder-policy.js';
 
@@ -102,28 +101,14 @@ async function probeRemoteFile(url, name, format, signal, { kept = false, onStep
 }
 
 /**
- * Formats whose files never hold a cell embedding themselves: a 10x Cell
- * Ranger matrix file (its UMAP and t-SNE are beside it, in `outs/`). Such a
- * file opened from this computer is refused too (`views/tenx-h5.js`), so a
- * host that will not let this site read one is not answered with "download
- * it and open it from your computer".
- */
-const FORMATS_WITHOUT_AN_EMBEDDING = new Set(['tenx-h5']);
-
-/**
  * What to do about a file this site may not read from its host, once it is
- * known it cannot: what can succeed for that file. A format whose files hold
- * no embedding says both facts at once: the file downloaded alone would be
- * refused too, for having none, and what does open -- the folder its
- * embedding is in, or one computed (`noEmbeddingRefusal`, with the same
- * hint the file itself is refused with, `tenxEmbeddingHint`); any other
- * opens from this computer as it is.
+ * known it cannot: download it and open it from this computer, where every
+ * file Cellucid reads opens as it is (a folder as a folder).
+ *
+ * @param {{layout?: string}|null} format - What the file's name says it is (`fileFormatOfName`)
+ * @returns {string}
  */
-export function nextStepWithoutTheHost(name, format) {
-  if (format !== null && FORMATS_WITHOUT_AN_EMBEDDING.has(format.format)) {
-    return `Downloaded alone it would be refused too: ${
-      noEmbeddingRefusal(`${name} is a 10x Cell Ranger count matrix that`, tenxEmbeddingHint('file', true)).message}`;
-  }
+export function nextStepWithoutTheHost(format) {
   if (format?.layout === 'folder') return 'Download the folder and open it from your computer (Open… › Folder…).';
   return 'Download it and open it from your computer (Open… › File…).';
 }
@@ -216,7 +201,7 @@ async function readableAgain(other, url, signal) {
  *   two apart (its embedder policy refuses both answers), both are said,
  *   with both ways on.
  */
-async function hostRefusal({ url, name, format, error, signal, answeredBefore, nextStep = nextStepWithoutTheHost(name, format) }) {
+async function hostRefusal({ url, name, format, error, signal, answeredBefore, nextStep = nextStepWithoutTheHost(format) }) {
   const status = Number.isInteger(error?.status) ? error.status : null;
   const host = new URL(url).host;
   const refuse = (message, code) => explainedFailure(message, code, 'link', { url, status, cause: error });

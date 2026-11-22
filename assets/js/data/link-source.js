@@ -722,15 +722,6 @@ export class LinkDataSource {
   }
 
   /**
-   * Title, link and license of what is open, for the UI and figure
-   * provenance.
-   * @returns {Object|null}
-   */
-  getAttribution() {
-    return this._opening?.attribution ?? null;
-  }
-
-  /**
    * What the open link is read by, with any access key it carries: for the
    * page address alone (`url-state.js`), so a reload opens the same file.
    * Everything else is given `getConnectionInfo().locator`, its public form.
@@ -811,10 +802,6 @@ export class LinkDataSource {
     cancel(this._pendingController, 'released', 'The link\'s connect or refresh was superseded: its caches were cleared.');
     this._pendingController = null;
     this._annData?.source.clearCaches?.();
-  }
-
-  requiresManualReconnect() {
-    return !this._connected;
   }
 }
 

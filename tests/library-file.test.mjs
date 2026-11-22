@@ -267,7 +267,8 @@ test('a session file is refused by the importer, a library file by the session r
       branches: snapshot.trackers.map(tracker => ({ tracker: tracker.id, branches: tracker.branches.map(branch => branch.id) })),
       ...LIBRARY_SCOPE,
     },
-    history: snapshot, valueOf: hash => history.pool.get(hash),
+    // A coloring reads nothing: no step of it can be stale.
+    history: snapshot, stale: [], valueOf: hash => history.pool.get(hash),
   });
   const to = await browser({ facts: null });
   assert.equal((await refusal(importLibrary(session, { library: to.library, store: to.store }))).message, SESSION_FILE_NOT_A_LIBRARY_MESSAGE);

@@ -29,7 +29,7 @@
 
 import { lodLadder } from '../../../rendering/high-perf/draw-order.js';
 import { parseFiniteNumberInRange } from '../../utils/number-utils.js';
-import { getNotificationCenter } from '../../notification-center.js';
+import { notices } from '../../../utils/notices.js';
 import { formatDecimal } from '../components/display-format.js';
 import { formatCountOf } from '../../../utils/format-units.js';
 import {
@@ -42,7 +42,7 @@ import {
   SmokeDensityBuildError,
   SmokeUnsupportedError,
 } from '../../../rendering/smoke-cloud/smoke-density-contract.js';
-import { reportSmokeUnavailable } from './smoke-availability.js';
+import { reportSmokeUnavailable } from '../../utils/smoke-availability.js';
 import {
   describeShaderQualities,
   isShaderQuality,
@@ -75,10 +75,10 @@ import {
   backgroundForTheme,
 } from '../../../rendering/viewer-backgrounds.js';
 import { requireExactObjectKeys } from '../../../utils/exact-record.js';
-import { PLACES } from '../place-names.js';
+import { PLACES } from '../../../words/place-names.js';
 import { ownDeferredAvailability } from '../core/deferred-control-readiness.js';
-import { setControlAvailability } from '../core/control-availability.js';
-import { defineControlReadout } from '../core/control-readout.js';
+import { setControlAvailability } from '../../utils/control-availability.js';
+import { defineControlReadout } from '../../utils/control-readout.js';
 import { SMOKE_NEEDS_ONE_VIEW } from './view-controls.js';
 
 /** Why Force LOD level is off while level of detail is. */
@@ -556,7 +556,7 @@ export function initRenderControls(options) {
   }
 
   // What a slider position reads as, for the readout here and for the
-  // history naming a value of the past (`core/control-readout.js`).
+  // history naming a value of the past (`app/utils/control-readout.js`).
   const pointSizeReadout = defineControlReadout(pointSizeInput, value => formatPointSize(sliderToPointSize(value)));
 
   function applyPointSizeFromSlider() {
@@ -643,7 +643,7 @@ export function initRenderControls(options) {
     // Handled: the headline below is the user-facing report, the exact
     // failure is kept for bug reports.
     console.warn('[RenderControls] Smoke rendering failed:', exactError);
-    getNotificationCenter().error(
+    notices.error(
       'Volumetric smoke stopped rendering, so the view is back in Points.',
       { category: 'rendering', title: 'Volumetric smoke stopped' }
     );
@@ -659,7 +659,7 @@ export function initRenderControls(options) {
       // A SmokeDensityBuildError has already failed its own progress
       // notification with the same headline.
       if (!(error instanceof SmokeDensityBuildError)) {
-        getNotificationCenter().error(
+        notices.error(
           'Volumetric smoke could not be built. Points rendering works as usual.',
           { category: 'rendering' }
         );
@@ -985,7 +985,7 @@ export function initRenderControls(options) {
     const requested = assertRenderMode(renderModeSelect.value);
     if (requested === 'smoke' && viewer.hasSnapshots()) {
       renderModeSelect.value = currentRenderMode;
-      getNotificationCenter().warning(
+      notices.warning(
         `${upperFirst(SMOKE_NEEDS_ONE_VIEW)}.`,
         { category: 'rendering' }
       );
@@ -1054,7 +1054,7 @@ export function initRenderControls(options) {
     const exactError = error instanceof Error ? error : new Error(String(error));
     console.error(`[RenderControls] ${control} could not be changed:`, exactError);
     try {
-      getNotificationCenter().error(
+      notices.error(
         `${joinFailure(`${control} was not changed`, sayFailure(exactError))}`,
         { ...failureDetails(exactError),
           category: 'rendering',
@@ -1249,7 +1249,7 @@ export function initRenderControls(options) {
 
   function notify(message) {
     try {
-      getNotificationCenter().info(message, { category: 'rendering' });
+      notices.info(message, { category: 'rendering' });
     } catch (error) {
       console.error('[RenderControls] The level-of-detail notice was not delivered:', error);
     }
@@ -1379,7 +1379,7 @@ export function initRenderControls(options) {
     }
     hpAntialiasStatus.textContent = antialiasPreferenceMode === 'auto'
       ? (
-        datasetCellCount === null
+        datasetCellCount === null || viewDimension === null
           ? 'Chosen automatically from the size of the dataset.'
           : `Chosen automatically: ${formatCountOf(datasetCellCount, 'cell')} in ${viewDimension}D.`
       )
@@ -1404,7 +1404,7 @@ export function initRenderControls(options) {
     // point of discarding rather than throwing is that a bad stored value cannot
     // break a load.
     try {
-      getNotificationCenter().warning(
+      notices.warning(
         `The stored antialiasing preference `
         + `${JSON.stringify(storedAntialias.discarded)} was not recognized and `
         + 'has been discarded, so antialiasing follows the size of the dataset. '
@@ -1428,7 +1428,9 @@ export function initRenderControls(options) {
    * eighteen million.
    *
    * @param {number} cellCount
-   * @param {1|2|3} dimension The dimension the dataset opens in.
+   * @param {1|2|3|null} dimension The dimension the dataset opens in; null
+   *   when it opens on no layout: the count is recorded, and the first
+   *   layout decides (`applyViewDimensionAntialiasing`).
    * @returns {boolean} What is in force afterwards.
    */
   function applyDatasetAntialiasing(cellCount, dimension) {
@@ -1443,6 +1445,11 @@ export function initRenderControls(options) {
       );
     }
     datasetCellCount = cellCount;
+    if (dimension === null) {
+      viewDimension = null;
+      syncAntialiasStatus();
+      return viewer.getAntialiasing();
+    }
     viewDimension = requireViewDimension(dimension);
     return publishAntialiasing(
       antialiasingInForce(antialiasPreferenceMode, datasetCellCount, viewDimension)
@@ -1505,7 +1512,6 @@ export function initRenderControls(options) {
 
   return {
     markSmokeDirty,
-    markSmokeClean,
     settleSmokeRenderFailure,
     setRenderModeChangeHandler(fn) {
       renderModeChangeHandler = assertExactFunction(
@@ -1521,7 +1527,6 @@ export function initRenderControls(options) {
     applyViewDimensionAntialiasing,
     pointSizeSliderPositionForCellCount,
     pointSizeToSlider: pointSizeToSliderPosition,
-    getSmokeGridSize: () => smokeGridSize,
     rebuildSmokeDensity: gridSize => rebuildSmokeDensity(assertSmokeGridSize(gridSize)),
 
     updateSmokeStepSlider,

@@ -20,9 +20,10 @@
  * @module ui/components/info-tips
  */
 
-import { PLACES, placePath } from '../place-names.js';
+import { PLACES, placePath } from '../../../words/place-names.js';
 import { shortcutGroup, shortcutKeysText } from '../onboarding/shortcut-table.js';
 import { methodTips } from '../../compute/methods/index.js';
+import { EMBEDDING_PLACE, NO_EMBEDDING_TIP } from '../../compute/no-embedding.js';
 
 export const DOCS_BASE_URL = 'https://docs.cellucid.com/en/latest/user_guide/web_app/';
 
@@ -97,7 +98,7 @@ const TIPS = {
   'data-mapping-expression-values': {
     title: 'Expression values',
     body: [
-      'Normalize to library size: each cell’s values scaled to 10,000 counts, x · 10,000 / the cell’s total. Log transform: ln(1 + x), after the normalization when both are on. Together they are scanpy’s normalize_total(target_sum=1e4) then log1p, and Seurat’s LogNormalize. Without them, a mean, a fold change or a test on raw counts mostly measures each cell’s sequencing depth.',
+      'Normalize to library size: each cell’s values scaled to a target total, x · target / the cell’s total. The target is 10,000 counts, or the median of the cells’ totals (Single-cell Best Practices’ choice), taken once when chosen and kept as that number; Retake takes it again over more cells. Log transform: ln(1 + x), after the normalization when both are on. Together they are scanpy’s normalize_total then log1p, and Seurat’s LogNormalize. Without them, a mean, a fold change or a test on raw counts mostly measures each cell’s sequencing depth.',
       'One setting for the whole app: colors, the legend (its units), filters, highlights by value, the cell card, an agent’s reads and every analysis that reads genes. Obs fields never change. Pseudobulk differential expression always sums each sample’s raw counts and normalizes the samples itself (TMM, log-CPM).',
       'A cell’s total is the obs column the file names (prepare() writes total_counts), else a column named like one (n_counts, nCount_RNA), else the sum of every gene, read once and kept: the line under the switch says which, and what that reads. Offered for a matrix of counts only; off by default, so a first look reads nothing more. A view colored by a gene keeps it; its color range and filter are dropped, being in the old units.',
     ],
@@ -379,7 +380,7 @@ const TIPS = {
     title: 'Share this history',
     body: [
       'History: the branches you tick, with every value, opening as it is on this dataset. Current state: what is shown now as one step, without notes, conversations, agents or times. Steps only: no cells and no values, a plan that replays on any dataset.',
-      'Results: analysis results and what Compute made (clusters, embeddings) in the file with their values, or computed again when it is opened (smaller). Intermediates: neighbor graphs and other arrays computed on the way to a result, computed again when first needed, or included (larger). An embedding or a graph a notebook pushed is always in the file with its values. Times: exact, the dates only, or none. Dataset: its name and where it opens (file name, link or server), or its name only.',
+      'Results: analysis results and what Compute made (clusters, embeddings, QC numbers, a gene selection) in the file with their values, or computed again when it is opened (smaller). Intermediates: what was computed on the way to a result (neighbor graphs, PCA): computed again when first needed (PCA reads the expression matrix again, and is priced and asked first), or included (larger). An embedding or a graph a notebook pushed is always in the file with its values. Times: exact, the dates only, or none. Dataset: its name and where it opens (file name, link or server), or its name only.',
       'The line above Save file counts what the file holds; What’s inside lists every kind of content it carries, the privacy of the file in one table.',
     ],
     links: [
@@ -674,6 +675,19 @@ const TIPS = {
 
   // ---------------------------------------------------------- Compare views
 
+  [NO_EMBEDDING_TIP]: {
+    title: 'No embedding yet',
+    body: [
+      'Its cells, fields and genes are all here: color, filter, highlight and analyze them as usual.',
+      `To draw the cells, compute an embedding: UMAP in ${EMBEDDING_PLACE} computes gene selection, PCA and neighbors first when the file has no latent space; Prepare lets you set each step (QC, gene selection, PCA). The first embedding computed is shown here.`,
+      `A PCA can also be shown from ${placePath(PLACES.session, PLACES.dataMapping)} › Embeddings (its first two components).`,
+    ],
+    links: [
+      doc('UMAP', 'h_analysis/14_compute_methods', 'umap'),
+      doc('Choose the embeddings', 'b_data_loading/13_data_mapping', 'choose-the-embeddings-views-can-show'),
+    ],
+  },
+
   'view-representation': {
     title: 'What a view shows',
     body: [
@@ -764,6 +778,17 @@ const TIPS = {
     ],
     links: [
       doc('Page selection', 'h_analysis/02_analysis_ui_overview', 'page-selection-ui-compare-pages'),
+    ],
+  },
+  'analysis-result': {
+    title: 'The result shown',
+    body: [
+      'The line under Run says the result in a few words, in amber when something needs a look; the table above says the rest: what the run decided (a group left out and why, groups pooled or tested with few cells), whether it is out of date, the cells it used and how the open cells were chosen.',
+      'A run expected to take long answers first on a uniform random sample of the open cells (each group’s cells among them), then runs again on every cell and replaces the first answer in place. The final result is exactly what one run on every cell gives, bit for bit; it is the one saved and exported.',
+      'A first pass is taken only when earlier runs of the same analysis on this device say it answers at least twice as soon. Stopped before every cell, the first answer stays shown and says so: run again for all of them.',
+    ],
+    links: [
+      doc('Running, canceling and running again', 'h_analysis/02_analysis_ui_overview', 'running-canceling-and-running-again'),
     ],
   },
   'analysis-quick': {
@@ -1601,6 +1626,24 @@ const TIPS = {
     title: 'Layout',
     body: ['Dot plot, matrix plot or stacked violin (each gene’s distribution per group), swapped axes, the group order (by size or a dendrogram), the color map and the largest dot. Changing these redraws without reading again.'],
     links: [doc('Layout', 'h_analysis/13_analysis_mode_dot_plot', 'layout')],
+  },
+
+  // ---------------------------------------------------------------- Compute
+  'compute-normalized-to': {
+    title: 'Normalized to',
+    body: [
+      'Every cell’s counts are scaled to this total before log1p. 10,000 is scanpy’s usual target; the median of the cells’ totals is Single-cell Best Practices’ (normalize_total with target_sum=None), taken once when chosen and kept as that number.',
+      `It is the session’s setting, the same as ${placePath(PLACES.dataMapping, PLACES.expressionValues)}: the values shown, the analyses and Compute all use it, and changing it here changes it there. A step records the number it used, so a result computed to another target says it is out of date. Shown while the method at its options normalizes the counts: QC metrics and the flavors that model counts never do.`,
+    ],
+    links: [doc('Expression values', 'b_data_loading/13_data_mapping', 'expression-values')],
+  },
+  'compute-diagnostic': {
+    title: 'Diagnostics',
+    body: [
+      'A plot drawn from the result alone, to choose its options well: QC metrics’ distributions and total counts against genes, QC flags’ thresholds in each group (the dashed lines are the bounds), a gene selection’s genes against their mean (the selected ones apart, the cut-offs dashed) and PCA’s variance by component (the elbow where it flattens, and the components neighbors read).',
+      'Expand opens it large with its numbers beside it, and saves it as PNG, SVG or its numbers as CSV. Nothing is computed to draw it: a result whose values are not here says so and offers Make.',
+    ],
+    links: [doc('The Computed list', 'h_analysis/14_compute_methods', 'the-computed-list')],
   },
 
   // ------------------------------------------- Sign-in steps (Drive, OneDrive)

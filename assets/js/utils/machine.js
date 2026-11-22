@@ -42,10 +42,13 @@
  * | `decodeBytesPerMs` | decoded bytes a millisecond, every decoder together | `formats/io/decode-pool.js` `decodePoolStats`, as `data/anndata/progressive-open.js` `decodingRate` |
  * | `orderMadeMs` | milliseconds making every cell's order takes | `data/anndata/subsample-plan.js` `geneSampleOf` |
  * | `keptReadBytesPerMs` | bytes a millisecond a kept gene index is read at, or null: not measured | `data/sparse-column-index.js` `keptReadMs` |
+ * | `keptWriteBytesPerMs` | bytes a millisecond a piece fetched of a versioned remote file is written through to its kept parts at, or null: not measured | `data/kept/kept-parts.js` `keptWriteBytesPerMs`, read by the reader's facts of a pass (`data/anndata/reader/matrix-pass.js`) |
  * | `indexPassMs` | `{index, view, placeWhole, placeOwn}`, milliseconds an entry (each a number or left out), or null: none measured | `data/anndata/prefix-column-index.js` `PassRates` |
  * | `shownCellMs` | milliseconds showing a cell adds to an opening, or null: not measured | `data/opening-cost.js` `shownMsPerCell` |
  * | `gangWorkers` | the most workers a kernel program runs on, as the page's frames taught, or null: not lowered | `app/worker-pool/frame-watch.js` `taughtGangWorkers`, read by `app/worker-pool/kernel-run.js` |
  * | `kernelNs` | `{'<program>.<phase>@<workers>': ns}`: the nanoseconds one count of a kernel program's phase takes on that many workers, or null: none measured | `app/worker-pool/kernel-run.js` `measuredKernelNs`, from each run's phase times |
+ * | `passEntryNs` | the nanoseconds the thread that fills a pass's stream spends on an entry (its filter, its canonical form, its copy into a block), held for passes by cells and by genes alike, or null: none measured (a price takes the stated one) | `app/worker-pool/kernel-run.js` `passEntryNs`, from what each stream's fill read and how long its reader took, by how the pass reads |
+ * | `passIntakeNs` | the nanoseconds the thread that fills a pass's stream spends on a decoded byte it takes in (handing chunks to decoders and taking them back, placing and converting them, posting the blocks), or null: none measured (a price takes the stated one) | `app/worker-pool/kernel-run.js` `passIntakeNs`, from what each stream's fill took in and the time its reader counted on it (`formats/io/activity.js` `spent`) |
  * | `cores` | the cores a pool is sized by | `navigator.hardwareConcurrency`, read by `formats/io/decode-pool.js`, `formats/zarr/open.js`, `data/anndata/write/pool-encoder.js`, `formats/io/decoder-memory.js`, `app/analysis/shared/performance-config.js` |
  *
  * A new rate that feeds a plan gets a name here and is read with
@@ -80,6 +83,7 @@ const MEASURES = Object.freeze({
   decodeBytesPerMs: Object.freeze({ holds: positive, is: 'a number of bytes a millisecond above 0' }),
   orderMadeMs: Object.freeze({ holds: notNegative, is: '0 or more milliseconds' }),
   keptReadBytesPerMs: Object.freeze({ holds: value => value === null || positive(value), is: 'a number of bytes a millisecond above 0, or null' }),
+  keptWriteBytesPerMs: Object.freeze({ holds: value => value === null || positive(value), is: 'a number of bytes a millisecond above 0, or null' }),
   indexPassMs: Object.freeze({
     holds: value => value === null || (typeof value === 'object'
       && Object.keys(value).every(key => INDEX_PASS_KINDS.includes(key) && positive(value[key]))),
@@ -91,6 +95,8 @@ const MEASURES = Object.freeze({
     holds: value => value === null || (typeof value === 'object' && Object.values(value).every(positive)),
     is: 'null, or nanoseconds above 0 by program, phase and workers',
   }),
+  passEntryNs: Object.freeze({ holds: value => value === null || positive(value), is: 'nanoseconds an entry above 0, or null' }),
+  passIntakeNs: Object.freeze({ holds: value => value === null || positive(value), is: 'nanoseconds a decoded byte above 0, or null' }),
   cores: Object.freeze({ holds: value => Number.isInteger(value) && value >= 1, is: 'a whole number of cores, 1 or more' }),
 });
 

@@ -12,7 +12,7 @@
  *   link in its public form, a Cellucid server, a file or folder of this
  *   computer by name); for a link, its provider and whether what it carried
  *   to grant access was left out (the access itself never is kept:
- *   `data/sources/link-credentials.js`); its format, layout, file name, host
+ *   `formats/io/link-credentials.js`); its format, layout, file name, host
  *   and size (`data/anndata-storage.js`); the cells and genes of the file;
  *   the cells it was last open with (`openCells`: how many, the subsample
  *   specification when one was chosen, whether the device fit chose them);

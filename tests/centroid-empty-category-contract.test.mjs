@@ -22,6 +22,7 @@ import {
   computeCentroidsForDimensionInSlices,
 } from '../assets/js/app/registries/user-defined-fields/centroids.js';
 import { loadsAsReader } from './helpers/dimension-loads.mjs';
+import { sceneOf } from './helpers/scene.mjs';
 
 const MISSING = Object.freeze({ 1: 0xff, 2: 0xffff, 4: 0xffffffff });
 
@@ -184,7 +185,7 @@ async function createScene(t, obsFields) {
   state.setDimensionManager(manager);
   state.initVarData({ fields: [] });
   manager.setViewLayout('live', 'X_umap_2d');
-  state.initScene(manager.getResidentPositions('X_umap_2d'), { fields: obsFields });
+  state.initScene(sceneOf(state, manager.getResidentPositions('X_umap_2d')), { fields: obsFields });
   return { centroidPublications, labelPublications, layer, manager, state, viewer };
 }
 

@@ -81,7 +81,7 @@ function validRecord(record) {
 }
 
 /** A refusal the person reads, with a code the UI and tests can name. */
-export class GoogleSignInError extends Error {
+class GoogleSignInError extends Error {
   constructor(message, code) {
     super(message);
     this.name = 'GoogleSignInError';
@@ -117,7 +117,7 @@ function signInFailure(message, code, { final = false, retryAction = null, help 
  * @param {string} error
  * @returns {GoogleSignInError}
  */
-export function describeGoogleError(error) {
+function describeGoogleError(error) {
   switch (error) {
     case 'access_denied':
       return signInFailure(

@@ -1,6 +1,6 @@
 /**
  * A kept journal's records: what the downloaded parts of a remote file are
- * kept as (`formats/io/kept-parts.js`). A journal is the one kind of kept
+ * kept as (`data/kept/kept-parts.js`). A journal is the one kind of kept
  * directory written as it grows (`space.js` `openKeptJournal`): each piece
  * of bytes is appended to its `d.bin`, then a record of it to its `j.bin`,
  * framed by its length and CRC-32 and carrying the piece's page checksums;
@@ -19,7 +19,7 @@
  */
 
 import { CHECK_PAGE_BYTES, checksumOf, pageChecksumsOf } from '../../../formats/io/page-checks.js';
-import { allocateTypedArray } from '../../sparse-column-index.js';
+import { allocateTypedArray } from '../../../utils/large-arrays.js';
 
 /** What a file's kept parts are filed under (`space.js` keeps every journal of it under this). */
 export function keptPartsIdentity(identity, size) {

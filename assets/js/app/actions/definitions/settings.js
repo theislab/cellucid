@@ -15,7 +15,7 @@
  * (`exportSessionSettings`: a frame drawn on the preview and a title that
  * follows the dataset are no control's value), set by `figure-export.set`,
  * whose parameters are that record's settings
- * (`ui/modules/figure-export/utils/session-settings.js`); a person's change
+ * (`app/exports/figure/session-settings.js`); a person's change
  * is recorded by observation there too.
  *
  * @module app/actions/definitions/settings
@@ -28,8 +28,8 @@ import {
   FIGURE_EXPORT_FRAME_CELLS,
   FIGURE_EXPORT_PARAMS,
   FIGURE_EXPORT_SETTINGS,
-} from '../../ui/modules/figure-export/utils/session-settings.js';
-import { FIGURE_WIDTH_PRESETS, mmOfFigurePx, ptOfFigurePx } from '../../ui/modules/figure-export/utils/figure-size.js';
+} from '../../exports/figure/session-settings.js';
+import { FIGURE_WIDTH_PRESETS, mmOfFigurePx, ptOfFigurePx } from '../../exports/figure/figure-size.js';
 
 /** A figure-export parameter's value as a timeline label shows it ("preview enabled on, colorblind mode none"). */
 function figureValueWords(value, quote, nested = false) {

@@ -17,6 +17,8 @@
  * must remain.
  */
 
+// It starts the test servers as child processes.
+import './helpers/process-of-its-own.mjs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';

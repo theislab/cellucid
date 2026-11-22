@@ -20,10 +20,6 @@
  *   weights), written a piece at a time in ascending order, so neither the
  *   graph nor its rows are ever held whole beside the triangle.
  *
- * A matrix that is not symmetric (`obsp['distances']`) is handed over in
- * rows by `rowsCsrInto`, through the same refusals of an entry
- * (`requireEntry`) and without the symmetry.
- *
  * Gene-expression columns are read by `data/anndata/matrix-access.js`, not
  * here.
  *
@@ -31,7 +27,7 @@
  */
 
 import { yieldToMacrotask } from '../utils/yield-macrotask.js';
-import { allocateTypedArray, copyTypedArray } from './sparse-column-index.js';
+import { allocateTypedArray, copyTypedArray } from '../utils/large-arrays.js';
 import { memoryAllowanceBytes, setWorkingSet } from './memory-budget.js';
 import { formatBytes, formatCountOf } from '../utils/format-units.js';
 
@@ -121,11 +117,11 @@ function requireEdgeCount(count) {
 const FAINTEST_STRENGTH = 2 ** -126;
 
 /**
- * The edge list of one connectivity matrix as a reader returns it, or null
- * for an absent matrix: what `getConnectivityEdges(key)` of a direct reader
- * answers. The matrix is checked and walked by `extractConnectivityEdges`.
+ * The edge list of one connectivity matrix held in memory, or null for an
+ * absent matrix (a graph a computation made, `app/compute/pushes.js`). The
+ * matrix is checked and walked by `extractConnectivityEdges`.
  *
- * @param {Object|null} conn - A reader's `getConnectivities(key)` result
+ * @param {Object|null} conn - `{format, shape, indptr, indices, data}`, or `{format: 'dense', shape, data}`
  * @param {number} nCells
  * @returns {Promise<ConnectivityEdges|null>}
  */
@@ -680,11 +676,10 @@ function requireLine(from, to, length) {
 /**
  * Refuse an entry of a line that is none of a graph over `bound` cells: an
  * index outside them or not whole, the coordinate before it again, a weight
- * that is not a finite non-negative number. Every walk of a graph's lines
- * (`createGraphCheck`, `rowsCsrInto`) calls it for the entries its own one
- * test of the common case does not pass; it returns for those that are
- * right all the same (indices that are not typed integers, weights held as
- * numbers).
+ * that is not a finite non-negative number. The walk of a graph's lines
+ * (`createGraphCheck`) calls it for the entries its one test of the common
+ * case does not pass; it returns for those that are right all the same
+ * (indices that are not typed integers, weights held as numbers).
  */
 function requireEntry(minor, previous, weight, bound, label) {
   if (!(minor >= 0 && minor < bound) || !Number.isInteger(minor)) {
@@ -1187,148 +1182,6 @@ export async function symmetricCsrFromLines(lines, nCells, write, { entriesMost,
   } finally {
     check.release();
   }
-}
-
-/**
- * A graph handed to a computation in rows as it is stored, without the
- * symmetry (`obsp['distances']`: a cell's row is its own neighbors): every
- * stored entry between two of the cells, zeros and a cell's own entry
- * included, each row ascending, float32 values. Every entry passes the
- * refusals of the one check (`requireEntry`: bounds, no duplicate
- * coordinate, finite non-negative values).
- *
- * The rows are assembled where `into` says, in place: lines that are the
- * cells' own, in order, in one pass; lines in another order (`relabel`)
- * once each cell's entries are counted (the row pointers), each line put at
- * its row, so no line is held past its slab. The count is the lines' own
- * where they say it (`pointers`); else it takes a pass over the lines of
- * its own, and `linesOf` is called again for the second. `pause()` is
- * awaited between steps.
- *
- * @param {() => Promise<ConnectivityLines>|ConnectivityLines} linesOf - The graph's lines from the first, each time
- * @param {number} nCells
- * @param {{indptr: Int32Array, indices: Int32Array, data: Float32Array}} into - `indptr`: one more than
- *   the cells; `indices` and `data`: the entries there is room for
- * @param {{pause?: () => Promise<void>}} [options]
- * @returns {Promise<{nnz: number, diagonal: number, maxWeight: number}>} The entries written, how many
- *   are a cell's own, and the largest value
- */
-export async function rowsCsrInto(linesOf, nCells, into, { pause = yieldToMacrotask } = {}) {
-  if (!Number.isSafeInteger(nCells) || nCells <= 0) {
-    throw new Error('Connectivity cell count must be a positive safe integer');
-  }
-  const { indptr, indices: outIndices, data: outData } = into;
-  const room = Math.min(outIndices.length, outData.length, ROW_POINTER_MOST);
-  const tooMany = count => new RangeError(`The neighbor graph holds ${formatCountOf(count, 'entry', 'entries')}, and the computation has room for ${formatCountOf(room, 'entry', 'entries')}`);
-  let lines = await linesOf();
-  const relabel = lines.relabel ?? null;
-  if (relabel !== null && relabel.nCells !== nCells) throw new Error('Connectivity lines are relabeled onto another count of cells');
-  const positions = relabel?.positions ?? null;
-  const nLines = positions === null ? nCells : positions.length;
-  indptr.fill(0, 0, nCells + 1);
-  if (positions !== null) {
-    // Each line's entries counted at its cell; a cell no line names has none.
-    const known = lines.pointers ?? null;
-    if (known !== null) {
-      // The lines say each line's count themselves: no pass over their entries is needed for it.
-      if (known.length !== nLines + 1) throw new Error('Sparse connectivity matrix must be square and cell-aligned');
-      for (let line = 0; line < nLines; line++) {
-        const entries = known[line + 1] - known[line];
-        if (!(entries >= 0)) throw new Error('Connectivity pointers must be monotonic safe integers within the sparse entry bounds');
-        if (entries > room) throw tooMany(entries);
-        indptr[positions[line] + 1] = entries;
-      }
-    } else {
-      let next = 0;
-      for await (const slab of lines.slabs) {
-        requireSlab(slab, next, nLines);
-        for (let line = slab.start; line < slab.end; line++) {
-          const from = slab.pointers[line - slab.start];
-          const to = slab.pointers[line - slab.start + 1];
-          requireLine(from, to, slab.indices.length);
-          if (to - from > room) throw tooMany(to - from);
-          indptr[positions[line] + 1] = to - from;
-        }
-        next = slab.end;
-        await pause();
-      }
-      if (next !== nLines) throw new Error('Sparse connectivity matrix must be square and cell-aligned');
-      lines = await linesOf();
-    }
-    let total = 0;
-    for (let cell = 0; cell < nCells; cell++) {
-      total += indptr[cell + 1];
-      if (total > room) throw tooMany(total);
-      indptr[cell + 1] = total;
-    }
-  }
-  const label = 'Sparse connectivity matrix';
-  const sort = lineSorter();
-  const tally = { next: 0, at: 0, diagonal: 0, maxWeight: 0 };
-  /** Each column of a slab on the cell its line is placed on, grown as slabs need. */
-  let placedColumns = new Int32Array(0);
-
-  /** One slab of lines put at their rows, in steps. */
-  function* place(slab) {
-    requireSlab(slab, tally.next, nLines);
-    const { start, end, pointers, data } = slab;
-    let { indices } = slab;
-    if (positions !== null) {
-      if (placedColumns.length < indices.length) placedColumns = allocateTypedArray(Int32Array, indices.length, 'Connectivity neighbors');
-      for (let entry = 0; entry < indices.length; entry++) {
-        const column = Number(indices[entry]);
-        if (!(column >= 0 && column < nLines) || !Number.isInteger(column)) throw new Error(`Connectivity index ${column} is outside cell bounds`);
-        placedColumns[entry] = positions[column];
-      }
-      indices = placedColumns;
-    }
-    const typed = typedEntries(indices, data);
-    let stepStart = 0;
-    for (let major = start; major < end; major++) {
-      let from = pointers[major - start];
-      let to = pointers[major - start + 1];
-      requireLine(from, to, data.length);
-      if (to - stepStart >= CONNECTIVITY_STEP_ENTRIES) {
-        stepStart = to;
-        yield;
-      }
-      const cell = positions === null ? major : positions[major];
-      let write = positions === null ? tally.at : indptr[cell];
-      if (write + (to - from) > room) throw tooMany(write + (to - from));
-      // A line of another length than the one counted for its row belongs to another graph.
-      if (positions !== null && to - from !== indptr[cell + 1] - write) throw new Error('Connectivity lines must arrive once each, in order');
-      let lineIndices = indices;
-      let lineData = data;
-      let fast = typed;
-      if (!ascends(indices, from, to)) {
-        ({ indices: lineIndices, data: lineData } = sort(indices, data, from, to));
-        to -= from;
-        from = 0;
-        fast = false;
-      }
-      let previous = -1;
-      for (let j = from; j < to; j++) {
-        const minor = lineIndices[j];
-        const weight = lineData[j];
-        if (!(fast && minor > previous && minor < nCells && weight >= 0 && weight !== Infinity)) requireEntry(minor, previous, weight, nCells, label);
-        previous = minor;
-        if (minor === cell) tally.diagonal++;
-        const value = float32Weight(weight);
-        if (value > tally.maxWeight) tally.maxWeight = value;
-        outIndices[write] = minor;
-        outData[write++] = value;
-      }
-      if (positions === null) {
-        tally.at = write;
-        indptr[major + 1] = write;
-      }
-    }
-    tally.next = end;
-  }
-
-  for await (const slab of lines.slabs) await drain(place(slab), pause);
-  if (tally.next !== nLines) throw new Error('Sparse connectivity matrix must be square and cell-aligned');
-  return { nnz: indptr[nCells], diagonal: tally.diagonal, maxWeight: tally.maxWeight };
 }
 
 /**

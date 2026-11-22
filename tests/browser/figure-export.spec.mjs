@@ -5,6 +5,7 @@ import { expect, test } from './helpers/test.mjs';
 import { expectDownloadNamed } from './helpers/downloads.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
+import { waitForPageAtRest } from './helpers/dataset-ready.mjs';
 import { expectContained, tabWalk } from './helpers/dialog-keys.mjs';
 
 const PREPARED_DATASET_URL =
@@ -48,12 +49,18 @@ async function installExportProbe(page) {
       return createObjectURL(blob);
     };
 
-    // Every encode runs in the figure-export worker; its answers are
-    // recorded as they reach the page.
+    // Every encode runs in the figure-export worker; what the page asks of it
+    // and its answers are recorded as they pass.
     const NativeWorker = window.Worker;
     window.Worker = class RecordingWorker extends NativeWorker {
+      postMessage(message, ...rest) {
+        if (typeof message?.op === 'string') events.push({ kind: 'worker-op', op: message.op });
+        return super.postMessage(message, ...rest);
+      }
+
       set onmessage(handler) {
         super.onmessage = handler === null ? null : (event) => {
+          events.push({ kind: 'worker-answer' });
           const result = event.data?.result;
           if (result instanceof Blob) {
             events.push({
@@ -70,7 +77,60 @@ async function installExportProbe(page) {
         return super.onmessage;
       }
     };
+
+    // The drawing commands on canvases off the page (the PNG figure is one),
+    // each with its canvas and the run of synchronous code it was given in: a
+    // run ends at the first microtask checkpoint after it, so two commands of
+    // one run share a number.
+    const canvasIds = new WeakMap();
+    let run = 0;
+    let runOpen = false;
+    const inRun = () => {
+      if (!runOpen) {
+        runOpen = true;
+        queueMicrotask(() => { runOpen = false; run += 1; });
+      }
+      return run;
+    };
+    let nextCanvas = 0;
+    const idOf = canvas => {
+      if (!canvasIds.has(canvas)) canvasIds.set(canvas, nextCanvas++);
+      return canvasIds.get(canvas);
+    };
+    const context = CanvasRenderingContext2D.prototype;
+    for (const name of ['fillRect', 'strokeRect', 'clearRect', 'fill', 'stroke', 'fillText', 'strokeText', 'drawImage', 'putImageData', 'getImageData']) {
+      const native = context[name];
+      context[name] = function (...args) {
+        if (!this.canvas.isConnected) {
+          events.push({ kind: name === 'getImageData' ? 'figure-read' : 'figure-draw', canvas: idOf(this.canvas), run: inRun() });
+        }
+        return native.apply(this, args);
+      };
+    }
   });
+}
+
+/**
+ * The PNG figure's composition, from the probe's events of one export: the
+ * first canvas read once the worker was first asked something (the figure's
+ * pixels; a check that the browser draws a canvas that size reads before),
+ * every drawing command on that canvas since, and the worker answers that
+ * came after the first of them.
+ */
+function pngComposition(events) {
+  const firstOp = events.findIndex(event => event.kind === 'worker-op');
+  const readAt = events.findIndex((event, index) => index > firstOp && event.kind === 'figure-read');
+  if (firstOp < 0 || readAt < 0) return null;
+  const read = events[readAt];
+  const draws = events
+    .map((event, index) => ({ event, index }))
+    .filter(({ event, index }) => index > firstOp && index < readAt && event.kind === 'figure-draw' && event.canvas === read.canvas);
+  if (draws.length === 0) return { runs: [], readRun: read.run, answersWhileComposing: 0 };
+  return {
+    runs: [...new Set(draws.map(({ event }) => event.run))],
+    readRun: read.run,
+    answersWhileComposing: events.slice(draws[0].index, readAt).filter(event => event.kind === 'worker-answer').length,
+  };
 }
 
 async function openFigureExport(page, acceptance) {
@@ -268,7 +328,7 @@ async function expectedPngSize(page) {
       '/assets/js/app/ui/modules/figure-export/utils/layout.js'
     );
     const { figurePxOfPt } = await import(
-      '/assets/js/app/ui/modules/figure-export/utils/figure-size.js'
+      '/assets/js/app/exports/figure/figure-size.js'
     );
     const { computeSourceAxisBounds, figureViewHasAxes } = await import(
       '/assets/js/app/ui/modules/figure-export/components/axes-builder.js'
@@ -626,6 +686,20 @@ test('exports PNG and every SVG strategy through the visible UI, then again in t
       artifactLabel: `${testInfo.project.name}-figure-export`,
     });
     assertPngArtifact(png.bytes, await expectedPngSize(page));
+    // The cells are drawn and the file is encoded by the worker; the page
+    // composes the figure in one run of synchronous code, after the worker's
+    // last answer, as a browser rasterizes antialiased rules differently when
+    // a composition is flushed in pieces.
+    const ops = png.events.filter(event => event.kind === 'worker-op').map(event => event.op);
+    expect(ops).toContain('encodePng');
+    if (!await page.evaluate(async () => (await import('/assets/js/app/ui/modules/figure-export/utils/figure-export-worker-client.js')).figureExportRasterizesOnPage())) {
+      expect(ops).toContain('rasterizePoints');
+    }
+    const composition = pngComposition(png.events);
+    expect(composition, 'the figure is read from its canvas').not.toBeNull();
+    expect(composition.runs, 'the figure is drawn').not.toEqual([]);
+    expect(composition.runs).toEqual([composition.readRun]);
+    expect(composition.answersWhileComposing).toBe(0);
 
     for (const strategy of [
       'full-vector',
@@ -675,6 +749,98 @@ test('exports PNG and every SVG strategy through the visible UI, then again in t
     }
     expect(productErrors).toEqual([]);
   });
+});
+
+test('the export follows the viewer: its grid in the preview and the file, edges named before anything is written', async ({
+  page,
+}, testInfo) => {
+  const productErrors = observeProductErrors(page);
+  await installExportProbe(page);
+  await openFigureExport(page, `figure-export-gates-${testInfo.project.name}`);
+  // The preview's drawing, counted on its own context: its frames (each
+  // clears the canvas) and the lines stroked in the latest one.
+  await page.locator('canvas.figure-export-preview').evaluate(canvas => {
+    const context = canvas.getContext('2d');
+    const drawn = { frames: 0, strokes: 0 };
+    window.__previewDrawn = drawn;
+    const clear = context.clearRect.bind(context);
+    context.clearRect = (...args) => {
+      if (args[2] >= canvas.width && args[3] >= canvas.height) { drawn.frames += 1; drawn.strokes = 0; }
+      return clear(...args);
+    };
+    const stroke = context.stroke.bind(context);
+    context.stroke = (...args) => { drawn.strokes += 1; return stroke(...args); };
+  });
+  const previewDrawn = () => page.evaluate(() => ({ ...window.__previewDrawn }));
+  const gridCheckbox = page.locator('#figure-export-reference-grid');
+  /**
+   * The person's choice of the grid (its change event, as its click sends,
+   * from the Labels and annotations section while another is open), and the
+   * strokes of the first preview frame drawn after it: a frame begun after the
+   * change reads the choice, so it is counted from the change on.
+   */
+  const strokesAfterChoosing = async include => {
+    const before = await gridCheckbox.evaluate((checkbox, checked) => {
+      checkbox.checked = checked;
+      checkbox.dispatchEvent(new Event('change', { bubbles: true }));
+      return window.__previewDrawn.frames;
+    }, include);
+    await expect.poll(async () => (await previewDrawn()).frames).toBeGreaterThan(before);
+    await waitForPageAtRest(page);
+    return (await previewDrawn()).strokes;
+  };
+
+  // The Grid background: the preview and the file carry the viewer's grid.
+  // The Visualization panel is closed here: the background is set as its control would.
+  expect(await page.evaluate(async () => {
+    const { getActions } = await import('/assets/js/app/actions/index.js');
+    return (await getActions().dispatch('setting.set', { setting: 'background-select', value: 'grid' })).outcome !== undefined;
+  })).toBe(true);
+  await expect(page.locator('html')).toHaveAttribute('data-viewer-background', 'grid');
+  await expect(gridCheckbox).toBeChecked();
+  const includeGrid = on => gridCheckbox.evaluate((checkbox, checked) => {
+    checkbox.checked = checked;
+    checkbox.dispatchEvent(new Event('change', { bubbles: true }));
+  }, on);
+
+  // The preview (Framing): drawn with the grid, without it, and with it again.
+  await page.getByRole('button', { name: /^Framing\b/ }).click();
+  await page.getByLabel('Show preview').check();
+  const plainStrokes = await strokesAfterChoosing(false);
+  const gridStrokes = await strokesAfterChoosing(true);
+
+  // The file (Download): with the grid and without it.
+  await page.getByRole('button', { name: /^Download\b/ }).click();
+  const gridSvg = await exportOne({ page, testInfo, mode: 'svg', strategy: 'full-vector', artifactLabel: `${testInfo.project.name}-grid` });
+  expect(gridSvg.bytes.toString('utf8')).toContain('class="cellucid-reference-grid"');
+  await includeGrid(false);
+  const plainSvg = await exportOne({ page, testInfo, mode: 'svg', strategy: 'full-vector', artifactLabel: `${testInfo.project.name}-no-grid` });
+  expect(plainSvg.bytes.toString('utf8')).not.toContain('cellucid-reference-grid');
+  await includeGrid(true);
+  const gridRules = (gridSvg.bytes.toString('utf8').match(/<line /g)?.length ?? 0) - (plainSvg.bytes.toString('utf8').match(/<line /g)?.length ?? 0);
+  expect(gridRules, 'the file\'s grid rules').toBeGreaterThan(20);
+  expect(gridStrokes - plainStrokes, 'the preview strokes the grid the file carries').toBe(gridRules);
+
+  // Edges shown: the export says so before writing anything, and Back writes nothing.
+  await page.evaluate(async () => {
+    const { edgePayloadOf } = await import('/tests/browser/helpers/viewer-payloads.mjs');
+    const viewer = window._cellucidViewer;
+    const cells = viewer.getPointCount();
+    const sources = Uint32Array.from({ length: cells - 1 }, (_value, cell) => cell);
+    const destinations = Uint32Array.from({ length: cells - 1 }, (_value, cell) => cell + 1);
+    viewer.setupEdgesV2(edgePayloadOf(sources, destinations, new Float32Array(cells - 1).fill(1), cells));
+    viewer.setShowConnectivity(true);
+  });
+  await resetExportProbe(page);
+  await page.locator('#figure-export-btn').click();
+  // One blocker, which a switch can lift (the edges' own), and nothing else.
+  const blocked = page.locator('.figure-export-warning');
+  await expect(blocked).toHaveCount(1);
+  await expect(page.locator('.figure-export-modal-actions .btn-primary')).toHaveCount(1);
+  await page.locator('.figure-export-modal-actions .btn:not(.btn-primary)').click();
+  await expect(blocked).toHaveCount(0);
+  expect((await page.evaluate(() => [...window.__figureExportAcceptance.events])).filter(event => event.kind === 'download-url')).toEqual([]);
+  expect(productErrors).toEqual([]);
 });
 
 test('the point pass drawn on the page equals the one drawn in the worker', async ({
@@ -839,6 +1005,84 @@ test('framing preview exposes an exact keyboard and toggle lifecycle', async ({
   await expect(previewCanvas).toHaveAttribute('tabindex', '-1');
   await expect(previewCanvas).toHaveAttribute('aria-disabled', 'true');
 
+  expect(productErrors).toEqual([]);
+});
+
+test('the preview reads the viewer\'s data in place, rests while the camera moves, and its frame follows one pointer', async ({
+  page,
+}, testInfo) => {
+  const productErrors = observeProductErrors(page);
+  await openFigureExport(page, `figure-export-preview-reads-${testInfo.project.name}`);
+  // Every read of the view's arrays, by the way it is made.
+  await page.evaluate(() => {
+    const viewer = window._cellucidViewer;
+    const reads = { borrowed: 0, copied: 0 };
+    window.__previewReads = reads;
+    const borrow = viewer.withBorrowedViewData.bind(viewer);
+    viewer.withBorrowedViewData = (...args) => { reads.borrowed += 1; return borrow(...args); };
+    for (const name of ['getViewPositions', 'getViewColors', 'getViewTransparency']) {
+      const read = viewer[name].bind(viewer);
+      viewer[name] = (...args) => { reads.copied += 1; return read(...args); };
+    }
+  });
+  const reads = () => page.evaluate(() => ({ ...window.__previewReads }));
+  await page.getByRole('button', { name: /^Framing\b/ }).click();
+  await page.getByLabel('Show preview').check();
+  await expect.poll(async () => (await reads()).borrowed).toBeGreaterThan(0);
+  expect((await reads()).copied, 'the preview copies none of the view\'s arrays').toBe(0);
+
+  // A camera in motion: the preview drops its sample and rebuilds once it rests.
+  const moved = await page.evaluate(async () => {
+    const viewer = window._cellucidViewer;
+    const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+    const start = viewer.getCameraState();
+    const before = window.__previewReads.borrowed;
+    for (let step = 1; step <= 12; step++) {
+      viewer.setCameraState({ ...start, orbit: { ...start.orbit, theta: start.orbit.theta + step * 0.02 } });
+      await frame();
+    }
+    return { during: window.__previewReads.borrowed - before, after: window.__previewReads.borrowed };
+  });
+  expect(moved.during, 'no sample is rebuilt while the camera moves').toBe(0);
+  await expect.poll(async () => (await reads()).borrowed, 'and one is once it rests').toBeGreaterThan(moved.after);
+
+  // The frame is moved by the pointer that took it, and by no other.
+  await page.getByLabel('Frame export').check();
+  const canvas = page.locator('canvas.figure-export-preview');
+  await canvas.focus();
+  for (let step = 0; step < 10; step++) await canvas.press('Shift+ArrowLeft');
+  await expect(canvas).toHaveAttribute('aria-label', /with 80 percent width/);
+  const label = () => canvas.getAttribute('aria-label');
+  const box = await canvas.boundingBox();
+  const at = { x: box.x + box.width * 0.4, y: box.y + box.height * 0.5 };
+  const pressed = page.evaluate(() => new Promise(resolve => {
+    document.querySelector('canvas.figure-export-preview').addEventListener('pointerdown', event => resolve(event.pointerId), { once: true });
+  }));
+  await page.mouse.move(at.x, at.y);
+  await page.mouse.down();
+  const pointerId = await pressed;
+  const other = (x, type = 'pointermove') => page.evaluate(([id, clientX, clientY, eventType]) => {
+    document.querySelector('canvas.figure-export-preview').dispatchEvent(new PointerEvent(eventType, {
+      pointerId: id, isPrimary: false, pointerType: 'touch', clientX, clientY, bubbles: true,
+    }));
+  }, [pointerId + 7, x, at.y, type]);
+  const held = await label();
+  await other(at.x + 40);
+  expect(await label(), 'another pointer moves nothing').toBe(held);
+  await page.mouse.move(at.x - 30, at.y, { steps: 3 });
+  await expect.poll(label, 'the pointer that took the frame moves it').not.toBe(held);
+  // Its capture lost (the browser took the pointer), the drag ends there.
+  const dropped = await label();
+  await page.evaluate(id => {
+    document.querySelector('canvas.figure-export-preview').dispatchEvent(new PointerEvent('lostpointercapture', { pointerId: id, bubbles: true }));
+  }, pointerId);
+  await page.mouse.move(at.x - 60, at.y, { steps: 3 });
+  expect(await label(), 'a lost capture ends the drag').toBe(dropped);
+  await page.mouse.up();
+  // A press of a second pointer takes no frame.
+  await other(at.x, 'pointerdown');
+  await other(at.x + 50);
+  expect(await label()).toBe(dropped);
   expect(productErrors).toEqual([]);
 });
 

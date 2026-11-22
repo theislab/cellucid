@@ -26,6 +26,7 @@ export const OperationType = {
   COMPUTE_DIFFERENTIAL_OF_SUBSET: 'COMPUTE_DIFFERENTIAL_OF_SUBSET',
   COMPUTE_KERNEL_DENSITY: 'COMPUTE_KERNEL_DENSITY',
   COMPUTE_BOX_STATISTICS: 'COMPUTE_BOX_STATISTICS',
+  COMPUTE_VIOLIN_PLAN: 'COMPUTE_VIOLIN_PLAN',
   COMPUTE_VIOLIN_DENSITY: 'COMPUTE_VIOLIN_DENSITY',
   COMPUTE_SUMMARY_STATISTICS: 'COMPUTE_SUMMARY_STATISTICS',
   COMPUTE_STATISTICAL_TESTS: 'COMPUTE_STATISTICAL_TESTS',
@@ -120,7 +121,15 @@ const Operations = {
   [OperationType.COMPUTE_BOX_STATISTICS]: {
     id: OperationType.COMPUTE_BOX_STATISTICS,
     name: 'Compute Box Statistics',
-    description: 'Box-plot statistics and drawn points, as Plotly computes them from raw values',
+    description: 'The calcdata entry of a box or violin and its values in order, as Plotly computes them from raw values',
+    workerCapable: true,
+    cpuCapable: true
+  },
+
+  [OperationType.COMPUTE_VIOLIN_PLAN]: {
+    id: OperationType.COMPUTE_VIOLIN_PLAN,
+    name: 'Compute Violin Plan',
+    description: 'The box entry, kernel density grid and kernel of a violin, as Plotly computes them',
     workerCapable: true,
     cpuCapable: true
   },

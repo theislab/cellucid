@@ -51,6 +51,10 @@ export const PAGE_BUNDLE_FILE = /^([a-z0-9-]+)\.([A-Z2-7]{8})\.js(\.map)?$/;
  *   failures; `scripts.js` imports it, so the page shares that one instance.
  * - `assets/js/utils/listener-set.js`, which `worker-script.js` imports (its
  *   failure listeners are a listener set).
+ * - `assets/js/utils/page-leave.js`, which `worker-script.js` imports: a
+ *   worker's script that fails to load while the page is being left is held
+ *   by the one watch the page's code makes (`app/app-code.js`); and
+ *   `assets/js/utils/promise-resolvers.js`, which it imports.
  * - `assets/js/app/asset-url.js` resolves a shipped file through the page's
  *   import map (`import.meta.resolve`).
  *
@@ -63,6 +67,8 @@ export const PAGE_EXTERNALS = Object.freeze([
   WORKER_SCRIPTS_PATH,
   'assets/js/workers/worker-script.js',
   'assets/js/utils/listener-set.js',
+  'assets/js/utils/page-leave.js',
+  'assets/js/utils/promise-resolvers.js',
   'assets/js/app/asset-url.js',
 ]);
 

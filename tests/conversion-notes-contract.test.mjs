@@ -19,7 +19,7 @@ import test from 'node:test';
 
 import { openDatasetStore } from '../assets/js/data/anndata/open.js';
 import { TRANSCODERS } from '../assets/js/data/anndata/transcode/index.js';
-import { R_OBJECT_PLAN, passedOverNotes } from '../assets/js/data/anndata/transcode/r-object.js';
+import { passedOverNotes, rObjectPlan } from '../assets/js/data/anndata/transcode/r-object.js';
 import { describeAnnDataStorage } from '../assets/js/data/anndata-storage.js';
 import { describeDetails } from '../assets/js/app/ui/modules/dataset-card.js';
 import { readRFile } from '../assets/js/formats/rds/index.js';
@@ -58,7 +58,7 @@ const PBMC_SMALL_NOT_READ = Object.freeze([
 ]);
 
 test('a dropped part of an R object keeps the bytes it spanned and whether it held anything', async () => {
-  const parsed = await readRFile(byteReaderOf(await rFile('seurat4.rds')), { plan: R_OBJECT_PLAN });
+  const parsed = await readRFile(byteReaderOf(await rFile('seurat4.rds')), { plan: rObjectPlan('This file') });
   const [assay] = parsed.root.attributes.assays.items;
   const scaleData = assay.attributes['scale.data'];
   assert.equal(scaleData.kind, 'skipped');
@@ -67,7 +67,7 @@ test('a dropped part of an R object keeps the bytes it spanned and whether it he
   assert.equal(parsed.root.attributes.commands.empty, true);
   assert.deepEqual(passedOverNotes(parsed.root), [], 'nothing of an object that left nothing out');
 
-  const saved = await readRFile(byteReaderOf(await rFile('SeuratObject_5.4.0_pbmc_small.rda')), { plan: R_OBJECT_PLAN });
+  const saved = await readRFile(byteReaderOf(await rFile('SeuratObject_5.4.0_pbmc_small.rda')), { plan: rObjectPlan('This file') });
   const pbmc = saved.root.items[0].value;
   const scaled = pbmc.attributes.assays.items[0].attributes['scale.data'];
   assert.equal(scaled.empty, false);

@@ -2,7 +2,7 @@
  * @fileoverview Where agent conversations and the history meet: the one
  * place that knows both, so either can change by changing this module.
  *
- * - **A turn's steps** (`turnSteps`, `stepsOfTurn`): read from the history's
+ * - **A turn's steps** (`turnSteps`): read from the history's
  *   turn records (`app/history/turns.js` `turnFacts`): how many steps each
  *   turn made in the tracker shown, how many are on the path to the step
  *   shown, and its latest.
@@ -43,8 +43,7 @@
  * @module app/agent/history-link
  */
 
-import { showConfirmDialog } from '../ui/components/confirm-dialog.js';
-import { getNotificationCenter } from '../notification-center.js';
+import { notices } from '../../utils/notices.js';
 import { originOf } from '../history/exports/step-text.js';
 import { turnFacts } from '../history/turns.js';
 import { pathTo } from '../history/tree.js';
@@ -80,11 +79,6 @@ export function turnSteps(tree) {
     }
   }
   return facts;
-}
-
-/** The steps of one turn (`turnSteps`), or none. */
-export function stepsOfTurn(tree, turn) {
-  return turnSteps(tree).get(turn) ?? { inTree: 0, onPath: 0, last: null, deleted: 0 };
 }
 
 /**
@@ -206,35 +200,6 @@ function othersPhrase(tree, turn, agent, others) {
 }
 
 /**
- * Ask the person how to undo a turn others acted after: `'own'` (only the
- * turn's steps), `'since'` (everything since it began) or null (neither).
- * @param {{agent: string, own: object[], others: object[], elsewhere: number, othersWho: string}} plan
- * @returns {Promise<'own'|'since'|null>}
- */
-export function askHowToUndoTurn(plan) {
-  const { agent, own, others, elsewhere, othersWho } = plan;
-  const total = own.length + others.length;
-  const them = own.length === 1 ? 'it' : 'them';
-  const message = [
-    `${formatCountOf(others.length, 'change')} came after ${agent}'s turn began (${othersWho}).`,
-    `Only ${agent}'s ${formatCountOf(own.length, 'step')}: ${own.length === 1 ? 'it goes' : 'they go'} to Recently deleted, where ${own.length === 1 ? 'it' : 'they'} can be restored, and the later steps that needed ${them} are applied again without ${them}. A step that cannot be stays, marked as no longer applying.`,
-    `All ${formatCountOf(total, 'step')} since: back to before ${agent}'s turn, kept for redo.`,
-    ...(elsewhere > 0 ? [`${elsewhere} of its steps ${elsewhere === 1 ? 'is' : 'are'} on another branch and ${elsewhere === 1 ? 'stays' : 'stay'} there.`] : []),
-  ].join(' ');
-  return new Promise(resolve => {
-    showConfirmDialog({
-      title: `Undo ${agent}'s turn?`,
-      message,
-      confirmText: `Only ${agent}'s ${formatCountOf(own.length, 'step')}`,
-      alternativeText: `All ${formatCountOf(total, 'step')} since`,
-      onConfirm: () => resolve('own'),
-      onAlternative: () => resolve('since'),
-      onCancel: () => resolve(null),
-    });
-  });
-}
-
-/**
  * What a turn did outside the state that no undo takes back (its record's
  * `outside`), counted by the words of its actions (`acts`): `[{one, other,
  * count}]`.
@@ -258,7 +223,7 @@ export function outsideOfTurn(record, catalog = getActions().catalog) {
  * @param {{undone: boolean, how: string|null, agent: string|null, steps: number, report: Array<{step: string, label: string, reason: string}>,
  *   outside?: Array<{one: string, other: string, count: number}>}} result
  */
-export function turnUndoNote(result) {
+function turnUndoNote(result) {
   if (!result.undone) return null;
   const outside = outsideText(result.outside ?? []);
   const total = (result.outside ?? []).reduce((sum, act) => sum + act.count, 0);
@@ -284,9 +249,8 @@ export function turnUndoNote(result) {
 
 /** Tell the person what an undone turn did (a notification; see `turnUndoNote`). */
 function tellInNotification(note) {
-  const center = getNotificationCenter();
-  if (note.tone === 'warning') center.warning(note.text, { category: 'session', details: note.title });
-  else center.success(note.text, { category: 'session' });
+  if (note.tone === 'warning') notices.warning(note.text, { category: 'session', details: note.title });
+  else notices.success(note.text, { category: 'session' });
 }
 
 /**
@@ -295,11 +259,11 @@ function tellInNotification(note) {
  * @param {{active: object|null, undoTurn: (turn: string, options?: {onlyOwn?: boolean}) => Promise<object>}} history
  * @param {string} turn
  * @param {{
- *   ask?: (plan: object) => Promise<'own'|'since'|null>,
+ *   ask: (plan: object) => Promise<'own'|'since'|null>,
  *   run?: (task: () => Promise<object|null>) => Promise<object|null|undefined>,
  *   tell?: (note: {text: string, tone: string, title: string}, result: object) => void,
- * }} [options] - `ask`: the choice when others acted after the turn began
- *   (`askHowToUndoTurn`); `run`: how the caller runs the change (busy, its
+ * }} options - `ask`: the choice when others acted after the turn began
+ *   (the interface's dialog, `undo-turn-question.js`); `run`: how the caller runs the change (busy, its
  *   failure reported; undefined when it failed); `tell`: what the person is
  *   told after (`turnUndoNote`; a notification); `catalog`: the actions whose words count what
  *   the turn did outside the state (the page's catalog when left out)
@@ -308,7 +272,8 @@ function tellInNotification(note) {
  *   `found`: some of its steps are on the path shown; `how`: alone at the end, only its own, or everything since;
  *   `outside`: what it did outside the state, which stays (`outsideOfTurn`)
  */
-export async function undoAgentTurn(history, turn, { ask = askHowToUndoTurn, run = task => task(), tell = tellInNotification, catalog = undefined } = {}) {
+export async function undoAgentTurn(history, turn, { ask, run = task => task(), tell = tellInNotification, catalog = undefined }) {
+  if (typeof ask !== 'function') throw new TypeError('Undoing a turn needs ask(plan): how the person chooses when others acted after it.');
   const plan = turnUndoPlan(history.active, turn);
   // What it did outside the state stays done whatever is undone (a vote published).
   const outside = outsideOfTurn(history.active?.turns?.get?.(turn) ?? null, catalog);

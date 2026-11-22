@@ -519,10 +519,6 @@ export function instrumentGlUploads(gl) {
     frame,
     /** Live cumulative counters across every closed frame. */
     total,
-    /** @returns {boolean} True while the wrappers are installed. */
-    get installed() {
-      return installed;
-    },
     /**
      * @returns {boolean} True when the context exposes `WEBGL_multi_draw` and
      *   its entry points are counted.

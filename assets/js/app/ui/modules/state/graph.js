@@ -38,6 +38,7 @@ import { StyleManager } from '../../../../utils/style-manager.js';
 import { isValueEntry } from '../../../../utils/key-ownership.js';
 import { idNumber } from '../../../history/model.js';
 import { debounce } from '../../../../utils/debounce.js';
+import { mediaMatches } from '../../../../utils/media-query.js';
 
 /** Rows drawn beyond the view on each side. */
 const OVERSCAN = 8;
@@ -103,6 +104,8 @@ export function createGraph({ container, where, handlers, expandAll = false, now
   /** Measured row heights by key (rows not drawn yet count one line). */
   const heights = new Map();
   let offsets = new Float64Array(1);
+  /** The rows' total last written as the tree's `--hg-total`. */
+  let writtenTotal = null;
   let baseHeight = 28;
   /** Rows drawn: key → {element, signature, parts} */
   const drawn = new Map();
@@ -181,8 +184,12 @@ export function createGraph({ container, where, handlers, expandAll = false, now
       at += heights.get(rows[index].key) ?? baseHeight;
     }
     offsets[rows.length] = at;
-    // On the tree itself: its own height follows it (up to its most), and the sizer inherits it.
-    StyleManager.setVariable(container, '--hg-total', `${at}px`);
+    // On the tree itself: its own height follows it (up to its most), and the sizer inherits it. Written only
+    // when it moved: each write makes the page lay the tree out again before its next measure.
+    if (writtenTotal !== at) {
+      writtenTotal = at;
+      StyleManager.setVariable(container, '--hg-total', `${at}px`);
+    }
   }
 
   /** The first row whose bottom is below `y`. */
@@ -199,14 +206,55 @@ export function createGraph({ container, where, handlers, expandAll = false, now
 
   // ---------------------------------------------------------------- drawing
 
-  function signatureOf(row, words) {
-    return [row.kind, row.level, row.indent, row.column, row.color, row.position, row.expanded, row.dim, row.posInSet, row.setSize,
-      row.segments.map(s => `${s.column}${s.part}${s.color}${s.faded ? 'f' : ''}`).join(','),
-      row.elbow ? `${row.elbow.from}` : '', words.label, words.meta, words.badge, words.time, words.name,
-      row.step?.bookmark ?? '', row.step?.notes?.length ?? 0, row.stale ? 1 : 0, row.flagged ? 1 : 0,
-      row.kind === 'turn' ? `${handlers.canOpenChat(row.turnId)}` : '', row.branch?.locked ?? '', row.branch?.id === view?.mainBranch,
-    ].join('\u0001');
+  /**
+   * Everything a drawn row shows, read from the row, its words and the
+   * graph's state: `writeRow` writes the row from this and from nothing
+   * else, and the row's signature is this as text, so a change of anything
+   * the row shows (whether its details are open included) writes it again,
+   * and a draw that changes none writes nothing.
+   */
+  function rowFacts(row, words) {
+    const flags = [];
+    if (row.kind === 'step') {
+      if (row.step.bookmark) flags.push('★');
+      if ((row.step.notes?.length ?? 0) > 0) flags.push('✎');
+      if (row.stale !== null || row.flagged) flags.push('⚠');
+    } else if (row.kind === 'fork') {
+      if (row.branch.id === view.mainBranch) flags.push('★');
+      if (row.branch.locked) flags.push('🔒');
+    } else if ((row.kind === 'group' && (row.group.notes?.length ?? 0) > 0) || (row.kind === 'turn' && (row.turn?.notes?.length ?? 0) > 0)) {
+      flags.push('✎');
+    }
+    return {
+      key: row.key,
+      kind: row.kind,
+      position: row.position ?? '',
+      dim: row.dim,
+      level: row.level,
+      setSize: row.setSize,
+      posInSet: row.posInSet,
+      expanded: row.expanded,
+      indent: row.indent,
+      column: row.column,
+      color: row.color,
+      segments: row.segments.map(segment => ({ part: segment.part, column: segment.column, color: segment.color, faded: segment.faded })),
+      elbow: row.elbow === null ? null : { from: row.elbow.from, color: row.elbow.color },
+      glyph: rowGlyph(row),
+      flags: flags.join(''),
+      label: words.label,
+      meta: words.meta,
+      badge: words.badge,
+      origin: row.kind === 'step' ? row.step.by?.origin ?? '' : '',
+      time: words.time,
+      name: words.name,
+      chat: row.kind === 'turn' && handlers.canOpenChat(row.turnId),
+      details: row.kind === 'paused' ? null : { noun: detailsNoun(row), open: detailsKey === row.key },
+      branchMenu: row.kind === 'fork' ? row.branch.name : null,
+    };
   }
+
+  /** A row's facts as one text, the same for the same facts. */
+  const signatureOf = facts => JSON.stringify(facts);
 
   function buildRow() {
     const element = ownerDocument.createElement('div');
@@ -272,80 +320,66 @@ export function createGraph({ container, where, handlers, expandAll = false, now
     return button;
   }
 
-  function writeRow(entry, row, words) {
+  /** Write a drawn row from its facts (`rowFacts`), and from nothing else. */
+  function writeRow(entry, facts) {
     const { element, parts } = entry;
-    element.dataset.key = row.key;
-    element.dataset.kind = row.kind;
-    element.dataset.position = row.position ?? '';
-    element.dataset.dim = String(row.dim);
+    element.dataset.key = facts.key;
+    element.dataset.kind = facts.kind;
+    element.dataset.position = facts.position;
+    element.dataset.dim = String(facts.dim);
     // Never two hyphens together: that separator is a minted id's (`dom-id.js`).
-    element.id = `${container.id}-row-${row.key.replace(/[^a-zA-Z0-9_-]|-(?=-)/g, '_')}`;
-    element.setAttribute('aria-level', String(row.level));
-    element.setAttribute('aria-setsize', String(row.setSize));
-    element.setAttribute('aria-posinset', String(row.posInSet));
-    element.setAttribute('aria-label', words.name);
-    if (row.expanded === null) element.removeAttribute('aria-expanded');
-    else element.setAttribute('aria-expanded', String(row.expanded));
-    if (row.position === 'head') element.setAttribute('aria-current', 'step');
+    element.id = `${container.id}-row-${facts.key.replace(/[^a-zA-Z0-9_-]|-(?=-)/g, '_')}`;
+    element.setAttribute('aria-level', String(facts.level));
+    element.setAttribute('aria-setsize', String(facts.setSize));
+    element.setAttribute('aria-posinset', String(facts.posInSet));
+    element.setAttribute('aria-label', facts.name);
+    if (facts.expanded === null) element.removeAttribute('aria-expanded');
+    else element.setAttribute('aria-expanded', String(facts.expanded));
+    if (facts.position === 'head') element.setAttribute('aria-current', 'step');
     else element.removeAttribute('aria-current');
-    StyleManager.setVariable(element, '--hg-indent', row.indent);
-    StyleManager.setVariable(element, '--hg-row-column', row.column);
-    element.className = `hg-row lane-${row.color}`;
+    StyleManager.setVariable(element, '--hg-indent', facts.indent);
+    StyleManager.setVariable(element, '--hg-row-column', facts.column);
+    element.className = `hg-row lane-${facts.color}`;
 
     // The lanes: the line segments through the row, the stub's elbow, the node.
     const rail = [];
-    for (const segment of row.segments) {
+    for (const segment of facts.segments) {
       rail.push(laneSpan(`hg-seg hg-seg-${segment.part}`, segment.column, segment.color, segment.faded));
     }
-    if (row.elbow !== null) {
-      const elbow = laneSpan('hg-elbow', row.elbow.from, row.elbow.color, false);
-      StyleManager.setVariable(elbow, '--hg-elbow-span', row.column - row.elbow.from);
+    if (facts.elbow !== null) {
+      const elbow = laneSpan('hg-elbow', facts.elbow.from, facts.elbow.color, false);
+      StyleManager.setVariable(elbow, '--hg-elbow-span', facts.column - facts.elbow.from);
       rail.push(elbow);
     }
-    const node = laneSpan(`hg-node hg-node-${row.kind}`, row.column, row.color, row.dim);
-    node.textContent = rowGlyph(row);
+    const node = laneSpan(`hg-node hg-node-${facts.kind}`, facts.column, facts.color, facts.dim);
+    node.textContent = facts.glyph;
     rail.push(node);
     parts.rail.replaceChildren(...rail);
 
-    parts.toggle.textContent = row.expanded === null ? '' : row.expanded ? '▾' : '▸';
-    parts.toggle.dataset.toggle = row.expanded === null ? '' : 'true';
+    parts.toggle.textContent = facts.expanded === null ? '' : facts.expanded ? '▾' : '▸';
+    parts.toggle.dataset.toggle = facts.expanded === null ? '' : 'true';
 
-    const flags = [];
-    if (row.kind === 'step') {
-      if (row.step.bookmark) flags.push('★');
-      if ((row.step.notes?.length ?? 0) > 0) flags.push('✎');
-      if (row.stale !== null || row.flagged) flags.push('⚠');
-    } else if (row.kind === 'fork') {
-      if (row.branch.id === view.mainBranch) flags.push('★');
-      if (row.branch.locked) flags.push('🔒');
-    } else if ((row.kind === 'group' && (row.group.notes?.length ?? 0) > 0) || (row.kind === 'turn' && (row.turn?.notes?.length ?? 0) > 0)) {
-      flags.push('✎');
-    }
-    parts.flags.textContent = flags.join('');
-    parts.flags.hidden = flags.length === 0;
-    parts.label.textContent = words.label;
-    parts.meta.textContent = words.meta;
-    parts.meta.hidden = words.meta === '';
-    parts.badge.textContent = words.badge ?? '';
-    parts.badge.hidden = words.badge === null;
-    parts.badge.dataset.origin = row.kind === 'step' ? row.step.by?.origin ?? '' : '';
-    parts.time.textContent = words.time;
-    parts.time.hidden = words.time === '';
+    parts.flags.textContent = facts.flags;
+    parts.flags.hidden = facts.flags === '';
+    parts.label.textContent = facts.label;
+    parts.meta.textContent = facts.meta;
+    parts.meta.hidden = facts.meta === '';
+    parts.badge.textContent = facts.badge ?? '';
+    parts.badge.hidden = facts.badge === null;
+    parts.badge.dataset.origin = facts.origin;
+    parts.time.textContent = facts.time;
+    parts.time.hidden = facts.time === '';
 
     // The row's buttons stay the same elements while the row is rewritten (its words, its
     // time): one under the pointer or with the focus is never replaced by a copy.
     const tools = [];
-    if (row.kind === 'turn') {
-      if (handlers.canOpenChat(row.turnId)) {
-        tools.push(rowTool(parts, 'hg-chat', `Show this turn in the chat`, '↗', 'chat'));
-      }
-    }
-    if (row.kind !== 'paused') {
-      const details = rowTool(parts, 'hg-details-btn', `Details of ${detailsNoun(row)}`, DETAILS_ICON, 'details');
-      details.setAttribute('aria-expanded', String(detailsKey === row.key));
+    if (facts.chat) tools.push(rowTool(parts, 'hg-chat', `Show this turn in the chat`, '↗', 'chat'));
+    if (facts.details !== null) {
+      const details = rowTool(parts, 'hg-details-btn', `Details of ${facts.details.noun}`, DETAILS_ICON, 'details');
+      details.setAttribute('aria-expanded', String(facts.details.open));
       tools.push(details);
     }
-    if (row.kind === 'fork') tools.push(rowTool(parts, 'hg-more', `Branch “${row.branch.name}”: actions`, MORE_ICON, 'menu'));
+    if (facts.branchMenu !== null) tools.push(rowTool(parts, 'hg-more', `Branch “${facts.branchMenu}”: actions`, MORE_ICON, 'menu'));
     const current = [...parts.tools.children];
     if (current.length !== tools.length || current.some((element, index) => element !== tools[index])) parts.tools.replaceChildren(...tools);
   }
@@ -374,15 +408,58 @@ export function createGraph({ container, where, handlers, expandAll = false, now
     }
   }
 
-  /** Draw the rows in view, the row with the focus, and the details' row; measure them. */
-  function draw() {
+  /**
+   * The tree's box as the page last laid it out, read before a draw writes
+   * anything: a measure read after a write makes the page lay itself out
+   * again inside the frame, once for every read that follows a write. `most`
+   * is the tallest the tree grows (its `max-height`: its height is its rows'
+   * total up to that, `_state.css`), so the height it takes once a draw has
+   * written a new total is known without reading it again.
+   */
+  function readBox() {
+    const height = container.clientHeight;
+    const width = container.clientWidth;
+    const scrollTop = container.scrollTop;
+    const most = Number.parseFloat(ownerDocument.defaultView?.getComputedStyle(container).maxHeight ?? '');
+    return { height, width, scrollTop, most: Number.isFinite(most) ? most : Infinity, total: offsets[layout.rows.length] };
+  }
+
+  /**
+   * The height of the tree in view for rows `total` tall: as laid out while the total is the one it was laid
+   * out at, else its rows' total up to its most (0 while the tree is not laid out: its panel closed).
+   */
+  function viewHeight(box, total) {
+    if (box.height === 0 || total === box.total) return box.height;
+    return Math.min(total, box.most);
+  }
+
+  /** Where the tree is scrolled to with row `index` in view (`block`: 'nearest' or 'center'), from `top`. */
+  function revealedTop({ index, block }, top, view) {
+    const rowTop = offsets[index];
+    const rowBottom = offsets[index + 1];
+    const wanted = block === 'center' ? rowTop - (view - (rowBottom - rowTop)) / 2
+      : rowTop < top ? rowTop
+        : rowBottom > top + view ? rowBottom - view
+          : top;
+    return Math.max(0, Math.min(wanted, offsets[layout.rows.length] - view));
+  }
+
+  /**
+   * Draw the rows in view, the row with the focus, and the details' row;
+   * measure them; with `reveal` (`{index, block}`), scroll row `index` into
+   * view. Every measure is read before the writes it decides: the tree's box
+   * first, then the heights of the rows written (one layout, of what this
+   * draw wrote), and nothing after the rows are placed. A scroll the settled
+   * heights call for is the last write, once the tree's height holds it.
+   */
+  function draw({ reveal = null } = {}) {
     const rows = layout.rows;
+    const box = readBox();
     // While the tree scrolls, its rows end clear of the overlay scrollbar's
     // strip (CSS, `[data-overflows]`): WebKit takes the clicks there once its
     // scrollbar has shown, over the Details buttons at the rows' ends.
-    const overflows = offsets[rows.length] > container.clientHeight;
-    if (container.hasAttribute('data-overflows') !== overflows) container.toggleAttribute('data-overflows', overflows);
-    const width = `${container.clientWidth}${overflows ? ' less the strip' : ''}`;
+    const overflows = offsets[rows.length] > box.height;
+    const width = `${box.width}${overflows ? ' less the strip' : ''}`;
     const rewrapped = width !== lastWidth;
     if (rewrapped) {
       // Labels wrap again at another width: every height is measured afresh,
@@ -394,8 +471,20 @@ export function createGraph({ container, where, handlers, expandAll = false, now
       heights.clear();
       computeOffsets();
     }
-    const top = container.scrollTop;
-    const bottom = top + Math.max(container.clientHeight, baseHeight * 4);
+    // A tree the page has not laid out (its panel closed) has nothing in view to reveal a row in.
+    const revealing = box.height > 0 ? reveal : null;
+    let top = box.scrollTop;
+    if (revealing !== null) {
+      // The page laid the tree out at its rows' total just now (`readBox`): set before anything else is written,
+      // the scroll costs no layout of its own.
+      const revealed = revealedTop(revealing, top, viewHeight(box, offsets[rows.length]));
+      if (Math.abs(revealed - top) >= 1) {
+        container.scrollTop = revealed;
+        top = revealed;
+      }
+    }
+    if (container.hasAttribute('data-overflows') !== overflows) container.toggleAttribute('data-overflows', overflows);
+    const bottom = top + Math.max(viewHeight(box, offsets[rows.length]), baseHeight * 4);
     let first = rows.length === 0 ? 0 : Math.max(0, rowAt(top) - OVERSCAN);
     let last = rows.length === 0 ? -1 : Math.min(rows.length - 1, rowAt(bottom) + OVERSCAN);
     const wanted = new Set();
@@ -431,10 +520,10 @@ export function createGraph({ container, where, handlers, expandAll = false, now
       const next = previous === null ? sizer.firstChild : previous.nextSibling;
       if (entry.element !== next) sizer.insertBefore(entry.element, next);
       previous = entry.element;
-      const words = describeRow(row, { view, now: nowAt });
-      const signature = signatureOf(row, words);
+      const facts = rowFacts(row, describeRow(row, { view, now: nowAt }));
+      const signature = signatureOf(facts);
       if (entry.signature !== signature) {
-        writeRow(entry, row, words);
+        writeRow(entry, facts);
         entry.signature = signature;
         changed.push(row.key);
       }
@@ -442,36 +531,45 @@ export function createGraph({ container, where, handlers, expandAll = false, now
       writeSelection(entry, row, index);
       placeDetails(entry, row);
     }
-    // A row moved while focused loses focus: give it back.
-    if (focused instanceof HTMLElement && focused !== ownerDocument.activeElement && focused.isConnected) focused.focus({ preventScroll: true });
-    // Measure what changed; place every drawn row. The rows above the first
-    // whose height changed keep their places.
+    // Measure what changed, every measure before any write that follows.
     let moved = rows.length;
-    const measure = key => {
+    const toMeasure = rewrapped ? [...drawn.keys()] : changed;
+    if (detailsKey !== null && drawn.has(detailsKey) && !toMeasure.includes(detailsKey)) toMeasure.push(detailsKey);
+    for (const key of toMeasure) {
       const height = drawn.get(key).element.offsetHeight;
       if (height > 0 && heights.get(key) !== height) {
         heights.set(key, height);
         moved = Math.min(moved, indexOf.get(key));
       }
-    };
-    for (const key of rewrapped ? [...drawn.keys()] : changed) measure(key);
-    if (detailsKey !== null && drawn.has(detailsKey)) measure(detailsKey);
+    }
+    // Where the tree is scrolled, read with the measures (their layout): a total written before it may have
+    // shortened what it can scroll.
+    if (toMeasure.length > 0) top = container.scrollTop;
+    // Write: the heights settled, the scroll that keeps the rows in place (or the row to reveal in view), every
+    // drawn row's place, the pill.
+    let scrollTop = top;
     if (moved < rows.length) {
-      // Keep the first row in view where it was while the rows above settle.
+      // Keep the first row in view where it was while the rows above settle (or the row to reveal in view).
       const anchorIndex = rowAt(top);
       const within = top - offsets[anchorIndex];
       computeOffsets(moved);
-      const target = offsets[anchorIndex] + within;
-      if (Math.abs(container.scrollTop - target) >= 1) container.scrollTop = target;
+      const target = revealing !== null ? revealedTop(revealing, top, viewHeight(box, offsets[rows.length])) : offsets[anchorIndex] + within;
+      if (Math.abs(top - target) >= 1) scrollTop = target;
     }
     for (const [key, entry] of drawn) {
-      const top = offsets[indexOf.get(key)];
-      if (entry.top !== top) {
-        entry.top = top;
-        StyleManager.setVariable(entry.element, '--hg-top', `${top}px`);
+      const at = offsets[indexOf.get(key)];
+      if (entry.top !== at) {
+        entry.top = at;
+        StyleManager.setVariable(entry.element, '--hg-top', `${at}px`);
       }
     }
-    writeWhere();
+    const shown = viewHeight(box, offsets[rows.length]);
+    writeWhere(Math.max(0, Math.min(scrollTop, offsets[rows.length] - shown)), shown);
+    // A row moved while focused loses focus: give it back.
+    if (focused instanceof HTMLElement && focused !== ownerDocument.activeElement && focused.isConnected) focused.focus({ preventScroll: true });
+    // The scroll last: the page lays the tree out at its new height to hold it, the layout the frame would make
+    // anyway, with nothing written after it.
+    if (scrollTop !== top) container.scrollTop = scrollTop;
   }
 
   function writeSelection(entry, row, index) {
@@ -516,7 +614,7 @@ export function createGraph({ container, where, handlers, expandAll = false, now
       return;
     }
     // What the details show, without the clock's words (a row's "4 m ago" moves on by itself).
-    const words = signatureOf(row, { ...describeRow(row, { view, now: 0 }), time: '', name: '' });
+    const words = signatureOf(rowFacts(row, { ...describeRow(row, { view, now: 0 }), time: '', name: '' }));
     // A field of the details in use (`utils/key-ownership.js`), or a note being written, keeps them as they are.
     const editing = detailsElement !== null && ((detailsElement.contains(ownerDocument.activeElement)
       && isValueEntry(ownerDocument.activeElement))
@@ -537,22 +635,22 @@ export function createGraph({ container, where, handlers, expandAll = false, now
     entry.details = detailsElement;
   }
 
-  function writeWhere() {
-    if (layout.headRow === -1 || layout.rows.length === 0) {
-      where.hidden = true;
-      return;
+  /** "Shown: step 12 ↑" while the step shown is out of view, the tree scrolled to `scrollTop` and `shown` tall. */
+  function writeWhere(scrollTop, shown) {
+    let words = null;
+    if (layout.headRow !== -1 && layout.rows.length > 0 && shown > 0) {
+      const above = offsets[layout.headRow + 1] <= scrollTop;
+      const below = offsets[layout.headRow] >= scrollTop + shown;
+      if (above || below) {
+        const row = layout.rows[layout.headRow];
+        const at = row.kind === 'step' ? (row.step.parent === null ? 'the opening' : `step ${idNumber(row.step.id)}`) : `step ${idNumber(view.headId)}`;
+        words = { text: `Shown: ${at} ${above ? '↑' : '↓'}`, label: `Scroll to the step shown, ${at}` };
+      }
     }
-    const top = offsets[layout.headRow];
-    const bottom = offsets[layout.headRow + 1];
-    const above = bottom <= container.scrollTop;
-    const below = top >= container.scrollTop + container.clientHeight;
-    where.hidden = !(above || below) || container.clientHeight === 0;
-    if (!where.hidden) {
-      const row = layout.rows[layout.headRow];
-      const at = row.kind === 'step' ? (row.step.parent === null ? 'the opening' : `step ${idNumber(row.step.id)}`) : `step ${idNumber(view.headId)}`;
-      where.textContent = `Shown: ${at} ${above ? '↑' : '↓'}`;
-      where.setAttribute('aria-label', `Scroll to the step shown, ${at}`);
-    }
+    if (where.hidden !== (words === null)) where.hidden = words === null;
+    if (words === null) return;
+    if (where.textContent !== words.text) where.textContent = words.text;
+    if (where.getAttribute('aria-label') !== words.label) where.setAttribute('aria-label', words.label);
   }
 
   let frame = null;
@@ -566,23 +664,12 @@ export function createGraph({ container, where, handlers, expandAll = false, now
 
   // ---------------------------------------------------------------- moving through rows
 
-  function scrollToIndex(index, block = 'nearest') {
-    const top = offsets[index];
-    const bottom = offsets[index + 1];
-    const viewTop = container.scrollTop;
-    const viewBottom = viewTop + container.clientHeight;
-    if (block === 'center') container.scrollTop = Math.max(0, top - (container.clientHeight - (bottom - top)) / 2);
-    else if (top < viewTop) container.scrollTop = top;
-    else if (bottom > viewBottom) container.scrollTop = bottom - container.clientHeight;
-  }
-
   function focusIndex(index, { extend = false, scroll = 'nearest' } = {}) {
     const row = layout.rows[index];
     if (row === undefined) return;
     if (!extend) anchorKey = row.key;
     focusKey = row.key;
-    scrollToIndex(index, scroll);
-    draw();
+    draw({ reveal: { index, block: scroll } });
     drawn.get(row.key)?.element.focus({ preventScroll: true });
     handlers.selectionChanged?.(selection());
   }
@@ -640,10 +727,13 @@ export function createGraph({ container, where, handlers, expandAll = false, now
 
   // ---------------------------------------------------------------- events
 
-  // A note's editor closed: details the history changed meanwhile are built now.
-  container.addEventListener('history-editor-closed', () => {
-    if (detailsStale) schedule();
-  }, { signal });
+  // A note's editor closed, or the focus left a field of the details: details the history changed meanwhile are
+  // built now (`placeDetails` keeps them while they are written in).
+  for (const type of ['history-editor-closed', 'focusout']) {
+    container.addEventListener(type, () => {
+      if (detailsStale) schedule();
+    }, { signal });
+  }
 
   container.addEventListener('scroll', () => {
     hideHint();
@@ -790,29 +880,36 @@ export function createGraph({ container, where, handlers, expandAll = false, now
     return -1;
   }
 
-  // The hover hint (a fine pointer only): the exact time, who acted, and how the row works.
-  const finePointer = ownerDocument.defaultView?.matchMedia?.('(hover: hover) and (pointer: fine)') ?? null;
+  // The hover hint (a fine pointer only, asked as the pointer arrives): the exact time, who acted, and how the
+  // row works.
+  const finePointer = () => {
+    const view = ownerDocument.defaultView;
+    return typeof view?.matchMedia === 'function' && mediaMatches(view, '(hover: hover) and (pointer: fine)');
+  };
   // The hint shows once the pointer rested on a row for HINT_DELAY_MS.
+  // The row's and the tree's boxes are read before the hint is written; the hint's own height, once its words
+  // are in, is the one measure that follows a write.
   const showHintSoon = debounce(hit => {
+    const box = hit.element.getBoundingClientRect();
+    const host = container.getBoundingClientRect();
+    const hostTop = container.offsetTop;
     const words = describeRow(hit.row, { view, now: now() });
     hint.textContent = `${words.hint ? `${words.hint} · ` : ''}Double-click to show · › details`;
     hint.dataset.key = hit.row.key;
-    const box = hit.element.getBoundingClientRect();
-    const host = container.getBoundingClientRect();
+    hint.hidden = false;
+    const height = hint.offsetHeight;
     // Under the row's first line, or over the row when that would leave the graph's box.
     const under = box.top - host.top + Math.min(box.height, baseHeight);
-    StyleManager.setVariable(hint, '--hg-hint-top', `${container.offsetTop + under}px`);
-    hint.hidden = false;
-    if (under + hint.offsetHeight > host.height) {
-      StyleManager.setVariable(hint, '--hg-hint-top', `${container.offsetTop + Math.max(0, box.top - host.top - hint.offsetHeight)}px`);
-    }
+    const at = under + height > host.height ? Math.max(0, box.top - host.top - height) : under;
+    StyleManager.setVariable(hint, '--hg-hint-top', `${hostTop + at}px`);
   }, HINT_DELAY_MS);
   function hideHint() {
     showHintSoon.cancel();
-    hint.hidden = true;
+    // Every scroll asks: written only when shown, so a scroll's draw reads a page laid out.
+    if (!hint.hidden) hint.hidden = true;
   }
   container.addEventListener('pointerover', event => {
-    if (finePointer?.matches !== true) return;
+    if (!finePointer()) return;
     const hit = rowFromEvent(event);
     if (hit === null || hit.row.kind === 'paused' || detailsElement?.contains(event.target)) { hideHint(); return; }
     if (hint.dataset.key === hit.row.key && !hint.hidden) return;
@@ -826,9 +923,12 @@ export function createGraph({ container, where, handlers, expandAll = false, now
   const resize = typeof ResizeObserver === 'function' ? new ResizeObserver(() => schedule()) : null;
   resize?.observe(container);
 
+  // The clock moves a row's words on by itself ("4 m ago"): a draw writes
+  // again only the rows whose words it changed (each row's signature holds
+  // everything it shows, `rowFacts`), so a refresh that changes none writes
+  // nothing.
   const timer = setInterval(() => {
     if (view === null || !container.isConnected || !isPanelShown(container)) return;
-    for (const entry of drawn.values()) entry.signature = null;
     schedule();
   }, TIME_REFRESH_MS);
 
@@ -868,17 +968,15 @@ export function createGraph({ container, where, handlers, expandAll = false, now
       if (rowHeight !== baseHeight) laidOut = null;
       baseHeight = rowHeight;
       relayout(true);
-      container.hidden = view === null;
+      if (container.hidden !== (view === null)) container.hidden = view === null;
       const headMoved = view !== null && lastHead !== null && view.headId !== lastHead;
       if (headMoved && detailsKey !== null && !(layout.rows[indexOf.get(detailsKey)]?.stepIds.includes(view.headId) ?? false)) {
         const keep = detailsElement?.contains(ownerDocument.activeElement) ?? false;
         if (!keep) closeDetailsNow();
       }
-      draw();
-      if (view !== null && (lastHead === null || headMoved) && layout.headRow !== -1) {
-        scrollToIndex(layout.headRow);
-        draw();
-      }
+      // A step not drawn by the person here brings the step shown into view.
+      const revealHead = view !== null && (lastHead === null || headMoved) && layout.headRow !== -1;
+      draw({ reveal: revealHead ? { index: layout.headRow, block: 'nearest' } : null });
       lastHead = view?.headId ?? null;
       return layout;
     },
@@ -914,16 +1012,6 @@ export function createGraph({ container, where, handlers, expandAll = false, now
       const row = layout.rows[indexOf.get(key)];
       if (row !== undefined && row.expanded !== null) setExpanded(row, !row.expanded);
     },
-    /** Give the keyboard focus to the row `key`. */
-    focusRow(key) {
-      if (indexOf.has(key)) focusIndex(indexOf.get(key));
-    },
-    clearSelection() {
-      anchorKey = focusKey;
-      draw();
-    },
-    closeDetails: () => closeDetails(false),
-    get detailsKey() { return detailsKey; },
     focus() {
       const key = focusKey ?? currentKey();
       if (key !== null && indexOf.has(key)) focusIndex(indexOf.get(key));

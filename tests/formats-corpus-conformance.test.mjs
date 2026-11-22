@@ -7,7 +7,8 @@
  * `mudata.read`): the format found, the cells and their names, the obs
  * columns, the embeddings and graphs, every value of the default feature
  * space and of each modality (NaN where a modality did not measure a cell),
- * and the refusal a file Cellucid does not show must give.
+ * an empty obsm where the file holds no embedding, and the refusal a file
+ * Cellucid does not show must give.
  *
  * Files are read as a local file and as a remote one (HTTP ranges); MuData
  * Zarr stores as a `.zarr.zip` and as a picked folder; Cell Ranger `outs/`
@@ -21,9 +22,12 @@ import test from 'node:test';
 
 import { openDatasetStore } from '../assets/js/data/anndata/open.js';
 import { AnnDataReader } from '../assets/js/data/anndata/reader.js';
+import { embeddingHintOf } from '../assets/js/data/anndata/views/refusal.js';
 import { createByteReader } from '../assets/js/formats/io/byte-reader.js';
 import { blobByteSource, bytesByteSource } from '../assets/js/formats/io/byte-source.js';
 import { openZipArchive } from '../assets/js/formats/zip/index.js';
+import { graphOnCells } from './helpers/graph-on-cells.mjs';
+import { matrixRows } from './helpers/matrix-rows.mjs';
 
 const FORMATS = ['loom', 'tenx', 'mudata'];
 const CACHE_BYTES = 64 * 1024 * 1024;
@@ -142,7 +146,7 @@ async function readDense(reader, element, nObs, nVars) {
 /** Rows and a cell subset agree with the columns (NaN where not measured, absent from rows). */
 async function checkAccessPaths(reader, element, dense, nObs, nVars, where) {
   const cells = Array.from({ length: nObs }, (_, cell) => cell);
-  const rows = await reader.getMatrixRows(element, cells);
+  const rows = await matrixRows(reader, element, cells);
   rows.forEach((row, cell) => {
     const expected = Array.from(dense.subarray(cell * nVars, (cell + 1) * nVars));
     if (expected.every(Number.isNaN)) {
@@ -198,8 +202,7 @@ async function checkOpened(opened, expected, where) {
       assertNumbers(read, values, x => (read instanceof Float32Array ? Math.fround(x) : x), `${where}: obsm['${key}']`);
     }
     for (const [key, graph] of Object.entries(expected.obsp)) {
-      const read = await reader.getConnectivities(key);
-      assert.equal(read.format, 'csr', `${where}: obsp['${key}'] by row`);
+      const read = await graphOnCells(reader, key);
       assert.deepEqual(Array.from(read.indptr), graph.indptr, `${where}: obsp['${key}'] indptr`);
       assert.deepEqual(Array.from(read.indices), graph.indices, `${where}: obsp['${key}'] indices`);
       assertNumbers(read.data, graph.data, x => x, `${where}: obsp['${key}'] data`);
@@ -273,20 +276,46 @@ test('the corpus covers every format version the views read', () => {
   }
 });
 
-test('a 10x refusal advises what can be done from where the file was opened', async () => {
+test('a 10x file is advised by where it was opened: a matrix with no embedding opens, a molecule table is refused', async () => {
   // A file on this computer is beside its outs/ folder; a link opens one
   // file and never a folder, so the folder is downloaded and opened here.
   const index = JSON.parse(readFileSync(new URL('./fixtures/tenx/index.json', import.meta.url), 'utf8'));
-  const refused = index.fixtures.filter(fixture => fixture.refusal === 'molecule-table' || fixture.refusal === 'no-embedding');
-  assert.ok(refused.some(fixture => fixture.refusal === 'no-embedding'), 'the corpus holds a matrix with no embedding');
-  for (const fixture of refused) {
+  const files = index.fixtures.filter(fixture => fixture.layout === 'file');
+  const bare = [];
+  for (const fixture of files) {
+    const expected = await expectedOf('tenx', fixture.expected);
     const [{ source }] = await sourcesOf('tenx', fixture);
-    const here = await openDatasetStore({ source, fromLink: false }, { decodedChunkCacheBytes: CACHE_BYTES }).then(() => null, error => error);
-    const linked = await openDatasetStore({ source, fromLink: true }, { decodedChunkCacheBytes: CACHE_BYTES }).then(() => null, error => error);
-    assert.equal(here?.details?.reason, fixture.refusal, `${fixture.path}: refused from this computer`);
-    assert.equal(linked?.details?.reason, fixture.refusal, `${fixture.path}: refused from a link`);
-    assert.doesNotMatch(here.message, /download/, `${fixture.path}: nothing to download from this computer`);
-    assert.match(linked.message, /download the whole outs\/ folder and open it from this computer \(Open… › Folder…\)/, `${fixture.path}: ${linked.message}`);
-    assert.doesNotMatch(linked.message, /open the whole outs\/ folder \(Open… › Folder…\)|or the whole outs\/ folder\./, `${fixture.path}: no folder opened from a link`);
+    const from = fromLink => openDatasetStore({ source, fromLink }, { decodedChunkCacheBytes: CACHE_BYTES });
+    if (fixture.refusal !== null) {
+      const here = await from(false).then(() => null, error => error);
+      const linked = await from(true).then(() => null, error => error);
+      assert.equal(here?.details?.reason, fixture.refusal, `${fixture.path}: refused from this computer`);
+      assert.equal(linked?.details?.reason, fixture.refusal, `${fixture.path}: refused from a link`);
+      assert.notEqual(here.message, linked.message, `${fixture.path}: the way on depends on where it was opened`);
+      continue;
+    }
+    if (Object.keys(expected.obsm).length > 0) continue;
+    bare.push(fixture.path);
+    const hints = [];
+    for (const fromLink of [false, true]) {
+      const opened = await from(fromLink);
+      try {
+        const reader = new AnnDataReader();
+        await reader.open(opened.root, { format: opened.readerFormat, name: opened.name, decodedChunkBytes: CACHE_BYTES, link: opened.link });
+        assert.equal(reader.nObs, expected.nObs, `${fixture.path}: every cell opens`);
+        assert.deepEqual((await reader.probeMapping()).obsm, [], `${fixture.path}: with nothing to draw`);
+        reader.close();
+      } finally {
+        opened.root.close?.();
+      }
+      hints.push(embeddingHintOf({ format: opened.format, fromLink }));
+    }
+    assert.ok(hints.every(hint => typeof hint === 'string' && hint.length > 0), `${fixture.path}: says where its embedding is`);
+    assert.notEqual(hints[0], hints[1], `${fixture.path}: from a link, the folder is downloaded first`);
   }
+  assert.ok(bare.length > 0, 'the corpus holds a matrix with no embedding');
+  // The outs/ folder it came from holds the projections the file lacks; one
+  // run without them says so, and an input of any other kind knows nothing.
+  assert.notEqual(embeddingHintOf({ format: 'tenx-outs' }), null);
+  assert.equal(embeddingHintOf({ format: 'h5ad' }), null);
 });

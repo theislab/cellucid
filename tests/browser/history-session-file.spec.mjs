@@ -16,6 +16,7 @@ import { sessionManifest, shownDomainValue, withStatePartThisVersionLacks } from
 import { clickSaveSession, clickLoadSession } from './helpers/session-buttons.mjs';
 import { createDrag, dragAndDrop } from './helpers/dataset-drop.mjs';
 import { SAMPLE_CATALOG, START, TRAJECTORY } from './helpers/dataset-loading.mjs';
+import { waitForHistory } from './helpers/state-history.mjs';
 
 const DATASET_URL = `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=history-session-file-ci`;
 const RESTORED = 'Session fully restored.';
@@ -35,7 +36,7 @@ async function openDataset(page) {
   await openCollapsedPanels(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
   // The dataset's history begins once its starting view is applied.
-  await expect.poll(() => page.evaluate(() => window._cellucidHistories.current()?.active != null)).toBe(true);
+  await waitForHistory(page);
 }
 
 /** The step labels of the tracker shown, root first, and its head. */
@@ -118,7 +119,7 @@ test('a session file dropped on the page loads as Load… does: its dataset open
   await page.goto(sample(START.id), { waitUntil: 'domcontentloaded' });
   await dismissWelcome(page);
   await expect(page.locator('#dataset-name')).toHaveText(START.name, { timeout: 60_000 });
-  await expect.poll(() => page.evaluate(() => window._cellucidHistories.current()?.active != null)).toBe(true);
+  await waitForHistory(page);
   await page.evaluate(async () => {
     const { getActions } = await import('/assets/js/app/actions/index.js');
     await getActions().dispatch('highlight.page.create', { name: 'From a colleague' });
@@ -149,6 +150,10 @@ test('a format-3 session file is refused naming its version, and nothing changes
   await expect.poll(() => messages(page)).toContainEqual(expect.stringMatching(
     /^This session was saved by an earlier version of Cellucid \(session format 3\), which this version no longer reads/,
   ));
+  // Said once: the load's own progress said it, and the session controls, which log every failed load, do not
+  // say it again.
+  await expect.poll(() => errors.some(line => line.includes('Failed to load state'))).toBe(true);
+  expect((await messages(page)).filter(message => message.includes('session format 3'))).toHaveLength(1);
   expect(await shownSteps(page)).toEqual(before);
   expect(errors.filter(line => !line.includes('session format 3'))).toEqual([]);
 });

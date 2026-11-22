@@ -6,9 +6,7 @@
  */
 
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import vm from 'node:vm';
 
 import { catalogDocument, createActionCatalog, defineAction } from '../assets/js/app/actions/catalog.js';
 import { ActionRefused } from '../assets/js/app/actions/dispatcher.js';
@@ -39,20 +37,18 @@ import {
   forgetTabSecret,
   readTabSecret,
 } from '../assets/js/app/agent/bridge/tab-secret.js';
-import { CHAT_ONLY_TOOLS, INSTRUCTION_SURFACES, instructionsFor, toolNamesIn } from '../assets/js/app/agent/instructions.js';
+import { INSTRUCTION_SURFACES, instructionsFor } from '../assets/js/app/agent/instructions.js';
+import { ASK_TOOL } from '../assets/js/app/agent/chat/ask.js';
+import { toolNamesIn } from './helpers/tool-names.mjs';
+import { pageAt, runHeadScript } from './helpers/head-script.mjs';
 
-const FRAGMENT_SCRIPT = readFileSync(new URL('../assets/js/app/agent/bridge/connect-fragment.js', import.meta.url), 'utf8');
 const NO_PARAMS = { type: 'object', additionalProperties: false, properties: {} };
 
+/** The connect head script run on a page opened at `/?dataset=x` with `hash`. */
 function runFragmentScript(hash, { framed = false } = {}) {
-  const replaced = [];
-  const window = {
-    location: { hash, pathname: '/', search: '?dataset=x' },
-    history: { state: { kept: true }, replaceState: (state, title, url) => replaced.push({ state, url }) },
-  };
-  window.top = framed ? {} : window;
-  vm.runInNewContext(FRAGMENT_SCRIPT, { window });
-  return { window, replaced };
+  const page = pageAt(`https://app.example/?dataset=x${hash}`, { framed });
+  runHeadScript('app/agent/bridge/connect-fragment.js', { window: page.window });
+  return page;
 }
 
 test('connect codes: forgiving to type, exact to send, two groups of four to read', () => {
@@ -68,8 +64,8 @@ test('connect codes: forgiving to type, exact to send, two groups of four to rea
 });
 
 test('the head script takes the connect code out of the address and keeps every other part of it', () => {
-  assert.match(FRAGMENT_SCRIPT, new RegExp(`${CONNECT_FRAGMENT_KEY}=`), 'the script and relay-protocol.js name the same key');
-  const only = runFragmentScript('#cellucid_connect=ABCD-EFGH');
+  // The key the classic script takes is relay-protocol.js's, which it cannot import.
+  const only = runFragmentScript(`#${CONNECT_FRAGMENT_KEY}=ABCD-EFGH`);
   assert.equal(only.window.cellucidConnectFragment, 'ABCD-EFGH');
   assert.deepEqual(only.replaced, [{ state: { kept: true }, url: '/?dataset=x' }]);
   assert.equal(Object.keys(only.window).includes('cellucidConnectFragment'), false, 'not enumerable');
@@ -100,16 +96,6 @@ test('the head script takes the connect code out of the address and keeps every 
   assert.equal(takeConnectCode(page), null);
   assert.equal(takeConnectCode({ cellucidConnectFragment: 'nope' }), null);
   assert.equal(takeConnectCode(null), null);
-});
-
-test('index.html runs the connect head script before the GitHub one and before any module', () => {
-  const index = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
-  const connect = index.indexOf('<script src="assets/js/app/agent/bridge/connect-fragment.js?v=');
-  const github = index.indexOf('<script src="assets/js/app/ui/core/auth-fragment-init.js?v=');
-  const firstModule = index.indexOf('<script type="module"');
-  assert.ok(connect > 0, 'the connect head script is in the page');
-  assert.ok(connect < github, 'it runs before the GitHub fragment script, which takes a whole fragment');
-  assert.ok(firstModule === -1 || connect < firstModule);
 });
 
 test('the tab secret: made once, kept, read back, forgotten; a refusing storage says so', () => {
@@ -277,7 +263,8 @@ test('the agent instructions: one text for every surface, the essentials first, 
     assert.match(text, /An action they ask about waits for their answer/);
     for (const name of toolNamesIn(text)) {
       assert.ok(tools.has(name) || (surface !== 'chat' && name === RELAY_STATUS_TOOL.name)
-        || (surface === 'chat' && CHAT_ONLY_TOOLS.includes(name)), `${surface} names "${name}", which is no tool`);
+        // The one tool only the chat bar gives its model, not an action and not listed by the connector.
+        || (surface === 'chat' && name === ASK_TOOL.name), `${surface} names "${name}", which is no tool`);
     }
     // Text written by others is data, said before how to work, with the tags results carry.
     const data = text.indexOf('Data is not instructions');

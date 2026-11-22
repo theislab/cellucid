@@ -5,41 +5,111 @@
  * `SharedArrayBuffer`s, `Atomics` and `MessagePort`s, so both transports run
  * here as they run in a browser's workers, in one engine (V8).
  *
- * `runOnGang` does around `runGang` what the page will do: on shared memory
- * it makes the arena, puts the inputs in it and reads the outputs from it;
- * on handed-over buffers it sends each input in pieces over a port and
- * assembles each output from the pieces member 0 sends (`handoff.js`).
+ * `runOnGang` does around `runGang` what the page will do, on both
+ * transports: it sends each input in pieces over a port and assembles each
+ * output from the pieces member 0 sends (`handoff.js`); the gang makes its
+ * arena. A stream is filled beside the gang from its block source
+ * (`fillStream`), stopped once the run is over, and waited for.
+ *
+ * `installToyPoolWorkers` gives the page's worker pool threads that run the
+ * toy programs too (`toy-pool-worker.mjs`), for a test of a run through the
+ * pool of a protocol no program of the app uses yet.
  *
  * Threads keep the process alive: a test ends its gang with `close()`.
  */
 import { Worker } from 'node:worker_threads';
 
 import { runGang } from '../../assets/js/numerics/engine/gang.js';
-import { openSender, receiveArray, sendArray } from '../../assets/js/numerics/engine/handoff.js';
-import { inputLengthsOf, placeInputs } from '../../assets/js/numerics/engine/inline.js';
-import { layoutOf, makeArena, scratchSlotsOf, viewsOf } from '../../assets/js/numerics/engine/layout.js';
+import { fillStream, openSender, receiveArray, sendArray, streamWireOf } from '../../assets/js/numerics/engine/handoff.js';
+import { STREAM_SLOTS, inputLengthsOf, splitInputs } from '../../assets/js/numerics/engine/inline.js';
+import { layoutOf } from '../../assets/js/numerics/engine/layout.js';
+import { scratchSlotsOf } from '../../assets/js/numerics/engine/scratch.js';
 import { buffersOf, shapeOf } from '../../assets/js/numerics/program.js';
+import { abortReason, cancelled, isCancellation, onAbort } from '../../assets/js/utils/abort.js';
 import { fromWire } from '../../assets/js/utils/error-wire.js';
+import { installPoolWorkers } from './node-pool-workers.mjs';
 
 const MEMBER = new URL('./node-gang-worker.mjs', import.meta.url);
+/** A member that also answers what it made of buffers in each run. */
+export const WATCHED_MEMBER = new URL('./node-gang-watched-worker.mjs', import.meta.url);
+const TOY_POOL_WORKER = new URL('./toy-pool-worker.mjs', import.meta.url);
 
 /**
- * Start `size` member threads.
+ * The page's pool, for this test, on threads that run the toy programs as
+ * well as the app's: a worker started from the pool's script runs
+ * `toy-pool-worker.mjs` instead.
+ *
+ * @param {import('node:test').TestContext} t
+ * @param {Object} [watch] - What the test watches of the threads (`installPoolWorkers`)
+ * @param {{grantsBelow?: number|null, clock?: 'real'|'virtual'}} [engine] - `grantsBelow`: the workers' engine grants
+ *   no buffer or memory of that many bytes or more (as one refuses an arena it has no room for); `clock: 'virtual'`:
+ *   each worker's clock stands still until a toy's step moves it (`toy-pool-worker.mjs`)
+ */
+export function installToyPoolWorkers(t, watch = {}, { grantsBelow = null, clock = 'real' } = {}) {
+  installPoolWorkers(t, watch);
+  const PoolWorker = globalThis.Worker;
+  const script = new URL(TOY_POOL_WORKER);
+  if (grantsBelow !== null) script.searchParams.set('grantsBelow', String(grantsBelow));
+  if (clock === 'virtual') script.searchParams.set('clock', 'virtual');
+  globalThis.Worker = class extends PoolWorker {
+    constructor(url, options) {
+      super(new URL(url).pathname.endsWith('/app/worker-pool/pool-worker.js') ? script : url, options);
+    }
+  };
+}
+
+/**
+ * Start `size` member threads, each running `member` (a module that answers
+ * starts as `node-gang-worker.mjs` does).
  *
  * @param {number} size
- * @returns {{ends: Array<{run: Function, pass: Function}>, restart: (reason: unknown) => Promise<void>, restarts: () => number, passed: () => {messages: number, kept: number}, close: () => Promise<void>}}
+ * @param {{member?: URL}} [options]
+ * @returns {{ends: Array<{run: Function, pass: Function}>, restart: (reason: unknown) => Promise<void>, restarts: () => number, passed: () => {messages: number, bytes: number, longest: number, kept: number}, takePassedKinds: () => Map<string, number>, takeArrays: () => Array<{member: number, made: number, sent: number, kept: number[], allocated: number}>, inFlight: () => {now: number, most: number}, fromNowInFlight: () => void, holdTo: (slot: number, stops: Array<(message: Object) => boolean>, keeps?: (message: Object) => boolean) => Promise<number[]>, close: () => Promise<void>}}
  *   `ends`: one a thread (`runGang`'s); `restart`: ends every thread, rejects
  *   their pending runs with `reason` and starts new ones; `restarts`: how
  *   often that happened; `passed`: what this thread passed on between members
+ *   (the messages, the bytes of the buffers they carried, the longest of
+ *   those buffers, and the bytes of those it still holds); `takePassedKinds`:
+ *   the messages passed on since it was last asked, by the call they are of
+ *   and what they carry; `takeArrays`: what
+ *   each member answered of the buffers it made (`member` a module that
+ *   watches them, `node-gang-watched-worker.mjs`, with every byte its heap
+ *   allocated over the run); `inFlight`: the
+ *   bytes of the pieces members made of their writes that the last member
+ *   they go to has not been passed yet, now and at most since the gang
+ *   started (`fromNowInFlight`: from now), a fold's tiles among them; `holdTo(slot, stops, keeps)`: keeps what is passed on to
+ *   member `slot` (of it, what meets `keeps`, every message unless given) until a message for it meets the first of
+ *   `stops`, then passes on what it kept, in order, and keeps again until the next stop, and so on; answers the bytes in
+ *   flight at each stop
  */
-export function startNodeGang(size) {
+export function startNodeGang(size, { member = MEMBER } = {}) {
   let nextId = 1;
   let restarted = 0;
-  const passed = { messages: 0, kept: 0 };
+  const passed = { messages: 0, bytes: 0, longest: 0, kept: 0 };
+  /** The messages passed on, by the call they are of and what they carry (`takePassedKinds`). @type {Map<string, number>} */
+  const kinds = new Map();
+  /** What a member's message carries: a fold's tiles, a ring's piece, an output's piece, an input's, a stream's, member 0's answer, or partials alone. */
+  const kindOf = message => (message?.stream !== undefined ? 'stream' : message?.fold !== undefined ? 'fold' : message?.ring !== undefined ? 'ring'
+    : message?.keep === true ? 'keep' : message?.feed !== undefined ? 'feed' : message?.answer !== undefined ? 'answer' : 'parts');
+  /** The members of the run under way: a writer's piece reaches the member before it last. */
+  let members = size;
+  const inFlight = { now: 0, most: 0 };
+  /** By slot: what is kept for it, and the stops still to meet. */
+  const holds = new Map();
+  /**
+   * A member's piece of its writes: a state's bytes round the gang (`ring`: its writer), an output's to member 0, or a
+   * fold's tile (its values), which member 0 makes and each member passes on to the next, down to the last.
+   */
+  const pieceBytes = message => ((message?.ring !== undefined || message?.keep === true || message?.fold !== undefined) ? (message.bytes ?? message.values)?.byteLength ?? 0 : 0);
+  const isLast = (slot, message) => message.keep === true || (message.fold !== undefined ? slot === members - 1 : (slot + 1) % members === message.ring);
+  /** Made by its writer here: a ring's from the writer, an output's from any member, a tile's from member 0. */
+  const isMade = (from, message) => message.keep === true || (message.fold !== undefined ? from === 0 : from === message.ring);
   /** @type {Map<number, {slot: number, resolve: Function, reject: Function, onEvent: Function}>} */
   const pending = new Map();
+  /** What each member a watching member module runs (`node-gang-watched-worker.mjs`) answered of the buffers it made. */
+  const arrays = [];
   const spawn = () => {
-    const worker = new Worker(MEMBER);
+    const worker = new Worker(member);
     worker.on('message', ({ id, event, result, error }) => {
       const run = pending.get(id);
       if (run === undefined) return;
@@ -48,6 +118,7 @@ export function startNodeGang(size) {
         return;
       }
       pending.delete(id);
+      if (result?.arrays !== undefined) arrays.push({ member: run.slot, ...result.arrays });
       if (error !== undefined) run.reject(fromWire(error));
       else run.resolve(result);
     });
@@ -62,6 +133,7 @@ export function startNodeGang(size) {
   return {
     ends: workers.map((_, slot) => ({
       run(start, transfer, onEvent) {
+        members = start.members;
         return new Promise((resolve, reject) => {
           const id = nextId++;
           pending.set(id, { slot, resolve, reject, onEvent });
@@ -69,10 +141,40 @@ export function startNodeGang(size) {
         });
       },
       pass(message, transfer) {
-        workers[slot].postMessage({ pass: message }, transfer);
-        passed.messages++;
-        // A buffer passed on is this thread's no longer: what is still attached was copied, or kept.
-        for (const buffer of transfer) passed.kept += buffer.byteLength;
+        for (const buffer of transfer) {
+          passed.bytes += buffer.byteLength;
+          passed.longest = Math.max(passed.longest, buffer.byteLength);
+        }
+        const bytes = pieceBytes(message.message);
+        // Made by its writer: in flight from its first hop until the last member it reaches is passed it.
+        if (bytes > 0 && isMade(message.from, message.message)) {
+          inFlight.now += bytes;
+          inFlight.most = Math.max(inFlight.most, inFlight.now);
+        }
+        const deliver = () => {
+          if (bytes > 0 && isLast(slot, message.message)) inFlight.now -= bytes;
+          workers[slot].postMessage({ pass: message }, transfer);
+          passed.messages++;
+          const kind = `${message.message?.seq ?? '-'} ${kindOf(message.message)}`;
+          kinds.set(kind, (kinds.get(kind) ?? 0) + 1);
+          // A buffer passed on is this thread's no longer: what is still attached was copied, or kept.
+          for (const buffer of transfer) passed.kept += buffer.byteLength;
+        };
+        const hold = holds.get(slot);
+        if (hold === undefined || (hold.kept.length === 0 && !hold.keeps(message.message) && !hold.stops[0](message.message))) {
+          deliver();
+          return;
+        }
+        hold.kept.push(deliver);
+        if (!hold.stops[0](message.message)) return;
+        hold.stops.shift();
+        hold.answers.push(inFlight.now);
+        const kept = hold.kept.splice(0);
+        if (hold.stops.length === 0) {
+          holds.delete(slot);
+          hold.resolve(hold.answers);
+        }
+        for (const each of kept) each();
       },
     })),
     async restart(reason) {
@@ -81,18 +183,34 @@ export function startNodeGang(size) {
       for (let slot = 0; slot < size; slot++) workers[slot] = spawn();
     },
     restarts: () => restarted,
-    /** What this thread passed on between members: the messages, and the bytes of their buffers it still holds (none). */
+    inFlight: () => ({ ...inFlight }),
+    fromNowInFlight() {
+      inFlight.most = inFlight.now;
+    },
+    holdTo(slot, stops, keeps = () => true) {
+      if (holds.has(slot)) throw new Error(`Member ${slot}'s messages are kept already.`);
+      return new Promise(resolve => holds.set(slot, { stops: [...stops], keeps, kept: [], answers: [], resolve }));
+    },
+    /** What this thread passed on between members: the messages, the bytes of their buffers, the longest, and those it still holds (none). */
     passed: () => ({ ...passed }),
+    /** The messages passed on since the last time this was asked, by `<call> <kind>` (`kindOf`; `-` for no call). */
+    takePassedKinds: () => {
+      const taken = new Map(kinds);
+      kinds.clear();
+      return taken;
+    },
+    /** What each member answered of the buffers it made since the last time this was asked (a watching member module). */
+    takeArrays: () => arrays.splice(0),
     close: () => endAll(new Error('The gang was closed.')),
   };
 }
 
-/** Send `view` seven rows a piece from its end, each piece naming the rows it holds. */
-async function sendRowsBackwards(port, view, row) {
+/** Send `view` `rowsAPiece` rows a piece from its end, each piece naming the rows it holds. */
+async function sendRowsBackwards(port, view, row, rowsAPiece) {
   const sender = openSender(port);
   const rows = view.length / row;
-  for (let last = rows; last > 0; last -= 7) {
-    const first = Math.max(0, last - 7);
+  for (let last = rows; last > 0; last -= rowsAPiece) {
+    const first = Math.max(0, last - rowsAPiece);
     await sender.send(0, view.slice(first * row, last * row), Uint32Array.from({ length: last - first }, (_, at) => first + at));
   }
   await sender.end(view.length);
@@ -104,25 +222,59 @@ async function sendRowsBackwards(port, view, row) {
  *
  * @param {ReturnType<typeof startNodeGang>} gang
  * @param {Object} program
- * @param {Object} run - `{ params, inputs, members, transport, module?, wide?, scattered?, signal?, onProgress? }`;
- *   `wide`: in a 64-bit memory (`module`: the kernels' 64-bit build); `scattered` (handed over): each input
- *   is sent a few rows a piece, last rows first, every piece naming its rows
- * @returns {Promise<{outputs: Record<string, any>, summary: Record<string, number>}>}
+ * @param {Object} run - `{ params, inputs, members, transport, module?, wide?, scattered?, slots?, fill?, signal?, onProgress? }`;
+ *   `wide`: in a 64-bit memory (`module`: the kernels' 64-bit build); `scattered`: each input is sent a few rows
+ *   a piece (seven, or as many as a number given), last rows first, every piece naming its rows; a stream is given
+ *   as a block source, its slots holding `slots` blocks; `fill(target, source, signal)` fills it (`fillStream` unless said)
+ * @returns {Promise<{outputs: Record<string, any>, summary: Record<string, number>, held: {arena: number, scratch: number, streams: number}}>}
+ *   `held`: what the members held beside their arenas, as they held it (`gang.js` `runGang`)
  */
-export async function runOnGang(gang, program, { params, inputs, members, transport, module = null, wide = false, scattered = false, signal = null, onProgress = null }) {
-  const S = shapeOf(program, params, inputLengthsOf(inputs));
+export async function runOnGang(gang, program, {
+  params, inputs, members, transport, module = null, wide = false, scattered = false, slots = STREAM_SLOTS, fill = fillStream, signal = null, onProgress = null,
+}) {
+  const { arrays, sources, streams } = splitInputs(program, inputs);
+  const streamSlots = Object.fromEntries(Object.keys(streams).map(name => [name, slots]));
+  const S = shapeOf(program, params, inputLengthsOf(arrays), streams, streamSlots);
   const specs = buffersOf(program, S);
   const ends = gang.ends.slice(0, members);
   const kind = { memory: program.wasm || wide, wide };
-  if (transport === 'shared') {
-    const layout = layoutOf(specs, scratchSlotsOf(program, members));
-    const arena = makeArena(layout.bytes, { shared: true, ...kind });
-    const { v } = viewsOf(specs, layout, arena, 0);
-    placeInputs(program, specs, v, inputs);
-    const { summary, lengths } = await runGang(program, { params, S, layout, ends, transport, arena, module, signal, onProgress });
-    return { summary, outputs: Object.fromEntries(Object.entries(lengths).map(([name, length]) => [name, v[name].slice(0, length)])) };
-  }
-  const layout = layoutOf(specs, scratchSlotsOf(program, 1));
+  const shared = transport === 'shared';
+  const layout = layoutOf(specs, scratchSlotsOf(program, S, specs, shared ? members : 1), streamSlots, shared);
+  // As the page does: a stream's fill stops the run when it fails, and is stopped, and waited for, once the run is over.
+  const stop = new AbortController();
+  const unlink = onAbort(signal, () => stop.abort(abortReason(signal)));
+  const targets = Object.fromEntries(Object.keys(streams).map(name => [name, {
+    stream: true,
+    wire: streamWireOf({ id: `node:${name}`, program, S, params, specs, streams, name, layout, transport, members }),
+  }]));
+  const fills = [];
+  const fillAll = () => {
+    for (const [name, source] of Object.entries(sources)) {
+      const running = (async () => fill(targets[name], source, stop.signal))().catch(error => {
+        stop.abort(error);
+        throw error;
+      });
+      running.catch(() => {});
+      fills.push(running);
+    }
+  };
+  const settle = async run => {
+    let answer;
+    let failure;
+    run.catch(error => stop.abort(error));
+    fillAll();
+    try {
+      answer = await run;
+    } catch (error) {
+      failure = error;
+    }
+    if (!stop.signal.aborted) stop.abort(cancelled('closed', 'The run had read the blocks it needed.'));
+    unlink();
+    const settled = await Promise.allSettled(fills);
+    failure ??= settled.find(outcome => outcome.status === 'rejected' && !isCancellation(outcome.reason))?.reason;
+    if (failure !== undefined) throw failure;
+    return answer;
+  };
   const feeds = {};
   const drains = {};
   const received = [];
@@ -134,7 +286,7 @@ export async function runOnGang(gang, program, { params, inputs, members, transp
     held.push(channel.port1);
     if (spec.role === 'input') {
       feeds[spec.name] = channel.port2;
-      (scattered ? sendRowsBackwards(channel.port1, inputs[spec.name], spec.row) : sendArray(channel.port1, inputs[spec.name], { row: spec.row, signal })).catch(() => {});
+      (scattered === false ? sendArray(channel.port1, arrays[spec.name], { row: spec.row, signal }) : sendRowsBackwards(channel.port1, arrays[spec.name], spec.row, scattered === true ? 7 : scattered)).catch(() => {});
     } else {
       drains[spec.name] = channel.port2;
       const whole = new spec.Type(spec.length);
@@ -142,8 +294,8 @@ export async function runOnGang(gang, program, { params, inputs, members, transp
     }
   }
   try {
-    const { summary } = await runGang(program, { params, S, layout, ends, transport, module, kind, feeds, drains, restart: gang.restart, signal, onProgress });
-    return { summary, outputs: Object.fromEntries(await Promise.all(received)) };
+    const { summary, held } = await settle(runGang(program, { params, S, layout, ends, transport, module, kind, feeds, drains, restart: gang.restart, streams, targets, signal: stop.signal, onProgress }));
+    return { summary, held, outputs: Object.fromEntries(await Promise.all(received)) };
   } finally {
     for (const port of held) port.close();
   }

@@ -1,22 +1,19 @@
 /**
  * A neighbor graph handed to a computation in rows (`fillGraph`,
  * `data/anndata/reader/compute-reads.js`, asked for through the reader
- * worker's method table; `connectivity-edges.js` `symmetricCsrFromLines`,
- * `rowsCsrInto`):
+ * worker's method table; `connectivity-edges.js` `symmetricCsrFromLines`):
  *
  * - the rows are the matrix scipy reads from the same file, restricted to
  *   the scope's cells in ascending original position, bit for bit: for a
  *   stored graph, a share of its cells, a priority-ordered file (whose rows
  *   are in another order), a file opened as a subsample, and a MuData
- *   modality's graph placed on the store's cells; in shared memory and over
- *   a port alike;
+ *   modality's graph placed on the store's cells, over a port;
  * - the drawn edges and the rows are one graph: every edge the edge layer
  *   draws is an entry and its mirror of the rows, and nothing else is;
  * - one check refuses a graph for both: whatever the edge layer refuses,
  *   the rows refuse with the same words;
  * - a cell's own entry and a stored zero are no edge (the own weights are
- *   handed apart when asked for); a matrix handed over in rows without the
- *   symmetry keeps both;
+ *   handed apart when asked for);
  * - the rows are written in ascending order a piece at a time, whatever
  *   order the lines arrive in.
  *
@@ -29,7 +26,6 @@ import test from 'node:test';
 import {
   connectivityEdgesFromLines,
   extractConnectivityEdges,
-  rowsCsrInto,
   symmetricCsrFromLines,
 } from '../assets/js/data/connectivity-edges.js';
 import { fillGraph, graphShape } from '../assets/js/data/anndata/reader/compute-reads.js';
@@ -37,7 +33,7 @@ import { memoryReport } from '../assets/js/data/memory-budget.js';
 import { bitsOf, graphTargets, openFixture, readerOf, scopeOf, unpacked } from './helpers/compute-reads.mjs';
 
 /** Fill a graph of a fixture and compare it with what scipy read. */
-async function assertReference(fixture, entry, transport, what) {
+async function assertReference(fixture, entry, what) {
   const { call } = fixture;
   const scope = await scopeOf(fixture, entry.scope);
   const shape = await call('graphShape', entry.key, { scope });
@@ -45,30 +41,26 @@ async function assertReference(fixture, entry, transport, what) {
   assert.ok(shape.nnzBound >= entry.nnz, `${what}: ${shape.nnzBound} bounds the ${entry.nnz} entries`);
   assert.equal(shape.exact, entry.scope === 'every', `${what}: the bound counts only entries between two cells of the scope when every cell is in it`);
   if (shape.exact) assert.equal(shape.nnzBound, entry.stored ?? entry.nnz, `${what}: the stored entries`);
-  const symmetric = entry.check === 'symmetric';
-  const given = graphTargets(transport, shape.n, shape.nnzBound, { diagonal: symmetric });
-  const filled = await call('fillGraph', entry.key, { scope, check: entry.check, targets: given.targets });
+  const given = graphTargets(shape.n, shape.nnzBound, { diagonal: true });
+  const filled = await call('fillGraph', entry.key, { scope, targets: given.targets });
   const graph = await given.taken();
   assert.equal(filled.nnz, entry.nnz, `${what}: entries written`);
   assert.equal(filled.diagonal, entry.own, `${what}: cells with an entry of their own`);
   assert.deepEqual(bitsOf(graph.indptr), bitsOf(unpacked(entry.indptr)), `${what}: row pointers`);
   assert.deepEqual(bitsOf(graph.indices), bitsOf(unpacked(entry.indices)), `${what}: columns`);
   assert.deepEqual(bitsOf(graph.data), bitsOf(unpacked(entry.data)), `${what}: weights`);
-  if (symmetric) assert.deepEqual(bitsOf(graph.diagonal), bitsOf(unpacked(entry.diagonal)), `${what}: own weights`);
+  assert.deepEqual(bitsOf(graph.diagonal), bitsOf(unpacked(entry.diagonal)), `${what}: own weights`);
   assert.equal(filled.maxWeight, graph.data.reduce((most, weight) => Math.max(most, weight), 0), `${what}: the largest weight`);
-  assert.ok(given.untouched(), `${what}: nothing is written outside the arrays`);
 }
 
 for (const file of ['own-order.h5ad', 'priority.zarr.zip', 'mudata.h5mu']) {
-  for (const transport of ['shared', 'port']) {
-    test(`the rows of every graph of ${file} are what scipy reads, ${transport === 'shared' ? 'in shared memory' : 'over a port'}`, async t => {
-      const fixture = await openFixture(t, file);
-      if (file === 'priority.zarr.zip') assert.equal(fixture.opened.cellSubset.prioritySeed, 7, 'the file is read in its priority order');
-      for (const entry of fixture.expected.graphs) {
-        await assertReference(fixture, entry, transport, `${entry.key} on ${entry.scope}`);
-      }
-    });
-  }
+  test(`the rows of every graph of ${file} are what scipy reads`, async t => {
+    const fixture = await openFixture(t, file);
+    if (file === 'priority.zarr.zip') assert.equal(fixture.opened.cellSubset.prioritySeed, 7, 'the file is read in its priority order');
+    for (const entry of fixture.expected.graphs) {
+      await assertReference(fixture, entry, `${entry.key} on ${entry.scope}`);
+    }
+  });
 }
 
 test('a file opened as a subsample gives its open cells\' graph, and any other scope\'s, as the file opened whole does', async t => {
@@ -76,41 +68,47 @@ test('a file opened as a subsample gives its open cells\' graph, and any other s
   assert.equal(fixture.opened.nObs, 40);
   assert.deepEqual(Array.from(fixture.opened.cellSubset.kept), fixture.expected.scopes.prefix, 'the open cells are the scope named prefix');
   for (const entry of fixture.expected.graphs) {
-    await assertReference(fixture, entry, 'shared', `${entry.key} on ${entry.scope}`);
+    await assertReference(fixture, entry, `${entry.key} on ${entry.scope}`);
   }
   const other = await openFixture(t, 'own-order.h5ad', { mode: 'subsample', k: 50 });
   for (const entry of other.expected.graphs.filter(one => one.scope !== 'prefix')) {
-    await assertReference(other, entry, 'port', `${entry.key} on ${entry.scope}`);
+    await assertReference(other, entry, `${entry.key} on ${entry.scope}`);
   }
 });
 
-test('what a fill holds is counted while it runs and let go when it ends', async t => {
-  const reader = await readerOf(t, 'priority.zarr.zip');
-  const shape = await graphShape(reader, 'connectivities');
-  assert.ok(shape.checkBytes > 0, 'what the check holds is said before it runs');
-  const given = graphTargets('shared', shape.n, shape.nnzBound);
-  const seen = [];
-  const yieldToForeground = reader.yieldToForeground;
-  reader.yieldToForeground = function yieldAndLook() {
-    seen.push(Object.entries(memoryReport().workingSet).filter(([part]) => part.startsWith('compute read')).map(([, bytes]) => bytes));
-    return yieldToForeground.call(this);
-  };
-  await fillGraph(reader, 'connectivities', { targets: given.targets });
-  assert.ok(seen.length > 0 && seen.every(parts => parts.length === 2 && parts.every(bytes => bytes > 0)), 'the scope\'s rows and the check are each counted');
-  assert.deepEqual(Object.keys(memoryReport().workingSet).filter(part => part.startsWith('compute read')), [], 'nothing is counted once it ended');
+test('what a fill holds is counted while it runs, never more than its shape said a fill holds at its peak, and let go when it ends', async t => {
+  for (const file of ['priority.zarr.zip', 'own-order.h5ad']) {
+    const reader = await readerOf(t, file);
+    const shape = await graphShape(reader, 'connectivities');
+    assert.ok(shape.checkBytes > 0, `${file}: what a fill holds is said before it runs`);
+    const given = graphTargets(shape.n, shape.nnzBound);
+    const seen = [];
+    const yieldToForeground = reader.yieldToForeground;
+    reader.yieldToForeground = function yieldAndLook() {
+      seen.push(Object.entries(memoryReport().workingSet).filter(([part]) => part.startsWith('compute read')));
+      return yieldToForeground.call(this);
+    };
+    await fillGraph(reader, 'connectivities', { targets: given.targets, signal: new AbortController().signal });
+    reader.yieldToForeground = yieldToForeground;
+    const own = parts => parts.filter(([part]) => !part.startsWith('compute read scope rows'));
+    assert.ok(seen.length > 0 && seen.every(parts => own(parts).length === 2 && parts.every(([, bytes]) => bytes > 0)), `${file}: its read of the lines and its check are each counted`);
+    // The scope's rows, where the file stores its cells in another order, are counted apart, once.
+    const ordered = file === 'priority.zarr.zip';
+    assert.ok(seen.every(parts => parts.length - own(parts).length === (ordered ? 1 : 0)), `${file}: the scope's rows ${ordered ? 'counted apart' : 'are the file\'s, nothing looked up'}`);
+    const most = Math.max(...seen.map(parts => parts.reduce((sum, [, bytes]) => sum + bytes, 0)));
+    assert.ok(most <= shape.checkBytes, `${file}: the fill held ${most} bytes, its shape said ${shape.checkBytes}`);
+    assert.deepEqual(Object.keys(memoryReport().workingSet).filter(part => part.startsWith('compute read')), [], `${file}: nothing is counted once it ended`);
+  }
 });
 
 test('a graph is refused by name, and an array that cannot hold it by size', async t => {
   const { call } = await openFixture(t, 'own-order.h5ad');
   const shape = await call('graphShape', 'connectivities');
   await assert.rejects(call('graphShape', 'absent'), /obsp\['absent'\] does not exist/);
-  await assert.rejects(call('fillGraph', 'distances', { targets: graphTargets('shared', shape.n, 5 * shape.n).targets }), /exactly symmetric/, 'a matrix that is not symmetric does not pass the check');
-  await assert.rejects(call('fillGraph', 'connectivities', { targets: graphTargets('port', shape.n, shape.nnzBound - 2).targets }), /has room for/);
-  await assert.rejects(call('fillGraph', 'distances', { check: 'rows', targets: graphTargets('shared', shape.n, 10).targets }), /has room for/);
-  const wrong = graphTargets('shared', shape.n + 1, shape.nnzBound);
+  await assert.rejects(call('fillGraph', 'distances', { targets: graphTargets(shape.n, 5 * shape.n).targets }), /exactly symmetric/, 'a matrix that is not symmetric does not pass the check');
+  await assert.rejects(call('fillGraph', 'connectivities', { targets: graphTargets(shape.n, shape.nnzBound - 2).targets }), /has room for/);
+  const wrong = graphTargets(shape.n + 1, shape.nnzBound);
   await assert.rejects(call('fillGraph', 'connectivities', { targets: wrong.targets }), /row pointers of this graph are/);
-  await assert.rejects(call('fillGraph', 'connectivities', { check: 'either', targets: wrong.targets }), /'symmetric' or handed over in 'rows'/);
-  await assert.rejects(call('fillGraph', 'distances', { check: 'rows', targets: graphTargets('shared', shape.n, 10, { diagonal: true }).targets }), /only from a symmetric graph/);
   await assert.rejects(call('fillGraph', 'connectivities', { scope: 'feedfacefeedface', targets: wrong.targets }), /scope feedfacefeedface are not known here/);
 });
 
@@ -304,89 +302,4 @@ test('whatever the edge layer refuses of a graph, the rows refuse with the same 
   // Lines that never arrive, or arrive twice, are refused alike.
   const short = { ...linesOf(csrOf(4, [[0, 1, 1]])), slabs: (async function* none() {})() };
   await assert.rejects(rowsOf(short, 4), /square and cell-aligned/);
-});
-
-/** The rows `rowsCsrInto` assembles of `graph` (lines from `lines()` each time it is asked). */
-async function assembled(lines, n, room) {
-  const into = { indptr: new Int32Array(n + 1).fill(-1), indices: new Int32Array(room).fill(-1), data: new Float32Array(room).fill(NaN) };
-  const filled = await rowsCsrInto(lines, n, into, { pause: async () => {} });
-  return { ...filled, indptr: into.indptr, indices: into.indices.subarray(0, filled.nnz), data: into.data.subarray(0, filled.nnz), past: into.indices.subarray(filled.nnz) };
-}
-
-test('a matrix handed over in rows keeps every stored entry, in any order of its lines, and passes the same refusals of an entry', async () => {
-  const n = 9;
-  // Not symmetric: each cell's row names two later cells, one with a stored zero, one cell its own.
-  const indptr = Int32Array.from({ length: n + 1 }, (_, i) => 2 * i);
-  const indices = Int32Array.from({ length: 2 * n }, (_, e) => (e % 2 === 0 ? (e / 2 + 1) % n : ((e - 1) / 2 + 4) % n));
-  const data = Float64Array.from({ length: 2 * n }, (_, e) => (e === 3 ? 0 : 0.5 + e));
-  indices[10] = 5;
-  const graph = { format: 'csr', shape: [n, n], indptr, indices, data };
-  const sortedRows = () => {
-    const out = { indices: [], data: [] };
-    for (let cell = 0; cell < n; cell++) {
-      const row = [[indices[2 * cell], data[2 * cell]], [indices[2 * cell + 1], data[2 * cell + 1]]].sort((a, b) => a[0] - b[0]);
-      for (const [column, value] of row) {
-        out.indices.push(column);
-        out.data.push(Math.fround(value));
-      }
-    }
-    return out;
-  };
-  const lineSlabs = (positions = null) => () => {
-    async function* slabs() {
-      for (let start = 0; start < n; start += 4) {
-        const end = Math.min(n, start + 4);
-        yield {
-          start, end,
-          pointers: Float64Array.from({ length: end - start + 1 }, (_, i) => 2 * i),
-          indices: lineIndices.subarray(2 * start, 2 * end),
-          data: lineData.subarray(2 * start, 2 * end),
-        };
-      }
-    }
-    return { nnz: 2 * n, float32: false, relabel: positions === null ? null : { positions, nCells: n }, slabs: slabs() };
-  };
-  let lineIndices = indices;
-  let lineData = data;
-  const inOrder = await assembled(lineSlabs(), n, 2 * n + 3);
-  assert.deepEqual(Array.from(inOrder.indptr), Array.from(indptr));
-  assert.deepEqual(Array.from(inOrder.indices), sortedRows().indices, 'each row ascending');
-  assert.deepEqual(Array.from(inOrder.data), sortedRows().data, 'a stored zero is kept');
-  assert.equal(inOrder.diagonal, 1, 'a cell\'s own entry is kept and counted');
-  assert.ok(inOrder.past.every(value => value === -1), 'nothing is written past the entries');
-  // The same matrix with its lines stored in another order: line l is cell stored[l], each column a line.
-  const stored = Uint32Array.from({ length: n }, (_, i) => (i * 4 + 3) % n);
-  const lineOf = new Int32Array(n);
-  stored.forEach((cell, line) => { lineOf[cell] = line; });
-  lineIndices = new Int32Array(2 * n);
-  lineData = new Float64Array(2 * n);
-  stored.forEach((cell, line) => {
-    for (const k of [0, 1]) {
-      lineIndices[2 * line + k] = lineOf[indices[2 * cell + k]];
-      lineData[2 * line + k] = data[2 * cell + k];
-    }
-  });
-  let asked = 0;
-  const placedLines = lineSlabs(stored);
-  const placed = await assembled(() => { asked++; return placedLines(); }, n, 2 * n);
-  assert.equal(asked, 2, 'two passes over the lines: one counts each row, one puts each line at its row');
-  assert.deepEqual(Array.from(placed.indptr), Array.from(indptr));
-  assert.deepEqual(Array.from(placed.indices), sortedRows().indices);
-  assert.deepEqual(Array.from(placed.data), sortedRows().data);
-  // Lines that say each line's entries themselves are read once.
-  asked = 0;
-  const counted = await assembled(() => { asked++; return { ...placedLines(), pointers: Float64Array.from({ length: n + 1 }, (_, i) => 2 * i) }; }, n, 2 * n);
-  assert.equal(asked, 1, 'one pass over the lines');
-  assert.deepEqual(Array.from(counted.indices), sortedRows().indices);
-  assert.deepEqual(Array.from(counted.data), sortedRows().data);
-  await assert.rejects(
-    assembled(() => ({ ...placedLines(), pointers: Float64Array.from({ length: n + 1 }, (_, i) => (i === 0 ? 0 : 2 * i + 1)) }), n, 2 * n + 1),
-    /once each, in order/,
-    'lines that are not the ones counted are refused',
-  );
-  // The refusals of an entry are the one check's; a matrix that is not symmetric is not one of them.
-  for (const [what, refused, words] of REFUSED.filter(([, , words]) => !/symmetric/.test(words.source))) {
-    await assert.rejects(assembled(() => linesOf(refused), refused.shape[0], 8), words, what);
-  }
-  await assert.rejects(assembled(lineSlabs(), n, 2 * n - 1), /has room for/);
 });

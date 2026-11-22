@@ -8,8 +8,14 @@ import test from 'node:test';
 
 import { activityReporter, createAnnDataReaderHandler } from '../assets/js/data/anndata-reader-worker.js';
 import { AnnDataReader } from '../assets/js/data/anndata/reader.js';
+import { embeddingHintOf } from '../assets/js/data/anndata/views/refusal.js';
+import { openZipArchive } from '../assets/js/formats/zip/index.js';
+import { createByteReader } from '../assets/js/formats/io/byte-reader.js';
+import { bytesByteSource } from '../assets/js/formats/io/byte-source.js';
+import { clockTickMs } from '../assets/js/formats/io/link.js';
 
 import { until } from './helpers/until.mjs';
+import { settle, virtualTime } from './helpers/virtual-time.mjs';
 
 const FIXTURE = new URL('./browser/fixtures/current-ui-smoke.h5ad', import.meta.url);
 const bytes = new Uint8Array(readFileSync(FIXTURE));
@@ -42,12 +48,15 @@ function servingFixture() {
   return { fetch, requests };
 }
 
-/** A fetch serving the fixture over a link with `latency` ms round trips and `rate` bytes per ms. */
-function servingOverLink(latency, rate) {
+/**
+ * A fetch serving `file` over a link with `latency` ms round trips and
+ * `rate` bytes per ms, each answer waiting on the virtual clock `time`.
+ */
+function servingOverLink(time, file, latency, rate) {
   return async (url, { headers, signal }) => {
     const [, start, end] = /bytes=(\d+)-(\d+)/.exec(headers.Range);
-    const body = bytes.slice(Number(start), Number(end) + 1);
-    await new Promise(resolve => setTimeout(resolve, latency + body.length / rate));
+    const body = file.slice(Number(start), Number(end) + 1);
+    await time.sleep(latency + body.length / rate);
     if (signal?.aborted) throw signal.reason;
     return new Response(body, { status: 206 });
   };
@@ -65,8 +74,8 @@ test('a cell-major matrix is indexed by gene at open over a link as fast as a di
   const isIndex = event => event.event === 'activity' && event.kind === 'index';
   const indexStarted = events => events.some(isIndex);
   // What is not started by `prepareMatrix` is decided there, before it
-  // returns (`AnnDataReader.prepareMatrix`); a while after, it still is not.
-  const settle = () => new Promise(resolve => setTimeout(resolve, 20));
+  // returns (`AnnDataReader.prepareMatrix`); once the reader is idle, it
+  // still is not (`settle`).
 
   // A local cell-major (CSR) matrix: its index starts at once, on its own,
   // once the matrix's layout is read (whenever the file's reads answer): the
@@ -93,16 +102,32 @@ test('a cell-major matrix is indexed by gene at open over a link as fast as a di
   await denseCall('getMatrixColumn', 'X', 0);
   assert.ok(indexStarted(dense), 'its first gene starts its index');
 
+  // The same CSR file over a link, on a virtual clock. The worker measures
+  // its link with `performance.now()`, so that clock is the virtual one for
+  // the rest of this test; the realm's clock resolution is read from the
+  // real clock first (`clockTickMs`, once per realm).
+  clockTickMs();
+  const time = virtualTime();
+  t.mock.method(performance, 'now', time.now);
+  const overLink = async (latency, rate) => {
+    globalThis.fetch = servingOverLink(time, csr, latency, rate);
+    const events = [];
+    let posted;
+    const indexed = new Promise(resolve => { posted = resolve; });
+    const call = handlerWith(events, message => { if (isIndex(message)) posted(message); });
+    await call('open', { source: { file: { url: 'https://example.org/csr.h5ad', size: csr.length, name: 'csr.h5ad' } } });
+    await call('prepareMatrix', 'X');
+    return { events, indexed, call };
+  };
+  // As fast as a disk: a 1 ms round trip, 1 GB/s. Its index starts at open.
+  const fast = await overLink(1, 1_000_000);
+  await fast.indexed;
   // A slow link: a 20 ms round trip, 100 kB/s.
-  globalThis.fetch = servingOverLink(20, 100);
-  const slow = [];
-  const slowCall = handlerWith(slow);
-  await slowCall('open', { source: { file: { url: 'https://example.org/x.h5ad', size: bytes.length, name: 'x.h5ad' } } });
-  await slowCall('prepareMatrix', 'X');
+  const slow = await overLink(20, 100);
   await settle();
-  assert.ok(!indexStarted(slow), 'a file over a slow link does not');
-  await slowCall('getMatrixColumn', 'X', 0);
-  assert.ok(indexStarted(slow), 'its first gene starts it');
+  assert.ok(!indexStarted(slow.events), 'a CSR file over a slow link is not indexed at open');
+  await slow.call('getMatrixColumn', 'X', 0);
+  assert.ok(indexStarted(slow.events), 'its first gene starts its index');
 });
 
 test('a remote file reports its transfers, and every read operation reports its activity', async t => {
@@ -137,23 +162,28 @@ test('a remote file reports its transfers, and every read operation reports its 
   assert.ok(fetchedTotal > 0 && fetchedTotal <= bytes.length, 'operations account for what was fetched');
 });
 
-test('an activity\'s last change is posted even when nothing changes after it', async () => {
+test('an activity\'s last change is posted even when nothing changes after it', t => {
   // A whole R file from a fast host arrives within one reporting interval and
   // is then parsed: the bytes that arrived are shown, not the 0 B of the
-  // first report, until the pass ends.
+  // first report, until the pass ends. The reporter's interval runs on a
+  // fake clock: its timers and `performance.now()` move only when the test
+  // moves them, past the interval each time.
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  t.mock.method(performance, 'now', () => Date.now());
+  const pastTheInterval = () => t.mock.timers.tick(400);
   const posts = [];
   const activity = activityReporter(message => posts.push(message))({ kind: 'transcode', label: 'pancreas.rds' });
   activity.expect(9_816_256);
   for (let piece = 0; piece < 3; piece += 1) activity.fetched(3_272_085, 1);
   assert.equal(posts.length, 1, 'changes within the interval wait for it to end');
   assert.equal(posts[0].bytesFetched, 0);
-  await new Promise(resolve => setTimeout(resolve, 400));
+  pastTheInterval();
   assert.equal(posts.length, 2, 'the interval ends with one post of the latest state');
   assert.equal(posts[1].status, 'running');
   assert.equal(posts[1].bytesFetched, 9_816_255);
   activity.finish();
   assert.equal(posts.at(-1).status, 'done');
-  await new Promise(resolve => setTimeout(resolve, 400));
+  pastTheInterval();
   assert.equal(posts.at(-1).status, 'done', 'nothing is posted after the end');
 
   // An activity that ends within the interval posts its end only.
@@ -162,7 +192,7 @@ test('an activity\'s last change is posted even when nothing changes after it', 
   brief.expect(10);
   brief.fetched(10, 1);
   brief.finish();
-  await new Promise(resolve => setTimeout(resolve, 400));
+  pastTheInterval();
   assert.deepEqual(quick.map(post => post.status), ['running', 'done']);
 });
 
@@ -180,6 +210,34 @@ test('a file that is not HDF5, or is damaged, is explained', async () => {
     call('open', { source: { file: new File([], 'empty.h5ad') } }),
     error => /empty/.test(error.message)
   );
+});
+
+test('an opening answers where an embedding of its input is, from what was opened alone', async () => {
+  const archive = async name => openZipArchive(createByteReader(bytesByteSource(new Uint8Array(readFileSync(new URL(`./fixtures/${name}`, import.meta.url))), { name })));
+  const tenx = await archive('tenx/tenx.zip');
+  const h5 = new File([(await tenx.entry('v3-gex.h5').read()).slice()], 'v3-gex.h5');
+  const here = await handlerWith()('open', { source: { file: h5 }, fromLink: false });
+  const linked = await handlerWith()('open', { source: { file: h5 }, fromLink: true });
+  assert.equal(here.embeddingHint, embeddingHintOf({ format: 'tenx-h5', fromLink: false }));
+  assert.equal(linked.embeddingHint, embeddingHintOf({ format: 'tenx-h5', fromLink: true }));
+  assert.notEqual(here.embeddingHint, linked.embeddingHint, 'from a link, the folder is downloaded first');
+  // A MatrixMarket folder Cell Ranger wrote: by the matrix the folder was opened at.
+  const corpus = await archive('rds/corpus.zip');
+  const folderOf = async name => {
+    const files = new Map();
+    for (const entry of corpus.entries) {
+      if (entry.path.startsWith(`mtx/${name}/`) && !entry.path.endsWith('/')) {
+        files.set(`${name}/${entry.path.slice(`mtx/${name}/`.length)}`, new File([(await entry.read()).slice()], entry.path.split('/').at(-1)));
+      }
+    }
+    return { files, rootName: name };
+  };
+  const cellRanger = await handlerWith()('open', { source: await folderOf('cellranger3') });
+  assert.equal(cellRanger.embeddingHint, embeddingHintOf({ format: 'mtx', matrixPath: 'cellranger3/filtered_feature_bc_matrix/matrix.mtx.gz' }));
+  assert.notEqual(cellRanger.embeddingHint, null);
+  // Another folder's matrix, and an .h5ad: nothing is known.
+  assert.equal((await handlerWith()('open', { source: await folderOf('noembedding') })).embeddingHint, null);
+  assert.equal((await handlerWith()('open', { source: { file: new File([bytes], 'x.h5ad') } })).embeddingHint, null);
 });
 
 test('the Transfers log counts reads per file or catalog and closes only its own entry', async () => {
@@ -264,12 +322,36 @@ test('the read activity log keeps the open dataset\'s operations and describes t
   assert.deepEqual(log.totals(), { operations: 0, requests: 0, bytesFetched: 0, decodedBytes: 0 });
 });
 
-test('the store and the reader keep decoded chunks within the decoded-block residency budget', async () => {
-  const { residencyBudgetBytes } = await import('../assets/js/data/memory-budget.js');
-  const source = readFileSync(new URL('../assets/js/data/anndata-reader-worker.js', import.meta.url), 'utf8');
-  assert.match(source, /decodedChunkCacheBytes: \(\) => residencyBudgetBytes\('decodedBlocks'\)/);
-  assert.match(source, /decodedChunkBytes: residencyBudgetBytes\('decodedBlocks'\)/);
-  assert.ok(residencyBudgetBytes('decodedBlocks') > 0);
+test('the decoded chunks a file\'s reads keep stay within the decoded-block share of memory: none where it leaves none', async t => {
+  const { CELL_WORKING_SET_BYTES, memoryAllowanceBytes, openCellCount, residencyBudgetBytes, setOpenCells } = await import('../assets/js/data/memory-budget.js');
+  const { heldDecodedBytes, trimDecodedChunks } = await import('../assets/js/formats/io/decoded-budget.js');
+  const { createInProcessAnnDataReaderWorker } = await import('./helpers/anndata-reader-in-process.mjs');
+  const { AnnDataReaderClient, setAnnDataReaderWorkerFactory } = await import('../assets/js/data/anndata-reader-client.js');
+  setAnnDataReaderWorkerFactory(() => createInProcessAnnDataReaderWorker());
+  const opened = openCellCount();
+  t.after(() => setOpenCells(opened));
+  // A file whose matrices are stored in compressed chunks: its genes are decoded, and the chunks kept.
+  const counts = new Uint8Array(readFileSync(new URL('./browser/fixtures/compute-counts.h5ad', import.meta.url)));
+  // What one opening of it keeps: every open store's decoded chunks are counted together, so the others' are let
+  // go first, as the memory model lets them go.
+  const readGenes = async () => {
+    trimDecodedChunks(0);
+    const client = new AnnDataReaderClient();
+    await client.open({ file: new File([counts], 'compute-counts.h5ad') });
+    for (const matrix of ['X', 'layers/counts']) for (const gene of [0, 1, 2]) await client.getMatrixColumn(matrix, gene);
+    const held = heldDecodedBytes();
+    client.close();
+    return held;
+  };
+  // A working set that leaves the caches no room: the reads keep nothing.
+  setOpenCells(Math.ceil(memoryAllowanceBytes() / CELL_WORKING_SET_BYTES) + 1);
+  assert.equal(residencyBudgetBytes('decodedBlocks'), 0);
+  assert.equal(await readGenes(), 0, 'no room, nothing kept');
+  // With room, they keep chunks, within the share.
+  setOpenCells(opened);
+  const held = await readGenes();
+  assert.ok(held > 0, 'decoded chunks are kept');
+  assert.ok(held <= residencyBudgetBytes('decodedBlocks'));
 });
 
 /** A client over the in-process worker, with the messages the worker received. */
@@ -468,10 +550,7 @@ test('another subsample of the same method and seed, opened in place, takes over
   const call = handlerWith();
   const wide = await call('open', { source: { file }, cellSubset: request(90) });
   await call('getMatrixColumn', 'X', 1);
-  for (let wait = 0; (await call('geneReadPlan', 'X')).built !== true; wait++) {
-    assert.ok(wait < 500, 'the index of the 90 is built');
-    await new Promise(resolve => setTimeout(resolve, 10));
-  }
+  await until(async () => (await call('geneReadPlan', 'X')).built === true, 'the index of the 90 is built');
   const lowered = await call('open', { source: { file }, cellSubset: request(30) });
   assert.deepEqual(lowered.cellSubset.openOrder, wide.cellSubset.openOrder.subarray(0, 30));
   assert.equal((await call('geneReadPlan', 'X')).built, true, 'the index is taken over');

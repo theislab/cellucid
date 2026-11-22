@@ -25,9 +25,9 @@
 
 import { authorOf } from './model.js';
 import { wireAppDialog } from '../../components/app-dialog.js';
-import { setControlAvailability } from '../../core/control-availability.js';
+import { setControlAvailability } from '../../../utils/control-availability.js';
 import { createSegmented } from '../../components/controls.js';
-import { PUSHED_METHOD } from '../../../compute/methods/index.js';
+import { PUSHED_METHOD, resultMethodOf } from '../../../compute/methods/index.js';
 import { formatCountOf } from '../../../../utils/format-units.js';
 
 /** The dialog's choices: the name the core reads, its label, its options (value, words). */
@@ -156,13 +156,14 @@ export function createShareDialog({ dialog, act, history, viewOf, isResult, noti
    * into `pushed` (an array a notebook pushed, which travels with its
    * values whatever is chosen), `finals` (one a person asked for: an
    * element of it is final) or `intermediates` (what was computed on the
-   * way).
+   * way; by id, its method's id, in the order the values mount them).
    */
   function countComputed(hash, { finals, intermediates, pushed }) {
     const value = typeof hash === 'string' ? history()?.pool?.get(hash) : undefined;
     for (const result of value?.results ?? []) {
       if (result.method === PUSHED_METHOD.id) pushed.add(result.id);
-      else (result.elements.some(element => element.role === 'final') ? finals : intermediates).add(result.id);
+      else if (result.elements.some(element => element.role === 'final')) finals.add(result.id);
+      else if (!intermediates.has(result.id)) intermediates.set(result.id, result.method);
     }
   }
 
@@ -170,7 +171,7 @@ export function createShareDialog({ dialog, act, history, viewOf, isResult, noti
   function counts() {
     const content = choice('content');
     const out = { steps: 0, branches: 0, results: 0, notes: 0, bookmarks: 0, chats: 0, agents: new Set(), people: new Set(), trackers: 0 };
-    const sets = { finals: new Set(), intermediates: new Set(), pushed: new Set() };
+    const sets = { finals: new Set(), intermediates: new Map(), pushed: new Set() };
     for (const { view } of trackers) {
       const chosen = content === 'state' ? (view.id === trackers[0].view.id ? new Set([view.activeBranch]) : new Set()) : ticked.get(view.id) ?? new Set();
       if (chosen.size === 0) continue;
@@ -195,7 +196,9 @@ export function createShareDialog({ dialog, act, history, viewOf, isResult, noti
     // A state holds what is shown now, and nothing of how it came to be.
     if (content === 'state') countComputed(history()?.shownHashes?.().computed, sets);
     const of = set => (content === 'steps' ? 0 : set.size);
-    const computed = { computed: of(sets.finals), intermediates: of(sets.intermediates), pushed: of(sets.pushed) };
+    // The intermediates are named by their methods' titles, each once: what is computed again when first needed.
+    const made = content === 'steps' ? [] : [...new Set([...sets.intermediates.values()].map(method => resultMethodOf(method).title))];
+    const computed = { computed: of(sets.finals), intermediates: of(sets.intermediates), intermediateMethods: made, pushed: of(sets.pushed) };
     if (content === 'state') return { ...out, ...computed, steps: 1, branches: 1, trackers: 1, notes: 0, bookmarks: 0, agents: new Set(), people: new Set() };
     return { ...out, ...computed };
   }
@@ -244,7 +247,7 @@ export function createShareDialog({ dialog, act, history, viewOf, isResult, noti
       ['Cell sets and values', content === 'steps' ? 'Not included' : 'The cells of every filter, label and highlight'],
       ['Analysis results', content === 'steps' || choice('results') === 'recompute' ? 'Computed again on open' : String(n.results)],
       ['Computed results', n.computed === 0 ? 'None' : choice('results') === 'recompute' ? `${n.computed}, computed again when first needed` : `${n.computed}, with their values`],
-      ['Neighbor graphs and other intermediates', n.intermediates === 0 ? 'None' : choice('intermediates') === 'recompute' ? `${n.intermediates}, computed again when first needed` : `${n.intermediates}, with their values`],
+      ['Intermediates', n.intermediates === 0 ? 'None' : `${n.intermediates} (${n.intermediateMethods.join(', ')}), ${choice('intermediates') === 'recompute' ? 'computed again when first needed' : 'with their values'}`],
       ['Pushed embeddings and graphs', n.pushed === 0 ? 'None' : `${n.pushed}, with their values`],
       ['Notes and bookmarks', content === 'state' ? 'Not included' : yes(notes.checked, `${formatCountOf(n.notes, 'note')}, ${formatCountOf(n.bookmarks, 'bookmark')}`)],
       ['Conversations', content === 'state' ? 'Not included' : yes(chats.checked, String(n.chats))],
@@ -259,6 +262,7 @@ export function createShareDialog({ dialog, act, history, viewOf, isResult, noti
     const body = doc.createElement('tbody');
     for (const [kind, value] of rows) {
       const tr = doc.createElement('tr');
+      tr.dataset.row = kind;
       const th = doc.createElement('th');
       th.scope = 'row';
       th.textContent = kind;

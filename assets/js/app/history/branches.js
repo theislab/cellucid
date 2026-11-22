@@ -531,7 +531,7 @@ export function squashableRun(tracker, fromId, toId, by) {
       if (group === null) continue;
       const members = groupSteps(tracker, group);
       if (!members.every(step => run.includes(step))) {
-        throw refuse(HISTORY_SENTENCES.inGroup({ step: run.find(step => step.group === group).id, name: tracker.groups.get(group).name }), 'in-group');
+        throw refuse(HISTORY_SENTENCES.cutsGroup({ name: tracker.groups.get(group).name }), 'cuts-group');
       }
     }
   }

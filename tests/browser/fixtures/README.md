@@ -76,6 +76,25 @@ python scripts/generate-data-mapping-fixtures.py          # write
 python scripts/generate-data-mapping-fixtures.py --check  # compare, write nothing
 ```
 
+`compute-counts.h5ad` is the counts file of the Compute Prepare specs: 600 cells ×
+300 genes, `X` and `layers['counts']` int32 CSR counts, `obs['sample']` three samples
+whose depths differ, the gene symbols as the var index (as `sc.read_10x_h5` names them)
+and the ids in `var['gene_ids']`, no `obsm` and no stored result. It and
+`compute-counts.truth.json` (the planted type, dying and near-empty droplets, markers and
+samples) are drawn by `scripts/generate-counts-fixtures.py` from the model of
+`tests/fixtures/compute/synthetic-counts.h5`, which also writes three variants:
+`compute-counts-first-class.h5ad` (a stored twin of each structure a Prepare method
+writes, as scanpy computes them on the counts: `obs['total_counts']`,
+`obs['n_genes_by_counts']`, `obs['outlier']`, `var['means']`, `var['dispersions']`,
+`var['dispersions_norm']`, `var['highly_variable']`, `var['highly_variable_intersection']`,
+`uns['hvg']`, `obsm['X_pca']`, `varm['PCs']` and `uns['pca']`; the first-class matrix's
+Prepare rows), `compute-counts-raw.h5ad` (`X` the log-normalised values of 150 selected
+genes, `raw` the counts of every gene with that selection in `raw.var['highly_variable']`;
+the first-class matrix's raw-mapped row) and
+`compute-counts-log1p.h5ad` (only log-normalised values: a matrix that is not counts). To
+regenerate, run `python scripts/generate-counts-fixtures.py` (or with `--check`) in
+`.environments/compute-references`.
+
 `outliers-stored.h5ad` and `outliers-stored.zarr.zip` are written by
 `cellucid.prepare(latent_key="X_scVI")` itself, so they hold the outlier
 quantiles the writer stores (`uns['cellucid']['outlierQuantiles']`);
@@ -144,7 +163,10 @@ interception, not kept on disk.
 Three small pages here are harnesses, not data: `webgl-harness.html` (an empty page the WebGL
 specs draw on), `analysis-plot-harness.html` (the analysis plots' layout, opened through
 `tests/browser/helpers/plot-harness.mjs`) and `community-annotation-harness.html` (the page
-`tests/browser/community-annotation-startup-lifecycle.spec.mjs` starts the module in).
+`tests/browser/community-annotation-startup-lifecycle.spec.mjs` starts the module in). Each loads
+the app's notice cards (`app/notification-center.js`) as the app's page does, so what the modules
+a spec runs there publish is shown, as in the app, and never refused for want of cards
+(`utils/notices.js`). A new harness page loads them too.
 
 `embedding-page.html` is a page that frames the address its `?src=` names,
 with the permissions a notebook widget gives its viewer. A spec opens it

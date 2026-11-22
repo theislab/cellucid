@@ -22,7 +22,7 @@ import { collectionEntryBytes, findCollection, objectStart } from './heaps.js';
 import { formatError } from './errors.js';
 import { valueArrayClass } from '../store.js';
 import { formatCountOf } from '../../utils/format-units.js';
-import { allocateTypedArray, copyTypedArray } from '../../data/sparse-column-index.js';
+import { allocateTypedArray, copyTypedArray } from '../../utils/large-arrays.js';
 
 /* ---------- half precision ---------- */
 
@@ -462,7 +462,7 @@ export function decodeElements(file, type, bytes, count, collections) {
 }
 
 /** A numeric dtype's typed array over `bytes`, in host order. */
-export function numericValues(dtype, bytes, count) {
+function numericValues(dtype, bytes, count) {
   const size = dtype.bytes;
   if (dtype.name === 'float16') {
     const table = halfToFloatTable();

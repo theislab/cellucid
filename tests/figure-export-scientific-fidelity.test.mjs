@@ -10,12 +10,11 @@
  *    whole file with the active panel's field and filters.
  *
  * These are covered here and nowhere else: `legend-builder.js`,
- * `utils/layout.js`, `utils/render-mode.js`, `utils/figure-provenance.js` and
+ * `utils/layout.js`, `app/exports/figure/render-mode.js`, `utils/figure-provenance.js` and
  * `fidelity-warning-dialog.js`.
  */
 
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 
 import {
@@ -30,7 +29,7 @@ import {
 import {
   buildRenderModeFidelityWarnings,
   readActiveRenderMode,
-} from '../assets/js/app/ui/modules/figure-export/utils/render-mode.js';
+} from '../assets/js/app/exports/figure/render-mode.js';
 import {
   confirmExportFidelityWarnings,
 } from '../assets/js/app/ui/modules/figure-export/components/fidelity-warning-dialog.js';
@@ -64,15 +63,7 @@ import {
 } from '../assets/js/app/ui/modules/figure-export/utils/selection-badge.js';
 import './helpers/figure-export-worker-in-process.mjs';
 import { colorsOf, visibleOf } from './helpers/category-state.mjs';
-
-const figureExportRoot = new URL(
-  '../assets/js/app/ui/modules/figure-export/',
-  import.meta.url
-);
-
-function source(relativePath) {
-  return readFile(new URL(relativePath, figureExportRoot), 'utf8');
-}
+import { xmlFaults } from './helpers/xml-well-formed.mjs';
 
 // ---------------------------------------------------------------------------
 // Harnesses
@@ -247,28 +238,6 @@ test('points render mode is the only mode that clears the fidelity gate', async 
       signal: aborted.signal,
     }),
     false
-  );
-});
-
-test('the export path feeds the render mode into the fidelity gate', async () => {
-  const uiSource = await source('figure-export-ui.js');
-
-  assert.match(
-    uiSource,
-    /import \{ buildRenderModeFidelityWarnings \} from '\.\/utils\/render-mode\.js';/
-  );
-  assert.match(
-    uiSource,
-    /warnings\.push\(\s*\.\.\.buildRenderModeFidelityWarnings\(/
-  );
-
-  const pushIndex = uiSource.indexOf('warnings.push(');
-  const gateIndex = uiSource.indexOf('await confirmExportFidelityWarnings({');
-  assert.ok(pushIndex > 0, 'render-mode warnings must be collected');
-  assert.ok(gateIndex > 0, 'the fidelity gate must still run');
-  assert.ok(
-    pushIndex < gateIndex,
-    'the render mode must be checked before the gate decides'
   );
 });
 
@@ -724,9 +693,9 @@ const IDENTITY = Float32Array.from([
   0, 0, 0, 1,
 ]);
 
-function gridCameraState() {
+function gridCameraState(navigationMode = 'orbit') {
   return {
-    navigationMode: 'orbit',
+    navigationMode,
     orbit: {
       radius: 3,
       targetRadius: 3,
@@ -782,9 +751,10 @@ function gridRenderState() {
 }
 
 /** One panel of a grid export, colored by its own field with its own filters. */
-function gridView({ id, label, name = null, fieldKey, fieldKind, legendModel, filters = [] }) {
+function gridView({ id, label, name = null, fieldKey, fieldKind, legendModel, filters = [], dimension = 3 }) {
   return {
-    cameraState: gridCameraState(),
+    // A 1-D or 2-D view is seen planar (its default), a 3-D one orbited.
+    cameraState: gridCameraState(dimension === 3 ? 'orbit' : 'planar'),
     data: {
       centroidColors: null,
       centroidFlags: { labels: false, points: false },
@@ -793,7 +763,7 @@ function gridView({ id, label, name = null, fieldKey, fieldKind, legendModel, fi
       centroidPositions: null,
       colors: Uint8Array.from([255, 0, 0, 255]),
       pointCount: 1,
-      positions: Float32Array.from([0, 0, 0]),
+      positions: new Float32Array(dimension),
       transparency: Uint8Array.from([1]),
     },
     id,
@@ -802,7 +772,7 @@ function gridView({ id, label, name = null, fieldKey, fieldKind, legendModel, fi
     renderState: gridRenderState(),
     scientificState: {
       datasetGeneration: 7,
-      dimensionLevel: 3,
+      dimensionLevel: dimension,
       fieldKey,
       fieldKind,
       filters,
@@ -1418,36 +1388,78 @@ test('each panel counts its own selection instead of copying the active one', as
   );
 });
 
-test('SVG text from the data cannot carry characters XML forbids', async () => {
-  const { svg } = svgLegend({
-    legendRect: WIDE_RECT,
-    fieldKey: 'cell\u0007type',
-    model: categoryModel({
-      categories: ['B\u0001cell <1>', 'T cell\uD800', 'Macro\u001Fphage'],
-      visible: visibleOf({ 0: true, 1: true, 2: true }),
-    }),
-  });
-  const xmlForbidden =
-    /[\u0000-\u0008\u000B\u000C\u000E-\u001F￾￿]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
-  assert.doesNotMatch(svg, xmlForbidden);
-  assert.match(svg, />cell�type</);
-  assert.match(svg, /B�cell &lt;1&gt;/);
+/** XML's own entities, read back as an XML reader reads them. */
+const xmlText = (text) => text.replace(/&(lt|gt|quot|apos|amp);/g, (_, name) => ({ lt: '<', gt: '>', quot: '"', apos: "'", amp: '&' })[name]);
 
-  // Every figure-export SVG builder escapes through the XML-safe helper.
-  const root = new URL(
-    '../assets/js/app/ui/modules/figure-export/',
-    import.meta.url
-  );
-  for (const file of [
-    'renderers/svg-renderer.js',
-    'components/axes-builder.js',
-    'components/centroid-overlay.js',
-    'components/legend-builder.js',
-    'components/orientation-indicator.js',
-  ]) {
-    const source = await readFile(new URL(file, root), 'utf8');
-    assert.doesNotMatch(source, /escapeHtml/, file);
-    assert.match(source, /escapeXml\(/, file);
+test('every text a figure draws from the data is well-formed XML, the characters XML forbids drawn as U+FFFD', async () => {
+  // Each name holds a C0 control or a lone surrogate, and markup: what a field, a category, a label, a font or a
+  // dataset of any file may hold.
+  const hostile = {
+    dataset: 'Suo\u0001 <atlas> & "co"',
+    id: 'suo\u0002',
+    path: '/data/su\u0003o',
+    title: 'Title\u0004 <i>',
+    label: 'Live\u0005',
+    name: 'Named\u0006 <v>',
+    field: 'cell\u0007type',
+    categories: ['B\u0001cell <1>', 'T cell\uD800', 'Macro\u001Fphage'],
+    filter: 'cell_type: hiding <B\u0008>',
+    centroid: 'Centroid\u000B <c>',
+    x: 'UMAP\u000C 1 <x>',
+    y: 'UMAP\u000E 2',
+    font: 'Arial\u0010, "Times"',
+    page: 'Page\u0011 <p>',
+  };
+  const safe = text => text.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])/g, '\uFFFD');
+  const view = (id, dimension) => {
+    const shown = gridView({
+      id,
+      label: hostile.label,
+      name: hostile.name,
+      fieldKey: hostile.field,
+      fieldKind: 'category',
+      legendModel: categoryModel({ categories: hostile.categories, visible: visibleOf({ 0: true, 1: true, 2: true }) }),
+      filters: [hostile.filter],
+      dimension,
+    });
+    // A centroid with its label at the origin, drawn as a point and a label.
+    shown.data.centroidFlags = { labels: true, points: true };
+    shown.data.centroidPositions = Float32Array.from([0, 0, 0]);
+    shown.data.centroidColors = Uint8Array.from([0, 0, 0, 255]);
+    shown.data.centroidLabelTexts = [hostile.centroid];
+    return shown;
+  };
+  const figure = (views) => {
+    const payload = gridPayload(views);
+    Object.assign(payload.meta, { datasetName: hostile.dataset, datasetId: hostile.id, datasetUserPath: hostile.path });
+    payload.title = hostile.title;
+    Object.assign(payload.options, { title: hostile.title, xLabel: hostile.x, yLabel: hostile.y, fontFamily: hostile.font, showOrientation: true, emphasizeSelection: true });
+    payload.selection = { highlightArray: Uint8Array.from([255]), pageName: hostile.page, totalCount: 1, visibleCount: 1 };
+    return payload;
+  };
+  // One 3-D view (its orientation, centroid and selection badge), and a grid of a 2-D and a 3-D panel (the 2-D
+  // one's axes, each panel's title and legend): every builder that writes SVG text.
+  for (const [what, views] of [['one view', [view('live', 3)]], ['a grid', [view('live', 2), view('snapshot', 3)]]]) {
+    const svg = await (await renderFigureToSvgBlob({ payload: figure(views) })).text();
+    assert.deepEqual(xmlFaults(svg), [], `${what}: a well-formed XML document`);
+    const drawn = svgTexts(svg).map(xmlText);
+    for (const text of [hostile.field, ...hostile.categories, hostile.centroid, hostile.title]) {
+      assert.ok(drawn.includes(safe(text)), `${what}: draws ${JSON.stringify(safe(text))}; drew ${JSON.stringify(drawn)}`);
+    }
+    assert.ok(drawn.some(text => /^az /.test(text)), `${what}: the 3-D orientation`);
+    if (views.length === 1) assert.ok(drawn.includes('n = 1 selected'), `${what}: the selection badge`);
+    else {
+      // A grid names each panel; its 2-D panel has the axes.
+      assert.ok(drawn.some(text => text.endsWith(safe(hostile.name))), `${what}: the panel's title`);
+      for (const text of [hostile.x, hostile.y]) assert.ok(drawn.includes(safe(text)), `${what}: the axis label ${JSON.stringify(safe(text))}`);
+    }
+    // Attributes hold the font as given, made safe; the figure's record says the dataset's names, its JSON
+    // keeping each exactly (a control character is a JSON escape there, which XML allows).
+    assert.ok([...svg.matchAll(/font-family="([^"]*)"/g)].every(([, font]) => xmlText(font) === safe(hostile.font)), `${what}: every font-family`);
+    const description = xmlText(svgDescription(svg));
+    assert.ok([hostile.name, hostile.field, hostile.filter, hostile.path].every(text => description.includes(safe(text))), `${what}: ${description}`);
+    assert.equal(xmlText(svg.match(/<dc:source>([^<]*)<\/dc:source>/)?.[1] ?? ''), safe(hostile.dataset));
+    assert.equal(svgProvenanceJson(svg).dataset.name, hostile.dataset);
   }
 });
 

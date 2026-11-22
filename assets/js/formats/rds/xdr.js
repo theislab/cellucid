@@ -25,7 +25,7 @@
 
 import { RdsFormatError } from './errors.js';
 import { formatCountOf } from '../../utils/format-units.js';
-import { allocateTypedArray } from '../../data/sparse-column-index.js';
+import { allocateTypedArray } from '../../utils/large-arrays.js';
 
 const EMPTY = new Uint8Array(0);
 
@@ -35,7 +35,7 @@ const EMPTY = new Uint8Array(0);
  * (names, attributes) cost a few reads; a payload is jumped over, so the
  * window never pulls a large vector in.
  */
-export const RANGE_WINDOW_BYTES = 1024 * 1024;
+const RANGE_WINDOW_BYTES = 1024 * 1024;
 
 export class XdrReader {
   /**

@@ -5,21 +5,23 @@
  * every directory walked at once, one directory's batches in turn; the files
  * returned sorted by path whatever order they arrived in; Cancel stops it;
  * an entry that cannot be read fails it, named. A dropped folder's entries
- * and a folder's handle are listed alike.
+ * and a folder's handle are listed alike. The fake disk answers on a virtual
+ * clock the listing is timed with, so what it measures is the disk modelled
+ * here, however busy the machine is.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { isExplainedFailure } from '../assets/js/data/data-source.js';
 import { ConcurrencySearch, readFolderEntry, readFolderHandle } from '../assets/js/data/local-folder.js';
-
-const later = (ms, value) => new Promise(resolve => setTimeout(() => resolve(value), ms));
+import { virtualTime } from './helpers/virtual-time.mjs';
 
 /**
  * A dropped folder's entry over `tree` ({name: tree|bytes}), whose calls
- * answer after `delay(path)` ms; `calls` records what is in flight.
+ * answer after `delay(path)` ms on `time` (a `virtualTime()`); `calls`
+ * records what is in flight.
  */
-function folderEntry(name, tree, { delay = () => 0, batch = 100, calls = { inFlight: 0, most: 0, files: 0, listings: new Map() } } = {}) {
+function folderEntry(name, tree, { time, delay = () => 0, batch = 100, calls = { inFlight: 0, most: 0, files: 0, listings: new Map() } } = {}) {
   const enter = () => {
     calls.inFlight++;
     calls.most = Math.max(calls.most, calls.inFlight);
@@ -34,7 +36,7 @@ function folderEntry(name, tree, { delay = () => 0, batch = 100, calls = { inFli
         file(ok, fail) {
           enter();
           calls.files++;
-          later(delay(path)).then(() => {
+          time.sleep(delay(path)).then(() => {
             leave();
             if (value.length === 0) fail(new DOMException('A requested file or directory could not be found.', 'NotFoundError'));
             else ok(new File([value], entryName));
@@ -57,7 +59,7 @@ function folderEntry(name, tree, { delay = () => 0, batch = 100, calls = { inFli
             pending = true;
             enter();
             calls.listings.set(path, (calls.listings.get(path) ?? 0) + 1);
-            later(delay(path)).then(() => {
+            time.sleep(delay(path)).then(() => {
               pending = false;
               leave();
               ok(children.slice(at, at + batch));
@@ -78,8 +80,9 @@ test('the files come back sorted by path, each with its path, whatever order the
   for (let i = 0; i < 300; i++) tree.X[`${i}.0`] = bytes(2);
   for (let i = 0; i < 40; i++) tree.obs[`c${i}`] = { '.zarray': bytes(1), 0: bytes(3) };
   // Later files answer first.
-  const root = folderEntry('cells.zarr', tree, { delay: path => (path.length * 7) % 5 });
-  const files = await readFolderEntry(root);
+  const time = virtualTime();
+  const root = folderEntry('cells.zarr', tree, { time, delay: path => (path.length * 7) % 5 });
+  const files = await readFolderEntry(root, { clock: time.now });
   const paths = files.map(file => file.webkitRelativePath);
   assert.equal(paths.length, 2 + 300 + 80);
   assert.deepEqual(paths, [...paths].sort());
@@ -116,8 +119,9 @@ test('slow calls run concurrently, every directory walked at once, one directory
     tree[`d${d}`] = {};
     for (let i = 0; i < 150; i++) tree[`d${d}`][`f${i}`] = bytes(1);
   }
-  const root = folderEntry('wide', tree, { delay: () => 2, batch: 100, calls });
-  const files = await readFolderEntry(root);
+  const time = virtualTime();
+  const root = folderEntry('wide', tree, { time, delay: () => 2, batch: 100, calls });
+  const files = await readFolderEntry(root, { clock: time.now });
   assert.equal(files.length, 32 * 150);
   assert.ok(calls.most > 1, `at most ${calls.most} call in flight`);
   // Each directory of 150 entries answered two batches and the empty one.
@@ -128,14 +132,16 @@ test('Cancel stops the listing where it is', async () => {
   const calls = { inFlight: 0, most: 0, files: 0, listings: new Map() };
   const tree = {};
   for (let i = 0; i < 2000; i++) tree[`f${i}`] = bytes(1);
-  const root = folderEntry('big', tree, { delay: () => 1, calls });
+  const time = virtualTime();
+  const root = folderEntry('big', tree, { time, delay: () => 1, calls });
   const stop = new AbortController();
-  const listing = readFolderEntry(root, { signal: stop.signal });
-  await later(15);
+  const listing = readFolderEntry(root, { signal: stop.signal, clock: time.now });
+  await time.sleep(15);
   stop.abort();
   await assert.rejects(listing, error => error.name === 'AbortError');
   const asked = calls.files;
-  await later(20);
+  // Long past every call in flight when it stopped.
+  await time.sleep(20);
   assert.ok(asked < 2000, `${asked} files were asked for before Cancel`);
   // Nothing more is asked for once stopped.
   assert.ok(calls.files - asked <= calls.most);
@@ -143,7 +149,7 @@ test('Cancel stops the listing where it is', async () => {
 });
 
 test('an entry that cannot be read fails the listing, naming it', async () => {
-  const root = folderEntry('cells.zarr', { X: { '0.0': bytes(1), '1.0': new Uint8Array(0) } });
+  const root = folderEntry('cells.zarr', { X: { '0.0': bytes(1), '1.0': new Uint8Array(0) } }, { time: virtualTime() });
   await assert.rejects(readFolderEntry(root), error => {
     assert.equal(isExplainedFailure(error), true);
     assert.match(error.message, /^"cells\.zarr\/X\/1\.0" could not be read \(it was moved or deleted since the folder was chosen\)\. Open the folder again\.$/);
@@ -159,7 +165,7 @@ test('a folder\'s handle is listed as a dropped folder\'s entry is', async () =>
     name,
     async *values() {
       for (const child of children) {
-        await later(0);
+        await new Promise(resolve => setImmediate(resolve));
         yield child;
       }
     },

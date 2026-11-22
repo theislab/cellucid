@@ -20,20 +20,21 @@ at its own level:
 
 | Module | Owns |
 | --- | --- |
-| `element-writer.js` | `AnnDataElementWriter`: dataframes and their column kinds, `uns` values, sparse matrices, scalars, with anndata's encodings; each array with its **role** (how it is read). Subclasses decide where arrays go: `transcode/zarr-writer.js` (a kept store, uncompressed regions of the transcode space; the computed store writes a result with it, `../../kept/computed-store.js`) and `ready-writer.js`. An array of a column is a typed array in hand or, for a writer that keeps regions of a space, `{region, dtype}`. |
+| `element-writer.js` | `AnnDataElementWriter`: dataframes and their column kinds, `uns` values (with a record array, `records`: `encoding-type: rec-array`, text fixed-width `<U<n>`, and a data frame of numbers, from `uns` values `{$records}` and `{$frame}`), sparse matrices, scalars, with anndata's encodings; each array with its **role** (how it is read). Subclasses decide where arrays go: `transcode/zarr-writer.js` (a kept store, uncompressed regions of the transcode space; the computed store writes a result with it, `../../kept/computed-store.js`) and `ready-writer.js`. An array of a column is a typed array in hand or, for a writer that keeps regions of a space, `{region, dtype}`. |
 | `layout.js` | The specification's §3 table: chunk shape by role (`gene-entries` 2^14, `cell` 2^16, `cell-rows`, `whole` 2^18, `gene-strips`, `columns`), codecs by kind (no shuffle for expression values, text, one-byte values), `roleOf` a source array by its path. |
 | `ready-writer.js` | `CellucidReadyWriter`: the element layer over a streamed Zarr v2 store at the top of a stored ZIP; `stream(path, …)` for arrays copied from a source. |
-| `copy.js` | `writeAnnDataCopy(root, sink, {changes, …})`: every element of the presented store copied (every cell, rows in stored order), every expression matrix gene-major, MuData written as a Cellucid-ready MuData, the changes written in place. |
+| `copy.js` | `writeAnnDataCopy(root, sink, {changes, …})`: every element of the presented store copied (every cell, rows in stored order), every expression matrix gene-major, every data frame (`obs`, `var`, `raw/var`: the column slots of `element-slots.js`) as a frame with its changes, MuData written as a Cellucid-ready MuData, the changes written in place. |
 | `gene-major.js` | A `csr_matrix` written as `csc_matrix` in passes within a memory budget (count, values, rows), with the priority order's prefix counts; a 10x column window read through its real matrix. |
 | `acknowledged-sink.js` | The reader worker's sink: bytes posted to the page in batches, each answered once written, a window of them in flight. |
 | `pool-encoder.js` | Chunks deflated on the decode workers (`runOnDecodeWorker`), put in order. |
-| `changes.js` | One pass checking a copy's changes before a byte is written: names, columns, `uns` values, the merged `uns['cellucid']` (`requireCellucidFileMetadata`), the open dataset's id and name where the file names none. |
-| `names.js` | The specification's portable element-name rule (cellucid-python `require_element_key`), and `portableElementName`: the name a writer gives a name it did not choose (the copy's columns and elements, a converted store's columns, the `.h5ad` export's), said in its notes. |
-| `copy-target.js` | What a copy is planned against (`readCopyTarget`): the stored obs columns (a MuData's global obs, the placed `<modality>:<key>` ones apart), the values of the columns the plan reads over every cell by original position, in the form `column()` writes them, the var columns of the frame var changes go to, the root `uns` keys, the colors of the columns the plan asks (`uns['<column>_colors']` when text, else null), and `uns['cellucid']`. |
+| `changes.js` | One pass checking a copy's changes before a byte is written: names, columns, `uns` values and the record array and data frame leaves, checked whole (`requireUnsValue`: a field named twice, a length that is not `rows`, an index named twice, a column name no file can hold), the merged `uns['cellucid']` (`requireCellucidFileMetadata`), the open dataset's id and name where the file names none; it packs a record array with `records.js`. |
+| `records.js` | A record array as a Zarr v2 store holds it: its structured dtype from its fields (`recordFieldsDtype`: `<U<n>` text of its longest value) and its records packed (`packRecords`, the one packing loop, the copy's too), allocated through the memory model; what a copy's `uns` record arrays are written from. |
+| `names.js` | The specification's portable element-name rule (cellucid-python `require_element_key`), and `portableElementName`: the name a writer gives a name it did not choose (the copy's columns and elements, a converted store's columns, the `.h5ad` export's), said in its notes; and the names rule of a computed element (`computedKeyRefusal`: no reserved name, no frame index; `folderKey`: two names are one folder when they differ only in letter case or Unicode form). |
+| `copy-target.js` | What a copy is planned against (`readCopyTarget`): the stored obs columns (a MuData's global obs, the placed `<modality>:<key>` ones apart), the values of the columns the plan reads over every cell by original position, in the form `column()` writes them, the root `uns` keys, the keys of every element slot by modality (`elements[slot][modality]`: what a computed element would be written over, and a frame's columns, `var` or `raw.var`, which a gene set's column is checked against), the colors of the columns the plan asks (`uns['<column>_colors']` when text, else null), `uns['cellucid']`, and the root `uns` records the plan compares (`analyses`: an earlier copy's `rank_genes_groups`, read as a copy writes it). |
 
 ## Entry points
 
-- Page: `BaseAnnDataAdapter.readCopyTarget(names, {signal, owner, varModality, colors})`
+- Page: `BaseAnnDataAdapter.readCopyTarget(names, {signal, owner, colors, analyses, without})`
   (what the plan reads) and `BaseAnnDataAdapter.writeAnnDataCopy(changes, {sink, signal, owner})`
   (the sink takes one `Blob` per batch; on a failure the caller aborts its
   writable, never closes it, and removes its spool)
@@ -48,15 +49,21 @@ original position**, placed at each cell's file row through the verified
 priority order; a change with `from` renames that column in its place, its
 values as stored when `column` is null, and frees its old name; none writes,
 renames or replaces `obs['cellucid_original_position']`, refused with
-`PRIORITY_COLUMN_REFUSAL`), `var` columns (by var row; `varModality` in a MuData), `uns`
-keys, `uns['cellucid']` keys (checked against `CELLUCID_UNS_KEYS`; `priority`
-is the source's and is refused). Column kinds are `element-writer.js`
-`column()`'s.
+`PRIORITY_COLUMN_REFUSAL`), `var` columns (by row of the frame of the gene axis `varAxis` names:
+`var`, or `raw/var` for the raw matrix's genes, where a gene-axis output of that matrix goes;
+`varModality` in a MuData), `uns`
+keys (a value may hold a record array, `{$records: {rows, fields}}`, or a data
+frame of numbers, `{$frame: {index, columns}}`: a Marker genes result as scanpy
+keeps it), `uns['cellucid']` keys (checked against `CELLUCID_UNS_KEYS`, which
+holds `computed` and `analyses`; `priority` is the source's and is refused).
+Column kinds are `element-writer.js` `column()`'s.
 
 Computed results are not changes: the copy is written from the reader's
 presented root, where the results mounted are elements beside the file's own
 (`reader/mounted.js`), so each is streamed from the computed store as a
-stored element is from the file. `without` (`readCopyTarget`,
+stored element is from the file: every slot of `../element-slots.js`, a
+modality's own elements written into the modality from its mounted group
+(the global `<m>:<key>` columns left out), raw's gene axis into `raw`. `without` (`readCopyTarget`,
 `writeAnnDataCopy`: `slot/key` each, `storedRoot({without})`) names the
 mounted elements a copy leaves out: all of them for the target a plan reads
 (what the file itself holds), and the ones the plan did not write for the

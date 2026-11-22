@@ -27,7 +27,7 @@ import { validateDatasetId } from '../data/data-source.js';
 import { validateRemoteServerUrl } from '../data/remote-source.js';
 import { SUBSAMPLE_URL_PARAMETERS, linkedSubsampleSpec, subsampleUrlEntries } from './subsample-url.js';
 import { getProviderRegistry } from '../data/sources/registry.js';
-import { linkLeavesOutParts } from '../data/sources/link-text.js';
+import { linkLeavesOutParts } from '../formats/io/link-text.js';
 
 let latestPublicationGeneration = 0;
 
@@ -103,7 +103,7 @@ export function prepareUrlForDatasetSelection(selection) {
       );
     }
     // The page address is the one place a link keeps the access key it was
-    // opened with (`data/sources/link-credentials.js`): a reload reads the
+    // opened with (`formats/io/link-credentials.js`): a reload reads the
     // same file. Share links, sessions and everything else take its public
     // form.
     return prepareUrlForDataSource('link', {
@@ -235,7 +235,7 @@ const DATA_SOURCE_URL_PARAMETERS = Object.freeze([
  * was chosen. Display parameters and the
  * annotation repository are left out, and so is whatever grants access to
  * the data: `data` is the link's public form
- * (`data/sources/link-credentials.js`; a `remote` server address never
+ * (`formats/io/link-credentials.js`; a `remote` server address never
  * carries credentials, `validateRemoteServerUrl`). The page address alone
  * keeps a link's access key.
  *

@@ -8,9 +8,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import {
-  authorOf, describeRow, flagOf, formatAgo, isCameraStep, modelName, runLabel, statusWords, tourPlan,
-} from '../assets/js/app/ui/modules/state/model.js';
+import { formatAgo } from '../assets/js/utils/format-units.js';
+import { authorOf, describeRow, flagOf, isCameraStep, modelName, runLabel, statusWords, tourPlan } from '../assets/js/app/ui/modules/state/model.js';
 import { historyKeyOf } from '../assets/js/app/ui/modules/state/keyboard.js';
 import { commandKey, undoKeys } from '../assets/js/app/ui/modules/state/shared.js';
 import { createBranchComparison } from '../assets/js/app/ui/modules/state/compare.js';

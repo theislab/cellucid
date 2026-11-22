@@ -203,9 +203,11 @@ function storedZip(files) {
  * @param {Object} [dataset.uns] - Plain values: text, numbers, lists, mappings
  * @param {Object<string, Float32Array>} [dataset.layers] - Dense cells x genes, row-major
  * @param {{genes: string[], X: Float32Array}|null} [dataset.raw] - `raw`: its own genes (`raw.var`) and dense X
+ * @param {Object<string, {data: Float32Array, indices: Int32Array, indptr: Int32Array}>} [dataset.obsp] - Cells x
+ *   cells graphs, each a CSR matrix's arrays (written as `csr_matrix`)
  * @returns {Buffer} The `.zarr.zip` bytes
  */
-export function anndataZarrZip({ cells, genes = [], X = null, obs = {}, obsm = {}, uns = {}, layers = {}, raw = null }) {
+export function anndataZarrZip({ cells, genes = [], X = null, obs = {}, obsm = {}, uns = {}, layers = {}, raw = null, obsp = {} }) {
   const store = new StoreWriter();
   store.group('', { 'encoding-type': 'anndata', 'encoding-version': '0.1.0' });
   store.dataframe('obs', Array.from({ length: cells }, (_, index) => `cell-${index}`), obs);
@@ -229,7 +231,14 @@ export function anndataZarrZip({ cells, genes = [], X = null, obs = {}, obsm = {
     store.dataframe('raw/var', raw.genes, {});
     store.typed('raw/X', raw.X, [cells, raw.genes.length]);
   }
-  for (const empty of ['obsp', 'varm', 'varp']) store.group(`${empty}/`, DICT_ATTRS);
+  store.group('obsp/', DICT_ATTRS);
+  for (const [key, graph] of Object.entries(obsp)) {
+    store.group(`obsp/${key}/`, { 'encoding-type': 'csr_matrix', 'encoding-version': '0.1.0', shape: [cells, cells] });
+    store.typed(`obsp/${key}/data`, graph.data, [graph.data.length]);
+    store.typed(`obsp/${key}/indices`, graph.indices, [graph.indices.length]);
+    store.typed(`obsp/${key}/indptr`, graph.indptr, [graph.indptr.length]);
+  }
+  for (const empty of ['varm', 'varp']) store.group(`${empty}/`, DICT_ATTRS);
   store.group('uns/', DICT_ATTRS);
   for (const [key, value] of Object.entries(uns)) store.value(`uns/${key}`, value);
   const sorted = new Map([...store.files].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));

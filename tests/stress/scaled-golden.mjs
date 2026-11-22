@@ -15,10 +15,12 @@
  * head moved to the last one. Every value they name is one the file already
  * holds, so the file grows by its step records alone: what a reader's time
  * grows with here is the steps; a real long history's values grow too (the
- * Node suite measures those bytes).
+ * Node suite measures those bytes). The steps stale at each head are read
+ * again by the history's rule (`staleOfFiled`), as the app writes them.
  */
 
 import { readHistoryFile, sessionHeaderOf, writeHistoryFile } from '../../assets/js/app/session/history-file.js';
+import { staleOfFiled } from '../helpers/owners-without-page.mjs';
 
 /**
  * @param {Uint8Array} golden - the golden session file's bytes
@@ -55,7 +57,8 @@ export async function scaleGoldenSession(golden, extraSteps) {
   tracker.nextStep = next;
   const blob = await writeHistoryFile({
     header: sessionHeaderOf(manifest), app: manifest.app, actions: manifest.actions, scope: manifest.scope,
-    history: { activeTracker: history.activeTracker, trackers }, valueOf: hash => values.get(hash),
+    history: { activeTracker: history.activeTracker, trackers }, stale: staleOfFiled({ trackers, valueOf: hash => values.get(hash) }),
+    valueOf: hash => values.get(hash),
   });
   return new Uint8Array(await blob.arrayBuffer());
 }

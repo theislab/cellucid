@@ -23,10 +23,7 @@ import { createRequestIdTracker } from '../assets/js/app/jobs/cancellable-job.js
 import { MultiVariableAnalysis } from '../assets/js/app/analysis/stats/multi-variable-analysis.js';
 import { createAnalysisDomain } from '../assets/js/app/state/domains/analysis.js';
 import { ComparisonModule } from '../assets/js/app/analysis/comparison-module.js';
-import {
-  deResultsToCSV,
-  toCSV,
-} from '../assets/js/app/analysis/shared/analysis-utils.js';
+import { toCSVCell } from '../assets/js/app/analysis/operations/csv-export.js';
 
 function deferred() {
   let reject;
@@ -238,7 +235,7 @@ test('PageSelectorComponent disables zero-cell pages and defaults to a non-empty
     assert.equal(restTab.attributes.get('aria-pressed'), 'true');
 
     assert.throws(
-      () => selector.setSelectedPages(['page_1']),
+      () => selector.importState({ mode: PAGE_MODE.MANUAL, selectedPages: ['page_1'], customColors: [] }),
       /page_1.*zero cells.*cannot be selected/i,
     );
   });
@@ -634,20 +631,13 @@ test('Form preview expand events observe failures and destruction drains the act
       dataLayer: {},
     });
     ui._resultContainer = new FakeElement('div');
-    ui._createOwnedPlotSlot = () => ({
-      destroy() {
-        return Promise.resolve();
-      },
-    });
     let openCalls = 0;
     ui._openExpandedView = () => {
       openCalls++;
       return openTask.promise;
     };
 
-    await ui._ensurePreviewPlotSlot({
-      containerId: 'event-owner-preview',
-    });
+    ui._previewHostFor('event-owner-preview');
     // The full-view control is a real button; the preview itself carries no
     // click listener.
     const expandButton = ui._renderPreviewExpandAction();
@@ -774,9 +764,6 @@ test('AnalysisWindowManager requires the exact settings export API', async () =>
       ui: {
         getSelectedPages() {
           return ['page-a'];
-        },
-        getConfig() {
-          return {};
         },
       },
       headerTitle: 'Exact',
@@ -1055,7 +1042,10 @@ test('analysis previews invoke their required full-view modal owner', async () =
         ui._analysisInvalidationOwner = null;
         ui._isDestroyed = false;
         ui._isLoading = false;
-        ui._createOwnedPlotSlot = (host, candidateClassName) => ({
+        ui._notifications = { error() {}, success() {} };
+        ui._plotPanel = ui._createPlotPanel();
+        // The panel's slots draw a stand-in plot into their host.
+        ui._plotPanel._slot = (host, candidateClassName) => ({
           async render() {
             const candidate = new FakeElement('div');
             candidate.className = candidateClassName;
@@ -1359,8 +1349,11 @@ test('volcano plots and exports preserve p=0 as exact +infinity significance', a
     const rawGenes = rawFigure.traces[0];
     const rawInfinityBoundary = rawFigure.traces[4];
     assert.deepEqual(Array.from(rawGenes.customdata), [0, 0.25, 0.001, 1e-12]);
-    assert.equal(Number.isNaN(rawGenes.y[0]), true);
-    assert.equal(Array.from(rawGenes.y).includes(300), false);
+    // The genes' markers are drawn from their values (point-layer.js); Plotly holds the ends of each axis.
+    assert.equal(Number.isNaN(rawGenes._cellucidPoints.y[0]), true);
+    assert.equal(Array.from(rawGenes._cellucidPoints.y).includes(300), false);
+    const shownY = Array.from(rawGenes._cellucidPoints.y).filter(Number.isFinite);
+    assert.deepEqual(Array.from(rawGenes.y), [Math.min(...shownY), Math.max(...shownY)]);
     assert.deepEqual(rawInfinityBoundary.text, ['RAW_ZERO']);
     assert.deepEqual(rawInfinityBoundary.customdata, [0]);
     assert.match(rawInfinityBoundary.name, /p\s*=\s*0.*\+∞/u);
@@ -1382,7 +1375,7 @@ test('volcano plots and exports preserve p=0 as exact +infinity significance', a
     assert.equal(adjustedGenes.customdata[1], 0);
     assert.equal(Number.isNaN(adjustedGenes.customdata[2]), true);
     assert.equal(
-      Number.isNaN(adjustedGenes.y[2]),
+      Number.isNaN(adjustedGenes._cellucidPoints.y[2]),
       true,
       'missing adjusted p-values must not be replaced with raw p-values',
     );
@@ -1396,7 +1389,7 @@ test('volcano plots and exports preserve p=0 as exact +infinity significance', a
     assert.equal(rawZeroRow.pValue, 0);
     assert.equal(rawZeroRow.adjustedPValue, 0.5);
     assert.equal(rawZeroRow.negLog10P, '+Infinity');
-    assert.match(toCSV(rawExport.rows, { columns: rawExport.columns }), /RAW_ZERO,2,0,0\.5,\+Infinity/);
+    assert.match(rawExport.columns.map(column => toCSVCell(rawZeroRow[column])).join(','), /RAW_ZERO,2,0,0\.5,\+Infinity/);
 
     const adjustedExport = volcanoPlotDefinition.exportCSV(
       { results },
@@ -1432,9 +1425,6 @@ test('volcano plots and exports preserve p=0 as exact +infinity significance', a
     );
     assert.equal(adjustedExport.metadata.untestable, 1);
 
-    const scientificCSV = deResultsToCSV(results);
-    assert.match(scientificCSV, /RAW_ZERO,3,1,2,0,0\.5/);
-    assert.match(scientificCSV, /ADJUSTED_ZERO,1,3,-2,0\.25,0/);
   } finally {
     if (originalWindow === undefined) delete globalThis.window;
     else globalThis.window = originalWindow;

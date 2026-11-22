@@ -39,7 +39,7 @@ import {
   deleteTextureTracked,
   restorableTexture,
 } from '../../gl-utils.js';
-import { getNotificationCenter } from '../../../app/notification-center.js';
+import { notices } from '../../../utils/notices.js';
 import { getColormap } from '../../../data/palettes.js';
 import {
   PARTICLE_UPDATE_VS,
@@ -62,7 +62,13 @@ import {
 import { setLinearLayoutUniform } from '../../linear-texture.js';
 import { POINT_VISIBILITY_THRESHOLD } from '../../alpha-visibility.js';
 import { requireCleanWebGLState, requireLiveContext } from '../../gl-errors.js';
-import { isProvenCellRows, isUnplacedCell, positionsForGpu, requirePlacedOrUnplacedRows, unplacedCountOf, vectorsForGpu } from '../../unplaced-positions.js';
+import {
+  isProvenCellRows,
+  isUnplacedCell,
+  requirePlacedOrUnplacedRows,
+  unplacedCountOf,
+} from '../../../data/unplaced-cells.js';
+import { positionsForGpu, vectorsForGpu } from '../../unplaced-positions.js';
 import { formatCountOf } from '../../../utils/format-units.js';
 import { requireLodMembership } from '../../high-perf/renderer-contracts.js';
 import { InternalError, failureDetails, sayFailure } from '../../../utils/errors.js';
@@ -983,37 +989,6 @@ export class VelocityOverlay extends OverlayBase {
     );
   }
 
-  getActiveFieldId() {
-    return this._activeFieldId;
-  }
-
-  /**
-   * Return the actual retained render-target quality for one view. Requested
-   * resolution can be lower in practice because of hardware limits, the
-   * cross-view byte budget, or a staged lower-cost allocation candidate.
-   */
-  getRenderTargetStatus(viewId) {
-    const key = requireViewId(viewId);
-    const generation = this._fboByView.get(key);
-    if (!generation) return null;
-    const format = generation.textureFormat ?? this._textureFormat;
-    return Object.freeze({
-      bloomEnabled: generation.bloomEnabled,
-      byteBudget: generation.targetByteBudget,
-      bytes: generation.bytes,
-      bytesPerPixel: format.bytesPerPixel,
-      degraded: generation.qualityTier > 0,
-      height: generation.height,
-      qualityTier: generation.qualityTier,
-      rasterScale: generation.rasterScale,
-      requestedBloomEnabled: generation.requestedBloomEnabled,
-      requestedResolution: generation.requestedResolution,
-      sourceViewportHeight: generation.sourceViewportHeight,
-      sourceViewportWidth: generation.sourceViewportWidth,
-      width: generation.width,
-    });
-  }
-
   setFailureHandler(handler) {
     this._assertMutableLifecycle('set a failure handler');
     if (typeof handler !== 'function') {
@@ -1370,7 +1345,7 @@ export class VelocityOverlay extends OverlayBase {
     this._contextLost = true;
     this._disposeRequested = true;
     this.enabled = false;
-    const notifications = getNotificationCenter();
+    const notifications = notices;
     let failures = null;
     for (const state of this._spawnByView.values()) {
       state.version++;
@@ -1450,7 +1425,7 @@ export class VelocityOverlay extends OverlayBase {
     if (spawn && spawn.notificationId !== null) {
       const notificationId = spawn.notificationId;
       spawn.notificationId = null;
-      attempt(() => getNotificationCenter().dismiss(notificationId));
+      attempt(() => notices.dismiss(notificationId));
     }
     if (spawn?.textureInfo?.texture) {
       attempt(() => this._queueDerivedTextureDelete(
@@ -2032,7 +2007,7 @@ export class VelocityOverlay extends OverlayBase {
       this._positionsRefByView.clear();
     }
 
-    const notifications = getNotificationCenter();
+    const notifications = notices;
     let spawnOwnershipDetached = true;
     for (const state of this._spawnByView.values()) {
       if (state.notificationId !== null) {
@@ -3872,7 +3847,7 @@ export class VelocityOverlay extends OverlayBase {
   _releaseDerivedViewTextures(fenceBuilds) {
     requireBoolean(fenceBuilds, 'derived texture build fence');
     let failures = null;
-    const notifications = getNotificationCenter();
+    const notifications = notices;
     const positionEntries = new Set([
       ...this._positionTexturePool.values(),
       ...this._positionsRefByView.values(),
@@ -3971,47 +3946,6 @@ export class VelocityOverlay extends OverlayBase {
       failures,
       'VelocityOverlay disabled-resource retirement was incomplete.'
     );
-  }
-
-  _getResidentDerivedTextureBytes() {
-    const bytesByTexture = new Map(this._pendingDerivedTextureDeletes);
-    const positionEntries = new Set([
-      ...this._positionTexturePool.values(),
-      ...this._positionsRefByView.values(),
-    ]);
-    for (const entry of positionEntries) {
-      const textureInfo = entry?.textureInfo;
-      if (!textureInfo?.texture || bytesByTexture.has(textureInfo.texture)) {
-        continue;
-      }
-      bytesByTexture.set(
-        textureInfo.texture,
-        this._getPackedTextureBytes(
-          textureInfo,
-          textureInfo.components * 4
-        )
-      );
-    }
-    for (const state of this._spawnByView.values()) {
-      for (const [textureInfo, bytesPerPixel] of [
-        [state.textureInfo, 4],
-        [state.visibilityTextureInfo, 1],
-      ]) {
-        if (
-          !textureInfo?.texture ||
-          bytesByTexture.has(textureInfo.texture)
-        ) {
-          continue;
-        }
-        bytesByTexture.set(
-          textureInfo.texture,
-          this._getPackedTextureBytes(textureInfo, bytesPerPixel)
-        );
-      }
-    }
-    let total = 0n;
-    for (const bytes of bytesByTexture.values()) total += bytes;
-    return total;
   }
 
   _invalidateActiveFieldLayout(layoutKey, cellCount) {
@@ -4343,16 +4277,6 @@ export class VelocityOverlay extends OverlayBase {
     const motionFade = this.config.cameraMotionFade;
     const motion = state.cameraMotionAmount;
     return baseFade * (1.0 - motion * (1.0 - motionFade));
-  }
-
-  _getEffectiveTrailFade(state, dt) {
-    const frameScale = getVelocityFrameScale(dt, 'trail fade delta');
-    // Configuration values are calibrated at 60 Hz. Exponentiating by elapsed
-    // frames makes one second of decay invariant at 30/60/144 Hz.
-    return Math.pow(
-      this._getEffectiveTrailFadeAt60Hz(state),
-      frameScale
-    );
   }
 
   _updateColormap() {
@@ -4886,7 +4810,7 @@ export class VelocityOverlay extends OverlayBase {
     state.building = true;
     state.buildToken = buildToken;
 
-    const notifications = getNotificationCenter();
+    const notifications = notices;
     const showNotif = !state.textureInfo;
     const notifId = showNotif ? notifications.loading('Preparing velocity overlay…', { category: 'render' }) : null;
     state.notificationId = notifId;
@@ -5308,23 +5232,4 @@ export class VelocityOverlay extends OverlayBase {
 
     return state;
   }
-
-  /**
-   * A view's spawn table at once (`_createSpawnTableBuild` run to its end):
-   * the cells a build from `start` takes. The tests compare a build made in
-   * slices with it.
-   *
-   * @param {Uint8Array} transparency
-   * @param {number} cellCount
-   * @param {object|null} lodMembership
-   * @param {{positions: Float32Array, dimension: number}|null} [placement]
-   * @param {number} [start]
-   * @returns {Uint32Array}
-   */
-  _buildSpawnTable(transparency, cellCount, lodMembership, placement = null, start = 0) {
-    const build = this._createSpawnTableBuild(transparency, cellCount, lodMembership, placement, start);
-    while (!this._advanceSpawnTableBuild(build, null));
-    return this._finishSpawnTableBuild(build).slice();
-  }
-
 }

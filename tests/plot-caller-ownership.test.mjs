@@ -2,11 +2,19 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { PlotRegistry } from '../assets/js/app/analysis/shared/plot-registry-utils.js';
+import { receiveNotices } from '../assets/js/utils/notices.js';
 import { CorrelationAnalysisUI } from '../assets/js/app/analysis/ui/analysis-types/correlation-analysis-ui.js';
 import { DEAnalysisUI } from '../assets/js/app/analysis/ui/analysis-types/de-analysis-ui.js';
 import { DetailedAnalysisUI } from '../assets/js/app/analysis/ui/analysis-types/detailed-analysis-ui.js';
 import { GeneSignatureUI } from '../assets/js/app/analysis/ui/analysis-types/gene-signature-ui.js';
 import { GenesPanelUI } from '../assets/js/app/analysis/ui/analysis-types/genes-panel-ui.js';
+
+/** The page's notice cards, stood in for: what the analyses tell the person, in order. */
+const noticesShown = [];
+receiveNotices(() => ({
+  success: (message, options) => { noticesShown.push(['success', message, options.category]); return `notice-${noticesShown.length}`; },
+  error: (message, options) => { noticesShown.push(['error', message, options.category]); return `notice-${noticesShown.length}`; },
+}));
 
 function deferred() {
   let reject;
@@ -365,6 +373,34 @@ async function withPlotDefinition(plotDef, run) {
   }
 }
 
+/**
+ * `modal` as the open expanded view of `ui`'s plot panel, wired as
+ * `PlotPanel.expand` wires the view it makes: its close retires the view's
+ * plot first.
+ */
+/**
+ * Open `modal` as the panel's expanded view, without drawing it. A view holds its content box and the three panes
+ * the panel offers only while they hold something (`modal.js` `offerPanes`); a part the case leaves out is an empty
+ * one, as a view just made has.
+ */
+function openView(ui, modal) {
+  for (const part of ['_content', '_optionsContent', '_statsContent', '_annotationsContent']) {
+    modal[part] ??= document.createElement('div');
+  }
+  const panel = ui._plotPanel;
+  panel._modal = modal;
+  modal._beforeClose = () => panel._retireExpanded(modal);
+  modal._onClose = () => panel._release(modal);
+  panel._onOpen?.(modal);
+}
+
+/** `host` as the panel's drawn preview, as its first `render` leaves it. */
+function previewIn(ui, host) {
+  const panel = ui._plotPanel;
+  panel._previewSlot = panel._slot(host, 'analysis-preview-plot');
+  panel._previewHost = host;
+}
+
 function attachRoot(document, className = '') {
   const root = document.createElement('div');
   root.className = className;
@@ -550,7 +586,7 @@ test('Genes modal close waits for its running child candidate to settle', { conc
       modal._plotContainer = document.createElement('div');
       modal.appendChild(modal._plotContainer);
       document.body.appendChild(modal);
-      ui._modal = modal;
+      openView(ui, modal);
 
       const rendering = ui._renderModalPlot(modal._plotContainer);
       const candidate = await renderStarted.promise;
@@ -610,7 +646,7 @@ test('form plot-option bursts keep one modal render running and coalesce the pen
       };
       const preview = attachRoot(document, 'analysis-preview-plot-host');
       preview.id = 'option-preview';
-      ui._plotContainerId = preview.id;
+      previewIn(ui, preview);
       const modalPlot = attachRoot(document, 'analysis-modal-plot');
       modalPlot.id = 'option-modal';
       const modal = {
@@ -619,7 +655,7 @@ test('form plot-option bursts keep one modal render running and coalesce the pen
         _statsContent: document.createElement('div'),
         _annotationsContent: document.createElement('div'),
       };
-      ui._modal = modal;
+      openView(ui, modal);
       ui._renderModalStats = () => {};
       ui._renderModalAnnotations = () => {};
 
@@ -654,8 +690,8 @@ test('form plot-option bursts keep one modal render running and coalesce the pen
         preview.querySelector('.analysis-preview-plot')?.dataset.owner,
         'third',
       );
-      await ui._previewPlotSlot.destroy();
-      await ui._destroyModalPlotOwner(modal);
+      await ui._plotPanel.invalidate('preview');
+      await ui._plotPanel._retireExpanded(modal);
       modalPlot.remove();
     });
   });
@@ -669,7 +705,10 @@ test('Detailed exports lease the exact committed modal child across replacement'
     const exportStarted = deferred();
     let renderCount = 0;
     let exportTarget = null;
+    // A plot type with nothing to tune: its view offers no options column.
     const plotDef = {
+      optionSchema: {},
+      defaultOptions: {},
       async render(_data, _options, candidate) {
         renderCount += 1;
         candidate.dataset.owner = `render-${renderCount}`;
@@ -695,12 +734,8 @@ test('Detailed exports lease the exact committed modal child across replacement'
         success() {},
       };
       const modalPlot = attachRoot(document, 'analysis-modal-plot');
-      ui._modal = {
-        _plotContainer: modalPlot,
-        _statsContent: null,
-        _annotationsContent: null,
-      };
-      ui._currentPageData = [{ pageId: 'page-A', variableInfo: { name: 'score', kind: 'continuous' } }];
+      openView(ui, { _plotContainer: modalPlot });
+      ui._currentPageData = [{ pageId: 'page-A', pageName: 'A', values: [1, 2, 3], variableInfo: { name: 'score', kind: 'continuous' } }];
       ui._currentConfig = {
         dataSource: {
           type: 'continuous_obs',
@@ -716,16 +751,12 @@ test('Detailed exports lease the exact committed modal child across replacement'
         layoutEngine: {},
       });
       const requestId = ui._startAnalysisRequest();
-      await ui._updateModal(plotDef, {}, requestId);
+      await ui._updateModal(requestId);
       const committedChild = modalPlot.children[0];
 
-      const exporting = ui._exportPNG();
+      const exporting = ui._plotPanel.exportPNG();
       await exportStarted.promise;
-      const replacement = ui._updateModal(
-        plotDef,
-        { revision: 2 },
-        requestId,
-      );
+      const replacement = ui._updateModal(requestId);
       for (let turn = 0; turn < 12; turn++) await Promise.resolve();
       const replacementStartedBeforeExportSettled =
         renderCount > 1;
@@ -745,6 +776,7 @@ test('Detailed exports lease the exact committed modal child across replacement'
       );
       assert.equal(replacementStartedBeforeExportSettled, false);
       assert.equal(committedStayedConnectedDuringExport, true);
+      assert.deepEqual(noticesShown.at(-1), ['success', 'Plot exported as PNG', 'download']);
       ui._finishAnalysisRequest(requestId);
     });
   });
@@ -776,21 +808,21 @@ test('Detailed invalid and failed reruns retire preview and modal scientific sta
       const annotations = document.createElement('div');
       annotations.innerHTML = 'stale annotations';
       const invalidations = { modal: 0, preview: 0 };
-      ui._previewPlotSlot = {
+      openView(ui, {
+        _annotationsContent: annotations,
+        _statsContent: stats,
+      });
+      ui._plotPanel._previewSlot = {
         invalidate() {
           invalidations.preview += 1;
           return Promise.resolve();
         },
       };
-      ui._modal = {
-        _analysisPlotSlot: {
-          invalidate() {
-            invalidations.modal += 1;
-            return Promise.resolve();
-          },
+      ui._plotPanel._expandedSlot = {
+        invalidate() {
+          invalidations.modal += 1;
+          return Promise.resolve();
         },
-        _annotationsContent: annotations,
-        _statsContent: stats,
       };
       ui._notifications = { error() {} };
       return { annotations, invalidations, stats, ui };

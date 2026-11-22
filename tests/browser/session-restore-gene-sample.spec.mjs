@@ -20,6 +20,7 @@ import { ENCODED_SAMPLE_CATALOG_URL, SAMPLE_ORIGIN } from './helpers/origins.mjs
 import { anndataZarrZip } from './helpers/anndata-zarr-zip.mjs';
 import { openCollapsedPanels, openSessionSectionsOnLoad } from './helpers/panels.mjs';
 import { clickSaveSession, clickLoadSession } from './helpers/session-buttons.mjs';
+import { notificationsShown } from './helpers/what-pages-said.mjs';
 
 // Cells to open, Genes read for and the data mapping are in the Session
 // panel's sections, collapsed by default: open, as a viewer who opened them.
@@ -90,22 +91,9 @@ function serveSlowly(bytes) {
   };
 }
 
-async function recordNotifications(page) {
-  await page.addInitScript(() => {
-    const published = [];
-    window.__publishedNotifications = published;
-    new MutationObserver(records => {
-      for (const record of records) {
-        for (const node of record.addedNodes) {
-          if (node.nodeType === Node.ELEMENT_NODE && node.classList.contains('notification') && !published.includes(node)) published.push(node);
-        }
-      }
-    }).observe(document, { childList: true, subtree: true });
-  });
-}
-
-function messages(page) {
-  return page.evaluate(() => window.__publishedNotifications.map(element => element.querySelector('.notification-message')?.textContent.trim() ?? ''));
+/** The message, now, of every notification the page published (`helpers/what-pages-said.mjs`). */
+async function messages(page) {
+  return (await notificationsShown(page)).map(notice => notice.message);
 }
 
 async function chooseGene(page, name) {
@@ -171,7 +159,6 @@ test('a session saved on a gene sample after a share round trip restores to the 
   const errors = [];
   page.on('pageerror', error => errors.push(`page: ${error.stack || error.message}`));
   page.on('console', message => { if (message.type() === 'error') errors.push(`console: ${message.text()}`); });
-  await recordNotifications(page);
   const url = `${SAMPLE_ORIGIN}/session-restore-gene-sample/atlas.zarr.zip`;
   await page.route(url, serveSlowly(atlas()));
   await page.goto(`/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&data=${encodeURIComponent(url)}`, { waitUntil: 'domcontentloaded' });

@@ -16,7 +16,8 @@
  * byte-for-byte across JavaScript, Python and R -- making names unique,
  * ranking best-guess embeddings, validating embedding columns, canonical
  * embedding ids, the vector-field key rule, the default expression and vector
- * bindings, the "nothing to plot" message and DataMapping validation -- are
+ * bindings, what obsm holds when none of it is an embedding and DataMapping
+ * validation -- are
  * pinned by the shared
  * conformance fixture `tests/fixtures/data-mapping-conformance.json`, and each
  * `DataMappingError.code` is the stable reason that fixture names.
@@ -38,6 +39,7 @@
 
 import { isPlainRecord, requireExactKeys } from '../utils/exact-record.js';
 import { formatCountOf } from '../utils/format-units.js';
+import { modalityKey } from './anndata/element-slots.js';
 
 
 /** The three dimension slots, in the order every mapping and identity lists them. */
@@ -85,11 +87,12 @@ export const DIMENSIONAL_UMAP_KEYS = Object.freeze([
 /**
  * The conventional names of one UMAP, in the order the default rule takes
  * them: Scanpy's (`sc.tl.umap()` writes `X_umap`, as does a Seurat object's
- * `umap` reduction), a SingleCellExperiment's (scater's `runUMAP()` names
- * its reducedDim `UMAP`), then a Seurat object's weighted-nearest-neighbor
- * and Azimuth reference UMAPs (`wnn.umap`, `ref.umap`). An R object's
- * reductions and reducedDims are `obsm['X_<name>']` with the name's case
- * kept (`anndata/transcode/`, `cellucid_prepare()`).
+ * `umap` reduction and a SingleCellExperiment's `UMAP` reducedDim), the
+ * same name in capitals (a Seurat reduction named `UMAP`, or a file written
+ * elsewhere), then a Seurat object's weighted-nearest-neighbor and Azimuth
+ * reference UMAPs (`wnn.umap`, `ref.umap`). An R object's reductions are
+ * `obsm['X_<name>']` with the name's case kept, and its reducedDims too but
+ * for scater's three names (`anndata/transcode/`, `cellucid_prepare()`).
  */
 export const UMAP_KEYS = Object.freeze([
   'X_umap',
@@ -801,21 +804,17 @@ export function compareEmbeddingRefs(left, right) {
 /**
  * Validate the `embeddings` group: `{enabled: [...], defaults: {...}}`.
  *
- * `enabled` lists every representation the dataset can be shown with: at
- * least one, in canonical order (`compareEmbeddingRefs`), without repeats.
- * `defaults` names at most one enabled representation per dimension slot, and
- * at least one in all.
+ * `enabled` lists every representation the dataset can be shown with, in
+ * canonical order (`compareEmbeddingRefs`), without repeats; it may be
+ * empty (a dataset shown with nothing drawn, `mappingReport`).
+ * `defaults` names at most one enabled representation per dimension slot,
+ * and at least one in all when anything is enabled: a mapping that enables
+ * an embedding opens on one.
  */
 function validateEmbeddingsGroup(value, label) {
   const group = requireMappingKeys(value, EMBEDDINGS_GROUP_KEYS, label);
   if (!Array.isArray(group.enabled)) {
     throw new DataMappingError('not_list', `${label}.enabled must be a list.`);
-  }
-  if (group.enabled.length === 0) {
-    throw new DataMappingError(
-      'no_embedding',
-      `${label}.enabled must list at least one embedding.`
-    );
   }
   const enabled = group.enabled.map((ref, position) => validateEmbeddingRef(ref, {
     dimension: null,
@@ -855,13 +854,29 @@ function validateEmbeddingsGroup(value, label) {
     }
     defaults[slot] = valid;
   }
-  if (DIMENSION_SLOTS.every(slot => defaults[slot] === null)) {
+  if (enabled.length > 0 && DIMENSION_SLOTS.every(slot => defaults[slot] === null)) {
     throw new DataMappingError(
-      'no_embedding',
-      `${label}.defaults must name at least one default.`
+      'no_default',
+      `${label}.defaults must name a default when an embedding is enabled.`
     );
   }
   return { enabled, defaults };
+}
+
+/**
+ * The facts of a valid data mapping a person or an agent is told, sorted:
+ * `'no_embedding'` when it enables no embedding (the dataset is shown with
+ * nothing drawn, and an embedding is computed on request). Nothing refuses
+ * on them; a new fact of the same kind joins this list.
+ *
+ * @param {object} mapping - A mapping `validateDataMapping` accepts
+ * @returns {string[]}
+ */
+export function mappingReport(mapping) {
+  const { embeddings } = validateDataMapping(mapping);
+  const facts = [];
+  if (embeddings.enabled.length === 0) facts.push('no_embedding');
+  return facts.sort(compareCodePoints);
 }
 
 /**
@@ -890,10 +905,10 @@ function validateModality(value, label) {
  * Validate one DataMapping and return a canonical deep copy.
  *
  * The mapping is a closed shape: `kind` is `"anndata"`, and an unknown or
- * missing key is a mapping this version does not understand. At least one
- * embedding must be enabled and at least one default named, since a mapping
- * that plots nothing describes no session; every vector binding is bound to
- * an enabled embedding.
+ * missing key is a mapping this version does not understand. A mapping may
+ * enable no embedding (nothing drawn, every default null: `mappingReport`);
+ * one that enables any names at least one default; every vector binding is
+ * bound to an enabled embedding.
  *
  * `vectorFields` must already be in canonical order -- by the bound
  * embedding's `key`, then its `columns`, then the vector's `obsm` key -- and
@@ -1026,7 +1041,7 @@ function emptySlots() {
 export function defaultEmbeddingSlots(entries, { modality = null } = {}) {
   const byKey = new Map();
   for (const entry of entries) byKey.set(entry.key, entry);
-  for (const prefix of modality === null ? [''] : ['', `${modality}:`]) {
+  for (const prefix of modality === null ? [''] : ['', modalityKey(modality, '')]) {
     const slots = emptySlots();
     const dimensional = DIMENSIONAL_UMAP_KEYS.filter(key => byKey.has(`${prefix}${key}`));
     if (dimensional.length > 0) {
@@ -1077,7 +1092,7 @@ export function bestGuessOrder(keys, { modality = null } = {}) {
   const namespaceRank = key => {
     const { prefix } = obsmNamespace(key);
     if (prefix === '') return 0;
-    return modality !== null && prefix === `${modality}:` ? 1 : 2;
+    return modality !== null && prefix === modalityKey(modality, '') ? 1 : 2;
   };
   return Array.from(keys, key => ({ key, tier: bestGuessTier(key), namespace: namespaceRank(key) }))
     .sort((a, b) => a.tier - b.tier || a.namespace - b.namespace || compareCodePoints(a.key, b.key))
@@ -1332,7 +1347,7 @@ function isSharedNeighbourGraph(key) {
 export function defaultGraph(keys, { modality = null } = {}) {
   const list = [...keys];
   if (list.includes(DEFAULT_GRAPH_KEY)) return DEFAULT_GRAPH_KEY;
-  if (modality !== null && list.includes(`${modality}:${DEFAULT_GRAPH_KEY}`)) return `${modality}:${DEFAULT_GRAPH_KEY}`;
+  if (modality !== null && list.includes(modalityKey(modality, DEFAULT_GRAPH_KEY))) return modalityKey(modality, DEFAULT_GRAPH_KEY);
   if (modality !== null && list.includes(`${modality}${SNN_GRAPH_SUFFIX}`)) return `${modality}${SNN_GRAPH_SUFFIX}`;
   const shared = list.filter(isSharedNeighbourGraph).sort(compareCodePoints);
   return shared[0] ?? null;
@@ -1591,11 +1606,11 @@ export function defaultHighlyVariable(columns) {
 }
 
 // =============================================================================
-// The "nothing to plot" message
+// What obsm holds when none of it is an embedding
 // =============================================================================
 
 /**
- * Describe one `obsm` entry the way the "nothing to plot" message lists it.
+ * Describe one `obsm` entry the way `noEmbeddingDetail` lists it.
  *
  * @param {{
  *   key: string,
@@ -1651,18 +1666,15 @@ export function obsmEntryDefect(item, { latentKey = null, rejected, vectorKeys }
 }
 
 /**
- * Return the message shown when no `obsm` array can be plotted.
+ * What `obsm` holds when none of it is an embedding, for the advice beside
+ * an empty view: each entry as `describeObsmEntry` describes it, or null
+ * when `obsm` holds nothing.
  *
- * @param {{nObs: number, descriptions: ReadonlyArray<string>}} options
- * @returns {string}
+ * @param {{descriptions: ReadonlyArray<string>}} options
+ * @returns {string|null}
  */
-export function nothingPlottableMessage({ nObs, descriptions }) {
-  const holds = descriptions.length > 0 ? descriptions.join(', ') : 'nothing';
-  return (
-    'Cellucid found nothing to plot. It needs an obsm array with one row per ' +
-    `cell (${formatCount(nObs)}) and at least one numeric column. obsm holds: ${holds}.` +
-    ' Add a 2-D embedding to obsm (for example with sc.tl.umap in Scanpy), then open the data again.'
-  );
+export function noEmbeddingDetail({ descriptions }) {
+  return descriptions.length === 0 ? null : `obsm holds: ${descriptions.join(', ')}.`;
 }
 
 /**

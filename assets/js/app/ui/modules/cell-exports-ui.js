@@ -48,7 +48,7 @@ function exportCostDetails(cost) {
  *     categoricalExportButton: HTMLButtonElement, continuousExportButton: HTMLButtonElement,
  *     categoricalSelect: HTMLSelectElement, continuousSelect: HTMLSelectElement},
  *   getAnnDataSource: () => Object|null,
- *   notifications: Object,
+ *   notifications: import('../../../utils/notices.js').NoticeCards,
  *   actions?: {provide: Function, provideEstimate: Function}|null,
  * }} options - `actions`: the page's dispatcher, on which the buttons' exports are provided as
  *   `cells.export` and `field.export` (with the `.h5ad` subset's estimate of its reading)
@@ -119,7 +119,7 @@ export function initCellExportsUi({ state, dom, getAnnDataSource, notifications,
       if (isCancellation(error) || job.signal.aborted) {
         // Stopped, never failed: nothing is written (a read that failed
         // after Cancel was asked for is part of what was stopped).
-        if (notifications.hasNotification?.(progress) ?? true) notifications.dismiss(progress);
+        if (notifications.hasNotification(progress)) notifications.dismiss(progress);
       } else {
         console.error(`[Exports] ${label} failed:`, error);
         notifications.fail(progress, `${label} failed: ${sayFailure(error)}`, failureDetails(error));

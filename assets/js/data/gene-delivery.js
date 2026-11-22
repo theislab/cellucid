@@ -30,7 +30,7 @@
  * @module data/gene-delivery
  */
 
-import { allocateTypedArray } from './sparse-column-index.js';
+import { allocateTypedArray } from '../utils/large-arrays.js';
 
 /**
  * Bytes one entry of a cell-subset block holds (`subsetRun`): its position

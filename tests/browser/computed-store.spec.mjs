@@ -4,8 +4,9 @@
  * synchronous access handle, IndexedDB and Web Locks. What only an engine
  * can show (everything else is `tests/computed-store-contract.test.mjs`):
  *
- * - a result written in a worker from shared memory and from a port is
- *   read again by a later visit, value for value, with the same digests;
+ * - a result written in a worker from an array in hand and from a port
+ *   is read again by a later visit, value for value, with the same
+ *   digests;
  * - two tabs asked for one result make it once, and both read it while the
  *   first still holds it.
  *
@@ -32,8 +33,8 @@ function collectBrowserErrors(page) {
 
 /**
  * Start this page's store worker: `window.computed(run)` asks it to
- * `claim` the result, `write` it (an embedding handed over in shared memory
- * where this page has it, else in hand; a clustering handed over a port),
+ * `claim` the result, `write` it (an embedding in hand; a clustering
+ * handed over a port, as a computation hands its outputs over),
  * `read` it and compare every value with what was written, or `close`.
  */
 async function startStore(page) {
@@ -60,20 +61,12 @@ async function startStore(page) {
           return claim.record === undefined ? { write: true } : { record: claim.record };
         },
         async write() {
-          const values = coordinates();
-          const isolated = typeof SharedArrayBuffer === 'function' && self.crossOriginIsolated === true;
-          let embedding = values;
-          if (isolated) {
-            const buffer = new SharedArrayBuffer(values.byteLength + 16);
-            new Float32Array(buffer, 16, values.length).set(values);
-            embedding = { type: 'f32', length: values.length, row: 2, shared: { buffer, byteOffset: 16 } };
-          }
-          await store.put(write, { slot: 'obsm', key: 'X_umap', role: 'final', array: { values: embedding, shape: [ROWS, 2] } });
+          await store.put(write, { slot: 'obsm', key: 'X_umap', role: 'final', array: { values: coordinates(), shape: [ROWS, 2] } });
           const { port1, port2 } = new MessageChannel();
           const sent = sendArray(port1, clusters());
           await store.put(write, { slot: 'obs', key: 'clusters', role: 'final', column: { kind: 'categorical', codes: { type: 'i32', length: ROWS, row: 1, port: port2 }, categories: ['a', 'b', 'c', 'd', 'e', 'f', 'g'], ordered: false } });
           await sent;
-          return { isolated };
+          return null;
         },
         finish: () => store.finish(write, { recipe: { method: 'spec' }, method: 'spec', made: { ms: 1 } }),
         async read(id) {
@@ -155,7 +148,7 @@ async function openApp(page) {
 test.describe('in a window whose storage lasts', () => {
   test.use({ persistentStorage: true });
 
-  test('a result written in a worker from shared memory and over a port is read again by a later visit, value for value', async ({ page }) => {
+  test('a result written in a worker from an array in hand and over a port is read again by a later visit, value for value', async ({ page }) => {
     const errors = collectBrowserErrors(page);
     await openApp(page);
     test.skip(!(await workersKeepFiles(page)), 'this window gives a worker no storage that lasts');

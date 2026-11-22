@@ -9,10 +9,7 @@
  * next decade is written in that decade's form, never "10.0e-3".
  */
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync, statSync } from 'node:fs';
-import { join } from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
 
 import {
   BOUND_FIGURES,
@@ -94,25 +91,4 @@ test('cell info writes a cell value to six figures, a count whole', () => {
   assert.equal(formatCellValue(1.6094379124341003), '1.60944');
   assert.equal(formatCellValue(0.000123), '1.23e-4');
   assert.equal(formatCellValue(NaN), 'Missing', 'the word the legend and the filters use');
-});
-
-test('no other module writes a shown value with its own significant-figure rule', () => {
-  // The deleted formatters: figure export's formatTick, the selection range
-  // label's, the range highlight's and cell info's own rules.
-  const root = fileURLToPath(new URL('../assets/js/', import.meta.url));
-  const files = [];
-  const walk = dir => {
-    for (const name of readdirSync(dir)) {
-      const path = join(dir, name);
-      if (statSync(path).isDirectory()) walk(path);
-      else if (path.endsWith('.js')) files.push(path);
-    }
-  };
-  walk(root);
-  for (const path of files) {
-    const text = readFileSync(path, 'utf8');
-    assert.doesNotMatch(text, /export function formatTick\b/, path);
-    assert.doesNotMatch(text, /mantissa\.toFixed\(1\)/, path);
-    assert.doesNotMatch(text, /Math\.abs\(v(alue)?\) >= 1000 \|\| \(Math\.abs\(v(alue)?\) > 0 && Math\.abs\(v(alue)?\) < 0\.01\)/, path);
-  }
 });

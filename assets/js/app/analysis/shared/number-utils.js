@@ -120,47 +120,19 @@ export function computeStats(values) {
 
   let sumSq = 0;
   for (let i = 0; i < n; i++) {
-    sumSq += (valid[i] - meanVal) ** 2;
+    sumSq += (valid[i] - meanVal) * (valid[i] - meanVal);
   }
   const stdVal = Math.sqrt(sumSq / n);
-
-  // The median needs two positions of the ascending order, not the whole of it.
-  // `finiteNumbers` has already removed every non-finite value, so
-  // `selectSorted` resolves those positions exactly — by counting distinct
-  // values when there are few, by sorting when there are many.
-  const mid = Math.floor(n / 2);
-  const [lower, upper] = selectSorted(valid, [mid > 0 ? mid - 1 : 0, mid]);
-  const medianVal = n % 2 === 0
-    ? (lower + upper) / 2
-    : upper;
 
   return {
     count: n,
     mean: meanVal,
-    median: medianVal,
+    // `finiteNumbers` has already removed every non-finite value, which `median` asks of its values.
+    median: median(valid),
     std: stdVal,
     min,
     max
   };
-}
-
-/**
- * Filter a list/typed-array to finite numbers.
- * Uses an explicit loop for speed and to support TypedArrays.
- *
- * @param {ArrayLike<any>|any[]} values
- * @returns {number[]}
- */
-export function filterFiniteNumbers(values) {
-  const out = [];
-  if (!values) return out;
-
-  for (let i = 0; i < values.length; i++) {
-    const v = values[i];
-    if (isFiniteNumber(v)) out.push(v);
-  }
-
-  return out;
 }
 
 /** @type {WeakMap<object, ArrayLike<number>>} */

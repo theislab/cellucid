@@ -10,6 +10,7 @@ import { columnIndexMemoryBudget } from '../assets/js/data/column-store-placemen
 import { checksumOf } from '../assets/js/formats/io/page-checks.js';
 
 import { until } from './helpers/until.mjs';
+import { onClock, settle, virtualTime } from './helpers/virtual-time.mjs';
 
 // A deterministic CSR matrix with duplicate coordinates and empty rows.
 function csrFixture(nRows, nCols, seed = 7) {
@@ -115,9 +116,9 @@ function fakeSyncHandle() {
 test('every column of a CSR matrix equals a direct scan, from memory', async () => {
   const fixture = csrFixture(200, 11);
   assert.ok(fixture.indices.length > 200, 'the fixture has entries, duplicates and empty rows');
+  // Within the budget, in memory: a disk file would need `openDiskFiles`, which this factory has not.
   const { index } = sparseIndex(fixture, createColumnStoreFactory({ memoryBudgetBytes: 1 << 30 }));
   await index.start();
-  assert.equal(index.storeKind, 'memory');
   for (let column = 0; column < fixture.nCols; column++) {
     assert.deepEqual(await index.column(column), denseColumn(fixture, column));
   }
@@ -140,16 +141,18 @@ test('a store over the memory budget spills to disk and reads back identically',
   const fixture = csrFixture(300, 13);
   const handles = { rows: fakeSyncHandle(), values: fakeSyncHandle(), released: false };
   handles.release = () => { handles.released = true; };
+  let opened = 0;
   const factory = createColumnStoreFactory({
     memoryBudgetBytes: 0,
     openDiskFiles: async names => {
       assert.deepEqual(names, ['rows', 'values']);
+      opened++;
       return handles;
     },
   });
   const { index } = sparseIndex(fixture, factory);
   await index.start();
-  assert.equal(index.storeKind, 'disk');
+  assert.equal(opened, 1, 'the store is on disk');
   for (let column = 0; column < fixture.nCols; column++) {
     assert.deepEqual(await index.column(column), denseColumn(fixture, column));
   }
@@ -239,7 +242,8 @@ test('a gene withdrawn by its caller stops a build no one else waits for; the ne
       pointerReads++;
       return fixture.indptr.slice(start, end);
     },
-    yieldControl: () => new Promise(resolve => setTimeout(resolve, 0)),
+    // A yield the idle wait sees: a build that went on would keep the process busy.
+    yieldControl: () => new Promise(resolve => setImmediate(resolve)),
   });
   const controller = new AbortController();
   const read = index.column(3, { signal: controller.signal });
@@ -250,7 +254,8 @@ test('a gene withdrawn by its caller stops a build no one else waits for; the ne
   await assert.rejects(build, error => error.indexStopped === true);
   assert.equal(index.phase, 'idle', 'the stopped build is forgotten');
   const readsWhenStopped = reads.indices;
-  await new Promise(resolve => setTimeout(resolve, 5));
+  // Idle: whatever the stopped build could still do has been done.
+  await settle();
   assert.equal(reads.indices, readsWhenStopped, 'nothing is read once it stopped');
   assert.deepEqual(await index.column(3), denseColumn(fixture, 3));
   await index.start();
@@ -264,15 +269,16 @@ test('a stopped build aborts its queued reads; a gene asked for as it stops is s
   const builds = [];
   // The first build's reads are held until it stops: it cannot end first.
   let holding = true;
+  const clock = virtualTime();
   const { index } = sparseIndex(fixture, createColumnStoreFactory({ memoryBudgetBytes: 1 << 30 }), {
     readIndices: (start, end, { signal } = {}) => {
       signals.push(signal);
       // A slow host: each slab arrives a moment later, unless the read is let go.
       return new Promise((resolve, reject) => {
         if (signal?.aborted) return reject(signal.reason);
-        const timer = holding ? null : setTimeout(() => resolve(fixture.indices.slice(start, end)), 1);
+        const cancel = holding ? null : clock.after(1, () => resolve(fixture.indices.slice(start, end)));
         signal?.addEventListener('abort', () => {
-          clearTimeout(timer);
+          cancel?.();
           reject(signal.reason);
         }, { once: true });
       });
@@ -299,6 +305,7 @@ test('without an index, a scan whose genes all withdrew stops its reads; the nex
   const scans = [];
   // The withdrawn gene's scan has its reads held until it stops: it cannot end first.
   let holding = false;
+  const clock = virtualTime();
   const { index } = sparseIndex(fixture, {
     sparse: async () => ({ store: null, refusal: reason }),
     dense: async () => ({ store: null, refusal: reason }),
@@ -307,9 +314,9 @@ test('without an index, a scan whose genes all withdrew stops its reads; the nex
       signals.push(signal);
       return new Promise((resolve, reject) => {
         if (signal?.aborted) return reject(signal.reason);
-        const timer = holding ? null : setTimeout(() => resolve(fixture.indices.slice(start, end)), 1);
+        const cancel = holding ? null : clock.after(1, () => resolve(fixture.indices.slice(start, end)));
         signal?.addEventListener('abort', () => {
-          clearTimeout(timer);
+          cancel?.();
           reject(signal.reason);
         }, { once: true });
       });
@@ -343,10 +350,12 @@ test('without an index, a scan whose genes all withdrew stops its reads; the nex
 test('once a gene was served, cancelling a later one never discards the build: pass 2 goes on, pass 1 is not read again', async () => {
   const fixture = csrFixture(400, 9);
   const reads = { indices: 0 };
+  // A slow host on a virtual clock: each read answers a millisecond later.
+  const clock = virtualTime();
   const slow = array => (start, end, { signal } = {}) => new Promise((resolve, reject) => {
-    const timer = setTimeout(() => resolve(array.slice(start, end)), 1);
+    const cancel = clock.after(1, () => resolve(array.slice(start, end)));
     signal?.addEventListener('abort', () => {
-      clearTimeout(timer);
+      cancel();
       reject(signal.reason);
     }, { once: true });
   });
@@ -360,11 +369,12 @@ test('once a gene was served, cancelling a later one never discards the build: p
   });
   // The first gene is served at the end of pass 1.
   assert.deepEqual(await index.column(3), denseColumn(fixture, 3));
-  while (index.phase !== 'indexing') await new Promise(resolve => setTimeout(resolve, 1));
+  await until(() => index.phase === 'indexing', 'pass 2 to begin');
   const pass1Reads = reads.indices;
   const controller = new AbortController();
   const second = index.column(5, { signal: controller.signal });
-  await new Promise(resolve => setTimeout(resolve, 3));
+  // Pass 2 goes on for three reads' time while the second gene waits for it.
+  await clock.sleep(3);
   controller.abort(new DOMException('cancelled', 'AbortError'));
   await assert.rejects(second, { name: 'AbortError' });
   await index.start();
@@ -489,6 +499,7 @@ test('a contiguous dense matrix is indexed in row slabs', async () => {
   const values = Float32Array.from({ length: nRows * nCols }, (_, i) => i / 4);
   for (const memoryBudgetBytes of [1 << 30, 0]) {
     const valuesHandle = fakeSyncHandle();
+    let opened = 0;
     const index = new RowMajorColumnIndex({
       layout: 'dense',
       nRows,
@@ -496,13 +507,16 @@ test('a contiguous dense matrix is indexed in row slabs', async () => {
       readRows: (rowStart, rowEnd) => values.slice(rowStart * nCols, rowEnd * nCols),
       storeFactory: createColumnStoreFactory({
         memoryBudgetBytes,
-        openDiskFiles: async () => ({ values: valuesHandle }),
+        openDiskFiles: async () => {
+          opened++;
+          return { values: valuesHandle };
+        },
       }),
       slabEntries: 20,
       label: 'X',
     });
     await index.start();
-    assert.equal(index.storeKind, memoryBudgetBytes === 0 ? 'disk' : 'memory');
+    assert.equal(opened, memoryBudgetBytes === 0 ? 1 : 0, 'on disk only past the budget');
     for (let column = 0; column < nCols; column++) {
       assert.deepEqual(
         Array.from(await index.column(column)),
@@ -824,7 +838,8 @@ test('a structure kept without its values is kept again with them once later gen
   const parts = kept[1];
   const joined = name => {
     const array = parts.arrays.find(item => item.name === name);
-    const bytes = Buffer.concat([...array.pieces()].map(piece => Buffer.from(piece.buffer, piece.byteOffset, piece.byteLength)));
+    // Pieces of an odd size, as a writer measuring its parts asks for them: the bytes are the same whatever the cut.
+    const bytes = Buffer.concat([...array.pieces(() => 1003)].map(piece => Buffer.from(piece.buffer, piece.byteOffset, piece.byteLength)));
     return name === 'rows' ? new Uint32Array(bytes.buffer, bytes.byteOffset, array.length) : new Float32Array(bytes.buffer, bytes.byteOffset, array.length);
   };
   const rows = joined('rows');
@@ -853,7 +868,7 @@ const KEPT_TYPED = { f64: Float64Array, u32: Uint32Array, f32: Float32Array };
  * of bytes, read through `read(offset, length)` (counted, by array), each
  * gene's piece with its CRC-32.
  */
-function keptCopyOf(parts, { rowPointers = null, delayMs = 0 } = {}) {
+function keptCopyOf(parts, { rowPointers = null, readMs = 0, sleep = null } = {}) {
   const reads = {};
   const stored = {};
   const arrays = {};
@@ -861,7 +876,7 @@ function keptCopyOf(parts, { rowPointers = null, delayMs = 0 } = {}) {
   const elementStart = parts.layout === 'dense' ? column => column * parts.nRows : column => parts.columnStart[column];
   for (const array of parts.arrays) {
     if (array.name === 'columnStart') continue;
-    const bytes = Buffer.concat([...array.pieces()].map(piece => Buffer.from(piece.buffer, piece.byteOffset, piece.byteLength)));
+    const bytes = Buffer.concat([...array.pieces(() => 1003)].map(piece => Buffer.from(piece.buffer, piece.byteOffset, piece.byteLength)));
     stored[array.name] = new Uint8Array(bytes);
     reads[array.name] = 0;
     const per = KEPT_TYPED[array.type].BYTES_PER_ELEMENT;
@@ -871,7 +886,7 @@ function keptCopyOf(parts, { rowPointers = null, delayMs = 0 } = {}) {
       type: array.type,
       read: async (offset, length) => {
         reads[array.name]++;
-        if (delayMs > 0) await new Promise(resolve => setTimeout(resolve, delayMs));
+        if (readMs > 0) await sleep(readMs);
         return stored[array.name].slice(offset, offset + length);
       },
     };
@@ -1047,7 +1062,9 @@ test('a kept copy priced slower to read than building the index again is let go 
     layout: 'dense', nRows, nCols, nnz: nRows * nCols, columnStart: null,
     arrays: [{ name: 'values', type: 'f32', length: big.length, pieces: () => [new Uint8Array(big.buffer)] }],
   };
-  const measured = keptCopyOf(bigParts, { delayMs: 200 });
+  // Timed on a virtual clock, so the rate measured is the one set here, whatever else the machine runs.
+  const clock = virtualTime();
+  const measured = keptCopyOf(bigParts, { readMs: 200, sleep: clock.sleep });
   const first = new RowMajorColumnIndex({
     layout: 'dense', nRows, nCols,
     readRows: () => assert.fail('read from the kept copy'),
@@ -1056,8 +1073,10 @@ test('a kept copy priced slower to read than building the index again is let go 
     kept: measured.kept,
   });
   // Its first gene, then the whole copy held.
-  await first.column(0);
-  await until(() => first.storeBytes >= big.byteLength, 'the whole copy held');
+  await onClock(clock.now, async () => {
+    await first.column(0);
+    await until(() => first.storeBytes >= big.byteLength, 'the whole copy held');
+  });
   // Kept column-major: gene 3 is the fourth run of rows.
   assert.equal(Buffer.compare(Buffer.from((await first.column(3)).buffer), Buffer.from(big.buffer, 3 * nRows * 4, nRows * 4)), 0);
   first.dispose();

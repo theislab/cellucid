@@ -17,16 +17,20 @@
  * on every animation frame rather than awaiting `finished`: a transition that
  * is canceled or superseded mid-flight is no longer running, but engines do
  * not reliably settle its `finished` promise. Elements that are not rendered
- * (inside a closed accordion) are skipped: Firefox leaves their transitions
- * pending until they are shown. Infinite animations (spinners) never settle;
- * a paused one does not move.
+ * are skipped, because Firefox leaves their transitions pending (running,
+ * with no start time) until they are shown: those inside a closed accordion,
+ * and those whose content an ancestor's `content-visibility: auto` skips (a
+ * long legend's rows scrolled out of view), which plain `checkVisibility()`
+ * counts as visible and `contentVisibilityAuto` does not. A caller that reads
+ * such an element brings it into view first. Infinite animations (spinners)
+ * never settle; a paused one does not move.
  */
 export async function settleStyleTransitions(page) {
   await page.evaluate(async () => {
     const inFlight = () => document.getAnimations().some(animation => (
       animation.playState === 'running' &&
       Number.isFinite(animation.effect?.getComputedTiming().endTime) &&
-      animation.effect?.target?.checkVisibility() === true
+      animation.effect?.target?.checkVisibility({ contentVisibilityAuto: true }) === true
     ));
     while (inFlight()) {
       await new Promise(resolve => requestAnimationFrame(resolve));

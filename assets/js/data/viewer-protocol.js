@@ -131,7 +131,7 @@
 
 import { HOST_LITTLE_ENDIAN as HOST_IS_LITTLE_ENDIAN } from '../formats/io/byte-order.js';
 import { formatCountOf } from '../utils/format-units.js';
-import { allocateTypedArray } from './sparse-column-index.js';
+import { allocateTypedArray } from '../utils/large-arrays.js';
 import { HEX_COLOR, isHexColor } from '../utils/hex-color.js';
 import { hexOfByteArray } from '../utils/byte-text.js';
 import { upperFirst } from '../utils/text-case.js';
@@ -299,7 +299,10 @@ export const VIEWER_ACTION_ARRAY_FIELDS = Object.freeze(['path', 'type', 'length
 /**
  * Every event the viewer sends as a text frame, with its exact keys.
  * `ready`: the cells open (`n_cells`) and in the dataset (`n_obs`; more when
- * a subsample is open). `command_error`: a command the viewer did not carry
+ * a subsample is open), and the dimension of the embedding the viewer shows
+ * (`dimensions`: 1, 2 or 3; null when it opened with no embedding shown, a
+ * dataset that stores none). It is sent once: an embedding shown later is
+ * no event. `command_error`: a command the viewer did not carry
  * out, the `requestId` it named (null for one that names none) and why
  * (`reason`, one sentence a person can act on). `data_mapping`: the data
  * mapping the viewer shows, sent when a dataset opens and whenever it
@@ -856,25 +859,6 @@ function readSection(bytes, start, count, type) {
   return out;
 }
 
-/**
- * Read a body of a cells section and a values section, as a header
- * describes it.
- *
- * @returns {{cells: Uint32Array|null, values: ArrayBufferView|null}}
- */
-function readSections(bytes, start, { nObs, cells: cellCount, values: valueType }, label) {
-  const bodyLength = bytes.byteLength - start;
-  const valueCount = valueType === null ? 0 : (cellCount === null ? nObs : cellCount);
-  const cellBytes = cellCount === null ? 0 : cellCount * 4;
-  const expected = cellBytes + valueCount * (valueType === null ? 0 : VIEWER_VALUE_TYPES[valueType]);
-  if (bodyLength !== expected) {
-    throw new TypeError(`${label} body must be ${formatCountOf(expected, 'byte')} for its cells and values, not ${bodyLength}`);
-  }
-  const cells = cellCount === null ? null : readSection(bytes, start, cellCount, 'uint32');
-  const values = valueType === null ? null : readSection(bytes, start + cellBytes, valueCount, valueType);
-  return { cells, values };
-}
-
 /** The header of one binary frame and where its body starts. */
 function readFrameHeader(frame, what) {
   const bytes = frame instanceof ArrayBuffer ? new Uint8Array(frame) : frame;
@@ -896,25 +880,6 @@ function readFrameHeader(frame, what) {
     throw new TypeError(`A binary ${what} header must be one UTF-8 JSON object`);
   }
   return { bytes, header, start: 4 + headerLength };
-}
-
-/**
- * Read one `result` frame (as hosts do; the viewer's tests read its own).
- *
- * @param {ArrayBuffer|Uint8Array} frame
- * @returns {{header: Object, cells: Uint32Array|null, values: ArrayBufferView|null}}
- */
-export function decodeViewerResult(frame) {
-  const { bytes, header, start } = readFrameHeader(frame, 'result');
-  requireViewerResultHeader(header);
-  const sections = readSections(bytes, start, header, `The ${header.kind} result "${header.id}"`);
-  requireSections({
-    nObs: header.nObs,
-    ...sections,
-    categoryCount: header.kind === 'categorical' ? header.meta.categories.length : null,
-    label: `The ${header.kind} result "${header.id}"`,
-  });
-  return { header, ...sections };
 }
 
 const STRICT_UTF8 = new TextDecoder('utf-8', { fatal: true });
@@ -1362,6 +1327,8 @@ function examples() {
       { type: 'hover', cell: null, position: null },
       { type: 'click', cell: 3, button: 0, shift: false, ctrl: true },
       { type: 'ready', n_cells: 100, n_obs: 250, dimensions: 2 },
+      // A dataset that stores no embedding opens with nothing drawn.
+      { type: 'ready', n_cells: 2700, n_obs: 2700, dimensions: null },
       { type: 'pong', requestId: 'r1', t: 1761300000000 },
       {
         type: 'debug_snapshot',

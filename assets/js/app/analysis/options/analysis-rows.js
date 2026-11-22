@@ -20,7 +20,7 @@
  */
 
 import { ANALYSIS_MODES } from './analysis-modes.js';
-import { PLACES } from '../../ui/place-names.js';
+import { PLACES } from '../../../words/place-names.js';
 
 /**
  * @typedef {object} AnalysisRow

@@ -1,18 +1,23 @@
 /**
  * Cell selections never live in a JS Set or Map: V8 refuses more than
  * 16,777,216 entries, so a selection of a large cluster at 30M+ cells failed
- * outright. They are CellSets (app/utils/cell-set.js), one bit a cell.
+ * outright. They are CellSets (data/cell-set.js), one bit a cell.
  */
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 
 import {
   CellSet,
   cellListsEqual,
   requireCellList,
-} from '../assets/js/app/utils/cell-set.js';
+} from '../assets/js/data/cell-set.js';
 import { combineAnnotationCandidates } from '../assets/js/app/ui/modules/highlight/annotation-cells.js';
+import { requireCellIndices, requireHighlightSelectionState } from '../assets/js/app/ui/modules/highlight/exact-contract.js';
+import {
+  createHighlightSelectionState, pushHistoryStep, selectionUnchanged,
+} from '../assets/js/app/ui/modules/highlight/selection-state.js';
+import { KnnExpansion, LassoHitTest, ProximityHitTest } from '../assets/js/rendering/selection-gesture-queries.js';
+import { watchCollections } from './helpers/largest-collections.mjs';
 
 test('CellSet behaves as a Set of cell indices, iterating ascending', () => {
   const set = new CellSet(100);
@@ -110,37 +115,80 @@ test('annotation candidates combine as CellSets', () => {
   );
 });
 
-test('selection modules hold no cell-keyed Set or Map', async () => {
-  // Each of these handles one entry a selected cell; a JS Set or Map there
-  // fails above 2^24 cells. Small Sets of ids or modes elsewhere are fine.
-  const modules = [
-    'app/ui/modules/highlight/annotation-cells.js',
-    'app/ui/modules/highlight/annotation-selection.js',
-    'app/ui/modules/highlight/continuous-selection-preview.js',
-    'app/ui/modules/highlight/selection-state.js',
-    'app/viewer-host/command-handler.js',
-    'rendering/selection-gesture-queries.js',
-  ];
-  for (const path of modules) {
-    const source = await readFile(new URL(`../assets/js/${path}`, import.meta.url), 'utf8');
-    // Allowed: the pending-delivery handles and the de-duplicated failures.
-    const cellSets = source.split('\n').filter(line => (
-      /new (Set|Map)\(/.test(line)
-      && !/pendingDeliveries = new Set\(\)|new Set\(failures\)/.test(line)
-    ));
-    assert.deepEqual(cellSets, [], path);
+test('a selection of every cell is held in no Set or Map, from the gesture to its history', async () => {
+  // Each step handles one entry a selected cell; a JS Set or Map there fails past 2^24 cells, so none may grow
+  // with the cells. Shown on a few thousand: every cell drawn, in a 64 × 64 grid of the plane, and selected.
+  const side = 64;
+  const cellCount = side * side;
+  const positions = new Float32Array(cellCount * 2);
+  for (let cell = 0; cell < cellCount; cell++) {
+    positions[cell * 2] = ((cell % side) + 0.5) / side * 1.8 - 0.9;
+    positions[cell * 2 + 1] = (Math.floor(cell / side) + 0.5) / side * 1.8 - 0.9;
   }
-  const highlight = await readFile(new URL('../assets/js/rendering/highlight-renderer.js', import.meta.url), 'utf8');
-  assert.doesNotMatch(highlight, /new Set\((candidates|[a-z]*Candidates|neighbors|visited)/);
-  assert.doesNotMatch(highlight, /visited = new Set/);
-  const manager = await readFile(new URL('../assets/js/app/state/managers/highlight-manager.js', import.meta.url), 'utf8');
-  assert.doesNotMatch(manager, /const seen = new Set\(\)/);
-  const exact = await readFile(new URL('../assets/js/app/ui/modules/highlight/exact-contract.js', import.meta.url), 'utf8');
-  assert.doesNotMatch(exact, /new Set\((cellIndices|values|indices|expectedCellIndices)/);
+  const transparency = new Uint8Array(cellCount).fill(1);
+  const everyCell = Uint32Array.from({ length: cellCount }, (_, cell) => cell);
+  const watch = watchCollections();
+  try {
+    // A lasso around the whole plot, in pixels of a 100 × 100 view on the plane's clip space.
+    const lasso = new LassoHitTest({
+      positions, dimensionLevel: 2, transparency, mvpMatrix: Float32Array.of(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1),
+      viewport: {
+        vpOffsetX: 0, vpOffsetY: 0, vpWidth: 100, vpHeight: 100, visibleOffsetX: 0, visibleOffsetY: 0, visibleWidth: 100, visibleHeight: 100,
+      },
+    });
+    lasso.prepare(Infinity);
+    for (const [x, y] of [[0, 0], [100, 0], [100, 100], [0, 100]]) lasso.appendVertex(x, y);
+    assert.equal(lasso.hits().size, cellCount, 'the lasso takes every cell');
+    // A proximity over every cell.
+    const proximity = new ProximityHitTest({ positions, dimensionLevel: 2, transparency, center: [0, 0, 0] });
+    proximity.setRadius(2);
+    while (!proximity.prepare(Infinity)) { /* one pass */ }
+    assert.equal(proximity.hits().size, cellCount, 'the proximity takes every cell');
+    // A KNN expansion from one cell to every other, its neighbors.
+    const knn = new KnnExpansion({
+      graph: {
+        nCells: cellCount,
+        readRows: cells => {
+          const offsets = new Uint32Array(cells.length + 1);
+          const neighbors = [];
+          cells.forEach((cell, i) => {
+            if (cell === 0) for (let other = 1; other < cellCount; other++) neighbors.push(other);
+            else neighbors.push(0);
+            offsets[i + 1] = neighbors.length;
+          });
+          return Promise.resolve({ offsets, neighbors: Uint32Array.from(neighbors) });
+        },
+      },
+      seed: 0,
+      transparency,
+    });
+    while (!knn.expandTo(1, Infinity)) await knn.waiting;
+    assert.equal(knn.completedDegree, 1);
+    // Combined as annotation candidates, checked, compared and recorded as the selection's step.
+    const all = CellSet.fromCellList(everyCell, cellCount);
+    for (const fieldKind of ['category', 'continuous']) {
+      for (const mode of ['union', 'intersect', 'subtract']) {
+        combineAnnotationCandidates({ candidates: all, cellIndices: everyCell, mode, fieldKind, cellCount });
+      }
+    }
+    requireCellIndices(everyCell, 'the selection', { allowEmpty: false, pointCount: cellCount });
+    const selection = createHighlightSelectionState();
+    assert.equal(selectionUnchanged(all, everyCell), true);
+    pushHistoryStep(selection, 'lassoHistory', { candidates: everyCell, step: 1 });
+    selection.lastLassoCandidates = everyCell;
+    selection.lastLassoStep = 1;
+    pushHistoryStep(selection, 'annotationHistory', { candidates: all, step: 1 });
+    selection.annotationCandidateSet = all;
+    selection.annotationStepCount = 1;
+    requireHighlightSelectionState(selection, cellCount);
+  } finally {
+    watch.stop();
+  }
+  assert.ok(watch.largest() < 64, `a Set or Map held ${watch.largest()} entries of ${cellCount} cells`);
 });
 
 test('a cell list is proven once; its dataset bound is checked on every use', async () => {
-  const { copyCellList, isCellList, requireCellList } = await import('../assets/js/app/utils/cell-set.js');
+  const { copyCellList, isCellList, requireCellList } = await import('../assets/js/data/cell-set.js');
   const list = Uint32Array.of(2, 5, 9);
   assert.equal(requireCellList(list, 10, 'L'), list);
   assert.equal(isCellList(list, 10), true);

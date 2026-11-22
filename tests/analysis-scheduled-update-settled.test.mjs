@@ -22,7 +22,8 @@ function analysis() {
     _beginAnalysisIntent: () => ++intent,
     _isCurrentAnalysisIntent: id => id === intent,
   });
-  ui._runAnalysisIfValid = id => new Promise(resolve => setTimeout(() => { ui.runs.push(id); resolve(); }, 5));
+  // A run that ends on a later task than the one it began in.
+  ui._runAnalysisIfValid = id => new Promise(resolve => setImmediate(() => { ui.runs.push(id); resolve(); }));
   return ui;
 }
 

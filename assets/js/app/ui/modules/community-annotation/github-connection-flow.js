@@ -18,7 +18,7 @@
  */
 
 import { annotationDatasetIdOf } from '../../../community-annotations/runtime-context.js';
-import { setControlAvailability, unavailableReasonOf } from '../../core/control-availability.js';
+import { setControlAvailability, unavailableReasonOf } from '../../../utils/control-availability.js';
 import { toCacheScopeKey } from '../../../community-annotations/cache-scope.js';
 import { toGitHubUserKey } from '../../../community-annotations/github-auth.js';
 import { getAnnotationRepoForDataset } from '../../../community-annotations/repo-store.js';
@@ -58,7 +58,7 @@ import {
 } from './browser-integration.js';
 import { onAbort } from '../../../../utils/abort.js';
 import { sayFailure } from '../../../../utils/errors.js';
-import { NO_DATASET_OPEN } from '../../no-dataset.js';
+import { NO_DATASET_OPEN } from '../../../../words/no-dataset.js';
 
 /** Where a person installs Cellucid's GitHub App on their account, or changes which repositories it reaches. */
 export const GITHUB_APP_INSTALL_URL = 'https://github.com/apps/cellucid-community-annotations/installations/new';

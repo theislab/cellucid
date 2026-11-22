@@ -9,6 +9,8 @@ import { expectDownloadNamed } from './helpers/downloads.mjs';
 import { anndataZarrZip, fulfillFile } from './helpers/anndata-zarr-zip.mjs';
 import { appUrl } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
+import { resultFacts, resultLine } from './helpers/result-line.mjs';
+import { emptyAreas } from './helpers/expanded-view.mjs';
 
 const DATASET = 'analysis-dotplot';
 const ROOT = appUrl('/tests/browser/fixtures/generated-analysis-dotplot/');
@@ -102,7 +104,7 @@ function lastResult(page) {
 
 // One opening. The first step ends in Gene signature; the second is sent back to the dot plot
 // with its own options, which opens its panel again.
-test('dot plot: gene sets with brackets and a not-found chip, display without reading, the CSV, Score as signature; then the matrix and stacked-violin drawings', async ({ page }) => {
+test('dot plot: gene sets with brackets and a gene not found said on its line, display without reading, the CSV, Score as signature; then the matrix and stacked-violin drawings', async ({ page }) => {
   const errors = observeProductErrors(page);
   const panel = await openDotplot(page);
 
@@ -129,7 +131,12 @@ test('dot plot: gene sets with brackets and a not-found chip, display without re
     expect(first.genes).toEqual(['CD3E', 'CD8A', 'MS4A1', 'CD79A', 'LYZ']);
     expect(first.groups).toEqual(GROUPS);
     expect(first.unmatched).toEqual(['NOPE1']);
-    await expect(panel.locator('.analysis-chip', { hasText: '1 not found' })).toBeVisible();
+    // One line says what was drawn, amber for a gene not found, which its (i) names.
+    await expect(resultLine(panel)).toHaveText('5 genes · 3 groups');
+    await expect(resultLine(panel)).toHaveAttribute('data-tone', 'warning');
+    const said = await resultFacts(page, panel);
+    expect(said.facts['1 not found']).toContain('NOPE1');
+    await said.close();
     // T markers are highest in T: fraction 0.75 (one cell in four is zero).
     expect(first.fraction[0 * 3 + 0]).toBeCloseTo(0.75, 10);
     // Three sets: three brackets of three lines each, labeled.
@@ -149,12 +156,13 @@ test('dot plot: gene sets with brackets and a not-found chip, display without re
     expect(Math.max(...scaled.color)).toBeCloseTo(1, 12);
     expect(Math.min(...scaled.color)).toBeCloseTo(0, 12);
     expect([...scaled.groups].sort()).toEqual([...GROUPS].sort());
-    await expect(panel.locator('.analysis-stale-chip')).toHaveCount(0);
+    await expect(resultLine(panel)).not.toHaveText('Out of date');
 
     // The long CSV.
     await panel.getByRole('button', { name: /Expand/ }).click();
     const modal = page.locator('.analysis-modal.open');
     await expect(modal.locator('.analysis-modal-plot .js-plotly-plot')).toBeVisible();
+    await expect.poll(() => emptyAreas(modal)).toEqual([]);
     const download = page.waitForEvent('download');
     await modal.getByRole('button', { name: /CSV/ }).click();
     const file = await download;
@@ -197,7 +205,7 @@ test('dot plot: gene sets with brackets and a not-found chip, display without re
     await expect.poll(() => panel.locator('.js-plotly-plot').evaluate(element => element.data?.length ?? 0)).toBe(3 * 3 + 1);
     const fills = await panel.locator('.js-plotly-plot').evaluate(element => element.data.slice(0, 9).every(trace => trace.fill === 'toself'));
     expect(fills).toBe(true);
-    await expect(panel.locator('.analysis-stale-chip')).toHaveCount(0);
+    await expect(resultLine(panel)).not.toHaveText('Out of date');
     expect(errors).toEqual([]);
   });
 });
@@ -265,7 +273,7 @@ test('every gene and group is named without one name on another, in the panel an
 
   // The display options are in the expanded view, and drive the analysis's options.
   const options = modal.locator('.analysis-modal-options');
-  await expect(options.getByText('No customization options available.')).toHaveCount(0);
+  await expect(modal.locator('.analysis-modal-content')).not.toHaveAttribute('data-options', 'none');
   await options.locator('select[name="scale"]').selectOption('var');
   await expect.poll(() => page.evaluate(() => window._comparisonModule.getUI('dotplot')._options.scale)).toBe('var');
   await expect.poll(async () => Math.max(...(await lastResult(page)).color)).toBeCloseTo(1, 12);

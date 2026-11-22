@@ -33,10 +33,10 @@
  */
 
 import { createUiControlSerializer } from '../../state-serializer/ui-controls.js';
-import { reportSmokeUnavailable } from '../../ui/modules/smoke-availability.js';
+import { reportSmokeUnavailable } from '../../utils/smoke-availability.js';
 import { sameValue } from './same-value.js';
-import { controlReadout } from '../../ui/core/control-readout.js';
-import { readSavedFigureExportSettings } from '../../ui/modules/figure-export/utils/session-settings.js';
+import { controlReadout } from '../../utils/control-readout.js';
+import { readSavedFigureExportSettings } from '../../exports/figure/session-settings.js';
 import { reportUnreadSettings } from './unread-settings.js';
 
 /**
@@ -52,7 +52,7 @@ function labelOf(id) {
 
 /**
  * What a control's recorded value reads as where it stands, at any step: a
- * choice's option, a slider's readout (its owner's, `core/control-readout.js`;
+ * choice's option, a slider's readout (its owner's, `app/utils/control-readout.js`;
  * a slider's position is not always what it means), on or off. A slider whose
  * owner defines no readout reads as its value when its readout shows the
  * value, and as a position otherwise ("slider at 37 of 0–100").

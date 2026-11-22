@@ -15,7 +15,7 @@ import { defineAction } from '../catalog.js';
 import { formatBound, formatCountOf, formatPercent } from '../../../utils/format-units.js';
 import { PLAIN_QUOTE } from '../targets/names.js';
 import {
-  CATEGORY_FIELD, CATEGORY_LABEL, FIELD, SHOWN_FIELD_READS, VISIBLE_CELLS_READS,
+  CATEGORY_FIELD, CATEGORY_LABEL, FIELD, SHOWN_FIELD_READS, VISIBLE_CELLS_READS, arraysOfVisibleCells,
   categoriesWords, fieldArgument, fieldCoalesceKey, fieldWords,
 } from './params.js';
 
@@ -70,8 +70,9 @@ export const filterActions = Object.freeze([
       properties: { field: CATEGORY_FIELD, visible: { type: 'boolean' } },
     },
     touches: ['filters'],
-    // As the legend does: the categories with cells the view shows after the other filters.
+    // As the legend does: the categories with cells the view shows after the other filters, and what those are read through.
     reads: VISIBLE_CELLS_READS.filter(input => input !== 'filters'),
+    names: (params, before) => arraysOfVisibleCells(before),
     effect: 'state',
     describe: (p, outcome, quote = PLAIN_QUOTE) => `${p.visible ? 'Showed' : 'Hid'} every category of ${quote.bare(p.field.key)}`,
     code: p => `${p.visible ? 'show' : 'hide'}_all_categories(${JSON.stringify(p.field.key)})`,

@@ -17,7 +17,6 @@ import {
   validateOptionsAgainstSchema,
   mergeOptions
 } from './analysis-types.js';
-import { filterFiniteNumbers, getFiniteMinMax, mean } from '../shared/number-utils.js';
 import { formatCompactCount } from '../../../utils/format-units.js';
 import { debugWarn, debugError } from '../shared/debug-utils.js';
 import { getPlotTheme } from '../shared/plot-theme.js';
@@ -164,25 +163,6 @@ export class BasePluginRegistry {
    */
   getAll() {
     return Array.from(this._plugins.values());
-  }
-
-  /**
-   * Get plugins that support a specific data type
-   * @param {string} dataType - Data type to filter by
-   * @returns {Object[]}
-   */
-  getForType(dataType) {
-    return this.getAll().filter(p =>
-      p.supportedTypes.includes(dataType) || p.supportedTypes.includes('any')
-    );
-  }
-
-  /**
-   * Get list of plugin IDs
-   * @returns {string[]}
-   */
-  getIds() {
-    return Array.from(this._plugins.keys());
   }
 
   /**
@@ -439,63 +419,6 @@ export const PlotHelpers = {
   },
 
   /**
-   * Calculate box plot statistics
-   * @param {number[]} values
-   * @returns {Object|null}
-   */
-  boxStats(values) {
-    const sorted = values.filter(v => typeof v === 'number' && Number.isFinite(v)).sort((a, b) => a - b);
-    if (sorted.length === 0) return null;
-
-    const n = sorted.length;
-    const q1Idx = Math.floor(n * 0.25);
-    const q2Idx = Math.floor(n * 0.5);
-    const q3Idx = Math.floor(n * 0.75);
-
-    const q1 = sorted[q1Idx];
-    const median = sorted[q2Idx];
-    const q3 = sorted[q3Idx];
-    const iqr = q3 - q1;
-    const lowerFence = q1 - 1.5 * iqr;
-    const upperFence = q3 + 1.5 * iqr;
-
-    const min = sorted[0];
-    const max = sorted[n - 1];
-    const meanVal = mean(sorted);
-
-    return { min, max, q1, median, q3, iqr, lowerFence, upperFence, mean: meanVal, n };
-  },
-
-  /**
-   * Calculate histogram bins
-   * @param {number[]} values
-   * @param {number} binCount
-   * @returns {Object}
-   */
-  histogramBins(values, binCount = 20) {
-    const valid = filterFiniteNumbers(values);
-    if (valid.length === 0) return { bins: [], min: 0, max: 0 };
-
-    const { min, max } = getFiniteMinMax(valid);
-    const binWidth = (max - min) / binCount || 1;
-
-    const bins = new Array(binCount).fill(0);
-    const edges = [];
-    for (let i = 0; i <= binCount; i++) {
-      edges.push(min + i * binWidth);
-    }
-
-    for (const v of valid) {
-      let binIdx = Math.floor((v - min) / binWidth);
-      if (binIdx >= binCount) binIdx = binCount - 1;
-      if (binIdx < 0) binIdx = 0;
-      bins[binIdx]++;
-    }
-
-    return { bins, edges, min, max, binWidth, total: valid.length };
-  },
-
-  /**
    * Create base Plotly layout - minimal design matching cellucid
    * Clean, professional appearance with minimal chrome
    * @param {Object} options
@@ -552,22 +475,6 @@ export const PlotHelpers = {
       },
       ...options
     };
-  },
-
-  /**
-   * Apply axis synchronization settings
-   * @param {Object} layout
-   * @param {Object} options
-   * @returns {Object}
-   */
-  applyAxisSync(layout, options = {}) {
-    if (options.syncYAxis && layout.yaxis) {
-      // Will be handled by subplot matching
-    }
-    if (options.syncXAxis && layout.xaxis) {
-      // Will be handled by subplot matching
-    }
-    return layout;
   }
 };
 

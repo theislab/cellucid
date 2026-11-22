@@ -13,6 +13,10 @@
       body { margin: 0; }
       #plot-host { position: absolute; top: 0; left: 0; overflow: hidden; }
     </style>
+    <!-- The app's notice cards, as the app's page has them (its start imports
+         them): what the modules a spec runs here publish is shown, never
+         refused for want of cards (`utils/notices.js`). -->
+    <script type="module" src="/assets/js/app/notification-center.js"></script>
   </head>
   <body>
     <div id="plot-host"></div>

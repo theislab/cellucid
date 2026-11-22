@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { DecodedChunks } from '../assets/js/data/anndata/decoded-chunks.js';
+import { virtualTime } from './helpers/virtual-time.mjs';
 
 const block = n => new Float32Array(n);
 
@@ -155,7 +156,10 @@ test('chunks held by several openings go only when the last lets go', async () =
 
 test('a subsample\'s view: a read cancelled never fails another read of the same rows through the store\'s chunks', async () => {
   const { gatheredArray, runsOfPositions } = await import('../assets/js/data/anndata/views/cell-subset.js');
-  // A chunked 1-D array of 100 rows in 10-row chunks whose read honors its signal.
+  // A chunked 1-D array of 100 rows in 10-row chunks whose read honors its
+  // signal and answers 20 ms later on a virtual clock; the cancel comes at 5 ms,
+  // while every read is in flight.
+  const clock = virtualTime();
   let reads = 0;
   const real = {
     kind: 'array', path: 'obs/x', name: 'x', attrs: {}, attributeType: () => null,
@@ -164,9 +168,9 @@ test('a subsample\'s view: a read cancelled never fails another read of the same
     read([[a, b]], { signal } = {}) {
       reads++;
       return new Promise((resolve, reject) => {
-        const timer = setTimeout(() => resolve(Float32Array.from({ length: b - a }, (_, i) => a + i)), 20);
+        const cancel = clock.after(20, () => resolve(Float32Array.from({ length: b - a }, (_, i) => a + i)));
         signal?.addEventListener('abort', () => {
-          clearTimeout(timer);
+          cancel();
           reject(signal.reason);
         }, { once: true });
       });
@@ -179,7 +183,7 @@ test('a subsample\'s view: a read cancelled never fails another read of the same
   const cancelled = new AbortController();
   const first = one.read([[0, 5]], { signal: cancelled.signal });
   const second = other.read([[0, 5]], {});
-  setTimeout(() => cancelled.abort(new DOMException('cancelled', 'AbortError')), 5);
+  clock.after(5, () => cancelled.abort(new DOMException('cancelled', 'AbortError')));
   await assert.rejects(first, error => error.name === 'AbortError');
   assert.deepEqual(Array.from(await second), [1, 2, 3, 15, 55]);
   assert.equal(reads, 3, 'each chunk read once, for both reads');

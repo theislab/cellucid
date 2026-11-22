@@ -7,7 +7,7 @@
  * sits beside it.
  */
 
-import { CellSet } from '../assets/js/app/utils/cell-set.js';
+import { CellSet } from '../assets/js/data/cell-set.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
@@ -223,6 +223,7 @@ function createState(field) {
 function createAnnotationViewer() {
   const restoreCalls = [];
   const layoutListeners = new Set();
+  const steps = { annotation: null };
   return {
     restoreCalls,
     layoutListeners,
@@ -244,8 +245,12 @@ function createAnnotationViewer() {
       restoreUnifiedState(candidates, step) {
         restoreCalls.push({ candidates: [...candidates], step });
       },
-      setSelectionStepCallback() {}
-    }
+      // The renderer calls this with each gesture's step.
+      setSelectionStepCallback(callback) {
+        steps.annotation = callback;
+      }
+    },
+    steps
   };
 }
 
@@ -271,6 +276,8 @@ function buildAnnotationTool(field = CATEGORY_FIELD) {
   }));
   return {
     annotation,
+    /** The renderer publishes an annotation gesture's step. */
+    annotationStep: stepEvent => viewerOwner.steps.annotation(stepEvent),
     dom,
     modeDescription,
     toolHint,
@@ -308,7 +315,7 @@ test(
   () => {
     const tool = buildAnnotationTool();
     tool.run(() => {
-      tool.annotation.handleAnnotationStep(annotationStep({ cellIndex: 2 }));
+      tool.annotationStep(annotationStep({ cellIndex: 2 }));
     });
     const stepsBefore = tool.selectionState.annotationStepCount;
     const historyBefore = tool.selectionState.annotationHistory.length;
@@ -316,7 +323,7 @@ test(
 
     tool.run(() => {
       // Cell 4 carries the missing category code.
-      tool.annotation.handleAnnotationStep(annotationStep({ cellIndex: 4 }));
+      tool.annotationStep(annotationStep({ cellIndex: 4 }));
     });
 
     assert.match(
@@ -351,13 +358,13 @@ test(
   () => {
     const tool = buildAnnotationTool();
     tool.run(() => {
-      tool.annotation.handleAnnotationStep(annotationStep({ cellIndex: 0 }));
+      tool.annotationStep(annotationStep({ cellIndex: 0 }));
     });
     assert.equal(tool.selectionState.annotationStepCount, 1);
 
     for (let repeat = 0; repeat < 5; repeat++) {
       tool.run(() => {
-        tool.annotation.handleAnnotationStep(annotationStep({ cellIndex: 0 }));
+        tool.annotationStep(annotationStep({ cellIndex: 0 }));
       });
     }
 
@@ -391,7 +398,7 @@ test(
   () => {
     const tool = buildAnnotationTool();
     tool.run(() => {
-      tool.annotation.handleAnnotationStep(
+      tool.annotationStep(
         annotationStep({ cellIndex: 0, mode: 'subtract' })
       );
     });
@@ -436,6 +443,7 @@ function buildSpatialTool(tool) {
   const modeDescription = createElementStub('highlight-mode-description');
   modeDescription.parentElement = dom.parent;
   const restoreCalls = [];
+  let stepCallback = null;
   const viewer = {
     cancelKnnSelection() {},
     cancelLassoSelection() {},
@@ -454,31 +462,26 @@ function buildSpatialTool(tool) {
     },
     setKnnCallback() {},
     setKnnPreviewCallback() {},
-    setKnnStepCallback() {},
+    setKnnStepCallback(callback) { stepCallback = callback; },
     setLassoCallback() {},
     setLassoPreviewCallback() {},
-    setLassoStepCallback() {},
+    setLassoStepCallback(callback) { stepCallback = callback; },
     setProximityCallback() {},
     setProximityPreviewCallback() {},
-    setProximityStepCallback() {}
+    setProximityStepCallback(callback) { stepCallback = callback; }
   };
   const init = {
     knn: initKnnSelection,
     lasso: initLassoSelection,
     proximity: initProximitySelection
   }[tool];
-  const owner = withDocument(dom.document, () => init({
+  withDocument(dom.document, () => init({
     state: stateOwner.state,
     viewer,
     viewerHostSource: null,
     selectionState,
     ui: { modeDescriptionEl: modeDescription }
   }));
-  const handler = {
-    knn: 'handleKnnStep',
-    lasso: 'handleLassoStep',
-    proximity: 'handleProximityStep'
-  }[tool];
   const extras = {
     knn: { seedCellIndex: 0, degree: 1 },
     lasso: {},
@@ -492,7 +495,7 @@ function buildSpatialTool(tool) {
     // The renderer publishes a gesture's cells as a cell list.
     step: (cells, step) => withDocument(dom.document, () => {
       const candidates = Uint32Array.from(cells).sort();
-      owner[handler]({
+      stepCallback({
         step,
         candidateCount: candidates.length,
         candidates,
@@ -501,7 +504,7 @@ function buildSpatialTool(tool) {
       });
     }),
     abandon: reason => withDocument(dom.document, () => {
-      owner[handler]({ abandoned: reason, step: 0, candidateCount: 0 });
+      stepCallback({ abandoned: reason, step: 0, candidateCount: 0 });
     })
   };
 }
@@ -610,14 +613,14 @@ for (const reason of ANNOTATION_ABANDONED_GESTURE_REASONS) {
     () => {
       const tool = buildAnnotationTool();
       tool.run(() => {
-        tool.annotation.handleAnnotationStep(annotationStep({ cellIndex: 0 }));
+        tool.annotationStep(annotationStep({ cellIndex: 0 }));
       });
       const stepsBefore = tool.selectionState.annotationStepCount;
       const historyBefore = tool.selectionState.annotationHistory.length;
       tool.previews.length = 0;
 
       tool.run(() => {
-        tool.annotation.handleAnnotationStep({
+        tool.annotationStep({
           abandoned: reason,
           step: 0,
           candidateCount: 0
@@ -647,7 +650,7 @@ test(
   () => {
     const tool = buildAnnotationTool();
     tool.run(() => {
-      tool.annotation.handleAnnotationStep({
+      tool.annotationStep({
         abandoned: 'no-cell-under-pointer',
         step: 0,
         candidateCount: 0
@@ -689,7 +692,7 @@ test('the selection bar mirrors the step controls and says when a tap missed', (
   // A step shows the selection, offers the panel's actions, and enables them
   // exactly as the panel's buttons are enabled.
   tool.run(() => {
-    tool.annotation.handleAnnotationStep(annotationStep({ cellIndex: 2 }));
+    tool.annotationStep(annotationStep({ cellIndex: 2 }));
   });
   const panelConfirm = tool.dom.elements.get('annotation-confirm-btn');
   const panelUndo = tool.dom.elements.get('annotation-undo-btn');
@@ -703,7 +706,7 @@ test('the selection bar mirrors the step controls and says when a tap missed', (
 
   // Canceling hides the mirror with the panel's block.
   tool.run(() => {
-    tool.annotation.handleAnnotationStep({ cancelled: true, step: 0, candidateCount: 0 });
+    tool.annotationStep({ cancelled: true, step: 0, candidateCount: 0 });
   });
   assert.equal(bar['select-bar-steps'].hidden, true);
   assert.equal(bar['select-bar-steps'].dataset.tool, '');
@@ -711,7 +714,7 @@ test('the selection bar mirrors the step controls and says when a tap missed', (
 
   // A tap on nothing changes nothing, and the bar says so in one line.
   tool.run(() => {
-    tool.annotation.handleAnnotationStep({
+    tool.annotationStep({
       abandoned: 'no-cell-under-pointer',
       step: 0,
       candidateCount: 0
@@ -751,7 +754,7 @@ test('repeating an abandoned gesture repaints the same panel, not a second '
   + 'line', () => {
   const tool = buildAnnotationTool();
   const abandon = () => tool.run(() => {
-    tool.annotation.handleAnnotationStep({
+    tool.annotationStep({
       abandoned: 'no-cell-under-pointer',
       step: 0,
       candidateCount: 0
@@ -1279,7 +1282,7 @@ test(
   () => {
     const tool = buildAnnotationTool();
     tool.run(() => {
-      tool.annotation.handleAnnotationStep(annotationStep({ cellIndex: 0 }));
+      tool.annotationStep(annotationStep({ cellIndex: 0 }));
     });
 
     const named = id => {

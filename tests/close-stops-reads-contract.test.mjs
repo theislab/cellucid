@@ -36,6 +36,7 @@ import { viewerProtocolDocument } from '../assets/js/data/viewer-protocol.js';
 import { cancellationKind, cancelled, isCancellation, onAbort } from '../assets/js/utils/abort.js';
 import { undoLater } from './helpers/teardown.mjs';
 import { until } from './helpers/until.mjs';
+import { virtualTime } from './helpers/virtual-time.mjs';
 import { zippedStoreEntries } from './helpers/zarr-corpus.mjs';
 
 const FIXTURES = new URL('./fixtures/gene-read/', import.meta.url);
@@ -91,6 +92,8 @@ function jsonAnswer(value, status = 200) {
  * aborts. `open` counts the held requests not yet ended.
  */
 function slowHost(t, route, { hold = () => false } = {}) {
+  // Its answers come `DELAY_MS` late on a virtual clock of its own.
+  const time = virtualTime();
   const original = globalThis.fetch;
   const host = { started: 0, open: 0, ended: 0, unstoppable: 0, holding: false, reasons: [] };
   globalThis.fetch = async (input, init = {}) => {
@@ -109,7 +112,7 @@ function slowHost(t, route, { hold = () => false } = {}) {
         });
       });
     }
-    await new Promise(resolve => setTimeout(resolve, DELAY_MS));
+    await time.sleep(DELAY_MS);
     if (signal?.aborted) throw signal.reason;
     return (await route(url, init)) ?? new Response('not found', { status: 404 });
   };

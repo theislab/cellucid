@@ -17,12 +17,12 @@ import test from 'node:test';
 
 import {
   SUMMARY_LEAD, TRANSCRIPT_SCHEMA, appendMessage, conversationFrom, createConversation, latestConversation,
-  modelMessages, progressNotes, sentOf, summarize, transcriptOf, turnsOf, usageOf, closeInterrupted,
+  modelMessages, progressNotes, sentOf, summarize, transcriptOf, usageOf, closeInterrupted,
 } from '../assets/js/app/agent/chat/conversation.js';
 import { conversationMarkdown, turnNoteOf } from '../assets/js/app/agent/chat/export.js';
 import { readSuggestionFacts, suggestionsFor } from '../assets/js/app/agent/chat/suggestions.js';
 import {
-  registerStepRevealer, registerTurnLink, revealStep, revealTurn, stepsOfTurn, subscribeTurns, turnSteps, turnsChanged,
+  registerStepRevealer, registerTurnLink, revealStep, revealTurn, subscribeTurns, turnSteps, turnsChanged,
   undoAgentTurn, turnUndoPlan as historyTurnUndoPlan,
 } from '../assets/js/app/agent/history-link.js';
 import { CHARS_PER_TOKEN, estimateTokens, overflows, summaryInputOf } from '../assets/js/app/agent/chat/context.js';
@@ -111,7 +111,6 @@ test('a conversation: what a model is sent (no notes, reasoning of this summary 
   assert.deepEqual(modelMessages(conversation)[2].results[0], {
     id: 'c1', name: 'view_picture', isError: false, content: [{ type: 'text', text: '{"image":1}' }, { type: 'image', data: 'AAAA', mimeType: 'image/png' }],
   });
-  assert.deepEqual(turnsOf(conversation), [{ turn: 't1', index: 0 }]);
 
   const transcript = transcriptOf(conversation);
   assert.equal(transcript.schema, TRANSCRIPT_SCHEMA);
@@ -975,8 +974,8 @@ test('a turn\'s steps in the tracker shown: how many, how many on the path, the 
     'turn-j': { inTree: 1, onPath: 1, last: lastOf('turn-j'), deleted: 0 },
   });
   await page.history.undoTurn('turn-j');
-  assert.deepEqual(stepsOfTurn(page.history.active, 'turn-j'), { inTree: 1, onPath: 0, last: lastOf('turn-j'), deleted: 0 }, 'undone: off the path, still in the tree');
-  assert.deepEqual(stepsOfTurn(null, 'turn-i'), { inTree: 0, onPath: 0, last: null, deleted: 0 });
+  assert.deepEqual(turnSteps(page.history.active).get('turn-j'), { inTree: 1, onPath: 0, last: lastOf('turn-j'), deleted: 0 }, 'undone: off the path, still in the tree');
+  assert.equal(turnSteps(null).get('turn-i'), undefined);
 
   assert.equal(revealStep('s1'), false, 'no history panel');
   // The turn's record names its agent and model (the dispatch's meta), so no chat is asked.
@@ -1031,7 +1030,7 @@ test('a question with choices: checked, answered at once, the turn ends; the cho
     [true, 'Give 2 to 5 different choices, each a few words (choices).'],
     [false, ASKED_TEXT],
   ]);
-  assert.equal(stepsOfTurn(page.history.active, 't1').inTree, 0, 'asking records nothing');
+  assert.equal(turnSteps(page.history.active).get('t1')?.inTree ?? 0, 0, 'asking records nothing');
   const pending = pendingQuestion(page.conversation);
   assert.deepEqual({ ...pending, id: undefined }, { turn: 't1', id: undefined, question: 'Color by which field?', choices: ['leiden', 'cell_type'] });
   // Shown as words in the exported chat; the tool's own row is not repeated.

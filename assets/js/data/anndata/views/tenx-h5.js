@@ -30,11 +30,12 @@
  * read this view makes (one small array). A Cell Ranger 2 file of several
  * genomes has one modality per genome.
  *
- * A count matrix has no cell embedding: on its own it is refused with what
- * to do (`noEmbeddingRefusal`); the `outs/` folder it came from carries
- * Cell Ranger's own projections (`tenx-outs.js`), which are passed in as
- * `context.analysis`. `molecule_info.h5` is a molecule table, not a matrix,
- * and is refused naming the file to open instead.
+ * A count matrix holds no cell embedding: on its own it opens with an
+ * empty `obsm`, and the opening says where Cell Ranger's own projections
+ * are (`embeddingHintOf`); the `outs/` folder it came from carries them
+ * (`tenx-outs.js`), passed in as `context.analysis`. `molecule_info.h5` is
+ * a molecule table, not a matrix, and is refused naming the file to open
+ * instead.
  *
  * @module data/anndata/views/tenx-h5
  */
@@ -43,7 +44,7 @@ import { isArrayNode, isGroup } from '../../../formats/store.js';
 import { defaultModality } from '../../data-mapping.js';
 import { AnnDataFormatError, attributeValue } from '../elements.js';
 import { countNoun } from '../../../utils/format-units.js';
-import { LayoutRefusal, noEmbeddingRefusal, tenxEmbeddingHint } from './refusal.js';
+import { LayoutRefusal } from './refusal.js';
 import { modalityList } from './modalities.js';
 import { columnWindowMatrix, encodingAttrs, joinPath, rowWindowArray, viewArray, viewGroup } from './view-nodes.js';
 
@@ -180,14 +181,9 @@ async function featureTypeWindows(features, nFeatures, name, options) {
   return windows;
 }
 
-/** obs and obsm from the analysis of an `outs/` folder, merged into the view's. */
-function analysisChildren(analysis, name, fromLink) {
-  const obsColumns = analysis?.obs ?? new Map();
-  const obsm = analysis?.obsm ?? new Map();
-  if (obsm.size === 0) {
-    throw noEmbeddingRefusal(`${name} is a 10x Cell Ranger count matrix that`, tenxEmbeddingHint(analysis === null ? 'file' : 'folder', fromLink));
-  }
-  return { obsColumns, obsm };
+/** obs and obsm from the analysis of an `outs/` folder (none for the file alone), merged into the view's. */
+function analysisChildren(analysis) {
+  return { obsColumns: analysis?.obs ?? new Map(), obsm: analysis?.obsm ?? new Map() };
 }
 
 /** A mapping of children made on first access. */
@@ -250,7 +246,7 @@ export async function tenxView(root, { name, analysis = null, signal = null, fro
   }
   const nCells = sources[0].nCells;
   const barcodes = sources[0].matrixGroup.get('barcodes');
-  const { obsColumns, obsm } = analysisChildren(analysis, name, fromLink);
+  const { obsColumns, obsm } = analysisChildren(analysis);
 
   // One modality per feature type (or genome); none when there is one.
   const entries = sources.flatMap(source => source.windows.map(window => ({ ...window, source })));

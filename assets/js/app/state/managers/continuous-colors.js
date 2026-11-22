@@ -27,13 +27,14 @@ import {
   COLORMAP_TABLE_BUCKETS,
   getColormapByteTable,
 } from '../../../data/palettes.js';
-import { NEUTRAL_GRAY_UINT8 } from '../core/constants.js';
+import { NEUTRAL_GRAY_UINT8 } from '../../../rendering/neutral-gray.js';
 import { BENEATH_ALPHA_BYTE, UNREAD_ALPHA_BYTE } from '../../../rendering/alpha-visibility.js';
 import { columnFormOf } from '../../../data/column-forms.js';
 import {
   createNonFiniteTally,
   recordNonFiniteValue,
 } from '../../../data/continuous-payload-diagnosis.js';
+import { log10 } from '../../../numerics/det-math.js';
 
 const word = (r, g, b, a) => new Uint32Array(Uint8Array.of(r, g, b, a).buffer)[0];
 
@@ -201,8 +202,8 @@ export function writeContinuousColors(colors, column, domain, colormap) {
   }
   const useLog = domain.scale === 'log';
   const domainMin = domain.min;
-  const logMin = useLog ? Math.log10(domainMin) : 0;
-  const denom = useLog ? (Math.log10(domain.max) - logMin) : (domain.max - domainMin);
+  const logMin = useLog ? log10(domainMin) : 0;
+  const denom = useLog ? (log10(domain.max) - logMin) : (domain.max - domainMin);
   const constant = denom === 0;
   const table = new Uint32Array(getColormapByteTable(colormap).buffer);
   const buckets = COLORMAP_TABLE_BUCKETS;
@@ -213,7 +214,7 @@ export function writeContinuousColors(colors, column, domain, colormap) {
     if (value !== value || (useLog && value <= 0) || value <= neutralAtOrBelow) return MISSING_WORD;
     let t;
     if (constant) t = 0.5;
-    else if (useLog) t = (Math.log10(value) - logMin) / denom;
+    else if (useLog) t = (log10(value) - logMin) / denom;
     else t = (value - domainMin) / denom;
     const x = t * buckets;
     const rgb = table[x <= 0 ? 0 : x >= buckets ? buckets : x | 0];

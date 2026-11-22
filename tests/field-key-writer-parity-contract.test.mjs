@@ -1,7 +1,7 @@
 /**
  * The app must accept every field key the writers publish.
  *
- * A field key reaches StateValidator.validateFieldKey() from two directions:
+ * A field key reaches validateFieldKey() (`data/field-key.js`) from two directions:
  * the reader types one (rename, user-defined field), and a producer writes one
  * as an obs column or a gene name, which requireField() checks on every overlay
  * and rename path. The field list check (data-loaders.js) accepts the producer's
@@ -19,7 +19,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { StateValidator } from '../assets/js/app/utils/state-validator.js';
+import { validateFieldKey } from '../assets/js/data/field-key.js';
 
 // Keys both writers publish without complaint. Each one is a name a real
 // dataset carries.
@@ -56,7 +56,7 @@ const WRITER_REJECTED = [
 test('every key the writers publish is accepted', () => {
   for (const key of WRITER_ACCEPTED) {
     assert.equal(
-      StateValidator.validateFieldKey(key),
+      validateFieldKey(key),
       true,
       `the writers publish ${JSON.stringify(key)} and the app rejected it`,
     );
@@ -66,17 +66,17 @@ test('every key the writers publish is accepted', () => {
 test('a colon is an ordinary character in a field key', () => {
   // The field list check accepts a gene named with a colon; the overlay
   // path must accept it too.
-  assert.equal(StateValidator.validateFieldKey('A:B'), true);
+  assert.equal(validateFieldKey('A:B'), true);
 });
 
 test('no length cap rejects a name a producer may publish', () => {
-  assert.equal(StateValidator.validateFieldKey('g'.repeat(4096)), true);
+  assert.equal(validateFieldKey('g'.repeat(4096)), true);
 });
 
 test('every key the writers reject is rejected', () => {
   for (const [description, key] of WRITER_REJECTED) {
     assert.throws(
-      () => StateValidator.validateFieldKey(key),
+      () => validateFieldKey(key),
       /Field name/,
       `the writers reject ${description} and the app accepted it`,
     );
@@ -86,7 +86,7 @@ test('every key the writers reject is rejected', () => {
 test('a key that is not a non-empty string is rejected', () => {
   for (const key of ['', null, undefined, 0, 1, {}, [], Symbol('k')]) {
     assert.throws(
-      () => StateValidator.validateFieldKey(key),
+      () => validateFieldKey(key),
       /Field name must be a non-empty string/,
     );
   }
@@ -94,11 +94,11 @@ test('a key that is not a non-empty string is rejected', () => {
 
 test('a rejected key is reported with the code point that caused it', () => {
   assert.throws(
-    () => StateValidator.validateFieldKey('Li\u200Bver'),
+    () => validateFieldKey('Li\u200Bver'),
     /zero-width character U\+200B/,
   );
   assert.throws(
-    () => StateValidator.validateFieldKey('Li\u0007ver'),
+    () => validateFieldKey('Li\u0007ver'),
     /control character U\+0007/,
   );
 });

@@ -165,7 +165,6 @@ export function createByteRangeCache({ budgetBytes: budget }) {
   return Object.freeze({
     lookup,
     keep,
-    forgetVersions,
     trim,
     /**
      * Answer one reader worker through `port` until the returned function

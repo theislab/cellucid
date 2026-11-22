@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "methods": {
+    "wilcox": "wilcoxon",
+    "ttest": "t-test",
+    "ttest_overestim_var": "t-test_overestim_var"
+  },
+  "corrections": {
+    "bh": "benjamini-hochberg",
+    "bonferroni": "bonferroni"
+  }
+}

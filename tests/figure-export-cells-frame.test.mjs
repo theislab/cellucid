@@ -14,7 +14,7 @@ import {
   panelShapeAgainstCells,
   unionCellsFrames,
 } from '../assets/js/app/ui/modules/figure-export/utils/cells-frame.js';
-import { assertCropRect01 } from '../assets/js/app/ui/modules/figure-export/utils/crop.js';
+import { assertCropRect01 } from '../assets/js/app/exports/figure/crop.js';
 import { figureSourceAspect, fitPlotSize } from '../assets/js/app/ui/modules/figure-export/utils/plot-fit.js';
 
 // A planar camera: x, y in -1..1 straight to NDC (column-major identity).

@@ -1,23 +1,48 @@
 /**
  * The expression transform (Data mapping › Expression values,
- * `data/expression-transform.js`), the cells' totals it divides by
- * (`data/library-sizes.js`), the gene loader that shows it
+ * `data/expression-transform.js`, its arithmetic in
+ * `numerics/expression-values.js`), the cells' totals it divides by and
+ * where they come from (`data/library-sizes.js`), the gene loader that shows it
  * (`state/managers/expression-values.js`), a run's values in the analysis
  * threads (`analysis/operations/task-values.js`) and the tests on them, held to
  * scanpy 1.11.5: `normalize_total(target_sum=1e4)`, `log1p` and both, then
- * `rank_genes_groups` (Wilcoxon and t-test) on the 8 × 5 matrix below
- * (`fixtures/analysis/scanpy-expression-transform.json`).
+ * `rank_genes_groups` (Wilcoxon and t-test) on the 8 × 5 matrix below, and
+ * the median target and `normalize_total(target_sum=<it>)`
+ * (`fixtures/analysis/scanpy-expression-transform.json`, written by
+ * `scripts/generate-expression-transform-fixture.py`). The median target as
+ * the state takes it, keeps it and the history compares it
+ * (`state/domains/expression.js`) are here too. A kernel that
+ * writes the transform in line is held here to `transformValue`, a program
+ * that normalises to `cellFactor` (by running it), and the summed totals to
+ * the matrix pass's per-cell sum.
  */
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import {
-  EXPRESSION_TARGET_SUM, RAW_VALUES, cellFactors, describeValues, effectiveTransform, factorsOfCells, isValuesRecord,
-  requireExpressionTransform, transformBlock, transformColumn, transformKey, transformRows, transformUnits,
-  transformValue, transformWords, valuesRecord,
+  EXPRESSION_TARGET_SUM, FIXED_TARGET, RAW_VALUES, describeValues, effectiveTransform, factorsOfCells, isRawValues,
+  isValuesRecord, medianTargetOf, requireExpressionTransform, sameTransform, targetSumWords, transformBlock,
+  transformColumn, transformFormula, transformKey, transformKeyWords, transformRows, transformUnits,
+  transformWords, valuesRecord,
 } from '../assets/js/data/expression-transform.js';
-import { cellLibrarySizes, keptLibrarySizes, rowLibrarySizes, totalsOfObsField } from '../assets/js/data/library-sizes.js';
+import { createExpressionDomain, expressionPart, expressionPartRead } from '../assets/js/app/state/domains/expression.js';
+import { computedTotalsOf } from '../assets/js/app/compute/computed-data.js';
+import { METHODS } from '../assets/js/app/compute/methods/index.js';
+import {
+  cellFactor, cellFactorsInto, transformEntriesInto, transformRowsInto, transformValue,
+} from '../assets/js/numerics/expression-values.js';
+import { log1p } from '../assets/js/numerics/det-math.js';
+import { sumOfRow } from '../assets/js/numerics/pass/sums.js';
+import { inMemoryMatrix, streamOfMatrix } from '../assets/js/numerics/pass/blocks.js';
+import { runInline } from '../assets/js/numerics/engine/inline.js';
+import { HVG_PASS } from '../assets/js/numerics/programs/hvg-pass.js';
+import { PCA_KRYLOV } from '../assets/js/numerics/programs/pca-krylov.js';
+import { makeStream } from '../assets/js/numerics/rng.js';
+import { assertSameRun } from './helpers/compare-program.mjs';
+import {
+  cellLibrarySizes, factorsOf, keptLibrarySizes, rowLibrarySizes, totalsFieldsOf, totalsOfObsField, totalsSourceOf,
+} from '../assets/js/data/library-sizes.js';
 import { noteColumnForm, columnFormOf } from '../assets/js/data/column-forms.js';
 import { DataStateExpressionMethods, baseVarLoader, shownTransformOf } from '../assets/js/app/state/managers/expression-values.js';
 import { clearCellScale, runScale, setCellScale, taskTransform, transformedTask } from '../assets/js/app/analysis/operations/task-values.js';
@@ -43,10 +68,13 @@ const X = [
 const CELLS = X.length;
 const GENES = X[0].length;
 const TRANSFORMS = {
-  normalized: { normalize: true, log1p: false },
-  log1p: { normalize: false, log1p: true },
-  'normalized-log1p': { normalize: true, log1p: true },
+  normalized: requireExpressionTransform({ normalize: true, log1p: false, target: FIXED_TARGET }),
+  log1p: requireExpressionTransform({ normalize: false, log1p: true, target: FIXED_TARGET }),
+  'normalized-log1p': requireExpressionTransform({ normalize: true, log1p: true, target: FIXED_TARGET }),
 };
+const MEDIAN = REFERENCE.median;
+/** `transform` normalized to a median of `sum` over `cells` cells. */
+const toMedian = (transform, sum, cells) => requireExpressionTransform({ ...transform, target: medianTargetOf(sum, cells) });
 const totals = X.map(row => row.reduce((sum, value) => sum + value, 0));
 const column = gene => Float32Array.from(X, row => row[gene]);
 const sparse = values => {
@@ -58,6 +86,7 @@ const dense = entries => {
   entries.indices.forEach((cell, k) => { out[cell] = entries.values[k]; });
   return out;
 };
+const cellFactors = values => cellFactorsInto(values, EXPRESSION_TARGET_SUM, new Float32Array(values.length));
 const close = (actual, expected, tolerance, what) => {
   assert.ok(Math.abs(actual - expected) <= tolerance * Math.max(1, Math.abs(expected)), `${what}: ${actual} is not ${expected}`);
 };
@@ -124,9 +153,17 @@ test('a block of genes in a cell subset is transformed by those cells\' factors,
 });
 
 test('words, units, keys and what a result keeps', () => {
-  assert.equal(requireExpressionTransform({ normalize: false, log1p: false }), RAW_VALUES);
+  assert.equal(requireExpressionTransform({ normalize: false, log1p: false, target: { rule: 'fixed', sum: 10_000, cells: null } }), RAW_VALUES);
+  assert.throws(() => requireExpressionTransform({ normalize: false, log1p: false }), TypeError, 'the two-key shape is refused');
   assert.throws(() => requireExpressionTransform({ normalize: true }), TypeError);
-  assert.throws(() => requireExpressionTransform({ normalize: 1, log1p: false }), TypeError);
+  assert.throws(() => requireExpressionTransform({ normalize: 1, log1p: false, target: FIXED_TARGET }), TypeError);
+  for (const target of [
+    { rule: 'fixed', sum: 2471.5, cells: null }, { rule: 'fixed', sum: 10_000, cells: 3 }, { rule: 'median', sum: 0, cells: 3 },
+    { rule: 'median', sum: Infinity, cells: 3 }, { rule: 'median', sum: 2, cells: 0 }, { rule: 'median', sum: 2, cells: 1.5 },
+    { rule: 'median', sum: 2, cells: null }, { rule: 'mean', sum: 2, cells: 1 }, { rule: 'median', sum: 2 },
+  ]) {
+    assert.throws(() => requireExpressionTransform({ normalize: true, log1p: false, target }), TypeError, JSON.stringify(target));
+  }
   assert.equal(effectiveTransform(TRANSFORMS.log1p, false), RAW_VALUES);
   assert.deepEqual(Object.values(TRANSFORMS).map(transformKey), ['normalized', 'log1p', 'normalized-log1p']);
   assert.deepEqual(Object.values(TRANSFORMS).map(transformWords), ['Normalized', 'log1p', 'Normalized · log1p']);
@@ -134,19 +171,184 @@ test('words, units, keys and what a result keeps', () => {
   const record = valuesRecord(TRANSFORMS['normalized-log1p'], { source: "obs['total_counts'] (over all genes)" });
   assert.equal(isValuesRecord(record), true);
   assert.equal(isValuesRecord(null), true);
-  assert.equal(isValuesRecord({ normalize: false, log1p: false, totals: null }), false);
+  assert.equal(isValuesRecord({ normalize: false, log1p: false, totals: null, target: null }), false);
+  assert.equal(isValuesRecord({ normalize: true, log1p: true, totals: 'x' }), false, 'a record names its target');
   assert.equal(describeValues(record), "ln(1 + x · 10,000 / cell total), cell totals from obs['total_counts'] (over all genes)");
   assert.equal(describeValues(valuesRecord(TRANSFORMS.log1p, null)), 'ln(1 + x)');
   assert.match(describeValues(null, { counts: true }), /raw counts as stored/);
   assert.equal(valuesRecord(RAW_VALUES, null), null);
   assert.throws(() => valuesRecord(TRANSFORMS.normalized, null), TypeError);
   assert.equal(momentsMatrixOf(null), 'mapped');
-  assert.equal(momentsMatrixOf(record), "mapped normalized by obs['total_counts'] (over all genes) log1p");
+  assert.equal(momentsMatrixOf(record), "mapped normalized by obs['total_counts'] (over all genes) to 10000 log1p");
+});
+
+test('a median target: its own key, words, formula and record; held while normalize is off, changing no value then', () => {
+  const median = toMedian(TRANSFORMS['normalized-log1p'], 2471.5, 40_000);
+  assert.equal(transformKey(median), 'normalized-log1p@2471.5');
+  assert.equal(transformKey(toMedian(TRANSFORMS.normalized, 10_000, 3)), 'normalized', 'a median of exactly 10,000 gives the fixed values');
+  assert.equal(transformWords(median), 'Normalized to the median (2,471.5) · log1p');
+  assert.equal(transformFormula(median), 'ln(1 + x · 2,471.5 / cell total)');
+  assert.equal(transformUnits(median), 'log1p(norm.)');
+  assert.deepEqual([targetSumWords(10_000), targetSumWords(1_234_567.25), targetSumWords(14.5)], ['10,000', '1,234,567.25', '14.5']);
+  // Every key is read back to the same words, and nothing else is a key.
+  for (const transform of [RAW_VALUES, ...Object.values(TRANSFORMS), median, toMedian(TRANSFORMS.normalized, 14.5, 8)]) {
+    assert.equal(transformKeyWords(transformKey(transform)), transformWords(transform));
+  }
+  for (const text of ['normalized@10000', 'raw@3', 'normalized@-1', 'normalized@1e3', 'normalized@01', 'scaled', null]) {
+    assert.equal(transformKeyWords(text), null, String(text));
+  }
+  // Held while normalize is off: the same values (one key), another setting.
+  const held = toMedian(TRANSFORMS.log1p, 2471.5, 40_000);
+  assert.equal(transformKey(held), transformKey(TRANSFORMS.log1p));
+  assert.equal(sameTransform(held, TRANSFORMS.log1p), false);
+  assert.equal(isRawValues(toMedian(RAW_VALUES, 2471.5, 40_000)), true);
+  assert.notEqual(toMedian(RAW_VALUES, 2471.5, 40_000), RAW_VALUES);
+  const record = valuesRecord(median, { source: 'the sum of its 5 genes of X' });
+  assert.deepEqual(record, { normalize: true, log1p: true, totals: 'the sum of its 5 genes of X', target: { rule: 'median', sum: 2471.5, cells: 40_000 } });
+  assert.equal(isValuesRecord(record), true);
+  assert.equal(describeValues(record), 'ln(1 + x · 2,471.5 / cell total), cell totals from the sum of its 5 genes of X, 2,471.5 the median total of 40,000 cells');
+  assert.equal(momentsMatrixOf(record), 'mapped normalized by the sum of its 5 genes of X to 2471.5 log1p', 'the moments of two targets never mix');
+  assert.deepEqual(valuesRecord(held, null), { normalize: false, log1p: true, totals: null, target: null });
+});
+
+test('the median is numpy\'s median of the totals above 0, and the values normalized to it are scanpy\'s to 1e-6', async () => {
+  // scanpy's own target_sum=None takes another median on a CSR matrix than on a dense one; Cellucid freezes one number.
+  assert.notEqual(MEDIAN.scanpy_median_csr, MEDIAN.scanpy_median_dense);
+  const { state } = fakeState({ counts: MEDIAN.counts });
+  state.obsData = { fields: [] };
+  const target = await state.medianTarget();
+  assert.deepEqual(target, { rule: 'median', sum: MEDIAN.median, cells: MEDIAN.cells });
+  assert.ok(Object.is(target.sum, MEDIAN.median), 'exactly numpy\'s');
+  const factors = cellFactorsInto(Float64Array.from(MEDIAN.totals), target.sum, new Float32Array(MEDIAN.totals.length));
+  for (const [key, log1pToo] of [['normalized', false], ['normalized-log1p', true]]) {
+    for (let gene = 0; gene < GENES; gene++) {
+      const values = transformColumn(Float32Array.from(MEDIAN.counts, row => row[gene]), factors, log1pToo);
+      values.forEach((value, cell) => close(value, MEDIAN[key][cell][gene], 1e-6, `${key} to the median: cell ${cell} gene ${gene}`));
+    }
+  }
+});
+
+test('where a median is taken: a stored total over every cell of the file, else a computed total over more cells, else the open cells\' totals', async () => {
+  // A stored total, read past the open cells (a subsample of 8 of 12 cells).
+  const fileTotals = Float64Array.of(...totals, 0, NaN, 100, 200);
+  const asked = [];
+  const stored = fakeState({ stored: { field: 'total_counts', over: 'all genes' } });
+  stored.state.cellIdentity = { nOriginal: 12 };
+  stored.state.provideFileObsValues(async key => { asked.push(key); return fileTotals; });
+  assert.equal(stored.state.medianCellsNow(), 12);
+  const fromFile = await stored.state.medianTarget();
+  const above = [...fileTotals].filter(total => total > 0).sort((a, b) => a - b);
+  assert.deepEqual(fromFile, { rule: 'median', sum: (above[4] + above[5]) / 2, cells: 10 }, 'the zero total and the cell of no total left out');
+  assert.deepEqual(asked, ['total_counts']);
+  assert.equal(stored.reads.sparse, 0, 'no gene is summed');
+  // No stored total: the transform's totals over the open cells genes are read for, summed once (heavy, asked first).
+  const summed = fakeState();
+  summed.state.obsData = { fields: [] };
+  summed.state.cellIdentity = { nOriginal: 12 };
+  summed.state.provideFileObsValues(async () => assert.fail('nothing is read over the file'));
+  const heavy = [];
+  const fromOpen = await summed.state.medianTarget({ heavy: async estimate => { heavy.push(estimate.what); } });
+  assert.deepEqual(fromOpen, { rule: 'median', sum: 14.5, cells: CELLS });
+  assert.equal(heavy.length, 1);
+  assert.equal(summed.reads.sparse, GENES);
+  // A computed total of the mapped matrix over more cells (QC metrics on every cell of the file) is taken over them;
+  // one of another matrix, or over fewer cells, is not.
+  summed.state.adoptComputedTotals([
+    { key: 'total_counts', expression: 'X', modality: null, cells: 12 },
+    { key: 'total_counts_2', expression: 'layer:counts', modality: null, cells: 12 },
+    { key: 'total_counts_3', expression: 'X', modality: null, cells: 4 },
+  ]);
+  summed.state.provideFileObsValues(async key => { asked.push(key); return fileTotals; });
+  assert.equal(summed.state.medianCellsNow(), 12);
+  assert.deepEqual(await summed.state.medianTarget(), fromFile);
+  assert.deepEqual(asked.slice(-1), ['total_counts']);
+  // No cell with a total above 0: refused, saying why.
+  const empty = fakeState({ counts: [[0, 0, 0, 0, 0], [0, 0, 0, 0, 0]] });
+  empty.state.obsData = { fields: [] };
+  await assert.rejects(empty.state.medianTarget(), { name: 'RangeError', message: /No cell has a total count above 0/ });
+});
+
+test('a frozen median: more cells read keep it and the cells shown before; a restore onto another subsample keeps the number', async () => {
+  const { state, base, descriptors } = fakeState();
+  state.obsData = { fields: [] };
+  state.getGeneSample = () => ({ cells: 6 });
+  const target = await state.medianTarget();
+  assert.equal(target.cells, 6, 'taken over the cells genes are read for');
+  const shownLoader = state.shownVarLoader(base, toMedian(TRANSFORMS.normalized, target.sum, target.cells), { lineage: state.matrixLineage(state.dataMapping, descriptors) });
+  const before = (await shownLoader(descriptors[2])).values.slice(0, 6);
+  // Genes read for every cell now: the rows added come in the same target, the rows shown before are unchanged.
+  state.getGeneSample = () => null;
+  const rows = await shownLoader.readRows(descriptors[2], [6, 8]);
+  [...rows].forEach((value, k) => assert.ok(Object.is(value, Math.fround(X[6 + k][2] * Math.fround(target.sum / totals[6 + k])))));
+  const after = (await shownLoader(descriptors[2])).values;
+  assert.deepEqual([...after.slice(0, 6)], [...before]);
+  assert.equal(shownTransformOf(shownLoader).target.sum, target.sum);
+  // A saved state put back (another subsample open, another median there): its own number, never taken anew.
+  const restored = [];
+  const domain = createExpressionDomain({
+    state: { getExpressionTransform: () => TRANSFORMS.normalized, setExpressionTransform: async value => { restored.push(value); } },
+    refreshUi: () => {},
+  });
+  const saved = { normalize: true, log1p: false, target: { rule: 'median', sum: 2471.5, cells: 40_000 } };
+  await domain.restore(saved);
+  assert.deepEqual(restored, [saved]);
+  assert.deepEqual(domain.absent(), { normalize: false, log1p: false, target: { rule: 'fixed', sum: 10_000, cells: null } });
+  assert.deepEqual(domain.describe(RAW_VALUES, saved), ['Expression values: normalized to the median (2,471.5, of 40,000 cells)']);
+  await assert.rejects(domain.restore({ normalize: true, log1p: false }), TypeError);
+});
+
+test('a computation\'s step reads the target alone: the switches leave it up to date, another target makes it out of date; on the cells the view shows while a gene\'s range hides cells, it reads the whole value', () => {
+  const nothing = () => undefined;
+  for (const method of METHODS) assert.deepEqual(expressionPartRead({ type: method.action, found: nothing }), { part: 'target' }, method.action);
+  assert.equal(expressionPartRead({ type: 'analysis.run', found: nothing }), undefined, 'any other step reads the whole value');
+  assert.equal(expressionPartRead({ type: null, found: nothing }), undefined);
+  // The visible cells as a step found them: the view in focus's filters, its cells hidden by hand.
+  const visibleUnder = filters => domain => ({ views: { focus: 0 }, filters: { views: [filters] }, visibility: { views: [] }, mapping: null })[domain];
+  const geneRange = { field: { source: 'var', key: 'CD3E' }, range: { min: 1, max: 2 } };
+  const hidden = { field: { source: 'obs', key: 'cell_type' }, hidden: ['T cells'] };
+  for (const method of METHODS) {
+    assert.equal(expressionPartRead({ type: method.action, found: visibleUnder([hidden, geneRange]) }), undefined, method.action);
+    assert.deepEqual(expressionPartRead({ type: method.action, found: visibleUnder([hidden, { ...geneRange, off: true }]) }), { part: 'target' }, `${method.action}: a range switched off`);
+    assert.deepEqual(expressionPartRead({ type: method.action, found: visibleUnder([hidden]) }), { part: 'target' }, `${method.action}: no gene's range`);
+  }
+  const fixed = { normalize: false, log1p: false, target: { rule: 'fixed', sum: 10_000, cells: null } };
+  const switched = { ...fixed, normalize: true, log1p: true };
+  const median = { ...fixed, target: { rule: 'median', sum: 2471.5, cells: 40 } };
+  assert.equal(expressionPart(fixed, { part: 'target' }), expressionPart(switched, { part: 'target' }));
+  assert.notEqual(expressionPart(fixed, { part: 'target' }), expressionPart(median, { part: 'target' }));
+  assert.equal(expressionPart(undefined, { part: 'target' }), undefined);
+});
+
+test('a computed total is never the cells\' totals the values are normalized by, and a QC result names the totals it computed', async () => {
+  // QC metrics' total_counts beside a stored n_counts: the stored one is the source; computed alone, the genes are summed.
+  const { state, reads } = fakeState();
+  state.obsData = { fields: [
+    { key: 'total_counts', kind: 'continuous', values: Float32Array.from(totals, total => total * 5) },
+    { key: 'n_counts', kind: 'continuous', values: Float32Array.from(totals) },
+  ] };
+  state.isComputedArray = (slot, key) => slot === 'obs' && key === 'total_counts';
+  assert.deepEqual([...state.libraryTotalCandidates().positions.keys()], ['n_counts']);
+  assert.deepEqual(state.cellTotalsPlan(), { field: 'n_counts', over: null, genes: 0 });
+  state.obsData.fields.pop();
+  assert.deepEqual(state.cellTotalsPlan(), { field: null, over: null, genes: GENES });
+  const sizes = await state.mappedLibrarySizes();
+  assert.deepEqual([...sizes.totals], totals, 'summed over the genes, not the computed column');
+  assert.equal(reads.sparse, GENES);
+  // The columns of a matrix's totals among computed results, by the key the page lists them under.
+  const result = (method, keys, matrix, n) => ({
+    id: method, method, asked: null, summary: null,
+    recipe: { method, keys, scope: { cells: null, n }, inputs: [{ role: 'expression', ...matrix, from: { file: 'f' }, columns: null }] },
+    elements: Object.entries(keys).map(([, key]) => ({ slot: 'obs', key, modality: matrix.modality, role: 'final', structure: 'obs.numbers', digest: 'd', about: null })),
+  });
+  assert.deepEqual(computedTotalsOf({ inputs: {}, results: [
+    result('qc-metrics', { total_counts: 'total_counts_2', n_genes_by_counts: 'n_genes_by_counts_2' }, { slot: 'layers', key: 'counts', modality: 'rna' }, 900),
+    result('leiden', { labels: 'leiden' }, { slot: 'X', key: null, modality: null }, 900),
+  ] }), [{ key: 'rna:total_counts_2', expression: 'layer:counts', modality: 'rna', cells: 900 }]);
 });
 
 test('cells\' totals: the file\'s named column first, then a column named like one, else every gene once; cells added read alone', async () => {
   assert.equal(totalsOfObsField(Float32Array.of(1, NaN), 2), null);
-  const base = { holder: {}, pointCount: CELLS, readTo: CELLS, matrixLabel: 'X', candidates: ['n_counts'], geneCount: GENES };
+  const base = { holder: {}, mapped: true, pointCount: CELLS, readTo: CELLS, matrixLabel: 'X', candidates: ['n_counts'], geneCount: GENES };
   // The file's record wins over a name ranked as a total.
   const named = await cellLibrarySizes({
     ...base, stored: { field: 'total_counts', over: 'all genes' },
@@ -167,7 +369,7 @@ test('cells\' totals: the file\'s named column first, then a column named like o
   assert.equal(first, second);
   assert.equal(geneReads, GENES);
   assert.deepEqual([...first.totals.slice(0, 6)], totals.slice(0, 6));
-  assert.ok(Number.isNaN(first.totals[6]) && Number.isNaN(first.factors[7]));
+  assert.ok(Number.isNaN(first.totals[6]) && Number.isNaN(factorsOf(first, EXPRESSION_TARGET_SUM)[7]));
   assert.equal(first.source, 'the sum of its 5 genes of X');
   // More cells read: only the cells added are summed, gene by gene in them.
   const asked = [];
@@ -193,28 +395,201 @@ test('cells\' totals: the file\'s named column first, then a column named like o
   assert.equal(keptLibrarySizes(rowsHolder).readTo, 8);
   assert.equal(kept.readTo, CELLS);
   assert.throws(() => cellLibrarySizes({ ...options, holder: null }), TypeError);
+  assert.throws(() => cellLibrarySizes({ ...options, holder: {}, mapped: undefined }), TypeError);
+});
+
+test('where the totals come from is one rule: the mapped matrix\'s file record, then a name, else summed; another matrix always summed', async () => {
+  const stored = { field: 'nCount_RNA', over: 'all genes' };
+  const candidates = ['total_counts', 'nCount_RNA', 'n_counts'];
+  assert.deepEqual(totalsFieldsOf({ mapped: true }, { stored, candidates }).map(field => [field.key, field.over]),
+    [['nCount_RNA', 'all genes'], ['total_counts', null], ['n_counts', null]]);
+  assert.deepEqual(totalsFieldsOf({ mapped: false }, { stored, candidates }), []);
+  const asked = [];
+  const holds = key => { asked.push(key); return key === 'total_counts'; };
+  assert.deepEqual(await totalsSourceOf({ mapped: true }, { stored, candidates, holds }), { source: 'stored', key: 'total_counts', over: null });
+  assert.deepEqual(asked, ['nCount_RNA', 'total_counts'], 'tried in order, stopping at the first that holds');
+  assert.deepEqual(await totalsSourceOf({ mapped: true }, { stored: null, candidates: [], holds }), { source: 'summed' });
+  assert.deepEqual(await totalsSourceOf({ mapped: false }, { stored, candidates, holds: async () => true }), { source: 'summed' });
+  // A matrix that is not the mapped one (a counts layer beside a normalized
+  // X): a column named like a total is not read, the matrix is summed.
+  let obsReads = 0;
+  const layer = await cellLibrarySizes({
+    holder: {}, mapped: false, pointCount: CELLS, readTo: CELLS, matrixLabel: "layers['counts']", stored: null,
+    candidates: ['total_counts'], geneCount: GENES,
+    readObs: async () => { obsReads++; return Float32Array.from(totals, total => total * 2); },
+    readGene: async gene => sparse(column(gene)),
+  });
+  assert.equal(obsReads, 0);
+  assert.equal(layer.field, null);
+  assert.deepEqual([...layer.totals], totals);
+  assert.equal(layer.source, "the sum of its 5 genes of layers['counts']");
+});
+
+test('summed totals are the matrix pass\'s per-cell sums, bit for bit, read as entries or as dense columns', async () => {
+  // Values whose float64 sum depends on the order of the additions.
+  const cells = 40;
+  const genes = 30;
+  const values = Array.from({ length: cells }, (_, cell) => Float32Array.from({ length: genes }, (_, gene) => {
+    const h = Math.imul(cell * 7919 + gene * 104729 + 1, 2654435761) >>> 0;
+    return h % 3 === 0 ? 0 : Math.fround((h % 1_000_003) / 7.3 + (h % 5 === 0 ? 1e7 : 0.001));
+  }));
+  values[3][4] = NaN;
+  const geneColumn = gene => Float32Array.from(values, row => row[gene]);
+  const expected = values.map(row => sumOfRow(row, 0, genes));
+  for (const form of ['entries', 'dense']) {
+    const sizes = await cellLibrarySizes({
+      holder: {}, mapped: true, pointCount: cells, readTo: cells, matrixLabel: 'X', stored: null, candidates: [],
+      readObs: async () => null, geneCount: genes,
+      readGene: async gene => (form === 'entries' ? sparse(geneColumn(gene)) : geneColumn(gene)),
+    });
+    sizes.totals.forEach((total, cell) => assert.ok(Object.is(total, expected[cell]), `${form}: cell ${cell} ${total} is not ${expected[cell]}`));
+  }
+});
+
+test('a cell\'s factor is fround(sum / total), 0 for a total of 0, NaN for none; kept once a sizes and a sum', () => {
+  assert.equal(cellFactor(7, 10_000), Math.fround(10_000 / 7));
+  assert.equal(cellFactor(0, 10_000), 0);
+  assert.ok(Number.isNaN(cellFactor(NaN, 10_000)) && Number.isNaN(cellFactor(-1, 10_000)));
+  const out = new Float32Array(5).fill(-1);
+  assert.equal(cellFactorsInto(Float64Array.of(4, 0), 2471.5, out), out, 'written into the array given');
+  assert.deepEqual([...out], [Math.fround(2471.5 / 4), 0, -1, -1, -1]);
+  assert.throws(() => cellFactorsInto(Float64Array.of(1, 2), 1, new Float32Array(1)), RangeError);
+  const sizes = Object.freeze({ totals: Float64Array.from(totals) });
+  assert.equal(factorsOf(sizes, EXPRESSION_TARGET_SUM), factorsOf(sizes, EXPRESSION_TARGET_SUM));
+  assert.notEqual(factorsOf(sizes, 2471.5), factorsOf(sizes, EXPRESSION_TARGET_SUM));
+  assert.deepEqual([...factorsOf(sizes, 2471.5)], totals.map(total => Math.fround(2471.5 / total)));
+  // The arrays a kernel owns: written in place, nothing allocated.
+  const rows = new Float32Array(3);
+  assert.equal(transformRowsInto(Float32Array.of(2, 0, 5), 1, factorsOf(sizes, 10), false, rows), rows);
+  assert.deepEqual([...rows], [Math.fround(2 * factorsOf(sizes, 10)[1]), 0, Math.fround(5 * factorsOf(sizes, 10)[3])]);
+  const entries = new Float32Array(2);
+  assert.equal(transformEntriesInto(Float32Array.of(3, 1), Uint32Array.of(7, 0), factorsOf(sizes, 10), true, entries), entries);
+  assert.throws(() => transformEntriesInto(Float32Array.of(1), Uint32Array.of(CELLS), factorsOf(sizes, 10), true, entries), RangeError);
+});
+
+// The full sweep (every count to 2^24) is `scripts/measure-transform-inline.mjs`.
+test('the transform a kernel writes in line is transformValue: every count to 2^12 and powers of two to 2^24, factors of totals to 2^24', () => {
+  const counts = [];
+  for (let y = 0; y <= 2 ** 12; y++) counts.push(y);
+  for (let power = 13; power <= 24; power++) counts.push(2 ** power - 1, 2 ** power, 2 ** power + 1);
+  const toBits = new Float32Array(1);
+  const bits = new Uint32Array(toBits.buffer);
+  const neighbour = (f, step) => { toBits[0] = f; bits[0] += step; return toBits[0]; };
+  let compared = 0;
+  for (const sum of [EXPRESSION_TARGET_SUM, 2471.5]) {
+    for (let k = 0; k < 256; k++) {
+      const factor = cellFactor(Math.round(2 ** (24 * k / 255)), sum);
+      for (const f of [neighbour(factor, -1), factor, neighbour(factor, 1)]) {
+        for (const y of counts) {
+          const product = y * f;
+          if (!Object.is(Math.fround(product), transformValue(y, f, false)) || !Object.is(Math.fround(log1p(product)), transformValue(y, f, true))) {
+            assert.fail(`count ${y}, factor ${f}: the in-line statement and transformValue differ`);
+          }
+          compared++;
+        }
+      }
+    }
+  }
+  assert.equal(compared, 2 * 256 * 3 * counts.length);
+});
+
+/** Totals whose factors round: small and large, near the target, of no exact quotient; 0, and none (NaN, negative). */
+const AWKWARD_TOTALS = [1, 3, 7, 13, 97, 2471, 9_999, 10_001, 65_537, 2 ** 24 - 1, 0.75, 0, NaN, -1];
+
+test('a program that normalises takes each cell\'s factor as cellFactor: gene selection\'s values, PCA\'s values and the cells it leaves out', () => {
+  const sum = 2471.5;
+  // Gene selection's moments over one cell are that cell's value of each count, normalised or log-normalised.
+  for (const values of ['norm', 'lognorm']) {
+    for (const total of AWKWARD_TOTALS) {
+      for (const y of [1, 2, 9, 255, 4097]) {
+        const matrix = inMemoryMatrix({ format: 'csr', shape: [1, 2], indptr: [0, 1], indices: [0], data: [y] });
+        const { outputs } = runInline(HVG_PASS, {
+          params: { flavor: 'seurat', values, targetSum: sum, logBase: null, batches: 1 },
+          inputs: { X: streamOfMatrix(matrix), scopeRow: new Uint32Array(0), totals: Float64Array.of(total), batchOf: new Int32Array(0) },
+        });
+        const expected = transformValue(y, cellFactor(total, sum), values === 'lognorm');
+        assert.ok(Object.is(outputs.global[0], expected === expected ? expected : NaN), `${values}, total ${total}, count ${y}: the cell's value ${outputs.global[0]} is not ${expected}`);
+      }
+    }
+  }
+  // PCA of log1p values made from counts and totals is PCA of those values given as stored, byte for byte.
+  const rng = makeStream(5);
+  const rows = 40;
+  const genes = 9;
+  const indptr = [0];
+  const indices = [];
+  const data = [];
+  for (let row = 0; row < rows; row++) {
+    for (let gene = 0; gene < genes; gene++) {
+      if (row === 17 || rng.unit() > 0.45) continue;
+      indices.push(gene);
+      data.push(1 + rng.below(40));
+    }
+    indptr.push(indices.length);
+  }
+  const counts = inMemoryMatrix({ format: 'csr', shape: [rows, genes], indptr, indices, data });
+  // Row 17 holds no count: its total of 0 is a factor of 0; the others take awkward totals.
+  const totals = Float64Array.from({ length: rows }, (_, row) => (row === 17 ? 0 : AWKWARD_TOTALS[row % 10] * (1 + (row % 3))));
+  const made = Float32Array.from(data, (y, e) => {
+    let row = 0;
+    while (indptr[row + 1] <= e) row++;
+    return transformValue(y, cellFactor(totals[row], sum), true);
+  });
+  const stored = inMemoryMatrix({ format: 'csr', shape: [rows, genes], indptr, indices, data: made });
+  const params = { k: 3, l: 6, q: 2, seed: 2, zeroCenter: true, scale: false };
+  const geneList = Int32Array.from({ length: genes }, (_, gene) => gene);
+  const fromCounts = runInline(PCA_KRYLOV, {
+    params: { ...params, values: 'log1p', targetSum: sum },
+    inputs: { X: streamOfMatrix(counts), totals, geneTotal: new Float64Array(0), genes: geneList, scopeRow: new Uint32Array(0) },
+  });
+  const asStored = runInline(PCA_KRYLOV, {
+    params: { ...params, values: 'stored' },
+    inputs: { X: streamOfMatrix(stored), totals: new Float64Array(0), geneTotal: new Float64Array(0), genes: geneList, scopeRow: new Uint32Array(0) },
+  });
+  // The entries' kinds are of what was read (counts, against values that are no counts); every other number is the same.
+  const { nonInteger, ...readAsStored } = asStored.summary;
+  assert.equal(nonInteger, data.length);
+  assertSameRun({ outputs: asStored.outputs, summary: { ...readAsStored, nonInteger: 0 } }, fromCounts, 'PCA of log1p values made from the counts, against the same values stored');
+  // A cell whose factor is none (a total that is NaN or negative) is left out of PCA.
+  const without = Float64Array.from(totals, (total, row) => (row % 7 === 3 ? NaN : row % 11 === 5 ? -4 : total));
+  const { summary } = runInline(PCA_KRYLOV, {
+    params: { ...params, values: 'log1p', targetSum: sum },
+    inputs: { X: streamOfMatrix(counts), totals: without, geneTotal: new Float64Array(0), genes: geneList, scopeRow: new Uint32Array(0) },
+  });
+  assert.equal(summary.noTotal, [...without].filter(total => Number.isNaN(cellFactor(total, sum))).length);
 });
 
 /** A state with the expression methods over a fake matrix loader. */
-function fakeState({ stored = null } = {}) {
+function fakeState({ stored = null, counts = X } = {}) {
+  const cells = counts.length;
   const descriptors = Array.from({ length: GENES }, (_, gene) => ({ key: `g${gene}`, path: `g${gene}` }));
   const reads = { whole: 0, sparse: 0 };
+  const geneOf = field => Float32Array.from(counts, row => row[Number(field.key.slice(1))]);
   const base = async (field, { onPartial = null } = {}) => {
     reads.whole++;
-    const values = column(Number(field.key.slice(1)));
-    const form = () => ({ ...sparse(values), readRows: CELLS });
+    const values = geneOf(field);
+    const form = () => ({ ...sparse(values), readRows: cells });
     noteColumnForm(values, form());
-    onPartial?.(form(), CELLS);
+    onPartial?.(form(), cells);
     return { values, geneSample: null };
   };
-  base.readSparseColumn = async field => { reads.sparse++; return sparse(column(Number(field.key.slice(1)))); };
-  base.readRows = async (field, [from, to]) => column(Number(field.key.slice(1))).slice(from, to);
+  base.readSparseColumn = async field => { reads.sparse++; return sparse(geneOf(field)); };
+  base.readCellSubset = async (fields, subset) => {
+    const pointers = [0]; const cellIndex = []; const values = [];
+    for (const field of fields) {
+      const gene = geneOf(field);
+      [...subset].forEach((cell, position) => { if (gene[cell] !== 0) { cellIndex.push(position); values.push(gene[cell]); } });
+      pointers.push(cellIndex.length);
+    }
+    return { pointers: Float64Array.from(pointers), cellIndex: Int32Array.from(cellIndex), values: Float32Array.from(values) };
+  };
+  base.readRows = async (field, [from, to]) => geneOf(field).slice(from, to);
   base.resized = () => base;
   base.storedTotals = () => (stored === null ? null : new Map([[null, stored]]));
   base.log1p = () => null;
   const state = Object.create(DataStateExpressionMethods.prototype);
   Object.assign(state, {
-    pointCount: CELLS,
+    pointCount: cells,
     dataMapping: { expression: 'X', log1p: {} },
     obsData: { fields: [{ key: 'total_counts', kind: 'continuous', values: Float32Array.from(totals) }] },
     _obsFieldDescriptors: [{ key: 'total_counts' }],
@@ -269,7 +644,7 @@ test('without a column of totals the shown loader sums every gene once, kept for
   await shown(descriptors[1]);
   assert.equal(reads.sparse, GENES);
   assert.deepEqual(state.cellTotalsPlan(), { field: null, over: null, genes: GENES });
-  assert.deepEqual(state.shownValuesRecord(), { normalize: true, log1p: false, totals: 'the sum of its 5 genes of X' });
+  assert.deepEqual(state.shownValuesRecord(), { normalize: true, log1p: false, totals: 'the sum of its 5 genes of X', target: FIXED_TARGET });
   assert.equal(await state.expressionTransformCost(TRANSFORMS.normalized), null, 'the totals are kept: nothing more is read');
   const sizes = await state.mappedLibrarySizes();
   assert.deepEqual([...sizes.totals], totals);
@@ -292,7 +667,7 @@ test('the offer: a matrix of counts with no log1p of its own; else the values st
 
 test('a run\'s values in the threads: delivered genes are put in them there, genes read here are not touched again', () => {
   const factors = cellFactors(Float64Array.from(totals));
-  const values = { transform: TRANSFORMS['normalized-log1p'], sizes: { factors, source: 'x' }, key: 'normalized-log1p', record: null };
+  const values = { transform: TRANSFORMS['normalized-log1p'], sizes: { source: 'x' }, factors, key: 'normalized-log1p', record: null };
   assert.equal(runScale(values), factors);
   assert.deepEqual([...runScale(values, Uint32Array.of(1, 3))], [factors[1], factors[3]]);
   assert.equal(runScale({ ...values, transform: TRANSFORMS.log1p }), null);

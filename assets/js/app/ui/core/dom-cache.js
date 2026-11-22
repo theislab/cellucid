@@ -512,6 +512,14 @@ export function collectDOMReferences(root) {
       root: byId('data-mapping-root'),
     },
 
+    emptyView: {
+      root: byId('empty-view'),
+      text: byId('empty-view-text'),
+      compute: byId('empty-view-compute'),
+      notes: byId('empty-view-notes'),
+      canvas: byId('glcanvas'),
+    },
+
     figureExport: {
       section: byId('figure-export-section'),
       controls: byId('figure-export-controls'),

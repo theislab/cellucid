@@ -230,7 +230,7 @@ export function scaleByGene(values, geneCount, groupCount, scale) {
     if (scale === 'z') {
       for (let group = 0; group < groupCount; group++) {
         const v = values[base + group];
-        if (Number.isFinite(v)) squares += (v - meanValue) ** 2;
+        if (Number.isFinite(v)) squares += (v - meanValue) * (v - meanValue);
       }
     }
     const sd = n > 0 ? Math.sqrt(squares / n) : 0;

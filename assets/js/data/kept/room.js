@@ -47,6 +47,7 @@
 
 import { keptCatalog } from './catalog.js';
 import { heldLocks, removeEntryAt, storageRoot, whileUnheld } from './locks.js';
+import { log10 } from '../../numerics/det-math.js';
 
 /** The rank of a copy kept only to spare later work, and the most such a copy may remove to make room for itself. */
 export const OPTIONAL_COPY_RANK = 0;
@@ -172,7 +173,7 @@ export async function forgetKept(environment, path) {
 function costClass(record) {
   const ms = record.cost?.ms;
   if (!Number.isFinite(ms) || !(record.bytes > 0)) return Infinity;
-  return ms > 0 ? Math.floor(Math.log10(ms / (record.bytes / 2 ** 20))) : -Infinity;
+  return ms > 0 ? Math.floor(log10(ms / (record.bytes / 2 ** 20))) : -Infinity;
 }
 
 /**

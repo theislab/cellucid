@@ -11,8 +11,14 @@
  */
 import assert from 'node:assert/strict';
 import { orderedCellIdentity } from './helpers/ordered-cell-identity.mjs';
-import { readFileSync } from 'node:fs';
 import test from 'node:test';
+
+import { SAVE_DEFAULTS } from '../assets/js/app/session/index.js';
+import { deliverSelectionToViewerHost } from '../assets/js/app/ui/modules/highlight/selection-notification.js';
+import { installViewerHostChannel, installViewerHostSessionBundles } from '../assets/js/app/viewer-host/host-channel.js';
+import { installViewerHostView } from '../assets/js/app/viewer-host/host-view.js';
+import { DataState } from '../assets/js/app/state/core/data-state.js';
+import { requireCellList } from '../assets/js/data/cell-set.js';
 
 import {
   ViewerHostDataSource,
@@ -38,15 +44,36 @@ import {
   VIEWER_HOST_RUNTIMES,
   encodeViewerAction,
   encodeViewerLoadSession,
+  decodeViewerBinaryCommand,
   encodeViewerCells,
   viewerProtocolDocument,
 } from '../assets/js/data/viewer-protocol.js';
-import { viewerChannelUrl } from '../assets/js/data/viewer-channel.js';
+import { viewerChannelUrl, viewerStoppedMessage } from '../assets/js/data/viewer-channel.js';
 import { FakeHostSocket, decodeFrames, host, lastSocket } from './helpers/fake-host-socket.mjs';
 import { cancellationKind, cancelled } from '../assets/js/utils/abort.js';
-import { until } from './helpers/settles.mjs';
+import { until } from './helpers/until.mjs';
 
 const CURRENT_PROTOCOL = Object.freeze(viewerProtocolDocument());
+
+/**
+ * The type of every event the viewer sends in this file's tests, text and
+ * binary: the last test holds each to the protocol's declared events.
+ */
+const sentEventTypes = new Set();
+const sendFrame = FakeHostSocket.prototype.send;
+FakeHostSocket.prototype.send = function (data) {
+  if (this.hello !== null && this.readyState === 1) {
+    if (typeof data === 'string') {
+      sentEventTypes.add(JSON.parse(data).type);
+    } else {
+      sentEventTypes.add(data.arrayBuffer().then(buffer => {
+        const view = new DataView(buffer);
+        return JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, 4, view.getUint32(0, true)))).type;
+      }));
+    }
+  }
+  return sendFrame.call(this, data);
+};
 const protocolFixture = { passthrough: false, document: CURRENT_PROTOCOL, lastHealth: null };
 const nativeFetch = globalThis.fetch;
 let assignedFetch = nativeFetch;
@@ -391,7 +418,9 @@ test('Viewer host mode does not register or enumerate the unrelated demo catalog
     registerDemoCatalog: false,
   });
 
-  assert.deepEqual(manager.getSourceTypes(), ['jupyter', 'link']);
+  // Only the viewer host and the link are registered.
+  for (const type of ['jupyter', 'link']) assert.ok(manager.getSource(type), type);
+  for (const type of ['local-demo', 'local-user', 'remote']) assert.equal(manager.getSource(type), null, type);
   assert.deepEqual(await manager.getAllDatasets(), [{
     sourceType: 'jupyter',
     datasets: [{ id: 'python-dataset', name: 'Python dataset' }],
@@ -641,81 +670,133 @@ test('Viewer host pointer freeze fences queued and future lifecycle work', async
   assert.deepEqual(clickStarts, [3]);
 });
 
-test('Viewer host pointer hooks use per-view pick records without changing wire payloads', () => {
-  const mainSource = readFileSync(
-    new URL('../assets/js/app/viewer-host/host-view.js', import.meta.url),
-    'utf8',
-  );
-  assert.match(
-    mainSource,
-    /viewer\.pickCellRecordAtScreen\(\s*event\.clientX,\s*event\.clientY\s*\)/,
-  );
-  assert.match(
-    mainSource,
-    /createViewerHostPointerDelivery\(\{/,
-  );
-  assert.match(
-    mainSource,
-    /viewerHostPointerDelivery\.requestHover\(pickRecord\)/,
-  );
-  assert.match(
-    mainSource,
-    /viewerHostPointerDelivery\.requestClick\(\{\s*cellIndex:\s*pickRecord\.cellIndex,/,
-  );
-  assert.match(
-    mainSource,
-    /viewerHostPointerDelivery\?\.freeze\(\)/,
-  );
-  // The channel's end is the stop signal: nothing polls the host.
-  assert.match(mainSource, /viewerHostSource\.onChannelEnd\(end => \{[\s\S]*endViewerHostView\(end\)/);
-  assert.doesNotMatch(mainSource, /setInterval\([\s\S]{0,200}checkHealth/);
-  assert.doesNotMatch(
-    mainSource,
-    /getCellPosition\([^)]*,\s*['"]live['"]\)/,
-  );
-  assert.match(
-    mainSource,
-    /const retireViewerHostView = event => \{\s*if \(event\.persisted === true\) return;\s*window\.removeEventListener\('pagehide', retireViewerHostView\);\s*freezeViewerHostView\(\);\s*\};\s*window\.addEventListener\('pagehide', retireViewerHostView\);/,
-  );
-  assert.doesNotMatch(
-    mainSource,
-    /freezeViewerHostView\(\);\s*\},\s*\{ once: true \}/,
-  );
+/**
+ * The view of a host viewer (`app/viewer-host/host-view.js`), installed on a
+ * stand-in page: a source that records what reaches the host, a viewer whose
+ * pick the test sets, a canvas and the page's notifications.
+ */
+function hostViewPage(t, { pick = null } = {}) {
+  const page = { listeners: new Map(), elements: new Map(), appended: [] };
+  const element = tag => {
+    const made = {
+      tagName: tag.toUpperCase(), id: '', style: {}, children: [], attributes: new Map(), textContent: '',
+      setAttribute(name, value) { this.attributes.set(name, value); },
+      appendChild(child) { this.children.push(child); if (child.id) page.elements.set(child.id, child); return child; },
+      append(...children) { for (const child of children) this.appendChild(child); },
+    };
+    return made;
+  };
+  const saved = { document: globalThis.document, window: globalThis.window, setInterval: globalThis.setInterval };
+  const intervals = [];
+  globalThis.setInterval = (...args) => { intervals.push(args); return saved.setInterval(...args); };
+  globalThis.document = {
+    body: element('body'),
+    createElement: element,
+    createTextNode: text => ({ textContent: text }),
+    getElementById: id => page.elements.get(id) ?? null,
+  };
+  globalThis.document.body.appendChild = child => { page.elements.set(child.id, child); page.appended.push(child); return child; };
+  globalThis.window = {
+    addEventListener(type, listener) { page.listeners.set(type, listener); },
+    removeEventListener(type, listener) { if (page.listeners.get(type) === listener) page.listeners.delete(type); },
+  };
+  t.after(() => Object.assign(globalThis, saved));
+  const sent = [];
+  const handlers = { message: [], end: [] };
+  const viewerHostSource = {
+    onMessage: handler => handlers.message.push(handler),
+    onChannelEnd: handler => handlers.end.push(handler),
+    notifyHover: (cell, position) => { sent.push(['hover', cell, position]); return Promise.resolve(true); },
+    notifyClick: (cell, modifiers) => { sent.push(['click', cell, modifiers]); return Promise.resolve(true); },
+    getHostRuntime: () => 'python',
+    destroy: () => { sent.push(['destroy']); },
+  };
+  const viewer = { picks: 0, paused: 0, pickCellRecordAtScreen() { this.picks += 1; return pick; }, pause() { this.paused += 1; } };
+  const canvasListeners = new Map();
+  const canvas = {
+    addEventListener: (type, listener) => canvasListeners.set(type, listener),
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 300, height: 200 }),
+    toDataURL: () => 'data:image/png;base64,',
+  };
+  const notified = [];
+  const notifications = {
+    dismissAll: () => notified.push(['dismissAll']),
+    error: (message, options) => notified.push(['error', message, options.title]),
+    info: (message, options) => notified.push(['info', message, options.title]),
+  };
+  const ends = { destroyed: 0 };
+  installViewerHostView({
+    viewerHostSource, viewer, canvas, notifications,
+    destroyApplication: async () => { ends.destroyed += 1; },
+    applicationSignal: new AbortController().signal,
+  });
+  return {
+    page, sent, viewer, notified, ends, intervals,
+    move: (x, y) => canvasListeners.get('mousemove')({ clientX: x, clientY: y }),
+    click: (x, y, keys = {}) => canvasListeners.get('click')({ clientX: x, clientY: y, button: 0, shiftKey: false, ctrlKey: false, metaKey: false, ...keys }),
+    leave: () => canvasListeners.get('mouseleave')({}),
+    message: message => { for (const handler of handlers.message) handler(message); },
+    end: end => { for (const handler of handlers.end) handler(end); },
+    pagehide: event => page.listeners.get('pagehide')?.(event),
+  };
+}
 
-  const freezeStart = mainSource.indexOf(
-    'const freezeViewerHostView = () => {',
-  );
-  const freezeEnd = mainSource.indexOf(
-    '\n  };',
-    freezeStart,
-  );
-  const freezeSource = mainSource.slice(freezeStart, freezeEnd);
-  assert.ok(freezeStart >= 0 && freezeEnd > freezeStart);
-  assert.ok(
-    freezeSource.indexOf('viewerHostFrozen = true;') <
-      freezeSource.indexOf('retireViewerHostPointerInputs()'),
-  );
-  assert.ok(
-    freezeSource.indexOf('viewerHostFrozen = true;') <
-      freezeSource.indexOf('viewer.pause()'),
-  );
+const PICKED = Object.freeze({ viewId: 'snap_1', cellIndex: 41, position: Object.freeze({ x: 1, y: 2, z: 3 }) });
 
-  // The channel's end freezes the view before it tells the person, once.
-  const endStart = mainSource.indexOf('const endViewerHostView = end => {', freezeEnd);
-  const endSource = mainSource.slice(endStart, mainSource.indexOf('\n  };', endStart));
-  assert.ok(endStart > 0);
-  assert.ok(endSource.indexOf('freezeViewerHostView();') < endSource.indexOf('notifications['));
-  assert.ok(endSource.indexOf('if (viewerHostEndSaid) return;') < endSource.indexOf('notifications['));
+test('a host viewer sends the cell picked in whichever pane is under the pointer, as the wire names it', async t => {
+  const view = hostViewPage(t, { pick: PICKED });
+  view.move(10, 20);
+  view.click(10, 20, { shiftKey: true });
+  view.leave();
+  await until(() => view.sent.length === 3);
+  assert.deepEqual(view.sent, [
+    ['hover', 41, PICKED.position],
+    ['click', 41, { button: 0, shift: true, ctrl: false }],
+    ['hover', null, null],
+  ]);
+  assert.deepEqual(view.intervals, [], 'nothing polls the host: the channel\'s end is the stop');
+});
+
+test('the channel\'s end freezes the view before it tells the person, and says so once', async t => {
+  const view = hostViewPage(t, { pick: PICKED });
+  // A normal close of a channel that is not ending the view is not an end.
+  view.end({ kind: 'closed', message: '' });
+  assert.equal(view.viewer.paused, 0);
+  view.end({ kind: 'unreachable', message: 'Python can no longer be reached.' });
+  assert.equal(view.viewer.paused, 1, 'the renderer stops');
+  const overlay = view.page.elements.get('cellucid-viewer-host-freeze-overlay');
+  assert.ok(overlay, 'the last view stays as a still picture');
+  assert.equal(overlay.children[0].tagName, 'IMG');
   // Offers shown before cannot be answered on the frozen page: they go first.
-  assert.ok(endSource.indexOf('notifications.dismissAll();') < endSource.indexOf('notifications['));
-  // The end is said on the frozen picture, which covers the notifications.
-  assert.ok(endSource.indexOf("caption.id = 'cellucid-viewer-host-freeze-caption';") > endSource.indexOf('freezeViewerHostView();'));
-  // A host's own stop (`freeze`, then a normal close) is said as a stop
-  // (not a page frozen in silence).
-  assert.match(
-    mainSource,
-    /if \(message\.type === 'freeze'\) \{\s*endViewerHostView\(\{ kind: 'stopped', message: viewerStoppedMessage\(viewerHostSource\.getHostRuntime\(\)\) \}\);/,
-  );
+  assert.deepEqual(view.notified, [['dismissAll'], ['error', 'Python can no longer be reached.', 'Viewer disconnected']]);
+  assert.equal(overlay.children.at(-1).id, 'cellucid-viewer-host-freeze-caption', 'said on the frozen picture');
+  // A host's own stop after it, or another end: said no more.
+  view.message({ type: 'freeze' });
+  view.end({ kind: 'replaced', message: 'Opened elsewhere.' });
+  assert.equal(view.notified.length, 2);
+  assert.equal(view.viewer.paused, 1);
+  // A frozen view takes no pointer: it asks the viewer for no cell.
+  const picks = view.viewer.picks;
+  view.move(1, 1);
+  view.click(1, 1);
+  assert.equal(view.viewer.picks, picks);
+  await until(() => view.sent.at(-1)?.[0] === 'destroy');
+  assert.equal(view.ends.destroyed, 1, 'the application lets go of what drew the view');
+});
+
+test('a host\'s freeze is said as a stop, and a page left for good freezes its view', async t => {
+  const stopped = hostViewPage(t);
+  stopped.message({ type: 'freeze' });
+  assert.deepEqual(stopped.notified.at(-1), ['error', viewerStoppedMessage('python'), 'Viewer stopped']);
+
+  const left = hostViewPage(t);
+  // A page kept for going back (the back-forward cache) is not left.
+  left.pagehide({ persisted: true });
+  assert.equal(left.viewer.paused, 0);
+  left.pagehide({ persisted: false });
+  assert.equal(left.viewer.paused, 1);
+  assert.equal(left.page.listeners.has('pagehide'), false, 'it listens no more');
+  assert.equal(left.notified.length, 0, 'leaving says nothing');
 });
 
 test('Viewer host command failure names the command and its host for the person watching', () => {
@@ -1329,20 +1410,23 @@ test('events go out as exact frames without credentials, binary ones zero-copy',
   await source.notifyHover(null, null);
   await source.notifyClick(2, { button: 0, shift: false, ctrl: true });
   await source.notifyReady({ dimensions: 2 });
+  // A viewer that opened a dataset storing no embedding shows none.
+  await source.notifyReady({ dimensions: null });
   const bundle = new Blob([new TextEncoder().encode('CELLUCID_SESSION\n')]);
   assert.equal(source.sendSessionBundle('request-1', bundle), true);
 
   const frames = await decodeFrames(socket.frames);
   assert.deepEqual(frames[0].header, { type: 'selection', source: 'lasso' });
   assert.deepEqual(cellsOf(frames[0].body), [0, 70000, 139998]);
-  assert.deepEqual(frames.slice(1, 5), [
+  assert.deepEqual(frames.slice(1, 6), [
     { type: 'hover', cell: 0, position: { x: 1, y: 2, z: 3 } },
     { type: 'hover', cell: null, position: null },
     { type: 'click', cell: 139998, button: 0, shift: false, ctrl: true },
     { type: 'ready', n_cells: 70_001, n_obs: 140_002, dimensions: 2 },
+    { type: 'ready', n_cells: 70_001, n_obs: 140_002, dimensions: null },
   ]);
-  assert.deepEqual(frames[5].header, { type: 'session_bundle', requestId: 'request-1' });
-  assert.equal(new TextDecoder().decode(frames[5].body), 'CELLUCID_SESSION\n');
+  assert.deepEqual(frames[6].header, { type: 'session_bundle', requestId: 'request-1' });
+  assert.equal(new TextDecoder().decode(frames[6].body), 'CELLUCID_SESSION\n');
   for (const frame of frames) {
     const record = frame.header ?? frame;
     assert.equal(Object.hasOwn(record, 'viewerId'), false);
@@ -1351,6 +1435,7 @@ test('events go out as exact frames without credentials, binary ones zero-copy',
 
   const sentBefore = socket.frames.length;
   await assert.rejects(source.notifyReady({}), /dimensions/i);
+  await assert.rejects(source.notifyReady({ dimensions: 0 }), /1, 2, 3, or null/);
   await assert.rejects(source.notifySelection(Uint32Array.of(1, 2)), /source/i);
   await assert.rejects(source.notifySelection(Uint32Array.of(2, 1), 'lasso'), /ascending/);
   await assert.rejects(source.notifyClick(2, { button: '0', shift: false, ctrl: false }), /button/i);
@@ -1404,85 +1489,89 @@ test('a session request while another dataset is shown is answered with a comman
   source.disconnect();
 });
 
-test('selection encoding builds no per-cell hash set and copies nothing on little-endian hosts', () => {
-  // A JavaScript Set or Map holds at most 2^24 entries, and a selection can
-  // exceed 16,777,216 cells; one of either on this path caps every selection.
-  const protocol = readFileSync(new URL('../assets/js/data/viewer-protocol.js', import.meta.url), 'utf8');
-  const notification = readFileSync(
-    new URL('../assets/js/app/ui/modules/highlight/selection-notification.js', import.meta.url),
-    'utf8',
-  );
-  const cellSet = readFileSync(new URL('../assets/js/app/utils/cell-set.js', import.meta.url), 'utf8');
-  const bodyOf = (text, signature) => {
-    const start = text.indexOf(signature);
-    assert.ok(start >= 0, `${signature} must exist`);
-    return text.slice(start, text.indexOf('\n}\n', start));
-  };
-  for (const body of [
-    bodyOf(protocol, 'export function decodeViewerBinaryCommand('),
-    bodyOf(cellSet, 'export function requireCellList('),
-    bodyOf(notification, 'function requireDelivery('),
-  ]) {
-    assert.doesNotMatch(body, /new (?:Set|Map)\b/);
-  }
-
-  const many = new Uint32Array(17_000_000);
+test('a selection of more cells than a hash set can hold is decoded, checked, delivered and encoded whole, without a copy', async () => {
+  // A JavaScript Set or Map holds at most 2^24 entries; a selection can hold more.
+  const count = 17_000_000;
+  assert.ok(count > 2 ** 24);
+  const many = new Uint32Array(count);
   for (let index = 0; index < many.length; index++) many[index] = index;
+  // A host's highlight of them, as one binary command.
+  const command = decodeViewerBinaryCommand(encodeViewerAction({ requestId: 'r-1', action: 'highlight.cells', params: { cells: many }, turn: null, turnLabel: null }));
+  assert.equal(command.params.cells.length, count);
+  assert.equal(command.params.cells[count - 1], count - 1);
+  // The page's own cell lists are checked whole.
+  assert.equal(requireCellList(many, count, 'A selection'), many);
+  // A selection made here reaches the host's source as the very list.
+  let delivered = null;
+  assert.equal(await deliverSelectionToViewerHost({
+    viewerHostSource: { notifySelection: async cells => { delivered = cells; } },
+    cellIndices: many,
+    source: 'lasso',
+    onFailure: () => {},
+  }), true);
+  assert.equal(delivered, many);
   const started = performance.now();
   const encoded = encodeViewerCells(many);
   const elapsed = performance.now() - started;
   assert.equal(encoded.byteLength, many.length * 4);
-  assert.equal(new DataView(encoded.buffer).getUint32((many.length - 1) * 4, true), many.length - 1);
+  assert.equal(new DataView(encoded.buffer, encoded.byteOffset).getUint32((many.length - 1) * 4, true), many.length - 1);
+  // On a little-endian host the cells' own bytes are the wire's.
+  assert.equal(encoded.buffer, many.buffer);
   console.log(`[viewer channel] encoded ${many.length.toLocaleString('en-US')} cells in ${elapsed.toFixed(0)} ms`);
 });
 
-test('the viewer sends only event types the protocol declares, each as a literal', () => {
+test('the protocol declares exactly the events the hosts read', () => {
   const declared = new Set([
     ...Object.keys(VIEWER_EVENT_FIELDS),
     ...Object.keys(VIEWER_BINARY_EVENT_HEADER_FIELDS),
   ]);
   assert.deepEqual([...declared].sort(), CURRENT_PROTOCOL.events);
-  const source = readFileSync(new URL('../assets/js/data/viewer-host-source.js', import.meta.url), 'utf8');
-  const published = [];
-  for (const [index, line] of source.split('\n').entries()) {
-    const match = /(?:^|[^\w.$])type:\s*(.+?),?\s*$/.exec(line);
-    if (match !== null) published.push({ line: index + 1, value: match[1] });
-  }
-  assert.ok(published.length > 0, 'viewer-host-source.js must still publish event types');
-  for (const { line, value } of published) {
-    const literal = /^'([a-z_]+)'$/.exec(value);
-    assert.ok(literal !== null, `viewer-host-source.js:${line} publishes a computed event type (${value})`);
-    assert.ok(declared.has(literal[1]), `viewer-host-source.js:${line} publishes undeclared "${literal[1]}"`);
-  }
 });
 
-test('main wires the channel: session bundles on it, commands accepted after every handler', () => {
-  const read = file => readFileSync(new URL(`../assets/js/app/${file}`, import.meta.url), 'utf8');
-  const mainSource = read('main.js');
-  const channelSource = read('viewer-host/host-channel.js');
-  const viewSource = read('viewer-host/host-view.js');
-  assert.match(mainSource, /viewerHostConfig = getViewerHostConfig\(\);/);
-  assert.match(mainSource, /createViewerHostBridgeDataSource\(viewerHostConfig\)/);
-  assert.match(channelSource, /viewerHostSource\.sendSessionBundle\(message\.requestId, bundle\)/);
-  assert.match(viewSource, /viewerHostSource\.onChannelEnd\(/);
-  // The host's actions are the page's actions, dispatched as the host's.
-  assert.match(channelSource, /viewerHostSource\.onAction\(viewerHostCommandHandlers\.handleAction\)/);
-  // An agent app's calls through the host run as a local connection's (`agent-calls.js`).
-  assert.match(channelSource, /createAgentCalls\(\{[^}]*kind: 'local'/s);
-  assert.ok(channelSource.indexOf('viewerHostSource.acceptCommands();') > channelSource.indexOf('viewerHostSource.onAgent('));
-  const accept = channelSource.indexOf('viewerHostSource.acceptCommands();');
-  assert.ok(accept > channelSource.indexOf('viewerHostSource.onAction('));
-  // The session bundles are answered from before the interface is built; the
-  // commands are accepted last, once the interface and every handler exist.
-  const bundles = mainSource.indexOf('installViewerHostSessionBundles(');
-  const channel = mainSource.indexOf('installViewerHostChannel(');
-  assert.ok(bundles > 0 && mainSource.indexOf('ui = initUI({') > bundles);
-  assert.ok(channel > mainSource.indexOf('ui = initUI({'));
-  // No polling: the host closing the channel is how the viewer learns it stopped.
-  for (const source of [mainSource, channelSource, viewSource]) {
-    assert.doesNotMatch(source, /HealthMonitor|checkHealth\(/);
-    assert.doesNotMatch(source, /postMessage|_cellucid\/(?:events|selection|session_bundle)/);
-  }
+test('the host\'s session requests are answered as Save writes the session', async () => {
+  const sent = [];
+  let onMessage = null;
+  installViewerHostSessionBundles({
+    viewerHostSource: { onMessage: handler => { onMessage = handler; }, sendSessionBundle: (id, bundle) => sent.push([id, bundle]) },
+    sessionSerializer: { createSessionBundle: async options => ({ asked: options }) },
+  });
+  await onMessage({ type: 'hover' });
+  await onMessage({ type: 'requestSessionBundle', requestId: 'r-7' });
+  assert.deepEqual(sent, [['r-7', { asked: { choice: SAVE_DEFAULTS } }]]);
+});
+
+test('the channel accepts the host\'s commands only once every handler is in place', () => {
+  const calls = [];
+  const recordingSource = new Proxy({ type: 'jupyter' }, {
+    get(target, property) {
+      if (property in target) return target[property];
+      return (...args) => {
+        calls.push(property);
+        return property.startsWith('notify') ? Promise.resolve(true) : undefined;
+      };
+    },
+  });
+  // The page's state with no dataset in it.
+  const state = new DataState({}, null);
+  const stateListeners = [];
+  const on = state.on.bind(state);
+  state.on = (event, listener) => {
+    stateListeners.push(event);
+    return on(event, listener);
+  };
+  installViewerHostChannel({
+    viewerHostSource: recordingSource,
+    state,
+    dataSourceManager: { getCurrentSourceType: () => 'jupyter', getCurrentDatasetId: () => 'example' },
+    sessionSerializer: {},
+    datasetHistories: { current: () => null },
+    agentPresence: null,
+  });
+  const handlers = ['setCellIdentityProvider', 'setShownDatasetProvider', 'onAction', 'onLoadSession', 'onAgent', 'onChannelEnd'];
+  for (const handler of handlers) assert.ok(calls.includes(handler), handler);
+  assert.equal(calls.at(-1), 'acceptCommands', 'commands sent while the dataset opened run once everything that answers them exists');
+  assert.equal(calls.filter(call => call === 'acceptCommands').length, 1);
+  assert.ok(stateListeners.includes('mapping:changed'), 'every mapping change reaches the host');
 });
 
 test('a dropped channel reopens at once and sends what waited, in order, with the newest hover', async t => {
@@ -1785,4 +1874,11 @@ test('the host is named from its server info, and an unknown runtime is refused'
     () => requireViewerHostInfoPayload({ ...hostInfo(health, 'r'), n_cells: 4 }, health),
     /same server and dataset/
   );
+});
+
+test('every event the viewer sent in these tests is one the protocol declares', async () => {
+  const declared = new Set([...Object.keys(VIEWER_EVENT_FIELDS), ...Object.keys(VIEWER_BINARY_EVENT_HEADER_FIELDS)]);
+  const sent = new Set(await Promise.all([...sentEventTypes]));
+  assert.ok(sent.size >= 5, `the tests sent events of ${sent.size} types`);
+  assert.deepEqual([...sent].filter(type => !declared.has(type)), []);
 });

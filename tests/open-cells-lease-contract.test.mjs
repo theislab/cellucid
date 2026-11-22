@@ -201,6 +201,7 @@ function exportsUi({ adapters, state }) {
       return 'progress';
     },
     updateProgress() {},
+    hasNotification: () => true,
     complete: (_id, message) => outcomes.push(['complete', message]),
     fail: (_id, message) => outcomes.push(['fail', message]),
     dismiss: () => outcomes.push(['dismiss']),

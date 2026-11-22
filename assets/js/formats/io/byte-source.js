@@ -25,8 +25,8 @@ import { MAX_QUIET_MS, budgetOf, HostNotAnswering, realmHosts, retryAfterMillise
 import { formatDuration, formatCountOf } from '../../utils/format-units.js';
 import { createMirrorSet } from './mirrors.js';
 import { KeptCopyDamage, checkedRead } from './page-checks.js';
-import { publicLink } from '../../data/sources/link-credentials.js';
-import { textWithPublicLinks } from '../../data/sources/link-text.js';
+import { publicLink } from './link-credentials.js';
+import { textWithPublicLinks } from './link-text.js';
 import { fnv1a32 } from '../../utils/fnv1a.js';
 
 /**
@@ -86,7 +86,7 @@ export const BYTE_SOURCE_FAILURES = Object.freeze({
  * A read that could not be served, with a `code` from `BYTE_SOURCE_FAILURES`.
  *
  * A failure names the file it could not read by its link's public form
- * (`textWithPublicLinks`, `data/sources/link-text.js`): the request
+ * (`textWithPublicLinks`, `formats/io/link-text.js`): the request
  * went to the read URL, with whatever signature or key it carries, but the
  * message and `details.url` (shown in notifications, logged to the console)
  * never hold it, whichever site raised the error.
@@ -602,7 +602,7 @@ export function changedWhereServed(name, said, details = {}) {
   );
 }
 
-export function errorReasonOf(said) {
+function errorReasonOf(said) {
   if (typeof said !== 'string') return null;
   let body;
   try {
@@ -1093,7 +1093,7 @@ export function worthAskingAgain(error, before) {
  * headers: S3's and Zenodo's refusals of a network that sent them much),
  * or a request held unsent while it does (`hosts.js` `HostNotAnswering`).
  */
-export function refusesForNow(error) {
+function refusesForNow(error) {
   return error?.code === BYTE_SOURCE_FAILURES.NETWORK && error.details?.answeredBefore === true && error.details?.phase === 'answer';
 }
 
@@ -2005,7 +2005,7 @@ export function readFileHead(url, length, { signal = null, fetchImpl = routedFet
   return readHeadOf(url, length, signal, fetchImpl, new ResponseClock(), once, onWait);
 }
 
-async function readHeadOf(url, length, signal, fetchImpl, clock = new ResponseClock(), once = false, onWait = null) {
+async function readHeadOf(url, length, signal, fetchImpl, clock, once = false, onWait = null) {
   const started = clock.now();
   // Past the HTTP cache, as every range read of a file (`httpByteSource`).
   const { response, bytes } = await withRetries(async () => {
@@ -2056,12 +2056,14 @@ async function readHeadOf(url, length, signal, fetchImpl, clock = new ResponseCl
  *
  * @param {string} url
  * @param {{signal?: AbortSignal|null, fetchImpl?: typeof fetch, headBytes?: number, checkRange?: boolean,
- *   onWait?: ((wait: HostWait|null) => void)|null}} [options]
+ *   onWait?: ((wait: HostWait|null) => void)|null, clock?: ResponseClock}} [options]
  *   `checkRange`: read one byte beside the `HEAD` even when no head is
  *   wanted, to prove a range can be read (a file read from its start as a
  *   stream, which a host may content-code: an R file is gzip); `onWait`:
  *   told of a wait the host names (its request budget, a `Retry-After`: a
- *   server preparing the file), and null once it ends
+ *   server preparing the file), and null once it ends; `clock`, the link
+ *   the probe's requests and their waits to be asked again run on (a fresh
+ *   one: a silent host stalls them, never holds them)
  * @returns {Promise<{url: string, size: number, etag: string|null, lastModified: string|null, rangeSupported: boolean|null,
  *   contentCoded: boolean, head: {bytes: Uint8Array, etag: string|null, ms: number}|null}>}
  */
@@ -2098,15 +2100,13 @@ function versionsDisagree(etag, lastModified, response) {
     (lastModified !== null && modified !== null && lastModified !== modified);
 }
 
-async function probeOnce(url, { signal = null, fetchImpl = routedFetch, headBytes = 0, checkRange = false, onWait = null } = {}) {
+async function probeOnce(url, { signal = null, fetchImpl = routedFetch, headBytes = 0, checkRange = false, onWait = null, clock = new ResponseClock() } = {}) {
   let size = null;
   let etag = null;
   let lastModified = null;
   let rangeSupported = null;
   let finalUrl = url;
   // The head goes out with the HEAD, not after it: both take one round trip.
-  // One clock for the probe's requests: a silent host stalls them, never holds them.
-  const clock = new ResponseClock();
   const headRead = headBytes > 0 || checkRange ? readHeadOf(url, Math.max(1, headBytes), signal, fetchImpl, clock, false, onWait) : null;
   headRead?.catch(() => {});
   try {

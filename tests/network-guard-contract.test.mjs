@@ -10,8 +10,9 @@
  * Every refusal here is made in a run of its own (a refusal fails the file
  * it is made in, this one included), and that run's outcome is checked.
  */
+// It runs each guarded file in a child process.
+import './helpers/process-of-its-own.mjs';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -19,6 +20,7 @@ import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { isLoopbackHost } from '../scripts/network-guard-preload.mjs';
+import { runChild } from './helpers/sync-child.mjs';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const GUARD = pathToFileURL(path.join(ROOT, 'scripts', 'network-guard-preload.mjs')).href;
@@ -36,7 +38,7 @@ function guardedRun(files) {
     // Not a part of this run (`node --test` marks its files' processes).
     const { NODE_TEST_CONTEXT: _part, ...env } = process.env;
     // One reporter on every Node version (22 reports TAP to a pipe).
-    const run = spawnSync(process.execPath, ['--import', GUARD, '--test', '--test-reporter=spec', ...paths], { encoding: 'utf8', timeout: 60_000, env });
+    const run = runChild(process.execPath, ['--import', GUARD, '--test', '--test-reporter=spec', ...paths], { encoding: 'utf8', env });
     return { status: run.status, output: `${run.stdout}\n${run.stderr}` };
   } finally {
     rmSync(dir, { recursive: true, force: true });

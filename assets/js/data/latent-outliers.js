@@ -42,9 +42,9 @@
  * @module data/latent-outliers
  */
 
-import { radixSort64, sortedAscending } from '../app/analysis/operations/math-utils.js';
+import { radixSort64, sortedAscending } from '../numerics/numeric-order.js';
 import { formatCountOf } from '../utils/format-units.js';
-import { allocateTypedArray } from './sparse-column-index.js';
+import { allocateTypedArray } from '../utils/large-arrays.js';
 
 /** Whether the latent row of `width` values at `start` is finite in every column: a placed cell. */
 export function placedRow(rows, start, width) {
@@ -53,19 +53,6 @@ export function placedRow(rows, start, width) {
     if (!(value > -Infinity && value < Infinity)) return false;
   }
   return true;
-}
-
-function requireLatentTask({ latent, width }) {
-  if (!(latent instanceof Float32Array)) {
-    throw new TypeError('A latent space must be a Float32Array.');
-  }
-  if (!Number.isSafeInteger(width) || width < 1) {
-    throw new TypeError('A latent space must be at least one column wide.');
-  }
-  if (latent.length % width !== 0) {
-    throw new RangeError('A latent space must hold whole cells.');
-  }
-  return latent.length / width;
 }
 
 function requireCodesTask({ codes, nCategories, minPoints }, nCells) {
@@ -347,32 +334,6 @@ export class LatentOutlierQuantiles {
     this._centroids = null;
     return quantiles;
   }
-}
-
-/**
- * Compute the outlier quantile of every cell of a latent space held in memory
- * (see the module rule): the whole array is the one slab of each pass.
- *
- * @param {{
- *   latent: Float32Array,
- *   width: number,
- *   codes: ArrayLike<number>,
- *   nCategories: number,
- *   minPoints: number
- * }} task - `latent` is row-major, `width` values a cell; a code outside
- *   `[0, nCategories)` is a missing category.
- * @returns {Float32Array}
- */
-export function computeLatentOutlierQuantiles(task) {
-  const nCells = requireLatentTask(task);
-  const { latent, width, codes, nCategories, minPoints } = task;
-  const outliers = new LatentOutlierQuantiles({ nCells, width, codes, nCategories, minPoints });
-  if (outliers.needsLatent) {
-    outliers.addCentroidRows(latent, 0);
-    outliers.finishCentroids();
-    outliers.addDistanceRows(latent, 0);
-  }
-  return outliers.finish();
 }
 
 /**

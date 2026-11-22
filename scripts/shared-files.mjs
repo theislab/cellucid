@@ -4,8 +4,9 @@
  *
  * What the web app, the Python package and the R package must agree on (the
  * action catalog, the agents' tools, the history model, the input-format
- * registry, the structures of computed elements, the viewer protocol, the
- * conformance fixtures, the golden history, the older AnnData layouts) is
+ * registry, the structures of computed elements, the names scanpy and scater
+ * give what Cellucid writes, the viewer protocol, the conformance fixtures,
+ * the golden history, the older AnnData layouts) is
  * one file with its home in this
  * repository and a copy in each package that reads it. Nothing pins a digest
  * of one. Three things keep them the same:
@@ -88,6 +89,12 @@ export const SHARED_FILES = Object.freeze([
   shipped('input-formats.json', 'scripts/generate-protocol-documents.mjs'),
   // What each kind of computed element is: the packages write a result onto an object by it.
   shipped('computed-structures.json', 'scripts/generate-protocol-documents.mjs'),
+  // A Marker genes result's test and correction in scanpy's words: the packages write uns['rank_genes_groups'] by it.
+  shipped('rank-genes-groups-names.json', 'scripts/generate-protocol-documents.mjs'),
+  // The reducedDim names scater gives X_pca, X_umap and X_tsne: cellucid-r reads and writes a SingleCellExperiment's by it.
+  shared('tests/fixtures/reduced-dim-names.json', 'scripts/generate-protocol-documents.mjs', {
+    'cellucid-r': 'inst/reduced_dim_names.json',
+  }),
   fixture('viewer-protocol.json', 'scripts/generate-protocol-documents.mjs'),
   fixture('category-default-colors.json', 'scripts/generate-category-default-colors.mjs'),
   fixture('data-mapping-conformance.json'),
@@ -95,6 +102,10 @@ export const SHARED_FILES = Object.freeze([
   fixture('latent-outlier-conformance.json'),
   fixture('gene-sets.gmt'),
   fixture('obs-columns.csv'),
+  // What the analyses' result codec encodes each value as: the packages' decoders give each value back.
+  fixture('analysis-codec.json', 'scripts/generate-history-golden.mjs'),
+  // A computed element held under another letter case, and the rows every writer plans for it.
+  fixture('computed-folded-row.json', 'scripts/generate-history-golden.mjs'),
   // The golden history: both packages read the three files; cellucid-r also ships the session as its help pages' example.
   shared('tests/fixtures/history-golden.cellucid-session', GOLDEN, {
     'cellucid-python': `${PYTHON_FIXTURES}/history_golden/history_golden.cellucid-session`,
@@ -107,6 +118,15 @@ export const SHARED_FILES = Object.freeze([
   shared('tests/fixtures/history-golden-state.cellucid-session', GOLDEN, {
     'cellucid-python': `${PYTHON_FIXTURES}/history_golden/history_golden_state.cellucid-session`,
     'cellucid-r': `${R_FIXTURES}/history_golden/history_golden_state.cellucid-session`,
+  }),
+  // The MuData golden: a tracker on two modalities, applied onto a MuData, an SCE with an altExp and a Seurat object.
+  shared('tests/fixtures/history-golden-mudata.cellucid-session', GOLDEN, {
+    'cellucid-python': `${PYTHON_FIXTURES}/history_golden/history_golden_mudata.cellucid-session`,
+    'cellucid-r': `${R_FIXTURES}/history_golden/history_golden_mudata.cellucid-session`,
+  }),
+  shared('tests/fixtures/history-golden-mudata.expected.json', GOLDEN, {
+    'cellucid-python': `${PYTHON_FIXTURES}/history_golden/history_golden_mudata.expected.json`,
+    'cellucid-r': `${R_FIXTURES}/history_golden/history_golden_mudata.expected.json`,
   }),
   // Files in the layouts anndata wrote before 0.8 (`scripts/generate-legacy-anndata-fixtures.py`, run with those versions).
   ...OLDER_ANNDATA.map(name => shared(`tests/browser/fixtures/${name}`, null, {

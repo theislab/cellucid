@@ -5,9 +5,9 @@ import {
   FrameRecorder,
   JANK_MEDIAN_MULTIPLE,
   MIN_TAIL_SAMPLES,
-  percentileOfSorted,
   requiredSamplesForQuantile
 } from '../assets/js/app/ui/modules/benchmark/frame-recorder.js';
+import { quantileLinear } from '../assets/js/numerics/order-stats.js';
 
 function fill(recorder, frameTimes, options = {}) {
   const {
@@ -75,7 +75,7 @@ test('a full window reports every percentile from every recorded frame', () => {
 
   const sorted = [...frameTimes].sort((a, b) => a - b);
   for (const quantile of [0.5, 0.95, 0.99]) {
-    const expected = percentileOfSorted(sorted, capacity, quantile);
+    const expected = quantileLinear(sorted, capacity, quantile);
     const key = quantile === 0.5 ? 'median' : quantile === 0.95 ? 'p95' : 'p99';
     assert.ok(
       Math.abs(summary.frameTimeMs[key] - expected) < 1e-9,
@@ -180,10 +180,10 @@ test('the recorder rejects a window it cannot allocate exactly', () => {
 
 test('percentile interpolation uses one estimator everywhere', () => {
   const sorted = [1, 2, 3, 4];
-  assert.equal(percentileOfSorted(sorted, 4, 0.5), 2.5);
-  assert.equal(percentileOfSorted(sorted, 4, 0), 1);
-  assert.equal(percentileOfSorted(sorted, 4, 1), 4);
-  assert.equal(percentileOfSorted([9], 1, 0.99), 9);
+  assert.equal(quantileLinear(sorted, 4, 0.5), 2.5);
+  assert.equal(quantileLinear(sorted, 4, 0), 1);
+  assert.equal(quantileLinear(sorted, 4, 1), 4);
+  assert.equal(quantileLinear([9], 1, 0.99), 9);
   assert.equal(
     new FrameRecorder({ capacity: 1 }).summarize().percentileEstimator,
     'linear-interpolation-on-sorted-samples'

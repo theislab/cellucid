@@ -99,7 +99,7 @@ function geneSummaryOf(summary, k) {
  * @param {number} geneCount
  * @returns {number[]}
  */
-export function dotplotGroupOrder(order, sizes, means, geneCount) {
+function dotplotGroupOrder(order, sizes, means, geneCount) {
   const groupCount = sizes.length;
   const identity = Array.from({ length: groupCount }, (_, index) => index);
   if (order === 'field' || groupCount < 2) return identity;
@@ -266,7 +266,7 @@ export class DotplotUI extends FormBasedAnalysisUI {
     const requested = options.geneSets.flatMap(set => set.genes);
     if (requested.length === 0) return 'Add the genes to plot';
     this._geneIndex ??= createGeneIndex(this._geneNames(), geneIdentities(this.dataLayer.state?.varData));
-    // Another matrix's genes are read when it runs: its "not found" chip
+    // Another matrix's genes are read when it runs: its result line's (i)
     // names those it lacks.
     if (options.matrix === 'mapped' && resolveGenes(requested, this._geneIndex).resolved.length === 0) {
       return 'None of the genes is in this dataset';
@@ -542,41 +542,37 @@ export class DotplotUI extends FormBasedAnalysisUI {
       minWidth: dotplotMinimumWidth(result.data, height)
     });
     if (rendered === null || !this._isCurrentAnalysisRequest(requestId)) return rendered;
-    const summary = result.summary;
-    const container = this._resultContainer;
-    container.querySelector(':scope > .analysis-result-header')?.remove();
-    const header = document.createElement('div');
-    header.className = 'analysis-result-header';
-    const line = document.createElement('p');
-    line.className = 'analysis-result-line';
-    line.textContent = [
-      `${formatCountOf(summary.genes.length, 'gene')}`,
-      `${formatCountOf(summary.groups.length, 'group')} of ${summary.groupBy}`,
-      `${formatCountOf(summary.sizes.reduce((total, size) => total + size, 0), 'cell')}`
-    ].join(' · ');
-    header.appendChild(line);
-    const unmeasured = unmeasuredCells(summary);
-    if (summary.unmatched.length > 0 || unmeasured.genes > 0) {
-      const row = document.createElement('div');
-      row.className = 'analysis-chip-row';
-      if (summary.unmatched.length > 0) {
-        const chip = document.createElement('span');
-        chip.className = 'analysis-chip analysis-chip-warning';
-        chip.textContent = `${formatCount(summary.unmatched.length)} not found`;
-        chip.title = `Not in this dataset, left out: ${summary.unmatched.join(', ')}`;
-        row.appendChild(chip);
-      }
-      if (unmeasured.genes > 0) {
-        const chip = document.createElement('span');
-        chip.className = 'analysis-chip analysis-chip-info';
-        chip.textContent = 'cells without a value left out';
-        chip.title = `Cells without a value (not measured) of ${formatCountOf(unmeasured.genes, 'gene')}, up to ${formatCountOf(unmeasured.cells, 'cell')} a gene: they are left out of the means, the shares expressing and the violins, as differential expression leaves them out. Hover a dot for its group's cells with a value.`;
-        row.appendChild(chip);
-      }
-      header.appendChild(row);
-    }
-    container.prepend(header);
+    this._showResultSummary(this._resultSay(result));
     return rendered;
+  }
+
+  /**
+   * What the result line says of a dot plot: what was drawn, in words of a
+   * known length that fit the narrowest panel, amber when a gene asked for
+   * is not in the dataset; behind its (i), the genes not found and the cells
+   * without a value left out. The field grouped by and the cells are the
+   * Expand view's table (`_renderModalStats`).
+   * @param {Object} result
+   * @returns {import('../components/result-line.js').ResultSay}
+   */
+  _resultSay(result) {
+    const summary = result.summary;
+    const facts = [];
+    if (summary.unmatched.length > 0) {
+      facts.push({ label: `${formatCount(summary.unmatched.length)} not found`, value: `Not in this dataset, left out: ${summary.unmatched.join(', ')}.` });
+    }
+    const unmeasured = unmeasuredCells(summary);
+    if (unmeasured.genes > 0) {
+      facts.push({
+        label: 'Cells without a value',
+        value: `Cells without a value (not measured) of ${formatCountOf(unmeasured.genes, 'gene')}, up to ${formatCountOf(unmeasured.cells, 'cell')} a gene: they are left out of the means, the shares expressing and the violins, as differential expression leaves them out. Hover a dot for its group's cells with a value.`,
+      });
+    }
+    return {
+      text: `${formatCountOf(summary.genes.length, 'gene')} · ${formatCountOf(summary.groups.length, 'group')}`,
+      tone: summary.unmatched.length > 0 ? 'warning' : 'muted',
+      facts,
+    };
   }
 
   /**
@@ -637,7 +633,7 @@ export class DotplotUI extends FormBasedAnalysisUI {
    * as an agent reads the result (`describeResult`).
    * @override
    */
-  _resultTable(result, top) {
+  _resultTable(result, top, { withheld }) {
     const { columns, rows } = this._longTable(result);
     const byGroup = new Map();
     for (const row of rows) {
@@ -655,7 +651,7 @@ export class DotplotUI extends FormBasedAnalysisUI {
       about: {
         group_by: summary.groupBy,
         expression_matrix: summary.matrixLabel,
-        values: describeValues(summary.values, { counts: summary.counts }),
+        values: describeValues(summary.values, { counts: summary.counts, withheld }),
         rows: 'each group\'s genes by mean, highest first'
       }
     };

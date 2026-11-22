@@ -137,8 +137,6 @@ test('field summaries count the cells whose one-byte transparency is 1', () => {
   const owner = createCountOwner([categoryTarget], 2);
   owner.categoryTransparency = Uint8Array.from([0, 1]);
 
-  FieldSummaryMethods.prototype.updateFilteredCount.call(owner);
-  assert.deepEqual(owner.filteredCount, { shown: 1, total: 2 });
   assert.deepEqual(
     FieldSummaryMethods.prototype.computeCategoryCountsForField.call(
       owner,

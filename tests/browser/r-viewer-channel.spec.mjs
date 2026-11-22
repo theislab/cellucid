@@ -19,7 +19,7 @@
  * job that runs this spec) makes that a failure.
  */
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
@@ -29,6 +29,12 @@ import { expect, test } from './helpers/test.mjs';
 import { viewerInterpreter } from './helpers/viewer-interpreters.mjs';
 
 const RSCRIPT = viewerInterpreter('CELLUCID_RSCRIPT');
+/**
+ * The obsm key the object's reducedDim `UMAP` is served under: scater's names, by the table the app and cellucid-r
+ * share (`tests/fixtures/reduced-dim-names.json`, cellucid-r's `inst/reduced_dim_names.json`).
+ */
+const UMAP_KEY = Object.entries(JSON.parse(readFileSync(new URL('../fixtures/reduced-dim-names.json', import.meta.url), 'utf8')).names)
+  .find(([, name]) => name === 'UMAP')[0];
 
 // The R side. It prints one JSON line per step and, before each next one,
 // waits for the file `go<n>` in its control folder, so the browser and R take
@@ -94,7 +100,7 @@ test('the R viewer serves its object uncompressed and talks binary frames on the
 
     // The served store declares no codec: its chunks are the values' bytes.
     const metadata = await (await fetch(`${config.url}/_cellucid/anndata/r-channel.zarr/.zmetadata`)).json();
-    for (const key of ['X/data/.zarray', 'X/indices/.zarray', 'obsm/X_UMAP/.zarray']) {
+    for (const key of ['X/data/.zarray', 'X/indices/.zarray', `obsm/${UMAP_KEY}/.zarray`]) {
       expect(metadata.metadata[key].compressor, key).toBeNull();
       expect(metadata.metadata[key].filters, key).toBeNull();
     }

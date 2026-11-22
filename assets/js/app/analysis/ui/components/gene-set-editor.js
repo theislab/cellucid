@@ -23,7 +23,7 @@ import {
   createDisclosure,
   createIconButton
 } from '../../../ui/components/controls.js';
-import { createDomId } from '../../../ui/components/dom-id.js';
+import { createDomId } from '../../../utils/dom-id.js';
 import { rankGeneMatches } from '../../../utils/gene-lookup.js';
 import { formatCount, formatCountOf } from '../../../../utils/format-units.js';
 import { createWindowedListbox } from '../../../ui/components/windowed-listbox.js';

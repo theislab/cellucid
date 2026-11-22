@@ -54,6 +54,10 @@
  *   C order, with no compressor or filter, as a served store answers): a
  *   one-dimensional range then costs only its own bytes, as if the array
  *   were stored in one piece.
+ *   `chunkObjects` is true when each chunk is fetched by a request of its
+ *   own (a Zarr folder on a web host, unsharded): a run of neighboring
+ *   chunks is then as many requests as it has chunks, where elsewhere (one
+ *   file, an archive, a shard) a reader fetches it as one range.
  *   `storedBytes` resolves to the number of stored (compressed) bytes a read
  *   of the selection fetches, so a caller can say what a read will cost
  *   before making it, without reading more than the index it already holds:
@@ -65,7 +69,7 @@
  *   indexes in hand; the answer is then an estimate (exact for unfiltered
  *   HDF5 chunks). With `{toFetch: true}` it counts only the bytes a read
  *   would fetch now: those neither kept in this browser from an earlier
- *   reading of the same version of the file (`io/kept-parts.js`) nor cached
+ *   reading of the same version of the file (`data/kept/kept-parts.js`) nor cached
  *   by its byte reader (`ByteReader.bytesToFetch`); a store that cannot
  *   tell counts every byte. What a time estimate prices (the first gene's
  *   read, a progressive opening's first view) is this.

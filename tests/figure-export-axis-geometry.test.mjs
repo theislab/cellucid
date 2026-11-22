@@ -23,7 +23,7 @@ import {
   computeSingleViewLayout,
 } from '../assets/js/app/ui/modules/figure-export/utils/layout.js';
 import { estimateTextWidth } from '../assets/js/app/ui/modules/figure-export/utils/text-measure.js';
-import { FIGURE_EXPORT_SETTING_RANGES } from '../assets/js/app/ui/modules/figure-export/utils/session-settings.js';
+import { FIGURE_EXPORT_SETTING_RANGES } from '../assets/js/app/exports/figure/session-settings.js';
 
 /** How far a glyph reaches above and below its baseline, in font sizes. */
 const ASCENT = 0.8;

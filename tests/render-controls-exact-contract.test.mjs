@@ -724,6 +724,62 @@ test('below the ladder\'s first count a slow frame turns culling on, not level o
   controls.destroy();
 });
 
+test('a renderer setting the viewer refuses goes back to what the viewer holds, and the person is told why', t => {
+  const restore = installDocument();
+  t.after(restore);
+  const { viewer, dom, smoke } = makeOptions();
+  initRenderControls({ viewer, dom, smoke });
+  const notificationCenter = getNotificationCenter();
+  const originalError = notificationCenter.error;
+  const errors = [];
+  notificationCenter.error = (message, options) => { errors.push([message, options.title]); };
+  const originalConsoleError = console.error;
+  console.error = () => {};
+  t.after(() => {
+    notificationCenter.error = originalError;
+    console.error = originalConsoleError;
+  });
+  const refuse = method => {
+    const accept = viewer[method];
+    viewer[method] = () => { throw new Error(`${method} refused`); };
+    return () => { viewer[method] = accept; };
+  };
+
+  // Frustum culling refused: the checkbox shows what the viewer holds.
+  const before = dom.hpFrustumCullingCheckbox.checked;
+  let accept = refuse('setFrustumCulling');
+  dom.hpFrustumCullingCheckbox.checked = !before;
+  dom.hpFrustumCullingCheckbox.dispatch('change');
+  accept();
+  assert.equal(dom.hpFrustumCullingCheckbox.checked, before);
+
+  // Level of detail on, then a forced level the viewer refuses: the level the viewer holds stays, and its readout.
+  dom.hpLodEnabledCheckbox.checked = true;
+  dom.hpLodEnabledCheckbox.dispatch('change');
+  const heldLevel = dom.hpLodForceInput.value;
+  const heldReadout = dom.hpLodForceDisplay.textContent;
+  accept = refuse('setForceLOD');
+  dom.hpLodForceInput.value = String(Number(heldLevel) + 1);
+  dom.hpLodForceInput.dispatch('input');
+  accept();
+  assert.equal(dom.hpLodForceInput.value, heldLevel);
+  assert.equal(dom.hpLodForceDisplay.textContent, heldReadout);
+
+  // Turning level of detail off refused: on, with the forced level it had.
+  accept = refuse('setAdaptiveLOD');
+  dom.hpLodEnabledCheckbox.checked = false;
+  dom.hpLodEnabledCheckbox.dispatch('change');
+  accept();
+  assert.equal(dom.hpLodEnabledCheckbox.checked, true);
+  assert.equal(dom.hpLodForceInput.value, heldLevel);
+
+  assert.deepEqual(errors.map(([message, title]) => [message.split(':')[0], title]), [
+    ['Frustum culling was not changed', 'Renderer setting unavailable'],
+    ['Forced LOD level was not changed', 'Renderer setting unavailable'],
+    ['Adaptive LOD was not changed', 'Renderer setting unavailable'],
+  ]);
+});
+
 test('smoke conflicts notify and roll back the selector while the public owner rejects', t => {
   const restore = installDocument();
   t.after(restore);
@@ -837,9 +893,8 @@ test('smoke grid defaults to bounded 128³ and exposes no oversized UI choice', 
   const restore = installDocument();
   t.after(restore);
   const { viewer, dom, smoke } = makeOptions();
-  const controls = initRenderControls({ viewer, dom, smoke });
+  initRenderControls({ viewer, dom, smoke });
 
-  assert.equal(controls.getSmokeGridSize(), 128);
   assert.equal(dom.smokeGridDisplay.textContent, '128³');
 });
 
@@ -1033,7 +1088,8 @@ test('committed smoke changes coalesce and rebuild after one paint generation', 
 
   controls.applyRenderMode('smoke');
   smokeCalls.length = 0;
-  const currentGridSize = controls.getSmokeGridSize();
+  // The grid the smoke is built at, as its control shows it.
+  const currentGridSize = Number.parseInt(dom.smokeGridDisplay.textContent, 10);
 
   const originalSetTimeout = globalThis.setTimeout;
   let debounceScheduled = false;

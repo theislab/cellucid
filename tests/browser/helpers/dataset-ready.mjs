@@ -1,17 +1,24 @@
 /**
- * The moment a spec may name a gene of the dataset just opened.
+ * The moment a spec may act on the dataset just opened.
  *
- * A dataset is shown before its gene list is read (`DataState
- * .listPublishedGenes`, right after the first view): its cells are open, but
- * a gene named through the app's internals (the data layer, an analysis
- * controller) is not found yet. The app's own surfaces wait for the list
- * (`whenGenesListed`; the analysis forms open once it is read), so a spec
- * that calls the internals waits for the same signal -- never a timeout.
+ * A dataset is shown before its opening has ended. Its gene list is read
+ * after the first view (`DataState.listPublishedGenes`): its cells are open,
+ * but a gene named through the app's internals (the data layer, an analysis
+ * controller) is not found yet. Its history begins only once its starting
+ * view and its first coloring are applied (`app/history/dataset-history.js`):
+ * an action taken before is applied and not recorded, so a spec that reads
+ * what its action recorded (a step, an undo) finds nothing, or the opening's
+ * coloring lands over the spec's. The app's own surfaces wait for the same
+ * (`whenGenesListed`; the analysis forms open once it is read; the State
+ * panel draws the history once it begins), so a spec waits for the same
+ * signals -- never a timeout.
  */
 import { expect } from './test.mjs';
+import { waitForHistory } from './state-history.mjs';
 
 /**
- * Wait until `cells` cells are open and the gene list is read.
+ * Wait until `cells` cells are open, the gene list is read and the history
+ * of the dataset has begun: its opening has ended.
  *
  * @param {import('@playwright/test').Page} page
  * @param {number} cells
@@ -23,12 +30,15 @@ export async function waitForDatasetReady(page, cells, { timeout } = {}) {
     timeout === undefined ? undefined : { timeout },
   ).toBe(cells);
   await page.evaluate(() => window._cellucidState.whenGenesListed());
+  await waitForHistory(page);
 }
 
 /**
  * Wait until the page has finished what it started by itself: startup
- * ended (`data-startup-phase` is `ready`), the gene
- * list read (`whenGenesListed`), and the viewer at rest: its frame loop
+ * ended (`data-startup-phase` is `ready`), the gene list read
+ * (`whenGenesListed`), the history of the dataset shown begun (one opened
+ * after startup, from the picker or by an agent, begins it once its own
+ * opening ends: `waitForDatasetReady`), and the viewer at rest: its frame loop
  * settled, which holds while the opening's frame-cost measurement is armed
  * or reads a sample (`getFrameScheduleState().settled`,
  * `rendering/full-detail-frame-cost.js`), and every presented view drawn
@@ -58,6 +68,8 @@ export async function waitForPageAtRest(page, { timeout } = {}) {
   await expect(page.locator('html')).toHaveAttribute('data-startup-phase', 'ready', timeout === undefined ? undefined : { timeout });
   await page.evaluate(() => window._cellucidState?.whenGenesListed?.());
   await expect.poll(() => page.evaluate(() => {
+    const history = window._cellucidHistories?.current();
+    if (history != null && history.active == null) return 'the history of the dataset shown has not begun';
     const viewer = window._cellucidViewer;
     const schedule = viewer.getFrameScheduleState();
     const onlyThePulse = schedule.animationCause === 'highlight' && !schedule.invalidated
@@ -98,6 +110,29 @@ export async function whenActionsDone(page) {
 }
 
 /**
+ * Wait until the history has recorded every change asked of the page so
+ * far: each action dispatched (`whenActionsDone`) and each change it observes
+ * rather than dispatches (a section opened or closed, an analysis row shown,
+ * the theme chosen: `ui/modules/layout-actions.js` and `analysis/actions.js`
+ * record a person's change after its event, each read when its turn comes),
+ * which the dispatcher's `idle` does not wait for: the history's own `idle`.
+ * A helper that changes by script what a recorded domain reads and puts it
+ * back (the walk's sidebar width, `walk.mjs`) changes it only now and waits
+ * again once it is back: a step read while the change stood would hold it,
+ * and the history would then take the state put back for a change made
+ * outside it ("Changed outside the history").
+ *
+ * @param {import('@playwright/test').Page} page
+ */
+export async function whenRecorded(page) {
+  await page.evaluate(async () => {
+    const { getActions } = await import('/assets/js/app/actions/index.js');
+    await getActions().idle();
+    await window._cellucidHistories?.current()?.idle();
+  });
+}
+
+/**
  * Choose the categorical field a file is colored by through the Color by
  * control, and wait until the legend it leads to is the one that stays.
  *
@@ -114,10 +149,7 @@ export async function whenActionsDone(page) {
  * @param {string} label - the field's label in the control
  */
 export async function chooseCategoricalField(page, datasetName, label) {
-  await page.waitForFunction(name => {
-    const history = window._cellucidHistories?.current();
-    return history?.dataset?.name === name && history.active != null;
-  }, datasetName);
+  await waitForHistory(page, { dataset: datasetName });
   await page.locator('#categorical-field').selectOption({ label });
   await whenActionsDone(page);
 }

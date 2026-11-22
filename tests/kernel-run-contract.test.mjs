@@ -5,11 +5,16 @@
  * handed-over buffers:
  *
  * - a run gives the bytes one thread gives, on both transports;
- * - a chain's later step reads an earlier step's output in place, the chain's
- *   memory is counted while it is open, and on shared memory its arena is
- *   kept for the next chain, whose steps start from zero in it all the same;
+ * - a chain's later step reads an earlier step's output in place; its arena
+ *   is made and held by the gang's workers alone (no message the page posts
+ *   or is posted holds it), on both transports, and is given back by ending
+ *   them when the chain closes: its memory is counted until they are ended
+ *   and no longer, and the next chain's steps start from zero in an arena
+ *   of their own;
  * - a task sent to the pool while a gang runs is answered before the run
- *   ends; a run stops when asked, and the pool and its kept state go on;
+ *   ends; a run stops when asked (its workers ended), and the pool and its
+ *   kept state go on; an arena the workers' engine refuses fails the run
+ *   with the refusal, and the page lowers the memory it may use;
  * - a price follows the pool, what the page's frames taught, the room the
  *   memory model leaves and the rates measured, and says a limit;
  * - the pool holds one gang at a time, sends its tasks to workers outside
@@ -17,6 +22,17 @@
  * - what the page's frames teach lowers and raises the workers of a gang,
  *   and only a frame the page waited for with its thread free and nothing of
  *   its own being drawn teaches anything;
+ * - a step that reads a stream gives the bytes of one thread on both
+ *   transports, on the gang's share of the cores; a fill that fails is the
+ *   run's error; the next chain after a run stopped mid-stream gives the
+ *   bytes of one thread, and what the reader spent an entry is what plans
+ *   read;
+ * - a stream read on more than one traversal is read once where the room
+ *   holds a traversal (the same bytes as a run that reads it each time), its
+ *   slots priced and counted while the chain is open, its arena given back
+ *   with the gang's workers on any path, and a room a byte too small for every copy of
+ *   it (once on shared memory, once a worker handed over) reads it on every
+ *   traversal at the same workers, as its price says;
  * - the engines' records of the browser spec are compared run by run.
  */
 import assert from 'node:assert/strict';
@@ -25,26 +41,46 @@ import test from 'node:test';
 import { OperationType } from '../assets/js/app/analysis/operations/operations.js';
 import { FRAME_BUDGET_MS, forgetGangWorkers, learnFromFrames, setPageDrawingProbe, taughtGangWorkers, watchFrames } from '../assets/js/app/worker-pool/frame-watch.js';
 import {
-  COMPUTE_PART, KEPT_ARENA_LABEL, chainTransport, forgetKernelNs, measuredKernelNs, openChain, priceChain, runKernel,
+  COMPUTE_PART, STATED_WORKER_START_MS, chainTransport, forgetKernelNs, measuredKernelNs, openChain, passEntryNs, passIntakeNs, priceChain, runKernel,
 } from '../assets/js/app/worker-pool/kernel-run.js';
-import { getWorkerPool } from '../assets/js/app/worker-pool/worker-pool.js';
+import { KERNEL_RUN } from '../assets/js/app/worker-pool/task-types.js';
+import { getWorkerPool, poolWorkerCount } from '../assets/js/app/worker-pool/worker-pool.js';
 import { memoryAllowanceBytes, memoryReport, resetMemoryModel, setWorkingSet } from '../assets/js/data/memory-budget.js';
-import { fillHandoff, handoffView, readHandoff } from '../assets/js/numerics/engine/handoff.js';
-import { runInline } from '../assets/js/numerics/engine/inline.js';
+import { planChain } from '../assets/js/numerics/engine/chain.js';
+import { fillHandoff, fillStream, readHandoff } from '../assets/js/numerics/engine/handoff.js';
+import { ARENA_PAGE_BYTES, ARENA_REFUSED } from '../assets/js/numerics/engine/layout.js';
+import { STREAM_SLOTS, runInline } from '../assets/js/numerics/engine/inline.js';
 import { defineProgram } from '../assets/js/numerics/program.js';
 import { NEIGHBOR_EXACT, exampleLatent } from '../assets/js/numerics/programs/neighbor-exact.js';
 import { NEIGHBOR_SEARCH } from '../assets/js/numerics/programs/neighbor-search.js';
 import { makeStream } from '../assets/js/numerics/rng.js';
-import { twin } from '../assets/js/numerics/wasm/neighbors-twin.js';
-import { isCancellation } from '../assets/js/utils/abort.js';
+import { twin } from './helpers/neighbors-twin.mjs';
+import { isCancellation, onAbort } from '../assets/js/utils/abort.js';
 import { holdMachine } from '../assets/js/utils/machine.js';
 import { determinismDifferences } from '../scripts/compare-determinism.mjs';
 import { assertSameRun } from './helpers/compare-program.mjs';
+import { closesSettled, promiseJobsRun, stallingFill } from './helpers/engine-events.mjs';
+import { installToyPoolWorkers } from './helpers/node-gang.mjs';
 import { installPoolWorkers } from './helpers/node-pool-workers.mjs';
+import { standStillClock } from './helpers/page-clock.mjs';
+import { TOY_CHUNKS, TOY_MADE, TOY_PASS } from './helpers/toy-programs.mjs';
+import { until } from './helpers/until.mjs';
 
-/** A pool of three workers, nothing learnt or measured; `isolated`: a page that shares memory with its workers. */
-function page(t, isolated, machine = {}) {
-  installPoolWorkers(t);
+/**
+ * A pool of three workers, nothing learnt or measured; `isolated`: a page that shares memory with its workers;
+ * `toys`: its workers run the toy programs as well (and grant no buffer of `grantsBelow` bytes or more; with `clock:
+ * 'virtual'`, each worker's clock moves only by a toy's steps); `watch`: what
+ * the test watches of the threads (`seen`, `ended`). Answers `ended`: every worker ended so far.
+ */
+function page(t, isolated, machine = {}, { toys = false, grantsBelow = null, clock = 'real', watch = {} } = {}) {
+  /** @type {Set<unknown>} */
+  const ended = new Set();
+  const watching = { seen: watch.seen ?? null, loaded: watch.loaded ?? null, hold: watch.hold ?? null, ended: worker => {
+    ended.add(worker);
+    watch.ended?.(worker);
+  } };
+  if (toys) installToyPoolWorkers(t, watching, { grantsBelow, clock });
+  else installPoolWorkers(t, watching);
   const before = Object.getOwnPropertyDescriptor(globalThis, 'crossOriginIsolated');
   Object.defineProperty(globalThis, 'crossOriginIsolated', { configurable: true, value: isolated });
   holdMachine({ cores: 5, gangWorkers: null, ...machine });
@@ -59,9 +95,46 @@ function page(t, isolated, machine = {}) {
     else Object.defineProperty(globalThis, 'crossOriginIsolated', before);
   });
   assert.equal(chainTransport(), isolated ? 'shared' : 'handed');
+  return { ended };
 }
 
 const TRANSPORTS = [['shared', true], ['handed', false]];
+
+test('a pool worker loads the code of what it runs: the program of its run and no other, and the analysis tasks\' with its first analysis task', async t => {
+  // Every chain ends its gang's workers and starts new ones, so what a worker loads to start is paid on every chain.
+  const loaded = [];
+  page(t, false, {}, { watch: { loaded: url => loaded.push(url) } });
+  const example = NEIGHBOR_EXACT.examples[0];
+  const run = await runKernel(NEIGHBOR_EXACT, { params: example.params, inputs: example.inputs(makeStream(1)) });
+  assert.equal(run.made.workers, 3);
+  const analysis = () => loaded.filter(url => url.includes('/assets/js/app/analysis/'));
+  assert.ok(loaded.some(url => url.endsWith('/assets/js/numerics/engine/member.js')), 'the workers loaded the engine');
+  const programs = loaded.filter(url => url.includes('/assets/js/numerics/programs/') && !url.endsWith('/index.js'));
+  assert.deepEqual([...new Set(programs.map(url => url.slice(url.lastIndexOf('/') + 1)))], ['neighbor-exact.js'], 'the program of the run alone');
+  assert.deepEqual(analysis(), [], 'no worker that ran kernels only loaded analysis code');
+  assert.deepEqual(await getWorkerPool().execute('MARKERS_CLEAR_CONTEXT', {}), { released: false });
+  assert.ok(analysis().some(url => url.endsWith('/assets/js/app/analysis/operations/worker-tasks.js')), 'an analysis task loads the tasks\' code');
+});
+
+/**
+ * The members' runs the page has posted to its workers and that have not
+ * answered yet, from what the threads are posted and post (`page`'s
+ * `watch.seen`): `answered()` resolves once none is under way, which for a
+ * run of a gang is once the gang is done.
+ */
+function membersRunning() {
+  const running = new Set();
+  const waiting = [];
+  return {
+    seen(message) {
+      if (message?.type === KERNEL_RUN) running.add(message.requestId);
+      else if (Object.hasOwn(Object(message), 'success') && running.delete(message.requestId) && running.size === 0) {
+        for (const resolve of waiting.splice(0)) resolve();
+      }
+    },
+    answered: () => (running.size === 0 ? Promise.resolve() : new Promise(resolve => waiting.push(resolve))),
+  };
+}
 
 /** A function that fills a handoff from `view`, as a reader would. */
 const filling = view => (target, signal) => fillHandoff(target, view, signal);
@@ -82,8 +155,25 @@ for (const [transport, isolated] of TRANSPORTS) {
     assert.equal(memoryReport().workingSet[COMPUTE_PART], undefined, 'nothing is counted once the chain is closed');
   });
 
-  test(`${transport}: a later step reads an earlier step's output in place; the chain's memory is counted while it is open`, async t => {
-    page(t, isolated);
+  test(`${transport}: a later step reads an earlier step's output in place; the arena is the gang's alone, counted until its workers are ended and given back with them`, async t => {
+    /** Every arena a message between this thread and a worker held: a shared buffer of an arena's size at least. */
+    const arenas = [];
+    /** What the memory model counted of the chain when each worker was ended. */
+    const countedAtEnd = [];
+    const seen = message => {
+      const walk = (value, depth) => {
+        if (value === null || typeof value !== 'object' || depth > 8) return;
+        const buffer = value instanceof WebAssembly.Memory ? value.buffer : value;
+        if (typeof SharedArrayBuffer === 'function' && buffer instanceof SharedArrayBuffer) {
+          if (buffer.byteLength >= ARENA_PAGE_BYTES) arenas.push(buffer.byteLength);
+          return;
+        }
+        if (ArrayBuffer.isView(value) || value instanceof ArrayBuffer) return;
+        for (const item of Object.values(value)) walk(item, depth + 1);
+      };
+      walk(message, 0);
+    };
+    const { ended } = page(t, isolated, {}, { watch: { seen, ended: () => countedAtEnd.push(memoryReport().workingSet[COMPUTE_PART]) } });
     const latent = exampleLatent(makeStream(4), 500, 9);
     // The distances of one search are the latent of the next: 500 rows of 6.
     const steps = [
@@ -93,7 +183,6 @@ for (const [transport, isolated] of TRANSPORTS) {
     const one = runInline(NEIGHBOR_EXACT, { params: steps[0].params, inputs: { latent }, kernels: twin });
     const two = runInline(NEIGHBOR_SEARCH, { params: steps[1].params, inputs: { latent: one.outputs.knnDistances }, kernels: twin });
 
-    let keptBuffer = null;
     for (const round of [1, 2]) {
       const price = priceChain(steps);
       const chain = await openChain(steps);
@@ -104,29 +193,37 @@ for (const [transport, isolated] of TRANSPORTS) {
       const indices = await readHandoff(first.outputs.knnIndices);
       const second = await chain.run(1);
       const read = async outputs => Object.fromEntries(await Promise.all(Object.entries(outputs).map(async ([name, handoff]) => [name, await readHandoff(handoff)])));
+      // Each round's steps start from zero in an arena of their own.
       assertSameRun(two, { summary: second.summary, outputs: await read(second.outputs) }, `the second step, ${transport}, round ${round}`);
       assert.deepEqual(indices, one.outputs.knnIndices);
       assert.deepEqual(first.summary, one.summary);
-      if (isolated) {
-        const { shared } = first.outputs.knnDistances;
-        assert.ok(shared.buffer instanceof SharedArrayBuffer && handoffView(first.outputs.knnDistances).length === 500 * 6);
-        // The arena of the first round is the second round's: its steps start from zero in it all the same.
-        if (keptBuffer !== null) assert.equal(shared.buffer, keptBuffer, 'the kept arena is used again');
-        keptBuffer = shared.buffer;
-      }
       await assert.rejects(chain.run(1), /one after the other/);
+      const workers = getWorkerPool().workers.slice(0, chain.price.workers);
+      countedAtEnd.length = 0;
       await chain.close();
       await chain.close();
-      assert.equal(memoryReport().workingSet[COMPUTE_PART], undefined);
-      // Shared memory: the arena is kept, counted as a cache. Handed over: the workers that held it were ended.
-      assert.equal(memoryReport().shares.analysis.heldBytes > 0, isolated, 'kept');
+      // Given back: the workers that held it were ended, and the chain was counted until then and no longer.
+      assert.ok(workers.every(worker => ended.has(worker)), `round ${round}: the gang's workers were ended`);
+      assert.deepEqual(countedAtEnd, workers.map(() => price.peakBytes), `round ${round}: counted while its workers held it`);
+      assert.equal(memoryReport().workingSet[COMPUTE_PART], undefined, `round ${round}: counted no longer`);
+      assert.equal(memoryReport().shares.analysis.heldBytes, 0, `round ${round}: nothing kept beside the chain`);
     }
-    if (isolated) {
-      // A cache like any other: given back when memory is asked for.
-      const { releaseResidentMemory } = await import('../assets/js/data/memory-budget.js');
-      assert.deepEqual(releaseResidentMemory('caches'), [KEPT_ARENA_LABEL]);
-      assert.equal(memoryReport().shares.analysis.heldBytes, 0);
-    }
+    assert.deepEqual(arenas, [], 'no arena crossed between this thread and a worker');
+  });
+
+  test(`${transport}: an arena the workers' engine refuses fails its run with the refusal, and the page lowers what it may use`, async t => {
+    // An engine with no room for an arena of a megabyte or more: the workers make the arena, so the refusal is theirs.
+    page(t, isolated, {}, { toys: true, grantsBelow: 2 ** 20 });
+    const data = Uint32Array.from({ length: 2 ** 20 }, (_, i) => i);
+    const steps = [{ program: TOY_CHUNKS, params: { block: 4096, passes: 1 }, inputLengths: { data: data.length } }];
+    const chain = await openChain(steps);
+    const { arenaBytes } = planChain(steps, { transport, workers: chain.price.workers });
+    assert.ok(arenaBytes > 2 ** 20 && arenaBytes < memoryAllowanceBytes(), 'an arena the page may use');
+    await assert.rejects(chain.run(0, { inputs: { data: filling(data) } }), error => error instanceof RangeError && error.code === ARENA_REFUSED && error.bytes === arenaBytes);
+    await chain.close();
+    assert.deepEqual([memoryReport().refusedBytes, memoryReport().scale], [arenaBytes, 0.5], 'the allowance halves, as for any refused allocation');
+    assert.equal(memoryReport().workingSet[COMPUTE_PART], undefined);
+    assert.equal(getWorkerPool().isReady(), true, 'a refusal is no failure of the pool');
   });
 
   test(`${transport}: a task of the pool is answered while a gang runs; the run stops when asked and the pool goes on`, async t => {
@@ -180,13 +277,17 @@ test('a price follows the pool, the frames, the room and the rates, and names a 
   // Until then a price is made of the rates the program states: more work, more time.
   assert.ok(shared.ms > 0);
   const twice = priceChain([{ ...steps[0], inputLengths: { latent: 2 * latent.length } }]);
-  assert.ok(twice.ms > 1.9 * shared.ms);
+  assert.equal(twice.startMs, shared.startMs, 'one state of the pool: the same start');
+  assert.ok(twice.ms - twice.startMs > 1.9 * (shared.ms - shared.startMs));
 
-  // Handed over, every worker holds the arena.
+  // Handed over, every worker holds the arena, and the gang the pieces two calls in a row write travel in.
   Object.defineProperty(globalThis, 'crossOriginIsolated', { configurable: true, value: false });
   const handed = priceChain(steps);
   assert.equal(handed.transport, 'handed');
-  assert.ok(handed.peakBytes > 2 * shared.peakBytes && handed.peakBytes < 3 * shared.peakBytes + 1, 'an arena a worker, less the scratch of the others');
+  const mesh = planChain(steps, { transport: 'handed', workers: handed.workers }).meshBytes;
+  assert.ok(mesh > 0);
+  const arenas = handed.peakBytes - mesh;
+  assert.ok(arenas > 2 * shared.peakBytes && arenas < 3 * shared.peakBytes + 1, 'an arena a worker, less the scratch of the others');
   // What the frames taught, and what a program takes at most.
   holdMachine({ cores: 5, gangWorkers: 2 });
   assert.equal(priceChain(steps).workers, 2);
@@ -212,6 +313,7 @@ test('a price follows the pool, the frames, the room and the rates, and names a 
   // A run measures its phases: the next price is made of them.
   Object.defineProperty(globalThis, 'crossOriginIsolated', { configurable: true, value: true });
   await runKernel(NEIGHBOR_SEARCH, { params: steps[0].params, inputs: { latent } });
+  await closesSettled();
   const rates = measuredKernelNs();
   assert.ok(Object.keys(rates).length > 0 && Object.keys(rates).every(key => key.startsWith('neighbor-search.')) && Object.values(rates).every(ns => ns > 0));
   const measured = priceChain(steps);
@@ -226,6 +328,7 @@ test('a price follows the pool, the frames, the room and the rates, and names a 
   assert.ok(fewer.ms > measured.ms);
   // Once a run was on two, two is priced from its own time, and three still from its own.
   await runKernel(NEIGHBOR_SEARCH, { params: steps[0].params, inputs: { latent } });
+  await closesSettled();
   assert.equal(priceChain(steps).estimated, false);
   assert.ok(Object.keys(measuredKernelNs()).some(key => key.endsWith('@2')));
   holdMachine({ cores: 5, gangWorkers: null });
@@ -255,6 +358,26 @@ test('a price follows the pool, the frames, the room and the rates, and names a 
   near(priceWith([1, 2, 4], workers => ({ 1: 12, 2: 5, 4: 1 })[workers]), priceWith([1, 2, 3], workers => ({ 1: 12, 2: 5, 3: divided / 3 })[workers]), 'no fixed part');
 });
 
+test('while a chain is open its memory is taken, and a price for once it is closed (what it makes, made again) counts that memory given back', async t => {
+  page(t, true);
+  const latent = exampleLatent(makeStream(5), 4000, 12);
+  const steps = [{ program: NEIGHBOR_SEARCH, params: { ...NEIGHBOR_SEARCH.examples[0].params, d: 12, k: 5 }, inputLengths: { latent: latent.length } }];
+  // A room that holds the chain once.
+  setWorkingSet('elsewhere', memoryAllowanceBytes() - Math.ceil(1.5 * priceChain(steps).peakBytes));
+  t.after(() => setWorkingSet('elsewhere', 0));
+  const alone = priceChain(steps);
+  assert.equal(alone.limit, null);
+  const chain = await openChain(steps);
+  try {
+    const meanwhile = priceChain(steps);
+    assert.ok(meanwhile.workers < alone.workers || meanwhile.limit !== null, 'while it is open, its memory is taken');
+    const after = priceChain(steps, { ownBytes: chain.price.peakBytes });
+    assert.deepEqual([after.workers, after.peakBytes, after.limit], [alone.workers, alone.peakBytes, null]);
+  } finally {
+    await chain.close();
+  }
+});
+
 test('a price before any run is made of the rates a program states for the page\'s transport', t => {
   page(t, true);
   // Eight counts of work in four units: on the pool's three workers, a count takes a third of what one worker states.
@@ -263,7 +386,7 @@ test('a price before any run is made of the rates a program states for the page\
     wasm: false,
     shape: () => ({ n: 8 }),
     buffers: S => ({ out: { type: 'i32', length: S.n, role: 'output' } }),
-    phases: { fill: { units: () => 4, writes: (S, a, u) => [['out', 2 * u, 2 * u + 2]], run(c, u) { c.v.out[2 * u] = u; } } },
+    phases: { fill: { units: () => 4, scratch: [], writes: (S, a, u, P, into) => into.write('out', 2 * u, 2 * u + 2), sends: (S, b) => b.out, run(c, u) { c.v.out[2 * u] = u; } } },
     *plan() {
       yield ['fill'];
       return { summary: {} };
@@ -274,11 +397,205 @@ test('a price before any run is made of the rates a program states for the page\
   const steps = [{ program: probe, params: {}, inputLengths: {} }];
   const shared = priceChain(steps);
   assert.deepEqual([shared.transport, shared.workers, shared.estimated], ['shared', 3, true]);
-  assert.equal(shared.ms, (8 * 3) / 3 / 1e6);
+  assert.equal(shared.ms, shared.startMs + (8 * 3) / 3 / 1e6);
   Object.defineProperty(globalThis, 'crossOriginIsolated', { configurable: true, value: false });
   const handed = priceChain(steps);
   assert.deepEqual([handed.transport, handed.workers, handed.estimated], ['handed', 3, true]);
-  assert.equal(handed.ms, (8 * 12) / 3 / 1e6);
+  assert.equal(handed.ms, handed.startMs + (8 * 12) / 3 / 1e6);
+});
+
+/** This browser's storage, as a stand-in the test reads: what the page keeps across visits. */
+function keptAcrossVisits(t) {
+  const kept = new Map();
+  const before = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: key => kept.get(key) ?? null, setItem: (key, value) => kept.set(key, String(value)), removeItem: key => kept.delete(key) } });
+  t.after(() => {
+    if (before === undefined) delete globalThis.localStorage;
+    else Object.defineProperty(globalThis, 'localStorage', before);
+  });
+  return kept;
+}
+
+for (const [transport, isolated] of TRANSPORTS) {
+  test(`${transport}: a phase's work done inside another's calls is priced at its own rate on the other's workers and kept apart from the other's, and a phase quicker than the clock is a measurement, kept and recalled`, async t => {
+    // A gang of one worker whose clock moves only by the toy's steps: a value made in a quarter of a millisecond and
+    // summed in a half; the result placed in no time at all.
+    page(t, isolated, { gangWorkers: 1 }, { toys: true, clock: 'virtual' });
+    keptAcrossVisits(t);
+    const data = Float64Array.from({ length: 64 }, (_, i) => i);
+    const params = made => ({ made, madeUs: 250, sumUs: 500 });
+    const priced = made => priceChain([{ program: TOY_MADE, params: params(made), inputLengths: { data: data.length } }]);
+    const run = async made => {
+      const { outputs } = await runKernel(TOY_MADE, { params: params(made), inputs: { data } });
+      assert.equal(outputs.total[0], 2 * (63 * 64) / 2);
+    };
+    await run(true);
+    // Each phase's time a count on the one worker it ran on; the placing took nothing a clock can tell, and is a
+    // measurement all the same.
+    assert.deepEqual(measuredKernelNs(), { 'toy-made.make@1': 0.25e6, 'toy-made.sum@1': 0.5e6, 'toy-made.place@1': 0 });
+    // Made inside the sum's calls, each value is the sum's time less the making at the rate just measured: the same
+    // rate of each phase whichever way the run went, and no measurement of the making apart.
+    await run(false);
+    assert.deepEqual(measuredKernelNs(), { 'toy-made.make@1': 0.25e6, 'toy-made.sum@1': 0.5e6, 'toy-made.place@1': 0 });
+    // Priced either way at the time the run took.
+    for (const made of [true, false]) {
+      const price = priced(made);
+      assert.equal(price.estimated, false, `made ${made}: every phase measured on the workers it runs on`);
+      assert.equal(price.ms - price.startMs, 64 * (0.25 + 0.5), `made ${made}`);
+    }
+    // Kept for the next visit, the phase of no time among them.
+    forgetKernelNs({ recall: true });
+    assert.deepEqual(measuredKernelNs(), { 'toy-made.make@1': 0.25e6, 'toy-made.sum@1': 0.5e6, 'toy-made.place@1': 0 });
+    assert.equal(priced(false).estimated, false);
+  });
+}
+
+/**
+ * The workers' answers to their start (`INIT_ACK`), held while `holding`:
+ * `held()` how many are held, `release()` lets them be heard.
+ */
+function heldStarts() {
+  let held = [];
+  const starts = {
+    holding: true,
+    held: () => held.length,
+    hold: message => {
+      if (!starts.holding || message?.type !== 'INIT_ACK') return null;
+      const { promise, resolve } = Promise.withResolvers();
+      held.push(resolve);
+      return promise;
+    },
+    release() {
+      for (const resolve of held) resolve();
+      held = [];
+    },
+  };
+  return starts;
+}
+
+test('the stood-still clock measures a span as exactly what it was moved, whatever the real clock read', t => {
+  // A reading from which 30 ms later, less the reading, is 30.000000000000227.
+  Object.defineProperty(performance, 'now', { configurable: true, value: () => 2045.0454428626879 });
+  t.after(() => { delete performance.now; });
+  const clock = standStillClock(t);
+  const from = performance.now();
+  clock.advance(30);
+  assert.equal(performance.now() - from, 30);
+  clock.advance(15);
+  assert.equal(performance.now() - from, 45);
+});
+
+test('a chain waits for the pool\'s workers to start where they are not running when it opens: all of a start not begun, what is left of one under way, nothing while they run; and the run waits what its price said', async t => {
+  for (const isolated of [true, false]) {
+    await t.test(isolated ? 'shared' : 'handed', async t => {
+      const clock = standStillClock(t);
+      const starts = heldStarts();
+      page(t, isolated, {}, { watch: { hold: starts.hold } });
+      const latent = exampleLatent(makeStream(3), 400, 12);
+      const steps = [{ program: NEIGHBOR_EXACT, params: { d: 12, k: 5 }, inputLengths: { latent: latent.length } }];
+      const run = () => runKernel(NEIGHBOR_EXACT, { params: steps[0].params, inputs: { latent } });
+      const workers = poolWorkerCount();
+      const stated = STATED_WORKER_START_MS * workers;
+      getWorkerPool().terminate();
+      const before = priceChain(steps);
+      assert.equal(before.startMs, stated, 'no start made: all of it, as stated a worker');
+      assert.equal(before.steps[0].ms, before.ms, 'the start is the first step\'s');
+      assert.equal(priceChain(steps, { opensAfterMs: 1000 }).startMs, stated, 'a start not begun is the run\'s to make, however late it opens');
+
+      // The pool's first start, under way: what is left of the stated start when the chain opens (the times are parts
+      // of the stated start, whatever the pool's workers here).
+      const first = run();
+      await until(() => starts.held() === workers, 'the pool\'s workers are started');
+      const gone = Math.floor(stated / 2);
+      const later = Math.floor((stated - gone) / 2);
+      clock.advance(gone);
+      assert.equal(priceChain(steps).startMs, stated - gone);
+      assert.equal(priceChain(steps, { opensAfterMs: later }).startMs, stated - gone - later, 'opened later: less of it left');
+      assert.equal(priceChain(steps, { opensAfterMs: stated }).startMs, 0, 'opened once it is over: none');
+      clock.advance(10);
+      starts.release();
+      await first;
+      // The close ends the gang's workers to give the arena back and starts new ones in their place: before such a
+      // start was measured, it takes what the pool's start took, less what has gone of it.
+      const took = gone + 10;
+      await until(() => starts.held() === workers, 'the gang\'s workers are started again');
+      assert.equal(priceChain(steps).startMs, took, 'the pool\'s start, measured');
+      const part = Math.floor(took / 3);
+      clock.advance(part);
+      assert.equal(priceChain(steps).startMs, took - part);
+      assert.equal(priceChain(steps, { opensAfterMs: took - part }).startMs, 0);
+      // A chain opened at this moment waits what its price says is left: the start ends then.
+      const priced = priceChain(steps);
+      const openedAt = performance.now();
+      const opening = openChain(steps);
+      clock.advance(took - part);
+      starts.release();
+      const chain = await opening;
+      assert.equal(performance.now() - openedAt, priced.startMs, 'the run waited what its price said');
+      assert.equal(chain.price.startMs, 0, 'priced as it opens, the workers run');
+      assert.equal(priceChain(steps).startMs, 0, 'at rest: nothing');
+      assert.equal(getWorkerPool().startWaitMs(), 0);
+      await chain.close();
+      // A chain whose step ran, closed: what its gang's start takes is measured, and counted down as it goes.
+      await run();
+      await until(() => starts.held() === workers, 'the gang\'s workers are started again');
+      clock.advance(60);
+      starts.release();
+      await until(() => getWorkerPool().getStats().gangWorkers === 0, 'the gang is released');
+      await run();
+      await until(() => starts.held() === workers, 'the gang\'s workers are started again');
+      assert.equal(priceChain(steps).startMs, 60, 'the latest start of a gang\'s workers');
+      clock.advance(20);
+      assert.equal(priceChain(steps).startMs, 40);
+      starts.release();
+      await until(() => getWorkerPool().getStats().gangWorkers === 0, 'the gang is released');
+      // Its idle workers ended: the next run starts them, all of the pool's latest start, however late it opens.
+      starts.holding = false;
+      getWorkerPool()._retireIdleWorkers();
+      assert.equal(priceChain(steps, { opensAfterMs: 500 }).startMs, took, 'the pool\'s own start, as this page measured it');
+    });
+  }
+});
+
+test('a pool starts its workers one a frame: at its start, and when a closed gang\'s workers are started in their place', async t => {
+  page(t, false);
+  // A page that draws a frame when the test says so, and counts the workers started.
+  const frames = [];
+  const draw = () => frames.splice(0).forEach(callback => callback());
+  const before = { requestAnimationFrame: globalThis.requestAnimationFrame, document: globalThis.document, Worker: globalThis.Worker };
+  globalThis.requestAnimationFrame = callback => frames.push(callback);
+  globalThis.document = Object.assign(new EventTarget(), { visibilityState: 'visible' });
+  let started = 0;
+  globalThis.Worker = class extends before.Worker {
+    constructor(...args) {
+      super(...args);
+      started++;
+    }
+  };
+  t.after(() => {
+    for (const [name, value] of Object.entries(before)) {
+      if (value === undefined) delete globalThis[name];
+      else globalThis[name] = value;
+    }
+  });
+  const pool = getWorkerPool();
+  const workers = pool.poolSize;
+  assert.ok(workers > 1);
+  /** Each worker starts after a frame the page drew since the one before it, however many macrotasks pass. */
+  const oneAFrame = async (starting, what) => {
+    for (let count = 1; count <= workers; count++) {
+      await until(() => started === count, `${what}: worker ${count} started`);
+      for (let task = 0; task < 3; task++) await promiseJobsRun();
+      assert.equal(started, count, `${what}: no other worker starts before a frame is drawn`);
+      draw();
+    }
+    await starting;
+  };
+  await oneAFrame(pool.init(), 'the pool\'s start');
+  const gang = await pool.holdGang(workers);
+  started = 0;
+  await oneAFrame(gang.restart(new Error('ended')), 'the gang\'s workers started again');
+  gang.release();
 });
 
 test('the pool holds one gang at a time, sends tasks outside it first, and keeps held workers', async t => {
@@ -584,3 +901,322 @@ test('the engines\' records are held to one result: a digest, a summary or a run
     for (const name of names) assert.ok(differences[at].includes(name), `${differences[at]} names ${name}`);
   }
 });
+
+/** `toy-pass`'s first example, read by rows (`orientation` 0) or by genes, one block a grain or a few genes. */
+function passRun(orientation) {
+  const example = TOY_PASS.examples[0];
+  const inputs = example.inputs(makeStream(1));
+  return { params: example.params, inputs: { ...inputs, X: inputs.X.cut({ orientation, slotEntries: 1 }) } };
+}
+
+for (const [transport, isolated] of TRANSPORTS) {
+  test(`${transport}: a step that reads a stream gives the bytes of one thread, on every worker of the page's pool`, async t => {
+    page(t, isolated, {}, { toys: true });
+    for (const orientation of [0, 1]) {
+      const { params, inputs } = passRun(orientation);
+      const run = await runKernel(TOY_PASS, { params, inputs, slots: { X: 3 } });
+      assertSameRun(runInline(TOY_PASS, { params, inputs }), run, `${transport}, orientation ${orientation}`);
+      // Five cores: three for the page's pool, every one the gang's while the reader decodes beside it.
+      assert.equal(run.made.workers, 3);
+    }
+    const priced = () => priceChain([{ program: TOY_PASS, params: {}, inputLengths: { scopeRow: 300 }, streams: { X: passRun(0).inputs.X } }]).workers;
+    assert.equal(priced(), 3);
+    // Ten cores: the pool's eight, with the reader's eight decode workers beside them.
+    holdMachine({ cores: 10, gangWorkers: null });
+    getWorkerPool().terminate();
+    assert.equal(poolWorkerCount(), 8);
+    assert.equal(priced(), 8);
+    assert.equal(memoryReport().workingSet[COMPUTE_PART], undefined);
+  });
+
+  test(`${transport}: a stream's fill that fails is what the run throws, and the chain is broken`, async t => {
+    page(t, isolated, {}, { toys: true });
+    const { params, inputs } = passRun(1);
+    const broken = new RangeError('a chunk of the matrix is damaged');
+    const chain = await openChain([{ program: TOY_PASS, params, inputLengths: { scopeRow: inputs.scopeRow.length }, streams: { X: inputs.X } }]);
+    let handed = null;
+    await assert.rejects(chain.run(0, {
+      inputs: {
+        scopeRow: (target, signal) => fillHandoff(target, inputs.scopeRow, signal),
+        X: async (target, signal) => {
+          handed = target;
+          await fillStream(target, { ...inputs.X, block: j => {
+            if (j === 3) throw broken;
+            return inputs.X.block(j);
+          } }, signal);
+        },
+      },
+    }), error => error === broken);
+    assert.equal(typeof handed.deliver, 'function', 'the blocks go to the gang through the page');
+    await assert.rejects(chain.run(0, { inputs: {} }), /broken/);
+    await chain.close();
+    assert.equal(getWorkerPool().getStats().gangWorkers, 0);
+  });
+}
+
+for (const [transport, isolated] of TRANSPORTS) {
+  test(`${transport}: a run stopped while it waits for a block settles its fill first; its workers are ended, and the next chain gives the bytes of one thread`, async t => {
+    page(t, isolated, {}, { toys: true });
+    const { params, inputs } = passRun(0);
+    // Two slots, as a run whose room holds no traversal has: its blocks are filled again on every traversal.
+    const steps = [{ program: TOY_PASS, params, inputLengths: { scopeRow: inputs.scopeRow.length }, streams: { X: { ...inputs.X, slots: STREAM_SLOTS } } }];
+    const chain = await openChain(steps);
+    const stopper = new AbortController();
+    // Block 0, then nothing until the run stops it.
+    const stall = stallingFill(inputs.X);
+    const run = chain.run(0, { signal: stopper.signal, inputs: { scopeRow: (target, signal) => fillHandoff(target, inputs.scopeRow, signal), X: stall.fill } });
+    const workers = getWorkerPool().workers.slice(0, chain.price.workers);
+    // The gang named block 1, which never comes: it waits for it.
+    await stall.named;
+    stopper.abort();
+    await assert.rejects(run, isCancellation);
+    assert.equal(stall.stopped(), true, 'the run answered once its fill had settled');
+    assert.ok(getWorkerPool().workers.slice(0, workers.length).every((worker, at) => worker !== workers[at]), 'a stop ends the gang\'s workers');
+    await chain.close();
+    assert.equal(memoryReport().workingSet[COMPUTE_PART], undefined);
+    const again = await openChain(steps);
+    const first = await again.run(0, { inputs: { scopeRow: (target, signal) => fillHandoff(target, inputs.scopeRow, signal), X: (target, signal) => fillStream(target, inputs.X, signal) } });
+    const read = Object.fromEntries(await Promise.all(Object.entries(first.outputs).map(async ([name, handoff]) => [name, await readHandoff(handoff)])));
+    assertSameRun(runInline(TOY_PASS, { params, inputs }), { summary: first.summary, outputs: read }, 'after the stopped run');
+    assert.deepEqual(first.streams.X, { blocks: 2 * inputs.X.integers.blocks, entries: 2 * 1322, readerMs: null, intakeMs: null, readMs: null, fetchedBytes: 0, decodedBytes: 0, rounded: 0 }, 'blocks this thread held: nothing read');
+    await again.close();
+  });
+}
+
+for (const [transport, isolated] of TRANSPORTS) {
+  test(`${transport}: what the reader spent an entry of a pass, and a decoded byte it took in, is what plans read, held or measured, though its answer comes after the gang is done`, async t => {
+    const members = membersRunning();
+    page(t, isolated, {}, { toys: true, watch: { seen: members.seen } });
+    assert.deepEqual([passEntryNs('genes'), passIntakeNs()], [null, null], 'no pass yet');
+    const { params, inputs } = passRun(1);
+    // A fill that read from a file says how long its reader took, in a message that comes after its last block, and
+    // is stopped as a reader's call is. Here the message comes once every member has answered and every promise job
+    // their answers queued has run, which is when the run decides whether to wait for its fills: a run that stopped
+    // a fill which had written every block would stop this one.
+    const reading = async (target, signal) => {
+      const fill = await fillStream(target, inputs.X, signal);
+      await new Promise((resolve, reject) => {
+        const stopWaiting = onAbort(signal, () => reject(signal.reason));
+        members.answered().then(promiseJobsRun).then(() => {
+          stopWaiting();
+          resolve();
+        });
+      });
+      return { ...fill, readerMs: 2, intakeMs: 3, decodedBytes: 6e6 };
+    };
+    await runKernel(TOY_PASS, { params, inputs });
+    assert.deepEqual([passEntryNs('genes'), passIntakeNs()], [null, null], 'blocks this thread held cost the reader nothing');
+    const chain = await openChain([{ program: TOY_PASS, params, inputLengths: { scopeRow: inputs.scopeRow.length }, streams: { X: inputs.X } }]);
+    const { streams } = await chain.run(0, { inputs: { scopeRow: (target, signal) => fillHandoff(target, inputs.scopeRow, signal), X: reading } });
+    await chain.close();
+    assert.notEqual(streams.X, null, 'a fill that wrote every block is waited for, not stopped');
+    assert.equal(passEntryNs('genes'), (2 * 1e6) / streams.X.entries);
+    assert.equal(passEntryNs('cells'), null, 'a pass by genes says nothing of one by cells');
+    // Its intake a decoded byte, whichever way it read: 3 ms for 6 MB.
+    assert.equal(passIntakeNs(), 0.5);
+    holdMachine({ cores: 5, gangWorkers: null, passEntryNs: 7, passIntakeNs: 2 });
+    assert.deepEqual([passEntryNs('cells'), passIntakeNs()], [7, 2]);
+  });
+}
+
+/** `toy-pass` read by rows, one row grain a block (five blocks a traversal, two traversals), as one step of a chain. */
+function residentSteps(slots) {
+  const { params, inputs } = passRun(0);
+  const X = slots === undefined ? inputs.X : { ...inputs.X, slots };
+  return { params, inputs, steps: [{ program: TOY_PASS, params, inputLengths: { scopeRow: inputs.scopeRow.length }, streams: { X } }] };
+}
+
+/** The fills of `toy-pass`'s inputs from what this thread holds; `wrote` counts the blocks its stream's fill wrote. */
+function toyFills(inputs, wrote = []) {
+  return {
+    scopeRow: (target, signal) => fillHandoff(target, inputs.scopeRow, signal),
+    X: async (target, signal) => {
+      const fill = await fillStream(target, inputs.X, signal);
+      wrote.push(fill.blocks);
+      return fill;
+    },
+  };
+}
+
+/** A run's outputs, read into this thread. */
+const readOutputs = async outputs => Object.fromEntries(await Promise.all(Object.entries(outputs).map(async ([name, handoff]) => [name, await readHandoff(handoff)])));
+
+for (const [transport, isolated] of TRANSPORTS) {
+  test(`${transport}: a stream read on more than one traversal is read once where the room holds a traversal: the bytes of one thread and of a run that reads it each time, its slots priced and counted while the chain is open, and given back with its workers`, async t => {
+    const { ended } = page(t, isolated, {}, { toys: true });
+    const { params, inputs, steps } = residentSteps();
+    const B = inputs.X.integers.blocks;
+    assert.ok(B > STREAM_SLOTS, 'a traversal of more blocks than a run holds when it reads the stream each time');
+    const held = priceChain(steps);
+    const each = priceChain(residentSteps(STREAM_SLOTS).steps);
+    assert.deepEqual(held.steps.map(step => [step.traversals, step.reads]), [[2, 1]], 'two traversals, one read');
+    assert.deepEqual(each.steps.map(step => [step.traversals, step.reads]), [[2, 2]]);
+    assert.equal(held.workers, each.workers, 'holding the stream takes no worker from the run');
+    assert.equal(each.residentBytes, 0);
+    // Its slots are every block of a traversal (in the arena on shared memory, each member's shares handed over); the
+    // peak holds them beside the rest, where a run that reads it each time holds its slots' worth.
+    assert.equal(held.residentBytes % B, 0);
+    const eachStreams = planChain(residentSteps(STREAM_SLOTS).steps, { transport, workers: each.workers }).steps[0].streamBytes.X;
+    assert.equal(held.peakBytes - each.peakBytes, held.residentBytes - eachStreams);
+    if (isolated) assert.equal(eachStreams, (held.residentBytes / B) * STREAM_SLOTS, 'on shared memory one copy of each slot');
+
+    const one = runInline(TOY_PASS, { params, inputs });
+    for (const [what, asked] of [['held', steps], ['read on each traversal', residentSteps(STREAM_SLOTS).steps]]) {
+      const chain = await openChain(asked);
+      assert.equal(memoryReport().workingSet[COMPUTE_PART], chain.price.peakBytes, `${what}: counted while open`);
+      const wrote = [];
+      const ran = await chain.run(0, { inputs: toyFills(inputs, wrote) });
+      assert.deepEqual(wrote, [what === 'held' ? B : 2 * B], `${what}: the blocks its fill wrote`);
+      assertSameRun(one, { summary: ran.summary, outputs: await readOutputs(ran.outputs) }, `${transport}, ${what}`);
+      const workers = getWorkerPool().workers.slice(0, chain.price.workers);
+      await chain.close();
+      assert.equal(memoryReport().workingSet[COMPUTE_PART], undefined, `${what}: nothing counted once the chain is closed`);
+      // Its memory given back: the workers that held the arena were ended, and nothing of it is kept.
+      assert.ok(workers.every(worker => ended.has(worker)), `${what}: the workers it ran on were ended`);
+      assert.equal(memoryReport().shares.analysis.heldBytes, 0, `${what}: nothing kept`);
+    }
+  });
+
+  test(`${transport}: a run that holds its stream, stopped once its fill wrote block 0 alone or the whole traversal, settles the fill and gives its arena back`, async t => {
+    page(t, isolated, {}, { toys: true });
+    const { params, inputs, steps } = residentSteps();
+    for (const when of ['block 0 alone', 'the traversal written']) {
+      const chain = await openChain(steps);
+      assert.ok(chain.price.residentBytes > 0, when);
+      const stopper = new AbortController();
+      let settled = false;
+      const run = chain.run(0, {
+        signal: stopper.signal,
+        inputs: {
+          scopeRow: (target, signal) => fillHandoff(target, inputs.scopeRow, signal),
+          X: async (target, signal) => {
+            // Block 0 alone, then a stop the fill waits for; or the whole traversal, then the stop.
+            await fillStream(when === 'block 0 alone' ? { ...target, wire: { ...target.wire, blocks: 1 } } : target, inputs.X, signal);
+            stopper.abort();
+            await new Promise((resolve, reject) => onAbort(signal, () => {
+              settled = true;
+              reject(signal.reason);
+            }));
+          },
+        },
+      });
+      await assert.rejects(run, isCancellation);
+      assert.equal(settled, true, `${when}: the run answered once its fill had settled`);
+      await chain.close();
+      assert.equal(memoryReport().workingSet[COMPUTE_PART], undefined, when);
+      assert.equal(memoryReport().shares.analysis.heldBytes, 0, `${when}: nothing of the stopped run is kept`);
+      const again = await openChain(steps);
+      const ran = await again.run(0, { inputs: toyFills(inputs) });
+      assertSameRun(runInline(TOY_PASS, { params, inputs }), { summary: ran.summary, outputs: await readOutputs(ran.outputs) }, `${transport}, after a stop ${when}`);
+      await again.close();
+    }
+  });
+
+  test(`${transport}: a stream is held only where the room holds all of it: a room a byte smaller reads it on every traversal at the same workers, and its price says so`, async t => {
+    page(t, isolated, {}, { toys: true });
+    const { params, inputs, steps } = residentSteps();
+    const held = priceChain(steps);
+    const each = priceChain(residentSteps(STREAM_SLOTS).steps);
+    // Once in the arena on shared memory; handed over, each member's shares of the blocks, outside the arenas.
+    const plan = planChain(residentSteps(inputs.X.integers.blocks).steps, { transport, workers: held.workers });
+    assert.ok(held.workers > 1, 'a gang of more than one worker: handed over, more than one share');
+    assert.equal(held.residentBytes, plan.steps[0].streamBytes.X);
+    assert.equal(plan.steps[0].layout.streams.X.bytes, isolated ? held.residentBytes : 0, 'in the arena on shared memory only');
+    t.after(() => setWorkingSet('elsewhere', 0));
+    const priceIn = room => {
+      setWorkingSet('elsewhere', memoryAllowanceBytes() - room);
+      return priceChain(steps);
+    };
+    // The least room that holds it is the run that holds every copy.
+    const fits = priceIn(held.peakBytes);
+    assert.deepEqual([fits.workers, fits.peakBytes, fits.residentBytes, fits.limit], [held.workers, held.peakBytes, held.residentBytes, null], 'its copies fit: held');
+    const tight = priceIn(held.peakBytes - 1);
+    assert.deepEqual([tight.workers, tight.peakBytes, tight.residentBytes, tight.limit], [each.workers, each.peakBytes, 0, null], 'a byte less: read on every traversal');
+    assert.deepEqual(tight.steps.map(step => [step.traversals, step.reads]), [[2, 2]], 'priced as read on each traversal');
+    // Handed over, each worker holds an arena: fewer workers would hold the stream in that room, and the run keeps its workers.
+    const fewer = planChain(residentSteps(inputs.X.integers.blocks).steps, { transport, workers: held.workers - 1 }).heldBytes;
+    if (!isolated) assert.ok(fewer <= held.peakBytes - 1, `${held.workers - 1} workers that hold the stream fit the room: ${fewer} bytes`);
+    // The run follows its price, and the memory model counts what the price said.
+    const chain = await openChain(steps);
+    assert.deepEqual([chain.price.residentBytes, memoryReport().workingSet[COMPUTE_PART]], [0, tight.peakBytes]);
+    const wrote = [];
+    const ran = await chain.run(0, { inputs: toyFills(inputs, wrote) });
+    assert.deepEqual(wrote, [2 * inputs.X.integers.blocks], 'every traversal filled');
+    assertSameRun(runInline(TOY_PASS, { params, inputs }), { summary: ran.summary, outputs: await readOutputs(ran.outputs) }, `${transport}, room too small`);
+    await chain.close();
+  });
+}
+
+test('a step that holds its stream is priced from the reader\'s first traversal alone', t => {
+  page(t, true, {}, { toys: true });
+  const { inputs, steps } = residentSteps();
+  const n = inputs.scopeRow.length;
+  holdMachine({ cores: 5, gangWorkers: null, kernelNs: Object.fromEntries([1, 2, 3, 4, 5, 6].map(workers => [`toy-pass.rows@${workers}`, 1e4])) });
+  const kernelMs = (2 * n * 1e4) / 1e6;
+  const asked = [];
+  const priced = readMs => priceChain([{ ...steps[0], streams: { X: { ...steps[0].streams.X, readMs } } }]);
+  const first = priced(traversal => {
+    asked.push(traversal);
+    return 40;
+  });
+  assert.deepEqual(first.steps.map(step => [step.traversals, step.reads]), [[2, 1]]);
+  assert.deepEqual(asked, [0], 'the reader is asked for the traversal it reads');
+  // The first traversal takes the longer of its kernels and the reader; the second, its kernels alone. A price of one
+  // step is its step's time with the workers' start added once, compared as it is made: taking the start off again
+  // would round.
+  assert.equal(first.ms, first.startMs + (40 + kernelMs / 2));
+  const fast = priced(() => 0.5);
+  assert.equal(fast.ms, fast.startMs + kernelMs);
+});
+
+test('a step that reads a stream is priced traversal by traversal: the longer of its kernels and its reader', t => {
+  page(t, true, {}, { toys: true });
+  const { params, inputs } = passRun(0);
+  const n = inputs.scopeRow.length;
+  // Two traversals, 2n counts of `rows` at 1e4 ns on whatever workers its calls take: 6 ms of kernels, 3 ms a traversal.
+  holdMachine({ cores: 5, gangWorkers: null, kernelNs: Object.fromEntries([1, 2, 3, 4, 5, 6].map(workers => [`toy-pass.rows@${workers}`, 1e4])) });
+  const kernelMs = (2 * n * 1e4) / 1e6;
+  const asked = [];
+  // Two slots: the stream is read on each traversal (a stream held resident is priced in its own case below).
+  const reading = readMs => [{ program: TOY_PASS, params, inputLengths: { scopeRow: n }, streams: { X: { ...inputs.X, readMs, slots: STREAM_SLOTS } } }];
+  const priced = readMs => priceChain(reading(readMs));
+  const without = priceChain([{ program: TOY_PASS, params, inputLengths: { scopeRow: n }, streams: { X: { ...inputs.X, slots: STREAM_SLOTS } } }]);
+  // A price of one step is its step's time with the workers' start added once (taking it off again would round).
+  assert.equal(without.ms, without.startMs + kernelMs, 'a stream no reader prices is its kernels alone');
+  assert.deepEqual(without.steps.map(step => [step.workers, step.traversals, step.reads]), [[poolWorkerCount(), 2, 2]]);
+  // The first traversal fetches, the second reads what it kept: each takes the longer of the two.
+  const first = priced(traversal => {
+    asked.push(traversal);
+    return traversal === 0 ? 40 : 0.5;
+  });
+  assert.equal(first.ms, first.startMs + (40 + kernelMs / 2));
+  assert.deepEqual(asked, [0, 1], 'each traversal once');
+  // A reader slower than the kernels on every traversal: the reader's time.
+  const slow = priced(() => 80);
+  assert.equal(slow.ms, slow.startMs + 160);
+  // No rate for a kernel phase: no time, whatever the reader's.
+  holdMachine({ cores: 5, gangWorkers: null });
+  getWorkerPool().terminate();
+  assert.equal(priced(() => 40).ms, null);
+});
+
+for (const [transport, isolated] of TRANSPORTS) {
+  test(`${transport}: an output a later step reads is held in the price until that step, on every worker that holds the arena`, t => {
+    page(t, isolated);
+    const latent = exampleLatent(makeStream(4), 500, 9);
+    const search = { program: NEIGHBOR_SEARCH, params: { ...NEIGHBOR_SEARCH.examples[0].params, d: 6, k: 4 } };
+    const exact = { program: NEIGHBOR_EXACT, params: { d: 9, k: 6 }, inputLengths: { latent: latent.length } };
+    // The second step reads a latent of its own; the third, the first step's distances (500 rows of 6), or one handed over alike.
+    const linkedSteps = [exact, { ...search, inputLengths: { latent: 500 * 6 } }, { ...search, links: { latent: { step: 0, output: 'knnDistances' } } }];
+    const apartSteps = [exact, { ...search, inputLengths: { latent: 500 * 6 } }, { ...search, inputLengths: { latent: 500 * 6 } }];
+    const linked = priceChain(linkedSteps);
+    const apart = priceChain(apartSteps);
+    assert.equal(linked.workers, apart.workers);
+    const [linkedPlan, apartPlan] = [linkedSteps, apartSteps].map(steps => planChain(steps, { transport, workers: linked.workers }));
+    assert.ok(linkedPlan.arenaBytes - apartPlan.arenaBytes >= 500 * 6 * 4, `the distances live through the second step: ${linkedPlan.arenaBytes} against ${apartPlan.arenaBytes}`);
+    // The price is the plan's peak: the arena, in whole pages of the kernels' memory, on every worker that holds it.
+    const holders = isolated ? 1 : linked.workers;
+    assert.equal(linked.peakBytes, linkedPlan.heldBytes);
+    assert.ok(linked.peakBytes >= holders * Math.ceil(linkedPlan.arenaBytes / ARENA_PAGE_BYTES) * ARENA_PAGE_BYTES, 'each holder\'s arena counted whole');
+  });
+}

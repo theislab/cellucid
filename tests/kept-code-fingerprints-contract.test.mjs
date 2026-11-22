@@ -51,6 +51,9 @@ import {
   sourceClosure,
 } from '../scripts/kept-code-fingerprints.mjs';
 import { KEPT_CODE_FINGERPRINTS } from '../assets/js/data/anndata/transcode/kept-code-fingerprints.js';
+import { METHODS } from '../assets/js/app/compute/methods/index.js';
+import { KernelRefusal } from '../assets/js/app/compute/kernels/refusal.js';
+import { refusalSentence } from '../assets/js/app/compute/methods/define-method.js';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const KINDS = Object.keys(KEPT_KINDS);
@@ -154,6 +157,29 @@ test('a method with a kernel has a kind of its own: its kernel\'s code and what 
   assert.deepEqual(Object.keys(read), [...KINDS, computeKind('pca'), computeKind('umap')]);
   // A tree without the methods' module has the named kinds only.
   assert.deepEqual(await computeMethods(temporaryTree(t).root), []);
+});
+
+test('a method\'s kernel refuses a recipe by a code, its words are the method\'s: no sentence of a refusal is in its kept code, so rewording one remakes nothing kept', async () => {
+  const gaps = [];
+  const kinds = keptKinds(await computeMethods(ROOT));
+  for (const method of METHODS) {
+    const code = keptCodeClosure(ROOT, computeKind(method.id), kinds).covered.map(file => [file, codeOf(readFileSync(path.join(ROOT, file), 'utf8'), file)]);
+    for (const [refusal, words] of Object.entries(method.refusals)) {
+      // Each fact a number of its own, so the sentence's own words lie between them; a phrase is three words or more.
+      let next = 7919;
+      const facts = new Proxy({}, { get: () => next++ });
+      const phrases = words(facts).split(/\d[\d,.]*/).map(part => part.trim()).filter(part => part.split(/\s+/).length >= 3);
+      if (phrases.length === 0) gaps.push(`${method.id}: its refusal '${refusal}' says no words`);
+      for (const phrase of phrases) {
+        for (const [file, printed] of code) if (printed.includes(phrase)) gaps.push(`${method.id}: its refusal '${refusal}' is said in ${file} ("${phrase}"), which its kept results are stamped with`);
+      }
+    }
+  }
+  assert.deepEqual(gaps, [], gaps.join('\n'));
+  // What a kernel throws is a code and its facts, never words; the plan says its method's.
+  const pca = METHODS.find(method => method.id === 'pca');
+  assert.throws(() => pca.kernel.resolve({ ...pca.options.defaults(), values: 'stored' }, { cells: 300, genesSelected: 0, expression: { genes: 10, holdsCounts: true } }),
+    error => error instanceof KernelRefusal && error.message === 'no-genes' && refusalSentence(pca, error) === pca.refusals['no-genes']({}));
 });
 
 test('a fingerprint follows code, never comments or layout: other comments, blank lines and line wrapping give the same one, a changed statement another', t => {
@@ -334,8 +360,8 @@ test('each closure covers the code that decides what its kind holds, and nothing
   // A module added here is one more whose every change downloads kept files again.
   assert.deepEqual(closures.download.covered, [
     format,
-    'assets/js/data/sources/identity.js',
-    'assets/js/data/sources/link-credentials.js',
+    'assets/js/formats/io/identity.js',
+    'assets/js/formats/io/link-credentials.js',
     checks,
   ], 'a download\'s fingerprint covers these modules and no other');
   assert.deepEqual(closures.parts.covered.filter(file => !closures.download.covered.includes(file)), [journal],
@@ -343,16 +369,19 @@ test('each closure covers the code that decides what its kind holds, and nothing
   assert.ok(closures.download.covered.every(file => closures.parts.covered.includes(file)));
   for (const kind of ['store', 'index', 'download']) assert.ok(!closures[kind].covered.includes(journal), `${kind}: a change to the journal's records is the parts' alone`);
 
-  // A computed result: what it is filed under, laid out as and named by, and the writer of its store;
-  // nothing of the store that keeps the results, nor of any method's kernel.
+  // A computed result: what it is filed under, laid out as and named by (with the names Cellucid keeps for
+  // itself, and none of the reader that reads them), where an element is (the slot table), and the writer of
+  // its store; nothing of the store that keeps the results, nor of any method's kernel.
   assert.deepEqual(closures.computed.covered, [
+    'assets/js/data/anndata/element-slots.js',
+    'assets/js/data/anndata/reserved-names.js',
     format,
     'assets/js/data/anndata/transcode/zarr-writer.js',
     'assets/js/data/anndata/write/element-writer.js',
     'assets/js/data/anndata/write/names.js',
     'assets/js/data/kept/computed-format.js',
-    'assets/js/data/sources/identity.js',
-    'assets/js/data/sources/link-credentials.js',
+    'assets/js/formats/io/identity.js',
+    'assets/js/formats/io/link-credentials.js',
     checks,
     'assets/js/formats/zarr/format-v2.js',
   ], 'a computed result\'s layout fingerprint covers these modules and no other');

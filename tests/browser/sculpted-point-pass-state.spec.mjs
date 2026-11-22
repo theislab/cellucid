@@ -123,12 +123,35 @@ test('the sculpted point pass masks coverage for itself and restores the baselin
   await page.locator('#benchmark-section > summary').click();
   await page.locator('#benchmark-count').fill('20000');
   await page.locator('#benchmark-pattern').selectOption('clusters');
+  // Every text the panel's GPU memory readout takes from the run on.
+  await page.evaluate(() => {
+    const readout = document.getElementById('bench-memory');
+    const texts = [readout.textContent];
+    new MutationObserver(() => {
+      if (texts.at(-1) !== readout.textContent) texts.push(readout.textContent);
+    }).observe(readout, { childList: true, characterData: true, subtree: true });
+    window.__benchMemoryTexts = texts;
+  });
   await page.locator('#benchmark-run').click();
   await expect
     .poll(() => page.evaluate(() => window._cellucidState.pointCount), {
       timeout: 120_000,
     })
     .toBe(20000);
+  // The panel's GPU memory is the renderer's own count once it has drawn the
+  // cells; an estimate from the cell count stands only before that, and says so.
+  await expect.poll(() => page.evaluate(() => {
+    const viewer = window._cellucidViewer;
+    const viewId = window._cellucidState.getActiveViewId();
+    if (!viewer.hasRendererStats(viewId)) return null;
+    const exact = `${viewer.getRendererStats(viewId).gpuMemoryMB.toFixed(1)} MB`;
+    return document.getElementById('bench-memory').textContent === exact ? exact : null;
+  })).toMatch(/^\d+\.\d MB$/);
+  // Every text it took is the renderer's count or a labelled estimate, and
+  // it ends on the count.
+  const memoryTexts = await page.evaluate(() => window.__benchMemoryTexts);
+  for (const text of memoryTexts) expect(text).toMatch(/^-$|^\d+\.\d MB$|^~\d+\.\d MB \(estimate\)$|^Unavailable$/);
+  expect(memoryTexts.at(-1)).toMatch(/^\d+\.\d MB$/);
   await page.evaluate(() => window._cellucidViewer.setAntialiasing(true));
   const deep = await recordFrame(page);
   expect(deep.dimension).toBe(3);

@@ -51,7 +51,7 @@ import { keptCatalog } from '../assets/js/data/kept/catalog.js';
 import { collectKept, makeRoom } from '../assets/js/data/kept/room.js';
 import { KEPT_CODE_FINGERPRINTS } from '../assets/js/data/anndata/transcode/kept-code-fingerprints.js';
 import { identityDigest, keptAbout } from '../assets/js/data/anndata/transcode/kept-format.js';
-import { persistsAcrossVisits } from '../assets/js/data/sources/identity.js';
+import { persistsAcrossVisits } from '../assets/js/formats/io/identity.js';
 import { CHECK_PAGE_BYTES, KeptCopyDamage, pageChecksumsOf } from '../assets/js/formats/io/page-checks.js';
 import { READ_IN_PARTS_INSTEAD, wholeDownloadNote, wholeReadNote } from '../assets/js/data/whole-read-notice.js';
 import { summarizeKeptStores } from '../assets/js/app/ui/modules/kept-stores-line.js';
@@ -60,6 +60,7 @@ import { blobByteSource, bytesByteSource } from '../assets/js/formats/io/byte-so
 import { openZipArchive } from '../assets/js/formats/zip/index.js';
 import { createLocks, opfsOnDisk } from './helpers/opfs-on-disk.mjs';
 import { until } from './helpers/until.mjs';
+import { virtualTime } from './helpers/virtual-time.mjs';
 
 const archive = await openZipArchive(createByteReader(bytesByteSource(new Uint8Array(readFileSync(new URL('./fixtures/rds/corpus.zip', import.meta.url))), { name: 'corpus.zip' })));
 const fileOf = async (name, lastModified = 1) => new File([(await archive.entry(`rds/${name}`).read()).slice()], name, { lastModified });
@@ -448,7 +449,9 @@ test('the kept items are listed by name, size, last use and use, and removed as 
   assert.equal(summarizeKeptStores(items).text, '3 datasets · 4.4 KB kept');
   assert.equal(summarizeKeptStores([]).text, '', 'hidden while nothing is kept');
   // Listings at once (the Stored row and its dialog) never take each other's lock probes for a tab's use.
-  // A lock is let go some time after its holder is done (as the browser's lock manager answers).
+  // A lock is let go some time after its holder is done (as the browser's
+  // lock manager answers): 5 ms later on a virtual clock.
+  const time = virtualTime();
   const base = disk.environment.navigator.locks;
   const slow = {
     ...disk.environment,
@@ -457,7 +460,7 @@ test('the kept items are listed by name, size, last use and use, and removed as 
       locks: {
         request: (name, options, callback) => base.request(name, options, async lock => {
           const out = await callback(lock);
-          await new Promise(resolve => setTimeout(resolve, 5));
+          await time.sleep(5);
           return out;
         }),
         query: () => base.query(),

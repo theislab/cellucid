@@ -5,8 +5,8 @@
  */
 
 import { createIntentPrefetcher } from '../../utils/intent-prefetch.js';
-import { setControlAvailability } from '../core/control-availability.js';
-import { getNotificationCenter } from '../../notification-center.js';
+import { setControlAvailability } from '../../utils/control-availability.js';
+import { notices } from '../../../utils/notices.js';
 import { isCancellation, cancelled, cancellationKind } from '../../../utils/abort.js';
 import {
   explainContinuousPayloadFailure,
@@ -14,7 +14,7 @@ import {
 import { FieldSource } from '../../utils/field-constants.js';
 import { formatCountOf } from '../../../utils/format-units.js';
 import { createWindowedListbox } from '../components/windowed-listbox.js';
-import { StateValidator } from '../../utils/state-validator.js';
+import { validateFieldKey } from '../../../data/field-key.js';
 import {
   GeneUnavailableError,
   describeUnavailableGene,
@@ -25,7 +25,7 @@ import {
 import { requireExactKeys } from '../../../utils/exact-record.js';
 import { isReported } from '../../../utils/errors.js';
 import { useOpenCells } from '../../../data/open-cells-work.js';
-import { PLACES, placePath } from '../place-names.js';
+import { PLACES, placePath } from '../../../words/place-names.js';
 import { describeUnshownField, unshownChoiceReason } from './field-interaction-owner.js';
 import { quoteName } from '../../actions/targets/names.js';
 import { getActions } from '../../actions/index.js';
@@ -443,7 +443,7 @@ export function initGeneExpressionSelector(options) {
       }
       const exactError = requireError(error, 'Gene selector UI task');
       console.error(exactError);
-      getNotificationCenter().error(
+      notices.error(
         explainContinuousPayloadFailure({
           subject: { kind: 'gene', name: geneKey },
           error: exactError,
@@ -523,7 +523,7 @@ export function initGeneExpressionSelector(options) {
     }
     let label = field.key;
     if (Object.hasOwn(field, '_originalKey')) {
-      StateValidator.validateFieldKey(field._originalKey);
+      validateFieldKey(field._originalKey);
       label = `${field.key} *`;
       item.title = `Original: ${field._originalKey}`;
     }
@@ -715,7 +715,7 @@ export function initGeneExpressionSelector(options) {
    */
   function sayUnshown(message) {
     geneSearchStatus.textContent = message;
-    getNotificationCenter().info(message, { category: 'data' });
+    notices.info(message, { category: 'data' });
   }
 
   /**

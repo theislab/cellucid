@@ -11,10 +11,6 @@ import {
   BasePluginRegistry,
 } from '../assets/js/app/analysis/core/plugin-contract.js';
 import {
-  getFormValues,
-  getTypedFormValues,
-} from '../assets/js/app/analysis/shared/analysis-utils.js';
-import {
   PlotRegistry,
 } from '../assets/js/app/analysis/shared/plot-registry-utils.js';
 import {
@@ -421,44 +417,6 @@ test('PlotRegistry keeps every member a plot type declares', async t => {
   assert.equal(PlotRegistry.get(volcanoPlotDefinition.id).getSummary, volcanoPlotDefinition.getSummary);
 });
 
-test('analysis form value publishers preserve every prototype-named key', () => {
-  const valuesByKey = new Map(
-    PROTOTYPE_PROPERTY_NAMES.map((key, index) => [
-      key,
-      `value-${index}`,
-    ]),
-  );
-  const form = {
-    querySelector(selector) {
-      const key = PROTOTYPE_PROPERTY_NAMES.find(
-        candidate => (
-          selector === `[data-key="${candidate}"]` ||
-          selector === `[name="${candidate}"]`
-        ),
-      );
-      return key === undefined
-        ? null
-        : { type: 'text', value: valuesByKey.get(key) };
-    },
-  };
-  const schema = Object.fromEntries(
-    PROTOTYPE_PROPERTY_NAMES.map(key => [
-      key,
-      { type: 'text', default: 'missing' },
-    ]),
-  );
-
-  const plainValues = getFormValues(form, PROTOTYPE_PROPERTY_NAMES);
-  assertExactOrdinaryRecord(plainValues, PROTOTYPE_PROPERTY_NAMES);
-  const typedValues = getTypedFormValues(form, schema);
-  assertExactOrdinaryRecord(typedValues, PROTOTYPE_PROPERTY_NAMES);
-  for (const [index, key] of PROTOTYPE_PROPERTY_NAMES.entries()) {
-    const expected = `value-${index}`;
-    assert.equal(plainValues[key], expected, key);
-    assert.equal(typedValues[key], expected, key);
-  }
-});
-
 test('options records preserve every prototype-named option key as an own field', () => {
   const keys = PROTOTYPE_PROPERTY_NAMES.filter(name => name !== '__proto__');
   const schema = defineOptions({
@@ -657,12 +615,8 @@ test('plot option rendering rejects invalid post-registration record mutations',
     () => {},
     { idPrefix: 'valid-empty-schema' },
   );
-  assert.equal(emptyContainer.children.length, 1);
-  assert.equal(emptyContainer.children[0].className, 'empty-state');
-  assert.equal(
-    emptyContainer.children[0].textContent,
-    'No customization options available.',
-  );
+  // Nothing to tune draws nothing: the expanded view then offers no options column.
+  assert.equal(emptyContainer.children.length, 0);
 });
 
 test('AnalysisUIManager requires own container membership for exact mode IDs', t => {
@@ -691,7 +645,7 @@ test('AnalysisUIManager requires own container membership for exact mode IDs', t
     factory() {},
   });
   missingManager.initContainers();
-  assert.equal(missingManager.getContainer('__proto__'), null);
+  assert.equal(missingManager.switchToMode('__proto__'), false, 'a mode with no container of its own is not shown');
   assert.deepEqual(
     Object.getOwnPropertyDescriptor(Object.prototype, 'id'),
     prototypeDescriptor,
@@ -739,14 +693,19 @@ test('AnalysisUIManager requires own container membership for exact mode IDs', t
     dataLayer: {},
     comparisonModule: {},
   });
+  const builtIn = [];
   manager.register({
     id: '__proto__',
     name: 'Exact container',
-    factory() {},
+    factory(options) {
+      builtIn.push(options.container);
+      return { _container: options.container };
+    },
   });
   manager.initContainers();
 
-  assert.equal(manager.getContainer('__proto__'), container);
+  assert.equal(manager.switchToMode('__proto__'), true);
+  assert.deepEqual(builtIn, [container], 'the mode is built in the container its own key names');
   assert.equal(container.id, '__proto__-analysis-container');
   assert.deepEqual(classes, [
     '__proto__-analysis-panel',

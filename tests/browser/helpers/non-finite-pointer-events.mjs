@@ -29,7 +29,9 @@
  * So every context is watched for the event itself: a failed test names each
  * trusted pointer event or touch it was handed with a coordinate that is not
  * a finite number (`annotateNonFinitePointerEvents`), which tells the
- * browser's input apart from anything a spec or the page did.
+ * browser's input apart from anything a spec or the page did. Each such
+ * event is told to the test's process as it is heard, so a page that
+ * navigates, closes or no longer answers afterwards loses none of them.
  *
  * Input that lands somewhere else at finite coordinates leaves no such mark
  * in the page: a press and its release fall on two elements, a lasso is
@@ -43,25 +45,23 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 
+import { addInitScriptOnce } from './init-scripts.mjs';
+
 const run = promisify(execFile);
 
-const watched = new WeakSet();
+/** Each watched context's events at coordinates that are not finite, as `<page address>: <event>`. */
+const heard = new WeakMap();
 
 /**
  * @param {import('@playwright/test').BrowserContext} context
  */
 export async function watchNonFinitePointerEvents(context) {
-  if (watched.has(context)) return;
-  watched.add(context);
-  await context.addInitScript(() => {
-    // A window a page opens on its own site keeps the window object of the
-    // empty page it starts on (HTML reuses it for a page of the same origin).
-    // Where this script ran for that empty page too, it runs twice on one
-    // object: the list is made once, and never redefined.
-    const seen = window.__cellucidNonFinitePointerEvents ?? [];
-    if (!Object.hasOwn(window, '__cellucidNonFinitePointerEvents')) {
-      Object.defineProperty(window, '__cellucidNonFinitePointerEvents', { value: seen });
-    }
+  if (heard.has(context)) return;
+  const seen = [];
+  heard.set(context, seen);
+  await context.exposeBinding('__cellucidNonFinitePointerInput', ({ page }, event) => { seen.push(`${page.url()}: ${event}`); });
+  // Once a window: its listeners are the window's (`init-scripts.mjs`).
+  await addInitScriptOnce(context, '__cellucidNonFinitePointerWatch', () => {
     const describe = element => (element instanceof Element
       ? `${element.localName}${element.id === '' ? '' : `#${element.id}`}`
       : String(element));
@@ -71,7 +71,7 @@ export async function watchNonFinitePointerEvents(context) {
         const points = event.touches === undefined ? [event] : [...event.touches, ...event.changedTouches];
         for (const point of points) {
           if (Number.isFinite(point.clientX) && Number.isFinite(point.clientY)) continue;
-          seen.push(`${type} (${event.constructor.name}${point === event ? '' : ', a touch'}) at ${point.clientX}, ${point.clientY} on ${describe(event.target)}`);
+          void window.__cellucidNonFinitePointerInput(`${type} (${event.constructor.name}${point === event ? '' : ', a touch'}) at ${point.clientX}, ${point.clientY} on ${describe(event.target)}`);
         }
       }, true);
     }
@@ -79,21 +79,19 @@ export async function watchNonFinitePointerEvents(context) {
 }
 
 /**
- * Name, on a failed test, the trusted pointer input each page of `context`
- * was handed with coordinates that are not finite numbers.
+ * Name, on a failed test, the trusted pointer input the pages of `context`
+ * were handed with coordinates that are not finite numbers, each with the
+ * address of the page that heard it.
  *
  * @param {import('@playwright/test').BrowserContext} context
  * @param {import('@playwright/test').TestInfo} testInfo
  */
-export async function annotateNonFinitePointerEvents(context, testInfo) {
-  for (const page of context.pages()) {
-    if (page.isClosed()) continue;
-    const seen = await page.evaluate(() => window.__cellucidNonFinitePointerEvents ?? []).catch(() => []);
-    if (seen.length === 0) continue;
-    const description = `${page.url()}: the browser handed the page trusted pointer input with coordinates that are not finite numbers, as macOS WebKit does while Mission Control or a change of Space moves the windows (not Cellucid's code; Playwright's hit check throws on it): ${seen.join('; ')}`;
-    testInfo.annotations.push({ type: 'non-finite-pointer-event', description });
-    console.log(`[non-finite-pointer-event] ${testInfo.title} -> ${description}`);
-  }
+export function annotateNonFinitePointerEvents(context, testInfo) {
+  const seen = heard.get(context) ?? [];
+  if (seen.length === 0) return;
+  const description = `the browser handed the page trusted pointer input with coordinates that are not finite numbers, as macOS WebKit does while Mission Control or a change of Space moves the windows (not Cellucid's code; Playwright's hit check throws on it): ${seen.join('; ')}`;
+  testInfo.annotations.push({ type: 'non-finite-pointer-event', description });
+  console.log(`[non-finite-pointer-event] ${testInfo.title} -> ${description}`);
 }
 
 /**

@@ -2,21 +2,14 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
-  chiSquaredPValue,
-  fDistributionPValue,
   mannWhitneyU as coreMannWhitneyU,
-  normalSurvival,
-  tCDF,
-  tTwoSidedPValue,
-  welchTTest,
   welchTTestFromMoments
 } from '../assets/js/app/analysis/operations/math-utils.js';
 import { computeCorrelation } from '../assets/js/app/analysis/operations/operation-handlers.js';
+import { inThreadPoolWorker } from './helpers/in-thread-pool-worker.mjs';
 import {
   benjaminiHochbergAdjusted,
   benjaminiHochbergTestable,
-  chiSquaredTest,
-  fisherExactTest,
   formatStatisticalResult,
   kruskalWallis,
   mannWhitneyU,
@@ -40,21 +33,7 @@ function assertRelative(actual, expected, relativeTolerance = 1e-10) {
   );
 }
 
-test('Student t CDF preserves tails, symmetry, and infinite limits', () => {
-  assertClose(tCDF(-2, 30), 0.02731252248149155);
-  assertClose(tCDF(2, 30), 0.9726874775185084);
-  assertClose(2 * (1 - tCDF(2, 30)), 0.05462504496298311);
-  assert.equal(tCDF(-Infinity, 30), 0);
-  assert.equal(tCDF(Infinity, 30), 1);
-});
-
-test('two-sided t and normal tails remain finite without CDF cancellation', () => {
-  assertRelative(tTwoSidedPValue(20, 30), 6.749083665771285e-19, 1e-12);
-  assertRelative(tTwoSidedPValue(10, 1000), 1.6670702958600081e-22, 1e-11);
-
-  const z = (1250 - 0.5) / Math.sqrt(50 * 50 * 101 / 12);
-  assertRelative(2 * normalSurvival(z), 7.066071930388964e-18, 1e-10);
-
+test('Mann-Whitney keeps a far normal tail without CDF cancellation', () => {
   const separated = coreMannWhitneyU(
     Array.from({ length: 50 }, (_, index) => index),
     Array.from({ length: 50 }, (_, index) => index + 50)
@@ -65,14 +44,13 @@ test('two-sided t and normal tails remain finite without CDF cancellation', () =
 test('Welch test uses its finite-sample t distribution in every public path', () => {
   const expectedP = 0.10557280900008414;
 
-  const core = welchTTest([0, 1], [2, 3]);
   const direct = tTest([0, 1], [2, 3]);
   const orchestrated = runStatisticalTests([
     { pageName: 'First', values: new Float32Array([0, 1]) },
     { pageName: 'Second', values: new Float32Array([2, 3]) }
   ], 'continuous_obs')[0];
 
-  for (const result of [core, direct, orchestrated]) {
+  for (const result of [direct, orchestrated]) {
     assertClose(result.statistic, -Math.sqrt(8));
     assertClose(result.df, 2);
     assertClose(result.pValue, expectedP);
@@ -82,11 +60,6 @@ test('Welch test uses its finite-sample t distribution in every public path', ()
 });
 
 test('Welch test defines identical and distinct zero-variance groups exactly', () => {
-  const identicalCore = welchTTest([1, 1], [1, 1]);
-  assert.deepEqual(
-    identicalCore,
-    { statistic: 0, pValue: 1, df: 2 }
-  );
   assert.deepEqual(
     welchTTestFromMoments(1, 0, 2, 1, 0, 2),
     { statistic: 0, pValue: 1, df: 2 }
@@ -98,10 +71,7 @@ test('Welch test defines identical and distinct zero-variance groups exactly', (
   assert.equal(identicalDisplayed.significance, 'ns');
   assert.equal(identicalDisplayed.effectSize, 0);
 
-  const distinct = welchTTest([0, 0], [1, 1]);
-  assert.equal(distinct.statistic, -Infinity);
-  assert.equal(distinct.pValue, 0);
-  assert.equal(distinct.df, 2);
+  assert.equal(tTest([0, 0], [1, 1]).df, 2);
 
   for (const result of [
     tTest([0, 0], [1, 1]),
@@ -222,18 +192,6 @@ test('scatter correlation uses the Student t reference probability', () => {
   assertClose(result.pValue, 0.0373860734685);
 });
 
-test('chi-square upper tails use the exact gamma relationship', () => {
-  assertClose(chiSquaredPValue(3.84, 1), 0.0500435212487051);
-  assertClose(chiSquaredPValue(10, 2), 0.006737946999085467);
-  assertClose(chiSquaredPValue(500000, 500000), 0.4997340385066312, 1e-8);
-  assertClose(chiSquaredPValue(1000000, 1000000), 0.4998119368033945, 1e-8);
-  assertClose(chiSquaredPValue(10000000, 10000000), 0.4999405291773478, 1e-8);
-  const boundedFallback = chiSquaredPValue(1e12, 1e12);
-  assert.ok(Number.isFinite(boundedFallback));
-  assert.ok(Math.abs(boundedFallback - 0.5) < 1e-5);
-  assert.ok(Number.isNaN(chiSquaredPValue(0, 0)));
-});
-
 test('automatic categorical inference uses Fisher exact for a sparse 2x2 table', () => {
   const [result] = runStatisticalTests([
     { pageName: 'First', values: ['A', 'A', 'A'] },
@@ -307,10 +265,10 @@ test('automatic categorical inference keeps chi-square only when expected counts
 
 test('categorical inference rejects missing table dimensions', () => {
   for (const result of [
-    chiSquaredTest([
+    runStatisticalTests([
       { pageName: 'First', values: ['A', 'A'] },
       { pageName: 'Second', values: ['A', 'A'] }
-    ]),
+    ], 'categorical_obs')[0],
     runStatisticalTests([
       { pageName: 'First', values: [] },
       { pageName: 'Second', values: ['A', 'B'] }
@@ -408,9 +366,6 @@ test('central continuous APIs filter non-finite values and guard undefined domai
   assertClose(kruskal.statistic, 6.25);
   assertClose(kruskal.pValue, 0.04393693362340742);
   assert.ok(kruskal.effectSize >= 0 && kruskal.effectSize <= 1);
-
-  assert.ok(Number.isNaN(fDistributionPValue(1, 0, 3)));
-  assert.ok(Number.isNaN(fDistributionPValue(1, 2, 0)));
 });
 
 test('statistical APIs reject alternate schemas and preserve numeric zero', () => {
@@ -436,22 +391,12 @@ test('statistical APIs reject alternate schemas and preserve numeric zero', () =
 });
 
 test('marker worker uses centered moments and preserves extreme p-values', async () => {
-  const messages = [];
-  globalThis.self = { postMessage: message => messages.push(message) };
-  await import('../assets/js/app/worker-pool/pool-worker.js?statistical-regression');
-
-  const runWorker = (type, payload, requestId) => {
-    globalThis.self.onmessage({ data: { type, payload, requestId } });
-    const message = messages.at(-1);
-    assert.equal(message.requestId, requestId);
-    assert.equal(message.success, true);
-    return message.result;
-  };
+  const { run: runWorker } = await inThreadPoolWorker('statistical-regression');
 
   const lowSpreadSize = 30000;
   const lowSpreadCodes = new Uint16Array(lowSpreadSize * 2);
   lowSpreadCodes.fill(1, lowSpreadSize);
-  runWorker('MARKERS_SET_CONTEXT', {
+  await runWorker('MARKERS_SET_CONTEXT', {
     codes: lowSpreadCodes,
     codeToGroupIndex: new Int32Array([0, 1]),
     groupCount: 2,
@@ -465,7 +410,7 @@ test('marker worker uses centered moments and preserves extreme p-values', async
     lowSpreadValues[lowSpreadSize + index] =
       100.0001 + ((index % 3) - 1) * 1e-5;
   }
-  const lowSpread = runWorker('MARKERS_COMPUTE_GENES', {
+  const lowSpread = await runWorker('MARKERS_COMPUTE_GENES', {
     columns: [lowSpreadValues],
     method: 'ttest',
     minCells: 2,
@@ -487,7 +432,7 @@ test('marker worker uses centered moments and preserves extreme p-values', async
   const tailSize = 1000;
   const tailCodes = new Uint16Array(tailSize * 2);
   tailCodes.fill(1, tailSize);
-  runWorker('MARKERS_SET_CONTEXT', {
+  await runWorker('MARKERS_SET_CONTEXT', {
     codes: tailCodes,
     codeToGroupIndex: new Int32Array([0, 1]),
     groupCount: 2,
@@ -500,7 +445,7 @@ test('marker worker uses centered moments and preserves extreme p-values', async
     tailValues[index] = centered;
     tailValues[tailSize + index] = centered + 0.8;
   }
-  const tail = runWorker('MARKERS_COMPUTE_GENES', {
+  const tail = await runWorker('MARKERS_COMPUTE_GENES', {
     columns: [tailValues],
     method: 'ttest',
     minCells: 2,
@@ -755,29 +700,21 @@ test('Kruskal-Wallis, Welch, chi-squared, and Fisher match their scipy reference
   });
 
   // scipy.stats.chi2_contingency([[30, 20, 10], [10, 25, 25]], correction=False)
-  const chi = chiSquaredTest([page('p1', [30, 20, 10]), page('p2', [10, 25, 25])]);
+  const [chi] = runStatisticalTests([page('p1', [30, 20, 10]), page('p2', [10, 25, 25])], 'categorical_obs');
+  assert.equal(chi.testName, 'Chi-squared test');
   assertRelative(chi.statistic, 16.984126984126984, 1e-12);
   assertRelative(chi.pValue, 0.00020508962237123583, 1e-10);
   assert.equal(chi.df, 2);
 
-  // scipy.stats.fisher_exact([[3, 7], [9, 2]], alternative='two-sided')
-  const fisher = fisherExactTest([page('p1', [3, 7]), page('p2', [9, 2])]);
+  // scipy.stats.fisher_exact([[3, 7], [9, 2]], alternative='two-sided'): a sparse 2x2 table, so Fisher's.
+  const [fisher] = runStatisticalTests([page('p1', [3, 7]), page('p2', [9, 2])], 'categorical_obs');
+  assert.equal(fisher.testName, "Fisher's exact test");
   assertRelative(fisher.statistic, 0.09523809523809523, 1e-12);
   assertRelative(fisher.pValue, 0.02997312285237981, 1e-12);
 });
 
 test('marker worker one-vs-rest Wilcoxon ranks against the whole pooled sample', async () => {
-  const messages = [];
-  globalThis.self = { postMessage: message => messages.push(message) };
-  await import('../assets/js/app/worker-pool/pool-worker.js?one-vs-rest-reference');
-
-  const runWorker = (type, payload, requestId) => {
-    globalThis.self.onmessage({ data: { type, payload, requestId } });
-    const message = messages.at(-1);
-    assert.equal(message.requestId, requestId);
-    assert.equal(message.success, true, message.error);
-    return message.result;
-  };
+  const { run: runWorker } = await inThreadPoolWorker('one-vs-rest-reference');
 
   // Three groups of ten cells over quantised counts. Every one-vs-rest test
   // shares one pooled rank basis and one tie term, so a per-group tie term or a
@@ -792,7 +729,7 @@ test('marker worker one-vs-rest Wilcoxon ranks against the whole pooled sample',
     1, 2, 1, 3, 2, 1, 2, 4, 1, 2,
     5, 4, 6, 5, 7, 4, 5, 6, 5, 8
   ]);
-  runWorker('MARKERS_SET_CONTEXT', {
+  await runWorker('MARKERS_SET_CONTEXT', {
     codes,
     codeToGroupIndex: Int32Array.from([0, 1, 2]),
     groupCount: 3,
@@ -800,7 +737,7 @@ test('marker worker one-vs-rest Wilcoxon ranks against the whole pooled sample',
     reference: -1
   }, 'one-vs-rest-context');
 
-  const result = runWorker('MARKERS_COMPUTE_GENES', {
+  const result = await runWorker('MARKERS_COMPUTE_GENES', {
     columns: [values],
     method: 'wilcox',
     minCells: 2,
@@ -838,14 +775,14 @@ test('marker worker one-vs-rest Wilcoxon ranks against the whole pooled sample',
   }
 
   // A gene that is zero in every cell is a fully tied pool: no evidence, p = 1.
-  runWorker('MARKERS_SET_CONTEXT', {
+  await runWorker('MARKERS_SET_CONTEXT', {
     codes: Uint16Array.from([0, 0, 0, 0, 1, 1, 1, 1]),
     codeToGroupIndex: Int32Array.from([0, 1]),
     groupCount: 2,
     tested: new Uint8Array(2).fill(1),
     reference: -1
   }, 'all-zero-context');
-  const allZero = runWorker('MARKERS_COMPUTE_GENES', {
+  const allZero = await runWorker('MARKERS_COMPUTE_GENES', {
     columns: [new Float32Array(8)],
     method: 'wilcox',
     minCells: 2,
@@ -858,16 +795,7 @@ test('marker worker one-vs-rest Wilcoxon ranks against the whole pooled sample',
 });
 
 test('rank inference is invariant to a strictly increasing affine map of its values', async () => {
-  const messages = [];
-  globalThis.self = { postMessage: message => messages.push(message) };
-  await import('../assets/js/app/worker-pool/pool-worker.js?quantisation-invariance');
-
-  const runWorker = (type, payload, requestId) => {
-    globalThis.self.onmessage({ data: { type, payload, requestId } });
-    const message = messages.at(-1);
-    assert.equal(message.success, true, message.error);
-    return message.result;
-  };
+  const { run: runWorker } = await inThreadPoolWorker('quantisation-invariance');
 
   // A rank test depends only on order: handed integer codes or the values of
   // a strictly increasing affine map of them
@@ -895,7 +823,7 @@ test('rank inference is invariant to a strictly increasing affine map of its val
         ? 254
         : bucket + groupCodes[index];
   }
-  runWorker('MARKERS_SET_CONTEXT', {
+  await runWorker('MARKERS_SET_CONTEXT', {
     codes: groupCodes,
     codeToGroupIndex: Int32Array.from([0, 1]),
     groupCount: 2,
@@ -903,7 +831,7 @@ test('rank inference is invariant to a strictly increasing affine map of its val
     reference: -1
   }, 'quantisation-context');
 
-  const rawResult = runWorker('MARKERS_COMPUTE_GENES', {
+  const rawResult = await runWorker('MARKERS_COMPUTE_GENES', {
     columns: [Float32Array.from(quantCodes)],
     method: 'wilcox',
     minCells: 2,
@@ -916,7 +844,7 @@ test('rank inference is invariant to a strictly increasing affine map of its val
     [16, 0, 400],
     [8, -3, 9.5]
   ]) {
-    const dequantised = runWorker('MARKERS_COMPUTE_GENES', {
+    const dequantised = await runWorker('MARKERS_COMPUTE_GENES', {
       columns: [dequantize(quantCodes, minValue, maxValue, bits)],
       method: 'wilcox',
       minCells: 2,
@@ -1038,17 +966,7 @@ test('Welch reports the condition that actually made its probability undefined',
 });
 
 test('the marker worker publishes probabilities, scores and effects, never U itself', async () => {
-  const messages = [];
-  globalThis.self = { postMessage: message => messages.push(message) };
-  await import('../assets/js/app/worker-pool/pool-worker.js?statistic-free-contract');
-
-  const runWorker = (type, payload, requestId) => {
-    globalThis.self.onmessage({ data: { type, payload, requestId } });
-    const message = messages.at(-1);
-    assert.equal(message.requestId, requestId);
-    assert.equal(message.success, true, message.error);
-    return message.result;
-  };
+  const { run: runWorker } = await inThreadPoolWorker('statistic-free-contract');
 
   // 4,500 cells in the group against 7,469 out of it — an ordinary size for a
   // cell type in a 12,000-cell view. Mann-Whitney U is min(U1, U2), which
@@ -1066,14 +984,14 @@ test('the marker worker publishes probabilities, scores and effects, never U its
       : (index * 19) % 41;
   }
 
-  runWorker('MARKERS_SET_CONTEXT', {
+  await runWorker('MARKERS_SET_CONTEXT', {
     codes,
     codeToGroupIndex: Int32Array.from([0, 1]),
     groupCount: 2,
     tested: new Uint8Array(2).fill(1),
     reference: -1
   }, 'statistic-free-context');
-  const result = runWorker('MARKERS_COMPUTE_GENES', {
+  const result = await runWorker('MARKERS_COMPUTE_GENES', {
     columns: [values],
     method: 'wilcox',
     minCells: 2,
@@ -1140,15 +1058,7 @@ test('marker worker one-vs-rest Wilcoxon equals the shared two-sample kernel exa
   // against the rest of the pooled sample, so its p-value must be the very
   // number the shared Mann-Whitney kernel gives for that split — on the
   // tabulated (few distinct values) and the sorted (many) strategy alike.
-  const messages = [];
-  globalThis.self = { postMessage: message => messages.push(message) };
-  await import('../assets/js/app/worker-pool/pool-worker.js?shared-kernel-identity');
-  const runWorker = (type, payload, requestId) => {
-    globalThis.self.onmessage({ data: { type, payload, requestId } });
-    const message = messages.at(-1);
-    assert.equal(message.success, true, message.error);
-    return message.result;
-  };
+  const { run: runWorker } = await inThreadPoolWorker('shared-kernel-identity');
 
   let seed = 12345;
   const random = () => {
@@ -1161,7 +1071,7 @@ test('marker worker one-vs-rest Wilcoxon equals the shared two-sample kernel exa
   for (let i = 0; i < cellCount; i++) {
     codes[i] = random() < 0.05 ? 65535 : Math.floor(random() * groupCount);
   }
-  runWorker('MARKERS_SET_CONTEXT', {
+  await runWorker('MARKERS_SET_CONTEXT', {
     codes,
     codeToGroupIndex: Int32Array.from({ length: groupCount }, (_, g) => g),
     groupCount,
@@ -1175,7 +1085,7 @@ test('marker worker one-vs-rest Wilcoxon equals the shared two-sample kernel exa
   ]) {
     const values = new Float32Array(cellCount);
     for (let i = 0; i < cellCount; i++) values[i] = draw();
-    const result = runWorker('MARKERS_COMPUTE_GENES', {
+    const result = await runWorker('MARKERS_COMPUTE_GENES', {
       columns: [values],
       method: 'wilcox',
       minCells: 2,

@@ -57,7 +57,7 @@ import { createAnnDataFileSource } from './anndata-file-source.js';
 import { inputFormat, isInputFormatId, layoutsOf } from './input-formats.js';
 import { getTransferLog } from './transfer-log.js';
 import { isPlainRecord, requireExactKeys } from '../utils/exact-record.js';
-import { linkIdentity } from './sources/link-credentials.js';
+import { linkIdentity } from '../formats/io/link-credentials.js';
 
 const ROUTE_PREFIX = '_cellucid/anndata/';
 const FILE_KEYS = Object.freeze(['url', 'kind', 'layout', 'size', 'etag']);
@@ -215,7 +215,7 @@ function servedKey(serverUrl, dataset, sourceType) {
  * its URL and the remote file the reader reads in place, its identity's
  * version the file's ETag (a Zarr folder's is read from its metadata). Its
  * parts are not kept in this browser (`keptParts: false`,
- * `formats/io/kept-parts.js`): the server reads the data beside it (on this
+ * `data/kept/kept-parts.js`): the server reads the data beside it (on this
  * machine, or a kernel's), so a copy spares nothing, and a store a server
  * makes from an object in memory is named by a tag new for every run.
  */

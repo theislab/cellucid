@@ -19,8 +19,9 @@
  *   says of the whole result, counts and qualities, never a cell's value):
  *   names, counts, settings, statistics of groups. Sent, without its
  *   single-cell statistics (`SINGLE_CELL_STATISTICS`: a minimum, a maximum
- *   and a median are each one cell's own value; means, counts, sums and
- *   shares stay).
+ *   and a median are each one cell's own value, and a median absolute
+ *   deviation and the bounds placed from a median are functions of a few
+ *   cells' values; means, counts, sums and shares stay).
  * - Anything else (a read nobody classified, an act outside the state nobody
  *   classified, a change that declares a result) is refused while the switch
  *   is on, so an action added later is guarded before anyone classifies it;
@@ -51,7 +52,8 @@
 
 import { quoteName } from '../../actions/targets/names.js';
 import { ANALYSIS_MODES } from '../../analysis/options/analysis-modes.js';
-import { METHODS } from '../../compute/methods/index.js';
+import { METHODS, resultMethodOf } from '../../compute/methods/index.js';
+import { TARGET_SUM, medianTargetSum } from '../../compute/methods/define-method.js';
 import { isSteplessEffect } from '../../actions/catalog.js';
 import { SUMMARIES_ONLY_LABEL, SUMMARIES_ONLY_PLACE } from '../data-scope.js';
 import { setOwnDataProperty } from '../../../utils/exact-record.js';
@@ -88,7 +90,7 @@ export const SUMMARY_READS = Object.freeze(new Set([
  * step answers what it was written as and how many cells and entries it
  * holds, never a value.
  */
-export const COMPUTE_RESULTS = Object.freeze(new Set([...METHODS.map(method => method.action), 'embedding.push', 'graph.push']));
+const COMPUTE_RESULTS = Object.freeze(new Set([...METHODS.map(method => method.action), 'embedding.push', 'graph.push']));
 
 /**
  * The acts outside the state (effect `outside`) whose results are names,
@@ -153,22 +155,110 @@ function refusalSentence(definition, why) {
 
 // ------------------------------------------------- Single-cell statistics
 
-/** A table column that is one cell's own value: a minimum, a maximum, a median, a quantile. */
-export const SINGLE_CELL_COLUMN = /(^|_)(min|max|minimum|maximum|median|quantile|percentile|q\d+)(_|$)/i;
+/**
+ * A table column named as one cell's own value (a minimum, a maximum, a
+ * median, a quantile), or as one placed from such values: a median absolute
+ * deviation (the median of the cells' distances from the median) and the
+ * lower and upper bounds a number of them from the median (QC flags'
+ * thresholds). A table's columns are named by the data, so a column by
+ * this name is left out; a summary number is classified by its method's
+ * declaration (`cellValueKeys`), never by its name.
+ */
+export const SINGLE_CELL_COLUMN = /(^|_)(min|max|minimum|maximum|median|mad|lower|upper|quantile|percentile|q\d+)(_|$)/i;
+
+/** The summary numbers of `methods` each declares one cell's own value (`define-method.js` `cellValue`), each once. */
+function cellValueKeys(methods) {
+  return [...new Set(methods.flatMap(method => method.summary.filter(entry => entry.cellValue).map(entry => entry.key)))];
+}
+
+/**
+ * The total a computation's values were normalized to, as its step answers
+ * it (`resolved.target_sum`, the Expression values target its recipe
+ * records under scanpy's name, `define-method.js` `TARGET_SUM`): withheld
+ * when it is a median of the cells' totals (`medianTargetSum`), said when it
+ * is the fixed 10,000.
+ */
+const COMPUTED_TARGET = Object.freeze({ at: Object.freeze(['resolved', TARGET_SUM]), when: medianTargetSum });
 
 /**
  * The single-cell statistics each summary read's result holds: object keys
- * (anywhere in the result) and table columns (`columns` with `rows`).
+ * (`keys`, anywhere in the result), values at a path (`paths`, each `{at,
+ * when?(value, holder)}`: a number, or words that say one, left out where
+ * `when` holds of it and the record holding it, or always), and
+ * table columns (`columns` with `rows`); `words(sent)`: the words the result
+ * says of them, said again from what is sent (a computation's notes, by its
+ * method). The label of a step said from its
+ * outcome is said from it without them (`stepAsSent`).
  * `tests/agent-data-guard.test.mjs` fails on a summary read whose result
- * schema names such a statistic not listed here (or in `NOT_CELL_STATISTICS`).
+ * schema names such a statistic not listed here (nor among the keys it knows are not of cells),
+ * on one whose result holds a table (`columns` and `rows`) whose columns
+ * are not classified here, and on a label, a history read or a read of the
+ * dataset that sends a number withheld here.
  */
 export const SINGLE_CELL_STATISTICS = Object.freeze({
   'field.summary': Object.freeze({ keys: Object.freeze(['min', 'max', 'median']) }),
   'analysis.result': Object.freeze({ columns: SINGLE_CELL_COLUMN }),
+  // The Expression values target as the dataset's summary reports it: a median's total and the words that say it,
+  // never its rule or its cells.
+  'dataset.summary': Object.freeze({
+    paths: Object.freeze([
+      Object.freeze({ at: Object.freeze(['genes', 'values', 'target', 'sum']), when: (sum, target) => target?.rule === 'median' }),
+      Object.freeze({ at: Object.freeze(['genes', 'values', 'shown']), when: (shown, values) => values?.target?.rule === 'median' }),
+    ]),
+  }),
+  // The median a step of Expression values froze (its outcome names the sum of a median only), and its words.
+  'expression.transform.set': Object.freeze({
+    keys: Object.freeze(['target_sum']),
+    paths: Object.freeze([Object.freeze({ at: Object.freeze(['shown']), when: (shown, outcome) => outcome?.target === 'median' })]),
+  }),
+  // A computation's summary numbers declared one cell's value (QC metrics' median total), in its step's outcome, and
+  // the median target its values were normalized to.
+  // Its notes are said again by its method from the summary without them.
+  ...Object.fromEntries(METHODS.map(method => [method.action, Object.freeze({
+    keys: Object.freeze(cellValueKeys([method])),
+    ...(Object.hasOwn(method.recorded, TARGET_SUM) ? { paths: Object.freeze([COMPUTED_TARGET]) } : {}),
+    words: withheld => (Array.isArray(withheld.notes) ? { notes: method.notes(withheld) } : {}),
+  })]).filter(([, rule]) => rule.keys.length > 0 || rule.paths !== undefined)),
+  // A result's numbers read back, and the tables of its diagnostics (QC's medians, deviations and thresholds by
+  // group), its notes said again by its method; its recipe and its scanpy line are said for the reader
+  // (`SAID_FOR_THE_READER`).
+  'compute.result': Object.freeze({
+    keys: Object.freeze(cellValueKeys(METHODS)),
+    columns: SINGLE_CELL_COLUMN,
+    words: withheld => (Array.isArray(withheld.notes) && withheld.summary !== null && typeof withheld.summary === 'object'
+      ? { notes: resultMethodOf(withheld.method).notes(withheld.summary) } : {}),
+  }),
 });
 
-/** Keys named like a statistic that are not of cells (a setting's bounds). */
-export const NOT_CELL_STATISTICS = Object.freeze({ 'settings.list': Object.freeze(['min', 'max']) });
+/**
+ * The reads whose words are said for their reader: told by the call that
+ * the dataset is set to names and summaries only (`meta.summariesOnly`),
+ * they say a withheld number nowhere in their text, because the guard can
+ * null a number or whole words in a result, never a number inside a
+ * sentence:
+ *
+ * - `compute.list` and `compute.result`: a result's recipe and its scanpy
+ *   line without a median target's sum, and the steps its stale reasons
+ *   quote as the guard lets them out (`stepAsSent`);
+ * - `field.summary` and the analyses' reads (a result, the list, an
+ *   analysis's settings with what its result was computed on and why it is
+ *   stale): the expression values the genes are read in, a median target
+ *   said without its sum (`data/expression-transform.js` `describeValues`,
+ *   the provenance's words);
+ * - the history's reads, its report as text and the moves that answer with
+ *   a replay's report or the lines of what differs: every step as the
+ *   guard lets it out (`stepAsSent`), every line of the expression values
+ *   without a median's sum.
+ *
+ * A read made before the switch was turned on said them for another
+ * reader, and is not sent.
+ */
+export const SAID_FOR_THE_READER = Object.freeze(new Set([
+  'compute.list', 'compute.result',
+  'field.summary', 'analysis.list', 'analysis.result', ...ANALYSIS_MODES.filter(mode => mode.options !== null).map(mode => `analysis.${mode.name}.get`),
+  'history.get', 'history.step', 'history.stale', 'history.search', 'history.diff', 'history.methods', 'history.report',
+  'history.verify', 'history.branch.without', 'history.branch.apply', 'history.replay', 'history.journal.undo',
+]));
 
 /**
  * `json` (a summary read's result) without its single-cell statistics: each
@@ -183,6 +273,24 @@ export function withoutSingleCellStatistics(type, json) {
   if (rule === undefined || json === null || typeof json !== 'object') return { json, leftOut: [] };
   const leftOut = new Set();
   const keys = new Set(rule.keys ?? []);
+  /**
+   * A copy of `value` with the number or the words at `path.at` (from `depth`) null where `path.when` holds of it
+   * and the record that holds it: the records on the path copied, the rest shared.
+   */
+  const withoutAt = (value, path, depth = 0, holder = null) => {
+    if (depth === path.at.length) {
+      if ((typeof value !== 'number' && typeof value !== 'string') || (path.when !== undefined && path.when(value, holder) !== true)) return value;
+      leftOut.add(path.at.join('.'));
+      return null;
+    }
+    const key = path.at[depth];
+    if (value === null || typeof value !== 'object' || Array.isArray(value) || !Object.hasOwn(value, key)) return value;
+    const inner = withoutAt(value[key], path, depth + 1, value);
+    if (inner === value[key]) return value;
+    const out = { ...value };
+    setOwnDataProperty(out, key, inner);
+    return out;
+  };
   const walk = value => {
     if (Array.isArray(value)) return value.map(walk);
     if (value === null || typeof value !== 'object') return value;
@@ -206,8 +314,39 @@ export function withoutSingleCellStatistics(type, json) {
     }
     return out;
   };
-  const reduced = walk(json);
-  return leftOut.size === 0 ? { json, leftOut: [] } : { json: reduced, leftOut: [...leftOut] };
+  let reduced = walk(json);
+  for (const path of rule.paths ?? []) reduced = withoutAt(reduced, path);
+  if (leftOut.size === 0) return { json, leftOut: [] };
+  // Words said from what was left out are said again from what is sent (`words`: a computation's notes).
+  return { json: rule.words === undefined ? reduced : { ...reduced, ...rule.words(reduced) }, leftOut: [...leftOut] };
+}
+
+/**
+ * A step as an agent under names and summaries only is sent it: its outcome
+ * without the numbers the guard withholds (`withoutSingleCellStatistics`),
+ * and its label said again from that outcome, with what the history added
+ * to it (the views it changed, the action it was made for) kept. A step's
+ * label is said from its parameters and outcome alone (`describe`), so the
+ * two are the same words but for what is withheld. The step itself when
+ * its outcome holds none. The tool call sends a change's step so, and the
+ * history says every step so to such a reader (`history/describe.js`
+ * `trackerAsSent`), and makes every name it takes from a label from this
+ * one, since a name is said to every reader as it was made.
+ *
+ * @template {{label: string, params: object|null, outcome: object|null}} Step
+ * @param {{type: string, describe: (params: object, outcome: object|null) => string}} definition
+ * @param {Step} step - The step as the history records it
+ * @returns {Step}
+ */
+export function stepAsSent(definition, step) {
+  if (step.outcome === null || step.outcome === undefined) return step;
+  const { json: withheld, leftOut } = withoutSingleCellStatistics(definition.type, step.outcome);
+  if (leftOut.length === 0) return step;
+  const params = step.params ?? {};
+  const said = definition.describe(params, step.outcome);
+  const sent = definition.describe(params, /** @type {object} */ (withheld));
+  // What the history added follows the action's words; a label it cannot find them in is said again whole.
+  return { ...step, label: step.label.startsWith(said) ? `${sent}${step.label.slice(said.length)}` : sent, outcome: /** @type {object} */ (withheld) };
 }
 
 /** The note that says which single-cell statistics were left out. */
@@ -223,16 +362,20 @@ const cellsPage = params => (typeof params.cells === 'string' && params.cells.st
 
 /**
  * The groups a value summary is of, by read: what to check against what an
- * agent shaped (`scope.shaped`). `fields`, `pages`: before it runs, from its
- * parameters; `inputs`: reads whose results name them (made by the tool
- * call, as the same agent), checked with the result. A computation
- * summarizes the cells it is computed on, and the labeling it reads.
+ * agent shaped (`scope.shaped`). `fields`, `pages`: from its parameters
+ * before it runs, and from its outcome once it ran (null before);
+ * `inputs`: reads whose results name them (made by the tool call, as the
+ * same agent), checked with the result. A computation summarizes the cells
+ * it is computed on, and the labeling it reads: one named, before it runs;
+ * one left to Automatic, once it ran, as its outcome says it resolved
+ * (`labelings`).
  */
 export const SHAPED_INPUTS = Object.freeze({
   ...Object.fromEntries(METHODS.map(method => [method.action, Object.freeze({
-    fields: params => [
+    fields: (params, outcome) => [
       ...cellsField(params),
-      ...method.inputs.filter(input => input.kind === 'labeling' && input.option !== null).map(input => params[input.option]),
+      ...method.inputs.filter(input => input.kind === 'labeling' && input.option !== null).map(input => params[input.option]).filter(key => typeof key === 'string'),
+      ...(Array.isArray(outcome?.labelings) ? outcome.labelings : []),
     ],
     pages: cellsPage,
   })])),
@@ -254,16 +397,18 @@ function stringsOf(value, out = []) {
 /**
  * The sentence an agent reads when a value summary is of a group an agent
  * shaped by naming cells, or null. `inputs`: the results of the read's
- * `SHAPED_INPUTS` reads, as JSON (left out before it runs).
+ * `SHAPED_INPUTS` reads, as JSON; `outcome`: what it answered (both left
+ * out before it runs).
  * @param {{type: string, title: string}} definition
  * @param {object} params
  * @param {{summariesOnly: boolean, shaped?: {page: Function, field: Function}}} scope
  * @param {unknown[]} [inputs]
+ * @param {object|null} [outcome]
  */
-export function shapedRefusal(definition, params, scope, inputs = []) {
+export function shapedRefusal(definition, params, scope, inputs = [], outcome = null) {
   const rule = SHAPED_INPUTS[definition.type];
   if (!scope?.summariesOnly || rule === undefined || scope.shaped === undefined) return null;
-  const fields = (rule.fields?.(params) ?? []).filter(key => typeof key === 'string');
+  const fields = (rule.fields?.(params, outcome) ?? []).filter(key => typeof key === 'string');
   const named = stringsOf(inputs);
   const shapedField = [...fields, ...named].find(key => scope.shaped.field(key));
   const pages = (rule.pages?.(params) ?? []).filter(name => typeof name === 'string');
@@ -271,6 +416,12 @@ export function shapedRefusal(definition, params, scope, inputs = []) {
   const what = shapedField !== undefined ? `the field ${quoteName(shapedField)}` : shapedPage !== undefined ? `the page ${quoteName(shapedPage)}` : null;
   if (what === null) return null;
   return refusalSentence(definition, `it would summarize values over ${what}, whose groups an agent made by naming cells`);
+}
+
+/** The sentence when the switch was turned on while an action that says its words for its reader ran (its answer is not sent). */
+export function saidBeforeRefusal(definition) {
+  return `The person set this dataset to “${SUMMARIES_ONLY_LABEL}” in Cellucid while “${definition.title}” ran, so what it answered is not sent: `
+    + 'it was said before, and may hold a number that is one cell\'s own value. Read what you need again: it is said for the switch now.';
 }
 
 /** The sentence when what a value summary was computed on cannot be read (it is not sent). */

@@ -127,7 +127,7 @@ function splitGitHubSegments(value, { urlPath = false } = {}) {
  * one wording for that refusal, whether the connect control refuses the input
  * before trying it or `connect()` refuses it from code.
  */
-export const INVALID_GITHUB_PATH_MESSAGE =
+const INVALID_GITHUB_PATH_MESSAGE =
   'Invalid GitHub path. Use format: owner/repo/folder (or owner/repo@branch/folder) for a folder holding datasets.json, owner/repo/path/file.h5ad, or paste a GitHub URL.';
 
 /**
@@ -273,7 +273,7 @@ function parseGitHubLocation(input) {
  * @param {{owner: string, repo: string, branch: string, path: string}} parsed
  * @returns {string}
  */
-export function buildRawUrl(parsed) {
+function buildRawUrl(parsed) {
   const { owner, repo, branch, path } = parsed;
   const segments = [owner, repo, branch];
   if (path.length > 0) {

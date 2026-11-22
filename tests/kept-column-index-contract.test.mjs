@@ -57,11 +57,16 @@ import { onKeptChange } from '../assets/js/data/kept/catalog.js';
 import { sweepPending } from '../assets/js/data/kept/room.js';
 import { KEPT_CODE_FINGERPRINTS } from '../assets/js/data/anndata/transcode/kept-code-fingerprints.js';
 import { cacheKey, identityDigest } from '../assets/js/data/anndata/transcode/kept-format.js';
-import { persistsAcrossVisits, writeVersion } from '../assets/js/data/sources/identity.js';
+import { persistsAcrossVisits, writeVersion } from '../assets/js/formats/io/identity.js';
 import { diskFreeBytes } from '../assets/js/data/column-store-placement.js';
 import { initKeptStoresLine, summarizeKeptStores } from '../assets/js/app/ui/modules/kept-stores-line.js';
 import { formatBytes } from '../assets/js/utils/format-units.js';
 import { until } from './helpers/until.mjs';
+import { onClock } from './helpers/virtual-time.mjs';
+import { findKeptRuns, keepRun, keptIndexGroup, orderKey } from '../assets/js/data/anndata/kept-column-index.js';
+import { INDEX_SLICE_MS } from '../assets/js/data/sparse-column-index.js';
+import { checksumOf } from '../assets/js/formats/io/page-checks.js';
+import { indexesKept } from './helpers/kept-indexes.mjs';
 
 const N_OBS = 2400;
 const N_VARS = 300;
@@ -199,11 +204,8 @@ async function visit(tree, environment, request, { identity = FILE, link = null,
     matrixReads: () => fetched.slice(opened).filter(key => key.startsWith('X/') && !key.startsWith('X/indptr/')),
     /** Every gene index built and every run kept. */
     async settled() {
-      for (let wait = 0; (await reader.geneReadPlan('X')).built !== true; wait++) {
-        assert.ok(wait < 2000, 'the index is built');
-        await new Promise(resolve => setTimeout(resolve, 5));
-      }
-      await reader.whenIndexesKept();
+      await until(async () => (await reader.geneReadPlan('X')).built === true, 'the index to be built');
+      await indexesKept(reader);
     },
   };
 }
@@ -372,7 +374,7 @@ for (const [layout, link] of [['csr', null], ['csr', SLOW_LINK], ['dense', null]
       // Held whole once read: every gene again reads nothing of it. The
       // whole copy is read in the background from the first gene on, from
       // the disk: held once a gene reads nothing.
-      await again.reader.whenIndexesKept();
+      await indexesKept(again.reader);
       await until(async () => (await again.reader.geneReadPlan('X')).built === true, 'the index is built');
       await until(async () => {
         reads = 0;
@@ -390,6 +392,52 @@ for (const [layout, link] of [['csr', null], ['csr', SLOW_LINK], ['dense', null]
     await assertNothingHeld(disk, `${kind} every gene`);
   });
 }
+
+test('a run is kept in pieces of a few milliseconds of the reader thread\'s work each, its other work between them, and reads back whole', async t => {
+  const disk = opfsOnDisk();
+  t.after(() => disk.cleanup());
+  const nRows = 10_000;
+  const nCols = 64;
+  const values = Float32Array.from({ length: nRows * nCols }, (_, i) => (i * 7919) % 1009);
+  const bytes = new Uint8Array(values.buffer);
+  // On this clock, making and writing a piece costs a millisecond for every RATE bytes of it.
+  const RATE = 64 * 1024;
+  let now = 0;
+  const asked = [];
+  const parts = {
+    layout: 'dense', nRows, nCols, nnz: nRows * nCols, columnStart: null,
+    arrays: [{
+      name: 'values', type: 'f32', length: nRows * nCols,
+      * pieces(nextBytes) {
+        for (let at = 0; at < bytes.length;) {
+          const want = nextBytes();
+          asked.push(want);
+          const end = Math.min(bytes.length, at + want);
+          now += (end - at) / RATE;
+          yield bytes.subarray(at, end);
+          at = end;
+        }
+      },
+    }],
+  };
+  const group = keptIndexGroup({ file: FILE, element: 'X', shape: [nRows, nCols], order: orderKey(null, false) });
+  let turns = 0;
+  const directory = await onClock(() => now, () => keepRun(group, { start: 0, fileRows: null, rowPointers: null, parts }, {
+    file: FILE, environment: disk.environment, yieldControl: async () => { turns++; },
+  }));
+  assert.notEqual(directory, null, 'kept');
+  // The first piece is a guess; every one after it is what the work measured makes in INDEX_SLICE_MS.
+  assert.ok(asked.length > 10, `${asked.length} pieces`);
+  assert.deepEqual([...new Set(asked.slice(1))], [RATE * INDEX_SLICE_MS]);
+  assert.ok(turns >= asked.length, 'the reader takes its other work after each piece');
+  // What is kept is the array, and each gene's checksum is its own bytes', whatever the pieces were.
+  const [run] = await findKeptRuns(group, { nRows, nCols, fileRows: (start, end) => Uint32Array.from({ length: end - start }, (_, i) => start + i), pointers: null, label: 'X' }, { environment: disk.environment });
+  assert.ok(run !== undefined, 'found');
+  assert.deepEqual(new Uint8Array(await run.kept.arrays.values.read(0, bytes.length)), bytes);
+  const geneBytes = nRows * 4;
+  assert.deepEqual([...run.kept.checks.values], Array.from({ length: nCols }, (_, c) => checksumOf(bytes.subarray(c * geneBytes, (c + 1) * geneBytes), 0)));
+  run.kept.release();
+});
 
 test('csr over a slow link: the values bought with the first gene are kept with the index; a later opening reads no byte of the matrix', async t => {
   const disk = opfsOnDisk();
@@ -600,23 +648,22 @@ test('the writer hands its hold on a kept run to the page with no moment between
   const { tree } = wideTree('csr', 10);
   // Kept for one tab only: a sweep of what closed tabs left removes such a run once nobody holds it.
   const sized = { kind: 'remote', key: 'host:wide', version: 'size:1' };
-  let handOver = null;
+  let handedOver;
+  const completed = new Promise(resolve => { handedOver = resolve; });
   const reader = await visit(tree, disk.environment, blocks(900), {
     identity: sized,
     tab: 'tab-a',
-    onComplete: event => new Promise(resolve => { handOver = { event, resolve }; }),
+    onComplete: event => new Promise(resolve => { handedOver({ event, resolve }); }),
   });
   await reader.reader.getMatrixColumn('X', 1);
-  for (let wait = 0; handOver === null; wait++) {
-    assert.ok(wait < 2000, 'the run is complete');
-    await new Promise(resolve => setTimeout(resolve, 5));
-  }
+  // The run is complete: its writer hands it over.
+  const handOver = await completed;
   const { directory } = handOver.event;
   await sweepPending(disk.environment);
   assert.ok(keptDirectories(disk).some(({ name }) => name === directory), 'held by its writer until the page holds it');
   await holdTranscodedStore(directory, disk.environment);
   handOver.resolve();
-  await reader.reader.whenIndexesKept();
+  await indexesKept(reader.reader);
   await sweepPending(disk.environment);
   assert.ok(keptDirectories(disk).some(({ name }) => name === directory), 'held by the page from then on');
   reader.reader.close();

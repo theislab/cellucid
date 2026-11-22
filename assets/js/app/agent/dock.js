@@ -187,7 +187,10 @@ export function initAgentDock({ dock, grip, sidebar = null, viewer, storage = we
     if (!side || event.button !== 0) return;
     event.preventDefault();
     grip.setPointerCapture(event.pointerId);
-    dock.dataset.resizing = 'true';
+    // On the root, where the whole page takes the resize cursor and no text
+    // is selected while the edge moves (a `body:has(…)` would restyle the
+    // page on every element added anywhere: assets/css/README.md).
+    root.dataset.resizing = 'agent-dock';
     const covered = sidebarWidth();
     const guideAt = x => {
       const width = clampPanelWidth(win.innerWidth - x, win.innerWidth, covered);
@@ -198,7 +201,7 @@ export function initAgentDock({ dock, grip, sidebar = null, viewer, storage = we
     const move = moved => { width = guideAt(moved.clientX); };
     const end = () => {
       grip.removeEventListener('pointermove', move);
-      delete dock.dataset.resizing;
+      delete root.dataset.resizing;
       dock.style.removeProperty('--agent-panel-guide');
       setWidth(width);
     };
@@ -245,6 +248,8 @@ export function initAgentDock({ dock, grip, sidebar = null, viewer, storage = we
       opened.disconnect();
       sidebarObserver?.disconnect();
       for (const name of ['--agent-dock-block-size', '--agent-panel-inline-size']) withdrawLength(doc, name);
+      // A drag cut short by the end of the dock leaves no page in its cursor.
+      if (root.dataset.resizing === 'agent-dock') delete root.dataset.resizing;
     },
   };
 }

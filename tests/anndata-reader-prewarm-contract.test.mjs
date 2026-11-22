@@ -10,7 +10,6 @@ import test from 'node:test';
 
 import {
   AnnDataReaderClient,
-  hasSpareAnnDataReaderWorker,
   prewarmAnnDataReaderWorker,
   releaseSpareAnnDataReaderWorker,
   setAnnDataReaderWorkerFactory,
@@ -50,20 +49,22 @@ test('the next client adopts the spare worker, wired as its own, and one spare e
   prewarmAnnDataReaderWorker();
   prewarmAnnDataReaderWorker();
   assert.equal(made.length, 1, 'calling it twice leaves a single spare');
-  assert.equal(hasSpareAnnDataReaderWorker(), true);
 
   const client = new AnnDataReaderClient();
   t.after(() => client.close());
   // Any call starts the worker; the reader answers that nothing is open.
   await assert.rejects(client._call('getDatasetMetadata'), /No AnnData file is open/);
   assert.equal(made.length, 1, 'no second worker was made');
-  assert.equal(hasSpareAnnDataReaderWorker(), false);
   assert.equal(typeof made[0].onmessage, 'function');
   assert.equal(typeof made[0].onerror, 'function');
   client.close();
   // It is asked to leave, keeps what it fetched, and ends itself.
   assert.deepEqual(made[0].messages.at(-1), { leave: true });
   await until(() => made[0].terminated, 'closing the client ends the adopted worker');
+  // The adopted spare left its place: the next prewarm makes one.
+  prewarmAnnDataReaderWorker();
+  assert.equal(made.length, 2);
+  releaseSpareAnnDataReaderWorker();
 });
 
 test('a spare nothing adopts ends when the page is left, or when the open it was for is abandoned', t => {
@@ -73,7 +74,6 @@ test('a spare nothing adopts ends when the page is left, or when the open it was
   assert.equal(page.count, 1);
   page.hide();
   assert.equal(made[0].terminated, true);
-  assert.equal(hasSpareAnnDataReaderWorker(), false);
   assert.equal(page.count, 0, 'its page-hide listener goes with it');
 
   prewarmAnnDataReaderWorker();

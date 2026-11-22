@@ -129,3 +129,12 @@ test('cards under the pointer stay where they are: one pressed while another lea
     await expect(page.locator('#notification-center > .notification-spacer')).toHaveCount(0);
   });
 });
+
+test('a card shows the line breaks its message carries, one line each', async ({ page }) => {
+  // A list a message carries (a repository moved, its branch updated) reads as its lines, not run together.
+  await openQuietApp(page);
+  await showCards(page, ['Repository moved: a/b → c/d\nDefault branch updated: main → trunk']);
+  const message = card(page, 'Repository moved').locator('.notification-message');
+  await expect(message).toBeVisible();
+  expect(await message.evaluate(element => element.innerText)).toBe('Repository moved: a/b → c/d\nDefault branch updated: main → trunk');
+});

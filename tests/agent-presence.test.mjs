@@ -25,6 +25,7 @@ import { ACTION_CONFIRMS, createActionCatalog, defineAction } from '../assets/js
 import { ActionRefused, createActionDispatcher } from '../assets/js/app/actions/dispatcher.js';
 import { cancelled, onAbort } from '../assets/js/utils/abort.js';
 import { setup } from './helpers/history-fixtures.mjs';
+import { until } from './helpers/until.mjs';
 import { appName } from '../assets/js/app/agent/connect/model.js';
 
 const NO_PARAMS = Object.freeze({ type: 'object', additionalProperties: false, properties: {} });
@@ -76,7 +77,7 @@ test('stop reaches the running work of one agent turn only: a read ends, a chang
   const reading = dispatcher.dispatch('fields.list', {}, CLAUDE);
   const changing = dispatcher.dispatch('color.by', { field: 'leiden' }, CLAUDE);
   const other = dispatcher.dispatch('fields.list', {}, { origin: 'agent', agent: 'ChatGPT', turn: 'turn-2' });
-  while (entered < 3) await new Promise(resolve => setTimeout(resolve, 1));
+  await until(() => entered === 3, 'every dispatch to reach its handler');
   assert.equal(state.colors.by, 'leiden');
   const reason = cancelled('user', 'The person stopped Claude.');
   assert.equal(dispatcher.stop({ origin: 'agent', agent: 'Claude', turn: 'turn-1' }, reason), 2);

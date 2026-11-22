@@ -13,6 +13,11 @@ import {
   deferWebGLErrorCheck,
   requireCleanWebGLState,
 } from '../assets/js/rendering/gl-errors.js';
+import { settle } from './helpers/virtual-time.mjs';
+import { recordNotices } from './helpers/recorded-notices.mjs';
+
+/** What the page tells the person. */
+const said = recordNotices();
 
 const INVALID_OPERATION = 0x502;
 
@@ -54,24 +59,34 @@ function createGl() {
   return gl;
 }
 
-// No requestAnimationFrame in node: polls run on timers.
-const nextPoll = () => new Promise(resolve => setTimeout(resolve, 40));
+// No requestAnimationFrame in node: polls run on timers, here the test's
+// virtual clock (`t.mock.timers`), each step past a poll's frame.
+const POLL_STEP_MS = 40;
+function onVirtualFrames(t) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+}
+async function nextPoll(t) {
+  t.mock.timers.tick(POLL_STEP_MS);
+  await settle();
+}
 
-test('a batch is not read until the GPU passed its fence, then read once, and a clean one reports nothing', async () => {
+test('a batch is not read until the GPU passed its fence, then read once, and a clean one reports nothing', async t => {
+  onVirtualFrames(t);
   const gl = createGl();
   const reported = [];
   deferWebGLErrorCheck(gl, { label: 'batch A', onError: error => reported.push(error), diagnose: () => assert.fail('not diagnosed') });
-  await nextPoll();
-  await nextPoll();
+  await nextPoll(t);
+  await nextPoll(t);
   assert.equal(gl.reads, 0, 'no read while the fence is unsignalled');
   gl.passAll();
-  await nextPoll();
+  await nextPoll(t);
   assert.equal(gl.reads, 1);
   assert.deepEqual(reported, []);
   assert.equal(gl.fences[0].deleted, true);
 });
 
-test('a failure goes to the earliest batch whose run names it, saying which batches the read covered', async () => {
+test('a failure goes to the earliest batch whose run names it, saying which batches the read covered', async t => {
+  onVirtualFrames(t);
   const gl = createGl();
   const reported = { A: [], B: [], C: [] };
   const diagnosed = [];
@@ -90,7 +105,7 @@ test('a failure goes to the earliest batch whose run names it, saying which batc
   batch('batch C', () => assert.fail('not run once B is named'));
   gl.raise(INVALID_OPERATION);
   gl.fences[0].signaled = true;
-  await nextPoll();
+  await nextPoll(t);
   assert.deepEqual(diagnosed, ['batch A', 'batch B']);
   assert.deepEqual(reported.A, []);
   assert.deepEqual(reported.C, []);
@@ -99,18 +114,19 @@ test('a failure goes to the earliest batch whose run names it, saying which batc
       + '(found by a deferred check after batch A; batch B; batch C).',
   ]);
   assert.ok(gl.fences.every(fence => fence.deleted), 'every suspect is checked once');
-  await nextPoll();
+  await nextPoll(t);
   assert.deepEqual(reported.C, []);
 });
 
-test('an error no batch raises again reaches the batch that could not run again: the one suspect left', async () => {
+test('an error no batch raises again reaches the batch that could not run again: the one suspect left', async t => {
+  onVirtualFrames(t);
   const gl = createGl();
   const reported = [];
   deferWebGLErrorCheck(gl, { label: 'batch A', onError: () => assert.fail('batch A ran again clean'), diagnose: () => undefined });
   deferWebGLErrorCheck(gl, { label: 'batch B', onError: error => reported.push(error.message), diagnose: () => false });
   gl.raise(INVALID_OPERATION);
   gl.passAll();
-  await nextPoll();
+  await nextPoll(t);
   assert.deepEqual(reported, [
     'a deferred check after batch A; batch B read WebGL error 0x502 (INVALID_OPERATION); '
       + 'batch B could not be run again (what it wrote or read is gone); '
@@ -119,6 +135,7 @@ test('an error no batch raises again reaches the batch that could not run again:
 });
 
 test('an error every batch ran again clean for blames none of them: it is said once, unattributed', async t => {
+  onVirtualFrames(t);
   const gl = createGl();
   const errors = [];
   const consoleError = console.error;
@@ -128,11 +145,16 @@ test('an error every batch ran again clean for blames none of them: it is said o
   deferWebGLErrorCheck(gl, { label: 'batch B', onError: () => assert.fail('batch B ran again clean'), diagnose: () => undefined });
   gl.raise(INVALID_OPERATION);
   gl.passAll();
-  await nextPoll();
+  await nextPoll(t);
   assert.ok(
     errors.some(line => /batch A; batch B read WebGL error 0x502 \(INVALID_OPERATION\).*none raised it: a call made after them did\./.test(line)),
     errors.join('\n')
   );
+  // The person is told once a page, that what is drawn may be incomplete.
+  const told = said.filter(([method]) => method === 'error');
+  assert.equal(told.length, 1);
+  assert.match(told[0][1], /batch A; batch B read WebGL error 0x502/, 'it names the read that found the error');
+  assert.equal(told[0][2].category, 'rendering');
 });
 
 test('a synchronous reader hands an error its own calls did not raise to the outstanding checks', () => {
@@ -152,7 +174,8 @@ test('a synchronous reader hands an error its own calls did not raise to the out
   assert.equal(gl.fences[0].deleted, true);
 });
 
-test('a disposed owner\'s checks are dropped, with their fences', async () => {
+test('a disposed owner\'s checks are dropped, with their fences', async t => {
+  onVirtualFrames(t);
   const gl = createGl();
   const owner = {};
   deferWebGLErrorCheck(gl, { label: 'batch A', owner, onError: () => assert.fail('dropped'), diagnose: () => assert.fail('dropped') });
@@ -160,11 +183,12 @@ test('a disposed owner\'s checks are dropped, with their fences', async () => {
   assert.equal(gl.fences[0].deleted, true);
   gl.raise(INVALID_OPERATION);
   gl.passAll();
-  await nextPoll();
+  await nextPoll(t);
   assert.equal(gl.reads, 0);
 });
 
-test('batches that hold their read (`readAfter`) are read once, together, when their run is over, and a failure still names its batch', async () => {
+test('batches that hold their read (`readAfter`) are read once, together, when their run is over, and a failure still names its batch', async t => {
+  onVirtualFrames(t);
   const gl = createGl();
   let over = false;
   const reported = [];
@@ -178,11 +202,11 @@ test('batches that hold their read (`readAfter`) are read once, together, when t
   }
   gl.raise(INVALID_OPERATION);
   gl.passAll();
-  await nextPoll();
-  await nextPoll();
+  await nextPoll(t);
+  await nextPoll(t);
   assert.equal(gl.reads, 0, 'no read while the run goes on, though every fence passed');
   over = true;
-  await nextPoll();
+  await nextPoll(t);
   assert.equal(gl.reads > 0, true);
   assert.equal(reported.length, 1);
   assert.match(reported[0], /band 2 failed/);

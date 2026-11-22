@@ -40,8 +40,10 @@ import { createMulberry32 } from '../assets/js/app/utils/random-utils.js';
 import { keptCellsOf } from '../assets/js/data/anndata/subsample-plan.js';
 import { rankOf } from '../assets/js/data/subsample.js';
 import { priorityOrder } from '../assets/js/data/subsample.js';
-import { gatheredGraph, sparseGraphLines } from '../assets/js/data/anndata/graph-lines.js';
+import { sparseGraphLines } from '../assets/js/data/anndata/graph-lines.js';
 import { describeAnnDataProbes } from '../assets/js/data/data-mapping-candidates.js';
+import { gatheredGraph, graphOnCells } from './helpers/graph-on-cells.mjs';
+import { matrixRows } from './helpers/matrix-rows.mjs';
 
 const CASES = Number(process.env.SUBSAMPLE_SOAK ?? 24);
 
@@ -255,7 +257,7 @@ test('subsampled reads equal a full read then a gather, and fetch only chunks of
     const fullLayer = await full.reader.getMatrixColumnsSparse('layers/counts', Array.from({ length: nVars }, (_, g) => g));
     const fullUmap = await full.reader.readObsmColumns('X_umap', [0, 1]);
     const full3d = await full.reader.readObsmColumns('X_3d', [0, 2]);
-    const fullGraph = await full.reader.getConnectivities('connectivities');
+    const fullGraph = await graphOnCells(full.reader, 'connectivities');
 
     for (const method of METHODS) {
       const k = draw(random, 1, nObs - 1);
@@ -326,8 +328,8 @@ test('subsampled reads equal a full read then a gather, and fetch only chunks of
       });
       // Rows and a cell subset of X.
       const cells = kept.map((_, i) => i).filter(() => random() < 0.5);
-      const rows = await reader.getMatrixRows('X', cells);
-      const fullRows = await full.reader.getMatrixRows('X', cells.map(i => kept[i]));
+      const rows = await matrixRows(reader, 'X', cells);
+      const fullRows = await matrixRows(full.reader, 'X', cells.map(i => kept[i]));
       rows.forEach((row, i) => {
         sameBits(row.genes, fullRows[i].genes, `${label}: X row ${cells[i]} genes`);
         sameBits(row.values, fullRows[i].values, `${label}: X row ${cells[i]} values`);
@@ -342,7 +344,7 @@ test('subsampled reads equal a full read then a gather, and fetch only chunks of
         }
       }
       // The neighbor graph: the induced subgraph.
-      const graph = await reader.getConnectivities('connectivities');
+      const graph = await graphOnCells(reader, 'connectivities');
       const want = { indptr: [0], indices: [], data: [] };
       for (const p of kept) {
         for (let e = fullGraph.indptr[p]; e < fullGraph.indptr[p + 1]; e++) {
@@ -439,10 +441,10 @@ test('the whole sparse matrix read through a subsample is the kept rows of the s
   const full = await openTree(tree, null);
   const subset = await openTree(tree, { mode: 'subsample', method: 'blocks', k: Math.ceil(nObs / 2), seed: 1, blockSize: 3 });
   const kept = Array.from(subset.reader.cellSubset.openOrder);
-  const whole = await gatheredGraph(await sparseGraphLines(full.root.get('X'), ZARR_FORMAT, 'X'), 'X');
+  const whole = await gatheredGraph(await sparseGraphLines(full.root.get('X'), ZARR_FORMAT, 'X'));
   // A CSR matrix of a subsample is read once its kept rows' pointers are (and only theirs).
   await subset.reader._root.readRowPointers('X');
-  const part = await gatheredGraph(await sparseGraphLines(subset.reader._root.get('X'), ZARR_FORMAT, 'X'), 'X');
+  const part = await gatheredGraph(await sparseGraphLines(subset.reader._root.get('X'), ZARR_FORMAT, 'X'));
   assert.equal(part.indptr.length, kept.length + 1);
   kept.forEach((p, i) => {
     assert.deepEqual(
@@ -569,7 +571,7 @@ test('every HDF5 layout reads a subsample as the full read then a gather', async
     const fullObs = await full.getObsField('cluster');
     const fullScore = await full.getObsField('score');
     const fullUmap = await full.readObsmColumns('X_umap', [0, 1]);
-    const fullGraph = await full.getConnectivities('connectivities');
+    const fullGraph = await graphOnCells(full, 'connectivities');
     for (const method of METHODS) {
       const request = { mode: 'subsample', method, k: draw(random, 1, 299), seed: draw(random, 0, 0xffffffff) };
       if (method === 'stratified') request.field = 'cluster';
@@ -583,7 +585,7 @@ test('every HDF5 layout reads a subsample as the full read then a gather', async
       sameBits((await reader.getObsField('cluster')).codes, gather(fullObs.codes, kept), `${label}: codes`);
       sameBits((await reader.getObsField('score')).values, gather(fullScore.values, kept), `${label}: score`);
       sameBits(await reader.readObsmColumns('X_umap', [0, 1]), gather(fullUmap, kept, 2), `${label}: umap`);
-      const graph = await reader.getConnectivities('connectivities');
+      const graph = await graphOnCells(reader, 'connectivities');
       const wantIndices = [];
       const wantPointers = [0];
       for (const p of kept) {
@@ -731,7 +733,7 @@ test('a subsample lists its neighbour graphs as graphs on the open cells, usable
   assert.equal(graph.nnz, null, "the induced subgraph's entries are known once it is read");
   const [described] = describeAnnDataProbes(probes).obsp;
   assert.equal(described.usable, true, described.reason ?? '');
-  assert.deepEqual((await reader.getConnectivities('connectivities')).shape, [k, k]);
+  assert.deepEqual((await graphOnCells(reader, 'connectivities')).shape, [k, k]);
   reader.close();
 
   const whole = await openTree(tree, null);

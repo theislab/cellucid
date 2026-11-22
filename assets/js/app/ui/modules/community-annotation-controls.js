@@ -45,11 +45,11 @@
  * @module ui/modules/community-annotation-controls
  */
 
-import { getNotificationCenter } from '../../notification-center.js';
+import { notices } from '../../../utils/notices.js';
 import { getCommunityAnnotationSession } from '../../community-annotations/session.js';
 import { getCommunityAnnotationFileCache } from '../../community-annotations/file-cache.js';
 import { describeCacheScope, toCacheScopeKey } from '../../community-annotations/cache-scope.js';
-import { annotationCategories, annotationFieldKey, annotationKeyable } from '../../community-annotations/field-names.js';
+import { annotationFieldKey, keyFieldCategories } from '../../community-annotations/field-names.js';
 import {
   clearPublishedBaseline,
   differingMerges,
@@ -136,7 +136,7 @@ import {
   isWorkerUnreachable,
   workerPath,
 } from './community-annotation/github-error-classification.js';
-import { PLACES } from '../place-names.js';
+import { PLACES } from '../../../words/place-names.js';
 import { abortReason, cancel, cancelled, isCancellation, onAbort, throwIfAborted } from '../../../utils/abort.js';
 import { bindSyncOwner, createSyncStop, isStoppedForFailure, stoppedSyncOutcome, syncFailureOf } from './community-annotation/sync-stop.js';
 import { realmHosts } from '../../../formats/io/hosts.js';
@@ -177,7 +177,7 @@ export function initCommunityAnnotationControls({
   const access = getCommunityAnnotationAccessStore();
   const fileCache = getCommunityAnnotationFileCache();
 
-  const notifications = getNotificationCenter();
+  const notifications = notices;
   const githubAuth = getGitHubAuthSession();
 
   /**
@@ -3216,14 +3216,13 @@ export function initCommunityAnnotationControls({
   async function annotatedField(ref, signal) {
     const { field } = await resolveLoadedField(state, ref, { kind: 'category', signal });
     const key = annotationFieldKey(field);
-    const categories = annotationCategories(field);
-    if (!annotationKeyable(categories)) {
+    const categories = keyFieldCategories(session, field, key);
+    if (categories === null) {
       throw new ActionRefused(
         `${quoteName(field.key)} cannot be annotated by the community: a category is blank, has spaces at its ends, or is named twice, and the repository keys categories by name.`,
         { code: 'refused' },
       );
     }
-    session.setFieldCategories(key, categories);
     return { field, key, categories };
   }
 

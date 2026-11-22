@@ -1,4 +1,5 @@
 import { expect } from './test.mjs';
+import { notificationsMark, notificationsShown } from './what-pages-said.mjs';
 
 /**
  * The browser tests' default catalog listing, instead of `current-ui`, the
@@ -23,46 +24,34 @@ export async function listVectorDataset(page) {
   }));
 }
 
+/** Each page's mark of the notifications published before the build it watches (`watchVelocityBuild`). */
+const velocityWatches = new WeakMap();
+
 /**
  * Watch the velocity overlay's next build, from before the action that
  * starts it. Its card ("Preparing velocity overlay…") is held back for its
  * first second (`NOTICE_AFTER_MS`, notification-center.js), and a build that
  * ends sooner ends without a card or a "Velocity overlay ready" success: the
  * particles appearing say it. Built is either way the card went: completed
- * as ready, or removed without failing. Cards present before the watch
- * (an earlier build's failure) are not this build.
+ * as ready, or removed without failing. Cards published before the watch
+ * (an earlier build's failure) are not this build. The cards are read from
+ * the one record of what the page published (`what-pages-said.mjs`).
  */
 export async function watchVelocityBuild(page) {
-  await page.evaluate(() => {
-    const center = document.getElementById('notification-center');
-    const before = new Set(center.querySelectorAll('.notification'));
-    const cards = new Set();
-    const build = { started: false, built: false, failed: false };
-    window.__cellucidVelocityBuild = build;
-    const look = () => {
-      for (const card of center.querySelectorAll('.notification')) {
-        if (!before.has(card) && /velocity overlay/i.test(card.textContent)) cards.add(card);
-      }
-      build.started = cards.size > 0;
-      for (const card of cards) {
-        const message = card.querySelector('.notification-message')?.textContent.trim() ?? '';
-        if (card.dataset.type === 'error') build.failed = true;
-        else if (message.startsWith('Velocity overlay ready') || !card.isConnected) build.built = true;
-      }
-    };
-    new MutationObserver(look).observe(center, {
-      attributes: true,
-      characterData: true,
-      childList: true,
-      subtree: true,
-    });
-  });
+  velocityWatches.set(page, await notificationsMark(page));
 }
 
 /** The build watched by `watchVelocityBuild` ended, and did not fail. */
 export async function expectVelocityBuilt(page) {
-  await expect.poll(
-    () => page.evaluate(() => ({ ...window.__cellucidVelocityBuild })),
-    { message: 'the velocity overlay builds' },
-  ).toEqual({ started: true, built: true, failed: false });
+  const since = velocityWatches.get(page);
+  if (since === undefined) throw new Error('expectVelocityBuilt reads the build watchVelocityBuild began watching.');
+  await expect.poll(async () => {
+    const cards = (await notificationsShown(page, { since }))
+      .filter(card => card.states.some(state => /velocity overlay/i.test(state.text)));
+    return {
+      started: cards.length > 0,
+      built: cards.some(card => card.gone || card.states.some(state => state.type !== 'error' && state.message.startsWith('Velocity overlay ready'))),
+      failed: cards.some(card => card.states.some(state => state.type === 'error')),
+    };
+  }, { message: 'the velocity overlay builds' }).toEqual({ started: true, built: true, failed: false });
 }

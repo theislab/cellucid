@@ -4,14 +4,14 @@
  * sidebar and the step's own label do, not "Grid density: 37" and "Render
  * mode: smoke". A slider's position is not always what it
  * means, and its readout element shows only the value it holds now, so each
- * owner defines the readout of any value (`app/ui/core/control-readout.js`)
+ * owner defines the readout of any value (`app/utils/control-readout.js`)
  * and uses it for its own readout.
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { createSettingsDomain } from '../assets/js/app/state/domains/settings.js';
-import { controlReadout, defineControlReadout } from '../assets/js/app/ui/core/control-readout.js';
+import { controlReadout, defineControlReadout } from '../assets/js/app/utils/control-readout.js';
 import { smokeGridScale } from '../assets/js/app/ui/modules/smoke-control-scales.js';
 
 function slider(id, value, { min = '0', max = '100', readout = null, label = id } = {}) {

@@ -212,7 +212,7 @@ export const KEPT_KINDS = Object.freeze({
     what: 'the downloaded parts of files',
     entries: Object.freeze([FORMAT, JOURNAL, PAGE_CHECKS]),
     leftOut: new Map([
-      ['assets/js/data/sparse-column-index.js', 'allocates a record\'s array, counted by the memory model; no gene index is part of a journal'],
+      ['assets/js/utils/large-arrays.js', 'allocates a record\'s array, at any size the engine grants, heard by the memory model'],
     ]),
   }),
   /**

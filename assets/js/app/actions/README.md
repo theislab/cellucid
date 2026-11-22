@@ -10,7 +10,13 @@ failed action back), an outcome as the JSON an agent's tool result
 and a host's answer carry (`outcome.js`), and what an action's parameters name, read from its
 schema (`param-names.js`: a field, a gene, an embedding, a category, a stored array by its
 `x-array`; `namesMapped` for a replay's names, `arraysNamed` for the stored arrays a step names,
-with a definition's own `names(params, before)` for what it runs on beyond its parameters).
+with a definition's own `names(params, before)` for what it runs on beyond its parameters; an
+`x-array: 'var'` parameter names a column of the gene axis the step reads, `geneAxisSlot`:
+`raw.var` for a step on `raw.X`, in the modality `geneAxisModality` names; `mappedGeneSlot`, the
+slot of the gene columns of the matrix a data mapping maps, which a step with no matrix of its own
+reads). `schema.js`:
+`ARRAY_SLOTS` (with `raw.var` and `raw.varm`) and `RESULT_NAME_PATTERN`, how a computed result
+is named (`slot/key`, a modality's own element with its modality first: `rna:var/highly_variable`).
 
 **Entry points:** `defineAction`, `createActionCatalog`, `catalogDocument` (the language-neutral
 catalog Python, R, the agent tools and the docs are generated from), `upgradeParams` (parameters
@@ -145,7 +151,7 @@ parameters, and on a file whose bytes are not the pinned ones.
   definition here stays pure (importable in Node).
 - A domain value is plain data with immutable typed arrays; cells by original position.
 
-**Drift guards:** `classification.js` classifies every public `DataState` method (its mixins in
+**Drift guards:** `tests/helpers/action-classification.mjs` classifies every public `DataState` method (its mixins in
 `app/state/managers/`) and every key of the viewer's public API (`rendering/viewer.js`, read by
 `viewerApiNames`) as `reads()`, `internal(reason)` or `mutates(domains, actions)`: the domains it
 changes and the actions that own the change. `MUTATION_OWNERS` names the modules that may call
@@ -185,8 +191,13 @@ parameters and the domains it touches (`ACTION_READ_INPUTS`); it may declare `co
 its parameters' names resolve in and its result does not follow. A step records the value hash of
 each result input (`app/history/model.js` `Step.reads`): a step whose result input differs later is
 stale (`app/history/provenance.js`), and a rename or a focus change stales nothing. Shared sets are
-named once in `definitions/params.js` (`VISIBLE_CELLS_READS`, `SHOWN_FIELD_READS`) and an analysis's
-in `definitions/analysis.js`. `rerun: true` marks the actions whose same params dispatched again
+named once in `definitions/params.js` (`VISIBLE_CELLS_READS`, `SHOWN_FIELD_READS`, and what the visible
+cells are read through, `visibleCellsFollow`: the fields and genes a filter hides cells by, the roles of the
+data mapping, its arrays named by `arraysOfVisibleCells`, and the domains those are in; whether a step took
+them, `tookVisibleCells`) and an analysis's in `definitions/analysis.js`. An action whose steps take only some
+of what it declares says which (`reading(params, before)`, as a prepared action's plan narrows them): a step
+records those alone, so an analysis on every cell reads nothing of what the view in focus shows. A step is
+compared by what of each input decides what it took (the owners' parts, `app/state/domains/README.md`). `rerun: true` marks the actions whose same params dispatched again
 bring a stale step's own result up to date; only those stale steps get Run again in the State panel
 (`ui/modules/state/step-details.js`). The rules, the declarations and the properties that
 `tests/action-reads-contract.test.mjs` and `tests/browser/action-reads.spec.mjs` check are developer

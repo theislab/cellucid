@@ -28,6 +28,7 @@ import test from 'node:test';
 
 import { bytesByteSource } from '../assets/js/formats/io/byte-source.js';
 import { createByteReader } from '../assets/js/formats/io/byte-reader.js';
+import { usePriorsOf } from '../assets/js/formats/io/decoder-choice.js';
 import { openHdf5, Hdf5FormatError, Hdf5UnsupportedError } from '../assets/js/formats/hdf5/index.js';
 import { compareNames } from '../assets/js/formats/store.js';
 
@@ -54,6 +55,12 @@ fs.writeSync = (fd, buffer, offset, length, ...rest) => {
 };
 const { default: h5wasm } = await import('h5wasm/node');
 await h5wasm.ready;
+
+// The corpus's B-trees and chunk indexes are reached through thousands of chunks of a few bytes, most of them
+// DEFLATE-coded, and Node's DecompressionStream costs a fixed amount a stream, far more than such a chunk's bytes.
+// Their bytes are decoded as Firefox decodes them (fflate, `decoder-choice.js` `ENGINE_PRIORS`); the native stream
+// is the one `formats-io-contract`'s inflate test and the other readers' tests decode with.
+usePriorsOf('gecko');
 
 async function openOurs(file) {
   const bytes = new Uint8Array(readFileSync(file));

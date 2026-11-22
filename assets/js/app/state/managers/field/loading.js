@@ -12,7 +12,7 @@
  * @module state/managers/field/loading
  */
 
-import { getNotificationCenter } from '../../../notification-center.js';
+import { notices } from '../../../../utils/notices.js';
 import { isChangedOnHost, isExplainedFailure } from '../../../../data/data-source.js';
 import { getReadActivityLog } from '../../../../data/read-activity-log.js';
 import { factsText, geneReadPlanFacts } from '../../../../data/gene-read-plan.js';
@@ -45,7 +45,7 @@ import { createListenerSet } from '../../../../utils/listener-set.js';
  * its host offers none: this session keeps its validators, so reading again
  * can only meet the same answer, and the sentence says to open it again.
  *
- * @param {Object} notifications
+ * @param {import('../../../../utils/notices.js').NoticeCards} notifications
  * @param {string} what - `field cell_type`, `gene CD3E`
  * @param {unknown} error
  * @param {() => void} again
@@ -519,7 +519,7 @@ export class FieldLoadingMethods {
     const sharedSignal = sharedOwner.controller.signal;
     // Its notification (unless silent, batch operations) can stop it, as a
     // gene's can: at 10M cells a field is a long read too.
-    const notifications = getNotificationCenter();
+    const notifications = notices;
     const notifId = silent ? null : notifications.loading(`Loading field: ${field.key}`, {
       category: 'data',
       onCancel: () => cancel(sharedOwner.controller, 'user', `Loading "${field.key}" was canceled.`)
@@ -789,7 +789,7 @@ export class FieldLoadingMethods {
     // Show loading notification for gene expression (unless silent mode for
     // batch operations), with Cancel: a gene of a matrix stored cell by cell
     // may read the whole matrix, and the person who waits decides.
-    const notifications = getNotificationCenter();
+    const notifications = notices;
     const notifId = silent ? null : notifications.loading(`Loading gene: ${field.key}`, {
       category: 'data',
       onCancel: () => sharedOwner.controller.abort(cancelled('user', `Loading \"${field.key}\" was canceled.`))

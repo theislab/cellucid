@@ -55,14 +55,20 @@ export function annotationKeyable(categories) {
 }
 
 /**
- * Whether the field or one of its categories shows a local name.
+ * Hand the annotation session a field's categories as the repository keys
+ * them (`annotationCategories`), when it can key them (`annotationKeyable`):
+ * the one way a field is opened to community annotation. A field it cannot
+ * key is left out, and the session is not asked.
+ * @param {{setFieldCategories: (fieldKey: string, categories: string[]) => unknown}} session
  * @param {object} field
+ * @param {string} [fieldKey] - The field's key in the repository (`annotationFieldKey` by default)
+ * @returns {string[]|null} The categories handed, or null for a field the repository cannot key
  */
-export function hasLocalNames(field) {
-  if (annotationFieldKey(field) !== field.key) return true;
-  const original = annotationCategories(field);
-  const shown = Array.isArray(field?.categories) ? field.categories : [];
-  return original.some((label, index) => label !== categoryLabel(shown[index]));
+export function keyFieldCategories(session, field, fieldKey = annotationFieldKey(field)) {
+  const categories = annotationCategories(field);
+  if (!annotationKeyable(categories)) return null;
+  session.setFieldCategories(fieldKey, categories);
+  return categories;
 }
 
 /**

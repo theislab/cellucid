@@ -14,6 +14,7 @@
  */
 
 import { StateValidator } from '../utils/state-validator.js';
+import { validateFieldKey } from '../../data/field-key.js';
 import { FieldKind, FieldSource, OverlapStrategy, generateId } from '../utils/field-constants.js';
 import {
   categoricalStorageForCodes,
@@ -217,7 +218,7 @@ export class UserDefinedFieldsRegistry extends BaseRegistry {
     }
     const { key, categories, codes, meta, source } = options;
 
-    StateValidator.validateFieldKey(key);
+    validateFieldKey(key);
 
     requireCategoryInventory(categories, 'Categorical field');
     if (
@@ -299,7 +300,7 @@ export class UserDefinedFieldsRegistry extends BaseRegistry {
     }
     const { key, source, sourceField, meta } = options;
 
-    StateValidator.validateFieldKey(key);
+    validateFieldKey(key);
 
     if (source !== FieldSource.OBS && source !== FieldSource.VAR) {
       throw new TypeError('Continuous field source must be exactly "obs" or "var"');
@@ -380,7 +381,7 @@ export class UserDefinedFieldsRegistry extends BaseRegistry {
       throw new TypeError('Stored continuous field options must be an object');
     }
     const { key, values, operation } = options;
-    StateValidator.validateFieldKey(key);
+    validateFieldKey(key);
     requireStoredValues(values, state?.pointCount, 'Stored continuous field');
     requireNullableRecord(operation, 'Stored continuous field operation');
     const id = generateId('user_obs_value');
@@ -876,7 +877,7 @@ export class UserDefinedFieldsRegistry extends BaseRegistry {
     }
 
     const nextKey = Object.hasOwn(updates, 'key') ? updates.key : field.key;
-    StateValidator.validateFieldKey(nextKey);
+    validateFieldKey(nextKey);
     const nextCategories = Object.hasOwn(updates, 'categories')
       ? updates.categories
       : field.categories;

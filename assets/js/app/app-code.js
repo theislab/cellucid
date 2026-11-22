@@ -17,33 +17,22 @@
  * the page starts reports a script that fails to load or run here, and gets
  * the same check.
  *
- * A page being left stops the loads it still has going, and WebKit fails
- * each as the navigation starts, before the page hides: a part still loading
- * when the person reloads would be said to have failed by a page that is
- * going. `beforeunload` is the first thing every engine says when the page
- * is navigated away from (a reload, a link, the address bar; the Navigation
- * API's `navigate` is not fired for a reload from the browser), before any
- * load is stopped. A load that fails from then on is a failure only if the
- * page stays: it is held until the page hides (left: a `page-left`
- * cancellation, said nowhere) or shows it stays (the person presses a key or
- * a pointer on it, it comes back from the back/forward cache, or the browser
- * reports the navigation failed, `navigateerror`: the failure, said). A
- * navigation can be stopped, answered with a download, or declined at the
- * question of unkept work, so `beforeunload` alone does not mean the page
- * goes; no engine reports the end of one answered with no content or a
- * download, so that failure is said at the next key or pointer press
- * (developer docs, record 38). The code-load watch
- * (`ui/core/code-load-watch.js`, a classic script with no imports) holds the
- * start's own load the same way.
+ * A load cut off by the page being left is no failure (`utils/page-leave.js`:
+ * it is held until the page hides or shows it stays). The page's watch of
+ * its leaving is made here, as its code starts: this module is part of the
+ * start, before anything is loaded on demand or a worker is started. A part
+ * of the code that did not load while the page was left ends as a
+ * `page-left` cancellation, said nowhere; a worker's script that did not load
+ * then is held by `startWorker` itself.
  *
  * @module app-code
  */
 
-import { getNotificationCenter } from './notification-center.js';
+import { notices } from '../utils/notices.js';
 import { onWorkerScriptFailure } from '../workers/worker-script.js';
-import { PLACES, placePath } from './ui/place-names.js';
+import { PLACES, placePath } from '../words/place-names.js';
 import { cancelled } from '../utils/abort.js';
-import { promiseWithResolvers } from '../utils/promise-resolvers.js';
+import { pageLeaving, watchPageLeave } from '../utils/page-leave.js';
 
 const BUILD_ID_META = /<meta\s+name="cellucid-web-build-id"\s+content="([^"]+)"/;
 const UPDATE_NOTICE_ID = 'cellucid-code-updated';
@@ -90,7 +79,7 @@ function announceIfUpdated({
   documentOwner = globalThis.document,
   fetchImpl = globalThis.fetch,
   locationRef = globalThis.location,
-  notifications = getNotificationCenter()
+  notifications = notices
 } = {}) {
   updateCheck ??= readDeployedBuildId({ fetchImpl, locationRef }).then(deployed => {
     const page = pageBuildId(documentOwner);
@@ -123,43 +112,7 @@ onWorkerScriptFailure(() => {
   void announceIfUpdated();
 });
 
-/**
- * Watch whether `windowOwner`'s page is being left (module overview).
- * `leaving()`: null while it is not; from `beforeunload` on, a promise that
- * resolves true once the page hides for good and false once it shows it
- * stays (and from then on null again, until the next `beforeunload`).
- *
- * @param {Pick<Window, 'addEventListener'> & {navigation?: Pick<EventTarget, 'addEventListener'>}} windowOwner
- * @returns {{ leaving: () => Promise<boolean>|null }}
- */
-function watchPageLeave(windowOwner) {
-  /** @type {{promise: Promise<boolean>, resolve: (left: boolean) => void}|null} */
-  let leave = null;
-  const stays = () => {
-    if (leave === null) return;
-    leave.resolve(false);
-    leave = null;
-  };
-  windowOwner.addEventListener('beforeunload', () => {
-    leave ??= promiseWithResolvers();
-  });
-  windowOwner.addEventListener('pagehide', event => {
-    // Into the back/forward cache, the page may come back (`pageshow`).
-    if (event.persisted) return;
-    leave ??= promiseWithResolvers();
-    leave.resolve(true);
-  });
-  windowOwner.addEventListener('pageshow', event => {
-    if (event.persisted) stays();
-  });
-  for (const type of ['pointerdown', 'keydown']) windowOwner.addEventListener(type, stays, { capture: true });
-  // A navigation that ends without leaving (Stay at the question of unkept
-  // work) is reported where the engine reports it, as `navigateerror`.
-  windowOwner.navigation?.addEventListener('navigateerror', stays);
-  return { leaving: () => leave?.promise ?? null };
-}
-
-const pageLeave = typeof globalThis.window?.addEventListener === 'function' ? watchPageLeave(globalThis.window) : null;
+if (typeof globalThis.window?.addEventListener === 'function') watchPageLeave(globalThis.window);
 
 /**
  * What a part of the app's code that did not load ends with (module
@@ -171,7 +124,7 @@ const pageLeave = typeof globalThis.window?.addEventListener === 'function' ? wa
  * @returns {Promise<unknown>}
  */
 export async function failedLoad(failure) {
-  const leaving = pageLeave?.leaving() ?? null;
+  const leaving = pageLeaving();
   if (leaving !== null && (await leaving)) {
     return cancelled('page-left', 'The page was left before this part of Cellucid loaded.', failure);
   }

@@ -7,7 +7,7 @@
  * session, a link or a message records.
  */
 import assert from 'node:assert/strict';
-import { persistsAcrossVisits } from '../assets/js/data/sources/identity.js';
+import { persistsAcrossVisits } from '../assets/js/formats/io/identity.js';
 import test from 'node:test';
 
 import { getProviderRegistry } from '../assets/js/data/sources/registry.js';

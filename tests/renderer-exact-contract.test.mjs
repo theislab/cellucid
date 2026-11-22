@@ -29,7 +29,7 @@ import {
 } from '../assets/js/app/ui/modules/figure-export/utils/webgl-point-rasterizer.js';
 import {
   assertCropRect01,
-} from '../assets/js/app/ui/modules/figure-export/utils/crop.js';
+} from '../assets/js/app/exports/figure/crop.js';
 import {
   assertFigureExportBatchRequest,
   assertFigureExportSingleRequest,
@@ -220,20 +220,6 @@ test('renderer frame timing remains owned by the view that produced it', () => {
   assert.equal(renderer.getStats('live').fps, 500);
   assert.equal(renderer.getStats('snap_1').lastFrameTime, 8);
   assert.equal(renderer.getStats('snap_1').fps, 125);
-  const aggregate = renderer.getAggregatedStats();
-  assert.equal(aggregate.lastFrameTime, 10);
-  assert.equal(aggregate.fps, 100);
-  assert.deepEqual(
-    aggregate.views.map(({ viewId, lastFrameTime, fps }) => ({
-      viewId,
-      lastFrameTime,
-      fps,
-    })),
-    [
-      { viewId: 'live', lastFrameTime: 2, fps: 500 },
-      { viewId: 'snap_1', lastFrameTime: 8, fps: 125 },
-    ]
-  );
 });
 
 test('an exact empty scene publishes empty alpha state without a synthetic texture', () => {
@@ -249,7 +235,7 @@ test('an exact empty scene publishes empty alpha state without a synthetic textu
 
   renderer.updateAlphas(alphas);
 
-  assert.equal(renderer.getCurrentAlphas(), alphas);
+  assert.equal(renderer._currentAlphas, alphas);
   assert.equal(renderer._useAlphaTexture, false);
   assert.equal(renderer._alphaTexture, null);
 });
@@ -339,7 +325,7 @@ test('recoloring preserves the exact alpha generation through a position publica
 
   renderer.updateColors(nextColors);
 
-  assert.strictEqual(renderer.getCurrentAlphas(), alphas);
+  assert.strictEqual(renderer._currentAlphas, alphas);
   assert.equal(renderer.isAlphaTextureActive(), true);
 
   renderer.updatePositions(nextPositions, 2);
@@ -349,7 +335,7 @@ test('recoloring preserves the exact alpha generation through a position publica
   assert.strictEqual(renderer._colors, nextColors);
   assert.strictEqual(renderer.buffers.colors, colorBuffer);
   assert.strictEqual(renderer._alphaTexture, alphaTexture);
-  assert.strictEqual(renderer.getCurrentAlphas(), alphas);
+  assert.strictEqual(renderer._currentAlphas, alphas);
   assert.equal(renderer.isAlphaTextureActive(), true);
   assert.equal(renderer._colorsDirty, true, 'the deferred recolor upload is still pending');
   assert.strictEqual(renderer._positions, nextPositions);
@@ -1109,36 +1095,18 @@ test('figure export requests publish one complete current contract', () => {
   );
 });
 
-test('synthetic generation is reproducible and varies only by declared seed', () => {
+test('synthetic generation is reproducible from its seed', () => {
   assert.equal(SyntheticDataGenerator.seed, DEFAULT_SYNTHETIC_SEED);
-  try {
-    const first = SyntheticDataGenerator.uniformRandom(64);
-    const second = SyntheticDataGenerator.uniformRandom(64);
-    assert.deepEqual(first.positions, second.positions);
-    assert.deepEqual(first.colors, second.colors);
+  const first = SyntheticDataGenerator.uniformRandom(64);
+  const second = SyntheticDataGenerator.uniformRandom(64);
+  assert.deepEqual(first.positions, second.positions);
+  assert.deepEqual(first.colors, second.colors);
 
-    // A generator that consumes the stream before its main loop must still
-    // restart it, or the previous call would leak into this one.
-    const firstClusters = SyntheticDataGenerator.gaussianClusters(64);
-    const secondClusters = SyntheticDataGenerator.gaussianClusters(64);
-    assert.deepEqual(firstClusters.positions, secondClusters.positions);
-
-    assert.equal(SyntheticDataGenerator.setSeed(DEFAULT_SYNTHETIC_SEED + 1),
-      DEFAULT_SYNTHETIC_SEED + 1);
-    const varied = SyntheticDataGenerator.uniformRandom(64);
-    assert.notDeepEqual(varied.positions, first.positions);
-
-    SyntheticDataGenerator.setSeed(DEFAULT_SYNTHETIC_SEED);
-    assert.deepEqual(SyntheticDataGenerator.uniformRandom(64).positions,
-      first.positions);
-
-    for (const invalid of [undefined, null, 1.5, '1', NaN, Infinity]) {
-      assert.throws(() => SyntheticDataGenerator.setSeed(invalid), /safe integer/);
-    }
-    assert.equal(SyntheticDataGenerator.seed, DEFAULT_SYNTHETIC_SEED);
-  } finally {
-    SyntheticDataGenerator.setSeed(DEFAULT_SYNTHETIC_SEED);
-  }
+  // A generator that consumes the stream before its main loop must still
+  // restart it, or the previous call would leak into this one.
+  const firstClusters = SyntheticDataGenerator.gaussianClusters(64);
+  const secondClusters = SyntheticDataGenerator.gaussianClusters(64);
+  assert.deepEqual(firstClusters.positions, secondClusters.positions);
 });
 
 test('GLB surface sampling writes exact caller-owned buffers', () => {

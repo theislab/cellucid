@@ -7,7 +7,9 @@
  * by Apply, cut in place to a session's share, in priority order or as the
  * file gives them -- and the reader worker answers the digest from what it
  * summed while reading (`EmbeddingPayloads.cellOrderDigest`), reading only
- * the rows its sums do not cover.
+ * the rows its sums do not cover. Over the names basis (a dataset whose
+ * mapping enables no stored embedding) a cell's obs name, as stored, stands
+ * for its coordinates, under the same rule (`reader/names.js`).
  */
 import './helpers/anndata-reader-in-process.mjs';
 import assert from 'node:assert/strict';
@@ -24,10 +26,14 @@ import { ZARR_FORMAT } from '../assets/js/data/anndata/elements.js';
 import { EmbeddingPayloads } from '../assets/js/data/embedding-payload.js';
 import {
   CELL_ORDER_BLOCK_ROWS,
+  CELL_ORDER_NAMES_ROUTE,
   CellOrderSums,
+  addCellOrderNameSums,
   addCellOrderSums,
   cellOrderDigest,
   cellOrderDigestOf,
+  cellOrderNameDigest,
+  nameHash,
 } from '../assets/js/data/cell-order-digest.js';
 import { createMulberry32 } from '../assets/js/app/utils/random-utils.js';
 import { AnnDataFileSource } from '../assets/js/data/anndata-file-source.js';
@@ -49,6 +55,29 @@ test('the digest is MurmurHash3 lanes of (original position, float32 words), sum
   assert.equal(cellOrderDigest(new Float32Array(values.slice(0, 4)), 1, new Uint32Array([5, 6, 7, 8])), 'ea497757a7c4d82b');
   // Null originals: row i is original position i.
   assert.equal(cellOrderDigest(new Float32Array(values), 3), '30502b9d6c160185');
+});
+
+test('over the names, each cell is its original position and the MurmurHash3 of its name\'s UTF-8 bytes', () => {
+  // MurmurHash3_x86_32 under seed 0, its published values.
+  assert.equal(nameHash('test'), 0xba6bd213);
+  assert.equal(nameHash('Hello, world!'), 0xc0363e43);
+  assert.equal(nameHash('The quick brown fox jumps over the lazy dog'), 0x2e4ff723);
+  // An empty name, tails of 1, 2 and 3 bytes, a barcode of whole blocks and
+  // a tail, a name of 2-byte UTF-8 characters; the digest over them with
+  // and without listed positions (independent values: a vectorised numpy
+  // MurmurHash3, and the R form in 16-bit halves).
+  const names = ['', 'a', 'ab', 'abc', 'AAACCTGAGAAACCAT-1', 'Zelle-ü-1'];
+  assert.deepEqual(names.map(nameHash), [0, 1009084850, 2613040991, 3017643002, 3152246141, 1077386593]);
+  assert.equal(cellOrderNameDigest(names), '145a9cf5a01d9f0e');
+  assert.equal(cellOrderNameDigest(names, new Uint32Array([5, 0, 9, 2, 7, 3])), 'fbe54b71f0f03b1d');
+  assert.equal(cellOrderNameDigest(['test'], new Uint32Array([7])), 'b2ee94aa1caca3bb');
+  assert.deepEqual(addCellOrderNameSums({ low: 0, high: 0 }, ['test'], () => 7), { low: 3269183745, high: 1038015100 });
+  // A name longer than any before it: its bytes are all read.
+  const long = 'é'.repeat(5000);
+  assert.notEqual(nameHash(long), nameHash(`${'é'.repeat(4999)}e`));
+  // The cells, not their order; another name at a position digests differently.
+  assert.equal(cellOrderNameDigest(['b', 'a'], new Uint32Array([1, 0])), cellOrderNameDigest(['a', 'b']));
+  assert.notEqual(cellOrderNameDigest(['b', 'a']), cellOrderNameDigest(['a', 'b']));
 });
 
 test('the digest names cells, not rows: any order, any parts, stored float64 or float32', () => {
@@ -256,6 +285,59 @@ test('a priority-ordered file and the same cells as given digest alike', async (
   assert.equal(await prioritySubset.readCellOrderDigest('X_umap', [0, 1]), await givenSubset.readCellOrderDigest('X_umap', [0, 1]));
 });
 
+/** The names digest of the open cells computed from scratch: their stored names, named by original position. */
+async function referenceNameDigest(reader) {
+  const subset = reader.cellSubset;
+  const originals = subset.openOrder ?? subset.kept ?? Uint32Array.from({ length: reader.nObs }, (_, i) => i);
+  return cellOrderNameDigest(await reader.readObsNames({ rows: [0, reader.nObs] }), originals);
+}
+
+test('over the names, a subsample grown, cut or opened directly digests as the same cells, and nothing of the names is kept', async () => {
+  const root = await openRoot(N);
+  const opened = await sharedStore(root);
+  let reader = await opened.open(subsample(3_000));
+  const small = await reader.readCellOrderNameDigest();
+  assert.equal(small, await referenceNameDigest(reader));
+  reader = await opened.open(subsample(12_000));
+  const grown = await reader.readCellOrderNameDigest();
+  const direct = await (await sharedStore(await openRoot(N))).open(subsample(12_000));
+  assert.equal(await direct.readCellOrderNameDigest(), grown);
+  assert.notEqual(grown, small);
+  reader = await opened.open(subsample(3_000));
+  assert.equal(await reader.readCellOrderNameDigest(), small, 'cut back in place: the first cells again');
+  // Only the digest is kept: the names read for it are not held as the obs index.
+  assert.equal(reader._cache.has('obs_names'), false);
+  // Every cell open digests as the file's names in its order.
+  const whole = await (await sharedStore(await openRoot(N))).open(null);
+  assert.equal(await whole.readCellOrderNameDigest(), cellOrderNameDigest(Array.from({ length: N }, (_, i) => `cell-${i}`)));
+});
+
+test('over the names, a priority-ordered file and the same cells as given digest alike', async () => {
+  const entries = await zippedStoreEntries(path.join(PRIORITY_FIXTURES, 'written.zarr.zip'));
+  const priority = await (await sharedStore(await openZarr(memoryStore(entries), { decodedChunkCacheBytes: 0 }))).open(null);
+  const order = priority.cellSubset.openOrder;
+  assert.ok(order !== null && order.some((p, i) => p !== i), 'the file stores its cells in priority order');
+  const names = await priority.readObsNames({ rows: [0, priority.nObs] });
+  const given = new Array(priority.nObs);
+  names.forEach((name, row) => { given[order[row]] = name; });
+  assert.equal(await priority.readCellOrderNameDigest(), cellOrderNameDigest(given));
+});
+
+test('over the names, more cells than one step reads digest as one pass over them', async () => {
+  // Past one step of the names read (64 blocks of the digest's rows), in
+  // index chunks that do not divide it.
+  const n = 64 * CELL_ORDER_BLOCK_ROWS + 1_234;
+  const names = Array.from({ length: n }, (_, i) => `AAAC${i.toString(36)}-1`);
+  const { store } = countingStore(annData({
+    obs: dataFrame({ _index: strings(names, { chunks: [50_000] }) }),
+    var: dataFrame({ _index: strings(['g0']) }),
+    obsm: mapping({}),
+    X: dense(new Float32Array(n), [n, 1], { chunks: [100_000, 1] }),
+  }));
+  const reader = await (await sharedStore(await openZarr(store, { decodedChunkCacheBytes: 0 }))).open(null);
+  assert.equal(await reader.readCellOrderNameDigest(), cellOrderNameDigest(names));
+});
+
 test('the same cells opened again in another order keep the total they were summed to', async () => {
   const stored = Float32Array.from({ length: 40 }, (_, i) => i * 1.25);
   const read = (key, columns, { rows = null } = {}) => {
@@ -291,6 +373,33 @@ test('through the reader worker, an .h5ad and a .zarr.zip of the same cells dige
     digests.push(digest);
   }
   assert.equal(digests[0], digests[1]);
+});
+
+test('through the reader worker, a file that stores no embedding digests its cells by their obs names', async t => {
+  const log = console.log;
+  console.log = () => {};
+  t.after(() => { console.log = log; });
+  const { anndataZarrZip } = await import('./browser/helpers/anndata-zarr-zip.mjs');
+  const n = 400;
+  const bytes = anndataZarrZip({ cells: n, genes: ['g0', 'g1'], X: Float32Array.from({ length: n * 2 }, (_, i) => i % 5) });
+  const source = new AnnDataFileSource();
+  t.after(() => source.clear());
+  const identity = await source.loadFile(new File([bytes], 'no-embedding.zarr.zip'));
+  assert.deepEqual(identity.embeddings, { items: {}, defaults: {}, default_dimension: null });
+  const adapter = source.getAdapter();
+  const names = await adapter._loader.readObsNames({ rows: [0, n] });
+  assert.equal(await adapter.getCellOrderDigest(CELL_ORDER_NAMES_ROUTE), cellOrderNameDigest(names));
+  // As a session asks for it: the layout registry, with no layout, by its route.
+  const { createCandidateAnnDataBinding } = await import('../assets/js/data/anndata-provider.js');
+  const { DimensionManager } = await import('../assets/js/data/dimension-manager.js');
+  const baseUrl = source.getBaseUrl(source.datasetId);
+  const manager = new DimensionManager({ baseUrl, embeddingsMetadata: identity.embeddings, candidateAnnDataBinding: createCandidateAnnDataBinding(baseUrl, source) });
+  assert.equal(await manager.getCellOrderDigest(null), cellOrderNameDigest(names));
+  // A subsample of it: its cells, by their original positions.
+  await source.reopenCells({ cellSubset: { mode: 'subsample', method: 'uniform', k: 90, seed: 4 } });
+  const cells = source.getCellIdentity();
+  const originals = cells.toOriginal(Uint32Array.from({ length: cells.n }, (_, i) => i));
+  assert.equal(await source.getAdapter().getCellOrderDigest(CELL_ORDER_NAMES_ROUTE), cellOrderNameDigest(Array.from(originals, p => names[p]), originals));
 });
 
 test('after the cells grow in place, a staged binding reads through the reading now, and the digest is the cells\' ', async t => {

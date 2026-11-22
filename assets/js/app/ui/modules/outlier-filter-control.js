@@ -32,8 +32,8 @@
  */
 
 import { coalesceToFrame } from '../components/controls.js';
-import { setControlAvailability } from '../core/control-availability.js';
-import { defineControlReadout } from '../core/control-readout.js';
+import { setControlAvailability } from '../../utils/control-availability.js';
+import { defineControlReadout } from '../../utils/control-readout.js';
 import { describePlanBytes } from '../../state/managers/outlier-quantiles.js';
 import { formatCountOf, formatPercent } from '../../../utils/format-units.js';
 import { createLatestDispatch } from '../../actions/control-dispatch.js';
@@ -160,7 +160,7 @@ function percentOf(status) {
  */
 export function initOutlierFilterControl({ state, dom, onChooseLatent = () => {} }) {
   const { container, input, display, note, progress, progressBar, action } = dom;
-  // Its readout of any position, for the history as for the row (`core/control-readout.js`).
+  // Its readout of any position, for the history as for the row (`app/utils/control-readout.js`).
   if (input) defineControlReadout(input, value => formatPercent(parseFloat(value)));
   const lifecycle = new AbortController();
   let destroyed = false;

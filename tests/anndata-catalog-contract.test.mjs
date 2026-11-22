@@ -13,6 +13,7 @@ import {
   AnnDataCatalog,
   CATALOG_FILENAME,
   CATALOG_SCHEMA,
+  catalogAttribution,
   catalogEntryForm,
   fetchAnnDataCatalog,
   validateAnnDataCatalog,
@@ -88,7 +89,13 @@ test('every other malformed catalog is refused before anything is read', () => {
     [{ schema: 2, default: 'suo', datasets: [entry], extra: 1 }, /\(unexpected: extra\)/],
     [catalog([]), /datasets must list one dataset or more/],
     [{ schema: 2, default: 'he', datasets: [entry] }, /default "he" must be the id of a listed dataset/],
-    [catalog([{ ...entry, title: 'Suo' }]), /must contain id, path and may also contain name, session \(unexpected: title\)/],
+    [catalog([{ ...entry, title: 'Suo' }]), /must contain id, path and may also contain citation, license, name, session \(unexpected: title\)/],
+    // An entry's attribution: how to cite it, with an http(s) address, and a licence named.
+    [catalog([{ ...entry, citation: 'Suo et al.' }]), /datasets\[0\]\.citation must be an object/],
+    [catalog([{ ...entry, citation: { text: 'Suo et al.', doi: '10.1/x' } }]), /\(unexpected: doi\)/],
+    [catalog([{ ...entry, citation: { text: ' Suo et al.' } }]), /citation\.text must be how to cite the dataset/],
+    [catalog([{ ...entry, citation: { text: 'Suo et al.', url: 'doi:10.1/x' } }]), /citation\.url must be an absolute http\(s\) address/],
+    [catalog([{ ...entry, license: '' }]), /datasets\[0\]\.license must name the dataset's licence/],
     // A catalog's name for a dataset is a trimmed nonempty text.
     [catalog([{ ...entry, name: ' Suo' }]), /datasets\[0\]\.name must be the dataset's name, a trimmed nonempty text/],
     [catalog([{ ...entry, name: '' }]), /datasets\[0\]\.name must be the dataset's name/],
@@ -111,6 +118,53 @@ test('every other malformed catalog is refused before anything is read', () => {
   for (const [value, message] of refusals) {
     assert.throws(() => validateAnnDataCatalog(value, BASE, 'link'), message, JSON.stringify(value));
   }
+});
+
+test('a file that states no name or citation is named and cited as its catalog entry says, its licence after it', async t => {
+  quiet(t);
+  // A raw Cell Ranger file: no uns['cellucid'], so no name or citation of its own (and no embedding).
+  const document = catalog([{
+    id: 'counts',
+    name: 'Synthetic counts',
+    path: 'synthetic-counts.h5',
+    citation: { text: 'Synthetic counts, Cellucid test fixture', url: 'https://example.test/counts' },
+    license: 'CC-BY-4.0',
+  }]);
+  serveFixtureHost(t, {
+    prefix: BASE,
+    root: new URL('./fixtures/compute/', import.meta.url),
+    files: new Map([['datasets.json', JSON.stringify(document)]]),
+  });
+  const checked = await fetchAnnDataCatalog(BASE, 'local-demo', null);
+  assert.deepEqual(
+    { citation: checked.datasets[0].citation, license: checked.datasets[0].license },
+    { citation: { text: 'Synthetic counts, Cellucid test fixture', url: 'https://example.test/counts' }, license: 'CC-BY-4.0' }
+  );
+  const owner = new AnnDataCatalog({ baseUrl: BASE, catalog: checked, sourceType: 'local-demo', sourceName: 'Samples' });
+  undoLater(t, () => owner.close());
+  // Listed before it is opened, and opened: one name, the catalog's, never its file name.
+  const [listed] = await owner.describe(null);
+  assert.equal(listed.name, 'Synthetic counts');
+  owner.releaseExcept(null);
+  const { source, metadata } = await owner.open('counts');
+  assert.equal(metadata.name, 'Synthetic counts');
+  assert.deepEqual(metadata.citation, { text: catalogAttribution(checked.datasets[0]) });
+  // Its view has nothing drawn, and says where Cell Ranger keeps an embedding of it.
+  assert.equal(typeof source.getAdapter().noEmbeddingNotes().hint, 'string');
+  assert.ok(metadata.citation.text.includes('https://example.test/counts') && metadata.citation.text.includes('CC-BY-4.0'));
+  assert.deepEqual(metadata.embeddings, { items: {}, defaults: {}, default_dimension: null });
+  owner.releaseExcept(null);
+});
+
+test('a file that states its own citation keeps it over its catalog entry\'s', async t => {
+  quiet(t);
+  const document = catalog([{ id: 'tiny-ready', path: 'ready.zarr/', citation: { text: 'Not this one' }, license: 'CC0-1.0' }]);
+  serveFixtureHost(t, { prefix: BASE, root: FIXTURES, files: new Map([['datasets.json', JSON.stringify(document)]]) });
+  const owner = new AnnDataCatalog({ baseUrl: BASE, catalog: await fetchAnnDataCatalog(BASE, 'local-demo', null), sourceType: 'local-demo', sourceName: 'Samples' });
+  undoLater(t, () => owner.close());
+  const { metadata } = await owner.open('tiny-ready');
+  assert.ok(metadata.citation !== undefined && !metadata.citation.text.includes('Not this one'));
+  owner.releaseExcept(null);
 });
 
 test('a folder without datasets.json is NOT_FOUND, for its caller to explain', async t => {

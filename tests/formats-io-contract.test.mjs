@@ -14,13 +14,13 @@ import {
   REMOTE_POLICY,
   probeHttpResource,
 } from '../assets/js/formats/io/byte-source.js';
-import { LinkMeter } from '../assets/js/formats/io/link.js';
+import { LinkMeter, ResponseClock } from '../assets/js/formats/io/link.js';
 import { createHostBook } from '../assets/js/formats/io/hosts.js';
-import { createByteReader, planMergeGap } from '../assets/js/formats/io/byte-reader.js';
+import { SURPLUS_IDLE_MS, createByteReader, planMergeGap } from '../assets/js/formats/io/byte-reader.js';
 import { InflateError, inflate } from '../assets/js/formats/io/inflate.js';
 import { equivalentS3Urls } from '../assets/js/formats/io/s3.js';
 
-import { settle, virtualTime } from './helpers/virtual-time.mjs';
+import { onClock, settle, virtualTime } from './helpers/virtual-time.mjs';
 
 function pattern(size) {
   const bytes = new Uint8Array(size);
@@ -75,6 +75,49 @@ test('reads asked for together are planned together and coalesced', async () => 
   assert.deepEqual(results[1], bytes.subarray(200, 250));
   assert.deepEqual(results[2], bytes.subarray(5000, 5010));
   assert.deepEqual(source.calls, [[100, 150], [5000, 10]]);
+});
+
+test('the gap a merged request fetched is kept while reads go on, and let go once the reader has been idle a while', async t => {
+  // The idle wait runs on a fake clock: its timer fires only when the test
+  // moves the clock.
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const bytes = pattern(100_000);
+  const source = recordingSource(bytes, POLICY);
+  const reader = createByteReader(source);
+  await Promise.all([reader.read(100, 50), reader.read(200, 50)]);
+  assert.deepEqual(source.calls, [[100, 150]]);
+  assert.equal(reader.heldBytes(), 150, 'the request is kept whole: its 50 gap bytes are asked for by no read yet');
+  // Within the idle wait, a read of the gap is answered from the kept request.
+  t.mock.timers.tick(SURPLUS_IDLE_MS - 1);
+  assert.deepEqual(await reader.read(160, 20), bytes.subarray(160, 180));
+  assert.equal(source.calls.length, 1);
+  // A request within the wait starts it again, from the request's end.
+  await reader.read(50_000, 10);
+  t.mock.timers.tick(1);
+  assert.equal(reader.heldBytes(), 150, 'kept: a request ended a moment ago');
+  t.mock.timers.tick(SURPLUS_IDLE_MS - 2);
+  assert.equal(reader.heldBytes(), 150);
+  t.mock.timers.tick(1);
+  assert.equal(reader.heldBytes(), 0, 'let go once idle');
+  assert.deepEqual(await reader.read(160, 20), bytes.subarray(160, 180));
+  assert.deepEqual(source.calls.slice(2), [[160, 20]], 'a read of the gap now fetches it');
+
+  // Requests that start within the wait, run past it and queue behind each
+  // other (two slots, three requests) keep the gap: the wait starts only
+  // once the last of them has ended, because a request starting stops it.
+  await Promise.all([reader.read(20_000, 50), reader.read(20_100, 50)]);
+  assert.equal(reader.heldBytes(), 150);
+  const release = source.hold();
+  const running = [reader.read(40_000, 10), reader.read(60_000, 10), reader.read(80_000, 10)];
+  await settle();
+  t.mock.timers.tick(3 * SURPLUS_IDLE_MS);
+  assert.equal(reader.heldBytes(), 150, 'kept while requests run and wait');
+  release();
+  await Promise.all(running);
+  t.mock.timers.tick(SURPLUS_IDLE_MS - 1);
+  assert.equal(reader.heldBytes(), 150, 'kept: the last request ended a moment ago');
+  t.mock.timers.tick(1);
+  assert.equal(reader.heldBytes(), 0, 'let go once idle after them');
 });
 
 test('reads from promise continuations of one task land in one plan', async () => {
@@ -224,9 +267,13 @@ test('http sources wait as the host asks when it is busy, then read', async () =
   const host = fakeHost(bytes, ({ count }) => (count === 1
     ? new Response('', { status: 429, headers: { 'Retry-After': '0' } })
     : null));
-  const source = httpByteSource({ url: 'https://example.org/a', size: 100 }, { fetch: host.fetch });
-  assert.deepEqual(await source.read(0, 10), bytes.subarray(0, 10));
+  // The wait runs on the link's timers, as a read's do.
+  const time = virtualTime();
+  const link = new LinkMeter(REMOTE_POLICY, { clock: time.now, after: time.after });
+  const source = httpByteSource({ url: 'https://example.org/a', size: 100 }, { fetch: host.fetch, hosts: createHostBook({ now: time.now, after: time.after }) });
+  assert.deepEqual(await source.read(0, 10, { link }), bytes.subarray(0, 10));
   assert.equal(host.requests.length, 2);
+  assert.ok(time.now() > 0, 'the second request waited');
 });
 
 test('http sources refuse a file that changed while it was open', async () => {
@@ -527,6 +574,9 @@ test('probeHttpResource takes the size from a ranged HEAD, else from a one-byte 
 
 test('probeHttpResource tells a host that content-codes a file even in ranges, and reads that file whole', async () => {
   const headers = values => ({ get: name => values[name] ?? null });
+  // A range read that fails is asked again after a wait; the waits run on a virtual clock.
+  const time = virtualTime();
+  const probe = (url, options) => probeHttpResource(url, { ...options, clock: new ResponseClock({ clock: time.now, after: time.after }) });
   // NCBI's Apache: the HEAD answers (CORS allowed), every range read of the
   // gzip-coded .rds fails as a browser fails it (Chromium: a network error;
   // Firefox and Safari: an empty body), the whole file arrives decoded.
@@ -540,17 +590,18 @@ test('probeHttpResource tells a host that content-codes a file even in ranges, a
     return new Response(decoded, { status: 200 });
   };
   for (const failure of ['network', 'empty']) {
-    const probed = await probeHttpResource('https://ftp.example.org/x.rds', { fetchImpl: coded(failure), checkRange: true });
+    const probed = await probe('https://ftp.example.org/x.rds', { fetchImpl: coded(failure), checkRange: true });
     assert.equal(probed.contentCoded, true, failure);
     assert.equal(probed.rangeSupported, false, failure);
     assert.equal(probed.size, 1000);
   }
+  assert.ok(time.now() > 0, 'a range read that failed was asked again after a wait on the probe\'s clock');
   // Chromium fails even the ranged HEAD of such a file: the whole file still answers.
   const chromium = async (url, init = {}) => {
     if (init.method === 'HEAD' || init.headers?.Range) throw new TypeError('Failed to fetch');
     return new Response(decoded, { status: 200, headers: { 'Content-Length': '1000' } });
   };
-  const fromWhole = await probeHttpResource('https://ftp.example.org/x.rds', { fetchImpl: chromium, checkRange: true });
+  const fromWhole = await probe('https://ftp.example.org/x.rds', { fetchImpl: chromium, checkRange: true });
   assert.equal(fromWhole.contentCoded, true);
   assert.equal(fromWhole.size, 1000, 'the coded length the host states');
   // A host whose ranges work is read in place; without checkRange no range is asked for.
@@ -560,7 +611,7 @@ test('probeHttpResource tells a host that content-codes a file even in ranges, a
     if (init.method === 'HEAD') return { ok: true, status: 206, url, headers: headers({ 'Content-Range': 'bytes 0-999/1000' }) };
     return { ok: true, status: 206, url, headers: headers({ 'Content-Range': 'bytes 0-0/1000' }), arrayBuffer: async () => new ArrayBuffer(1) };
   };
-  const plain = await probeHttpResource('https://example.org/x.rds', { fetchImpl: ranged, checkRange: true });
+  const plain = await probe('https://example.org/x.rds', { fetchImpl: ranged, checkRange: true });
   assert.equal(plain.contentCoded, false);
   assert.equal(plain.rangeSupported, true);
   assert.deepEqual(asked.sort(), ['GET', 'HEAD']);
@@ -569,7 +620,7 @@ test('probeHttpResource tells a host that content-codes a file even in ranges, a
     if (init.method === 'HEAD') return { ok: true, status: 206, url, headers: headers({ 'Content-Range': 'bytes 0-999/1000' }) };
     throw new TypeError('Failed to fetch');
   };
-  const unreadable = await probeHttpResource('https://example.org/x.rds', { fetchImpl: blocked, checkRange: true });
+  const unreadable = await probe('https://example.org/x.rds', { fetchImpl: blocked, checkRange: true });
   assert.equal(unreadable.contentCoded, false);
 });
 
@@ -1076,7 +1127,7 @@ test('requests waiting for a slot are merged with their neighbours across plans 
 });
 
 test('thousands of reads under one signal add one abort listener to it, and an abort still rejects each at once', async () => {
-  const { abortListenerCount, abortWaiterCount } = await import('../assets/js/utils/abort.js');
+  const { getEventListeners } = await import('node:events');
   const bytes = pattern(600_000);
   const source = recordingSource(bytes, POLICY);
   const reader = createByteReader(source);
@@ -1088,8 +1139,7 @@ test('thousands of reads under one signal add one abort listener to it, and an a
   const results = await Promise.all(Array.from({ length: 20_000 }, (_, i) => reader.read((i * 17) % 399_000, 8, { signal: controller.signal })));
   assert.equal(results.length, 20_000);
   assert.equal(added, 1, 'one listener for every read');
-  assert.equal(abortWaiterCount(controller.signal), 0);
-  assert.equal(abortListenerCount(controller.signal), 0);
+  assert.equal(getEventListeners(controller.signal, 'abort').length, 0);
 
   // Held reads under the signal: the abort rejects every one, and their requests stop.
   const release = source.hold();
@@ -1097,7 +1147,7 @@ test('thousands of reads under one signal add one abort listener to it, and an a
   // answered from what they kept.
   const pending = Array.from({ length: 5000 }, (_, i) => reader.read(420_000 + i * 31, 4, { signal: controller.signal }));
   await new Promise(resolve => setImmediate(resolve));
-  assert.equal(abortListenerCount(controller.signal), 1);
+  assert.equal(getEventListeners(controller.signal, 'abort').length, 1);
   controller.abort(new DOMException('stop', 'AbortError'));
   const outcomes = await Promise.allSettled(pending);
   assert.ok(outcomes.every(outcome => outcome.status === 'rejected' && outcome.reason.name === 'AbortError'));
@@ -1107,13 +1157,12 @@ test('thousands of reads under one signal add one abort listener to it, and an a
 });
 
 test('onAbort calls every waiting callback once, in order, and a released one never', async () => {
-  const { onAbort, abortWaiterCount } = await import('../assets/js/utils/abort.js');
+  const { onAbort } = await import('../assets/js/utils/abort.js');
   const controller = new AbortController();
   const calls = [];
   const stops = Array.from({ length: 5 }, (_, i) => onAbort(controller.signal, () => calls.push(i)));
   stops[2]();
   stops[2]();
-  assert.equal(abortWaiterCount(controller.signal), 4);
   controller.abort();
   assert.deepEqual(calls, [0, 1, 3, 4]);
   controller.signal.dispatchEvent(new Event('abort'));
@@ -1308,6 +1357,23 @@ test('the concurrency follows the protocol: six over HTTP/1.1, doubled while it 
   assert.equal(multiplexed.backgroundConcurrency, 99);
   assert.equal(multiplexed.shapingConcurrency, 100);
 
+  // Six at a time over HTTP/1.1 at a round trip shorter than the link's
+  // shortest so far (a machine that was busier when those were measured):
+  // the seventh lands two of the burst's round trips after it began, inside
+  // one and a half of the link's. Held to the burst's own, nothing is proven.
+  const quicker = host();
+  burst(quicker, 20, i => 30 * (1 + Math.floor(i / 6)));
+  assert.equal(quicker.multiplexed, null, 'a queued request at the burst\'s own round trips proves no multiplexing');
+  assert.equal(quicker.backgroundConcurrency, 5);
+
+  // Six at a time over HTTP/1.1, every completion handled late and together
+  // by a busy thread: close together, but later than a host that answers
+  // them at once would have them. Nothing is proven.
+  const busy = host();
+  for (let round = 0; round < 3; round++) burst(busy, 20, () => 80 * 4);
+  assert.equal(busy.multiplexed, null, 'completions handled together by a busy thread prove no multiplexing');
+  assert.equal(busy.backgroundConcurrency, 5);
+
   // Six at a time, a round trip apart, with bytes that transfer at once:
   // the browser's queue. Twice in a row, and the host is HTTP/1.1.
   const queued = host();
@@ -1351,14 +1417,29 @@ test('the concurrency follows the protocol: six over HTTP/1.1, doubled while it 
   h2.noteProtocol('h2');
   assert.equal(h2.multiplexed, true);
   assert.equal(h2.concurrency, 100);
+  // An `http:` address is HTTP/1.1 in every browser (HTTP/2 and 3 only over TLS): six from the start, and no burst
+  // answered at once, as a busy machine can make one look, makes it more. An `https:` one is learnt.
+  const plain = new LinkMeter(remote, { clock: () => clock });
+  plain.watchProtocol('http://127.0.0.1:8000/suo.zarr/');
+  assert.deepEqual([plain.multiplexed, plain.concurrency, plain.backgroundConcurrency, plain.snapshot().protocol], [false, 6, 5, 'http/1.1']);
+  const first = plain.begin();
+  clock += 80;
+  plain.end(first, 100);
+  burst(plain, 20, i => 80 + i);
+  assert.deepEqual([plain.multiplexed, plain.concurrency], [false, 6]);
+  const secure = new LinkMeter(remote, { clock: () => clock });
+  secure.watchProtocol('https://example.org/suo.zarr/')();
+  assert.deepEqual([secure.multiplexed, secure.concurrency], [null, 100]);
 });
 
 test('the byte reader ends each request in the burst it began in, however late its source timed it', async () => {
   const inner = bytesByteSource(new Uint8Array(4096));
   // A source that asks memory first (as `range-cache.js` does) times the
-  // request from when it goes to the host.
+  // request from when it goes to the host, 2 ms later on a virtual clock
+  // the link is timed with.
+  const clock = virtualTime();
   const source = { ...inner, read: async (offset, length, options) => {
-    await new Promise(resolve => setTimeout(resolve, 2));
+    await clock.sleep(2);
     options.onFetch?.();
     return inner.read(offset, length, options);
   } };
@@ -1369,7 +1450,7 @@ test('the byte reader ends each request in the burst it began in, however late i
   const end = reader.link.end.bind(reader.link);
   reader.link.begin = () => { const at = begin(); begun.push(at); return at; };
   reader.link.end = (started, bytes, token) => { ended.push([started, token]); return end(started, bytes, token); };
-  await Promise.all([reader.read(0, 10), reader.read(2048, 10)]);
+  await onClock(clock.now, () => Promise.all([reader.read(0, 10), reader.read(2048, 10)]));
   assert.ok(ended.length >= 1);
   for (const [started, token] of ended) {
     assert.ok(begun.includes(token), 'the token begin() gave');

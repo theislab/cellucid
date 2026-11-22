@@ -7,13 +7,13 @@ import {
 } from '../assets/js/app/ui/modules/figure-export/figure-export-contract.js';
 import {
   buildOverlayFidelityWarnings,
-} from '../assets/js/app/ui/modules/figure-export/utils/overlay-fidelity.js';
+} from '../assets/js/app/exports/figure/overlay-fidelity.js';
 import {
   buildRenderModeFidelityWarnings,
-} from '../assets/js/app/ui/modules/figure-export/utils/render-mode.js';
+} from '../assets/js/app/exports/figure/render-mode.js';
 import {
   buildViewerBackgroundFidelityWarnings,
-} from '../assets/js/app/ui/modules/figure-export/utils/viewer-background.js';
+} from '../assets/js/app/exports/figure/viewer-background.js';
 import {
   scalePointDiameterToRaster,
 } from '../assets/js/app/ui/modules/figure-export/utils/point-size.js';

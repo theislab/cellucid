@@ -21,13 +21,15 @@
  * @module app/ui/modules/benchmark/frame-recorder
  */
 
+import { quantileLinear } from '../../../../numerics/order-stats.js';
+
 /** Frames that must sit beyond a percentile before it is reported. */
 export const MIN_TAIL_SAMPLES = 20;
 
 /** Level at which a frame counts as jank, as a multiple of the median. */
 export const JANK_MEDIAN_MULTIPLE = 1.5;
 
-/** The single percentile estimator used by this module. */
+/** The single percentile estimator used by this module: numpy's linear one (`numerics/order-stats.js`). */
 const PERCENTILE_ESTIMATOR = 'linear-interpolation-on-sorted-samples';
 
 function requirePositiveInteger(value, label) {
@@ -55,25 +57,6 @@ export function requiredSamplesForQuantile(quantile) {
     );
   }
   return Math.ceil(MIN_TAIL_SAMPLES / (1 - quantile));
-}
-
-/**
- * Linear-interpolated percentile over an ascending-sorted array.
- *
- * @param {ArrayLike<number>} sorted - Ascending samples.
- * @param {number} count - Number of valid entries.
- * @param {number} quantile - Quantile in (0, 1).
- * @returns {number} Interpolated percentile.
- */
-export function percentileOfSorted(sorted, count, quantile) {
-  requirePositiveInteger(count, 'Percentile sample count');
-  if (count === 1) return sorted[0];
-  const position = quantile * (count - 1);
-  const lower = Math.floor(position);
-  const upper = Math.ceil(position);
-  if (lower === upper) return sorted[lower];
-  const fraction = position - lower;
-  return sorted[lower] * (1 - fraction) + sorted[upper] * fraction;
 }
 
 /**
@@ -232,7 +215,7 @@ export class FrameRecorder {
       const requiredSamples = requiredSamplesForQuantile(quantile);
       const reported = count >= requiredSamples;
       return {
-        value: reported ? percentileOfSorted(sorted, count, quantile) : null,
+        value: reported ? quantileLinear(sorted, count, quantile) : null,
         support: Object.freeze({ reported, requiredSamples })
       };
     };
@@ -242,7 +225,7 @@ export class FrameRecorder {
 
     // Jank is measured against the median, not the mean: a window with a heavy
     // tail drags its own mean upward and would under-report its own jank.
-    const medianValue = percentileOfSorted(sorted, count, 0.5);
+    const medianValue = quantileLinear(sorted, count, 0.5);
     const jankThreshold = medianValue * JANK_MEDIAN_MULTIPLE;
     let jankFrames = 0;
     for (let i = count - 1; i >= 0; i--) {

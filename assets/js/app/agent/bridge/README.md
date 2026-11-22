@@ -72,9 +72,11 @@ the person sees on their own screen now.
 - While the dataset shown is set to names and summaries only (`../data-scope.js`),
   `runToolCall` refuses a read `data-guard.js` classifies as `cells` (values of cells, a picture)
   or does not classify, and a value summary over groups an agent shaped by naming cells
-  (`SHAPED_INPUTS`), before it runs and again once it ran; `toolResultOf` sends no picture and no
-  single-cell statistic (`SINGLE_CELL_STATISTICS`: a minimum, a maximum, a median), each said
-  after the data. It is not anonymization (`SUMMARIES_ONLY_CAVEAT`).
+  (`SHAPED_INPUTS`; a Compute step's groupings read from its outcome's `labelings` once it ran),
+  before it runs and again once it ran; `toolResultOf` sends no picture and no single-cell
+  statistic (`SINGLE_CELL_STATISTICS`: a minimum, a maximum, a median, and a median absolute
+  deviation and the bounds placed from a median; a table's columns by name, `SINGLE_CELL_COLUMN`),
+  each said after the data. It is not anonymization (`SUMMARIES_ONLY_CAVEAT`).
 - A result's text is cut to `RESULT_TEXT_CHARS` with both counts stated, never silently (the tags
   stay whole);
   pictures travel as image content (image `Blob`s in a result, and strings its result schema

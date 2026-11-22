@@ -376,7 +376,10 @@ test('a result records what it was computed on, and is stale exactly when that c
   assert.deepEqual(await now({ state: fakeState({ kept: [1, 2, 3, 4], pages: [page], mapping: { x: 2 } }) }), ['The data mapping changed since this result.']);
   assert.deepEqual(await now({ options: { n: 2 } }), ['The settings changed since this result.']);
   // The values its genes were read in, as the analysis declares them (none here).
-  assert.deepEqual(await now({ values: { normalize: true, log1p: true } }), ['The expression values changed since this result (no gene values then, normalized · log1p now).']);
+  const fixed = { rule: 'fixed', sum: 10_000, cells: null };
+  assert.deepEqual(await now({ values: { normalize: true, log1p: true, target: fixed } }), ['The expression values changed since this result (no gene values then, normalized · log1p now).']);
+  assert.deepEqual(await now({ values: { normalize: true, log1p: false, target: { rule: 'median', sum: 2471.5, cells: 9 } } }),
+    ['The expression values changed since this result (no gene values then, normalized to the median (2,471.5) now).']);
   assert.deepEqual(await now({ visible: Uint8Array.of(1, 0) }), ['The cells the view shows changed since this result.']);
   assert.deepEqual(await now({ dataset: { ...dataset, id: 'other' } }), ['This result was computed on another dataset.']);
   assert.deepEqual(await now({ pageIds: ['page_1'] }), ['The pages chosen changed since this result (T cells, Rest of T cells then, T cells now).']);

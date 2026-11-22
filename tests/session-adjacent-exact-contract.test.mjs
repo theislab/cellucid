@@ -19,12 +19,8 @@ import {
   encodeCellSet,
 } from '../assets/js/app/session/codecs/cell-set.js';
 import { joinValue, splitValue } from '../assets/js/app/history/value-parts.js';
-import {
-  decodeUvarint,
-  encodeUvarints,
-  uvarintLength,
-  writeUvarint,
-} from '../assets/js/app/session/codecs/varint.js';
+import { decodeUvarint, uvarintLength, writeUvarint } from '../assets/js/app/session/codecs/varint.js';
+import { encodeUvarints } from './helpers/uvarints.mjs';
 import {
   highlightStateMethods,
 } from '../assets/js/app/state/managers/highlight-manager.js';

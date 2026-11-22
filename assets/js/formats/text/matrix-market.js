@@ -30,7 +30,7 @@ const ENTRIES_MODULE = matrixMarketEntriesScript().href;
  * times the message that carries it, and the blocks in flight hold a few
  * megabytes per decode worker.
  */
-export const ENTRY_BLOCK_BYTES = 1 << 20;
+const ENTRY_BLOCK_BYTES = 1 << 20;
 
 /** Parse the header line. */
 export function parseBanner(text) {

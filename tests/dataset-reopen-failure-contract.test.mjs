@@ -12,8 +12,6 @@ import assert from 'node:assert/strict';
 import { cancelled } from '../assets/js/utils/abort.js';
 import { makeHarness, makeIdentity } from './helpers/dataset-controls-harness.mjs';
 
-const moduleUrl = new URL('../assets/js/app/ui/modules/dataset-controls.js', import.meta.url);
-
 async function openControls(t, resizeOpenCells) {
   const identity = makeIdentity('cells', 'Lung atlas', 300);
   const harness = makeHarness([{ sourceType: 'remote', datasets: [identity], error: null }]);
@@ -22,7 +20,8 @@ async function openControls(t, resizeOpenCells) {
     getType: () => type,
     getAnnDataSource: () => ({ reopenCells: async () => ({}) }),
   });
-  const { initDatasetControls } = await import(moduleUrl);
+  // Imported once the harness has made the page the module reads.
+  const { initDatasetControls } = await import('../assets/js/app/ui/modules/dataset-controls.js');
   const controls = initDatasetControls({
     dom: harness.dom,
     datasetCard: harness.card,
@@ -49,8 +48,9 @@ test('a read again that fails is said once, and the cells open before stay', asy
   assert.deepEqual(answer, { shown: false, inPlace: false, failure: said[0]?.message });
   assert.equal(said.length, 1);
   assert.equal(said[0].isError, true);
-  assert.match(said[0].message, /^"Lung atlas" could not be read again with these cells.* The cells open before are still open\.$/);
-  assert.ok(said[0].details !== undefined, 'the raw error is under Details');
+  // It names the dataset; the raw error is under Details.
+  assert.ok(said[0].message.startsWith('"Lung atlas" '), said[0].message);
+  assert.equal(said[0].details, failure.message);
 });
 
 test('a read again that is cancelled says nothing', async t => {

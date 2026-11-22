@@ -26,6 +26,7 @@
 
 import { DEFLATE_LEVEL, v2Codecs } from '../../../formats/zarr/writer.js';
 import { itemSizeOf } from '../../../formats/zarr/format-v2.js';
+import { PREFIX_COUNTS_KEY } from '../reserved-names.js';
 
 /** Values of a chunk of an expression matrix's entries (cellucid-python `SLICED_CHUNK_ELEMENTS`). */
 export const GENE_ENTRY_CHUNK = 2 ** 14;
@@ -35,7 +36,7 @@ export const CELL_CHUNK = 2 ** 16;
 export const WHOLE_CHUNK = 2 ** 18;
 
 /** The roles an array is written with (`element-writer.js`). */
-export const ROLES = Object.freeze(['gene-entries', 'cell', 'cell-rows', 'whole', 'gene-strips', 'columns']);
+const ROLES = Object.freeze(['gene-entries', 'cell', 'cell-rows', 'whole', 'gene-strips', 'columns']);
 
 /** Chunks along the first dimension of `length` rows, `target` values a chunk, rows of `rowValues` values. */
 function rowsPerChunk(length, rowValues, target) {
@@ -104,7 +105,7 @@ export function roleOf(relative, rank, expressionMatrix) {
   // A categorical's labels are read whole, its codes one per cell.
   if (parts[0] === 'obs' && name === 'categories' && parts.length > 2) return { role: 'whole', expression: false };
   if (parts[0] === 'obs' || parts[0] === 'obsmap') return { role: 'cell', expression: false };
-  if (parts[0] === 'varm' && name === 'cellucid_prefix_counts') return { role: 'columns', expression: false };
+  if (parts[0] === 'varm' && name === PREFIX_COUNTS_KEY) return { role: 'columns', expression: false };
   if (parts[0] === 'obsm') return { role: rank >= 2 ? 'cell-rows' : 'cell', expression: false };
   if (parts[0] === 'uns' && parts[1] === 'cellucid' && parts[2] === 'outlierQuantiles' && parts[3] === 'fields') {
     return { role: 'cell', expression: false };

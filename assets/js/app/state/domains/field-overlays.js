@@ -55,6 +55,7 @@ import { openColumn, originalColumn } from './cell-positions.js';
 import { sameValue } from './same-value.js';
 import { captureFieldColors } from './colors.js';
 import { captureFieldFilter } from './filters.js';
+import { compareRefs, refId } from './fields.js';
 import { inEachView, viewIdsOf } from './view-list.js';
 import { computeAllLayoutCentroids } from '../../registries/user-defined-fields/centroids.js';
 import { requireCategoryCodes } from '../../registries/user-defined-fields.js';
@@ -62,11 +63,13 @@ import { RenameRegistry } from '../../registries/rename-registry.js';
 import { DeleteRegistry } from '../../registries/delete-registry.js';
 import { OverlapStrategy } from '../../utils/field-constants.js';
 import { StateValidator } from '../../utils/state-validator.js';
+import { validateFieldKey } from '../../../data/field-key.js';
 import { categoricalStorageForCodes, isCategoricalCodes } from '../../../data/categorical-storage-contract.js';
 import { checkCategoryState, withCategoryChanges } from '../../utils/category-state.js';
 import { getFieldRegistry } from '../../utils/field-registry.js';
 import { intersectionKey, parseIntersectionKey } from '../../utils/page-membership.js';
 import { HEX_COLOR, hexOfRgb01, rgb01OfHex } from '../../../utils/hex-color.js';
+import { tookVisibleCells, visibleCellsFound } from '../../actions/definitions/params.js';
 
 /**
  * The value with its generated parts left out of a comparison
@@ -76,6 +79,99 @@ import { HEX_COLOR, hexOfRgb01, rgb01OfHex } from '../../../utils/hex-color.js';
  */
 export function canonicalFieldOverlays(value) {
   return { ...value, userFields: value.userFields.map((item, index) => ({ ...item, id: `user_${index + 1}`, createdAt: null })) };
+}
+
+/**
+ * The field a value names by the name it shows it under (`source` `obs` or
+ * `var`): a user field of that name not deleted (`{source, user}`), else
+ * the dataset's field shown under it, by its own key (`{source, key}`: a
+ * rename's original key, or the name itself), as `fields.js` names fields.
+ *
+ * @param {{userFields: any[], renamedFields: any[]}} value
+ * @param {'obs'|'var'} source
+ * @param {string} name
+ * @returns {{source: string, user: string}|{source: string, key: string}}
+ */
+function fieldNamedIn(value, source, name) {
+  const user = value.userFields.find(item => item.source === source && item.key === name && item.deleted !== true);
+  if (user !== undefined) return { source, user: user.id };
+  const renamed = value.renamedFields.find(entry => entry.source === source && entry.name === name);
+  return { source, key: renamed?.key ?? name };
+}
+
+/**
+ * Which part of the value a step read (`partRead`, `app/history/parts.js`):
+ * the fields its cells and values are read through, `{fields: [ref, …]}`
+ * in reference order (`fields.js`):
+ *
+ * - each column of the cells its parameters, or the settings it runs on,
+ *   name (`of.arrays`, by the name the step found it shown under,
+ *   `fieldNamedIn`): an analysis's grouping, a computation's categories, a
+ *   highlight's or a filter's field;
+ * - for a step that took the cells the view in focus shows, each field and
+ *   gene a filter of that view hides cells by (`params.js`
+ *   `visibleCellsFound`).
+ *
+ * What the names are (a field's, a category's) is the step's name context,
+ * never what it read: renaming a field or a category, its colors and the
+ * labels a field was made with leave it up to date. Undefined (the whole
+ * value) for a step that found no value of the domain.
+ *
+ * @param {{found: (domain: string) => any, arrays: Array<{slot: string, key: string}>}} of
+ * @returns {{fields: Array<{source: string, key?: string, user?: string}>}|undefined}
+ */
+function fieldOverlaysPartRead(of) {
+  const names = of.found('field-overlays');
+  if (!Array.isArray(names?.userFields) || !Array.isArray(names.renamedFields)) return undefined;
+  const fields = new Map();
+  const add = ref => fields.set(refId(ref), ref);
+  for (const array of of.arrays) if (array.slot === 'obs') add(fieldNamedIn(names, 'obs', array.key));
+  if (tookVisibleCells(of.found)) for (const ref of visibleCellsFound(of.found).fields) add(ref);
+  return { fields: [...fields.values()].sort(compareRefs) };
+}
+
+/**
+ * That part of a value: for each field, what decides the cells and values a
+ * step reads through it. A field of the dataset: whether it is deleted (and
+ * for good); its values are the file's. A user field: whether it is there,
+ * deleted or deleted for good, its kind, and its values (a categorical
+ * field's codes, a continuous field's values, or the field a copy reads its
+ * values from); null once it is gone. Names, colors and the labels it was
+ * made with are left out.
+ *
+ * @param {any} value
+ * @param {{fields: Array<{source: string, key?: string, user?: string}>}} which
+ */
+function fieldOverlaysPart(value, which) {
+  if (!Array.isArray(value?.userFields) || !Array.isArray(value.deletedFields)) return undefined;
+  return which.fields.map(ref => fieldPart(value, ref, new Set()));
+}
+
+/**
+ * What decides the values of one field of a value (`fieldOverlaysPart`). A
+ * continuous copy of a column of the cells reads its values from the field
+ * it names (`sourceField.sourceKey`, found by that name as the copy finds
+ * it when it is read), so that field's part is the copy's; a copy of a gene
+ * reads the gene's values, which the data mapping and the expression values
+ * decide (a filter on it follows those, `params.js` `visibleCellsFollow`).
+ */
+function fieldPart(value, ref, seen) {
+  if (ref.user === undefined) {
+    const deleted = value.deletedFields.filter(entry => entry.source === ref.source && entry.key === ref.key);
+    return { deleted: deleted.length === 0 ? null : deleted.map(entry => entry.purged === true) };
+  }
+  const item = value.userFields.find(each => each.id === ref.user && each.source === ref.source);
+  if (item === undefined || seen.has(item.id)) return null;
+  seen.add(item.id);
+  const copied = item.kind === 'continuous' && item.values === undefined ? item.sourceField ?? null : null;
+  const source = copied?.kind === 'continuous-obs' && typeof copied.sourceKey === 'string'
+    ? fieldPart(value, fieldNamedIn(value, 'obs', copied.sourceKey), seen)
+    : null;
+  return {
+    kind: item.kind, deleted: item.deleted, purged: item.purged,
+    values: item.codes ?? item.values ?? null,
+    copyOf: copied === null ? null : { field: copied, values: source },
+  };
 }
 
 /** One user field as a value holds it. */
@@ -212,7 +308,7 @@ function requireUserFieldItem(item, index) {
   if (typeof item.id !== 'string' || item.id.length === 0) throw new TypeError(`${context} needs its id.`);
   if (!FIELD_SOURCES.includes(item.source)) throw new TypeError(`${context} ("${item.id}") must be of obs or var.`);
   if (!USER_FIELD_KINDS.includes(item.kind)) throw new TypeError(`${context} ("${item.id}") must be a category or a continuous field.`);
-  StateValidator.validateFieldKey(item.key);
+  validateFieldKey(item.key);
   if (typeof item.deleted !== 'boolean' || typeof item.purged !== 'boolean') {
     throw new TypeError(`User field "${item.key}" to restore must say whether it is deleted and purged.`);
   }
@@ -502,6 +598,9 @@ export function createFieldOverlaysDomain({ state, viewer, refreshUi }) {
     capture: () => captureFieldOverlays(state),
     restore,
     canonical: canonicalFieldOverlays,
+    // A step is compared by what decides the cells it read through fields, never by their names.
+    partRead: fieldOverlaysPartRead,
+    part: fieldOverlaysPart,
     describe(a, b) {
       const lines = [];
       const renamedA = new Map(a.renamedFields.map(entry => [`${entry.source}:${entry.key}`, entry.name]));

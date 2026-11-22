@@ -6,6 +6,14 @@
  * under the connector's result limit), and `history.step` (one step in
  * full). Pure: it reads the live trackers (`tree.js`), never changes them.
  *
+ * **Said for its reader.** An agent while the dataset is set to names and
+ * summaries only reads the history through `trackerAsSent`: every step as
+ * the data guard lets it out (`agent/bridge/data-guard.js` `stepAsSent`:
+ * its label said again from its outcome without a number that is one
+ * cell's own value or a median target). A step's label is said for a
+ * person once, when it is recorded, and every history text is built from
+ * it, so each read for such a reader is built from that tracker instead.
+ *
  * @module app/history/describe
  */
 
@@ -15,8 +23,60 @@ import { staleReasons } from './provenance.js';
 import { parameterFacts } from './exports/step-text.js';
 
 import { HISTORY_PAGE_STEPS as DEFAULT_PAGE_STEPS } from '../actions/definitions/history.js';
+import { stepAsSent } from '../agent/bridge/data-guard.js';
 
 const idName = record => ({ id: record.id, name: record.name });
+
+/**
+ * A step as an agent under names and summaries only reads it (`stepAsSent`):
+ * the step itself when its action is not in `catalog` or its outcome holds
+ * nothing withheld.
+ *
+ * @template {{type: string|null, label: string, params: object|null, outcome: object|null}} Step
+ * @param {Step} step
+ * @param {{has: (type: string) => boolean, get: (type: string) => object}} catalog
+ * @returns {Step}
+ */
+export function stepOfReader(step, catalog) {
+  return step.type !== null && catalog.has(step.type) ? stepAsSent(catalog.get(step.type), step) : step;
+}
+
+/**
+ * A tracker as an agent under names and summaries only reads it: each step
+ * as `stepOfReader` says it, its branches, groups and notes shared; the
+ * tracker itself when no step holds anything withheld. A live tracker (its
+ * steps a Map, `tree.js`) or a record (an array, `trackerRecord`), the same
+ * form back.
+ *
+ * @template {{steps: Map<string, object>|object[]}} Tracker
+ * @param {Tracker} tracker
+ * @param {{has: (type: string) => boolean, get: (type: string) => object}} catalog
+ * @returns {Tracker}
+ */
+export function trackerAsSent(tracker, catalog) {
+  const listed = tracker.steps instanceof Map ? [...tracker.steps.values()] : tracker.steps;
+  const sent = listed.map(step => stepOfReader(step, catalog));
+  if (sent.every((step, index) => step === listed[index])) return tracker;
+  return { ...tracker, steps: tracker.steps instanceof Map ? new Map(sent.map(step => [step.id, step])) : sent };
+}
+
+/**
+ * A replay's report as an agent under names and summaries only reads it:
+ * each entry's label, the label of the step it replayed (`sourceStep`, by
+ * its id), as `stepOfReader` says it.
+ *
+ * @param {Array<{source: string, label: string}>} report
+ * @param {(id: string) => object|null|undefined} sourceStep
+ * @param {{has: (type: string) => boolean, get: (type: string) => object}} catalog
+ */
+export function reportAsSent(report, sourceStep, catalog) {
+  return report.map(entry => {
+    const step = sourceStep(entry.source);
+    if (step === null || step === undefined) return entry;
+    const { label } = stepOfReader({ ...step, label: entry.label }, catalog);
+    return label === entry.label ? entry : { ...entry, label };
+  });
+}
 
 /** Who acted, as reads give it (snake_case keys as every result). */
 function byResult(by) {

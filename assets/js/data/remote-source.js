@@ -41,7 +41,6 @@ import { abortReason, isCancellation, cancel, cancelled, throwIfAborted, require
  * @typedef {import('./data-source.js').DatasetMetadata} DatasetMetadata
  */
 
-
 function requireExactText(value, label, { allowWhitespace = false } = {}) {
   if (
     typeof value !== 'string' ||
@@ -831,10 +830,6 @@ export class RemoteDataSource {
    */
   getAnnDataSource() {
     return this._annData?.source ?? null;
-  }
-
-  requiresManualReconnect() {
-    return !this._connected;
   }
 
   refresh() {

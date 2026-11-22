@@ -11,6 +11,8 @@
  * @module utils/format-units
  */
 
+import { log10 } from '../numerics/det-math.js';
+
 const BYTE_UNITS = Object.freeze(['B', 'KB', 'MB', 'GB', 'TB', 'PB']);
 
 /**
@@ -321,7 +323,7 @@ export function formatBound(value) {
  */
 export function tickFigures(largest, step) {
   if (!(Math.abs(step) > 0) || !Number.isFinite(step) || !Number.isFinite(largest) || largest === 0) return 3;
-  const needed = Math.floor(Math.log10(Math.abs(largest))) - Math.floor(Math.log10(Math.abs(step))) + 1;
+  const needed = Math.floor(log10(Math.abs(largest))) - Math.floor(log10(Math.abs(step))) + 1;
   return Math.min(17, Math.max(3, needed));
 }
 
@@ -374,4 +376,80 @@ export function parseDecimalText(text) {
   const value = String(text).trim().replace(/\s*%$/, '');
   if (!/^[+-]?(\d+([.,]\d*)?|[.,]\d+)([eE][+-]?\d+)?$/.test(value)) return NaN;
   return Number(value.replace(',', '.'));
+}
+
+// ---------------------------------------------------------------------------
+// When
+// ---------------------------------------------------------------------------
+
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
+
+/**
+ * How long ago `at` was, short for a row ("now", "4 min", "2 h", "3 d", then
+ * the date) and long for a screen reader and a tooltip.
+ *
+ * @param {number} at - Milliseconds since the epoch
+ * @param {number} now
+ * @param {string} [locale]
+ * @returns {{short: string, long: string}}
+ */
+export function formatAgo(at, now, locale = undefined) {
+  if (at === null || at === undefined) return { short: '', long: 'at a time not kept' };
+  const elapsed = Math.max(0, now - at);
+  if (elapsed < 45_000) return { short: 'now', long: 'just now' };
+  if (elapsed < HOUR) {
+    const n = Math.max(1, Math.round(elapsed / MINUTE));
+    return { short: `${n} min`, long: `${n} ${countNoun(n, 'minute')} ago` };
+  }
+  if (elapsed < DAY) {
+    const n = Math.round(elapsed / HOUR);
+    return { short: `${n} h`, long: `${n} ${countNoun(n, 'hour')} ago` };
+  }
+  if (elapsed < 7 * DAY) {
+    const n = Math.round(elapsed / DAY);
+    return { short: `${n} d`, long: `${n} ${countNoun(n, 'day')} ago` };
+  }
+  const date = new Date(at);
+  return {
+    short: formatterOf(locale, 'day').format(date),
+    long: `on ${formatterOf(locale, 'longDate').format(date)}`,
+  };
+}
+
+/**
+ * When a step was taken, as short as is clear: the time today, the day and
+ * time this year, the date before.
+ *
+ * @param {number} at
+ * @param {number} now
+ * @param {string} [locale]
+ */
+export function formatStepTime(at, now, locale = undefined) {
+  if (at === null || at === undefined) return 'Time not kept';
+  const date = new Date(at);
+  const today = new Date(now);
+  const time = formatterOf(locale, 'time').format(date);
+  if (date.toDateString() === today.toDateString()) return time;
+  if (date.getFullYear() === today.getFullYear()) return `${formatterOf(locale, 'day').format(date)}, ${time}`;
+  return formatterOf(locale, 'date').format(date);
+}
+
+const FORMATS = Object.freeze({
+  time: { hour: '2-digit', minute: '2-digit' },
+  day: { day: 'numeric', month: 'short' },
+  date: { day: 'numeric', month: 'short', year: 'numeric' },
+  longDate: { day: 'numeric', month: 'long', year: 'numeric' },
+});
+/** One `Intl.DateTimeFormat` per locale and format: making one per row is what costs. */
+const FORMATTERS = new Map();
+function formatterOf(locale, name) {
+  const key = `${locale ?? ''}|${name}`;
+  let formatter = FORMATTERS.get(key);
+  if (formatter === undefined) {
+    formatter = new Intl.DateTimeFormat(locale, FORMATS[name]);
+    FORMATTERS.set(key, formatter);
+  }
+  return formatter;
 }

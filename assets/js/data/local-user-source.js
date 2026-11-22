@@ -307,16 +307,6 @@ export class LocalUserDirDataSource {
 
   /** A chosen file is immutable once read: there is nothing to refresh. */
   async refresh() {}
-
-  /**
-   * Local files cannot be reopened from saved state by the source: the
-   * person chooses them again, or, where the browser kept a handle of one,
-   * reopens it with a click (`app/library/local-file-handles.js`).
-   * @returns {boolean}
-   */
-  requiresManualReconnect() {
-    return true;
-  }
 }
 
 /**

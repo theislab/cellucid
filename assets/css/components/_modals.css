@@ -303,7 +303,9 @@
    ========================================================================= */
 
 .analysis-modal-options {
-  width: 230px;
+  /* The column's width, which a drag of its splitter and a remembered size set (`modal.js`). */
+  --analysis-modal-options-width: 230px;
+  width: var(--analysis-modal-options-width);
   min-width: 200px;
   max-width: 400px;
   display: flex;
@@ -326,6 +328,59 @@
   color: var(--color-text-secondary);
   border-bottom: var(--border-width-1) solid var(--color-border-light);
   background: var(--color-surface-tertiary);
+}
+
+/* A pane with nothing in it is not offered (`modal.js` `offerPanes`, named on the content as data-<pane>="none"), so
+   the view reserves no empty area. With no options, the options pane is no column beside the plot: it stands above
+   the plot as the Export row alone, and the plot takes the view's width. With neither summary statistics nor a
+   statistical analysis there is no footer; with one of the two, it takes the footer's width. A splitter goes with
+   the panes it splits. */
+.analysis-modal-content[data-options="none"] .analysis-modal-body {
+  flex-direction: column;
+}
+
+.analysis-modal-content[data-options="none"] .analysis-modal-options {
+  order: -1;
+  width: auto;
+  min-width: 0;
+  max-width: none;
+  flex: 0 0 auto;
+  overflow: visible;
+  border-left: none;
+  border-top: none;
+  border-bottom: var(--border-width-1) solid var(--color-border-light);
+}
+
+.analysis-modal-content[data-options="none"] .analysis-options-title {
+  align-items: flex-end;
+  border-bottom: none;
+}
+
+.analysis-modal-content[data-options="none"] .analysis-options-export-row {
+  width: auto;
+}
+
+.analysis-modal-content[data-options="none"] .analysis-options-title-text,
+.analysis-modal-content[data-options="none"] .analysis-options-content,
+.analysis-modal-content[data-options="none"] .analysis-modal-resizer-vertical,
+.analysis-modal-content[data-options="none"] > .analysis-modal-resizer-intersection,
+.analysis-modal-content[data-stats="none"] .analysis-modal-stats-panel,
+.analysis-modal-content[data-annotations="none"] .analysis-modal-annotations-panel,
+.analysis-modal-content:is([data-stats="none"], [data-annotations="none"]) .analysis-modal-footer-area > .analysis-modal-resizer,
+.analysis-modal-content[data-stats="none"][data-annotations="none"] .analysis-modal-footer-area,
+.analysis-modal-content[data-stats="none"][data-annotations="none"] > .analysis-modal-resizer-horizontal,
+.analysis-modal-content[data-stats="none"][data-annotations="none"] > .analysis-modal-resizer-intersection {
+  display: none;
+}
+
+/* The pane left alone in the footer takes its width, whatever split a drag or a remembered size gave it. */
+.analysis-modal-content[data-annotations="none"] .analysis-modal-stats-panel {
+  flex: 1 1 auto !important;
+  width: auto !important;
+}
+
+.analysis-modal-content[data-stats="none"] .analysis-modal-annotations-panel {
+  border-left: none;
 }
 
 .analysis-options-title-text {
@@ -371,7 +426,9 @@
   /* Flex container for horizontal layout - stats | resizer | annotations */
   display: flex;
   flex-direction: row;
-  height: 200px;
+  /* The footer's height, which a drag of its splitter and a remembered size set (`modal.js`). */
+  --analysis-modal-footer-height: 200px;
+  height: var(--analysis-modal-footer-height);
   min-height: 200px;
   max-height: 50%;
   flex-shrink: 0;

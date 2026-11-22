@@ -22,7 +22,7 @@ import {
 import {
   validateDataMapping,
 } from '../assets/js/data/data-mapping.js';
-import { cellOrderDigest } from '../assets/js/data/cell-order-digest.js';
+import { cellOrderDigest, cellOrderNameDigest } from '../assets/js/data/cell-order-digest.js';
 
 import {
   CELL_COUNT,
@@ -36,6 +36,7 @@ import {
   anndataEmbeddings,
   anndataMapping,
   positionsForCellOrder,
+  cellName,
   makeDatasetState,
   makeDataSourceManager,
   makeSerializer,
@@ -817,10 +818,65 @@ test('the cells are told by an embedding the file stores: a computed one shown i
   const besides = shows('X_umap_3d');
   besides.adoptComputedArrays({ obsm: ['X_pca'], obsp: ['connectivities'] });
   assert.deepEqual((await fingerprintOf(besides)).cellOrder.embedding, { key: 'X_umap_3d', columns: [0, 1, 2] });
-  // Nothing stored is enabled: there is nothing to tell the cells by.
+  // Nothing stored is enabled: the cells are told by their obs names.
   const none = shows('X_pca:3,1');
   none.adoptComputedArrays({ obsm: ['X_pca', 'X_umap', 'X_umap_3d'], obsp: [] });
-  await assert.rejects(fingerprintOf(none), /needs one the file stores to tell its cells by/);
+  assert.deepEqual((await fingerprintOf(none)).cellOrder, { embedding: null, dimension: null, digest: cellOrderNameDigest(IDENTITY_ORDER.map(cellName)) });
+});
+
+/** A dataset shown with no embedding: its data mapping enables none, and the live view shows no layout. */
+const shownWithout = (options = {}) => makeDatasetState({
+  cellOrder: IDENTITY_ORDER, pages: emptyPages(), kind: 'anndata', liveLayoutKey: null,
+  mapping: anndataMapping({ embeddings: anndataEmbeddings([]) }), ...options,
+});
+
+test('a dataset shown with no embedding is told by its cells\' obs names: saved, restored, and refused when its names moved', async () => {
+  const state = shownWithout();
+  const fingerprint = await fingerprintOf(state);
+  assert.deepEqual(fingerprint.cellOrder, { embedding: null, dimension: null, digest: cellOrderNameDigest(IDENTITY_ORDER.map(cellName)) });
+  assert.deepEqual(state.dimensionLog, [['getCellOrderDigest', null]], 'the names are digested, and no layout is loaded');
+  assert.equal(Object.isFrozen(fingerprint.cellOrder), true);
+  assert.strictEqual(assertDatasetFingerprint(fingerprint, 'Fingerprint'), fingerprint);
+  assert.equal(datasetFingerprintMatches(fingerprint, await fingerprintOf(shownWithout())), true);
+
+  // Saved on the empty view, restored on it: the selection marks the same cells.
+  const { bundle } = await captureSelectionBundle({ kind: 'anndata', liveLayoutKey: null, mapping: anndataMapping({ embeddings: anndataEmbeddings([]) }) });
+  assert.deepEqual((await readManifest(bundle)).datasetFingerprint.cellOrder, fingerprint.cellOrder);
+  const same = shownWithout();
+  await withNotificationHarness(async () => {
+    await makeSerializer(same).restoreFromBlob(bundle);
+  });
+  assert.deepEqual(restoredSelection(same), [SELECTED_ROWS]);
+
+  // The same file shown with its embedding now: the mapping is put back and the names still tell the cells.
+  const drawn = makeDatasetState({ cellOrder: IDENTITY_ORDER, pages: emptyPages(), kind: 'anndata', liveLayoutKey: 'X_umap' });
+  await withNotificationHarness(async () => {
+    await makeSerializer(drawn).restoreFromBlob(bundle);
+  });
+  assert.deepEqual(restoredSelection(drawn), [SELECTED_ROWS]);
+  assert.deepEqual(drawn.dimensionLog, [['getCellOrderDigest', null]], 'the digest the session names is the one asked, over the names');
+
+  // Another cell at an original position, or other names: the names are what the refusal says differ.
+  const namesMessage = /^This dataset is not the one this session was saved on\. .* the cell names differ from the ones the session was saved against, .* Either the cells are listed in a different order, or they were renamed\. The session was not opened\./;
+  const permuted = shownWithout({ cellOrder: [1, 0, 2, 3, 4, 5] });
+  assert.match(await refusal(permuted, bundle), namesMessage);
+  assert.deepEqual(restoredSelection(permuted), []);
+  const renamed = shownWithout({ names: cellId => `barcode-${cellId}` });
+  assert.match(await refusal(renamed, bundle), namesMessage);
+
+  // A session told by an embedding is checked on that embedding, never on the names.
+  const { bundle: onEmbedding } = await captureSelectionBundle({ kind: 'anndata', liveLayoutKey: 'X_umap' });
+  const embeddingRefusal = await refusal(makeDatasetState({ cellOrder: [1, 0, 2, 3, 4, 5], pages: emptyPages(), kind: 'anndata', liveLayoutKey: 'X_umap' }), onEmbedding);
+  assert.match(embeddingRefusal, /the cell coordinates differ/);
+});
+
+test('a cell order names an embedding with its dimension, or neither', async () => {
+  const fingerprint = await fingerprintOf(shownWithout());
+  const withOrder = cellOrder => ({ ...fingerprint, cellOrder: { ...fingerprint.cellOrder, ...cellOrder } });
+  assert.throws(() => assertDatasetFingerprint(withOrder({ dimension: 2 }), 'Fingerprint'), /Fingerprint cellOrder names an embedding and its dimension, or neither/);
+  assert.throws(() => assertDatasetFingerprint(withOrder({ embedding: { key: 'X_umap', columns: [0, 1] } }), 'Fingerprint'), /names an embedding and its dimension, or neither/);
+  assert.throws(() => assertDatasetFingerprint(withOrder({ embedding: { key: 'X_umap', columns: [0, 1] }, dimension: 3 }), 'Fingerprint'), /exactly 3 columns/);
+  assert.equal(assertDatasetFingerprint(withOrder({ embedding: { key: 'X_umap', columns: [0, 1] }, dimension: 2 }), 'Fingerprint').cellOrder.dimension, 2);
 });
 
 test('a key the session\'s own computed elements carry is not asked of the dataset it is opened on', async () => {
@@ -870,6 +926,44 @@ test('a key the session\'s own computed elements carry is not asked of the datas
   assert.match(await verifySessionFingerprint(partly.ctx, saved, { computed: { results: [computed.results[1]] } }), /^This session shows obsm\['X_pca'\]/);
   const withoutGraph = opened();
   assert.match(await verifySessionFingerprint(withoutGraph.ctx, saved, { computed: { results: [computed.results[0]] } }), /obsp\['connectivities'\] as its neighbor graph, which this dataset does not have/);
+});
+
+test('what a session carries is found by the name the page gives it: a modality\'s own latent space, and highly variable genes on the gene axis the mapping reads', async () => {
+  // Saved on a MuData's rna, with a latent space and a gene selection Compute made there.
+  const mapping = overrides => anndataMapping({ modality: 'rna', latent: 'rna:X_pca', highlyVariable: 'highly_variable', ...overrides });
+  const saved = await fingerprintOf(makeDatasetState({ cellOrder: IDENTITY_ORDER, pages: emptyPages(), kind: 'anndata', liveLayoutKey: 'X_umap', mapping: mapping() }));
+  const opened = () => {
+    const state = makeDatasetState({ cellOrder: IDENTITY_ORDER, pages: emptyPages(), kind: 'anndata', mapping: mapping({ latent: null, highlyVariable: null }) });
+    const asked = [];
+    state.describeMappingChoiceRefusal = (group, value) => {
+      asked.push([group, value]);
+      return value === null ? null : 'this dataset does not have';
+    };
+    return { asked, verify: computed => verifySessionFingerprint({ dataSourceManager: makeDataSourceManager(), state }, saved, { computed }) };
+  };
+  const carrying = (...elements) => ({ results: [{ elements }] });
+  const latent = { slot: 'obsm', key: 'X_pca', modality: 'rna' };
+  const genes = { slot: 'var', key: 'highly_variable', modality: 'rna' };
+
+  // Both carried, each by its own name in its modality: nothing is asked of the dataset.
+  const both = opened();
+  assert.equal(await both.verify(carrying(latent, genes)), null);
+  assert.deepEqual(both.asked.filter(([, value]) => value !== null), []);
+  // The latent space under its own key with no modality is not rna's.
+  const otherLatent = opened();
+  assert.match(await otherLatent.verify(carrying({ ...latent, modality: null }, genes)), /^This session uses .* as its latent space, which this dataset does not have\./);
+  // A gene column of raw's axis, or of another modality, is not the one the mapping (X of rna) names.
+  for (const elsewhere of [{ ...genes, slot: 'raw.var' }, { ...genes, modality: 'adt' }, { ...genes, modality: null }]) {
+    const other = opened();
+    assert.match(await other.verify(carrying(latent, elsewhere)), /as its highly variable genes, which this dataset does not have\./, JSON.stringify(elsewhere));
+  }
+  // A mapping that reads raw.X names its genes on raw's axis.
+  const rawSaved = { ...saved, dataMapping: mapping({ expression: 'raw' }) };
+  const rawState = makeDatasetState({ cellOrder: IDENTITY_ORDER, pages: emptyPages(), kind: 'anndata', mapping: mapping({ expression: 'raw', latent: null, highlyVariable: null }) });
+  rawState.describeMappingChoiceRefusal = (group, value) => (value === null ? null : 'this dataset does not have');
+  const rawVerify = computed => verifySessionFingerprint({ dataSourceManager: makeDataSourceManager(), state: rawState }, rawSaved, { computed });
+  assert.equal(await rawVerify(carrying(latent, { ...genes, slot: 'raw.var' })), null);
+  assert.match(await rawVerify(carrying(latent, genes)), /as its highly variable genes, which this dataset does not have\./);
 });
 
 test('an AnnData session is verified on the obsm columns it names', async () => {
@@ -990,7 +1084,7 @@ test('a fingerprint record must be exact and its data mapping canonical', async 
     record => {
       record.dataMapping.embeddings.defaults = { '1d': null, '2d': null, '3d': null };
     },
-    /at least one default/,
+    /must name a default/,
   );
   rejects(
     record => {

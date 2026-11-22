@@ -13,7 +13,7 @@
  * @module analysis/ui/components/control-accessibility
  */
 
-import { createDomId } from '../../../ui/components/dom-id.js';
+import { createDomId } from '../../../utils/dom-id.js';
 
 /** Selector for elements that can be the target of a `<label for>`. */
 const LABELLABLE = 'input, select, textarea, meter, output, progress';
@@ -24,7 +24,7 @@ const LABELLABLE = 'input, select, textarea, meter, output, progress';
  * Every analysis UI instance owns one scope, so the sidebar copy and each
  * floating copy of the same analysis mode generate distinct element ids.
  *
- * Minted by the page's one id generator (`ui/components/dom-id.js`), so the
+ * Minted by the page's one id generator (`app/utils/dom-id.js`), so the
  * ids made from it hold its separator and are known as this page's own
  * (`isGeneratedDomId`): nothing saved or walked names them.
  *

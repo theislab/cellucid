@@ -11,10 +11,10 @@
  * @module ui/modules/state/recently-deleted
  */
 
-import { authorOf, formatAgo } from './model.js';
+import { authorOf } from './model.js';
 import { wireAppDialog } from '../../components/app-dialog.js';
 import { ICONS, createButton, createIconButton } from '../../components/controls.js';
-import { formatCountOf } from '../../../../utils/format-units.js';
+import { formatCountOf, formatAgo } from '../../../../utils/format-units.js';
 
 /**
  * The entries Recently deleted lists: every unpurged journal entry of every

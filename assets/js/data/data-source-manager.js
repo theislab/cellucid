@@ -127,8 +127,6 @@ export class DataSourceManager {
 
     this._onDatasetChangeCallbacks = createListenerSet('the dataset shown');
 
-    this._onSourcesChangeCallbacks = createListenerSet('the data sources');
-
     /** @type {boolean} */
     this._initialized = false;
 
@@ -170,7 +168,6 @@ export class DataSourceManager {
       );
     }
     this.sources.set(type, source);
-    this._notifySourcesChange();
   }
 
   /**
@@ -188,7 +185,6 @@ export class DataSourceManager {
       );
     }
     this.sources.delete(type);
-    this._notifySourcesChange();
   }
 
   /**
@@ -198,14 +194,6 @@ export class DataSourceManager {
    */
   getSource(type) {
     return this.sources.get(type) || null;
-  }
-
-  /**
-   * Get all registered source types
-   * @returns {string[]}
-   */
-  getSourceTypes() {
-    return Array.from(this.sources.keys());
   }
 
   /**
@@ -382,24 +370,6 @@ export class DataSourceManager {
       sourceGroups: results.length,
     });
     return results;
-  }
-
-  /**
-   * Get datasets from a specific source
-   * @param {string} sourceType - Source type
-   * @returns {Promise<DatasetMetadata[]>}
-   */
-  async getDatasets(sourceType) {
-    const source = this.sources.get(sourceType);
-    if (!source) {
-      throw new DataSourceError(
-        `Unknown source type: ${sourceType}`,
-        DataSourceErrorCode.NOT_FOUND,
-        null,
-        { sourceType }
-      );
-    }
-    return source.listDatasets();
   }
 
   /**
@@ -694,7 +664,6 @@ export class DataSourceManager {
     owner.state = 'published';
     // A listener that fails is reported (`utils/listener-set.js`): the
     // dataset is open whatever one of them does.
-    if (owner.sourceChanged) this._notifySourcesChange();
     this._notifyDatasetChange(publication);
   }
 
@@ -1069,22 +1038,6 @@ export class DataSourceManager {
   }
 
   /**
-   * Get the last recorded load method (for analytics)
-   * @returns {string|null}
-   */
-  getLastLoadMethod() {
-    return this.lastLoadMethod;
-  }
-
-  /**
-   * Check if a dataset is currently loaded
-   * @returns {boolean}
-   */
-  hasActiveDataset() {
-    return this.activeSource !== null && this.activeDatasetId !== null;
-  }
-
-  /**
    * Get state snapshot for serialization
    * @returns {DataSourceState}
    */
@@ -1119,40 +1072,12 @@ export class DataSourceManager {
   }
 
   /**
-   * Add a callback for source registration changes
-   * @param {Function} callback - Callback function
-   */
-  onSourcesChange(callback) {
-    this._onSourcesChangeCallbacks.add(
-      requireListener(callback, 'Sources-change listener')
-    );
-  }
-
-  /**
-   * Remove a sources change callback
-   * @param {Function} callback - Callback to remove
-   */
-  offSourcesChange(callback) {
-    this._onSourcesChangeCallbacks.delete(
-      requireListener(callback, 'Sources-change listener')
-    );
-  }
-
-  /**
    * Notify all dataset change listeners
    * @param {Object} event - Change event data
    * @private
    */
   _notifyDatasetChange(event) {
     this._onDatasetChangeCallbacks.notify(event);
-  }
-
-  /**
-   * Notify all sources change listeners
-   * @private
-   */
-  _notifySourcesChange() {
-    this._onSourcesChangeCallbacks.notify();
   }
 
   /**

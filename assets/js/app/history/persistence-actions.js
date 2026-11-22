@@ -4,7 +4,10 @@
  *
  * - `history.methods`, `history.pseudocode`: a branch (main when left out) in
  *   words (`exports/methods.js`, `exports/pseudocode.js`), the methods with
- *   the dataset's facts and Cellucid's citation.
+ *   the dataset's facts and Cellucid's citation; for an agent while the
+ *   dataset is set to names and summaries only, the methods said of each
+ *   step as the data guard lets it out (`describe.js` `trackerAsSent`; a
+ *   step's pseudocode line names no number it withholds).
  * - `history.saved.list`, `history.saved.delete`: the saved states of this
  *   browser, listed and one removed (`autosave.js` `removeSavedStates`, the
  *   one way they are removed, which resumes an autosave paused for room).
@@ -22,14 +25,15 @@
  */
 
 import { ActionRefused } from '../actions/dispatcher.js';
-import { SAVE_DEFAULTS } from '../session/share-scope.js';
+import { SAVE_DEFAULTS, SHARE_DEFAULTS } from '../session/share-scope.js';
 import { shareScopeOf } from '../actions/definitions/history.js';
 import { HISTORY_SENTENCES, nameKey } from './model.js';
 import { methodsParagraph } from './exports/methods.js';
+import { trackerAsSent } from './describe.js';
 import { historyPseudocode } from './exports/pseudocode.js';
 import { pageVersion } from '../utils/page-version.js';
 import { quoteName } from '../actions/targets/names.js';
-import { HISTORY_WAITS_FOR_DATASET } from '../ui/no-dataset.js';
+import { HISTORY_WAITS_FOR_DATASET } from '../../words/no-dataset.js';
 
 /**
  * Provide the history's persistence actions on `dispatcher`. Returns what
@@ -70,11 +74,11 @@ export function providePersistenceActions({ dispatcher, histories, serializer, d
   const idName = record => ({ id: record.id, name: record.name });
 
   const stops = [
-    dispatcher.provide('history.methods', async params => {
+    dispatcher.provide('history.methods', async (params, { meta }) => {
       const history = shown('history.methods');
       const { record, branch } = branchOf(history, params);
       const text = methodsParagraph({
-        tracker: record, branch: branch.id, dataset: datasetFacts(), version: version(), cellucidCitation: await citation(),
+        tracker: meta?.summariesOnly === true ? trackerAsSent(record, history.catalog) : record, branch: branch.id, dataset: datasetFacts(), version: version(), cellucidCitation: await citation(),
       });
       return { tracker: idName(record), branch: idName(branch), text };
     }),
@@ -111,8 +115,7 @@ export function providePersistenceActions({ dispatcher, histories, serializer, d
     dispatcher.provide('history.share', async (params, { signal }) => {
       const history = shown('history.share');
       const scope = shareScopeOf(params);
-      let trackers = 'active';
-      let branches = 'main-and-shown';
+      let { trackers, branches } = SHARE_DEFAULTS;
       if (params.include !== undefined) {
         trackers = [];
         branches = [];

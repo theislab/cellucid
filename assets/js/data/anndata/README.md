@@ -17,14 +17,14 @@ The step-by-step read path is developer doc 20
 | `uns.js` | What `uns` says to Cellucid: `uns['cellucid']` (checked by the adapter; its outlier quantiles described, the packages' records read only by an apply plan), the launch expression matrix, `uns['title']`, an obs field's colors, `uns['log1p']`. The copy reads it too. |
 | `probe.js` | A store and its elements described from their metadata (`describeAnnDataStore` for a dataset catalog, `probeElement` for the data mapping, `storedValueFacts`, `storedMatrix`). |
 | `cell-maps.js` | A matrix's rows placed on the dataset's cells through a cell map (a modality's, a subsample's kept rows). |
-| `positions.js`, `cell-subset-blocks.js`, `present-categories.js`, `prefix-reads.js` | Positions a caller names, checked; the gene-major blocks of a cell-subset read; coding a categorical by the categories its open cells hold; the prefix a priority-ordered file's opening reads. |
+| `positions.js`, `cell-subset-blocks.js`, `present-categories.js`, `prefix-reads.js` | Positions a caller names, checked; the gene-major blocks of a cell-subset read; coding a categorical by the categories its open cells hold; the prefix a priority-ordered file's opening reads, and its counts as shared work the first gene joins (`startPrefixReads`, `NO_PREFIX_READS`). |
 
 ## Opening
 
 | Module | Owns |
 | --- | --- |
 | `open.js` | `openDatasetStore()`: the one entry from a source to a store root, whatever the file arrived as (view, transcoder, older layout). |
-| `views/` | Layout views by input-format id (`views/index.js`): `loom.js`, `tenx-h5.js`, `tenx-outs.js`, `mudata.js`, `modalities.js` (several feature spaces on the same cells), `h5seurat.js` and `refusal.js` (recognized, refused with what to do), `view-nodes.js` (the node wrappers; `groupWith`: a group with children added), `cell-subset.js` (a subsample presented as a smaller AnnData; see below), and `mounted.js` with `placed-graph.js` (computed elements presented as part of the dataset: a kept result's nodes placed on the rows of the open cells and of the file; see `reader/mounted.js`). |
+| `views/` | Layout views by input-format id (`views/index.js`): `loom.js`, `tenx-h5.js`, `tenx-outs.js`, `mudata.js`, `modalities.js` (several feature spaces on the same cells), `h5seurat.js` (recognized, refused with what to do), `refusal.js` (`LayoutRefusal`, and `embeddingHintOf`: where an embedding of an input that holds none is kept; no file is refused for having no embedding), `view-nodes.js` (the node wrappers; `groupWith`: a group with children added), `cell-subset.js` (a subsample presented as a smaller AnnData; see below), and `mounted.js` with `placed-graph.js` (computed elements presented as part of the dataset: a kept result's nodes placed on the rows of the open cells and of the file; a modality's per-cell computed element presented on the cells through `modalities.js`' placing functions, as a stored one is, its rows' originals from `modalityRowsOriginals` (a row of no cell is outside every scope, `placementOf`); see `reader/mounted.js`). |
 | `transcode/` | One pass over a stream into an AnnData Zarr store in the origin-private file system: `r-object.js` (+ `seurat.js`, `sce.js`, `r-matrices.js`, `r-values.js`), `matrix-market.js`, `tables.js`, `entries.js`, `zarr-writer.js`, `priority.js`, `session.js` (one transcoding, reused across tabs and visits), `space.js` (**kept-store storage for the whole stack**: it keeps the OPFS directories of converted stores, downloads, parts journals and gene index runs, records each in the catalog of kept data, `../kept/`, whose records answer every question about what is kept, and stamps and checks each manifest's code fingerprint), `kept-format.js` (what a kept directory is on disk: its files' names, what it is filed under, its manifest, the page checksum tables; pure), `kept-journal.js` (a journal's records: the downloaded parts of files; pure), `kept-code-fingerprints.js` (generated: the code fingerprint of each kind), `kept-store.js`, `anndata-model.js`, `refusals.js`. |
 | `older-layouts.js` | Files written before anndata 0.8, presented in the current layout. |
 | `elements.js`, `dataframe.js`, `sparse.js`, `values.js` | The element rules and readers of dataframes, sparse groups and arrays (`readRowsInStoreOrder`, `readInSourceOrder`, exact integers). A file that breaks a rule is refused with `AnnDataFormatError` (`elements.js`), as is every other check of what a file holds (the reader, `matrix-access.js`, `graph-lines.js`, `priority-layout.js`, `views/`); `open.js` `explainFormatError` says it as the file's problem. A check of Cellucid's own work throws a plain error. |
@@ -39,9 +39,12 @@ The step-by-step read path is developer doc 20
 
 | Module | Owns |
 | --- | --- |
-| `subsample-plan.js` | Resolves a cell subset request (`resolveCellSubset`) on the worker before anything is read: auto-fit (`autoFitCount`), the default `blocks` size (`defaultBlockSize`, `blockRung`), the gene sample (`geneSampleOf`, `geneTimeFit`, `geneIndexFit`, `GENE_READ_TARGET_MS`), progressive steps (`prefix`, `chunks`). Its header lists every request mode. |
+| `subsample-plan.js` | Resolves a cell subset request (`resolveCellSubset`) on the worker before anything is read: auto-fit (`autoFitCount`), the default `blocks` size (`defaultBlockSize`, `blockRung`), the gene sample (`geneSampleOf`, `geneTimeFit`, `geneIndexFit`, `GENE_READ_TARGET_MS`), progressive steps (`prefix`, `chunks`). Its header lists every request mode. The read plan's one cost model: a first gene's (`firstGeneReadCost`, `geneReadMs`) and a matrix pass's traversal (`matrixPassCost`, `passReadMs`), both priced by `priceParts`, which counts a request a chunk where the array's chunks are objects of their own; `passReadMs` prices a traversal like the last one the reader made, else from the link, the decoders and the reader's work an entry. |
 | `progressive-open.js` | A first view smaller than the cells asked for, grown in place (`app/open-cells-resize.js`). |
 | `priority-layout.js` | Files whose rows are stored in priority order (what `prepare()` and `cellucid_prepare()` write): a share is their first rows. |
+| `element-slots.js` | Where a computed element may be (`ELEMENT_SLOTS`: each slot's path, form, axis and whether a modality holds its own; `slotOf`, `perCell`, `elementGroupPath` and `elementPath`: where an element's group and the element are, below `mod/<name>/` for a modality's own), a slot on the genes and its gene axis both ways (`slotOnGeneAxis`, `geneAxisOfSlot`, `isGeneColumnSlot`), an expression matrix in its three spellings (`matrixRef`, `matrixValue`, `matrixPath`) with its gene axis and the slot of its gene columns (`varAxisOf`, `geneSlotOfMatrix`), and how the cells name a modality's per-cell element (`presentedRef`, `modalityKey`), read by the page, the mounted and MuData views, replay and the names rule. Pure, import-free; in the `computed` code fingerprint. |
+| `reserved-names.js` | The names Cellucid and anndata write into an AnnData for themselves (the priority column and table, the copy's highlight and gene-set column starts, `uns['cellucid']`, a frame's index), and by slot the names a computed element never takes; the only source of them. A leaf with no imports. |
+| `var-axes.js` | A gene axis as the reader names it (`X`, `raw`, `mod/<name>`, `mod/<name>/raw`), in a leaf no kept-data fingerprint covers. |
 | `views/cell-subset.js` | The subsample as a view of `k` rows: `gatheredArray` (row runs read as boxes in source order, in waves), `KeptPositions`, `CellRows`, CSR row pointers of kept rows only. Invariants at its header: bit-identical to reading the original and taking rows; no chunk without a kept row is fetched; at most two slabs of decoded boxes held. |
 | `decoded-chunks.js` | Whole decoded chunks kept for later reads of other kept rows. |
 
@@ -49,10 +52,10 @@ The step-by-step read path is developer doc 20
 
 | Module | Owns |
 | --- | --- |
-| `matrix-access.js` | Gene columns and cell rows by layout (CSC, dense strips, CSR / dense across genes via the column index), cell-subset reads by the cheaper of rows or columns, read prices (`requestPriceOf`, each layout's `readCost`), `geneLayoutOf`, `columnIndexResidentBytes`. |
+| `matrix-access.js` | Gene columns and cell rows by layout (CSC, dense strips, CSR / dense across genes via the column index), cell-subset reads by the cheaper of rows or columns, read prices (`requestPriceOf`, each layout's `readCost`), `geneLayoutOf`, `columnIndexResidentBytes`; a matrix pass's blocks (`rows.passBlock` by cells, `passGenes` and `retainPassRows` by genes: the pass rows held on the decode workers as their lookup, each block put together in the pass's scratch). A row is its canonical entries (`numerics/pass/entries.js`), as a gene column is: no stored zero. |
 | `prefix-column-index.js` | Gene columns of a priority-ordered cell-major matrix, indexed in segments of rows. |
 | `kept-column-index.js` | Gene indexes kept in this browser across visits. |
-| `subset-entries.js` | Keeping a CSC gene's entries that fall in a cell subset. |
+| `subset-entries.js` | Keeping a CSC gene's entries that fall in a cell subset, by the subset's lookup: its sorted rows (a subset read once), a rank bitmap (a matrix pass's rows) or rows below (every cell, the first rows); `rankLookupOf`. |
 | `graph-lines.js` | Neighbor graphs (`obsp`) read line by line: one graph of a store found and checked (`storedGraph`), its lines as some cells see it (`graphLinesOn`), the induced subgraph of open cells. |
 
 ## Invariants
@@ -81,8 +84,8 @@ The step-by-step read path is developer doc 20
     their decoders, and `kept-format.js`;
   - a **file downloaded whole**: four modules and nothing else:
     `kept-format.js`, the page checksums (`formats/io/page-checks.js`) and
-    the two identity rules a directory is filed by (`sources/identity.js`,
-    `sources/link-credentials.js`);
+    the two identity rules a directory is filed by (`formats/io/identity.js`,
+    `formats/io/link-credentials.js`);
   - the **downloaded parts of a file**: those four and `kept-journal.js`.
 
   A change to covered code makes browsers remove what they kept of that kind

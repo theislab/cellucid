@@ -7,10 +7,10 @@ scanpy reads back from it (`<name>.expected.json`).
 
 | Script | Writes |
 | --- | --- |
-| `generate.R <out> so5` | SeuratObject 5 (`Assay5`, split layers, two assays, the v3 `Assay` class), SingleCellExperiment (sparse, dense, uncompressed, `altExps`, `colPairs`), a SummarizedExperiment, a `save()` file of two objects, an `.RData`; every compression (`gzip`, `bzip2`, `xz`, none) and serialization version 2; refusals (no embedding, a BPCells layer, a Seurat v2 object) |
+| `generate.R <out> so5` | SeuratObject 5 (`Assay5`, split layers, two assays, the v3 `Assay` class), SingleCellExperiment (sparse, dense, uncompressed, `altExps`, `colPairs`), a SummarizedExperiment, a `save()` file of two objects, an `.RData`; every compression (`gzip`, `bzip2`, `xz`, none) and serialization version 2; objects with no embedding (a Seurat object, the SummarizedExperiment); refusals (a BPCells layer, a Seurat v2 object) |
 | `generate.R <out> so4` | SeuratObject 4.1.4 (`Assay`), compressed and uncompressed version 2 |
 | `generate.R <out> samples <file.rda>…` | the packages' own MIT-licensed samples (SeuratObject's `pbmc_small`) as they ship, with what R reads from them |
-| `../mtx-corpus/generate.py <out>` | Cell Ranger 3 (gzip, `features.tsv`, a metadata table), Cell Ranger 2 (plain, `genes.tsv`, `analysis/` projection and clusters), kb-python (cells × genes, entries sorted by gene), refusals (no embedding, a symmetric matrix) |
+| `../mtx-corpus/generate.py <out>` | Cell Ranger 3 (gzip, `features.tsv`, a metadata table), Cell Ranger 2 (plain, `genes.tsv`, `analysis/` projection and clusters), kb-python (cells × genes, entries sorted by gene), a folder with no embedding, a refusal (a symmetric matrix) |
 | `pack.py <rds> <mtx> <zip>` | the archive, the same bytes for the same files |
 | `materialize.mjs <zip> <out>` and `verify_with_python.py <out>` | every transcoded store as a Zarr folder, read with anndata (and mudata for several modalities) and checked against the expected values |
 | `make_bench.R <cells> <out.rds>` | a large Seurat v5 object for timing the pass (not committed) |
@@ -38,7 +38,8 @@ without Seurat installed it is recorded as a file that must open, without
 values.
 
 Last generated with R 4.5.3, SeuratObject 5.4.0 and 4.1.4,
-SingleCellExperiment 1.32.0, scipy 1.18.0 and scanpy 1.11.5.
+SingleCellExperiment 1.32.0 (`se.rds` and `sce_dense.rds`: 1.34.0), scipy
+1.18.0 and scanpy 1.11.5.
 
 ## Drift
 

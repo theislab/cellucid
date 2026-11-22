@@ -12,6 +12,8 @@ import { MappingLoadError } from '../assets/js/data/data-mapping-candidates.js';
 import { SHAPED_INPUTS, SUMMARY_READS } from '../assets/js/app/agent/bridge/data-guard.js';
 import { getActionCatalog } from '../assets/js/app/actions/index.js';
 import { representationName } from '../assets/js/data/representation-names.js';
+import { noDatasetOpenTo } from '../assets/js/words/no-dataset.js';
+import { noEmbeddingTo } from '../assets/js/app/compute/no-embedding.js';
 
 /** A seeded generator, so every run reads the same cells. */
 function random(seed) {
@@ -117,6 +119,22 @@ test('categories asked for, cells left out, a 3-D field, headings in words', () 
   assert.equal(headingWords(0, -1), 'down');
 });
 
+test('a heading is the nearest of the eight compass directions, at every angle and length', () => {
+  const names = ['right', 'up and right', 'up', 'up and left', 'left', 'down and left', 'down', 'down and right'];
+  // Angles a ten-thousandth of a turn apart, none on a boundary (an odd multiple of π/8), at three lengths.
+  for (let step = 0; step < 10000; step++) {
+    const turn = (step + 0.5) / 10000;
+    const nearest = names[Math.floor(turn * 8 + 0.5) % 8];
+    for (const length of [1e-30, 1, 1e30]) {
+      const x = length * Math.cos(2 * Math.PI * turn);
+      const y = length * Math.sin(2 * Math.PI * turn);
+      assert.equal(headingWords(x, y), nearest, `${turn} of a turn at length ${length}`);
+    }
+  }
+  assert.equal(headingWords(0, 0), 'right');
+  assert.equal(headingWords(-0, 0), 'left');
+});
+
 function fakeState({ layoutKey = 'X_umap', fields = [{ id: 'velocity', label: 'velocity', layoutKeys: ['X_umap'] }] } = {}) {
   const { positions, vectors, codes } = line();
   const categoryField = { key: 'stage', kind: 'category', categories: ['early', 'mid', 'late'], codes };
@@ -152,6 +170,11 @@ test('the read names categories, the view and the embedding; refuses a view whos
   assert.equal(out.groups[0].towards.find(entry => entry.category === 'mid') !== undefined, true);
   const pca = createVectorFieldReads({ state: fakeState({ layoutKey: 'X_pca' }), viewer });
   await assert.rejects(pca.summary({ by: { source: 'obs', key: 'stage' } }, {}), /shows PCA \(2-D\).*bound to "UMAP \(2-D\)": show that embedding in the view first \(view_embedding_set\)/);
+  // No dataset, or a view that shows no embedding: the positions rule's refusal, with the way on.
+  const noDataset = createVectorFieldReads({ state: { ...fakeState(), pointCount: 0 }, viewer });
+  await assert.rejects(noDataset.summary({ by: { source: 'obs', key: 'stage' } }, {}), { code: 'unavailable', message: noDatasetOpenTo('summarize a vector field') });
+  const noEmbedding = createVectorFieldReads({ state: fakeState({ layoutKey: null }), viewer });
+  await assert.rejects(noEmbedding.summary({ by: { source: 'obs', key: 'stage' } }, {}), { code: 'unavailable', message: noEmbeddingTo('summarize a vector field') });
   const none = createVectorFieldReads({ state: fakeState({ fields: [] }), viewer });
   await assert.rejects(none.summary({ by: { source: 'obs', key: 'stage' } }, {}), /no vector field/);
   await assert.rejects(reads.summary({ by: { source: 'obs', key: 'stage' }, vector_field: 'drift' }, {}), /no vector field "drift".*velocity/);

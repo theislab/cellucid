@@ -14,7 +14,8 @@ import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
 import { expectFloatingSettled, openCollapsedPanels } from './helpers/panels.mjs';
-import { waitForPageAtRest } from './helpers/dataset-ready.mjs';
+import { waitForPageAtRest, whenRecorded } from './helpers/dataset-ready.mjs';
+import { outsideSteps } from './helpers/state-history.mjs';
 
 const DATASET_URL =
   `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}`
@@ -76,17 +77,39 @@ async function copyWindow(page, mode = 'simple') {
   await expect(page.locator(WINDOW)).toHaveCount(before + 1);
   const frame = page.locator(WINDOW).nth(before);
   await expectFloatingSettled(frame);
+  // The copy is a step once its window has settled: the next act follows it, as a person's next act does.
+  await whenRecorded(page);
   return frame;
 }
 
-/** Closes every window and forgets the sizes given: the next window opens at the default size. */
+/** Dispatch an action as a person's step; a refusal fails the test with its message. */
+async function act(page, type, params) {
+  const refused = await page.evaluate(async ([actionType, actionParams]) => {
+    const { getActions } = await import('/assets/js/app/actions/index.js');
+    try {
+      await getActions().dispatch(actionType, actionParams);
+      return null;
+    } catch (error) {
+      return error?.message ?? String(error);
+    }
+  }, [type, params]);
+  expect(refused, `${type} ${JSON.stringify(params)}`).toBeNull();
+}
+
+/** Closes every window, each a step of the history (`analysis.window.close`). */
 async function closeWindows(page) {
-  await page.evaluate(async () => {
-    const manager = window._comparisonModule.getAnalysisWindowManager();
-    await manager.closeAll();
-    manager.importViewSizes({ window: {}, expandedView: {} });
-  });
+  for (let open = await page.locator(WINDOW).count(); open > 0; open--) await act(page, 'analysis.window.close', { window: 1 });
   await expect(page.locator(WINDOW)).toHaveCount(0);
+}
+
+/**
+ * Give the window numbered `number` (1 for the first open) a box, as a person
+ * who moves and sizes it does (`analysis.window.place`, a step of the
+ * history); the box it stands in, kept inside the area windows keep to.
+ */
+async function place(page, frame, number, rect) {
+  await act(page, 'analysis.window.place', { window: number, ...rect });
+  return box(frame);
 }
 
 function box(frame) {
@@ -121,17 +144,26 @@ async function belowToggle(page) {
   return page.evaluate(() => Math.round(document.getElementById('sidebar-toggle').getBoundingClientRect().bottom) + 8);
 }
 
-// One opening. Each step copies its own window; the windows of the step before are closed and
-// their sizes forgotten first, so every window opens as the first one did.
+// One opening. Each step copies its own window, the windows of the step before closed first. A
+// window opens at the size the last one of its analysis was given, so each later window is given the
+// size the first one opened at, where it opened: every step starts from the same box.
 test('a floating analysis window is resized by mouse, finger and keyboard, snaps to another window, and maximizes', async ({ page }) => {
   const errors = observeProductErrors(page);
   await openDataset(page);
+  let firstSize = null;
+  const copyAtFirstSize = async (mode = 'simple') => {
+    const frame = await copyWindow(page, mode);
+    const at = await box(frame);
+    await place(page, frame, await page.locator(WINDOW).count(), { left: at.left, top: at.top, ...firstSize });
+    return frame;
+  };
 
   await test.step('eight handles resize by mouse; only the dragged edges move; no 500 px cap', async () => {
     const frame = await copyWindow(page);
     await expect(frame.locator('> .accordion-resize-handle')).toHaveCount(8);
 
     const start = await box(frame);
+    firstSize = { width: start.width, height: start.height };
     await dragHandle(page, frame, 'se', 90, 70);
     const grown = await box(frame);
     expect(grown.left).toBe(start.left);
@@ -166,7 +198,7 @@ test('a floating analysis window is resized by mouse, finger and keyboard, snaps
 
   await test.step('a finger resizes from an edge (pointer events, touch-action none)', async () => {
     await closeWindows(page);
-    const frame = await copyWindow(page);
+    const frame = await copyAtFirstSize();
     const start = await box(frame);
     expect(await handle(frame, 'e').evaluate(element => getComputedStyle(element).touchAction)).toBe('none');
     await handle(frame, 'e').evaluate(element => {
@@ -188,7 +220,7 @@ test('a floating analysis window is resized by mouse, finger and keyboard, snaps
 
   await test.step('keyboard: handles join the Tab order inside the window, arrows resize, Alt+Arrow moves', async () => {
     await closeWindows(page);
-    const frame = await copyWindow(page);
+    const frame = await copyAtFirstSize();
     const east = handle(frame, 'e');
     await expect(east).toHaveAttribute('tabindex', '-1');
     await frame.locator('> details > summary').focus();
@@ -223,13 +255,14 @@ test('a floating analysis window is resized by mouse, finger and keyboard, snaps
 
   await test.step('an edge snaps to another window and shows a guide; maximize and restore', async () => {
     await closeWindows(page);
-    const first = await copyWindow(page);
+    const first = await copyAtFirstSize();
     const second = await copyWindow(page, 'detailed');
     // Put the second window to the right of the first, apart from it.
     const a = await box(first);
-    await second.evaluate((element, x) => element.style.setProperty('--pos-x', `${x}px`), a.left + a.width + 200);
-    await second.evaluate((element, y) => element.style.setProperty('--pos-y', `${y}px`), a.top);
-    const b = await box(second);
+    const opened = await box(second);
+    const b = await place(page, second, 2, { left: a.left + a.width + 200, top: a.top, width: opened.width, height: opened.height });
+    expect(b.top).toBe(a.top);
+    expect(b.left).toBeGreaterThan(a.left + a.width + 7);
 
     // Drag the first window's right edge to 7 px short of the second's left.
     const target = await handle(first, 'e').boundingBox();
@@ -243,6 +276,14 @@ test('a floating analysis window is resized by mouse, finger and keyboard, snaps
     await expect(page.locator('#floating-panels-root > .floating-snap-guide[data-axis="x"]')).toBeHidden();
     const snapped = await box(first);
     expect(snapped.left + snapped.width).toBe(b.left);
+    // Each step holds its own change: undoing the drag puts the first window's edge back, and the second stays
+    // where it was placed.
+    await whenRecorded(page);
+    await act(page, 'history.undo', {});
+    await expect.poll(() => box(first)).toEqual(a);
+    expect(await box(second)).toEqual(b);
+    await act(page, 'history.redo', {});
+    await expect.poll(() => box(first)).toEqual(snapped);
 
     // Maximize fills the free area beside the sidebar; again restores.
     const maximize = first.locator('> .accordion-panel-actions > .accordion-maximize-btn');
@@ -268,6 +309,10 @@ test('a floating analysis window is resized by mouse, finger and keyboard, snaps
     expect(await box(first)).toEqual(snapped);
     expect(errors).toEqual([]);
   });
+
+  // Every window was placed, sized and closed by the person's own gestures and actions: the history recorded each.
+  await whenRecorded(page);
+  expect(await outsideSteps(page)).toEqual([]);
 });
 
 test('a new window opens at the size the last one of its analysis was given; sessions keep box, open state and sizes, in the order the windows opened', async ({ page }) => {

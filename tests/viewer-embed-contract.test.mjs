@@ -16,7 +16,6 @@ import test from 'node:test';
 import {
   EMBEDDED_HOST_ORIGIN,
   adoptHostRequesterPort,
-  hasHostRequester,
   hostRequesterPort,
   routedFetch,
   setHostRequester,
@@ -34,7 +33,7 @@ import {
 } from '../assets/js/data/viewer-host-source.js';
 import { viewerProtocolDocument } from '../assets/js/data/viewer-protocol.js';
 import { cancellationKind } from '../assets/js/utils/abort.js';
-import { isWaitingOnPerson } from '../assets/js/utils/person-wait.js';
+import { waitingOnPerson } from './helpers/person-wait.mjs';
 
 import { until } from './helpers/until.mjs';
 
@@ -140,12 +139,15 @@ test('the page says ready to its parent and accepts connect only from it, well f
   connecting.then(() => { settled = true; });
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(settled, false);
-  assert.equal(hasHostRequester(), false);
+  // No host is reached yet: the reader is handed no port for it.
+  assert.equal(hostRequesterPort(), null);
   deliver(scope, good, { source: parent, ports: [port2] });
   const { config, WebSocketImpl } = await connecting;
   assert.deepEqual(config, { serverUrl: EMBEDDED_HOST_ORIGIN, viewerId: 'v1', viewerToken: 't1' });
   assert.equal(typeof WebSocketImpl, 'function');
-  assert.equal(hasHostRequester(), true);
+  const readerPort = hostRequesterPort();
+  assert.ok(readerPort instanceof MessagePort, 'the reader is handed a port to the host');
+  readerPort.close();
   // Once per page: whoever asks again gets the same connection.
   assert.equal(await connectEmbeddedHost({ scope }), await connecting);
   port1.close();
@@ -168,10 +170,10 @@ test('the notebook going away ends every request waiting on it, and every later 
   const pending = routedFetch(`${EMBEDDED_HOST_ORIGIN}/_cellucid/health`);
   while (fetched.length === 0) await new Promise(resolve => setImmediate(resolve));
   // Waiting on the notebook is no silence: no deadline runs meanwhile.
-  assert.equal(isWaitingOnPerson(), true);
+  assert.equal(waitingOnPerson(), true);
   port1.postMessage({ t: 'ended', why: 'kernel' });
   await assert.rejects(pending, error => cancellationKind(error) === 'closed' && /kernel stopped/.test(error.message));
-  assert.equal(isWaitingOnPerson(), false);
+  assert.equal(waitingOnPerson(), false);
   assert.equal(closed?.code, 1001);
   await assert.rejects(routedFetch(`${EMBEDDED_HOST_ORIGIN}/_cellucid/health`), error => cancellationKind(error) === 'closed');
   port1.close();

@@ -24,7 +24,7 @@ hold); `exportLibrary`, `importLibrary`, `readLibraryFile` (`library-file.js`); 
 **Invariants:**
 - Nothing leaves the browser by itself: no server, no account; only a library file the person
   exports. A link is kept in its public form
-  (`data/sources/link-credentials.js`); what it carried to grant access (a key, a signature, a
+  (`formats/io/link-credentials.js`); what it carried to grant access (a key, a signature, a
   token) never is, only that it did (`link.accessLeftOut`). No path of a local file is kept, only
   its name; its handle is the browser's reference, usable by this site in this browser only.
 - Listed are datasets that can be opened again: a notebook's dataset (a viewer host) names no

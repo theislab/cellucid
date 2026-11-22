@@ -22,8 +22,11 @@
  * introducing a literal.
  */
 
+// A case reads the run's folder in a child process, as Playwright's workers do.
+import './helpers/process-of-its-own.mjs';
 import assert from 'node:assert/strict';
-import { readdir, readFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -40,6 +43,7 @@ import {
   describePortInUse,
   resolveBrowserTestPorts,
 } from '../scripts/browser-test-ports.mjs';
+import { runChild } from './helpers/sync-child.mjs';
 
 const CONFIG_URL = new URL('../playwright.config.mjs', import.meta.url);
 const SERVER_URL = new URL(
@@ -317,7 +321,18 @@ test('the origins helper derives what the specs import', async () => {
 test('failure artifacts are per-run and inside an ignored path', async () => {
   const config = (await import('../playwright.config.mjs')).default;
   const { port } = resolveBrowserTestPorts();
-  assert.equal(config.outputDir, `./test-results/${port}`);
+  // A folder of the run's own in its port's slot, named once: the workers
+  // inherit the name the runner made, so every process of a run writes there.
+  const run = process.env.CELLUCID_BROWSER_TEST_RUN;
+  assert.match(run, /^\d{4}-\d\d-\d\dT[\d-]+Z-\d+$/);
+  assert.equal(config.outputDir, `./test-results/${port}/${run}`);
+  const inherited = runChild(process.execPath, [
+    '--input-type=module', '-e',
+    `const { runOutputDir } = await import(${JSON.stringify(new URL('../tests/browser/helpers/run-results.mjs', import.meta.url).href)}); process.stdout.write(runOutputDir(${port}));`,
+  ], { env: process.env, encoding: 'utf8' });
+  assert.equal(inherited.status, 0, inherited.stderr);
+  assert.equal(inherited.stdout, config.outputDir);
+  assert.equal(config.globalSetup, './tests/browser/helpers/run-results.mjs');
 
   const rules = gitignore
     .split('\n')
@@ -328,4 +343,38 @@ test('failure artifacts are per-run and inside an ignored path', async () => {
     'the ignore rule must cover every test-results output directory, ' +
       'not one exact name'
   );
+});
+
+test('a run clears what the earlier runs of its slot left but their failures, which stay whole', async t => {
+  const { clearEarlierRuns } = await import('./browser/helpers/run-results.mjs');
+  const slot = await mkdtemp(path.join(tmpdir(), 'cellucid-run-results-'));
+  t.after(() => rm(slot, { recursive: true, force: true }));
+  const put = async (relative, text = 'x') => {
+    await mkdir(path.dirname(path.join(slot, relative)), { recursive: true });
+    await writeFile(path.join(slot, relative), text);
+  };
+  // A run that passed: a test's own outputs, WebKit's profile, the run's record.
+  await put('2026-11-20T10-00-00-000Z-11/.last-run.json');
+  await put('2026-11-20T10-00-00-000Z-11/spec-a-passing-chromium/picture.png');
+  await put('2026-11-20T10-00-00-000Z-11/webkit-storage/test-1-0-0/Cookies');
+  // A run that failed once: the failure's evidence and what the test wrote beside it, and a test that passed.
+  const failed = '2026-11-20T11-00-00-000Z-12/spec-b-failing-chromium';
+  for (const name of ['test-failed-1.png', 'error-context.md', 'trace.zip', 'session.cellucid-session']) await put(`${failed}/${name}`);
+  await put('2026-11-20T11-00-00-000Z-12/spec-c-passing-chromium/picture.png');
+  await put('2026-11-20T11-00-00-000Z-12/webkit-storage/test-2-0-0/Cookies');
+  // What a run of the earlier layout left in the slot itself, and the run now starting.
+  await put('.last-run.json');
+  await put('spec-d-passing-chromium/picture.png');
+  const current = '2026-11-20T12-00-00-000Z-13';
+  await put(`${current}/spec-e-chromium/picture.png`);
+
+  const kept = await clearEarlierRuns(slot, current);
+  assert.deepEqual(kept, [path.join(slot, failed)]);
+  const left = async folder => (await readdir(path.join(slot, folder), { recursive: true })).sort();
+  assert.deepEqual(await left(''), [
+    '2026-11-20T11-00-00-000Z-12', failed, ...['error-context.md', 'session.cellucid-session', 'test-failed-1.png', 'trace.zip'].map(name => `${failed}/${name}`),
+    current, `${current}/spec-e-chromium`, `${current}/spec-e-chromium/picture.png`,
+  ].sort());
+  // A slot no run has used yet.
+  assert.deepEqual(await clearEarlierRuns(path.join(slot, 'unused'), current), []);
 });

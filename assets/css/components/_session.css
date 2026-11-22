@@ -238,9 +238,6 @@
   color: var(--color-danger-text);
 }
 
-.popup-menu .open-menu-item[aria-disabled="true"] {
-  opacity: var(--control-disabled-opacity);
-}
 
 .popup-menu .open-menu-item[role="menuitemcheckbox"][aria-checked="true"] .open-menu-item-label::before {
   content: '✓ ';
@@ -270,6 +267,21 @@
 
 .open-menu-item:focus-visible {
   outline-offset: calc(-1 * var(--border-width-2));
+}
+
+/* An item that cannot be used now: listed and reachable by the keys, with why
+   as its title, and choosing it does nothing. Dimmed, but for the value a menu
+   shows (My datasets' dataset open now, `aria-current`), which is marked. */
+.open-menu-item[aria-disabled="true"] {
+  cursor: default;
+}
+
+.open-menu-item[aria-disabled="true"]:hover:not(:focus-visible) {
+  background: transparent;
+}
+
+.open-menu-item[aria-disabled="true"]:not([aria-current="true"]) {
+  opacity: var(--control-disabled-opacity);
 }
 
 .open-menu-item-label {

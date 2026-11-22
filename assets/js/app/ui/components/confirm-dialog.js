@@ -7,7 +7,7 @@
 
 import { escapeHtml } from '../utils.js';
 import { wireAppDialog } from './app-dialog.js';
-import { createDomId } from './dom-id.js';
+import { createDomId } from '../../utils/dom-id.js';
 
 /** The open question's cancel: a new question replaces it. */
 let activeCancel = null;

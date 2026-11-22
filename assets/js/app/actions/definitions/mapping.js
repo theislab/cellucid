@@ -17,7 +17,8 @@
 import { defineAction } from '../catalog.js';
 import { formatCountOf } from '../../../utils/format-units.js';
 import { CELLS_TO_OPEN, cellsToOpenArguments, cellsToOpenWords } from './params.js';
-import { PLACES, placePath } from '../../ui/place-names.js';
+import { PLACES, placePath } from '../../../words/place-names.js';
+import { transformLineWords, transformOfOutcome } from '../../state/domains/expression.js';
 
 const EXPRESSION_PLACE = placePath(PLACES.dataMapping, PLACES.expressionValues);
 
@@ -95,8 +96,10 @@ export function mappingParamsOf(current, next) {
 
 /** The expression values a step asked for, as it names them ("normalized · log1p"). */
 function expressionWords(params) {
+  const target = params.target === undefined ? null : `normalizing to ${params.target === 'median' ? 'the median of the cells\' totals' : '10,000'}`;
+  if (params.normalize === undefined && params.log1p === undefined && target !== null) return target;
   const words = [params.normalize === true ? 'normalized' : null, params.log1p === true ? 'log1p' : null].filter(Boolean);
-  return words.length === 0 ? 'as stored' : words.join(' · ');
+  return [words.length === 0 ? 'as stored' : words.join(' · '), ...(target === null ? [] : [target])].join(', ');
 }
 
 export const mappingActions = Object.freeze([
@@ -105,14 +108,18 @@ export const mappingActions = Object.freeze([
     title: 'Change the data mapping',
     summary: 'Choose which stored arrays are the embeddings, neighbor graph, genes (modality, expression matrix, gene names, log1p, highly variable), latent space and vector fields; groups not named stay as they are, except the genes groups, which follow a named modality (its defaults) or expression matrix (a gene-name or highly variable column its var axis has is kept, else its default), as the panel does. Applied as one change: refused, nothing changes.',
     group: 'Data',
+    // Version 2 lets `embeddings.enabled` be empty: a dataset is shown with
+    // no embedding on (the empty view); a version 1 step named at least one.
+    version: 2,
+    upgrade: { 1: params => params },
     params: {
       type: 'object', additionalProperties: false,
       properties: {
         embeddings: {
           type: 'object', additionalProperties: false, required: ['enabled', 'defaults'],
-          description: 'The embeddings views can show, sorted by key then columns, and the default of each dimension.',
+          description: 'The embeddings views can show, sorted by key then columns (none: no embedding shown), and the default of each dimension.',
           properties: {
-            enabled: { type: 'array', minItems: 1, items: EMBEDDING_REF },
+            enabled: { type: 'array', items: EMBEDDING_REF },
             defaults: {
               type: 'object', additionalProperties: false, required: ['1d', '2d', '3d'],
               properties: { '1d': SLOT_REF, '2d': SLOT_REF, '3d': SLOT_REF },
@@ -130,7 +137,7 @@ export const mappingActions = Object.freeze([
             properties: { matrix: { type: 'string', minLength: 1 }, base: { type: ['number', 'null'] } },
           },
         },
-        highly_variable: { ...NULLABLE_KEY, description: 'The boolean var column marking highly variable genes, or null.' },
+        highly_variable: { ...NULLABLE_KEY, 'x-array': 'var', description: 'The boolean column of the genes the expression matrix is on (var, or raw.var for raw) marking highly variable genes, or null.' },
         latent: { ...NULLABLE_KEY, 'x-array': 'obsm', description: 'The obsm latent space outlier filters use, or null.' },
         vector_fields: {
           type: 'array', description: 'Vector fields bound to enabled embeddings, sorted by embedding then key.',
@@ -161,19 +168,25 @@ export const mappingActions = Object.freeze([
   defineAction({
     type: 'expression.transform.set',
     title: 'Set the expression values',
-    summary: `Show and analyze the genes normalized to 10,000 counts per cell and/or log1p (${EXPRESSION_PLACE}; scanpy normalize_total(target_sum=1e4) then log1p). One setting for coloring, legends, filters, the cell card, reads and every analysis (pseudobulk differential expression always sums raw counts). The person's setting: an agent changes it only when the person asks. Offered when the mapped matrix holds counts; normalizing reads each cell's total from an obs column, else sums every gene once (heavy on a large matrix: asked first).`,
+    summary: `Show and analyze the genes normalized to a common total per cell and/or log1p (${EXPRESSION_PLACE}; scanpy normalize_total then log1p), the total being 10,000 or the median of the cells' totals (\`target\`). One setting for coloring, legends, filters, the cell card, reads, every analysis and the computations that normalize (pseudobulk differential expression always sums raw counts). The person's setting: an agent changes it only when the person asks. Offered when the mapped matrix holds counts; normalizing, or taking the median, reads each cell's total from an obs column, else sums every gene once (heavy on a large matrix: asked first). The median is taken when asked, over the cells whose totals are known (every cell of the file when it stores them), and kept as that number: the step records it, and a state put back keeps it.`,
     group: 'Data',
     // Version 2 spells the switch `normalize` (US, as every name of the
-    // catalog); a version 1 step named it `normalise`.
-    version: 2,
+    // catalog); a version 1 step named it `normalise`. Version 3 adds
+    // `target`; a version 2 step named none, and normalized to 10,000.
+    version: 3,
     upgrade: {
       1: ({ normalise, ...params }) => (normalise === undefined ? params : { normalize: normalise, ...params }),
+      2: params => params,
     },
     params: {
       type: 'object', additionalProperties: false,
       properties: {
-        normalize: { type: 'boolean', description: 'Each cell\'s values scaled to 10,000 counts: x · 10,000 / the cell\'s total.' },
+        normalize: { type: 'boolean', description: 'Each cell\'s values scaled to the target total: x · target / the cell\'s total.' },
         log1p: { type: 'boolean', description: 'ln(1 + x), after the normalization when both are on.' },
+        target: {
+          type: 'string', enum: ['fixed', 'median'],
+          description: 'The total each cell is scaled to: fixed, 10,000 (scanpy\'s usual target_sum=1e4); median, the median of the cells\' totals, taken now and kept as that number (Single-cell Best Practices\' target_sum=None). Kept while normalize is off.',
+        },
       },
     },
     // Thresholds of a gene (its color range and filter) are in the old
@@ -181,8 +194,16 @@ export const mappingActions = Object.freeze([
     touches: ['expression', 'filters', 'colors'],
     reads: [],
     effect: 'state',
-    describe: p => `Expression values: ${expressionWords(p)}`,
-    code: p => `set_expression_transform(${['normalize', 'log1p'].filter(key => Object.hasOwn(p, key)).map(key => `${key}=${p[key] ? 'True' : 'False'}`).join(', ')})`,
+    // Once it ran, the value it set in the words of its history line (`transformLineWords`: a median with its sum and
+    // cells); before, what was asked.
+    describe: (p, outcome) => {
+      const set = transformOfOutcome(outcome);
+      return `Expression values: ${set === null ? expressionWords(p) : transformLineWords(set)}`;
+    },
+    code: p => `set_expression_transform(${[
+      ...['normalize', 'log1p'].filter(key => Object.hasOwn(p, key)).map(key => `${key}=${p[key] ? 'True' : 'False'}`),
+      ...(Object.hasOwn(p, 'target') ? [`target="${p.target}"`] : []),
+    ].join(', ')})`,
   }),
   defineAction({
     type: 'cells.open',

@@ -19,13 +19,16 @@
  * (version 2, uncompressed, as the transcoders write a converted store)
  * holding the elements the run made, each under the path it has in an
  * AnnData (`obs/leiden`, `obsm/X_umap`, `obsp/connectivities`,
- * `uns/neighbors`; a modality's `var` and `varm` under `mod/<name>/`). Its
+ * `uns/neighbors`, `raw/var/highly_variable`; a modality's own under
+ * `mod/<name>/`), in the slots and forms `../anndata/element-slots.js`
+ * says. Its
  * metadata documents and its arrays of up to a few kilobytes are held in
  * its record; every other array is a range of the result's one blob of
  * bytes, starting on a page of the page checksums
  * (`formats/io/page-checks.js`), each at its real width, little-endian. An
  * array of one value per cell holds the cells of the result's scope in
- * ascending original position (a *scope row* a cell).
+ * ascending original position (a *scope row* a cell); one of a gene axis
+ * holds every gene of that axis.
  *
  * **Digests.** An array's digest is the SHA-256 of its Zarr data type, its
  * shape and the CRC-32 of each 16 KiB page of its own bytes (`arrayDigest`):
@@ -40,9 +43,10 @@ import { CHECK_PAGE_BYTES, checksumOf } from '../../formats/io/page-checks.js';
 import { ELEMENTS } from '../../numerics/program.js';
 import { formatCountOf } from '../../utils/format-units.js';
 import { sha256Hex } from '../../utils/sha256.js';
+import { ELEMENT_SLOT_NAMES, elementPath, slotOf } from '../anndata/element-slots.js';
 import { canonicalJson, fileFields, identityDigest } from '../anndata/transcode/kept-format.js';
 import { requireElementKey } from '../anndata/write/names.js';
-import { persistsAcrossVisits } from '../sources/identity.js';
+import { persistsAcrossVisits } from '../../formats/io/identity.js';
 
 /** The folder of the storage computed results are kept under. */
 export const COMPUTED_DIRECTORY = 'cellucid-computed';
@@ -50,14 +54,8 @@ export const COMPUTED_DIRECTORY = 'cellucid-computed';
 /** The name a result's entries know its one blob of bytes by. */
 export const RESULT_BLOB = 'r';
 
-/** The slots of an AnnData a result's element may be in. */
-export const SLOTS = Object.freeze(['obs', 'var', 'obsm', 'varm', 'obsp', 'uns']);
-
-/** The slots whose elements are a modality's own in a dataset of several (the others are the dataset's). */
-const MODALITY_SLOTS = Object.freeze(['var', 'varm']);
-
 /** Whether an element is what a person asked for (`final`) or what a later step is made from (`intermediate`). */
-export const ROLES = Object.freeze(['final', 'intermediate']);
+const ROLES = Object.freeze(['final', 'intermediate']);
 
 const COLUMN_KINDS = Object.freeze(['categorical', 'numbers', 'booleans', 'nullable-integer', 'nullable-boolean']);
 
@@ -71,7 +69,7 @@ const COLUMN_KINDS = Object.freeze(['categorical', 'numbers', 'booleans', 'nulla
  * are in; `file` is what every kind of thing kept of the same file is
  * listed under.
  *
- * @param {Object} identity - The dataset's identity (`data/sources/identity.js`)
+ * @param {Object} identity - The dataset's identity (`formats/io/identity.js`)
  * @param {string} opening - The opening's own name
  * @returns {Promise<{fileKey: string, address: string|null, persist: boolean, directory: string, file: string}>}
  */
@@ -97,24 +95,13 @@ export const resultPath = (directory, id) => `${COMPUTED_DIRECTORY}/${directory}
 /** The path of a dataset's folder of results, and the name of the lock whoever writes or reads in it holds. */
 export const directoryPath = directory => `${COMPUTED_DIRECTORY}/${directory}`;
 
-/**
- * Where an element is in its result's store, as it is in an AnnData:
- * `obs/leiden`, `obsm/X_umap`, and for a modality's own `mod/<name>/var/…`.
- *
- * @param {{slot: string, key: string, modality?: string|null}} element
- * @returns {string}
- */
-export function elementPath({ slot, key, modality = null }) {
-  return modality === null ? `${slot}/${key}` : `mod/${modality}/${slot}/${key}`;
-}
-
 /** One element among a result's, by where it is. */
 export const sameElement = (a, b) => a.slot === b.slot && a.key === b.key && (a.modality ?? null) === (b.modality ?? null);
 
 /** Whether `value` is a handoff (`numerics/engine/handoff.js`): an array another thread has, named for this one. */
 export function isHandoff(value) {
   return value !== null && typeof value === 'object' && !ArrayBuffer.isView(value) && typeof value.type === 'string' &&
-    Number.isSafeInteger(value.length) && (value.shared !== undefined || value.port !== undefined);
+    Number.isSafeInteger(value.length) && value.port !== undefined;
 }
 
 /** Whether `value` is a source of an array's values: a typed array in hand, or a handoff. */
@@ -185,21 +172,22 @@ export function unsLeaf(value, what = 'An uns value') {
 
 /**
  * @typedef {Object} ElementSpec - One element a run made, as it is handed to the store
- * @property {'obs'|'var'|'obsm'|'varm'|'obsp'|'uns'} slot
+ * @property {string} slot - A slot of `ELEMENT_SLOTS` (`../anndata/element-slots.js`), whose form it is given as
  * @property {string} key - Its key in the slot (scanpy's: `leiden`, `X_umap`, `connectivities`)
- * @property {string|null} [modality] - The modality a `var` or `varm` element is of, in a dataset of several
+ * @property {string|null} [modality] - The modality whose own element it is, in a dataset of several (a slot whose
+ *   `modality` is true)
  * @property {'final'|'intermediate'} role
- * @property {Object} [column] - `obs`, `var`: `{kind: 'categorical', codes, categories, ordered}`, `{kind: 'numbers'|'booleans',
- *   values}`, `{kind: 'nullable-integer'|'nullable-boolean', values, mask}`; each array a source
- * @property {{values: unknown, shape: number[]}} [array] - `obsm`, `varm`: a dense array of rows
- * @property {Object} [sparse] - `obsp`: `{format: 'csr'|'csc', shape, indptr, indices, data}`
- * @property {unknown} [value] - `uns`: JSON (records, text, numbers, booleans, lists of one kind), whose leaves may be
+ * @property {Object} [column] - A column (`obs`, `var`, `raw.var`): `{kind: 'categorical', codes, categories, ordered}`,
+ *   `{kind: 'numbers'|'booleans', values}`, `{kind: 'nullable-integer'|'nullable-boolean', values, mask}`; each array a source
+ * @property {{values: unknown, shape: number[]}} [array] - An array (`obsm`, `varm`, `raw.varm`): a dense array of rows
+ * @property {Object} [sparse] - A sparse matrix (`obsp`): `{format: 'csr'|'csc', shape, indptr, indices, data}`
+ * @property {unknown} [value] - A value (`uns`): JSON (records, text, numbers, booleans, lists of one kind), whose leaves may be
  *   arrays and sparse matrices (`unsLeaf`)
  */
 
 /**
  * @typedef {Object} ResultElement - One element of a kept result, as its record lists it
- * @property {'obs'|'var'|'obsm'|'varm'|'obsp'|'uns'} slot
+ * @property {string} slot - A slot of `ELEMENT_SLOTS`
  * @property {string} key
  * @property {string|null} modality
  * @property {'final'|'intermediate'} role
@@ -230,18 +218,16 @@ export function unsLeaf(value, what = 'An uns value') {
  */
 export function requireElementSpec(spec) {
   if (spec === null || typeof spec !== 'object') throw new TypeError('A computed element is a record: its slot, key, role and what it holds.');
-  if (!SLOTS.includes(spec.slot)) throw new TypeError(`A computed element is in one of ${SLOTS.join(', ')}, not '${String(spec.slot)}'.`);
+  const { form, modality: ofModality } = slotOf(spec.slot);
   const what = `${spec.slot}['${String(spec.key)}']`;
   requireElementKey(spec.key, `The ${spec.slot} key`);
   if (!ROLES.includes(spec.role)) refuse(what, `is ${ROLES.join(' or ')}.`);
   const modality = spec.modality ?? null;
   if (modality !== null) {
     requireElementKey(modality, 'The modality');
-    if (!MODALITY_SLOTS.includes(spec.slot)) refuse(what, `is the dataset's, not a modality's: only ${MODALITY_SLOTS.join(' and ')} elements are a modality's own.`);
+    if (!ofModality) refuse(what, `is the dataset's, not a modality's: a modality holds its own ${ELEMENT_SLOT_NAMES.filter(slot => slotOf(slot).modality).join(', ')} elements.`);
   }
   const forms = ['column', 'array', 'sparse', 'value'].filter(form => spec[form] !== undefined);
-  /** @type {'column'|'array'|'sparse'|'value'} */
-  const form = spec.slot === 'obs' || spec.slot === 'var' ? 'column' : spec.slot === 'obsp' ? 'sparse' : spec.slot === 'uns' ? 'value' : 'array';
   if (forms.length !== 1 || forms[0] !== form) refuse(what, `is given as its ${form}, and as nothing else.`);
   const checked = { slot: spec.slot, key: spec.key, modality, role: spec.role, form, path: elementPath({ slot: spec.slot, key: spec.key, modality }) };
   if (form === 'column') {
@@ -278,7 +264,7 @@ export function requireElementSpec(spec) {
  * @param {number} categories - How many categories
  * @returns {Int8ArrayConstructor|Int16ArrayConstructor|Int32ArrayConstructor}
  */
-export function codesType(categories) {
+function codesType(categories) {
   return categories <= 0x7f ? Int8Array : categories <= 0x7fff ? Int16Array : Int32Array;
 }
 

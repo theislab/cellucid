@@ -22,13 +22,15 @@ import { createVectorFieldReads } from './vector-field.js';
  *   dataSourceManager: object|null,
  *   documentRef: Document,
  *   getFigureExport: () => ({renderFigure: Function}|null),
- * }} owners
+ *   shownCaption: () => (string|null),
+ * }} owners - `shownCaption`: the camera path's caption on screen now
+ *   (`createViewReads`)
  * @returns {() => void} Removes the reads.
  */
-export function installReadActions({ actions, state, viewer, dataSourceManager, documentRef, getFigureExport }) {
+export function installReadActions({ actions, state, viewer, dataSourceManager, documentRef, getFigureExport, shownCaption }) {
   if (typeof actions?.provide !== 'function') throw new TypeError('Reads need the action dispatcher.');
   const dataset = createDatasetReads({ state, viewer, dataSourceManager });
-  const views = createViewReads({ state, viewer, documentRef, getFigureExport });
+  const views = createViewReads({ state, viewer, documentRef, getFigureExport, shownCaption });
   const framing = createFramingReads({ state, viewer });
   const vectorField = createVectorFieldReads({ state, viewer });
   const removers = [

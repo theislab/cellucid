@@ -15,6 +15,7 @@ import { showReadProgress } from '../assets/js/app/read-progress-notifications.j
 import { DataLayer } from '../assets/js/app/analysis/data/data-layer.js';
 import { MultiVariableAnalysis } from '../assets/js/app/analysis/stats/multi-variable-analysis.js';
 import { undoLater } from './helpers/teardown.mjs';
+import { settle } from './helpers/virtual-time.mjs';
 
 const FIXTURE = new URL('./browser/fixtures/current-ui-smoke.h5ad', import.meta.url);
 
@@ -27,6 +28,9 @@ function fakeNotifications() {
       const id = `n${nextId++}`;
       calls.push(['progress', id, message, options]);
       return id;
+    },
+    reveal(id) {
+      calls.push(['reveal', id]);
     },
     updateProgress(id, percent, { message }) {
       calls.push(['update', id, message]);
@@ -62,9 +66,21 @@ function fakeLog() {
   };
 }
 
-const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+/**
+ * Time passes on the test's virtual clock (`t.mock.timers`, enabled by
+ * `onVirtualTime`): a job's notice delay, its update pace and a cancelled
+ * task's grace are the subject, so they run at the millisecond named.
+ */
+function onVirtualTime(t) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+}
+async function elapse(t, ms) {
+  t.mock.timers.tick(ms);
+  await settle();
+}
 
-test('a cancelled job aborts its signal with an AbortError and is never a failure', async () => {
+test('a cancelled job aborts its signal with an AbortError and is never a failure', async t => {
+  onVirtualTime(t);
   const notifications = fakeNotifications();
   let cancels = 0;
   const job = new CancellableJob({
@@ -74,7 +90,7 @@ test('a cancelled job aborts its signal with an AbortError and is never a failur
     notifyAfterMs: 0,
     onCancel: () => cancels++,
   });
-  await wait(5);
+  await elapse(t, 0);
   assert.equal(notifications.calls[0][0], 'progress', 'a running job shows one progress notification');
   assert.equal(typeof notifications.calls[0][3].onCancel, 'function', 'with Cancel');
 
@@ -96,7 +112,8 @@ test('a cancelled job aborts its signal with an AbortError and is never a failur
   assert.equal(notifications.calls.filter(call => call[0] === 'fail' || call[0] === 'error').length, 0);
 });
 
-test('a job failing with an AbortError is cancelled; a real failure says why once', async () => {
+test('a job failing with an AbortError is cancelled; a real failure says why once', async t => {
+  onVirtualTime(t);
   const notifications = fakeNotifications();
   const aborted = new CancellableJob({ title: 'Correlation', notifications, log: fakeLog(), notifyAfterMs: Infinity });
   aborted.fail(cancelled('user', 'Correlation was cancelled.'));
@@ -110,22 +127,23 @@ test('a job failing with an AbortError is cancelled; a real failure says why onc
   assert.deepEqual(notifications.calls, [['error', 'Correlation failed: No values']]);
 
   const shown = new CancellableJob({ title: 'Markers', notifications, log: fakeLog(), notifyAfterMs: 0 });
-  await wait(5);
+  await elapse(t, 0);
   shown.fail(new Error('Worker died'));
   assert.deepEqual(notifications.calls.at(-1), ['fail', 'n1', 'Markers failed: Worker died']);
 });
 
-test('a quick job shows no notification; a long one is updated and completed', async () => {
+test('a quick job shows no notification; a long one is updated and completed', async t => {
+  onVirtualTime(t);
   const notifications = fakeNotifications();
   const quick = new CancellableJob({ title: 'Quick', notifications, log: fakeLog(), notifyAfterMs: 50 });
   quick.succeed();
-  await wait(70);
+  await elapse(t, 50);
   assert.deepEqual(notifications.calls, []);
 
   const long = new CancellableJob({ title: 'Signature', notifications, log: fakeLog(), notifyAfterMs: 0 });
-  await wait(5);
+  await elapse(t, 0);
   long.step('Reading genes').items(3, 10, 'genes');
-  await wait(260);
+  await elapse(t, 260);
   const update = notifications.calls.find(call => call[0] === 'update');
   assert.match(update[2], /^Signature: Reading genes: 3 of 10 genes/);
   long.succeed('Signature done');
@@ -193,12 +211,13 @@ test('a job follows the reads of every cell it owns (a copy of the dataset), and
   assert.deepEqual(notifications.calls.at(-1), ['success', 'UMAP computed', { category: 'calculation', action: show, duration: 0 }], 'it stays until taken or closed');
 });
 
-test('a long job that ends with something left to do: its card goes and the outcome is a card with the button', async () => {
+test('a long job that ends with something left to do: its card goes and the outcome is a card with the button', async t => {
+  onVirtualTime(t);
   const notifications = fakeNotifications();
   notifications.success = (message, options) => notifications.calls.push(['success', message, options]);
   const show = { label: 'Show', run: () => {} };
   const long = new CancellableJob({ title: 'Computing UMAP', notifications, log: fakeLog(), notifyAfterMs: 0 });
-  await wait(5);
+  await elapse(t, 0);
   long.succeed('UMAP computed', { action: show });
   assert.deepEqual(notifications.calls.slice(-2), [['dismiss', 'n1'], ['success', 'UMAP computed', { category: 'calculation', action: show, duration: 0 }]]);
 });
@@ -367,6 +386,7 @@ test('a cancelled running task answers its caller at once and its late result is
 });
 
 test('a cancelled task outliving its grace is cut short: its worker is replaced and kept state restored', async t => {
+  onVirtualTime(t);
   const { pool, created } = poolOverFakeWorkers(t, 2);
   await pool.init();
   // State a run keeps in every worker, and a run that later releases its own.
@@ -393,7 +413,7 @@ test('a cancelled task outliving its grace is cut short: its worker is replaced 
   await tick();
   run.abort(cancelled('user', 'Clustering was cancelled.'));
   await assert.rejects(stuck, error => error.name === 'AbortError');
-  await wait(ABANDONED_TASK_GRACE_MS + 50);
+  await elapse(t, ABANDONED_TASK_GRACE_MS);
 
   assert.equal(created[0].terminated, true, 'the worker still running the cancelled task is ended');
   assert.equal(created.length, 3, 'and replaced');

@@ -8,7 +8,6 @@ import {
   ERROR_MESSAGES as GENES_PANEL_ERROR_MESSAGES,
   formatError
 } from '../assets/js/app/analysis/genes-panel/constants.js';
-import { ERROR_MESSAGES as DATA_SOURCE_ERROR_MESSAGES } from '../assets/js/data/data-source.js';
 import { GenesPanelController } from '../assets/js/app/analysis/genes-panel/genes-panel-controller.js';
 
 const ANALYSIS_ROOT = fileURLToPath(
@@ -16,15 +15,6 @@ const ANALYSIS_ROOT = fileURLToPath(
 );
 
 const PLACEHOLDER = /\{(\w+)\}/;
-
-/**
- * The message table read by direct key lookup — `DataSourceError.getUserMessage`
- * in data/data-source.js — has no substitution step at all, so a placeholder in
- * it reaches the user verbatim with no code change required.
- */
-const DIRECT_LOOKUP_TABLES = Object.freeze([
-  ['assets/js/data/data-source.js', DATA_SOURCE_ERROR_MESSAGES]
-]);
 
 const IMPORTED_TABLES = Object.freeze({
   './constants.js': GENES_PANEL_ERROR_MESSAGES
@@ -91,20 +81,6 @@ test('every templated genes-panel error message reaches the user through formatE
     inspectedReferences >= templatedKeys.length,
     'the analysis tree must still reference ERROR_MESSAGES, or this sweep asserts nothing'
   );
-});
-
-test('error tables read by direct key lookup carry no placeholders', () => {
-  for (const [modulePath, table] of DIRECT_LOOKUP_TABLES) {
-    const entries = Object.entries(table);
-    assert.ok(entries.length > 0, `${modulePath} must still publish messages`);
-    for (const [key, message] of entries) {
-      assert.ok(
-        !PLACEHOLDER.test(message),
-        `${modulePath} entry ${key} carries ${PLACEHOLDER.exec(message)?.[0]}, but nothing `
-          + 'substitutes it on the way to the user'
-      );
-    }
-  }
 });
 
 test('formatError refuses to publish a message with an unfilled placeholder', () => {

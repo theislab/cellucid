@@ -18,14 +18,15 @@ import { getNotificationCenter } from '../assets/js/app/notification-center.js';
 import { RemoteDataSource } from '../assets/js/data/remote-source.js';
 import { ViewerHostDataSource } from '../assets/js/data/viewer-host-source.js';
 import { requireServedAnnData, servedStoreKey } from '../assets/js/data/served-anndata.js';
-import { persistsAcrossVisits } from '../assets/js/data/sources/identity.js';
+import { persistsAcrossVisits } from '../assets/js/formats/io/identity.js';
 import { rangeCacheKey } from '../assets/js/formats/io/range-cache.js';
 import { pageByteRangeCache } from '../assets/js/data/byte-range-cache.js';
 import { viewerProtocolDocument } from '../assets/js/data/viewer-protocol.js';
 import { lastSocket } from './helpers/fake-host-socket.mjs';
 import { bytesByteSource } from '../assets/js/formats/io/byte-source.js';
 import { createByteReader } from '../assets/js/formats/io/byte-reader.js';
-import { entryMap, openZipArchive } from '../assets/js/formats/zip/index.js';
+import { entryMap } from '../assets/js/formats/zip/archive.js';
+import { openZipArchive } from '../assets/js/formats/zip/index.js';
 import { until } from './helpers/until.mjs';
 
 const SERVER = 'http://127.0.0.1:8765';

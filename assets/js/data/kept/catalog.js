@@ -61,7 +61,7 @@ export const KEPT_DATABASE = 'cellucid-kept';
 const KEPT_DATABASE_VERSION = 1;
 const STORES = Object.freeze(['kept', 'paths', 'pending', 'entries', 'scopes', 'refs', 'meta']);
 
-/** What stands for the address of a file on this computer in a record's key (it has none: `sources/identity.js` `addressOf`). */
+/** What stands for the address of a file on this computer in a record's key (it has none: `formats/io/identity.js` `addressOf`). */
 const LOCAL = 'local';
 
 /** The channel every tab and worker of this site tells the others on that what is kept changed. */
@@ -502,22 +502,6 @@ export function createKeptCatalog(database, { lasting = false, environment = nul
       return read(['refs'], holdersIn);
     },
 
-    /**
-     * The results of `fileKey` holders refer to, each with the holders that do.
-     *
-     * @param {string} fileKey
-     * @returns {Promise<Map<string, string[]>>}
-     */
-    referenced(fileKey) {
-      return read(['refs'], async tx => {
-        const by = new Map();
-        for (const holder of await holdersIn(tx)) {
-          if (holder.fileKey !== fileKey) continue;
-          for (const id of holder.ids) by.set(id, [...(by.get(id) ?? []), holder.id]);
-        }
-        return by;
-      });
-    },
 
     /** One value the catalog keeps about itself, or null. */
     meta(name) {

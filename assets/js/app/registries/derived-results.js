@@ -21,7 +21,7 @@ import { orderByKey } from '../../utils/radix-order.js';
 import { createListenerSet } from '../../utils/listener-set.js';
 
 /** Who an entry belongs to. */
-export const DERIVED_RESULT_OWNERS = Object.freeze(['notebook', 'markers', 'signature']);
+const DERIVED_RESULT_OWNERS = Object.freeze(['notebook', 'markers', 'signature']);
 
 /** The result origin (viewer protocol) of each owner. */
 const ORIGIN_OF_OWNER = Object.freeze({

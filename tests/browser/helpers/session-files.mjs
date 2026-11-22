@@ -2,11 +2,13 @@
  * Session files (format 4, `assets/js/app/session/history-file.js`) as the
  * browser specs read and make them in the spec's own process, through the
  * app's own modules: the manifest of a saved file, the value a state domain
- * holds at the step it shows, a file whose shown value of one domain is
+ * holds at the step it shows, the steps that record a change made outside
+ * the history, a file whose shown value of one domain is
  * changed (what another engine's derivation of the same state looks like),
  * and the starting view a Save becomes when it is published
  * (`published-default.js`, as `cellucid-datasets` publishes one).
  */
+import { OUTSIDE_CHANGE_TYPE } from '../../../assets/js/app/history/model.js';
 import { hashValue } from '../../../assets/js/app/history/value-pool.js';
 import { readBundle } from '../../../assets/js/app/session/bundle/reader.js';
 import { writeBundle } from '../../../assets/js/app/session/bundle/writer.js';
@@ -15,6 +17,7 @@ import { trimToPublishedDefault } from '../../../assets/js/app/session/published
 import {
   readHistoryFile, readHistoryFileManifest, sessionHeaderOf, valuesAtStep, writeHistoryFile,
 } from '../../../assets/js/app/session/history-file.js';
+import { staleOfFiled } from '../../helpers/owners-without-page.mjs';
 
 /** The manifest of a session file. */
 export function sessionManifest(bytes) {
@@ -29,6 +32,22 @@ function readWhole(bytes) {
 function shownHashes(history) {
   const tracker = history.trackers.find(candidate => candidate.id === history.activeTracker);
   return valuesAtStep(tracker.steps, tracker.headId);
+}
+
+/**
+ * The steps of a session file, in any tracker, that record a change made
+ * outside the history (`history.js` `healOutsideChange`: a state found to
+ * differ from what the history showed), each as its tracker, label and the
+ * domains it changed.
+ *
+ * @param {Uint8Array|Buffer} bytes
+ * @returns {Promise<Array<{tracker: string, label: string, domains: string[]}>>}
+ */
+export async function outsideChangeSteps(bytes) {
+  const { history } = await readWhole(bytes);
+  return history.trackers.flatMap(tracker => tracker.steps
+    .filter(step => step.type === OUTSIDE_CHANGE_TYPE)
+    .map(step => ({ tracker: tracker.name, label: step.label, domains: step.params.domains })));
 }
 
 /**
@@ -68,7 +87,7 @@ export async function rewriteShownValue(bytes, domainId, edit) {
   }
   const blob = await writeHistoryFile({
     header: sessionHeaderOf(manifest), app: manifest.app, actions: manifest.actions, scope: manifest.scope, chrome: manifest.chrome, history,
-    valueOf: hash => values.get(hash),
+    stale: staleOfFiled({ trackers: history.trackers, valueOf: hash => values.get(hash) }), valueOf: hash => values.get(hash),
   });
   return Buffer.from(await blob.arrayBuffer());
 }

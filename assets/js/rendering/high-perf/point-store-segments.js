@@ -33,7 +33,7 @@
  * `m` points to a store of `n`:
  *
  *   1. `planStoreSegments(n + m, segmentPoints)` gives the new layout; every
- *      segment that ends at or before `n` is unchanged (`unchangedSegments`).
+ *      segment that ends at or before `n` is unchanged.
  *   2. The last old segment, when partial, is reallocated to its new size
  *      and its first slots copied over on the GPU (`copyBufferSubData`),
  *      unless its storage already holds them: a growth whose target is known
@@ -75,23 +75,6 @@ export function planStoreSegments(pointCount, segmentPoints = POINT_STORE_SEGMEN
     segments.push(Object.freeze({ first, count: Math.min(segmentPoints, pointCount - first) }));
   }
   return Object.freeze(segments);
-}
-
-/**
- * How many leading segments of a store of `oldCount` slots keep their size
- * when it grows to `newCount` (append, step 1): the full ones.
- *
- * @param {number} oldCount
- * @param {number} newCount
- * @param {number} [segmentPoints=POINT_STORE_SEGMENT_POINTS]
- * @returns {number}
- */
-export function unchangedSegments(oldCount, newCount, segmentPoints = POINT_STORE_SEGMENT_POINTS) {
-  requireSegmentPoints(segmentPoints);
-  if (!(Number.isSafeInteger(oldCount) && Number.isSafeInteger(newCount) && oldCount >= 0 && newCount >= oldCount)) {
-    throw new RangeError(`A point store grows from ${oldCount} to at least as many slots, not ${newCount}.`);
-  }
-  return Math.floor(oldCount / segmentPoints);
 }
 
 /**

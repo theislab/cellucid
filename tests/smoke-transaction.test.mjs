@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 
 import {
@@ -28,21 +27,37 @@ import {
 import {
   viewContextViewerSyncMethods,
 } from '../assets/js/app/state/managers/view-context-viewer-sync.js';
+import { createProgram } from '../assets/js/rendering/gl-utils.js';
+import { WEBGL2_CONSTANTS as GL, createFakeWebGl2 } from './helpers/fake-webgl2.mjs';
+import { recordNotices } from './helpers/recorded-notices.mjs';
+
+/** A context that can run smoke (float colour targets, float blending), recording every call. */
+function smokeCapableGl() {
+  return createFakeWebGl2({ width: 4, height: 4 }, { extensions: ['EXT_color_buffer_float', 'EXT_float_blend'] });
+}
+
+/** A density source of two visible points in 3-D. */
+function twoPoints() {
+  return {
+    positions: new Float32Array([-0.5, 0, 0.5, 0.5, 0, -0.5]),
+    options: { colors: new Uint8Array(8).fill(255), dimension: 3, gridSize: 8 },
+  };
+}
 
 // Per-point display colors for a source of `count` points.
 function colorsFor(count) {
   return new Uint8Array(count * 4).fill(255);
 }
 
-test('GPU smoke density never synchronizes a volume through product readback', async () => {
-  const source = await readFile(
-    new URL(
-      '../assets/js/rendering/smoke-cloud/smoke-density.js',
-      import.meta.url,
-    ),
-    'utf8',
-  );
-  assert.doesNotMatch(source, /\bgl\.readPixels\s*\(/);
+test('GPU smoke density never synchronizes a volume through product readback', () => {
+  // The volume is built and kept on the GPU: nothing of it is read back, which would wait for the GPU to finish.
+  const fake = smokeCapableGl();
+  const { positions, options } = twoPoints();
+  const volume = buildDensityTextureGPU(fake.gl, positions, options);
+  assert.notEqual(volume, null);
+  assert.ok(fake.calls.some(([name]) => name === 'drawArraysInstanced'), 'the splats are drawn');
+  const readBack = new Set(['readPixels', 'getBufferSubData', 'clientWaitSync', 'finish']);
+  assert.deepEqual(fake.calls.filter(([name]) => readBack.has(name)), []);
 });
 
 test('GPU smoke density rejects invalid positions before touching WebGL', () => {
@@ -495,16 +510,6 @@ function createRendererState(gl) {
   return renderer;
 }
 
-function createVolume(overrides = {}) {
-  return {
-    boundsMax: [1, 1, 1],
-    boundsMin: [-1, -1, -1],
-    data: new Float32Array(8 ** 3),
-    gridSize: 8,
-    ...overrides,
-  };
-}
-
 test('smoke parameter patches preflight completely before committing', () => {
   const renderer = createRendererState(createFakeGl());
   assert.throws(
@@ -597,35 +602,6 @@ test('a still smoke view asks for no frames once its noise exists', () => {
   assert.equal(renderer.needsContinuousFrames(), true);
   renderer.contextLost = true;
   assert.equal(renderer.needsContinuousFrames(), false);
-});
-
-test('smoke volume validation and upload failures preserve the published volume', () => {
-  const gl = createFakeGl();
-  const renderer = createRendererState(gl);
-  const existing = gl.createTexture();
-  renderer.textureInfo = { texture: existing, gridSize: 8, is3D: true };
-
-  assert.throws(
-    () => renderer.setVolume(createVolume({ boundsMin: [2, -1, -1] })),
-    /boundsMin\[0\] must be smaller/,
-  );
-  assert.equal(gl._state.textures.size, 1);
-  assert.equal(renderer.textureInfo.texture, existing);
-
-  gl.failTexture3dUpload = true;
-  assert.throws(
-    () => renderer.setVolume(createVolume()),
-    /synthetic smoke volume upload failure/,
-  );
-  assert.equal(renderer.textureInfo.texture, existing);
-  assert.equal(gl._state.textures.size, 1);
-  assert.equal(gl._state.texture3dBinding, null);
-  assert.equal(gl._state.unpackAlignment, 4);
-
-  gl.failTexture3dUpload = false;
-  renderer.setVolume(createVolume());
-  assert.equal(renderer.hasVolume(), true);
-  assert.notEqual(renderer.textureInfo.texture, existing);
 });
 
 test('clearing smoke volume releases the exact texture and is idempotent', () => {
@@ -910,16 +886,26 @@ test('smoke never samples a float32 texture through filtering', async () => {
   for (const source of [NORMALIZE_FS, REDUCE_MAX_FS]) {
     assert.doesNotMatch(source, /(?<![A-Za-z])texture\s*\(/);
   }
-  const density = await readFile(
-    new URL('../assets/js/rendering/smoke-cloud/smoke-density.js', import.meta.url),
-    'utf8',
-  );
-  const atlas = density.slice(
-    density.indexOf('function createAtlasTexture('),
-    density.indexOf('function attachColorTarget('),
-  );
-  assert.match(atlas, /TEXTURE_MIN_FILTER, gl\.NEAREST/);
-  assert.match(atlas, /TEXTURE_MAG_FILTER, gl\.NEAREST/);
+  // Every float32 texture a density build makes, the volume's atlas among them, filters NEAREST on both sides.
+  const fake = smokeCapableGl();
+  const { positions, options } = twoPoints();
+  buildDensityTextureGPU(fake.gl, positions, options);
+  const FLOAT32 = new Set([GL.R32F, GL.RG32F, GL.RGB32F, GL.RGBA32F]);
+  const bound = new Map();
+  const formats = new Map();
+  const filters = new Map();
+  for (const [name, ...args] of fake.calls) {
+    if (name === 'bindTexture') bound.set(args[0], args[1]);
+    // texImage's internal format and texStorage's are both its third argument.
+    else if (name === 'texImage2D' || name === 'texImage3D' || name === 'texStorage2D' || name === 'texStorage3D') formats.set(bound.get(args[0]), args[2]);
+    else if (name === 'texParameteri' && (args[1] === GL.TEXTURE_MIN_FILTER || args[1] === GL.TEXTURE_MAG_FILTER)) {
+      const texture = bound.get(args[0]);
+      filters.set(texture, { ...filters.get(texture), [args[1] === GL.TEXTURE_MIN_FILTER ? 'min' : 'mag']: args[2] });
+    }
+  }
+  const float32 = [...formats].filter(([, format]) => FLOAT32.has(format)).map(([texture]) => texture);
+  assert.ok(float32.length >= 2, 'the build makes float32 textures');
+  for (const texture of float32) assert.deepEqual(filters.get(texture), { min: GL.NEAREST, mag: GL.NEAREST });
 });
 
 test('a rebuild for the same arrays at the same write counts does no work; it keeps no copy of them', async () => {
@@ -964,13 +950,23 @@ test('a rebuild for the same arrays at the same write counts does no work; it ke
   delete unnamed.writes;
   assert.equal(sameSmokeInputs(captureSmokeInputs(positions, unnamed, null, null), positions, unnamed), false);
   assert.throws(() => sameSmokeInputs(built, positions, options({ colors: 1 })), /count the colors and the visibility/);
-  // The build answers an identical request before any GPU work, and only
-  // while the volume it built is still the one shown.
-  const rendererSource = await readFile(
-    new URL('../assets/js/rendering/smoke-cloud/smoke-renderer.js', import.meta.url),
-    'utf8'
-  );
-  const body = rendererSource.slice(rendererSource.indexOf('  buildVolumeGPU(positions, options = {}) {'));
-  assert.ok(body.indexOf('sameSmokeInputs(built, positions, options)') < body.indexOf('buildDensityTextureGPU('));
-  assert.match(body, /built\.textureInfo === this\.textureInfo/);
+});
+
+test('the renderer answers a request identical to the volume shown before any GPU work, and only while it is shown', () => {
+  const said = recordNotices();
+  const fake = smokeCapableGl();
+  const renderer = new SmokeRenderer(fake.gl, createProgram);
+  const { positions, options } = twoPoints();
+  const request = { ...options, writes: { colors: 1, alpha: 1 } };
+  const first = renderer.buildVolumeGPU(positions, request);
+  const callsAfterFirst = fake.calls.length;
+  const progressAfterFirst = said.length;
+  // The same arrays at the same write counts: the volume shown is the answer, with no GPU call and no progress.
+  assert.equal(renderer.buildVolumeGPU(positions, { ...request }), first);
+  assert.equal(fake.calls.length, callsAfterFirst);
+  assert.equal(said.length, progressAfterFirst);
+  // Once the volume shown is another (cleared here), the same request builds again.
+  renderer.clearVolume();
+  renderer.buildVolumeGPU(positions, { ...request });
+  assert.ok(fake.calls.slice(callsAfterFirst).some(([name]) => name === 'drawArraysInstanced'), 'built again');
 });

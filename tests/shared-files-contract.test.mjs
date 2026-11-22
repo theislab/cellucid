@@ -6,11 +6,15 @@
  * one file with its home in one repository and a copy in each other one that
  * reads it. No test pins a digest of such a file: this one compares the
  * bytes, in both directions (the copies the packages hold of this
- * repository's files, and the copies held here of another repository's).
+ * repository's files, and the copies held here of another repository's),
+ * and each home a module writes (`generate-protocol-documents.mjs`) is that
+ * module's text now.
  * A sibling repository that is not beside this checkout is named and
  * skipped, unless `CELLUCID_REQUIRE_SIBLINGS=1` (CI) makes that a failure.
  */
 
+// A case sets CELLUCID_REQUIRE_SIBLINGS, which the module reads from the environment.
+import './helpers/process-of-its-own.mjs';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -19,6 +23,7 @@ import test from 'node:test';
 import {
   HELD_COPIES, ROOT, SHARED_FILES, SIBLING_REPOSITORIES, absentSibling, copyPaths, pythonDocsRoot, siblingRoot, siblingsRequired,
 } from '../scripts/shared-files.mjs';
+import { PROTOCOL_DOCUMENTS } from '../scripts/generate-protocol-documents.mjs';
 
 const MAKE_AGREE = 'Run node scripts/sync-shared-files.mjs (it makes the homes and writes every copy), '
   + 'then the packages\' own generators (see that script\'s header).';
@@ -40,6 +45,13 @@ test('every shared file is listed once, has its home here and names each copy on
   for (const entry of SHARED_FILES) {
     assert.ok(entry.copies.length > 0, `${entry.home} has no copy`);
     assert.ok(entry.generator === null || existsSync(path.join(ROOT, entry.generator)), `${entry.home}: ${entry.generator} is not a script here`);
+  }
+});
+
+test('every home a module writes is that module\'s text, byte for byte, and a shared file made by that script', () => {
+  for (const document of PROTOCOL_DOCUMENTS) {
+    assert.equal(readFileSync(path.join(ROOT, document.file), 'utf8'), document.render(), `${document.file} is not its module's text. ${MAKE_AGREE}`);
+    assert.equal(SHARED_FILES.find(entry => entry.home === document.file)?.generator, 'scripts/generate-protocol-documents.mjs', document.file);
   }
 });
 

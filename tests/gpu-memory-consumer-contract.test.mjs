@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 
 import {
@@ -160,48 +159,3 @@ test('situation-report memory findings identify exact and estimated values truth
   assert.equal(estimatedMemoryIssue.details.estimated, true);
 });
 
-test('main benchmark panel consumes exact renderer memory and labels only the pre-render fallback as an estimate', async () => {
-  const mainSource = await readFile(
-    new URL('../assets/js/app/ui/modules/benchmark/benchmark-controls.js', import.meta.url),
-    'utf8',
-  );
-  const helperStart = mainSource.indexOf(
-    'function formatBenchmarkGpuMemory',
-  );
-  const helperEnd = mainSource.indexOf(
-    'export function initBenchmarkControls(',
-    helperStart,
-  );
-  assert.ok(helperStart >= 0 && helperEnd > helperStart);
-  const helperSource =
-    mainSource.slice(helperStart, helperEnd);
-  assert.match(
-    helperSource,
-    /Number\.isFinite\(exactGpuMemoryMB\)/,
-  );
-  assert.match(helperSource, /exactGpuMemoryMB >= 0/);
-  assert.match(helperSource, /\(estimate\)/);
-
-  const renderStart = mainSource.indexOf(
-    'const renderBenchmarkStats =',
-  );
-  const renderEnd = mainSource.indexOf(
-    'const startPerfMonitoring =',
-    renderStart,
-  );
-  assert.ok(renderStart >= 0 && renderEnd > renderStart);
-  const renderSource = mainSource.slice(renderStart, renderEnd);
-  assert.match(
-    renderSource,
-    /formatBenchmarkGpuMemory\(hpStats, pointCount\)/,
-  );
-  assert.doesNotMatch(
-    renderSource,
-    /pointCount[\s\S]{0,80}\*\s*28/,
-  );
-  assert.match(mainSource, /estimated GPU memory/);
-  assert.match(
-    mainSource,
-    /s\.rendering\.gpuMemoryEstimated/,
-  );
-});

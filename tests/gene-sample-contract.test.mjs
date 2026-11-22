@@ -29,13 +29,16 @@ import test from 'node:test';
 import './helpers/machine-at-rest.mjs';
 
 import { annData, countingStore, dataFrame, dense, mapping, sparse, strings } from './helpers/anndata-store.mjs';
+import { indexesKept } from './helpers/kept-indexes.mjs';
+import { until } from './helpers/until.mjs';
+import { onClock, virtualTime } from './helpers/virtual-time.mjs';
 import { openZarr } from '../assets/js/formats/zarr/index.js';
 import { AnnDataReader } from '../assets/js/data/anndata/reader.js';
 import { ZARR_FORMAT } from '../assets/js/data/anndata/elements.js';
 import { createMulberry32 } from '../assets/js/app/utils/random-utils.js';
 import { GENE_READ_TARGET_MS, ORDER_OPENING_PASSES, geneIndexFit, orderOpeningMs, orderPays, resolveCellSubset, rowChunks } from '../assets/js/data/anndata/subsample-plan.js';
 import { growthSegmentBounds } from '../assets/js/data/anndata/prefix-column-index.js';
-import { priorityOrder, subsampleBlocks, subsampleUniform } from '../assets/js/data/subsample.js';
+import { createSubsampleCache, priorityOrder, subsampleUniform } from '../assets/js/data/subsample.js';
 import { requestOfOpenCells } from '../assets/js/data/cell-subset-policy.js';
 import { cellPriorityOf } from '../assets/js/data/cell-priority.js';
 import { LinkMeter } from '../assets/js/formats/io/link.js';
@@ -121,7 +124,7 @@ test('a CSR atlas over a slow link opens every cell, in its default subsample\'s
   assert.equal(subset.ordered, true);
   // The sample of m cells is the default blocks subsample of m cells.
   const first = Array.from(subset.openOrder.subarray(0, subset.genes.cells)).sort((a, b) => a - b);
-  assert.deepEqual(first, Array.from(subsampleBlocks(N_OBS, subset.genes.cells, subset.cellOrder.seed, subset.cellOrder.blockSize)));
+  assert.deepEqual(first, Array.from(createSubsampleCache().blocks(N_OBS, subset.genes.cells, subset.cellOrder.seed, subset.cellOrder.blockSize)));
   // A fast link: no sample, every cell in file order.
   const fast = await resolveCellSubset(root, { mode: 'auto' }, { ...context, link: { ...link, bytesPerMs: 1e9, latencyMs: 0 } });
   assert.equal(fast.genes, null);
@@ -281,7 +284,7 @@ test(`${label}: a later visit grown as far as an earlier one reads no byte of th
     const column = await reader.getMatrixColumn('X', 5);
     const rows = reader.geneSample?.cells ?? cells.length;
     for (let i = 0; i < rows; i++) assert.equal(column[i], gene[cells[i]], `${label}: open cell ${i}`);
-    await reader.whenIndexesKept();
+    await indexesKept(reader);
     const subset = reader.cellSubset;
     reader.close();
     return { sample, grownReads, rows, subset };
@@ -736,16 +739,19 @@ test('a raw CSR matrix over a slow link has a gene sample, said before any gene 
     X: { data, indices, indptr },
     obsm: { X_umap: { data: Float32Array.from({ length: CELLS * 2 }, (_, i) => Math.sin(i) * 10), columns: 2 } },
   });
-  // One shared link: 40 ms a round trip, 400 bytes a millisecond.
+  // One shared link: 40 ms a round trip, 400 bytes a millisecond, on a
+  // virtual clock the reader measures it with (`performance.now`), so the
+  // link measured is this one whatever else the machine runs.
+  const clock = virtualTime();
   const original = globalThis.fetch;
   let free = 0;
   globalThis.fetch = async (input, init = {}) => {
     const match = /^bytes=(\d+)-(\d*)$/.exec(new Headers(init.headers ?? {}).get('Range') ?? '');
     const start = match === null ? 0 : Number(match[1]);
     const end = match === null || match[2] === '' ? bytes.length - 1 : Math.min(Number(match[2]), bytes.length - 1);
-    const at = Math.max(performance.now() + 40, free) + (end + 1 - start) / 400;
+    const at = Math.max(clock.now() + 40, free) + (end + 1 - start) / 400;
     free = at;
-    await new Promise(resolve => setTimeout(resolve, Math.max(0, at - performance.now())));
+    await clock.sleep(at - clock.now());
     const headers = { ETag: '"raw-v1"', 'Accept-Ranges': 'bytes', 'Content-Range': `bytes ${start}-${end}/${bytes.length}`, 'Content-Length': String(end - start + 1) };
     return new Response(bytes.slice(start, end + 1), { status: match === null ? 200 : 206, headers });
   };
@@ -757,7 +763,7 @@ test('a raw CSR matrix over a slow link has a gene sample, said before any gene 
     globalThis.fetch = original;
     Object.assign(console, { log, info, debug });
   });
-  await source.loadFile({ url: 'https://host.test/raw.zarr.zip', size: bytes.length, name: 'raw.zarr.zip', identity: Object.freeze({ kind: 'remote', key: 'url:raw', version: 'etag:"raw-v1"' }) });
+  await onClock(clock.now, () => source.loadFile({ url: 'https://host.test/raw.zarr.zip', size: bytes.length, name: 'raw.zarr.zip', identity: Object.freeze({ kind: 'remote', key: 'url:raw', version: 'etag:"raw-v1"' }) }));
   const subset = source.getCellSubset();
   assert.equal(subset.kept, null, 'every cell open');
   assert.equal(subset.genes?.fit?.limit, 'geneTime');
@@ -885,7 +891,7 @@ test('a later visit is priced by what it still reads: the kept rows\' values whe
   // The sample it chose, priced in full (the kept cells' values and the rest), lands within the target.
   const cost = await firstGeneReadCost(root, N_OBS, { valuesOnDemand: true, decodedChunkBytes: 1e9 });
   const order = positionsOnly.cellOrder;
-  const rowsOf = k => (k >= N_OBS ? Uint32Array.from({ length: N_OBS }, (_, i) => i) : subsampleBlocks(N_OBS, k, order.seed, order.blockSize));
+  const rowsOf = k => (k >= N_OBS ? Uint32Array.from({ length: N_OBS }, (_, i) => i) : createSubsampleCache().blocks(N_OBS, k, order.seed, order.blockSize));
   const ordered = priorityOrder({ ...order, nObs: N_OBS, k: positionsOnly.genes.cells }, rowsOf(positionsOnly.genes.cells));
   const rest = cost(ordered.slice(indexed).sort());
   const values = cost.values(ordered.slice(0, indexed).sort());
@@ -976,7 +982,7 @@ test('a later visit takes the kept runs ending within its sample: a run reaching
   const order = twoRuns.cellOrder;
   const k = twoRuns.genes.cells;
   const taken = k >= 5000 ? 5000 : Math.floor(g / 2);
-  const ordered = priorityOrder({ ...order, nObs: N_OBS, k }, subsampleBlocks(N_OBS, k, order.seed, order.blockSize));
+  const ordered = priorityOrder({ ...order, nObs: N_OBS, k }, createSubsampleCache().blocks(N_OBS, k, order.seed, order.blockSize));
   const ms = geneReadMs(cost(ordered.slice(taken).sort()), link, null);
   assert.ok(ms <= context.geneTargetMs, `priced at ${Math.round(ms)} ms`);
 });
@@ -1030,11 +1036,8 @@ async function keptVisit(disk, tree, values, link, { grow = false } = {}) {
     const again = await reader.getMatrixColumn('X', 3);
     for (let i = 0; i < grown.cells; i++) assert.equal(again[i], gene[cells[i]], `grown open cell ${i}`);
   }
-  for (let wait = 0; (await reader.geneReadPlan('X')).built !== true; wait++) {
-    assert.ok(wait < 2000, 'the index is built');
-    await new Promise(resolve => setTimeout(resolve, 5));
-  }
-  await reader.whenIndexesKept();
+  await until(async () => (await reader.geneReadPlan('X')).built === true, 'the index to be built');
+  await indexesKept(reader);
   reader.close();
   return { sample, cellOrder: subset.cellOrder, fetched, cells, grown };
 }
@@ -1275,17 +1278,11 @@ async function toppingState({ cells = 1000, of = 1_000_000, budgetMs = 20_000, m
   return { state, clock, steps, fit };
 }
 
-/** Run `body` with `performance.now` on `clock`. */
-async function onClock(clock, body) {
-  const realNow = performance.now;
-  performance.now = () => clock.now;
-  try { return await body(); } finally { performance.now = realNow; }
-}
 
 test('the first gene\'s time left reads genes for more cells, measured: within the gene time, each step at the rate the last read ran', async () => {
   const { state, clock, steps, fit } = await toppingState({ cells: 1000, msPerCell: 2, walkMs: 1000 });
   // The first gene of 1,000 cells took 3 s (a walk of 1 s, then 2 ms a cell): 17 s are left.
-  await onClock(clock, () => state.topUpGeneSample(3000));
+  await onClock(() => clock.now, () => state.topUpGeneSample(3000));
   assert.ok(steps.length >= 1, 'genes are read for more cells in the time left');
   const spent = 3000 + clock.now;
   assert.ok(spent <= fit.budgetMs, `within the gene time (${spent} ms)`);
@@ -1308,13 +1305,13 @@ test('no time left, a step too small to see, the gene index\'s memory and the ce
   // A step adding under a quarter of the cells read is not made.
   {
     const { state, clock, steps } = await toppingState({ cells: 1000 });
-    await onClock(clock, () => state.topUpGeneSample(17_000));
+    await onClock(() => clock.now, () => state.topUpGeneSample(17_000));
     assert.equal(steps.length, 0, `${JSON.stringify(steps)}`);
   }
   // The gene index is kept for 2,500 cells at most.
   {
     const { state, clock, steps } = await toppingState({ cells: 1000, fits: 2500 });
-    await onClock(clock, () => state.topUpGeneSample(3000));
+    await onClock(() => clock.now, () => state.topUpGeneSample(3000));
     assert.deepEqual(steps.map(step => step.to), [2500]);
   }
   // A first gene made fast by a kept gene index: only the cells it read
@@ -1323,14 +1320,14 @@ test('no time left, a step too small to see, the gene index\'s memory and the ce
   // more than 200 x 18.6 / 1.4.
   {
     const { state, clock, steps } = await toppingState({ cells: 1000, kept: { cells: 800, bytes: 1 } });
-    await onClock(clock, () => state.topUpGeneSample(1400));
+    await onClock(() => clock.now, () => state.topUpGeneSample(1400));
     assert.deepEqual(steps.map(step => step.to).slice(0, 1), [Math.floor(200 * 20_000 / 1400)]);
     assert.ok(state.getGeneSample().cells <= Math.floor(200 * 20_000 / 1400), 'never more cells in all than the gene time buys');
   }
   // A later visit whose kept sample already holds what the gene time buys: nothing more is read.
   {
     const { state, clock, steps } = await toppingState({ cells: 10_000, kept: { cells: 9_900, bytes: 1 } });
-    await onClock(clock, () => state.topUpGeneSample(1000));
+    await onClock(() => clock.now, () => state.topUpGeneSample(1000));
     assert.equal(steps.length, 0, `100 cells read in 1 s buy 2,000 in the gene time, and 10,000 are held (${JSON.stringify(steps)})`);
   }
   // A later visit's first gene answered from its 1,000 kept cells, 1,800
@@ -1343,7 +1340,7 @@ test('no time left, a step too small to see, the gene index\'s memory and the ce
     const withGrow = { ...fit, growTo: 1800 };
     state.varFieldLoader.geneSample = () => ({ cells: 1000, of: 1_000_000, fit: withGrow });
     state.noteGeneSample({ cells: 1000, of: 1_000_000, fit: withGrow });
-    await onClock(clock, () => state.topUpGeneSample(50));
+    await onClock(() => clock.now, () => state.topUpGeneSample(50));
     assert.equal(steps[0]?.to, 1800, `the priced cells first (${JSON.stringify(steps)})`);
     assert.ok(steps.length >= 2 && steps[1].to > 1800, 'then grown by what it took');
     assert.ok(50 + clock.now <= fit.budgetMs, `within the gene time (${50 + clock.now} ms)`);
@@ -1355,7 +1352,7 @@ test('no time left, a step too small to see, the gene index\'s memory and the ce
   // time, at the rate it ran.
   {
     const { state, clock, steps, fit } = await toppingState({ cells: 1000, kept: { cells: 1000, bytes: 0 }, neededMs: null, msPerCell: 2, walkMs: 1000 });
-    await onClock(clock, () => state.topUpGeneSample(50));
+    await onClock(() => clock.now, () => state.topUpGeneSample(50));
     assert.equal(steps[0]?.to, 1250, `a measuring step first (${JSON.stringify(steps)})`);
     assert.ok(steps.length >= 2 && steps[1].to > 1250, 'then steps sized from what it took');
     assert.ok(50 + clock.now <= fit.budgetMs, `within the gene time (${50 + clock.now} ms)`);
@@ -1384,7 +1381,7 @@ test('a person\'s Genes read for takes over from the top-up, which stops keeping
     }
     return grow(field, target, options);
   };
-  await onClock(clock, async () => {
+  await onClock(() => clock.now, async () => {
     const topping = state.topUpGeneSample(3000);
     await new Promise(resolve => setTimeout(resolve, 0));
     assert.equal(state.getGeneSampleGrowth()?.cells, 1000, 'the top-up is under way');
@@ -1414,7 +1411,7 @@ test('an analysis about to read genes holds the sample still: the top-up stops, 
   };
   const changes = [];
   state.on('gene-sample:changed', ({ sample }) => changes.push(sample?.cells ?? null));
-  await onClock(clock, async () => {
+  await onClock(() => clock.now, async () => {
     const topping = state.topUpGeneSample(3000);
     await new Promise(resolve => setTimeout(resolve, 0));
     assert.equal(state.getGeneSampleGrowth()?.cells, 1000, 'the top-up is under way');
@@ -1450,7 +1447,7 @@ test('a gene asked for never waits behind the top-up: its step stops at once, ke
     }
     return grow(field, target, options);
   };
-  await onClock(clock, async () => {
+  await onClock(() => clock.now, async () => {
     const topping = state.topUpGeneSample(3000);
     await new Promise(resolve => setTimeout(resolve, 0));
     assert.equal(state.getGeneSampleGrowth()?.cells, 1000, 'the top-up is under way');

@@ -13,7 +13,7 @@
  * @module data/anndata/reader/cell-subset-reads
  */
 
-import { allocateTypedArray } from '../../sparse-column-index.js';
+import { allocateTypedArray } from '../../../utils/large-arrays.js';
 import { residencyBudgetBytes, typedArrayBytes } from '../../memory-budget.js';
 import { isGroup } from '../../../formats/store.js';
 import { encodingType } from '../elements.js';

@@ -153,7 +153,7 @@ export const SOURCE_TYPES = Object.freeze([
   'local-demo', 'local-user', 'remote', 'link', 'jupyter',
 ]);
 
-export const STARTUP_PHASES = Object.freeze([
+const STARTUP_PHASES = Object.freeze([
   'code-load', 'boot', 'sign-in', 'health', 'catalog', 'dataset',
   'positions', 'ui', 'session', 'ready',
 ]);
@@ -189,12 +189,12 @@ const DIMENSIONS = Object.freeze([
 ]);
 
 /** How a dataset's data mapping was chosen when it opened. */
-export const MAPPING_ORIGINS = Object.freeze(['default', 'best_guess']);
+const MAPPING_ORIGINS = Object.freeze(['default', 'best_guess']);
 
 /** How many embeddings a dataset could show, bucketed. */
 export const EMBEDDING_CANDIDATE_BUCKETS = Object.freeze(['1', '2-3', '4-9', '10+']);
 
-export const STATE_RESTORES = Object.freeze([
+const STATE_RESTORES = Object.freeze([
   'none', 'restored', 'failed', 'canceled', 'replaced',
 ]);
 
@@ -362,7 +362,7 @@ export const GA4_CUSTOM_DEFINITIONS = Object.freeze({
 });
 
 /** A payload that violates this schema. */
-export class AnalyticsSchemaError extends TypeError {
+class AnalyticsSchemaError extends TypeError {
   constructor(message) {
     super(message);
     this.name = 'AnalyticsSchemaError';

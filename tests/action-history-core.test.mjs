@@ -16,22 +16,28 @@ import { hashValue, createValuePool } from '../assets/js/app/history/value-pool.
 import { pathTo } from '../assets/js/app/history/tree.js';
 import { historyActions } from '../assets/js/app/actions/definitions/history.js';
 import { stateFingerprint } from '../assets/js/app/state/domains/fingerprint.js';
+import { settle } from './helpers/virtual-time.mjs';
 
-/** A page with three domains: labels (a map), a color, a camera number; plus the rest as constants. */
+/**
+ * A page with three domains: labels (a map), a color, a camera number; plus the rest as constants.
+ * `onCapture(id)`, when a test sets it, runs as a domain's value is read: what the page does while
+ * the history captures.
+ */
 function fakePage() {
   const state = { labels: { a: 'A', b: 'B' }, color: 'red', camera: 0, settings: { size: 1 } };
   const domains = createDomainRegistry();
   const restores = [];
+  const page = { state, domains, restores, onCapture: null };
   for (const id of ['field-overlays', 'colors', 'camera', 'settings']) {
     const key = { 'field-overlays': 'labels', colors: 'color', camera: 'camera', settings: 'settings' }[id];
     domains.provide(id, {
-      capture: () => structuredClone(state[key]),
+      capture: () => { page.onCapture?.(id); return structuredClone(state[key]); },
       restore: value => { restores.push(id); state[key] = structuredClone(value); },
       describe: (a, b) => [`${JSON.stringify(a)} → ${JSON.stringify(b)}`],
     });
   }
   for (const id of domains.missing()) domains.provide(id, { capture: () => null, restore: () => {} });
-  return { state, domains, restores };
+  return page;
 }
 
 const definitions = [
@@ -75,11 +81,24 @@ const definitions = [
     params: { type: 'object', additionalProperties: false, properties: {} },
     touches: ['colors'], reads: [], effect: 'view', describe: () => 'Failed', code: () => 'fail()',
   }),
+  defineAction({
+    type: 'scene.by-labels', title: 'Color the scene by the labels', summary: 'Colors by the labels, with the camera where it is.', group: 'Colors',
+    params: { type: 'object', additionalProperties: false, properties: {} },
+    touches: ['colors', 'camera'], reads: ['field-overlays'], effect: 'view', describe: () => 'Colored by the labels', code: () => 'color_by_labels()',
+  }),
+  defineAction({
+    type: 'labels.count', title: 'Count the labels', summary: 'Counts the labels after long work.', group: 'Fields',
+    params: { type: 'object', additionalProperties: false, properties: {} },
+    touches: ['settings'], reads: ['field-overlays'], effect: 'state', prepares: true, describe: () => 'Counted the labels', code: () => 'count_labels()',
+  }),
 ];
 
 function setup({ withHistoryActions = false } = {}) {
   const pendingTaskEnds = [];
   const page = fakePage();
+  // A slow color change runs until the test lets it end (`releaseSlow`) or its signal stops it.
+  const slowRuns = [];
+  const slowWaiters = [];
   const catalog = createActionCatalog(withHistoryActions ? [...definitions, ...historyActions] : definitions);
   const dispatcher = createActionDispatcher({ catalog });
   dispatcher.provide('category.rename', ({ from, to }) => {
@@ -88,14 +107,25 @@ function setup({ withHistoryActions = false } = {}) {
     page.state.labels = { ...page.state.labels, [key]: to };
     return { renamed: 1 };
   });
-  dispatcher.provide('color.set', async ({ color, slow }) => {
-    if (slow) await new Promise(resolve => setTimeout(resolve, 20));
+  dispatcher.provide('color.set', async ({ color, slow }, { signal }) => {
+    if (slow) {
+      await new Promise((release, stop) => {
+        slowRuns.push(release);
+        signal.addEventListener('abort', () => stop(signal.reason), { once: true });
+        for (const waiter of slowWaiters.splice(0)) waiter();
+      });
+    }
     page.state.color = color;
   });
   dispatcher.provide('camera.set', ({ at }) => { page.state.camera = at; });
   dispatcher.provide('file.write', () => { page.state.settings = { ...page.state.settings, wrote: true }; });
   dispatcher.provide('labels.read', () => ({ labels: page.state.labels }));
   dispatcher.provide('broken.half', () => { page.state.color = 'purple'; throw new Error('boom'); });
+  dispatcher.provide('scene.by-labels', () => { page.state.color = Object.values(page.state.labels).includes('slow') ? 'blue' : 'green'; });
+  dispatcher.provide('labels.count', (params, { prepared }) => { page.state.settings = { ...page.state.settings, labels: prepared }; }, {
+    plan: () => Object.values(page.state.labels),
+    prepare: labels => labels.join(' '),
+  });
   let n = 0;
   const history = createHistory({
     dispatcher, domains: page.domains, dataset: { id: 'd1', name: 'Demo', cellOrder: null },
@@ -104,7 +134,13 @@ function setup({ withHistoryActions = false } = {}) {
   });
   /** The page's task ends (the events of one gesture are in one task; the next gesture's in the next). */
   const endTask = () => { for (const fn of pendingTaskEnds.splice(0)) fn(); };
-  return { page, catalog, dispatcher, history, endTask };
+  /** Resolves once a slow color change's handler runs. */
+  const slowRunning = async () => {
+    while (slowRuns.length === 0) await new Promise(resolve => { slowWaiters.push(resolve); });
+  };
+  /** Lets every slow color change running end. */
+  const releaseSlow = () => { for (const release of slowRuns.splice(0)) release(); };
+  return { page, catalog, dispatcher, history, endTask, slowRunning, releaseSlow };
 }
 
 function invertLabels(labels) {
@@ -140,6 +176,13 @@ test('definitions: dotted names, known domains, reads touch nothing', () => {
   assert.equal(defineAction({ ...base, type: 'a.b', reads: [], effect: 'history' }).touches.length, 0);
   assert.throws(() => defineAction({ ...base, type: 'a.b', reads: [], effect: 'undo' }), /effect must be one of state, view, layout, read, control, history, dataset, outside/);
   assert.throws(() => defineAction({ ...base, type: 'a.b', touches: ['colors'], reads: [], effect: 'view', extra: 1 }), /unknown field "extra"/);
+  // What a step took of its inputs: said by an action that reads some and prepares nothing (its plan says it then).
+  assert.equal(typeof defineAction({ ...base, type: 'a.b', touches: ['colors'], reads: ['filters'], effect: 'view', reading: () => [] }).reading, 'function');
+  for (const reading of [[], 'filters']) {
+    assert.throws(() => defineAction({ ...base, type: 'a.b', touches: ['colors'], reads: ['filters'], effect: 'view', reading }), /reading is a function/);
+  }
+  assert.throws(() => defineAction({ ...base, type: 'a.b', touches: ['colors'], reads: [], effect: 'view', reading: () => [] }), /reading is a function/);
+  assert.throws(() => defineAction({ ...base, type: 'a.b', touches: ['colors'], reads: ['filters'], effect: 'view', prepares: true, reading: () => [] }), /reading is a function/);
   assert.throws(() => createActionCatalog([definitions[0], definitions[0]]), /defined twice/);
   assert.equal(toolNameOf('filter.category-visibility'), 'filter_category_visibility');
   const doc = catalogDocument(createActionCatalog(definitions));
@@ -245,13 +288,13 @@ test('a handler that fails after changing something leaves no half-state and no 
 });
 
 test('a retired dispatcher ends the dispatch under way as a cancellation, records nothing, and refuses later ones', async () => {
-  const { page, dispatcher, history } = setup();
+  const { page, dispatcher, history, slowRunning } = setup();
   await history.startTracker();
   const steps = history.active.steps.size;
   const restores = page.restores.length;
   // Its handler is running when the application retires (the teardown withdraws the state's owners next).
   const running = dispatcher.dispatch('color.set', { color: 'blue', slow: true });
-  await new Promise(resolve => setTimeout(resolve, 5));
+  await slowRunning();
   dispatcher.retire();
   await assert.rejects(running, error => error.name === 'AbortError' && error.kind === 'closed');
   assert.equal(history.active.steps.size, steps, 'no step is recorded');
@@ -296,12 +339,13 @@ test('acting after an undo starts a branch; both branches stay and can be shown'
   await dispatcher.dispatch('color.set', { color: 'blue' });
   const blueTip = history.active.headId;
   const tree = history.active;
+  const branchOf = stepId => tree.branches.get(tree.steps.get(stepId).branch);
   assert.equal(tree.branches.size, 2);
-  assert.equal(history.branchOf(greenTip).name, 'Main');
-  assert.equal(history.branchOf(blueTip).name, 'Branch 1');
-  assert.equal(history.branchOf(blueTip).base, tree.rootId, 'the branch forks at the step it was made after');
-  await dispatcher.dispatch('history.branch.rename', { branch: history.branchOf(blueTip).id, name: 'Blue idea' });
-  assert.equal(history.branchOf(blueTip).name, 'Blue idea');
+  assert.equal(branchOf(greenTip).name, 'Main');
+  assert.equal(branchOf(blueTip).name, 'Branch 1');
+  assert.equal(branchOf(blueTip).base, tree.rootId, 'the branch forks at the step it was made after');
+  await dispatcher.dispatch('history.branch.rename', { branch: branchOf(blueTip).id, name: 'Blue idea' });
+  assert.equal(branchOf(blueTip).name, 'Blue idea');
   await history.jump(greenTip);
   assert.equal(page.state.color, 'green');
   await history.undo();
@@ -528,7 +572,7 @@ test('showing a step that reads other cells captures every domain again before t
 });
 
 test('undo, redo and jumps are actions: no step, the head moves and the state follows', async () => {
-  const { page, dispatcher, history } = setup({ withHistoryActions: true });
+  const { page, dispatcher, history, slowRunning, releaseSlow } = setup({ withHistoryActions: true });
   const host = { origin: 'host', host: 'python' };
   // Before the dataset's first tracker there is nothing to move.
   await assert.rejects(dispatcher.dispatch('history.undo', {}, host), /^ActionRefused: The history starts once a dataset is open\.$/);
@@ -562,8 +606,13 @@ test('undo, redo and jumps are actions: no step, the head moves and the state fo
 
   // A move waits for the action running, then undoes it.
   const slow = dispatcher.dispatch('color.set', { color: 'green', slow: true });
-  await new Promise(resolve => setTimeout(resolve, 0));
-  const back = await dispatcher.dispatch('history.undo', {}, host);
+  await slowRunning();
+  let moved = false;
+  const moving = dispatcher.dispatch('history.undo', {}, host).then(result => { moved = true; return result; });
+  await settle();
+  assert.equal(moved, false, 'the move waits for the action running');
+  releaseSlow();
+  const back = await moving;
   await slow;
   assert.deepEqual(back.outcome, { moved: true, head: 's1' });
   assert.equal(page.state.color, 'red');
@@ -591,10 +640,14 @@ test('one agent turn undoes in one click', async () => {
 });
 
 test('actions on overlapping domains run in order; a jump waits for running actions and holds new ones', async () => {
-  const { page, dispatcher, history } = setup();
+  const { page, dispatcher, history, slowRunning, releaseSlow } = setup();
   await history.startTracker();
   const slow = dispatcher.dispatch('color.set', { color: 'green', slow: true });
   const fast = dispatcher.dispatch('color.set', { color: 'blue' });
+  await slowRunning();
+  await settle();
+  assert.equal(page.state.color, 'red', 'the later change waits for the one running');
+  releaseSlow();
   await Promise.all([slow, fast]);
   assert.equal(page.state.color, 'blue');
   const undo = history.undo();
@@ -660,7 +713,7 @@ test('deleting the step shown at the end of its branch shows its parent and ends
 });
 
 test('idle resolves once no action, history operation or observed change is under way, those started meanwhile included', async () => {
-  const { page, dispatcher, history } = setup();
+  const { page, dispatcher, history, slowRunning, releaseSlow } = setup();
   await history.startTracker();
   const order = [];
   // A slow action, an observed change recorded behind it and an undo queued after both.
@@ -669,6 +722,8 @@ test('idle resolves once no action, history operation or observed change is unde
   const observed = dispatcher.recordObserved('camera.set', { at: 3 }).then(() => order.push('observed'));
   const idle = history.idle().then(() => order.push('idle'));
   const undo = history.undo().then(() => order.push('undo'));
+  await slowRunning();
+  releaseSlow();
   await Promise.all([slow, observed, idle, undo]);
   assert.equal(order.at(-1), 'idle', `idle waits for everything under way when it was asked: ${order.join(', ')}`);
   assert.deepEqual(order.slice(0, -1).sort(), ['action', 'observed', 'undo']);
@@ -682,7 +737,10 @@ test('idle resolves once no action, history operation or observed change is unde
   const before = dispatcher.dispatch('color.set', { color: 'green', slow: true });
   const move = history.undo();
   const gated = dispatcher.dispatch('camera.set', { at: 5 }).then(() => gatedOrder.push('gated'));
-  await dispatcher.idle().then(() => gatedOrder.push('idle'));
+  const dispatcherIdle = dispatcher.idle().then(() => gatedOrder.push('idle'));
+  await slowRunning();
+  releaseSlow();
+  await dispatcherIdle;
   assert.deepEqual(gatedOrder, ['gated', 'idle'], 'idle waits for a change held at the gate');
   assert.equal(page.state.camera, 5);
   await Promise.all([before, move, gated]);
@@ -747,33 +805,103 @@ test('idle does not wait for a question an implementation asks, nor one a dispat
   }
 });
 
-test('a change observed with the work it set off is recorded once that work settles, as one step holding both; idle waits for it', async () => {
+for (const ends of ['finishes', 'fails']) {
+  test(`a change observed with the work it set off is recorded once that work ${ends}, as one step holding both; idle waits for it`, async () => {
+    const { page, dispatcher, history } = setup();
+    await history.startTracker();
+    let endWork;
+    const work = new Promise((resolve, reject) => { endWork = ends === 'finishes' ? resolve : () => reject(new Error('the run failed')); });
+    // A person's choice changes the labels now; the work it set off (a run after a delay) changes them again later.
+    page.state.labels = { ...page.state.labels, a: 'chosen' };
+    const recorded = dispatcher.recordObserved('category.rename', { from: 'A', to: 'chosen' }, {}, null, { after: work });
+    let idle = false;
+    const idleDone = history.idle().then(() => { idle = true; });
+    await settle();
+    assert.equal(idle, false, 'the change is under way until its work ends');
+    assert.equal(history.active.steps.size, 1, 'no step before the work ends');
+    page.state.labels = { ...page.state.labels, b: 'ran' };
+    endWork();
+    const step = await recorded;
+    await idleDone;
+    assert.equal(history.active.steps.size, 2, 'one step');
+    assert.equal(step.kind, 'action', 'the person\'s change, not a change made outside the history');
+    assert.deepEqual(await history.valueAt(step.id, 'field-overlays'), { a: 'chosen', b: 'ran' }, 'the step holds the choice and what its work changed');
+    assert.deepEqual(history.shownHashes(), (await stateFingerprint(page.domains)).domains, 'nothing differs from what the history shows');
+  });
+}
+
+test('an action on what a person\'s change still settling touches is recorded after it, and neither is a change made outside the history', async () => {
   const { page, dispatcher, history } = setup();
   await history.startTracker();
   let finishWork;
   const work = new Promise(resolve => { finishWork = resolve; });
-  // A person's choice changes the labels now; the work it set off (a run after a delay) changes them again later.
-  page.state.labels = { ...page.state.labels, a: 'chosen' };
-  const recorded = dispatcher.recordObserved('category.rename', { from: 'A', to: 'chosen' }, {}, null, { after: work });
-  let idle = false;
-  const idleDone = history.idle().then(() => { idle = true; });
-  await new Promise(resolve => setTimeout(resolve, 5));
-  assert.equal(idle, false, 'the change is under way until its work settles');
-  assert.equal(history.active.steps.size, 1, 'no step before the work settles');
-  page.state.labels = { ...page.state.labels, b: 'ran' };
+  // A person's rename whose work is still settling (a window copied, waiting for its window to settle)...
+  page.state.labels = { ...page.state.labels, a: 'slow' };
+  const slow = dispatcher.recordObserved('category.rename', { from: 'A', to: 'slow' }, {}, null, { after: work, person: true });
+  // ...and an agent's action on the same domain meanwhile.
+  const action = dispatcher.dispatch('category.rename', { from: 'B', to: 'agent' }, { origin: 'agent', agent: 'Claude' });
+  await settle();
   finishWork();
-  const step = await recorded;
-  await idleDone;
-  assert.equal(history.active.steps.size, 2, 'one step');
-  assert.deepEqual(await history.valueAt(step.id, 'field-overlays'), { a: 'chosen', b: 'ran' }, 'the step holds the choice and what its work changed');
+  await Promise.all([slow, action]);
+  const steps = [...history.active.steps.values()].slice(1);
+  assert.deepEqual(steps.map(step => step.label), ['Renamed A to slow', 'Renamed B to agent'], 'each change its own step, in the order they began');
+  assert.ok(steps.every(step => step.kind !== 'outside'), 'nothing recorded as made outside the history');
+  assert.deepEqual(history.shownHashes(), (await stateFingerprint(page.domains)).domains, 'nothing differs from what the history shows');
+});
+
+test('an action that reads what a person\'s change still settling touches reads it once that change is recorded, whether it reads at once or at its plan', async () => {
+  const { page, dispatcher, history } = setup();
+  await history.startTracker();
+  let finishWork;
+  const work = new Promise(resolve => { finishWork = resolve; });
+  page.state.labels = { ...page.state.labels, a: 'slow' };
+  const slow = dispatcher.recordObserved('category.rename', { from: 'A', to: 'slow' }, {}, null, { after: work, person: true });
+  // How many steps the history held when the action that reads at once took the state.
+  let stepsAtCapture = null;
+  page.onCapture = id => { if (id === 'colors') stepsAtCapture ??= history.active.steps.size; };
+  // An agent's action that reads the labels and changes the colors, and one that plans on the labels.
+  const agent = { origin: 'agent', agent: 'Claude' };
+  const colored = dispatcher.dispatch('scene.by-labels', {}, agent);
+  const counted = dispatcher.dispatch('labels.count', {}, agent);
+  await settle();
+  assert.equal(stepsAtCapture, null, 'the action that reads at once waits to read');
+  finishWork();
+  const [renamed, ...others] = await Promise.all([slow, colored, counted]);
+  assert.equal(stepsAtCapture, 2, 'it read once the person\'s change was a step');
+  const steps = [...history.active.steps.values()].slice(1);
+  assert.equal(steps[0].id, renamed.id, 'the person\'s change is recorded first');
+  assert.ok(steps.every(step => step.kind !== 'outside'), 'nothing recorded as made outside the history');
+  for (const { step } of others) {
+    assert.equal(step.reads['field-overlays'], renamed.after['field-overlays'], `${step.label}: read the labels as the person left them`);
+  }
+  assert.deepEqual(history.staleAt(history.active.id, history.active.headId), [], 'no step reads an input changed after it');
+});
+
+test('a change observed while an action captures what it changes is recorded before it, not as a change made outside the history', async () => {
+  const { page, dispatcher, history } = setup();
+  await history.startTracker();
+  let dragged = null;
+  // The person's camera drag settles while the action's capture has read the colors and not yet the camera.
+  page.onCapture = id => {
+    if (id !== 'camera') return;
+    page.onCapture = null;
+    page.state.camera = 7;
+    dragged = dispatcher.recordObserved('camera.set', { at: 7 }, {}, null, { person: true });
+  };
+  const { step } = await dispatcher.dispatch('scene.by-labels', {});
+  await dragged;
+  const steps = [...history.active.steps.values()].slice(1);
+  assert.deepEqual(steps.map(each => each.label), ['Camera at 7', 'Colored by the labels'], 'each change its own step, the drag first');
+  assert.ok(steps.every(each => each.kind !== 'outside'), 'nothing recorded as made outside the history');
+  assert.equal(await history.valueAt(step.id, 'camera'), 7, 'the action\'s step keeps the camera where the drag left it');
   assert.deepEqual(history.shownHashes(), (await stateFingerprint(page.domains)).domains, 'nothing differs from what the history shows');
 });
 
 test('work still under way holds back only its own record; a move waits for it, so it never moves away from an unrecorded change', async () => {
   const { page, dispatcher, history } = setup();
   await history.startTracker();
-  let settle;
-  const work = new Promise(resolve => { settle = resolve; });
+  let finishWork;
+  const work = new Promise(resolve => { finishWork = resolve; });
   page.state.labels = { ...page.state.labels, a: 'slow' };
   const slow = dispatcher.recordObserved('category.rename', { from: 'A', to: 'slow' }, {}, null, { after: work });
   page.state.camera = 4;
@@ -783,9 +911,9 @@ test('work still under way holds back only its own record; a move waits for it, 
   assert.equal(page.state.color, 'green', 'actions are not held back');
   let undone = false;
   const undo = history.undo().then(() => { undone = true; });
-  await new Promise(resolve => setTimeout(resolve, 5));
+  await settle();
   assert.equal(undone, false, 'undo waits for the change still under way');
-  settle();
+  finishWork();
   await Promise.all([slow, undo]);
   // The slow change was recorded last, so undo takes it back and nothing else.
   assert.deepEqual(page.state.labels, { a: 'A', b: 'B' });

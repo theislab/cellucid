@@ -10,7 +10,9 @@
  * An agent, a notebook and a replay make the same document with
  * `history.report` (provided by `index.js` through `report`): a window
  * opens only from the person's click, so it is written as an `.html` file
- * the person receives, or given as text.
+ * the person receives, or given as text. Given as text to an agent while
+ * the dataset is set to names and summaries only, it says each step as the
+ * data guard lets it out (`history/describe.js` `trackerAsSent`).
  *
  * Pictures in the report (none is ever stored): when the
  * page can draw the selected view as a picture (`pictures`: the figure
@@ -26,6 +28,7 @@
 import { reportHistoryFailure } from './shared.js';
 import { ActionRefused } from '../../../actions/dispatcher.js';
 import { reportDocument, reportPictureDefaults } from '../../../history/exports/report.js';
+import { trackerAsSent } from '../../../history/describe.js';
 import { pathTo } from './history-source.js';
 import { historySettings, setHistorySetting } from '../../../history/history-settings.js';
 import { wireAppDialog } from '../../components/app-dialog.js';
@@ -35,7 +38,7 @@ import { throwIfAborted } from '../../../../utils/abort.js';
 import { copyText } from '../../../utils/clipboard.js';
 
 /** The release version the page names (`<meta name="cellucid-version">`). */
-export function pageVersion(ownerDocument) {
+function pageVersion(ownerDocument) {
   return ownerDocument.querySelector('meta[name="cellucid-version"]')?.getAttribute('content') ?? null;
 }
 
@@ -118,15 +121,17 @@ export function createHistorySharing({
   /**
    * The report of the branch shown up to the step shown, with a picture of
    * the views after each step of `chosenIds`: the document the window shows
-   * and an agent's `history.report` writes or reads (`signal`: its Stop).
+   * and an agent's `history.report` writes or reads (`signal`: its Stop;
+   * `withheld`: read as text by an agent under names and summaries only).
    */
-  async function makeReport(chosenIds, signal = null) {
+  async function makeReport(chosenIds, signal = null, withheld = false) {
     const { tracker, branch, to, steps } = shown();
     const chosen = steps.filter(step => chosenIds.has(step.id));
     const shot = await picturesOf(tracker, chosen, signal);
+    const catalog = history()?.catalog;
     // The report's own methods text, pseudocode and entries (`report.js`), of the tracker record.
     const html = reportDocument({
-      tracker: tracker.tracker, branch, to, catalog: history()?.catalog, generatedAt: Date.now(),
+      tracker: withheld ? trackerAsSent(tracker.tracker, catalog) : tracker.tracker, branch, to, catalog, generatedAt: Date.now(),
       version: pageVersion(ownerDocument), dataset: datasetFacts(), pictures: shot,
       picturesNote: pictures === null
         ? 'Pictures of the views are not available in this version of Cellucid.'
@@ -263,16 +268,17 @@ export function createHistorySharing({
      * The report as `history.report` makes it: its HTML and what it covers.
      * Pictures need the page's drawing of a view; a text is never given any.
      *
-     * @param {{pictures: 'none'|'default'|string[], signal?: AbortSignal|null}} options - `signal`:
-     *   what stops it (the action's Stop): the steps shown for pictures stop and the step shown comes back
+     * @param {{pictures: 'none'|'default'|string[], signal?: AbortSignal|null, withheld?: boolean}} options - `signal`:
+     *   what stops it (the action's Stop): the steps shown for pictures stop and the step shown comes back;
+     *   `withheld`: the report given as text to an agent while the dataset is set to names and summaries only
      */
-    async report({ pictures: choice, signal = null }) {
+    async report({ pictures: choice, signal = null, withheld = false }) {
       if (choice !== 'none' && pictures === null) {
         throw new ActionRefused('This page cannot draw the views as pictures, so the report can have none: ask for pictures "none".', {
           code: 'unavailable', type: 'history.report',
         });
       }
-      return makeReport(pictureChoice(choice), signal);
+      return makeReport(pictureChoice(choice), signal, withheld);
     },
     destroy() {
       controller.abort();

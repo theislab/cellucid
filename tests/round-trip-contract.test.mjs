@@ -6,9 +6,10 @@
  * and an `.h5ad` subset that Cellucid's own reader and Python's anndata read
  * back exactly.
  */
+// Where this machine has them, anndata and h5dump read the files it writes, in child processes.
+import './helpers/process-of-its-own.mjs';
 import './helpers/anndata-reader-in-process.mjs';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -25,12 +26,14 @@ import {
 } from '../assets/js/app/exports/cell-exports.js';
 import { createCellIdentity } from '../assets/js/data/cell-identity.js';
 import { orderedCellIdentity } from './helpers/ordered-cell-identity.mjs';
-import { decodeViewerResult, encodeViewerBinaryFrame } from '../assets/js/data/viewer-protocol.js';
 import { AnnDataReader } from '../assets/js/data/anndata/reader.js';
 import { openDatasetStore } from '../assets/js/data/anndata/open.js';
 import { booleanAttribute, group, numericDataset, stringDataset, writeHdf5 } from '../assets/js/formats/hdf5/writer.js';
 import { colorsOf } from './helpers/category-state.mjs';
 import { until } from './helpers/until.mjs';
+import { settle } from './helpers/virtual-time.mjs';
+import { matrixRows } from './helpers/matrix-rows.mjs';
+import { runChild } from './helpers/sync-child.mjs';
 
 // Every temporary folder a test makes, removed once the file's tests are done.
 const madeFolders = [];
@@ -56,8 +59,7 @@ function recordingSource(shown = { dataset: 'example' }) {
     isConnected: () => true,
     getShownHostDataset: () => shown.dataset,
     notifyResult(result) {
-      const { header, body } = encodeViewerResultFrame(result);
-      sent.push(decodeViewerResult(encodeViewerBinaryFrame(header, body)));
+      sent.push({ header: encodeViewerResultFrame(result).header, cells: result.cells, values: result.values });
       return true;
     },
     notifyResultRemoved(removal) { sent.push({ removed: removal }); return true; },
@@ -91,7 +93,7 @@ function stateWithResults(pointCount = 6) {
   return state;
 }
 
-test('every result reaches the host once, in original positions, and only what changed goes again', async () => {
+test('every result reaches the host once, in original positions, and only what changed goes again', async t => {
   const state = stateWithResults();
   // A subsample: the 6 open cells are rows 1, 3, 5, 7, 9, 11 of 12.
   const identity = createCellIdentity({ nObs: 12, kept: Uint32Array.of(1, 3, 5, 7, 9, 11) });
@@ -114,10 +116,14 @@ test('every result reaches the host once, in original positions, and only what c
   const revisions = sent.map(item => item.header.revision);
   assert.deepEqual(revisions, [...revisions].sort((a, b) => a - b));
 
-  // A removed group is one removal; nothing else is sent again.
+  // A removed group is one removal; nothing else is sent again. The results
+  // go once the changes settle, on the test's virtual clock.
   source.sent.length = 0;
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   state.removeHighlightGroup('highlight_1');
-  await new Promise(resolve => setTimeout(resolve, 200));
+  await settle();
+  t.mock.timers.runAll();
+  t.mock.timers.reset();
   assert.deepEqual(source.sent.map(item => item.removed?.id ?? item.header?.id ?? 'other'), ['highlight_1']);
 
   // The snapshot again (the channel opened again): every result, then the inventory.
@@ -227,7 +233,7 @@ test('a subsample opened in priority order sends every result in original positi
   results.dispose();
 });
 
-test('each dataset a page opens is a new epoch; another dataset publishes nothing', async () => {
+test('each dataset a page opens is a new epoch; another dataset publishes nothing', async t => {
   const state = stateWithResults();
   const identity = createCellIdentity({ nObs: 6 });
   const source = recordingSource();
@@ -258,8 +264,11 @@ test('each dataset a page opens is a new epoch; another dataset publishes nothin
   assert.equal(foreign.dataset, null);
   assert.deepEqual(foreign.items, []);
   source.sent.length = 0;
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   state.addHighlightDirect({ type: 'lasso', label: 'Elsewhere', cellIndices: Uint32Array.of(1) });
-  await new Promise(resolve => setTimeout(resolve, 200));
+  await settle();
+  t.mock.timers.runAll();
+  t.mock.timers.reset();
   assert.deepEqual(source.sent, []);
 
   // The host's dataset again: a third epoch, every result again from revision 1.
@@ -414,7 +423,8 @@ function fakeAdapter(names = ['c0', 'c,1', 'c2', 'c3', 'c4', 'c5']) {
       const half = Math.ceil(cells.length / 2);
       let entries = 0;
       for (const [first, last] of [[0, half], [half, cells.length]]) {
-        const rows = Array.from(cells.slice(first, last), cell => (cell % 2 === 0 ? [[0, cell], [1, cell + 0.5]] : [[1, cell + 0.5]]));
+        // Values other than 0: the reader's rows hold no stored zero.
+        const rows = Array.from(cells.slice(first, last), cell => (cell % 2 === 0 ? [[0, cell + 1], [1, cell + 0.5]] : [[1, cell + 0.5]]));
         const pointers = new Float64Array(rows.length + 1);
         rows.forEach((row, i) => { pointers[i + 1] = pointers[i] + row.length; });
         const flat = rows.flat();
@@ -497,7 +507,7 @@ test('every export lists cells ascending by original position, whatever order th
   const reader = await readH5ad(new Uint8Array(await made.blob.arrayBuffer()));
   assert.deepEqual(await reader.readObsNames(), ['cell3', 'cell4', 'cell5']);
   // Matrix rows follow their cells: the fake rows carry the open position + 0.5.
-  const rows = await reader.getMatrixRows('X', Uint32Array.of(0, 1, 2));
+  const rows = await matrixRows(reader, 'X', Uint32Array.of(0, 1, 2));
   assert.deepEqual(rows.map(row => row.values.at(-1)), [4.5, 2.5, 0.5]);
   reader.close();
 });
@@ -532,9 +542,9 @@ test('an .h5ad subset is read back exactly by Cellucid\'s own reader', async () 
   assert.deepEqual((await reader.readVarNames('X', null)).index, ['GENE_A', 'GENE_B']);
   assert.deepEqual(await reader.readObsNames(), ['c0', 'c2', 'c4']);
   assert.deepEqual(reader.obsKeys, ['annotation', 'score', 'cellucid_highlight__highlight_1', 'cellucid_highlight__highlight_2']);
-  const rows = await reader.getMatrixRows('X', Uint32Array.of(0, 1, 2));
+  const rows = await matrixRows(reader, 'X', Uint32Array.of(0, 1, 2));
   assert.deepEqual(rows.map(row => [...row.genes]), [[0, 1], [0, 1], [0, 1]]);
-  assert.deepEqual(rows.map(row => [...row.values]), [[0, 0.5], [2, 2.5], [4, 4.5]]);
+  assert.deepEqual(rows.map(row => [...row.values]), [[1, 0.5], [3, 2.5], [5, 4.5]]);
   const umap = await reader.readObsmColumns('X_umap', [0, 1]);
   assert.deepEqual([...umap], [0, 1, 4, 5, 8, 9]);
   reader.close();
@@ -546,7 +556,7 @@ test('an .h5ad subset is read back exactly by Cellucid\'s own reader', async () 
     'python3',
   ].find(candidate => {
     if (candidate.includes('/') && !existsSync(candidate)) return false;
-    return spawnSync(candidate, ['-c', 'import anndata'], { encoding: 'utf8' }).status === 0;
+    return runChild(candidate, ['-c', 'import anndata'], { encoding: 'utf8' }).status === 0;
   });
   if (python === undefined) return;
   const folder = temporaryFolder('cellucid-h5ad-');
@@ -559,14 +569,14 @@ test('an .h5ad subset is read back exactly by Cellucid\'s own reader', async () 
     ' "categories": list(a.obs["annotation"].cat.categories), "h1": [bool(v) for v in a.obs["cellucid_highlight__highlight_1"]],',
     ' "X": a.X.toarray().tolist(), "var": list(a.var_names), "umap": a.obsm["X_umap"].tolist()}))',
   ].join('\n');
-  const run = spawnSync(python, ['-c', script, file], { encoding: 'utf8' });
+  const run = runChild(python, ['-c', script, file], { encoding: 'utf8' });
   assert.equal(run.status, 0, run.stderr);
   assert.deepEqual(JSON.parse(run.stdout), {
     obs_names: ['c0', 'c2', 'c4'],
     annotation: ['B', null, 'T'],
     categories: ['B', 'T'],
     h1: [true, true, false],
-    X: [[0, 0.5], [2, 2.5], [4, 4.5]],
+    X: [[1, 0.5], [3, 2.5], [5, 4.5]],
     var: ['GENE_A', 'GENE_B'],
     umap: [[0, 1], [4, 5], [8, 9]],
   });
@@ -596,13 +606,13 @@ test('an .h5ad reads only the highlighted rows and keeps each categorical\'s ord
   // The colors as shown, as Scanpy keeps them.
   const python = [path.resolve(process.cwd(), '../.environments/python/venv/bin/python'), 'python3'].find(candidate => {
     if (candidate.includes('/') && !existsSync(candidate)) return false;
-    return spawnSync(candidate, ['-c', 'import anndata'], { encoding: 'utf8' }).status === 0;
+    return runChild(candidate, ['-c', 'import anndata'], { encoding: 'utf8' }).status === 0;
   });
   if (python !== undefined) {
     const folder = temporaryFolder('cellucid-k11-');
     const file = path.join(folder, 'subset.h5ad');
     writeFileSync(file, new Uint8Array(await made.blob.arrayBuffer()));
-    const run = spawnSync(python, ['-c', [
+    const run = runChild(python, ['-c', [
       'import json, sys, anndata',
       'a = anndata.read_h5ad(sys.argv[1])',
       'print(json.dumps({"ordered": bool(a.obs["cluster"].cat.ordered), "cats": [int(c) for c in a.obs["cluster"].cat.categories],',
@@ -669,10 +679,10 @@ test('an attribute larger than a header message is written in dense storage, rea
   writeFileSync(file, bytes);
   const python = [path.resolve(process.cwd(), '../.environments/python/venv/bin/python'), 'python3'].find(candidate => {
     if (candidate.includes('/') && !existsSync(candidate)) return false;
-    return spawnSync(candidate, ['-c', 'import anndata, h5py'], { encoding: 'utf8' }).status === 0;
+    return runChild(candidate, ['-c', 'import anndata, h5py'], { encoding: 'utf8' }).status === 0;
   });
   if (python !== undefined) {
-    const run = spawnSync(python, ['-c', [
+    const run = runChild(python, ['-c', [
       'import sys, anndata',
       'a = anndata.read_h5ad(sys.argv[1])',
       'print(a.obs.shape[1], a.obs.columns[-1], a.obs["column_9999"].tolist(), list(a.obs_names))',
@@ -680,7 +690,7 @@ test('an attribute larger than a header message is written in dense storage, rea
     assert.equal(run.status, 0, run.stderr);
     assert.equal(run.stdout.trim(), "10000 column_9999 [9999.0, 9999.5, -9999.0] ['a', 'b', 'c']");
   }
-  const dump = spawnSync('h5dump', ['-A', '-g', '/obs', file], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  const dump = runChild('h5dump', ['-A', '-g', '/obs', file], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
   if (dump.error === undefined) {
     assert.equal(dump.status, 0, dump.stderr);
     assert.match(dump.stdout, /DATASPACE {2}SIMPLE \{ \( 10000 \) \/ \( 10000 \) \}/);

@@ -90,10 +90,6 @@ class CommunityAnnotationAccessStore extends EventEmitter {
     return this.getEffectiveRole() === 'author';
   }
 
-  isRoleKnown() {
-    return this.getRole() !== 'unknown';
-  }
-
   setRole(nextRole) {
     if (nextRole !== 'author' && nextRole !== 'annotator' && nextRole !== 'unknown') {
       throw new Error('Annotation access role must equal author, annotator, or unknown');

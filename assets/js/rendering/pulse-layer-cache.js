@@ -100,11 +100,6 @@ export function createPulseLayerCache(gl, { depthBits }) {
   }
 
   return Object.freeze({
-    /** Whether this drawing buffer's formats can be matched at all. */
-    isSupported() {
-      return depthFormat !== 0 && !lost;
-    },
-
     /**
      * Have both framebuffers at the drawing buffer's size. False when they
      * cannot be (the frame is then drawn directly).

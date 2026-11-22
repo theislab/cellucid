@@ -70,8 +70,89 @@ export function createSlicedYield(sliceMs = MAIN_THREAD_SLICE_MS) {
   };
 }
 
+/**
+ * Work written as steps: a generator that yields wherever the thread may be
+ * handed back (between its passes, and every few thousand values within one)
+ * and returns its result. One implementation serves every thread: an
+ * analysis worker runs it whole (`finishSteps`), the page's thread in slices
+ * (`finishStepsInSlices`), and both get the same result, as the steps do the
+ * same arithmetic in the same order however often they pause.
+ *
+ * @template T
+ * @typedef {Generator<void, T, void>} Steps
+ */
+
+/**
+ * Run steps to their end at once.
+ *
+ * @template T
+ * @param {Steps<T>} steps
+ * @returns {T}
+ */
+export function finishSteps(steps) {
+  for (;;) {
+    const { done, value } = steps.next();
+    if (done) return value;
+  }
+}
+
+/**
+ * Run steps to their end on this thread, handing it back at the end of a
+ * step once the slice is spent (`createSlicedYield`): no task runs longer
+ * than a slice and one step, whatever the engine's speed or the machine's
+ * load.
+ *
+ * @template T
+ * @param {Steps<T>} steps
+ * @param {{yieldIfSliceSpent?: () => Promise<void>|undefined, signal?: AbortSignal|null}} [options] -
+ *   `yieldIfSliceSpent`, one shared by every piece of a run (a new slice by
+ *   default); `signal` ends the work when it aborts, at the end of the step
+ *   under way
+ * @returns {Promise<T>}
+ */
+export async function finishStepsInSlices(steps, { yieldIfSliceSpent = createSlicedYield(), signal = null } = {}) {
+  signal?.throwIfAborted();
+  for (;;) {
+    const { done, value } = steps.next();
+    if (done) return value;
+    const pending = yieldIfSliceSpent();
+    if (pending !== undefined) {
+      await pending;
+      signal?.throwIfAborted();
+    }
+  }
+}
+
+/**
+ * Run the steps of each item on this thread, in slices of one series: the
+ * thread is handed back before the first slice (the task that asked for the
+ * work may have run long already), between slices, and after the last, so
+ * what follows (a plot's draw) is a task of its own. An item that a run beside
+ * this one finished meanwhile (`isDone`) is skipped.
+ *
+ * @template I, T
+ * @param {I[]} items
+ * @param {(item: I) => Steps<T>} stepsOf
+ * @param {{isDone?: (item: I) => boolean, signal?: AbortSignal|null}} [options] -
+ *   `signal` ends the work when it aborts, at the end of the step under way
+ * @returns {Promise<Array<T|undefined>>} Each item's result, undefined for one skipped
+ */
+export async function finishEachInSlices(items, stepsOf, { isDone = () => false, signal = null } = {}) {
+  const results = new Array(items.length).fill(undefined);
+  if (items.length === 0) return results;
+  await yieldToMacrotask();
+  signal?.throwIfAborted();
+  const yieldIfSliceSpent = createSlicedYield();
+  for (let i = 0; i < items.length; i++) {
+    if (isDone(items[i])) continue;
+    results[i] = await finishStepsInSlices(stepsOf(items[i]), { yieldIfSliceSpent, signal });
+  }
+  await yieldToMacrotask();
+  return results;
+}
+
 /** One display frame at 60 Hz, in milliseconds. */
-export const FRAME_MS = 1000 / 60;
+const FRAME_MS = 1000 / 60;
 
 /**
  * Coalesce a stream of updates to at most one delivery per frame.

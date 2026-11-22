@@ -219,7 +219,7 @@ async function readers(options) {
   }
   const { blob } = await writeSharedHistory({
     snapshot: stress.history.snapshot(), shown: stress.history.shownHashes(), valueOf: hash => stress.history.pool.get(hash),
-    choice: SAVE_DEFAULTS, header: stress.dataset.header, catalog: stress.page.dispatcher.catalog, version: appVersion(),
+    staleAt: stress.history.staleAt, choice: SAVE_DEFAULTS, header: stress.dataset.header, catalog: stress.page.dispatcher.catalog, version: appVersion(),
     newTrackerId: () => 't-00000000-0000-4000-8000-0000000000ff', now: Date.now(),
   });
   const webFile = path.join(options.out, 'web-app-1000.cellucid-session');

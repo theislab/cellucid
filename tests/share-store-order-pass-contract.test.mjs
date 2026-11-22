@@ -27,7 +27,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { CellRows, RowPointers, keptChunkShare, keptValueCount, keptValueStats, planBoxes, runsOfPositions } from '../assets/js/data/anndata/views/cell-subset.js';
+import { CellRows, RowPointers, keptChunkShare, keptValueStats, planBoxes, runsOfPositions } from '../assets/js/data/anndata/views/cell-subset.js';
 import { createMulberry32 } from '../assets/js/app/utils/random-utils.js';
 
 /** A CSR atlas whose rows a uniform share keeps throughout the store (as `subsample-share-cost-contract`'s). */
@@ -147,7 +147,6 @@ test('the kept values and the chunks they lie in are one walk forward over the r
     const exactShare = touched.size / Math.ceil(nnz / 64);
     for (const rows of [kept, shuffled]) {
       assert.deepEqual(keptValueStats(indptr, rows, 64, nnz), { values: exactValues, chunkShare: exactShare }, `share ${share}`);
-      assert.equal(keptValueCount(indptr, rows), exactValues);
       assert.equal(keptChunkShare(indptr, rows, 64, nnz), exactShare);
     }
     // Over some rows' pointers (`RowPointers`), walked forward: each pointer once, no lookup.

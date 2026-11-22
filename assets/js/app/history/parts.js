@@ -18,12 +18,14 @@
  * compared whole.
  *
  * `of` is what an owner may answer from: `{type, params, outcome, views,
- * before, after, arrays}`: the step's action, its parameters and its outcome
- * as recorded, the `views` value it ran with (undefined when not known),
- * this domain's own value before and after the step (each undefined when the
- * step did not change the domain), and the stored arrays its parameters name
- * (`actions/param-names.js` `arraysNamed`, from the action's parameter schema). Every value an owner is given here, and
- * the step's parameters, is a shape (`value-pool.js` `shapeOf`): a typed
+ * before, after, found, arrays, genes}`: the step's action, its parameters
+ * and its outcome as recorded, the `views` value it ran with (undefined when
+ * not known), this domain's own value before and after the step (each
+ * undefined when the step did not change the domain), any domain as the
+ * step found it (`found(domain)`: as it read it, else as it was before it
+ * changed it; `foundBy`), and the stored arrays and the genes it names
+ * (`arraysOfStep`, `genesOfStep`, from the action's parameter schema).
+ * Every value an owner is given here, and the step's parameters, is a shape (`value-pool.js` `shapeOf`): a typed
  * array is named by its digest, `{"$array": "<digest>"}`, so a part is said
  * and compared from structure and digests, never from an array's elements.
  *
@@ -36,7 +38,71 @@
  */
 
 import { sameValue } from '../state/domains/same-value.js';
-import { arraysNamed } from '../actions/param-names.js';
+import { arraysNamed, namesMapped } from '../actions/param-names.js';
+
+/**
+ * The stored arrays a step names (`actions/param-names.js` `arraysNamed`),
+ * resolved in the state as the step found it: each domain as the step read
+ * it (`reads`: an input, as its plan read it for an action that prepares),
+ * else as it was before the step changed it (`before`). An analysis run
+ * finds its settings in the analyses it changes and the highly variable
+ * genes it keeps in the data mapping it reads.
+ *
+ * The one rule of what a step named: the history records a step's inputs by
+ * it (`history.js`, every domain whose value holds one of these arrays) and
+ * every later comparison asks it again here, from the step's record, so the
+ * arrays a record says a step read and the arrays a comparison reads of it
+ * are the same. A domain the step neither read nor changed is in neither:
+ * an action whose names resolve in a domain declares it among its inputs.
+ *
+ * @param {{params: object}} definition - The step's action
+ * @param {object|null} params
+ * @param {{reads: Record<string, unknown>, before: Record<string, string>}} found - domain → value hash, as recorded
+ * @param {(hash: string) => unknown} shapeOf - The value under a hash (`value-pool.js` `shape`), or undefined
+ * @returns {Array<{slot: string, key: string, modality?: string}>}
+ */
+export function arraysOfStep(definition, params, found, shapeOf) {
+  return arraysNamed(definition, params, foundBy(found, shapeOf));
+}
+
+/**
+ * The genes a step's parameters name, by name, each once (`param-names.js`
+ * `namesMapped`, the one walk of a parameter schema by what its values
+ * name): a gene a highlight of a range or a copy of a field is of.
+ *
+ * @param {{params: object}} definition - The step's action
+ * @param {object|null} params
+ * @param {{reads: Record<string, unknown>, before: Record<string, string>}} found - domain → value hash, as recorded
+ * @param {(hash: string) => unknown} shapeOf
+ * @returns {string[]}
+ */
+function genesOfStep(definition, params, found, shapeOf) {
+  const genes = new Set();
+  if (params !== null && params !== undefined) {
+    namesMapped(definition, params, {
+      mapGene: key => { genes.add(key); return null; }, mapArray: () => null, mapCategory: (field, label) => label, before: foundBy(found, shapeOf),
+    });
+  }
+  return [...genes];
+}
+
+/**
+ * A domain's value as a step found it: as the step read it (`reads`), else
+ * as it was before the step changed it (`before`); undefined when it did
+ * neither. The one rule of the state a step ran on, which what it named
+ * (`arraysOfStep`) and its owners' parts (`of.found`) are said from.
+ *
+ * @param {{reads: Record<string, unknown>, before: Record<string, string>}} found - domain → value hash, as recorded
+ * @param {(hash: string) => unknown} shapeOf - The value under a hash (`value-pool.js` `shape`), or undefined
+ * @returns {(domain: string) => unknown}
+ */
+function foundBy({ reads, before }, shapeOf) {
+  return domain => {
+    // A read is a value's hash; `history`'s is a branch tip, which names no value.
+    const hash = typeof reads[domain] === 'string' ? reads[domain] : before[domain];
+    return hash === undefined ? undefined : shapeOf(hash);
+  };
+}
 
 /**
  * @param {{
@@ -59,7 +125,7 @@ export function createParts({ domains, pool, catalog = null }) {
    *
    * @param {'read'|'made'} kind
    * @param {string} domain
-   * @param {{type: string|null, params: object|null, outcome: object|null, before: Record<string, string>, after: Record<string, string>}} step
+   * @param {{type: string|null, params: object|null, outcome: object|null, reads: Record<string, unknown>, before: Record<string, string>, after: Record<string, string>}} step
    * @param {string|undefined} views - the hash of the `views` value the step ran with
    * @returns {{part: unknown, key: string}|undefined}
    */
@@ -71,43 +137,75 @@ export function createParts({ domains, pool, catalog = null }) {
     const part = say({
       type: step.type, params: step.params, outcome: step.outcome, views: valueAt(views),
       before: valueAt(step.before[domain]), after: valueAt(step.after[domain]),
+      found: foundBy(step, valueAt),
       // Read only by an owner whose value holds stored arrays; of an action this catalog lacks, none are known.
       get arrays() {
-        // What the step ran on is its own value before it, for a domain it changed (an analysis run changes the analyses).
         return typeof step.type === 'string' && catalog !== null && catalog.has(step.type)
-          ? arraysNamed(catalog.get(step.type), step.params, id => valueAt(step.before[id])) : [];
+          ? arraysOfStep(catalog.get(step.type), step.params, step, valueAt) : [];
+      },
+      // The genes its parameters name, by name (read from the parameter schema as the arrays are).
+      get genes() {
+        return typeof step.type === 'string' && catalog !== null && catalog.has(step.type)
+          ? genesOfStep(catalog.get(step.type), step.params, step, valueAt) : [];
       },
     });
     return part === undefined ? undefined : { part, key: JSON.stringify(part) };
   }
 
   /**
+   * Whether `domain`'s owner tells a part in the names of the state its
+   * value is in (`named`): its value names categories by the labels they
+   * are shown under, which the `field-overlays` value of that state says
+   * the identity of. A rename then changes the value and its names
+   * together, and the part neither.
+   *
+   * @param {string} domain
+   */
+  function named(domain) {
+    return domains.has(domain) && domains.owner(domain).named === true;
+  }
+
+  /**
    * Whether the part `of` (an answer of `which`; undefined: the whole value)
-   * is the same in the values under two hashes. A value the pool does not
-   * hold differs from any other.
+   * is the same in the values under two hashes, each in the names of its
+   * own state (`names`: the `field-overlays` hash beside each, for an owner
+   * that is `named`; one value in two sets of names may differ). A value
+   * the pool does not hold differs from any other.
    *
    * @param {string} domain
    * @param {string|undefined} a
    * @param {string|undefined} b
    * @param {{part: unknown, key: string}|undefined} of
+   * @param {[string|undefined, string|undefined]} [names]
    */
-  function same(domain, a, b, of) {
-    if (a === b) return true;
-    if (of === undefined || a === undefined || b === undefined || !pool.has(a) || !pool.has(b)) return false;
-    const key = `${domain}\u0000${a}\u0000${b}\u0000${of.key}`;
+  function same(domain, a, b, of, names = undefined) {
+    if (of === undefined) return a === b;
+    const inNames = names !== undefined && named(domain);
+    if (a === b && (!inNames || names[0] === names[1])) return true;
+    if (a === undefined || b === undefined || !pool.has(a) || !pool.has(b)) return false;
+    const key = `${domain}\u0000${a}\u0000${b}\u0000${of.key}${inNames ? `\u0000${names[0]}\u0000${names[1]}` : ''}`;
     let answer = sameParts.get(key);
     if (answer === undefined) {
-      answer = sameIn(domain, pool.shape(a), pool.shape(b), of);
+      answer = sameIn(domain, pool.shape(a), pool.shape(b), of, inNames ? [valueAt(names[0]), valueAt(names[1])] : undefined);
       sameParts.set(key, answer);
     }
     return answer;
   }
 
-  /** `same` for two values in hand (a delete compares values in their canonical form). */
-  function sameIn(domain, a, b, of) {
-    const owner = domains.owner(domain);
-    return sameValue(owner.part(a, of.part), owner.part(b, of.part));
+  /**
+   * The part `which` (an answer's `part` of `which`) of a value in hand, in
+   * the names of its state for a `named` owner (without them a part is told
+   * in the labels its value holds): what `same` compares, for a caller that
+   * holds the values another way (a delete compares their canonical forms).
+   */
+  function partIn(domain, value, which, names = undefined) {
+    return domains.owner(domain).part(value, which, names);
   }
 
-  return Object.freeze({ which, same, sameIn });
+  /** `same` for two values (shapes) in hand, with the names of each one's state. */
+  function sameIn(domain, a, b, of, names = undefined) {
+    return sameValue(partIn(domain, a, of.part, names?.[0]), partIn(domain, b, of.part, names?.[1]));
+  }
+
+  return Object.freeze({ which, same, partIn, named });
 }

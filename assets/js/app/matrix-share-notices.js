@@ -14,7 +14,7 @@
  */
 
 import { onMatrixShare } from '../data/anndata-reader-client.js';
-import { getNotificationCenter } from './notification-center.js';
+import { notices } from '../utils/notices.js';
 import { formatBytes, formatCount, formatCountOf } from '../utils/format-units.js';
 import { isCancellation } from '../utils/abort.js';
 
@@ -25,7 +25,7 @@ import { isCancellation } from '../utils/abort.js';
  * @returns {() => void} Stops
  */
 export function installMatrixShareNotices(state) {
-  const notifications = getNotificationCenter();
+  const notifications = notices;
   let id = null;
   return onMatrixShare(message => {
     if (message.event === 'genes-arriving') {

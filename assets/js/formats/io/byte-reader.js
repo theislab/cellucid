@@ -98,7 +98,7 @@ import { isByteSource } from './byte-source.js';
 import { LinkMeter, performanceNow } from './link.js';
 import { SharedWork, onAbort, abortReason, cancelled } from '../../utils/abort.js';
 import { formatCountOf } from '../../utils/format-units.js';
-import { allocateTypedArray, copyTypedArray } from '../../data/sparse-column-index.js';
+import { allocateTypedArray, copyTypedArray } from '../../utils/large-arrays.js';
 import { onNextMacrotask } from '../../utils/yield-macrotask.js';
 import { promiseWithResolvers } from '../../utils/promise-resolvers.js';
 
@@ -391,12 +391,17 @@ export function createByteReader(source, { policy: overrides = null, onTransfer 
   /** The timer that lets the surplus go once the reader is idle (`SURPLUS_IDLE_MS`), or null. */
   let surplusIdle = null;
 
-  /** Nothing fetched or waiting: the surplus goes after `SURPLUS_IDLE_MS` unless a request starts first. */
+  /**
+   * Nothing fetched: the surplus goes after `SURPLUS_IDLE_MS` unless a
+   * request starts first (`startRequest` clears the timer). Nothing waits in
+   * the queue while no request runs: a job is queued only by `plan`, whose
+   * `pump` in the same turn starts a request whenever none runs (one slot is
+   * always free then), so no request running is the whole of being idle.
+   */
   function settleSurplus() {
-    if (running > 0 || queue.length > 0 || surplusBytes === 0 || surplusIdle !== null) return;
+    if (running > 0 || surplusBytes === 0 || surplusIdle !== null) return;
     surplusIdle = setTimeout(() => {
       surplusIdle = null;
-      if (running > 0 || queue.length > 0) return;
       for (const [start, entry] of [...surplus]) {
         if (pinned(entry)) continue;
         surplus.delete(start);
@@ -559,7 +564,8 @@ export function createByteReader(source, { policy: overrides = null, onTransfer 
     running++;
     runningBytes += end - start;
     if (background) runningBackground++;
-    const begun = link.begin();
+    // A request of background work only (a pass, an index built ahead) is timed as one (`link.js` `passRequestMs`).
+    const begun = link.begin({ background });
     let started = begun;
     // Bytes arriving are counted to the first read's activity as they come,
     // up to that read's length, so a long request's progress stays live;
@@ -603,7 +609,7 @@ export function createByteReader(source, { policy: overrides = null, onTransfer 
           for (const member of members) leaveFlight(member);
           stats.bytes += bytes.length;
           stats.requests++;
-          link.end(started, held ? null : bytes.length, begun);
+          link.end(started, held ? null : bytes.length, begun, background);
           onTransfer?.({ bytes: stats.bytes, requests: stats.requests, ms: clock() - started });
           // Bytes no read asked for (a gap fetched to save a request, by its
           // plan or with its companions) keep the request for the reads
@@ -625,7 +631,7 @@ export function createByteReader(source, { policy: overrides = null, onTransfer 
         },
         error => {
           for (const member of members) leaveFlight(member);
-          link.end(started, null, begun);
+          link.end(started, null, begun, background);
           if (arrived > 0) lead.activity?.fetched(-arrived, 0);
           for (const member of members) member.reject(error);
         }

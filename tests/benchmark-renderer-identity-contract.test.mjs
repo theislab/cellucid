@@ -7,7 +7,7 @@ import {
   readRendererIdentity,
   rendererBaselineKey,
   SOFTWARE_RASTERIZER_MARKERS
-} from '../assets/js/app/ui/modules/benchmark/renderer-identity.js';
+} from '../assets/js/rendering/renderer-identity.js';
 
 const DEBUG_RENDERER_INFO = Object.freeze({
   UNMASKED_RENDERER_WEBGL: 0x9246,

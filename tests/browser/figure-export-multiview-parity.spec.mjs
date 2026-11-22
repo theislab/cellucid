@@ -1,6 +1,6 @@
 import { expect, test } from './helpers/test.mjs';
 
-test('grid PNG and Hybrid SVG own per-pane scientific adornments', async ({
+test('grid PNG and Hybrid SVG own per-pane scientific adornments, and both draw the reference grid in every pane', async ({
   page,
 }) => {
   await page.goto('/tests/browser/fixtures/webgl-harness.html');
@@ -143,6 +143,8 @@ test('grid PNG and Hybrid SVG own per-pane scientific adornments', async ({
       format,
       includeAxes = true,
       legendDifference = false,
+      referenceGrid = null,
+      single = false,
     }) => {
       const secondLegend = categoryLegend();
       if (legendDifference) secondLegend.colors[1][2] = 0.25;
@@ -163,11 +165,12 @@ test('grid PNG and Hybrid SVG own per-pane scientific adornments', async ({
           dimension: 3,
         }),
       ];
+      if (single) views.splice(0, 1);
       return {
         dpi: format === 'png' ? 96 : null,
         format,
         // The on-screen arrangement a grid figure keeps: the two panes side by side.
-        gridColumns: 2,
+        gridColumns: views.length,
         height: 520,
         meta: {
           views: views.map((view) => ({
@@ -196,7 +199,7 @@ test('grid PNG and Hybrid SVG own per-pane scientific adornments', async ({
           legendFontSizePx: 12,
           legendPosition: 'right',
           optimizedTargetCount: null,
-          referenceGrid: null,
+          referenceGrid,
           selectionMutedOpacity: 0.15,
           showOrientation: true,
           strategy,
@@ -219,6 +222,12 @@ test('grid PNG and Hybrid SVG own per-pane scientific adornments', async ({
       };
     };
 
+    let strokes = 0;
+    const originalStroke = CanvasRenderingContext2D.prototype.stroke;
+    CanvasRenderingContext2D.prototype.stroke = function stroke(...args) {
+      strokes += 1;
+      return originalStroke.apply(this, args);
+    };
     const textCalls = [];
     const originalFillText = CanvasRenderingContext2D.prototype.fillText;
     CanvasRenderingContext2D.prototype.fillText = function fillText(
@@ -251,7 +260,30 @@ test('grid PNG and Hybrid SVG own per-pane scientific adornments', async ({
       });
       const hybridSvg = await hybridSvgBlob.text();
 
+      // The reference grid: the rules the PNG strokes are the lines the SVG
+      // writes, in a single view and in every panel of a grid.
+      const { readActiveReferenceGridAppearance } = await import('/assets/js/app/exports/figure/viewer-background.js');
+      const lightGrid = readActiveReferenceGridAppearance({ getElementById: () => ({ value: 'grid' }) });
+      const gridRules = {};
+      for (const single of [true, false]) {
+        const pngStrokes = async referenceGrid => {
+          strokes = 0;
+          await renderFigureToPngBlob({ payload: makePayload({ format: 'png', referenceGrid, single }) });
+          return strokes;
+        };
+        const svgLines = async referenceGrid => {
+          const svg = await (await renderFigureToSvgBlob({ payload: makePayload({ format: 'svg', referenceGrid, single }) })).text();
+          return svg.match(/<line /g)?.length ?? 0;
+        };
+        gridRules[single ? 'single' : 'grid'] = {
+          png: (await pngStrokes(lightGrid)) - (await pngStrokes(null)),
+          svg: (await svgLines(lightGrid)) - (await svgLines(null)),
+        };
+      }
+      textCalls.length = 0;
+
       return {
+        gridRules,
         differentCalls,
         differentPng: {
           size: differentPng.size,
@@ -273,8 +305,14 @@ test('grid PNG and Hybrid SVG own per-pane scientific adornments', async ({
       };
     } finally {
       CanvasRenderingContext2D.prototype.fillText = originalFillText;
+      CanvasRenderingContext2D.prototype.stroke = originalStroke;
     }
   });
+
+  for (const layout of ['single', 'grid']) {
+    expect(result.gridRules[layout].svg, `${layout}: the SVG writes the grid`).toBeGreaterThan(20);
+    expect(result.gridRules[layout].png, `${layout}: the PNG strokes the same rules`).toBe(result.gridRules[layout].svg);
+  }
 
   expect(result.equalPng.type).toBe('image/png');
   expect(result.equalPng.size).toBeGreaterThan(100);

@@ -375,39 +375,10 @@ class VariableSelectorComponent {
   }
 
   /**
-   * Check if a variable is selected
-   * @returns {boolean}
-   */
-  hasSelection() {
-    return !!(this._currentSelection.type && this._currentSelection.variable);
-  }
-
-  /**
-   * Get the data kind for the current selection
-   * @returns {string} 'categorical' or 'continuous'
-   */
-  getDataKind() {
-    if (this._currentSelection.type === VariableType.CATEGORICAL_OBS) {
-      return 'categorical';
-    }
-    return 'continuous';
-  }
-
-  /**
    * Refresh variable lists (call when data changes)
    */
   refresh() {
     this.render();
-  }
-
-  /**
-   * Focus the gene search input (if visible)
-   */
-  focusGeneSearch() {
-    const geneInput = this.container.querySelector('[id$="-search"]');
-    if (geneInput) {
-      geneInput.focus();
-    }
   }
 
   /**

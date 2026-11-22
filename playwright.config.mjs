@@ -1,7 +1,8 @@
 import { defineConfig, devices } from '@playwright/test';
 
 import { resolveBrowserTestPorts } from './scripts/browser-test-ports.mjs';
-import { smokeSpecs } from './scripts/test-suites.mjs';
+import { BROWSER_ALONE_TAG, smokeSpecs } from './scripts/test-suites.mjs';
+import { runOutputDir } from './tests/browser/helpers/run-results.mjs';
 
 // The server this config launches reads the same environment, so both halves of
 // a run agree on the address without the port appearing twice.
@@ -60,18 +61,28 @@ if (!['', 'apart', 'only'].includes(controlWalk)) {
   throw new Error(`CELLUCID_CONTROL_WALK is "apart", "only" or unset, not "${controlWalk}".`);
 }
 
-// `CELLUCID_BROWSER_SET=smoke` (`npm run test:browser:smoke`): each engine
-// runs its smoke specs only (`scripts/test-suites.mjs`), the short walk from
-// start to export that answers while code is being changed. Unset, a run
-// holds every spec.
+// `CELLUCID_BROWSER_SET` (`scripts/test-suites.mjs`) names the set each
+// engine runs:
+// - `smoke` (`npm run test:browser:smoke`): its smoke specs only, the short
+//   walk from start to export that answers while code is being changed;
+// - `alone`: only the tests that compare a time with a price or a budget
+//   (tagged `BROWSER_ALONE_TAG`), one engine a run on a machine that runs
+//   nothing else, since a time taken beside other work measures that work too;
+// - unset: every spec but those.
+// No other run holds a test tagged alone, so neither CI nor a plain run
+// compares a time it took beside other work.
 const browserSet = process.env.CELLUCID_BROWSER_SET ?? '';
-if (!['', 'smoke'].includes(browserSet)) {
-  throw new Error(`CELLUCID_BROWSER_SET is "smoke" or unset, not "${browserSet}".`);
+if (!['', 'smoke', 'alone'].includes(browserSet)) {
+  throw new Error(`CELLUCID_BROWSER_SET is "smoke", "alone" or unset, not "${browserSet}".`);
 }
-if (browserSet === 'smoke' && controlWalk !== '') {
-  throw new Error('CELLUCID_BROWSER_SET=smoke and CELLUCID_CONTROL_WALK cannot both be set: the control walk is no smoke spec.');
+if (browserSet !== '' && controlWalk !== '') {
+  throw new Error(`CELLUCID_BROWSER_SET=${browserSet} and CELLUCID_CONTROL_WALK cannot both be set: the control walk is in neither set.`);
 }
-const onlySmoke = engine => (browserSet === 'smoke' ? { testMatch: smokeSpecs(engine) } : {});
+// Playwright matches a project's `grep` against the test's titles and tags,
+// joined by spaces.
+const ALONE = new RegExp(`(?:^|\\s)${BROWSER_ALONE_TAG}(?:\\s|$)`);
+const ofSet = engine => (browserSet === 'alone' ? { grep: ALONE }
+  : { grepInvert: ALONE, ...(browserSet === 'smoke' ? { testMatch: smokeSpecs(engine) } : {}) });
 
 export default defineConfig({
   testDir: './tests/browser',
@@ -92,9 +103,9 @@ export default defineConfig({
   // renderer defect and the published site, and a failure it absorbed is a
   // failure nobody read.
   //
-  // The cost is real and worth naming: a push runs this suite in 39 jobs —
-  // eight shards of every engine on Linux and of WebKit on macOS, the
-  // control walk's four shares, and the smoke specs served the other way in
+  // The cost is real and worth naming: a push runs this suite in 45 jobs —
+  // nine shards of every engine on Linux and of WebKit on macOS, the
+  // control walk's six shares, and the smoke specs served the other way in
   // each engine — and a single stall on a shared runner marks the whole gate
   // red. When that happens the failure is a
   // timeout in a spec unrelated to the change, on a different engine and shard
@@ -104,10 +115,14 @@ export default defineConfig({
   workers: 1,
   reporter: [['line']],
   timeout: 90_000,
-  // Failure artifacts are keyed by port so concurrent runs cannot delete each
-  // other's evidence: Playwright empties outputDir when a run starts. The path
-  // stays under the git-ignored test-results tree.
-  outputDir: `./test-results/${port}`,
+  // Each run keeps what its tests leave in a folder of its own, in its port's
+  // slot: Playwright empties outputDir when a run starts, so neither a run
+  // beside it nor the next one in its slot deletes a failure's evidence. When
+  // a run starts, the slot's earlier runs are cleared but their failures
+  // (`tests/browser/helpers/run-results.mjs`). Under the git-ignored
+  // test-results tree.
+  outputDir: runOutputDir(port),
+  globalSetup: './tests/browser/helpers/run-results.mjs',
   expect: {
     timeout: 60_000,
   },
@@ -134,12 +149,12 @@ export default defineConfig({
   projects: [
     {
       name: 'chromium',
-      ...onlySmoke('chromium'),
+      ...ofSet('chromium'),
       use: { ...devices['Desktop Chrome'] },
     },
     {
       name: 'firefox',
-      ...onlySmoke('firefox'),
+      ...ofSet('firefox'),
       use: {
         ...devices['Desktop Firefox'],
         launchOptions: {
@@ -149,7 +164,7 @@ export default defineConfig({
     },
     {
       name: 'webkit',
-      ...onlySmoke('webkit'),
+      ...ofSet('webkit'),
       use: { ...devices['Desktop Safari'] },
     },
   ],

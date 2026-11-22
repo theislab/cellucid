@@ -6,12 +6,13 @@ import {
   CONTINUOUS_COLORMAPS,
   getColormapByteTable,
 } from '../assets/js/data/palettes.js';
-import { NEUTRAL_GRAY_UINT8 } from '../assets/js/app/state/core/constants.js';
+import { NEUTRAL_GRAY_UINT8 } from '../assets/js/rendering/neutral-gray.js';
 import {
   scanContinuousColumn,
   writeContinuousColors,
 } from '../assets/js/app/state/managers/continuous-colors.js';
 import { BENEATH_ALPHA_BYTE } from '../assets/js/rendering/alpha-visibility.js';
+import { log10 } from '../assets/js/numerics/det-math.js';
 
 /**
  * The per-cell rule the table-driven kernel must reproduce byte for byte.
@@ -22,8 +23,8 @@ function referenceColors(values, domain, colormap) {
   const n = values.length;
   const colors = new Uint8Array(n * 4);
   const useLog = domain.scale === 'log';
-  const logMin = useLog ? Math.log10(domain.min) : 0;
-  const denom = useLog ? Math.log10(domain.max) - logMin : domain.max - domain.min;
+  const logMin = useLog ? log10(domain.min) : 0;
+  const denom = useLog ? log10(domain.max) - logMin : domain.max - domain.min;
   const sample = [0, 0, 0];
   for (let i = 0; i < n; i++) {
     const v = values[i];
@@ -35,7 +36,7 @@ function referenceColors(values, domain, colormap) {
     } else {
       const t = denom === 0
         ? 0.5
-        : useLog ? (Math.log10(v) - logMin) / denom : (v - domain.min) / denom;
+        : useLog ? (log10(v) - logMin) / denom : (v - domain.min) / denom;
       colormap.sampleInto(t, sample);
       rgb = sample.map(channel => Math.round(channel * 255));
     }

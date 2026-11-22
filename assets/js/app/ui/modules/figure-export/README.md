@@ -79,20 +79,23 @@ figure in bands of rows, `pagePixelsInBands`; a backdrop look's raster; a Hybrid
 
 ## Utilities
 
+The figure's model that the reads, the settings domain and the actions read as well as this panel
+lives below the interface, in `app/exports/figure/` (its README): the figure's size, the settings a
+session records, the framing crop, the PNG's metadata, the render mode, background and overlays read
+from their controls, and the preview's color-vision simulation.
+
 | Module | Owns |
 | --- | --- |
 | `utils/layout.js` | Every rectangle: `computeFigureLayout(payload)`, `computeSingleViewLayout()`, `computeGridFigureLayout()` and `composeGrid()`; the plot padding (`PLOT_PADDING`) and the least a plot keeps when legends take room (`PANEL_LEGEND_SHARE`, `PANEL_PLOT_MIN_WIDTH` and `PANEL_PLOT_MIN_HEIGHT`) |
 | `utils/plot-fit.js`, `utils/plot-projection.js` | The one placement every layer uses (`figureSourceRect`, `fitPlotSize`, `createPlotPlacement`, `projectIntoSource`, `planPlotRaster`) and model space to plot space for the vector reference layers |
-| `utils/figure-size.js` | A figure's size as one model: millimetres and points, figure pixels of 1/96 inch, PNG at D dpi, SVG in millimetres |
-| `utils/crop.js`, `utils/cells-frame.js` | The framing crop in viewport fractions, and the frame that fits the cells |
+| `utils/cells-frame.js` | The frame that fits the cells, as a crop in viewport fractions |
 | `utils/text-measure.js` | The one text measurement (an `OffscreenCanvas` context, or a conservative per-character estimate in Node) |
 | `utils/figure-canvas.js` | The PNG canvas, or a refusal in one sentence before anything renders |
 | `utils/panel-label.js`, `utils/figure-title.js`, `utils/selection-badge.js`, `utils/highlight-legend.js` | Panel letters and titles, the automatic title, the `n = N selected` badge and the highlight's legend entry |
-| `utils/figure-provenance.js`, `utils/png-metadata.js` | The provenance record of every exported panel (`meta.views`), embedded in both formats from one builder; the worker's PNG validation, `pHYs` and `iTXt` chunks |
+| `utils/figure-provenance.js` | The provenance record of every exported panel (`meta.views`), embedded in both formats from one builder |
 | `utils/point-size.js`, `utils/point-projector.js`, `utils/density-reducer.js`, `utils/coordinate-mapper.js`, `utils/lod-membership.js` | The point diameter the screen draws, projection and the O(N) depth sort, the density reduction, real-coordinate axes, the cells drawn at a reduced level of detail |
 | `utils/webgl-point-rasterizer.js` | Shader-accurate point rasterization for PNG and Hybrid, on the worker's OffscreenCanvas (or the page's where a worker has no WebGL2) with the antialiasing the viewer draws with at the moment of the export |
-| `utils/fog.js`, `utils/figure-ink.js`, `utils/render-mode.js`, `utils/viewer-background.js`, `utils/overlay-fidelity.js`, `utils/colorblindness.js` | The viewer's atmospheric fog for the vector strategies; annotation ink from the figure's background luminance; the render mode and the background read from their controls (an unreadable one is a fidelity blocker); the data-overlay gates; the preview-only colorblind simulation |
-| `utils/session-settings.js` | The panel's settings as a session records them (`exportSessionSettings()` and `importSessionSettings()`), and the parameters of the action `figure-export.set` (`FIGURE_EXPORT_PARAMS`) |
+| `utils/fog.js`, `utils/figure-ink.js` | The viewer's atmospheric fog for the vector strategies; annotation ink from the figure's background luminance |
 | `utils/zip-archive.js`, `utils/export-helpers.js`, `utils/legend-model-equality.js` | The deterministic batch archive (the app's one ZIP writer, `formats/zip/writer.js`), file names, legend model equality |
 
 ## Invariants
@@ -114,9 +117,10 @@ figure in bands of rows, `pagePixelsInBands`; a backdrop look's raster; a Hybrid
 
 ## Tests
 
-`tests/figure-export-*` contract tests (`tests/figure-export-viewer-layer-fidelity.test.mjs` reads
-`rendering/viewer.js` and the grid shader, `tests/studio-backdrop-contract.test.mjs` the studio
-shader) and the browser specs `tests/browser/figure-export*.spec.mjs`.
+`tests/figure-export-*` contract tests (`tests/figure-export-viewer-layer-fidelity.test.mjs` holds
+the export's grid and fog to what the real viewer draws and to the shaders' own arithmetic,
+`tests/studio-backdrop-contract.test.mjs` the studio backdrop) and the browser specs
+`tests/browser/figure-export*.spec.mjs`.
 
 ## Decision records
 

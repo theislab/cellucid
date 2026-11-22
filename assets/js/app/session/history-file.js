@@ -13,13 +13,19 @@
  * **Manifest** (JSON, keys in this order): `createdAt`, `app`, `actions`,
  * `scope`, `datasetFingerprint`, `source`, `requires`, `chrome` (the page
  * chrome it carries outside its history: `assertPageChrome`), `cells`?,
- * `genes`?, `computed`?, `activeTracker`, `trackers`, `chunks`. `computed`
- * is there when the file names a computed result, and `scope.intermediates`
- * when they are included; a file without them reads as naming none and
- * computing them again (every file written before they existed). A manifest
- * tracker is the model's `Tracker` whose `steps` is the list of its steps
- * chunks, `journal` its journal chunk (or null) and `chats` its conversation
- * chunks.
+ * `genes`?, `computed`?, `activeTracker`, `trackers`, `stale`?, `chunks`.
+ * `computed` is there when the file names a computed result, and
+ * `scope.intermediates` when they are included; a file without them reads as
+ * naming none and computing them again (every file written before they
+ * existed). A manifest tracker is the model's `Tracker` whose `steps` is the
+ * list of its steps chunks, `journal` its journal chunk (or null) and `chats`
+ * its conversation chunks. `stale` is there when a step is stale: the model's
+ * `StaleStep` list, every step stale at its tracker's head as the history
+ * that wrote the file read it (`provenance.js` `staleSteps`), for readers that
+ * cannot compare values by part; a file without it names none (`staleOf`:
+ * every file of a history no comparison makes stale, a starting view, every
+ * file written before it existed). The web app derives staleness again from
+ * the steps.
  *
  * **Computed results** (`computed`, the model's `ComputedCarried`). A `computed`
  * state value is plain JSON and travels as any value; the values of the
@@ -94,6 +100,7 @@ import { NUMBER_KEY, hashValue, specialNumberName, typedArrayDigest } from '../h
 import {
   HISTORY_ID_PATTERNS, HistoryModelError, emptyPatch, knownDomainsOnly, recordFields, validateCarried, validateRecord, validateSession,
 } from '../history/model.js';
+import { ACTION_READ_INPUTS } from '../actions/catalog.js';
 import { cellSetDigest } from '../../data/cell-identity.js';
 import { HOST_LITTLE_ENDIAN } from '../../formats/io/byte-order.js';
 import { isPlainRecord, requireExactKeys, requirePlainRecord } from '../../utils/exact-record.js';
@@ -141,6 +148,17 @@ export const NO_COMPUTED = Object.freeze({ results: Object.freeze([]), scopes: O
  * @param {{computed?: {results: object[], scopes: Record<string, string>}}} manifest
  */
 export const computedOf = manifest => manifest.computed ?? NO_COMPUTED;
+
+/** No stale step: what a file of a history no comparison makes stale names. */
+const NO_STALE = Object.freeze([]);
+
+/**
+ * The steps stale at each tracker's head a manifest names: its `stale`, or
+ * none when the file leaves the key out (`computedOf`'s rule).
+ *
+ * @param {{stale?: object[]}} manifest
+ */
+export const staleOf = manifest => manifest.stale ?? NO_STALE;
 /** The kinds in the order a file holds them within a priority. */
 const KIND_ORDER = Object.freeze(['steps', 'parts', 'array', 'values', 'journal', 'chat']);
 const ARRAY_ENCODINGS = Object.freeze(['raw', 'cell-set']);
@@ -176,7 +194,7 @@ function headerKeys(record) {
  * @param {unknown} header
  * @returns {object} the same record
  */
-export function assertSessionHeader(header) {
+function assertSessionHeader(header) {
   requirePlainRecord(header, 'Session manifest');
   if (typeof header.createdAt !== 'string' || Number.isNaN(Date.parse(header.createdAt))
     || new Date(header.createdAt).toISOString() !== header.createdAt) {
@@ -239,7 +257,7 @@ function sessionRecord(manifest, trackers) {
     createdAt: manifest.createdAt, app: manifest.app, actions: manifest.actions, scope: manifest.scope,
     datasetFingerprint: manifest.datasetFingerprint, source: manifest.source, requires: manifest.requires,
     cells: manifest.cells ?? null, genes: manifest.genes ?? null, computed: computedOf(manifest),
-    activeTracker: manifest.activeTracker, trackers,
+    activeTracker: manifest.activeTracker, trackers, stale: staleOf(manifest),
   };
 }
 
@@ -265,7 +283,11 @@ function modelCheck(check) {
  */
 function checkSession(manifest, trackers) {
   const unreadable = [];
-  modelCheck(() => validateSession(sessionRecord(manifest, trackers.map(tracker => knownDomainsOnly(tracker).tracker)), { unreadable }));
+  // A stale step naming an input of a domain this version does not have is another version's reading: the
+  // history derives staleness again from the steps, so it is left unchecked, as the domain is left out.
+  const stale = staleOf(manifest).filter(entry => !Array.isArray(entry?.inputs)
+    || entry.inputs.every(input => typeof input?.input !== 'string' || ACTION_READ_INPUTS.includes(input.input)));
+  modelCheck(() => validateSession(sessionRecord({ ...manifest, stale }, trackers.map(tracker => knownDomainsOnly(tracker).tracker)), { unreadable }));
   return new Set(unreadable.map(each => each.id));
 }
 
@@ -397,11 +419,18 @@ function assertChunkRecord(entry, index) {
  */
 export function assertHistoryManifest(manifest) {
   requirePlainRecord(manifest, 'Session manifest');
-  requireExactKeys(manifest, [...headerKeys(manifest), ...(Object.hasOwn(manifest, 'computed') ? ['computed'] : []), 'activeTracker', 'trackers', 'chunks'], 'Session manifest');
+  requireExactKeys(manifest, [
+    ...headerKeys(manifest), ...(Object.hasOwn(manifest, 'computed') ? ['computed'] : []), 'activeTracker', 'trackers',
+    ...(Object.hasOwn(manifest, 'stale') ? ['stale'] : []), 'chunks',
+  ], 'Session manifest');
   assertSessionHeader(manifest);
   modelCheck(() => validateRecord('ComputedCarried', computedOf(manifest), 'session.computed'));
   if (!Array.isArray(manifest.trackers) || manifest.trackers.length === 0) throw invalid('it holds no tracker.');
   if (!Array.isArray(manifest.chunks)) throw invalid('its manifest has no chunk list.');
+  // A file says which steps are stale only when one is (`staleOf`).
+  if (Object.hasOwn(manifest, 'stale') && (!Array.isArray(manifest.stale) || manifest.stale.length === 0)) {
+    throw invalid('its manifest names the steps stale at the head as a list of at least one, or leaves it out.');
+  }
   manifest.trackers.forEach(assertTrackerRecord);
   manifest.chunks.forEach(assertChunkRecord);
   const trackerIds = new Set();
@@ -654,6 +683,7 @@ function reachOf(skeletons, parts) {
  *   actions: Array<{type: string, params: string}>,
  *   scope: object,
  *   history: {activeTracker: string, trackers: Array<object>},
+ *   stale: Array<object>,
  *   valueOf: (hash: string) => unknown,
  *   computed?: {
  *     results: Array<{id: string, scope: string|null, shown: boolean, carry: boolean,
@@ -664,6 +694,8 @@ function reachOf(skeletons, parts) {
  *   chrome?: {pressed: Record<string, string>},
  *   signal?: AbortSignal|null,
  * }} options - `app` and `actions`: `app-stamp.js`; `scope`: the model's `Scope`;
+ *   `stale`: the model's `StaleStep` list, every step stale at its tracker's head as the history that
+ *   holds these steps reads it (`provenance.js` `staleSteps`; none for a history of no step that reads);
  *   `valueOf`: the pool's value of a hash; `computed`: the computed results the values name
  *   (`share-scope.js` `shareHistory` says which), each with its elements, whether the file
  *   carries their values (`carry`; else its recipe only), whether the active head mounts it
@@ -673,8 +705,10 @@ function reachOf(skeletons, parts) {
  * @returns {Promise<Blob>}
  */
 export async function writeHistoryFile({
-  header, app, actions, scope, history, valueOf, computed = { ...NO_COMPUTED, read: null }, chrome = NO_PAGE_CHROME, signal = null,
+  header, app, actions, scope, history, stale, valueOf, computed = { ...NO_COMPUTED, read: null }, chrome = NO_PAGE_CHROME, signal = null,
 }) {
+  // What a reader that cannot compare by part is told is stale: the writer says it, always (no default says "none").
+  if (!Array.isArray(stale)) throw new TypeError('A session file names the steps stale at each head (stale: provenance.js staleSteps).');
   const keys = headerKeys(header).filter(key => !NOT_DATASET.includes(key));
   requireExactKeys(header, keys, 'Session header');
   // A file says `intermediates` only when they are included: one that leaves them to be computed again is
@@ -688,7 +722,7 @@ export async function writeHistoryFile({
   };
   assertSessionHeader(manifestHead);
   // The trackers are checked whole now; what the file carries of computed results once its arrays are read.
-  validateSession(sessionRecord({ ...manifestHead, computed: NO_COMPUTED, activeTracker: history.activeTracker }, history.trackers));
+  validateSession(sessionRecord({ ...manifestHead, computed: NO_COMPUTED, activeTracker: history.activeTracker, stale }, history.trackers));
   const withValues = scope.content !== 'steps';
 
   const arrays = new Map();
@@ -821,7 +855,9 @@ export async function writeHistoryFile({
   // A file that names no computed result holds no `computed`, as a file did before computed results existed.
   const names = carried.results.length > 0 || Object.keys(carried.scopes).length > 0;
   const manifest = {
-    ...manifestHead, ...(names ? { computed: carried } : {}), activeTracker: history.activeTracker, trackers: records, chunks: stored.map(chunk => chunk.meta),
+    ...manifestHead, ...(names ? { computed: carried } : {}), activeTracker: history.activeTracker, trackers: records,
+    // A file that names no stale step holds no `stale`, as a file did before it existed.
+    ...(stale.length > 0 ? { stale } : {}), chunks: stored.map(chunk => chunk.meta),
   };
   // What is written is what the reader accepts.
   assertHistoryManifest(manifest);

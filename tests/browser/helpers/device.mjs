@@ -70,12 +70,20 @@
  *   - `keptReadBytesPerMs`: how fast kept gene indexes were read: null,
  *     none measured (a kept index is read, never priced against building it
  *     again).
+ *   - `keptWriteBytesPerMs`: how fast fetched pieces were written through
+ *     to the kept parts: null, none measured (a pass's first traversal is
+ *     priced by its reads alone).
  *   - `indexPassMs`: what a gene index pass's work cost an entry: null,
  *     none measured (each share's pass chosen as a reader's first).
  *   - `gangWorkers`: the most workers a kernel program runs on as the page's
  *     frames taught: null, not lowered (every worker of the pool).
  *   - `kernelNs`: what a kernel program's phases cost, as runs measured:
  *     null, none measured (a price uses each program's own stated rates).
+ *   - `passEntryNs`: what the reader spends on an entry of a pass: null,
+ *     none measured (a pass is priced by its downloads, its decoding and
+ *     the reader's work an entry as the price states it).
+ *   - `passIntakeNs`: what the reader spends on a decoded byte a pass takes
+ *     in: null, none measured (as the price states it).
  *   - `openingMsPerCell`: what showing a cell costs (the machine's
  *     `shownCellMs`): null (nothing measured: an opening is priced by its
  *     reads alone), or milliseconds a cell; the page's own records are not
@@ -94,6 +102,8 @@
  * @module tests/browser/helpers/device
  */
 
+import { addInitScriptOnce } from './init-scripts.mjs';
+
 /**
  * @typedef {{frameMs?: number, perThousandCellsMs?: number, culledMs?: number|null}} SimulatedGpu
  *   A frame's GPU time: `frameMs`, plus `perThousandCellsMs` for every
@@ -107,9 +117,10 @@
  * @typedef {{gpu?: SimulatedGpu|'real', openingMsPerCell?: number|null|'measured',
  *   hardwareConcurrency?: number, deviceMemory?: number,
  *   link?: HeldLink|'measured', decodeBytesPerMs?: number|'measured', orderMadeMs?: number|'measured',
- *   keptReadBytesPerMs?: number|null|'measured',
+ *   keptReadBytesPerMs?: number|null|'measured', keptWriteBytesPerMs?: number|null|'measured',
  *   indexPassMs?: {index?: number, view?: number, placeWhole?: number, placeOwn?: number}|null|'measured',
- *   gangWorkers?: number|null|'measured', kernelNs?: Object<string, number>|null|'measured'}} Device
+ *   gangWorkers?: number|null|'measured', kernelNs?: Object<string, number>|null|'measured',
+ *   passEntryNs?: number|null|'measured', passIntakeNs?: number|null|'measured'}} Device
  */
 
 export const DEVICE_DEFAULTS = Object.freeze({
@@ -121,9 +132,12 @@ export const DEVICE_DEFAULTS = Object.freeze({
   decodeBytesPerMs: 1e6,
   orderMadeMs: 0,
   keptReadBytesPerMs: null,
+  keptWriteBytesPerMs: null,
   indexPassMs: null,
   gangWorkers: null,
   kernelNs: null,
+  passEntryNs: null,
+  passIntakeNs: null,
 });
 
 /**
@@ -135,9 +149,12 @@ const MACHINE_MEASURE_OF = Object.freeze({
   decodeBytesPerMs: 'decodeBytesPerMs',
   orderMadeMs: 'orderMadeMs',
   keptReadBytesPerMs: 'keptReadBytesPerMs',
+  keptWriteBytesPerMs: 'keptWriteBytesPerMs',
   indexPassMs: 'indexPassMs',
   gangWorkers: 'gangWorkers',
   kernelNs: 'kernelNs',
+  passEntryNs: 'passEntryNs',
+  passIntakeNs: 'passIntakeNs',
   openingMsPerCell: 'shownCellMs',
   hardwareConcurrency: 'cores',
 });
@@ -193,7 +210,12 @@ export async function installDevice(context, device) {
   if (fixedContexts.has(context)) return;
   fixedContexts.add(context);
   const exact = deviceOf(device);
-  await context.addInitScript(fixDevice, { ...exact, machine: machineOf(exact) });
+  // The device's measures are the window's (its prototypes), the machine's
+  // the document's (the page's own module): a window kept for a second
+  // document has its prototypes patched once and its new page held
+  // (`init-scripts.mjs`).
+  await addInitScriptOnce(context, '__cellucidDeviceFixed', fixDevice, { arg: exact });
+  await addInitScriptOnce(context, '__cellucidMachineHolding', holdMachineInDocument, { per: 'document', arg: machineOf(exact) });
 }
 
 /** Contexts whose device is fixed already (once each: the init script patches prototypes). */
@@ -214,8 +236,8 @@ export async function setSimulatedGpu(page, gpu) {
   }, exact);
 }
 
-/** The init script: runs in every document before any of its scripts. */
-function fixDevice({ gpu, hardwareConcurrency, deviceMemory, machine }) {
+/** The window's init script: before any script of its first document, once a window. */
+function fixDevice({ gpu, hardwareConcurrency, deviceMemory }) {
   Object.defineProperty(Navigator.prototype, 'hardwareConcurrency', { configurable: true, get: () => hardwareConcurrency });
   if ('deviceMemory' in Navigator.prototype) {
     Object.defineProperty(Navigator.prototype, 'deviceMemory', { configurable: true, get: () => deviceMemory });
@@ -294,7 +316,10 @@ function fixDevice({ gpu, hardwareConcurrency, deviceMemory, machine }) {
       return pname === GPU_DISJOINT_EXT ? false : real.getParameter.call(this, pname);
     };
   }
+}
 
+/** The document's init script: before any of its scripts, once a document. */
+function holdMachineInDocument(machine) {
   // The machine's measures, held in the page's own module
   // (`assets/js/utils/machine.js`), which hands them to every worker the
   // page starts: once the page's import map is parsed (an import before it

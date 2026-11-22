@@ -1110,8 +1110,11 @@
 }
 
 /* DE Genes Table in Modal */
+/* A group's genes table's controls (the group, Copy genes, the CSV, GMT): every one stays in the pane, onto a second
+   row when the pane is narrower than the four. */
 .de-modal-genes-header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: var(--control-block-gap);
@@ -1293,7 +1296,7 @@
 }
 
 /* ========================================================================= */
-/* Options forms (analysis/options/render-options-form.js)                    */
+/* Options forms (analysis/ui/components/render-options-form.js)                    */
 /* ========================================================================= */
 
 /* The essentials, then "More options" with one disclosure per purpose. */
@@ -1372,7 +1375,7 @@
   outline-offset: 1px;
 }
 
-/* A short state beside a result or a group: skipped, Cached, low n, stale. */
+/* A short state beside a group of the group picker: a group under the minimum. */
 .analysis-chip {
   display: inline-flex;
   align-items: center;
@@ -1386,58 +1389,22 @@
   white-space: nowrap;
 }
 
-button.analysis-chip {
-  border: none;
-  font-family: inherit;
-  cursor: pointer;
-}
-
 .analysis-chip-warning {
   background: var(--color-warning-soft);
   color: var(--color-warning-text);
 }
 
-.analysis-chip-info {
-  background: var(--color-info-soft);
-  color: var(--color-info-text);
-}
-
-/* How the open cells of a result were chosen: under the result, wrapping
-   in a narrow panel (a stratifying field's name can be long). */
-.analysis-cell-choice {
-  align-self: flex-start;
-  max-width: 100%;
-  white-space: normal;
-}
-
-/* The chip and the gene sample's line under a result, stacked; hidden
-   while neither has anything to say. */
-.analysis-cell-choice-row {
+/* The one status line of a shown result (`components/result-line.js`): its (i) holds a table of what the run
+   decided and the buttons that act on it. */
+.analysis-result-actions {
   display: flex;
-  flex-direction: column;
-  align-items: flex-start;
+  flex-wrap: wrap;
   gap: var(--space-1);
-  min-width: 0;
+  margin-top: var(--space-1-5);
 }
 
-.analysis-cell-choice-row[hidden] {
+.analysis-result-actions[hidden] {
   display: none;
-}
-
-/* The gene sample a result read genes for: one warning-toned line that
-   fits the narrowest panel (compact counts), a link to Session › Open data:
-   Genes read for, with its exact words in the (i) beside it. */
-.analysis-gene-read .gene-read-note-row {
-  display: inline-flex;
-  max-width: 100%;
-  padding: 0 var(--space-1-5);
-  border-radius: var(--radius-full);
-  background: var(--color-warning-soft);
-}
-
-.analysis-gene-read .gene-read-link {
-  color: var(--color-warning-text);
-  line-height: 1.6;
 }
 
 /* Run: one muted line above it says why it is disabled; nothing below it.
@@ -1689,9 +1656,8 @@ button.analysis-chip {
   }
 }
 
-/* A row of chips above a result (skipped groups, low n, not found). */
-.analysis-chip-row,
-.analysis-result-chips {
+/* The sets of a signature above its plot, a button each, in one wrapping row. */
+.analysis-result-sets {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -1699,18 +1665,12 @@ button.analysis-chip {
   margin-bottom: var(--space-1-5);
 }
 
-/* What a result compared, its chips and its view switch, above the plot. */
+/* What a result offers above its plot: its view switch, its hand-offs, its sets. */
 .analysis-result-header {
   display: flex;
   flex-direction: column;
   gap: var(--space-1);
   margin-bottom: var(--space-1-5);
-}
-
-.analysis-result-line {
-  margin: 0;
-  font-size: var(--type-hint);
-  color: var(--color-text-secondary);
 }
 
 .analysis-result-controls {
@@ -1793,13 +1753,9 @@ button.analysis-chip {
   cursor: pointer;
 }
 
-/* A result that no longer matches its form: dimmed until the next run. */
-.analysis-result-stale > :not(.analysis-stale-chip) {
+/* A result that no longer matches its form: dimmed until the next run (its line says it is out of date). */
+.analysis-result-stale > * {
   opacity: var(--opacity-55);
-}
-
-.analysis-stale-chip {
-  margin-bottom: var(--space-1);
 }
 
 /* An analysis form: its lead (a page selector), the options and the Run row,
@@ -1972,4 +1928,64 @@ button.analysis-chip {
 .compute-scanpy {
   font-size: var(--type-hint);
   overflow-wrap: anywhere;
+}
+
+/* Normalized to: the session's Expression values target above a Prepare form, laid out as the form's own
+   segmented options are (its label and (i) on a line, the control under it); hidden while the method does not
+   normalize. */
+.compute-target[hidden] {
+  display: none;
+}
+
+/* A result's diagnostic: its heading with the (i) and Expand on one line, what can be chosen, the preview
+   (the analyses' preview container, at the panel's width), its notes. */
+.compute-diagnostic-title {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.compute-diagnostic-title > span:first-child {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.compute-diagnostic,
+.compute-diagnostic-controls {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.compute-diagnostic-scroll {
+  margin-top: 0;
+}
+
+.compute-diagnostic-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.compute-diagnostic-notes:empty {
+  display: none;
+}
+
+/* A result not made in this browser: where its diagnostics would be, one line with Make. */
+.compute-diagnostic-missing {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  font-size: var(--type-hint);
+  color: var(--color-text-secondary);
+}
+
+/* A list of numbers opened under the Numbers table, and a diagnostic's numbers beside its expanded plot. */
+.compute-numbers-list .disclosure-content {
+  max-height: 16rem;
+  overflow-y: auto;
+}
+
+.compute-table td,
+.compute-table th {
+  font-variant-numeric: tabular-nums;
 }

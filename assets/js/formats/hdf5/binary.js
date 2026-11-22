@@ -19,6 +19,7 @@
 
 import { formatError } from './errors.js';
 import { formatCountOf } from '../../utils/format-units.js';
+import { exponentOf, powerOfTwo } from '../../numerics/det-math.js';
 
 const TWO_32 = 2 ** 32;
 
@@ -33,8 +34,8 @@ export function limitEncodedSize(value) {
 /** log2 of a power of two, or -1 when `value` is not one. */
 export function log2Exact(value) {
   if (!Number.isSafeInteger(value) || value < 1) return -1;
-  const bits = Math.log2(value);
-  return Number.isInteger(bits) && 2 ** bits === value ? bits : -1;
+  const bits = exponentOf(value);
+  return powerOfTwo(bits) === value ? bits : -1;
 }
 
 /**

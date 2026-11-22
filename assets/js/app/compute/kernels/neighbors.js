@@ -14,10 +14,16 @@
  *   result's recipe holds them): the parameters asked for and the ones a
  *   rule derives from the latent's size (which search runs, its trees and
  *   the columns it searches: `numerics/programs/neighbor-search.js`).
- * - `chain(resolved, shape)` answers the engine steps (the search, then the
- *   graph's weights from its lists), the engine inputs each of the method's
- *   inputs fills (`takes`) and the engine outputs each of its outputs is
- *   read from (`gives`).
+ * - `chain(resolved, shape, fed)` answers the engine steps (the search,
+ *   then the graph's weights from its lists), the engine inputs each of the
+ *   method's inputs fills (`takes`) and the engine outputs each of its
+ *   outputs is read from (`gives`). A latent space an earlier step of the
+ *   run makes (`fed`, PCA's scores) is read through a copy of the columns
+ *   compared (`latent-columns`): the search permutes its latent's rows in
+ *   place, which would leave a later reader of the made latent (a UMAP's
+ *   start) nothing to link to, and `n_pcs` below the made width needs rows
+ *   of its own width. A latent the reader hands over is read at those
+ *   columns as it is.
  * - `elements(made)` answers what each output holds, as the computed store
  *   takes it (`data/kept/computed-format.js` `ElementSpec`, without the slot,
  *   key and role, which the method's `outputs` say).
@@ -26,11 +32,12 @@
  * @module app/compute/kernels/neighbors
  */
 
-import { formatCountOf } from '../../../utils/format-units.js';
+import { KernelRefusal } from './refusal.js';
 import { shapeOf } from '../../../numerics/program.js';
 import { FUZZY_GRAPH } from '../../../numerics/programs/fuzzy-graph.js';
-import { NEIGHBOR_EXACT } from '../../../numerics/programs/neighbor-exact.js';
-import { NEIGHBOR_SEARCH, RECALL_BAR, neighborProgramFor, neighborSearchParams } from '../../../numerics/programs/neighbor-search.js';
+import { LATENT_COLUMNS } from '../../../numerics/programs/latent-columns.js';
+import { NEIGHBOR_EXACT, exampleLatent } from '../../../numerics/programs/neighbor-exact.js';
+import { EXACT_BELOW_CELLS, NEIGHBOR_SEARCH, RECALL_BAR, neighborProgramFor, neighborSearchParams } from '../../../numerics/programs/neighbor-search.js';
 
 /** The distance cells are compared by, and how the lists are weighed: the one choice of each this method has. */
 const METRIC = 'euclidean';
@@ -55,7 +62,7 @@ function searchOf(params, seed) {
 }
 
 export const NEIGHBORS_KERNEL = Object.freeze({
-  programs: Object.freeze([NEIGHBOR_SEARCH, NEIGHBOR_EXACT, FUZZY_GRAPH]),
+  programs: Object.freeze([NEIGHBOR_SEARCH, NEIGHBOR_EXACT, FUZZY_GRAPH, LATENT_COLUMNS]),
 
   /**
    * @param {{n_neighbors: number, n_pcs: number|null, random_state: number}} params - The method's options
@@ -65,9 +72,7 @@ export const NEIGHBORS_KERNEL = Object.freeze({
    */
   resolve(params, shape) {
     const { n_neighbors, n_pcs = null, random_state } = params;
-    if (n_pcs !== null && n_pcs > shape.width) {
-      throw new RangeError(`The latent space has ${formatCountOf(shape.width, 'column')}, fewer than the first ${n_pcs} asked for.`);
-    }
+    if (n_pcs !== null && n_pcs > shape.width) throw new KernelRefusal('too-few-columns', { columns: shape.width, asked: n_pcs });
     const dimensions = n_pcs ?? shape.width;
     const exact = neighborProgramFor(shape.cells) === NEIGHBOR_EXACT;
     const columns = dimensions < shape.width ? { rep: /** @type {[number, number]} */ ([0, dimensions]) } : {};
@@ -93,24 +98,35 @@ export const NEIGHBORS_KERNEL = Object.freeze({
 
   /**
    * @param {{params: Object, seed: number|null}} resolved
-   * @param {{cells: number}} shape
+   * @param {{cells: number, width: number}} shape
+   * @param {{rep?: {width: number|null}}} [fed] - The latent space a step of the run makes, with its columns
    */
-  chain(resolved, shape) {
+  chain(resolved, shape, fed = {}) {
     const search = searchOf(resolved.params, resolved.seed);
+    const d = resolved.params.dimensions;
+    const copied = fed.rep !== undefined;
+    /** @type {Array<{program: Object, params: Object, inputLengths: Record<string, number>, links: Record<string, {step: number, output: string}>}>} */
+    const steps = [];
+    if (copied) {
+      const width = fed.rep.width ?? shape.width;
+      steps.push({ program: LATENT_COLUMNS, params: { width, columns: d }, inputLengths: { from: shape.cells * width }, links: {} });
+    }
+    const at = steps.length;
+    steps.push(
+      { program: search.program, params: search.params, inputLengths: copied ? {} : { latent: shape.cells * d }, links: copied ? { latent: { step: 0, output: 'latent' } } : {} },
+      {
+        program: FUZZY_GRAPH,
+        params: { nNeighbors: resolved.params.n_neighbors },
+        inputLengths: {},
+        links: { knnIndices: { step: at, output: 'knnIndices' }, knnDistances: { step: at, output: 'knnDistances' } },
+      },
+    );
     return {
-      steps: [
-        { program: search.program, params: search.params, inputLengths: { latent: shape.cells * resolved.params.dimensions }, links: {} },
-        {
-          program: FUZZY_GRAPH,
-          params: { nNeighbors: resolved.params.n_neighbors },
-          inputLengths: {},
-          links: { knnIndices: { step: 0, output: 'knnIndices' }, knnDistances: { step: 0, output: 'knnDistances' } },
-        },
-      ],
-      takes: { rep: { step: 0, parts: { values: 'latent' }, optional: {} } },
+      steps,
+      takes: { rep: copied ? { step: 0, parts: { values: 'from' }, optional: {} } : { step: 0, parts: { values: 'latent' }, optional: {} } },
       gives: {
-        distances: { step: 1, parts: { indptr: 'distancesIndptr', indices: 'distancesIndices', data: 'distancesData' } },
-        connectivities: { step: 1, parts: { indptr: 'indptr', indices: 'indices', data: 'data' } },
+        distances: { step: at + 1, parts: { indptr: 'distancesIndptr', indices: 'distancesIndices', data: 'distancesData' } },
+        connectivities: { step: at + 1, parts: { indptr: 'indptr', indices: 'indices', data: 'data' } },
       },
     };
   },
@@ -137,7 +153,7 @@ export const NEIGHBORS_KERNEL = Object.freeze({
    *   `shape.nonFinite`: cells left out of the scope before the search for a latent row that is not finite
    */
   summary({ resolved, shape, summaries }) {
-    const [search, graph] = summaries;
+    const [search, graph] = summaries.slice(-2);
     return {
       cells: search.cells,
       // Each edge is an entry of two rows.
@@ -149,4 +165,22 @@ export const NEIGHBORS_KERNEL = Object.freeze({
       non_finite: (shape.nonFinite ?? 0) + search.nonFinite,
     };
   },
+
+  examples: Object.freeze([
+    {
+      name: 'a latent of 300 cells, searched exactly',
+      params: {},
+      run: rng => ({ shape: { cells: 300, width: 8 }, inputs: { rep: { key: 'X_latent', parts: { values: exampleLatent(rng, 300, 8) } } } }),
+    },
+    {
+      name: 'the first 5 of 8 columns, 6 neighbors',
+      params: { n_neighbors: 6, n_pcs: 5 },
+      run: rng => ({ shape: { cells: 240, width: 8 }, inputs: { rep: { key: 'X_latent', parts: { values: exampleLatent(rng, 240, 8) } } } }),
+    },
+    {
+      name: 'enough cells for the approximate search, its rule\'s parameters',
+      params: { n_neighbors: 5, random_state: 3 },
+      run: rng => ({ shape: { cells: EXACT_BELOW_CELLS, width: 3 }, inputs: { rep: { key: 'X_latent', parts: { values: exampleLatent(rng, EXACT_BELOW_CELLS, 3) } } } }),
+    },
+  ]),
 });

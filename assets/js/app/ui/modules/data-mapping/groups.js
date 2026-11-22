@@ -16,10 +16,10 @@ import {
   createStatusLine,
 } from '../../components/controls.js';
 import { setText } from './dom.js';
-import { setControlAvailability } from '../../core/control-availability.js';
+import { setControlAvailability } from '../../../utils/control-availability.js';
 
 /** The value a menu uses for a group's null choice ("None"). */
-export const NONE_VALUE = '';
+const NONE_VALUE = '';
 
 /**
  * Every group section the panel can show, in the order it shows them.

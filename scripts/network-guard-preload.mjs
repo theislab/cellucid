@@ -2,7 +2,8 @@
  * The contract suite never reaches the network: every request to a host
  * other than this machine's loopback is refused, and the test file that
  * made it fails, naming each URL. `scripts/run-web-tests.mjs` preloads it
- * into every run (`npm test`, CI); a test file run on its own takes it with
+ * into every test file's thread or process (`npm test`, CI); a test file run
+ * on its own takes it with
  *
  *   node --import ./scripts/network-guard-preload.mjs --test tests/<file>.test.mjs
  *
@@ -22,12 +23,12 @@
  *   non-loopback host is refused with the same error, so no other client
  *   gets past it.
  * - Each refusal is written to stderr with the stack that asked, and when
- *   the file's process exits it fails (exit code 1) with the list of URLs:
- *   a refusal the code caught and retried, or one made after its test had
- *   ended, still fails the file that made it. (In a `worker_threads`
- *   worker, which takes the preload too, a refusal rejects and is written
- *   to stderr; the file fails through the test that awaited it. No contract
- *   test's worker thread fetches.)
+ *   the file's thread or process exits it fails (exit code 1) with the list
+ *   of URLs: a refusal the code caught and retried, or one made after its
+ *   test had ended, still fails the file that made it. (In a worker a test
+ *   itself starts, a refusal rejects and is written to stderr; the file
+ *   fails through the test that awaited it. No contract test's own worker
+ *   fetches.)
  *
  * Opt-in: a test whose subject is a real host (none is, today) allows that
  * host for its own duration only, `allowRealHost(t, 'example.org')`

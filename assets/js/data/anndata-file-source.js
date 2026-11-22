@@ -36,7 +36,7 @@ import { formatCountOf } from '../utils/format-units.js';
 import { retryRefusedAllocation } from './memory-budget.js';
 import { releaseSourceAccessesOf } from './sources/access.js';
 import { isCancellation, cancelled, cancel, throwIfAborted } from '../utils/abort.js';
-import { NO_DATASET_OPEN } from '../app/ui/no-dataset.js';
+import { NO_DATASET_OPEN } from '../words/no-dataset.js';
 
 /** The source type, and the scheme of every dataset address it serves. */
 export const ANNDATA_SOURCE_TYPE = 'anndata';
@@ -76,7 +76,7 @@ function releaseOpenCaches() {
  * @param {FileList|File[]} fileList
  * @returns {{files: Map<string, File>, rootName: string}}
  */
-export function folderSourceFromFileList(fileList) {
+function folderSourceFromFileList(fileList) {
   if (!fileList || fileList.length === 0) {
     throw new Error('No files provided');
   }
@@ -616,18 +616,6 @@ export class AnnDataFileSource {
   }
 
   /**
-   * The data is read through the adapter, never by URL.
-   * @returns {Promise<string>}
-   */
-  async resolveUrl() {
-    throw new DataSourceError(
-      'An AnnData file source does not resolve URLs. Use direct data access methods.',
-      DataSourceErrorCode.UNSUPPORTED,
-      this.type
-    );
-  }
-
-  /**
    * The dataset is no longer shown (another source is: `data-source-manager.js`):
    * its page caches are cleared (reads in flight stop as cancellations) and
    * its reader closes (`AnnDataReaderClient.suspend`), keeping only what
@@ -857,14 +845,6 @@ export class AnnDataFileSource {
       this._loader.clearCache();
     }
     console.log('[AnnDataFileSource] Cleared caches to free memory');
-  }
-
-  /**
-   * Requires manual reconnection (file access)
-   * @returns {boolean}
-   */
-  requiresManualReconnect() {
-    return true;
   }
 }
 

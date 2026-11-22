@@ -1,20 +1,36 @@
 /**
  * The walk: `lookAt` holds a state of a piece of the interface to the
- * interface's rule (a one-line part is neither cut off nor wrapped, a row of
- * controls stands on one row, nothing runs out of the box it stands in) and,
+ * interface's rule (the piece is on the screen, a one-line part is neither
+ * cut off nor wrapped, a select shows its chosen option whole, a row of
+ * controls stands on one row, nothing runs out of the box it stands in; a
+ * part placed on the viewport, such as the notifications a dialog holds, is
+ * not in the box) and,
  * with `CELLUCID_WALK_DIR` set, saves a picture of it with its surroundings
  * in the light and the dark theme
- * (`<engine>/<line of the test>-<step>-<name>-<width>-<theme>.png`): what a
+ * (`<engine>/<spec>-<line of the test>-<its title>/<step>-<name>-<width>-<theme>.png`, a folder for each test, so
+ * the tests a loop declares at one line keep their own pictures): what a
  * change of the interface is looked at with. A piece of the sidebar is held
  * and pictured at the sidebar's narrowest and widest widths; a dialog or a
  * floating window as it stands.
  *
  * The pictures are taken before the faults are asserted, so a state that
  * breaks the rule leaves its picture.
+ *
+ * A look holds a state and changes none the history records: it sets the
+ * sidebar's width (`--sidebar-user-width`, the layout domain's
+ * `sidebar.width`) and, for its pictures, the theme by script and puts them
+ * back, so it starts
+ * only once every change asked of the page is recorded and waits again once
+ * they are back (`whenRecorded`). A step read while a look's width stood
+ * would hold that width, and the history would take the width put back for
+ * a change made outside it. The pointer leaves the page first: what it
+ * hovers (a plot's hover label, a button's hover color) is no part of the
+ * state.
  */
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 
+import { whenRecorded } from './dataset-ready.mjs';
 import { expect } from './test.mjs';
 import { settleStyleTransitions } from './style-transitions.mjs';
 
@@ -46,6 +62,8 @@ export async function lookAt(page, testInfo, name, {
   subject, part = null, box = '#sidebar', oneLine = '', oneRow = '', controls = 'button, select, input', beside = null, widths = 'sidebar',
 }) {
   const sizes = widths === 'sidebar' ? await sidebarWidths(page) : [null];
+  await whenRecorded(page);
+  await page.mouse.move(-1, -1);
   const before = await page.evaluate(() => ({ width: document.documentElement.style.getPropertyValue('--sidebar-user-width'), theme: document.documentElement.getAttribute('data-theme') }));
   testInfo.walkStep = (testInfo.walkStep ?? 0) + 1;
   const found = [];
@@ -55,6 +73,7 @@ export async function lookAt(page, testInfo, name, {
         document.documentElement.style.setProperty('--sidebar-user-width', `${px}px`);
         await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
       }, width);
+      await plotsFollowTheirBoxes(page, subject);
     }
     const item = page.locator(subject).first();
     // The picture shows what the state is about: whole when it fits its box, else from its top.
@@ -66,6 +85,9 @@ export async function lookAt(page, testInfo, name, {
     const faults = await item.evaluate((node, [lines, rows, inside, boxSelector]) => {
       const out = [];
       const shown = element => element.getClientRects().length > 0;
+      // A state held to the rule is on the screen: a look at a collapsed or hidden piece would hold nothing.
+      const whole = node.getBoundingClientRect();
+      if (!shown(node) || whole.width < 1 || whole.height < 1) return [`not shown: ${node.className || node.tagName}`];
       for (const each of lines === '' ? [] : node.querySelectorAll(lines)) {
         if (!shown(each) || each.textContent === '') continue;
         if (each.scrollWidth > each.clientWidth + 1) out.push(`cut off: ${each.className}: ${each.textContent}`);
@@ -75,6 +97,20 @@ export async function lookAt(page, testInfo, name, {
         const tops = new Set([...range.getClientRects()].filter(rect => rect.width > 1 && rect.height > 4).map(rect => Math.round(rect.top)));
         if (tops.size > 1) out.push(`wrapped: ${each.className}: ${each.textContent}`);
       }
+      // A select is one line too: the option it shows fits the box within its padding, where the app draws the
+      // chevron of a select it styles (`appearance: none`); measured in the select's own font. A select the
+      // engine draws keeps its arrow inside the box, of a width the page cannot read, and is not measured.
+      const ink = document.createElement('canvas').getContext('2d');
+      for (const select of node.querySelectorAll('select')) {
+        if (!shown(select) || select.multiple || select.size > 1) continue;
+        const style = getComputedStyle(select);
+        if (style.appearance !== 'none') continue;
+        const text = select.selectedOptions[0]?.textContent ?? '';
+        ink.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+        if ('letterSpacing' in ink) ink.letterSpacing = style.letterSpacing === 'normal' ? '0px' : style.letterSpacing;
+        const room = select.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+        if (ink.measureText(text).width > room + 1) out.push(`cut off: select ${select.getAttribute('aria-label') ?? select.name}: ${text}`);
+      }
       for (const group of rows === '' ? [] : node.querySelectorAll(rows)) {
         if (!shown(group)) continue;
         const centers = [...group.children].filter(shown).map(child => { const rect = child.getBoundingClientRect(); return Math.round(rect.top + rect.height / 2); });
@@ -83,18 +119,24 @@ export async function lookAt(page, testInfo, name, {
         for (const child of group.children) if (shown(child) && child.getBoundingClientRect().right > rect.right + 1) out.push(`runs out of its row: ${child.textContent}`);
       }
       const around = document.querySelector(boxSelector).getBoundingClientRect();
+      // A part placed on the viewport (position: fixed) stands above the page, not in the box: the notification
+      // cards a dialog holds while it is open (`app-dialog.js` `keepAboveModals`) are pictured with `beside`.
+      const onViewport = control => {
+        for (let at = control; at !== null && at !== node; at = at.parentElement) if (getComputedStyle(at).position === 'fixed') return true;
+        return false;
+      };
       for (const control of node.querySelectorAll(inside)) {
         const rect = control.getBoundingClientRect();
-        if (shown(control) && (rect.right > around.right + 1 || rect.left < around.left - 1)) out.push(`outside ${boxSelector}: ${control.textContent || control.getAttribute('aria-label')}`);
+        if (shown(control) && !onViewport(control) && (rect.right > around.right + 1 || rect.left < around.left - 1)) out.push(`outside ${boxSelector}: ${control.textContent || control.getAttribute('aria-label')}`);
       }
       return out;
     }, [oneLine, oneRow, controls, box]);
     found.push(...faults.map(fault => `${fault} (${width === null ? 'as it stands' : `a sidebar of ${width} pixels`})`));
     if (WALK_DIR === null) continue;
-    const dir = path.join(WALK_DIR, testInfo.project.name);
+    const dir = path.join(WALK_DIR, testInfo.project.name, testFolder(testInfo));
     mkdirSync(dir, { recursive: true });
     for (const theme of ['light', 'dark']) {
-      await page.evaluate(value => { document.documentElement.setAttribute('data-theme', value); }, theme);
+      await setTheme(page, theme);
       // A theme's colors arrive over a transition: the picture is of the theme, not of the way to it.
       await settleStyleTransitions(page);
       const clip = await page.evaluate(([subjectSelector, partSelector, boxSelector, besideSelector]) => {
@@ -111,17 +153,57 @@ export async function lookAt(page, testInfo, name, {
         const top = Math.max(0, rect.top);
         return { x: left, y: top, width: Math.min(window.innerWidth, rect.right) - left, height: Math.min(window.innerHeight, rect.bottom) - top };
       }, [subject, part, box, beside]);
-      // Named by the test's line and the step within it, so the pictures of a file's tests sort as they were taken.
-      const file = `${String(testInfo.line).padStart(3, '0')}-${String(testInfo.walkStep).padStart(2, '0')}-${name}-${width ?? 'as-is'}-${theme}.png`;
+      // Named by the step within the test, so a test's pictures sort as they were taken.
+      const file = `${String(testInfo.walkStep).padStart(2, '0')}-${name}-${width ?? 'as-is'}-${theme}.png`;
       await page.screenshot({ path: path.join(dir, file), clip });
     }
   }
   await page.evaluate(async was => {
     if (was.width === '') document.documentElement.style.removeProperty('--sidebar-user-width');
     else document.documentElement.style.setProperty('--sidebar-user-width', was.width);
-    if (was.theme === null) document.documentElement.removeAttribute('data-theme');
-    else document.documentElement.setAttribute('data-theme', was.theme);
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   }, before);
+  if (WALK_DIR !== null) await setTheme(page, before.theme);
+  await whenRecorded(page);
   expect(found, name).toEqual([]);
+}
+
+/**
+ * A test's folder of pictures: its spec file, its line (so a file's tests sort as they were taken) and its title
+ * in words a file name holds.
+ *
+ * @param {import('@playwright/test').TestInfo} testInfo
+ */
+function testFolder(testInfo) {
+  const spec = path.basename(testInfo.file).replace(/\.spec\.mjs$/, '');
+  const title = testInfo.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+  return `${spec}-${String(testInfo.line).padStart(3, '0')}-${title}`;
+}
+
+/**
+ * Every plot in `subject` that takes its box's size laid out again at its box's width after the sidebar's changed:
+ * such a plot follows its box through a resize observer, a frame and Plotly's own relayout
+ * (`shared/plotly-render-slot.js`), after the frames a width change is waited for. A plot drawn at a width of its
+ * own (its layout names one), or not shown, is as it is.
+ */
+async function plotsFollowTheirBoxes(page, subject) {
+  await page.waitForFunction(selector => [...document.querySelectorAll(`${selector} .js-plotly-plot`)].every(plot => (
+    plot._fullLayout === undefined || plot.getClientRects().length === 0 || plot.layout?.width !== undefined || Math.abs(plot._fullLayout.width - plot.clientWidth) < 1
+  )), subject);
+}
+
+/**
+ * The theme a person's switch sets: the document's theme and the change the
+ * app's theme manager announces (`utils/theme-manager.js`), which the plots
+ * and the viewer follow; the walk's pictures are of what a person sees in
+ * it. Null takes the theme away (the theme the document had none of).
+ */
+async function setTheme(page, theme) {
+  await page.evaluate(value => {
+    if (value === null) document.documentElement.removeAttribute('data-theme');
+    else document.documentElement.setAttribute('data-theme', value);
+    window.dispatchEvent(new CustomEvent('cellucid:theme-change', { detail: { theme: value } }));
+  }, theme);
+  // The plots follow the change in their own tasks (`plot-theme.js` `applyThemeToAllPlots`).
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
 }

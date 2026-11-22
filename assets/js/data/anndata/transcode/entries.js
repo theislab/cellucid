@@ -26,7 +26,7 @@
 
 import { needsSwap, swapBytes } from '../../../formats/io/byte-order.js';
 import { formatCountOf } from '../../../utils/format-units.js';
-import { allocateTypedArray, copyTypedArray } from '../../sparse-column-index.js';
+import { allocateTypedArray, copyTypedArray } from '../../../utils/large-arrays.js';
 import { throwIfAborted } from '../../../utils/abort.js';
 
 /**

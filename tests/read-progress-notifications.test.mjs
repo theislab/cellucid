@@ -4,10 +4,11 @@
  * one progress notification in plain words, gone when the reads end.
  */
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
+import { getNotificationCenter } from '../assets/js/app/notification-center.js';
 import { showReadProgress } from '../assets/js/app/read-progress-notifications.js';
+import { FieldLoadingMethods } from '../assets/js/app/state/managers/field/loading.js';
 import { getReadActivityLog } from '../assets/js/data/read-activity-log.js';
 
 function fakeLog() {
@@ -135,7 +136,57 @@ test('a gene\'s reads its own loading notification shows (with its wait) are not
     stop();
     log.clear();
   }
-  // Every gene load that shows a notification adopts its reads for it.
-  const loading = readFileSync(new URL('../assets/js/app/state/managers/field/loading.js', import.meta.url), 'utf8');
-  assert.match(loading, /if \(notifId !== null\) getReadActivityLog\(\)\.adopt\(sharedOwner\.readKey, `gene-notification-\$\{notifId\}`\);/);
+});
+
+/** A state whose genes `keys` are read by `loader`, as the field loading reads them. */
+function geneState(keys, loader) {
+  const fields = keys.map(key => ({ key, kind: 'continuous', loaded: false }));
+  return Object.assign(Object.create(FieldLoadingMethods.prototype), {
+    _datasetGeneration: 1,
+    _fieldDataCache: new Map(),
+    _obsFieldDescriptors: Object.freeze([]),
+    _varFieldDataCache: new Map(),
+    _varFieldDescriptors: Object.freeze(fields.map(field => ({ ...field }))),
+    fieldLoader: null,
+    obsData: { fields: [] },
+    pointCount: 2,
+    varData: { fields },
+    varFieldLoader: loader,
+  });
+}
+
+test('a gene load that shows its own notification says its reads there; a silent load\'s reads are said here', async t => {
+  const log = getReadActivityLog();
+  log.clear();
+  // The gene's own notification, on the page's cards.
+  const cards = getNotificationCenter();
+  const originals = Object.fromEntries(['loading', 'hasNotification', 'complete', 'dismiss', 'fail'].map(name => [name, cards[name]]));
+  const geneCards = [];
+  cards.loading = (message, options = {}) => {
+    geneCards.push(message);
+    return options.id ?? `card-${geneCards.length}`;
+  };
+  cards.hasNotification = () => true;
+  for (const name of ['complete', 'dismiss', 'fail']) cards[name] = () => {};
+  t.after(() => Object.assign(cards, originals));
+  const notifications = fakeNotifications();
+  const stop = showReadProgress({ log, notifications, opening: { shows: () => false } });
+  t.after(() => {
+    stop();
+    log.clear();
+  });
+  let activity = 50;
+  // Each gene's read reports its activity under the key the load gives it, waiting a while.
+  const loader = (descriptor, options) => {
+    const waiting = { text: 'This computer is offline: reading goes on as soon as it is back; what was read is kept.' };
+    log.record({ ...base, requests: 3, chunks: 0, decodedBytes: 0, id: activity++, kind: 'genes', label: `gene ${descriptor.key} of X`, keys: [options.key], status: 'running', elapsedMs: 5000, waiting });
+    log.flush();
+    return Promise.resolve({ values: Float32Array.of(1, 2) });
+  };
+  const state = geneState(['BARX2', 'SOX2'], loader);
+  await state.ensureVarFieldLoaded(0, { priority: 'high' });
+  assert.equal(geneCards.length >= 1, true, 'the gene says it is loading');
+  assert.deepEqual(notifications.calls, [], 'its reads are said once, by the gene\'s notification');
+  await state.ensureVarFieldLoaded(1, { silent: true, priority: 'bulk' });
+  assert.equal(notifications.calls.filter(call => call[0] === 'progress').length, 1, 'a silent load\'s reads are shown here');
 });

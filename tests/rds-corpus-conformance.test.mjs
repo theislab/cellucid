@@ -8,10 +8,11 @@
  * (`readRDS` and the packages' accessors) or scanpy read from the same file:
  * the cells, every obs column (categories and codes, NA kept apart from
  * values), every embedding, the first cells' expression rows of X, the
- * counts layer, the graphs, the modalities and `uns['cellucid']`. Files R
- * refuses to be shown (no embedding, a matrix kept outside the file, a
- * Seurat v2 object, a symmetric matrix) are refused with their reason, and a
- * `save()` file of several objects asks which to open.
+ * counts layer, the graphs, the modalities and `uns['cellucid']` (an object
+ * or a folder with no embedding opens with an empty obsm). Files Cellucid
+ * does not show (a matrix kept outside the file, a Seurat v2 object, a
+ * symmetric matrix) are refused with their reason, and a `save()` file of
+ * several objects asks which to open.
  */
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -56,7 +57,7 @@ test('the same object compressed three ways is the same stream once decompressed
   // The gzip file was saved first, while the factor levels were still a
   // deferred string (ALTREP); saving expanded them, so the later three
   // serialize the same bytes.
-  const { decompressed, readInOrder } = await import('../assets/js/formats/rds/index.js');
+  const { decompressed, readInOrder } = await import('../assets/js/formats/rds/stream.js');
   const plain = await read('rds/seurat5_none.rds');
   for (const name of ['seurat5_bzip2.rds', 'seurat5_xz.rds']) {
     const bytes = await read(`rds/${name}`);
@@ -105,7 +106,7 @@ test('an R file compressed with zstd reads as the same object, whatever its fram
   // Node): a frame without its size (as a stream writes it), with a
   // checksum, and two frames in a row (a writer flushing).
   const { zstdCompressSync, constants } = await import('node:zlib');
-  const { decompressed, readInOrder } = await import('../assets/js/formats/rds/index.js');
+  const { decompressed, readInOrder } = await import('../assets/js/formats/rds/stream.js');
   for (const plain of ['seurat5_none.rds', 'sce_none.rds']) {
     const bytes = await read(`rds/${plain}`);
     const half = bytes.length >> 1;

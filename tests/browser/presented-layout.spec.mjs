@@ -7,8 +7,8 @@
  * the highlight tools, projectiles, title chips) follows the same layout.
  *
  * Geometry is read from what was actually drawn: the WebGL scissor rectangle
- * of every grid pane in the last frame, the sidebar's rendered box, and the
- * title chips' boxes.
+ * of every grid pane in the last frame that drew them all, the sidebar's
+ * rendered box, and the title chips' boxes.
  */
 
 import { expect, test } from './helpers/test.mjs';
@@ -39,18 +39,48 @@ function observeProductErrors(page) {
   return errors;
 }
 
-/** Record the scissor rectangle of every grid pane the viewer draws. */
+// The recorder keeps the last 64 frames that drew a grid pane, newest last:
+// a bound on its memory. A layout change draws every pane again, so the frame
+// a measure reads is the newest that drew one, or one of the few before it.
+const RECORDED_FRAMES = 64;
+
+/**
+ * Record the scissor rectangle of every grid pane the viewer draws, frame by
+ * frame: a grid pane binds its scissor once in each frame that draws it, and
+ * a frame is named by the viewer's own count of drawn frames
+ * (`getDrawnFrameWork`). Installed before the grid is first shown: the
+ * viewer draws only after something on screen changed, so a grid drawn
+ * before the recorder existed is never drawn again for it.
+ */
 async function installScissorRecorder(page) {
-  await page.evaluate(() => {
-    const gl = window._cellucidViewer.getGLContext();
+  await page.evaluate(limit => {
+    const viewer = window._cellucidViewer;
+    const gl = viewer.getGLContext();
     const scissor = gl.scissor.bind(gl);
-    window.__paneScissors = [];
+    const frames = window.__paneScissorFrames = [];
     gl.scissor = (x, y, width, height) => {
-      window.__paneScissors.push([x, y, width, height]);
-      if (window.__paneScissors.length > 64) window.__paneScissors.shift();
+      const { drawn } = viewer.getDrawnFrameWork();
+      if (frames.at(-1)?.frame !== drawn) {
+        frames.push({ frame: drawn, rects: [] });
+        if (frames.length > limit) frames.shift();
+      }
+      frames.at(-1).rects.push([x, y, width, height]);
       return scissor(x, y, width, height);
     };
-  });
+  }, RECORDED_FRAMES);
+}
+
+/**
+ * Wait until the viewer has drawn every frame it owes: its frame loop's own
+ * stop condition (`getFrameScheduleState().settled`). The frames a change
+ * asks for are then drawn, however slowly this runner draws them; a count of
+ * animation frames is not that, and a change that draws nothing leaves the
+ * loop settled.
+ */
+async function waitForViewerSettled(page) {
+  await expect.poll(
+    () => page.evaluate(() => window._cellucidViewer.getFrameScheduleState()),
+  ).toMatchObject({ settled: true });
 }
 
 async function openGrid(page, viewCount) {
@@ -60,6 +90,8 @@ async function openGrid(page, viewCount) {
   await expect(page.locator('#dataset-name')).toHaveText(
     'Current UI fixture',
   );
+  await installScissorRecorder(page);
+  await page.evaluate(`window.__measurePresented = ${measureInPage.toString()};`);
   for (let count = 2; count <= viewCount; count++) {
     await page.locator('#split-keep-view-btn').click();
     await expect(page.locator('.split-badge')).toHaveCount(count);
@@ -68,19 +100,10 @@ async function openGrid(page, viewCount) {
     window._cellucidViewer.setViewLayout('grid', 'live');
   });
   await expect(page.locator('.view-title-chip')).toHaveCount(viewCount);
-  await installScissorRecorder(page);
-  await page.evaluate(`window.__measurePresented = ${measureInPage.toString()};`);
-  // The grid may already have been drawn and the scene gone idle before the
-  // recorder was installed: an idle viewer draws nothing more. Re-applying the
-  // same layout is a public mutation that changes nothing on screen but draws
-  // a frame, so every pane's scissor is recorded.
-  await page.evaluate(() => {
-    window._cellucidViewer.setViewLayout('grid', 'live');
-  });
-  await waitForFrames(page, 3);
+  await waitForViewerSettled(page);
 }
 
-/** Keep views until the grid open on the page has `viewCount`, and draw it once so every pane's scissor is recorded. */
+/** Keep views until the grid open on the page has `viewCount`, focused on the live view. */
 async function growGrid(page, viewCount) {
   for (let count = (await page.locator('.split-badge').count()) + 1; count <= viewCount; count++) {
     await page.locator('#split-keep-view-btn').click();
@@ -90,23 +113,20 @@ async function growGrid(page, viewCount) {
   await page.evaluate(() => {
     window._cellucidViewer.setViewLayout('grid', 'live');
   });
-  await waitForFrames(page, 3);
-}
-
-function waitForFrames(page, count) {
-  return page.evaluate(frames => new Promise(resolve => {
-    const step = remaining => {
-      if (remaining === 0) resolve();
-      else requestAnimationFrame(() => step(remaining - 1));
-    };
-    step(frames);
-  }), count);
+  await waitForViewerSettled(page);
 }
 
 /**
  * Everything on screen that describes the grid, in client CSS pixels: the
  * sidebar's rendered right edge (transform included), each pane's drawn
- * rectangle (its last scissor), its layout rectangle, and its title chip.
+ * rectangle, its layout rectangle, and its title chip.
+ *
+ * A pane's drawn rectangle is its scissor in the last recorded frame that
+ * drew every pane (`drawnFrame`, null when none did). A frame after it may
+ * draw some panes again: the viewer keeps the pixels of a pane whose scene,
+ * camera and rectangle are unchanged and draws only the others. Each such
+ * rectangle must be one of that frame's, or a pane is on screen somewhere
+ * the measure does not see (`drawnSinceElsewhere`).
  */
 function measureInPage() {
   const viewer = window._cellucidViewer;
@@ -117,7 +137,14 @@ function measureInPage() {
   const layout = viewer.getPresentedLayout();
   const scaleX = layout.cssWidth / layout.canvasWidth;
   const scaleY = layout.cssHeight / layout.canvasHeight;
-  const scissors = window.__paneScissors.slice(-layout.panes.length);
+  const frames = window.__paneScissorFrames;
+  const drawnAt = frames.findLastIndex(frame => frame.rects.length === layout.panes.length);
+  const scissors = drawnAt === -1 ? [] : frames[drawnAt].rects;
+  const sameRect = (a, b) => a.every((value, index) => value === b[index]);
+  const drawnSinceElsewhere = drawnAt === -1
+    ? []
+    : frames.slice(drawnAt + 1).flatMap(frame => frame.rects)
+      .filter(rect => !scissors.some(drawn => sameRect(drawn, rect)));
   const chips = [...document.querySelectorAll('.view-title-chip')];
   const sidebarCovers = getComputedStyle(sidebar).opacity !== '0';
   return {
@@ -133,8 +160,12 @@ function measureInPage() {
       ? Math.max(canvasRect.left, Math.min(canvasRect.right, sidebarRect.right))
       : canvasRect.left,
     presentedLeft: canvasRect.left + layout.presentedArea.cssLeft,
+    // The canvas size the layout was resolved for, in CSS pixels.
+    layoutSize: { width: layout.cssWidth, height: layout.cssHeight },
     dpr: window.devicePixelRatio,
     gridMultiview: layout.gridMultiview,
+    drawnFrame: drawnAt === -1 ? null : frames[drawnAt].frame,
+    drawnSinceElsewhere,
     panes: layout.panes.map((pane, index) => {
       const [x, y, width, height] = scissors[index] ?? [NaN, NaN, NaN, NaN];
       const chip = chips[index]?.getBoundingClientRect() ?? null;
@@ -184,6 +215,8 @@ function onScreen(rect, measured) {
 function expectEqualUncoveredCells(measured, label, { drawnMatchesLayout = true } = {}) {
   const context = `${label}: ${JSON.stringify(measured)}`;
   expect(measured.gridMultiview, context).toBe(true);
+  expect(measured.drawnFrame, `${context}: no recorded frame drew every pane`).not.toBeNull();
+  expect(measured.drawnSinceElsewhere, context).toEqual([]);
   const areas = [];
   for (const pane of measured.panes) {
     // A frame sampled mid-slide may show the panes drawn one frame before
@@ -220,12 +253,23 @@ function expectGridFillsUncoveredWidth(measured, label) {
   );
 }
 
+/**
+ * Wait until the presented layout follows what the page shows, then until
+ * the viewer has drawn it: the layout's left edge is the sidebar's, and its
+ * canvas size is the canvas's own. The viewer learns a new canvas size from
+ * the canvas's resize observer, which reports in a rendering update after the
+ * window changed; until then its frame loop can be settled on the old size.
+ */
 async function waitForSettledLayout(page) {
   await expect.poll(async () => {
     const measured = await measure(page);
-    return Math.abs(measured.presentedLeft - measured.coveredRight) <= 1;
-  }).toBe(true);
-  await waitForFrames(page, 2);
+    return {
+      leftAtSidebar: Math.abs(measured.presentedLeft - measured.coveredRight) <= 1,
+      sizeAtCanvas: measured.layoutSize.width === measured.canvas.right - measured.canvas.left
+        && measured.layoutSize.height === measured.canvas.bottom - measured.canvas.top,
+    };
+  }).toEqual({ leftAtSidebar: true, sizeAtCanvas: true });
+  await waitForViewerSettled(page);
   return measure(page);
 }
 
@@ -489,7 +533,6 @@ test('a live device-pixel-ratio change re-lays the grid out', async ({ page }) =
     const layout = window._cellucidViewer.getPresentedLayout();
     return [window.devicePixelRatio, layout.canvasWidth, layout.canvasHeight];
   })).toEqual([ratio, 1280 * ratio, 720 * ratio]);
-  await waitForFrames(page, 3);
   const after = await waitForSettledLayout(page);
   expectEqualUncoveredCells(after, 'after DPR change');
   expectGridFillsUncoveredWidth(after, 'after DPR change');

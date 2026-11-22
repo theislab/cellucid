@@ -16,7 +16,7 @@
 import { DataSourceError, DataSourceErrorCode } from '../../data-source.js';
 import { describeRemoteFile } from '../remote-file.js';
 import { fileNameOfUrl } from './http.js';
-import { publicLink } from '../link-credentials.js';
+import { publicLink } from '../../../formats/io/link-credentials.js';
 import { openableNamesText } from '../../input-formats.js';
 
 const CONTENT_HOST = 'dl.dropboxusercontent.com';

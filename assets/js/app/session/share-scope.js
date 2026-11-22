@@ -60,7 +60,7 @@ import { NO_COMPUTED, NO_PAGE_CHROME, namedComputed, writeHistoryFile } from './
 import { actionStamps, appStamp } from './app-stamp.js';
 import { leftOutResultOf } from '../analysis/shared/analysis-result-session.js';
 import { transcriptForSave } from '../agent/chat/conversation.js';
-import { PLACES, placePath } from '../ui/place-names.js';
+import { PLACES, placePath } from '../../words/place-names.js';
 
 /** Save: the whole history as a backup of one's own work. */
 export const SAVE_DEFAULTS = Object.freeze({
@@ -82,7 +82,7 @@ export const STATE_DEFAULTS = Object.freeze({ ...shareScopeOf({ content: 'state'
 export const TIMELESS_CREATED_AT = '1970-01-01T00:00:00.000Z';
 
 /** The name of the one tracker of a state shared without its history. */
-export const SHARED_STATE_TRACKER_NAME = 'Shared state';
+const SHARED_STATE_TRACKER_NAME = 'Shared state';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -199,13 +199,33 @@ export function analysisWithoutResults(value) {
   return out;
 }
 
-/** `value` with every number under the key `name`, at any depth, mapped by `map`; a copy. */
+/**
+ * `value` with every number under the key `name`, at any depth, mapped by
+ * `map`; a copy. A result kept by the analyses is encoded
+ * (`analysis/shared/analysis-result-codec.js`): an object there is
+ * `{$: 'object', keys, values}` and an array of records `{$: 'records',
+ * keys, columns}`, so a key is found in its `keys` and its number in the
+ * value or column beside it.
+ */
 function mapKeyed(value, name, map) {
   if (value === null || typeof value !== 'object' || ArrayBuffer.isView(value)) return value;
   if (Array.isArray(value)) return value.map(item => mapKeyed(item, name, map));
+  if (value.$ === 'object' && Array.isArray(value.keys) && Array.isArray(value.values)) {
+    return { ...value, values: value.values.map((child, at) => (value.keys[at] === name && typeof child === 'number' ? map(child) : mapKeyed(child, name, map))) };
+  }
+  if (value.$ === 'records' && Array.isArray(value.keys) && Array.isArray(value.columns)) {
+    return { ...value, columns: value.columns.map((column, at) => (value.keys[at] === name ? mapNumbers(column, map) : mapKeyed(column, name, map))) };
+  }
   const out = {};
   for (const [key, child] of Object.entries(value)) out[key] = key === name && typeof child === 'number' ? map(child) : mapKeyed(child, name, map);
   return out;
+}
+
+/** An encoded column of numbers (a plain list, or `{$: 'numbers', values}`) with each number mapped by `map`; a copy. */
+function mapNumbers(column, map) {
+  if (Array.isArray(column)) return column.map(item => (typeof item === 'number' ? map(item) : item));
+  if (column?.$ === 'numbers' && column.values instanceof Float64Array) return { ...column, values: Float64Array.from(column.values, map) };
+  return column;
 }
 
 /**
@@ -541,6 +561,22 @@ export async function carriedComputed(named, source) {
   return { results, scopes, read: source.read };
 }
 
+/**
+ * The steps a shared history's file says are stale at each head
+ * (`Session.stale`): those of each tracker it holds at the head it shows of
+ * it (a tracker cut to some branches keeps the path to its head), read on
+ * the history's own trackers and values (`staleAt`): the file's values may be
+ * stored under other hashes (results left out, times mapped), which name the
+ * same parts. A state shared alone holds none.
+ *
+ * @param {Awaited<ReturnType<typeof shareHistory>>} shared
+ * @param {(trackerId: string, headId: string) => object[]} staleAt - `history.staleAt`
+ */
+export function sharedStale(shared, staleAt) {
+  if (shared.scope.content === 'state') return [];
+  return shared.history.trackers.flatMap(tracker => staleAt(tracker.id, tracker.headId));
+}
+
 /** A step without one of its domains (its value is the same before and after). */
 function dropDomain(step, domain) {
   const { [domain]: _before, ...before } = step.before;
@@ -557,18 +593,22 @@ function dropDomain(step, domain) {
  *
  * @param {{
  *   snapshot: object, shown: Record<string, string>, valueOf: (hash: string) => unknown,
+ *   staleAt: (trackerId: string, headId: string) => object[],
  *   choice: object, header: object, catalog: {has: Function, get: Function}, version: string,
  *   newTrackerId: () => string, now: number, chrome?: {pressed: Record<string, string>},
  *   computed?: Parameters<typeof carriedComputed>[1], signal?: AbortSignal|null,
- * }} options - `header`: the dataset part (`SessionSerializer.captureSessionHeader`);
+ * }} options - `staleAt`: the steps of a tracker of the history stale at a step of it
+ *   (`history.staleAt`, `provenance.js` `staleSteps`), asked at the head the file shows of each
+ *   tracker it holds (a state shared alone holds none); `header`: the dataset part (`SessionSerializer.captureSessionHeader`);
  *   `chrome`: the page chrome the file carries outside its history (`history-file.js` `assertPageChrome`);
  *   `computed`: where the values of computed results and the cells of their scopes are read
  *   (`carriedComputed`'s `source`; needed only when the history names a computed result)
  * @returns {Promise<{blob: Blob, shared: Awaited<ReturnType<typeof shareHistory>>}>}
  */
 export async function writeSharedHistory({
-  snapshot, shown, valueOf, choice, header, catalog, version, newTrackerId, now, chrome = NO_PAGE_CHROME, computed = null, signal = null,
+  snapshot, shown, valueOf, staleAt, choice, header, catalog, version, newTrackerId, now, chrome = NO_PAGE_CHROME, computed = null, signal = null,
 }) {
+  if (typeof staleAt !== 'function') throw new TypeError('A shared history says which of its steps are stale (staleAt: history.staleAt).');
   const shared = await shareHistory({ snapshot, shown, choice, valueOf, catalog, newTrackerId, now });
   const steps = shared.history.trackers.flatMap(tracker => [
     ...tracker.steps, ...tracker.journal.flatMap(entry => (entry.purged ? [] : [...entry.before.steps, ...entry.after.steps])),
@@ -579,6 +619,7 @@ export async function writeSharedHistory({
     actions: await actionStamps(steps, catalog),
     scope: shared.scope,
     history: shared.history,
+    stale: sharedStale(shared, staleAt),
     valueOf: shared.valueOf,
     computed: await carriedComputed(shared.computed, computed),
     chrome,

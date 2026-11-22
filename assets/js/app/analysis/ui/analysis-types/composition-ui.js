@@ -18,6 +18,7 @@ import { FormBasedAnalysisUI } from './base/form-based-analysis.js';
 import { compositionOptions, COMPOSITION_DISPLAY_OPTIONS } from '../../options/composition-options.js';
 import { MIN_PAIRS_WITH_CELLS, NO_CELLS, TOO_FEW_PAIRS, compositionPairs, testComposition } from '../../stats/composition-tests.js';
 import { presentCompositionUnits } from '../../operations/composition-counts.js';
+import { log10 } from '../../../../numerics/det-math.js';
 import { getComputeManager } from '../../operations/compute-manager.js';
 import { OperationType } from '../../operations/operations.js';
 import { createResultEnvelope, readResultEnvelope } from '../../shared/analysis-result-session.js';
@@ -32,6 +33,7 @@ import { escapeHtml } from '../../../utils/dom-utils.js';
 import '../../plots/types/composition-bars.js';
 import { failureDetails, sayFailure } from '../../../../utils/errors.js';
 import { buttonClassName } from '../../../ui/components/controls.js';
+import { mostPressingTone } from '../components/result-line.js';
 
 const ADJUSTED_P_SIGNIFICANT = 0.05;
 
@@ -51,7 +53,7 @@ function significanceMark(p) {
  * @param {Object} composition - `result.composition`
  * @param {{barsBy: string, order: string, values: string}} display
  */
-export function compositionPlotData(composition, display) {
+function compositionPlotData(composition, display) {
   const { types, typeColors, units, conditions, counts, conditionOfUnit, test } = composition;
   const typeCount = types.length;
   const unitCount = units.length;
@@ -62,7 +64,7 @@ export function compositionPlotData(composition, display) {
   const order = types.map((_, index) => index);
   if (display.order === 'abundance') order.sort((a, b) => totals[b] - totals[a] || a - b);
   if (display.order === 'change' && test !== null) {
-    const strength = index => (Number.isFinite(test.adjustedP[index]) ? -Math.log10(test.adjustedP[index]) : -1);
+    const strength = index => (Number.isFinite(test.adjustedP[index]) ? -log10(test.adjustedP[index]) : -1);
     order.sort((a, b) => strength(b) - strength(a) || a - b);
   }
 
@@ -434,9 +436,9 @@ export class CompositionUI extends FormBasedAnalysisUI {
       test
     };
     // What limits the test goes to the notification center once per run;
-    // the result keeps it as a chip.
-    for (const chip of this._resultChips(composition)) {
-      if (chip.tone === 'warning') this._notifications.info(chip.title, { category: 'analysis' });
+    // the result's line keeps it behind its (i).
+    for (const limit of this._resultLimits(composition)) {
+      if (limit.tone === 'warning') this._notifications.info(limit.title, { category: 'analysis' });
     }
     return {
       type: 'composition',
@@ -467,14 +469,14 @@ export class CompositionUI extends FormBasedAnalysisUI {
     return `Composition: ${formatCount(significant)} of ${formatCount(composition.types.length)} cell types differ (adj. p ≤ ${ADJUSTED_P_SIGNIFICANT})`;
   }
 
-  /** The chips under the plot: what the test could not do, said once, briefly. */
-  _resultChips(composition) {
-    const chips = [];
+  /** What the test could not do, each in a few words, its tone and why: on the result line and in the notification. */
+  _resultLimits(composition) {
+    const limits = [];
     if (composition.conditions.length >= 2 && composition.samples === null) {
-      chips.push({ text: 'Cells as replicates', tone: 'warning', title: 'Without samples the tests treat every cell as a replicate, which overstates the evidence. Choose a samples field to test across samples.' });
+      limits.push({ text: 'Cells as replicates', tone: 'warning', title: 'Without samples the tests treat every cell as a replicate, which overstates the evidence. Choose a samples field to test across samples.' });
     }
     if (composition.splitSamples.length > 0) {
-      chips.push({
+      limits.push({
         text: `${composition.splitSamples.length} split ${countNoun(composition.splitSamples.length, 'sample')}`,
         tone: 'info',
         title: `Samples spanning conditions are counted once per condition: ${composition.splitSamples.join(', ')}`
@@ -482,12 +484,12 @@ export class CompositionUI extends FormBasedAnalysisUI {
     }
     if (composition.test !== null && composition.samples !== null) {
       const thin = [...composition.test.unitsPerCondition].some(n => n < 2);
-      if (thin) chips.push({ text: 'Too few samples', tone: 'warning', title: 'A test across samples needs at least two samples in every condition.' });
+      if (thin) limits.push({ text: 'Too few samples', tone: 'warning', title: 'A test across samples needs at least two samples in every condition.' });
     }
     if (composition.test !== null) {
       const absent = composition.types.filter((_, index) => composition.test.typeTest[index] === NO_CELLS);
       if (absent.length > 0) {
-        chips.push({
+        limits.push({
           text: `${formatCount(absent.length)} ${countNoun(absent.length, 'type')} without cells`,
           tone: 'info',
           title: `No cells in the samples tested (paired: in the pairs), so not tested and not counted in the multiple-testing correction: ${absent.join(', ')}`
@@ -495,14 +497,14 @@ export class CompositionUI extends FormBasedAnalysisUI {
       }
       const few = composition.types.filter((_, index) => composition.test.typeTest[index] === TOO_FEW_PAIRS);
       if (few.length > 0) {
-        chips.push({
+        limits.push({
           text: `${formatCount(few.length)} ${countNoun(few.length, 'type')} in too few pairs`,
           tone: 'info',
           title: `Cells in fewer than ${MIN_PAIRS_WITH_CELLS} pairs, so not tested and not counted in the multiple-testing correction (a pair without the type on either side says nothing about it): ${few.join(', ')}`
         });
       }
     }
-    return chips;
+    return limits;
   }
 
   async _showResult(result, requestId) {
@@ -517,34 +519,16 @@ export class CompositionUI extends FormBasedAnalysisUI {
       height: 260
     });
     if (rendered === null || !this._isCurrentAnalysisRequest(requestId)) return rendered;
+    // What was counted, in words of a known length that fit the narrowest panel, in the tone of the most pressing
+    // limit of its test; each limit and why behind the line's (i). The samples, the conditions and the test are the
+    // Expand view's table (`_renderModalStats`).
     const composition = result.composition;
-    const container = this._resultContainer;
-    container.querySelector(':scope > .analysis-result-header')?.remove();
-    const header = document.createElement('div');
-    header.className = 'analysis-result-header';
-    const line = document.createElement('p');
-    line.className = 'analysis-result-line';
-    const parts = [`${formatCount(composition.types.length)} cell types`, `${formatCountOf(composition.totalCells, 'cell')}`];
-    if (composition.samples !== null) parts.push(`${formatCountOf(composition.samples.length, 'sample')}`);
-    if (composition.test !== null) {
-      parts.push(composition.test.test, composition.correction === 'bh' ? 'BH' : 'Bonferroni');
-    }
-    line.textContent = parts.join(' · ');
-    header.appendChild(line);
-    const chips = this._resultChips(composition);
-    if (chips.length > 0) {
-      const row = document.createElement('div');
-      row.className = 'analysis-chip-row';
-      for (const chip of chips) {
-        const element = document.createElement('span');
-        element.className = `analysis-chip analysis-chip-${chip.tone}`;
-        element.textContent = chip.text;
-        element.title = chip.title;
-        row.appendChild(element);
-      }
-      header.appendChild(row);
-    }
-    container.prepend(header);
+    const limits = this._resultLimits(composition);
+    this._showResultSummary({
+      text: `${formatCountOf(composition.types.length, 'cell type')} · ${formatCountOf(composition.totalCells, 'cell')}`,
+      tone: mostPressingTone(limits.map(limit => limit.tone)),
+      facts: limits.map(limit => ({ label: limit.text, value: limit.title })),
+    });
     return rendered;
   }
 

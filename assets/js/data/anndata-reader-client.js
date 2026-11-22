@@ -51,8 +51,7 @@ import { byteRangeCachePort } from './byte-range-cache.js';
 import { connectMemoryWorker } from './memory-budget.js';
 import { hostLinkSeed, hostOf, keepHostPace, rememberHostLink } from './host-link-memory.js';
 import { realmHosts } from '../formats/io/hosts.js';
-import { PieceReceiver } from '../utils/large-arrays.js';
-import { copyTypedArray } from './sparse-column-index.js';
+import { PieceReceiver, copyTypedArray } from '../utils/large-arrays.js';
 import { columnFormOf, noteColumnForm } from './column-forms.js';
 import { fromWire } from '../utils/error-wire.js';
 import { onNextMacrotask } from '../utils/yield-macrotask.js';
@@ -73,7 +72,7 @@ function specTransfer(spec, give) {
     if (ArrayBuffer.isView(value)) {
       if (give && value.buffer instanceof ArrayBuffer) transfer.add(value.buffer);
     } else if (isHandoff(value)) {
-      if (value.port !== undefined) transfer.add(value.port);
+      transfer.add(value.port);
     } else for (const item of Object.values(value)) walk(item);
   };
   walk(spec);
@@ -180,7 +179,7 @@ let readersRetired = false;
 /**
  * End a reader worker that read files: it is asked to leave (`{leave:
  * true}`: it stops its reads, makes the writes of what it keeps of its
- * files, `formats/io/kept-parts.js`, and ends itself), so not even the piece
+ * files, `data/kept/kept-parts.js`, and ends itself), so not even the piece
  * it was writing is lost with it, as it may be when a worker is ended from
  * outside; one that cannot be asked, or asked once the
  * application is torn down, is ended at once.
@@ -238,11 +237,6 @@ export function retireAnnDataReaderWorkers() {
 /** End the spare reader worker, if one waits. */
 export function releaseSpareAnnDataReaderWorker() {
   takeSpareWorker()?.terminate?.();
-}
-
-/** Whether a spare reader worker waits to be adopted (tests). */
-export function hasSpareAnnDataReaderWorker() {
-  return spareWorker !== null;
 }
 
 /**
@@ -465,7 +459,7 @@ export class AnnDataReaderClient {
     }
     // A page hidden (another tab, a minimized window, a phone's app switch)
     // may be discarded without another event: the worker has what it
-    // fetched held by the disk now (`formats/io/kept-parts.js`).
+    // fetched held by the disk now (`data/kept/kept-parts.js`).
     if (this._onHidden === null && typeof document !== 'undefined' &&
         typeof document.addEventListener === 'function') {
       this._onHidden = () => {
@@ -921,6 +915,16 @@ export class AnnDataReaderClient {
   }
 
   /**
+   * Where an embedding of the open input is when it holds none
+   * (`views/refusal.js` `embeddingHintOf`): a sentence, or null when nothing
+   * is known or no dataset is open.
+   * @returns {string|null}
+   */
+  get embeddingHint() {
+    return this._snapshot?.embeddingHint ?? null;
+  }
+
+  /**
    * Which cells the open dataset presents (`anndata/subsample-plan.js`,
    * `AnnDataReader.cellSubset`): `{nObs, kept, spec, autoFit, reproduced,
    * keptValues, note}`, `kept` null when every cell is open; null before
@@ -1024,12 +1028,13 @@ export class AnnDataReaderClient {
   /**
    * What the data-mapping catalog lists of the file (`reader.probeMapping`);
    * `counts: false` reads no matrix value (the opening's description).
+   * `signal` stops this request.
    *
-   * @param {{counts?: boolean}} [options]
+   * @param {{counts?: boolean, signal?: AbortSignal|null}} [options]
    */
-  probeMapping(options = {}) {
+  probeMapping({ signal = null, ...options } = {}) {
     this._requireOpen();
-    return this._call('probeMapping', options);
+    return this._callWith({ signal }, 'probeMapping', options);
   }
 
   /**
@@ -1112,16 +1117,19 @@ export class AnnDataReaderClient {
 
   /**
    * The cell-order digest of one embedding over the open cells, from the
-   * reader worker (`EmbeddingPayloads.cellOrderDigest`, `cell-order-digest.js`).
+   * reader worker (`EmbeddingPayloads.cellOrderDigest`, `cell-order-digest.js`);
+   * with `key` and `columns` null, over the open cells' obs names (the names
+   * basis, `reader/names.js`).
    *
-   * @param {string} key
-   * @param {ReadonlyArray<number>} columns
+   * @param {string|null} key
+   * @param {ReadonlyArray<number>|null} columns
    * @param {{signal?: AbortSignal|null}} [options]
    * @returns {Promise<string>}
    */
   readCellOrderDigest(key, columns, { signal = null } = {}) {
     this._requireOpen();
-    return this._callWith({ signal }, 'readCellOrderDigest', key, [...columns]);
+    if ((key === null) !== (columns === null)) throw new TypeError('A cell-order digest names an embedding and its columns, or neither (the obs names).');
+    return this._callWith({ signal }, 'readCellOrderDigest', key, columns === null ? null : [...columns]);
   }
 
   /**
@@ -1159,6 +1167,18 @@ export class AnnDataReaderClient {
   readVarFlags(axis, column) {
     this._requireOpen();
     return this._call('readVarFlags', axis, column);
+  }
+
+  /**
+   * One var column of numbers or true/false values, whole (`AnnDataReader.readVarColumn`).
+   *
+   * @param {string} axis - `X`, `raw`, `mod/<name>` or `mod/<name>/raw`
+   * @param {string} column
+   * @returns {Promise<{kind: string, values: ArrayLike<number>, mask?: Uint8Array}>}
+   */
+  readVarColumn(axis, column) {
+    this._requireOpen();
+    return this._call('readVarColumn', axis, column);
   }
 
   /**
@@ -1488,15 +1508,16 @@ export class AnnDataReaderClient {
    * plan does not write: `AnnDataReader.storedRoot`).
    *
    * @param {string[]} names
-   * @param {{signal?: AbortSignal|null, owner?: string|null, varModality?: string|null, colors?: string[],
-   *   without?: ReadonlyArray<{slot: string, key: string, modality?: string|null}>|null}} [options]
-   * @returns {Promise<{nObs: number, obsColumns: string[], modalityColumns: string[], varColumns: string[],
+   * @param {{signal?: AbortSignal|null, owner?: string|null, colors?: string[],
+   *   analyses?: string[], without?: ReadonlyArray<{slot: string, key: string, modality?: string|null}>|null}} [options]
+   *   `analyses`: root `uns` records to read as a copy writes them (`copy-target.js`)
+   * @returns {Promise<{nObs: number, obsColumns: string[], modalityColumns: string[],
    *   columns: Record<string, Object>, unsKeys: string[], colors: Record<string, string[]|null>, cellucid: Object|null,
-   *   elements: {obsm: string[], obsp: string[], var: Record<string, string[]>, varm: Record<string, string[]>}}>}
+   *   elements: Record<string, Record<string, string[]>>, analyses: Record<string, Object|null>}>}
    */
-  readCopyTarget(names, { signal = null, owner = null, varModality = null, colors = [], without = null } = {}) {
+  readCopyTarget(names, { signal = null, owner = null, colors = [], analyses = [], without = null } = {}) {
     this._requireOpen();
-    return this._callWith({ signal }, 'readCopyTarget', [...names], owner, varModality, [...colors], without);
+    return this._callWith({ signal }, 'readCopyTarget', [...names], owner, [...colors], without, [...analyses]);
   }
 
   /**
@@ -1910,9 +1931,9 @@ export class AnnDataReaderClient {
   /**
    * Store one element of the result being written (`computed-format.js`
    * `ElementSpec`). An array handed over by a kernel run is read by the
-   * reader where it is (shared memory) or as it arrives (its port, which is
-   * transferred); an array in hand is copied to the reader, or with `give`
-   * handed to it (the caller's is then empty).
+   * reader as it arrives (its port, which is transferred); an array in hand
+   * is copied to the reader, or with `give` handed to it (the caller's is
+   * then empty).
    *
    * @param {number} write - `computedClaim`'s
    * @param {import('./kept/computed-format.js').ElementSpec} spec
@@ -2038,9 +2059,8 @@ export class AnnDataReaderClient {
 
   /**
    * Fill an array a computation holds with the rows of a dense `obsm`
-   * array at a scope's cells (`compute-reads.js` `fillObsmRows`). A
-   * handoff's port is transferred; a region of shared memory is filled in
-   * place.
+   * array at a scope's cells (`compute-reads.js` `fillObsmRows`). The
+   * handoff's port is transferred.
    *
    * @param {string} key
    * @param {{scope?: string|null, columns?: [number, number]|null, target: Object, owner?: string|null, signal?: AbortSignal|null}} options
@@ -2049,6 +2069,85 @@ export class AnnDataReaderClient {
   fillObsmRows(key, { signal = null, ...options }) {
     this._requireOpen();
     return this._callWith({ signal, transfer: specTransfer(options, false) }, 'fillObsmRows', key, options);
+  }
+
+  /**
+   * Fill an array a computation holds with an obs column at a scope's
+   * cells (`compute-reads.js` `fillObsValues`): a categorical's codes, or
+   * its numbers.
+   *
+   * @param {string} key - As the dataset presents it
+   * @param {{scope?: string|null, as: 'codes'|'values', target: Object, owner?: string|null, signal?: AbortSignal|null}} options
+   * @returns {Promise<{rows: number, missing: number, categories?: string[]}>}
+   */
+  fillObsValues(key, { signal = null, ...options }) {
+    this._requireOpen();
+    return this._callWith({ signal, transfer: specTransfer(options, false) }, 'fillObsValues', key, options);
+  }
+
+  /**
+   * Fill an array a computation holds with a boolean var column of a gene
+   * axis, one `u8` a gene (`compute-reads.js` `fillVarFlags`).
+   *
+   * @param {string} key
+   * @param {{modality?: string|null, axis?: 'var'|'raw', target: Object, owner?: string|null, signal?: AbortSignal|null}} options
+   * @returns {Promise<{genes: number, trues: number}>}
+   */
+  fillVarFlags(key, { signal = null, ...options }) {
+    this._requireOpen();
+    return this._callWith({ signal, transfer: specTransfer(options, false) }, 'fillVarFlags', key, options);
+  }
+
+  /**
+   * How many genes a boolean var column of a gene axis marks
+   * (`compute-reads.js` `varFlagCount`).
+   *
+   * @param {string} key
+   * @param {{modality?: string|null, axis?: 'var'|'raw', signal?: AbortSignal|null}} [options]
+   * @returns {Promise<number>}
+   */
+  varFlagCount(key, { signal = null, ...options } = {}) {
+    this._requireOpen();
+    return this._callWith({ signal }, 'varFlagCount', key, options);
+  }
+
+  /**
+   * Fill an array a computation holds with the gene families of each gene
+   * of an axis, by its name (`compute-reads.js` `fillGeneFamilies`).
+   *
+   * @param {{modality?: string|null, axis?: 'var'|'raw', names?: string|null, patterns: Array<{family: string, source: string, flags: string}>,
+   *   target: Object, owner?: string|null, signal?: AbortSignal|null}} options
+   * @returns {Promise<{genes: number, matched: number[]}>}
+   */
+  fillGeneFamilies({ signal = null, ...options }) {
+    this._requireOpen();
+    return this._callWith({ signal, transfer: specTransfer(options, false) }, 'fillGeneFamilies', options);
+  }
+
+  /**
+   * The cells a modality measured, ascending original positions; null when
+   * it measured every cell (`compute-reads.js` `modalityCells`).
+   *
+   * @param {string} name
+   * @param {{signal?: AbortSignal|null}} [options]
+   * @returns {Promise<Uint32Array|null>}
+   */
+  modalityCells(name, { signal = null } = {}) {
+    this._requireOpen();
+    return this._callWith({ signal }, 'modalityCells', name);
+  }
+
+  /**
+   * The keys the open file stores in one group, of a modality's own in a
+   * dataset of several (`compute-reads.js` `storedKeys`).
+   *
+   * @param {string} slot
+   * @param {{modality?: string|null, signal?: AbortSignal|null}} [options]
+   * @returns {Promise<string[]>}
+   */
+  storedKeys(slot, { signal = null, ...options } = {}) {
+    this._requireOpen();
+    return this._callWith({ signal }, 'storedKeys', slot, options);
   }
 
   /**
@@ -2067,16 +2166,88 @@ export class AnnDataReaderClient {
   /**
    * Fill the arrays a computation holds with an `obsp` graph among a
    * scope's cells, in rows (`compute-reads.js` `fillGraph`). Each handoff's
-   * port is transferred; a region of shared memory is filled in place.
+   * port is transferred.
    *
    * @param {string} key
-   * @param {{scope?: string|null, check?: 'symmetric'|'rows', targets: {indptr: Object, indices: Object, data: Object, diagonal?: Object},
+   * @param {{scope?: string|null, targets: {indptr: Object, indices: Object, data: Object, diagonal?: Object},
    *   owner?: string|null, signal?: AbortSignal|null}} options
    * @returns {Promise<{nnz: number, diagonal: number, maxWeight: number}>}
    */
   fillGraph(key, { signal = null, ...options }) {
     this._requireOpen();
     return this._callWith({ signal, transfer: specTransfer(options, false) }, 'fillGraph', key, options);
+  }
+
+  /**
+   * What a run of a pass over the matrix `element` is planned and priced
+   * by (`reader/matrix-pass.js` `matrixPassFacts`): metadata and what the
+   * reader holds, never a matrix read.
+   *
+   * @param {string} element - `X`, `raw/X`, `layers/<name>`, `mod/<m>/…`
+   * @param {{scope?: string|null, genes?: ArrayLike<number>|null, signal?: AbortSignal|null, owner?: string|null}} [options]
+   * @returns {Promise<Object>}
+   */
+  matrixPassFacts(element, { signal = null, ...options } = {}) {
+    this._requireOpen();
+    return this._callWith({ signal }, 'matrixPassFacts', element, options);
+  }
+
+  /**
+   * The entries of each major of a pass, which its cut is made from
+   * (`reader/matrix-pass.js` `matrixPassMajors`).
+   *
+   * @param {string} element
+   * @param {{scope?: string|null, genes?: ArrayLike<number>|null, signal?: AbortSignal|null, owner?: string|null}} [options]
+   * @returns {Promise<{orientation: 'cells'|'genes', rows: number, genes: number, majorEntries: Float64Array, exact: boolean, permuted: boolean, storeKey: string}>}
+   */
+  matrixPassMajors(element, { signal = null, ...options } = {}) {
+    this._requireOpen();
+    return this._callWith({ signal }, 'matrixPassMajors', element, options);
+  }
+
+  /**
+   * Fill an array a computation holds with the scope row of each pass row
+   * (`reader/matrix-pass.js` `fillPassOrder`). The handoff's port is
+   * transferred.
+   *
+   * @param {string} element
+   * @param {{scope?: string|null, target: Object, owner?: string|null, signal?: AbortSignal|null}} options
+   * @returns {Promise<{rows: number, permuted: boolean}>}
+   */
+  fillPassOrder(element, { signal = null, ...options }) {
+    this._requireOpen();
+    return this._callWith({ signal, transfer: specTransfer(options, false) }, 'fillPassOrder', element, options);
+  }
+
+  /**
+   * Fill a run's stream with the matrix `element`, block by block
+   * (`reader/matrix-pass.js` `streamMatrix`): `target` is what the run
+   * hands the stream's fill (`app/worker-pool/kernel-run.js`
+   * `StreamTarget`). Its wire goes to the reader, and each piece the reader
+   * posts is passed to the gang (`target.deliver`). The gang's release
+   * (`target.free`, set here) and the blocks that landed (`target.landed`)
+   * are posted on to the reader. `signal` stops the fill.
+   *
+   * @param {string} element
+   * @param {{scope?: string|null, genes?: ArrayLike<number>|null, plan: Object, traversals: number, storeKey?: string,
+   *   target: {wire: Object, free?: Function, landed?: Function, deliver?: Function}, owner?: string|null,
+   *   signal?: AbortSignal|null}} options
+   * @returns {Promise<import('../numerics/engine/handoff.js').StreamFill>}
+   */
+  streamMatrix(element, { signal = null, target, ...options }) {
+    this._requireOpen();
+    const { wire } = target;
+    if (typeof target.deliver !== 'function') throw new TypeError(`Stream '${wire.name}': the run passes each piece to its gang (deliver).`);
+    target.free = upTo => {
+      this._call('streamFree', wire.id, upTo).catch(() => {});
+    };
+    target.landed = upTo => {
+      this._call('streamLanded', wire.id, upTo).catch(() => {});
+    };
+    const onPartial = ({ event: _event, id: _id, ...piece }) => {
+      target.deliver(piece, ArrayBuffer.isView(piece.values) ? [piece.values.buffer] : []);
+    };
+    return this._callWith({ signal, onPartial }, 'streamMatrix', element, { ...options, target: wire });
   }
 
   /**

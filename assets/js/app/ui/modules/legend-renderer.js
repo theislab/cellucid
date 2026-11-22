@@ -13,7 +13,7 @@
  */
 
 import { StyleManager } from '../../../utils/style-manager.js';
-import { setControlAvailability } from '../core/control-availability.js';
+import { setControlAvailability } from '../../utils/control-availability.js';
 import { initCategoricalLegend } from './legend/categorical-legend.js';
 import { createGeneReadLink } from './gene-read-control.js';
 import { geneSampleLayersNote } from '../../../data/gene-read-plan.js';
@@ -21,17 +21,18 @@ import { createVisibilityGatedRender } from '../core/visibility-gate.js';
 import {
   coalesceToFrame,
   createButton,
+  createDetailedStatusLine,
   createInfoRow,
   createInfoTip,
   createSwitch
 } from '../components/controls.js';
 import { SLIDER_STEPS, boundText, createRangeScale, parseBound } from './legend/range-bounds.js';
-import { createDomId } from '../components/dom-id.js';
+import { createDomId } from '../../utils/dom-id.js';
 import { initOutlierFilterControl } from './outlier-filter-control.js';
 import { createLatestDispatch, dispatchFromControl } from '../../actions/control-dispatch.js';
-import { PLACES, placePath } from '../place-names.js';
+import { PLACES, placePath } from '../../../words/place-names.js';
 import { formatSignificant } from '../../../utils/format-units.js';
-import { transformUnits } from '../../../data/expression-transform.js';
+import { transformUnits, transformWords } from '../../../data/expression-transform.js';
 
 
 export function initLegendRenderer({ state, viewer, dom, dataSourceManager = null, onChooseLatent = () => {} }) {
@@ -56,7 +57,7 @@ export function initLegendRenderer({ state, viewer, dom, dataSourceManager = nul
 
   const {
     refreshCategoryCounts,
-    renderCategoricalLegend,
+    showCategoricalLegend,
     releaseCategoricalLegend,
     syncCategoryState,
     destroy: destroyCategoricalLegend
@@ -68,6 +69,12 @@ export function initLegendRenderer({ state, viewer, dom, dataSourceManager = nul
    * @type {(() => void)|null}
    */
   let syncContinuous = null;
+  /**
+   * The continuous legend drawn: its field, and what its range sliders and
+   * notes were built from (`continuousBasisOf`); null while none is drawn.
+   * @type {{field: object, basis: {source: unknown, min: number, max: number, positiveMin: number|null}}|null}
+   */
+  let shownContinuous = null;
   // Counts change on every visibility frame; while the legend's panel is
   // collapsed (or the sidebar hidden) they are refreshed once it is shown.
   // Created at the first refresh.
@@ -100,29 +107,54 @@ export function initLegendRenderer({ state, viewer, dom, dataSourceManager = nul
     displayOptionsContainer.hidden = !field;
   }
 
+  /** What a continuous legend's range sliders and notes are built from, beside its field: the rest follows the state (`syncContinuous`). */
+  function continuousBasisOf(model) {
+    return {
+      source: state.activeFieldSource,
+      min: model.stats?.min,
+      max: model.stats?.max,
+      positiveMin: model.positiveStats?.min ?? null,
+    };
+  }
+
   function render(field) {
     if (destroyed) return;
+    if (!legendEl) return;
+    const model = field ? state.getLegendModel(field) : null;
+    if (
+      field
+      && (model === null
+        || typeof model !== 'object'
+        || (model.kind !== 'continuous' && model.kind !== 'category'))
+    ) {
+      throw new TypeError('Legend renderer requires an exact legend model');
+    }
+    // A continuous field chosen again keeps its legend: drawn from the same
+    // data range, it follows the field's state in place, as after an undo.
+    if (model?.kind === 'continuous' && shownContinuous?.field === field) {
+      const basis = continuousBasisOf(model);
+      const shown = shownContinuous.basis;
+      if (Object.is(basis.source, shown.source) && Object.is(basis.min, shown.min)
+        && Object.is(basis.max, shown.max) && Object.is(basis.positiveMin, shown.positiveMin)) {
+        setDisplayOptionsVisibility(field);
+        syncContinuous?.();
+        return;
+      }
+    }
     renderLifecycleController.abort();
     renderLifecycleController = new AbortController();
     const renderSignal = renderLifecycleController.signal;
-    if (!legendEl) return;
     setDisplayOptionsVisibility(field);
     syncContinuous = null;
+    shownContinuous = null;
     if (!field) {
       releaseCategoricalLegend();
       legendEl.replaceChildren();
       return;
     }
-    const model = state.getLegendModel(field);
-    if (
-      model === null
-      || typeof model !== 'object'
-      || (model.kind !== 'continuous' && model.kind !== 'category')
-    ) {
-      throw new TypeError('Legend renderer requires an exact legend model');
-    }
     if (model.kind === 'category') {
-      renderCategoricalLegend(field, model);
+      // A field chosen again keeps the rows it shows (`showCategoricalLegend`).
+      showCategoricalLegend(field, model);
       return;
     }
     releaseCategoricalLegend();
@@ -300,6 +332,11 @@ export function initLegendRenderer({ state, viewer, dom, dataSourceManager = nul
         }
       });
       logSwitch.root.classList.add('switch-compact');
+      // A field with no value above 0 has nothing a log scale colors: off, saying why (the action refuses the same).
+      const syncLog = activeModel => setControlAvailability(logSwitch.root, !activeModel.logEnabled && activeModel.positiveStats === null
+        ? 'no value of this field is above 0, so a log scale has nothing to color'
+        : null);
+      syncLog(model);
 
       const rescaleSwitch = createSwitch({
         label: 'Rescale to range',
@@ -316,7 +353,8 @@ export function initLegendRenderer({ state, viewer, dom, dataSourceManager = nul
       const isRescaling = () => rescaleSwitch.root.getAttribute('aria-checked') === 'true';
 
       // What the color scale showed last: drawn again only when it changed
-      // (a visibility change asks on every frame of a drag).
+      // (a visibility change asks on every frame of a drag). It holds every
+      // part of the model the scale and its notes and switches below show.
       let shownScale = null;
       function refreshColorbarLabels() {
         if (destroyed || renderSignal.aborted || state.getActiveField() !== field) return;
@@ -327,7 +365,8 @@ export function initLegendRenderer({ state, viewer, dom, dataSourceManager = nul
         const scale = [
           activeModel.colormap?.id, activeModel.logEnabled, cMin, cMax, activeModel.zeroGray?.enabled,
           activeModel.zeroGray?.applies, activeModel.zeroGray?.drawn, activeModel.colorbar?.usingFilter,
-          activeModel.colorbar?.centered, activeModel.geneSample != null, activeModel.values == null ? '' : transformUnits(activeModel.values),
+          activeModel.colorbar?.centered, activeModel.geneSample != null, activeModel.positiveStats === null,
+          activeModel.values == null ? '' : `${transformUnits(activeModel.values)}\u0001${transformWords(activeModel.values)}`,
         ].join('|');
         if (scale === shownScale) return;
         shownScale = scale;
@@ -346,6 +385,7 @@ export function initLegendRenderer({ state, viewer, dom, dataSourceManager = nul
         syncZeroGray(activeModel);
         syncCentreNote(activeModel);
         logSwitch.setChecked(Boolean(activeModel.logEnabled));
+        syncLog(activeModel);
         rescaleSwitch.setChecked(Boolean(activeModel.colorbar?.usingFilter));
       }
 
@@ -376,15 +416,18 @@ export function initLegendRenderer({ state, viewer, dom, dataSourceManager = nul
       syncLayerNote(model);
       colorSection.appendChild(layerNote);
       // A gene's values not as stored: their units, as the axis of the
-      // color scale (Data mapping › Expression values).
-      const valuesNote = document.createElement('p');
-      valuesNote.className = 'field-help legend-values-note';
+      // color scale, on one line; the values in full (a median target's
+      // number) and where they are set (Data mapping › Expression values)
+      // behind its (i).
+      const valuesNote = createDetailedStatusLine({ tip: 'data-mapping-expression-values', label: 'About the values the gene is shown in' });
+      valuesNote.line.classList.add('legend-values-note');
       const syncValuesNote = activeModel => {
-        valuesNote.hidden = activeModel.values == null;
-        valuesNote.textContent = activeModel.values == null ? '' : `Values: ${transformUnits(activeModel.values)} (${placePath(PLACES.dataMapping, PLACES.expressionValues)})`;
+        valuesNote.root.hidden = activeModel.values == null;
+        if (activeModel.values == null) valuesNote.set('', '');
+        else valuesNote.set(`Values: ${transformUnits(activeModel.values)}`, `${transformWords(activeModel.values)}, as set in ${placePath(PLACES.dataMapping, PLACES.expressionValues)}.`);
       };
       syncValuesNote(model);
-      colorSection.appendChild(valuesNote);
+      colorSection.appendChild(valuesNote.root);
       // How many open cells a gene is read for, as a link to where that is
       // chosen (Session › Open data, `gene-read-control.js`).
       const geneReadLink = createGeneReadLink(state, renderSignal);
@@ -633,6 +676,7 @@ export function initLegendRenderer({ state, viewer, dom, dataSourceManager = nul
       setLiveFiltering(liveFilteringEnabled);
       // Rendering only reads state: the bounds shown are the filter's, exactly.
       showBounds();
+      shownContinuous = { field, basis: continuousBasisOf(model) };
     }
   }
 

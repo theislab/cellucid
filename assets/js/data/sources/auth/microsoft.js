@@ -66,8 +66,8 @@ import { readSignInRecord, removeSignIn, setSignInExpiry, writeSignInRecord } fr
 import { pageEnd } from './window-link.js';
 import { abortReason } from '../../../utils/abort.js';
 
-export const GRAPH = 'https://graph.microsoft.com';
-export const FILES_READ = `${GRAPH}/Files.Read`;
+const GRAPH = 'https://graph.microsoft.com';
+const FILES_READ = `${GRAPH}/Files.Read`;
 export const FILES_READ_ALL = `${GRAPH}/Files.Read.All`;
 export const CALLBACK_PATH = '/assets/auth/callback.html';
 /** The one request this page makes of the popup's return page: Microsoft's answer. */
@@ -110,7 +110,7 @@ function signedInUntil(session) {
 }
 
 /** A refusal the person reads, with a code the UI and tests can name. */
-export class MicrosoftSignInError extends Error {
+class MicrosoftSignInError extends Error {
   constructor(message, code) {
     super(message);
     this.name = 'MicrosoftSignInError';
@@ -173,7 +173,7 @@ function failure(message, code, { final = false, retryAction = null, help = null
  * @param {string|null} [subcode]
  * @returns {MicrosoftSignInError}
  */
-export function describeMicrosoftError(error, description = '', subcode = null) {
+function describeMicrosoftError(error, description = '', subcode = null) {
   const code = Number(/AADSTS(\d+)/.exec(`${error ?? ''} ${description ?? ''}`)?.[1] ?? NaN);
   const organization = organizationOf(description);
   const yours = organization === null ? 'Your organization' : `Your organization (${organization})`;

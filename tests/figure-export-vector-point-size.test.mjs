@@ -12,7 +12,6 @@
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readFile } from 'node:fs/promises';
 
 import { createViewportPointDiameter } from '../assets/js/app/ui/modules/figure-export/utils/point-size.js';
 import { POINT_SPRITE_MAX_PX } from '../assets/js/rendering/point-sprite.js';
@@ -70,22 +69,18 @@ function renderState({ sizeAttenuation = 0.8, pointSize = 5 } = {}) {
   };
 }
 
-/** The shader's sprite size, written out: HP_VS_* and CENTROID_VS. */
+/**
+ * The shader's sprite size, written out: HP_VS_* and CENTROID_VS, each of
+ * which sizes its sprite with `pointSpriteSize` (rendering/point-sprite.js;
+ * `point-sprite-contract.test.mjs` holds that every one calls it and that its
+ * GLSL and JavaScript agree).
+ */
 function shaderSprite({ pointSize, eyeDepth, attenuation }) {
   const pointScale = (900 / (2 * Math.tan(Math.PI / 8))) * 0.01;
   const perspectiveSize = (pointSize * pointScale) / Math.max(eyeDepth, 0.001);
   const size = pointSize * (1 - attenuation) + perspectiveSize * attenuation;
   return Math.min(Math.max(size, 0.5), POINT_SPRITE_MAX_PX);
 }
-
-test('the shaders size a sprite as the export reproduces it', async () => {
-  // One sizing function for every point shader (rendering/point-sprite.js,
-  // whose GLSL and JavaScript agree: tests/point-sprite-contract.test.mjs).
-  const highPerf = await readFile(new URL('../assets/js/rendering/shaders/high-perf-shaders.js', import.meta.url), 'utf8');
-  assert.equal(highPerf.match(/gl_PointSize = pointSpriteSize\(eyeDepth\);/g)?.length, 2);
-  const centroid = await readFile(new URL('../assets/js/rendering/shaders/centroid-shaders.js', import.meta.url), 'utf8');
-  assert.match(centroid, /gl_PointSize = pointSpriteSize\(eyeDepth\);/);
-});
 
 test('a sprite is its shader size at its own depth', () => {
   const diameterAt = createViewportPointDiameter(renderState());

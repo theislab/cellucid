@@ -31,7 +31,7 @@
  * answers carry no validator) says, from its own evidence, whether the
  * version the file was opened as still holds (`version.confirm()`: Drive
  * asks for the file's checksum again): what a reader keeps of the file
- * (`formats/io/kept-parts.js`) is filed under that version only once it is
+ * (`data/kept/kept-parts.js`) is filed under that version only once it is
  * confirmed (`{event: 'source-version'}`, answered from
  * `confirmSourceVersion`).
  *

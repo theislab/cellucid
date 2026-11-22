@@ -5,6 +5,7 @@ import test from 'node:test';
 import {
   settlePublishedDatasetUi
 } from '../assets/js/app/dataset-reload-outcome.js';
+import { cancelled, isCancellation } from '../assets/js/utils/abort.js';
 
 function deferred() {
   let resolve;
@@ -36,6 +37,7 @@ test(
     let resolved = false;
 
     const settlement = settlePublishedDatasetUi({
+      isCurrent: () => true,
       async synchronize() {
         events.push('synchronize:start');
         await synchronization.promise;
@@ -101,6 +103,7 @@ test(
     // that the production owner must await it.
     void synchronization.promise.catch(() => {});
     const settlement = settlePublishedDatasetUi({
+      isCurrent: () => true,
       synchronize() {
         events.push('synchronize:start');
         return synchronization.promise;
@@ -153,6 +156,7 @@ test('asynchronous UI and finalization failures retain exact ownership', async (
   let finalizations = 0;
 
   const outcome = await settlePublishedDatasetUi({
+    isCurrent: () => true,
     synchronize: () => handledRejection(synchronizationError),
     finalize() {
       finalizations++;
@@ -177,6 +181,7 @@ test('each asynchronous UI failure remains the exact reported error', async () =
   const synchronizationError = new Error('async synchronization failed');
   const synchronizationReports = [];
   const synchronizationOutcome = await settlePublishedDatasetUi({
+    isCurrent: () => true,
     synchronize: () => handledRejection(synchronizationError),
     finalize: async () => {},
     reportFailure: error => synchronizationReports.push(error)
@@ -187,6 +192,7 @@ test('each asynchronous UI failure remains the exact reported error', async () =
   const finalizationError = new Error('async finalization failed');
   const finalizationReports = [];
   const finalizationOutcome = await settlePublishedDatasetUi({
+    isCurrent: () => true,
     synchronize: async () => {},
     finalize: () => handledRejection(finalizationError),
     reportFailure: error => finalizationReports.push(error)
@@ -202,6 +208,7 @@ test('published dataset UI settlement awaits asynchronous failure reporting', as
   let resolved = false;
 
   const settlement = settlePublishedDatasetUi({
+    isCurrent: () => true,
     synchronize: () => handledRejection(synchronizationError),
     finalize: async () => {},
     async reportFailure(error) {
@@ -236,6 +243,7 @@ test('failure reporting cannot erase the published UI lifecycle failure', async 
 
   await assert.rejects(
     settlePublishedDatasetUi({
+      isCurrent: () => true,
       synchronize: () => handledRejection(synchronizationError),
       finalize: async () => {},
       reportFailure: () => handledRejection(reportingError)
@@ -249,6 +257,42 @@ test('failure reporting cannot erase the published UI lifecycle failure', async 
       return true;
     }
   );
+});
+
+test('a cancellation is the publication superseded only once it is no longer current; under a current one it is a failure, reported', async () => {
+  // The interface of a dataset still shown, stopped from under it (a reader closed, a worker
+  // ended): its controls are impaired, and that is said, never taken for a newer publication.
+  const stopped = cancelled('closed', 'The AnnData file was closed.');
+  const reports = [];
+  const underCurrent = await settlePublishedDatasetUi({
+    isCurrent: () => true,
+    synchronize: () => handledRejection(stopped),
+    finalize: async () => {},
+    reportFailure: error => reports.push(error)
+  });
+  assert.equal(underCurrent.status, 'ready-ui-error');
+  assert.equal(isCancellation(underCurrent.error), false);
+  assert.equal(underCurrent.error.message, 'The AnnData file was closed.');
+  assert.equal(underCurrent.error.cause, stopped);
+  assert.deepEqual(reports, [underCurrent.error]);
+
+  // Replaced by a newer publication meanwhile: superseded, nothing said.
+  const replaced = await settlePublishedDatasetUi({
+    isCurrent: () => false,
+    synchronize: () => handledRejection(cancelled('superseded', 'A newer dataset was published.')),
+    finalize: async () => {},
+    reportFailure: () => assert.fail('a superseded publication reported a failure')
+  });
+  assert.deepEqual(replaced, { status: 'superseded' });
+
+  // The person's own stop (a sign-in they dismissed) is no failure either.
+  const dismissed = await settlePublishedDatasetUi({
+    isCurrent: () => true,
+    synchronize: () => handledRejection(cancelled('user', 'Sign-in was dismissed.')),
+    finalize: async () => {},
+    reportFailure: () => assert.fail('the person\'s own stop reported a failure')
+  });
+  assert.deepEqual(dismissed, { status: 'superseded' });
 });
 
 test('main awaits every published dataset UI settlement owner', async () => {

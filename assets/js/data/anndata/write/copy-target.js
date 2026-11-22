@@ -15,17 +15,24 @@
  * `{kind: 'booleans', values: Uint8Array}`, a nullable integer or boolean
  * `{kind, values, mask}`. A column of another encoding is `{kind: 'other'}`.
  *
+ * An `uns` record an earlier copy or apply wrote of an analysis result
+ * (`uns['cellucid']['analyses']`) is read in the form a copy writes it
+ * (`changes.js`: records as `{$records}`, data frames as `{$frame}`), so the
+ * plan compares the values it would write with the values there.
+ *
  * @module data/anndata/write/copy-target
  */
 
 import { isArrayNode, isGroup } from '../../../formats/store.js';
 import { attributeValue, encodingType, valueKind } from '../elements.js';
+import { ELEMENT_SLOTS, ELEMENT_SLOT_NAMES } from '../element-slots.js';
 import { currentLayoutView, isOlderAnnDataLayout } from '../older-layouts.js';
 import { frameRows } from '../views/modalities.js';
 import { readPriorityLayout } from '../priority-layout.js';
 import { readUnsCellucid, readUnsCellucidRecords } from '../uns.js';
 import { zarrV2Dtype } from '../../../formats/zarr/format-v2.js';
-import { allocateTypedArray } from '../../sparse-column-index.js';
+import { booleanFlags } from '../../anndata-value-kinds.js';
+import { allocateTypedArray } from '../../../utils/large-arrays.js';
 import { throwIfAborted } from '../../../utils/abort.js';
 
 /** Values at file rows put at original positions: `out[order[row]] = values[row]`. */
@@ -36,7 +43,7 @@ function inOriginalOrder(values, order, label) {
   return out;
 }
 
-const asFlags = values => (values instanceof Uint8Array ? values : Uint8Array.from(values, value => (value ? 1 : 0)));
+const asFlags = values => (values instanceof Uint8Array ? values : booleanFlags(values));
 
 /** One obs column node as a copy writes columns, its rows at original positions. */
 async function readColumn(node, order, label, readOptions) {
@@ -88,27 +95,101 @@ async function readTextColors(unsNode, name, readOptions) {
 }
 
 /**
+ * An `uns` value as a copy writes one (`write/changes.js`): a mapping an
+ * object, a scalar its value, a list of text a list, numbers or booleans a
+ * typed array, a record array `{$records: {rows, fields}}`, a data frame of
+ * columns `{$frame: {index, columns}}`; null for anything else (no value a
+ * copy writes, so never one it would write again unchanged).
+ */
+async function storedUnsValue(node, readOptions) {
+  throwIfAborted(readOptions.signal ?? null);
+  if (isGroup(node)) {
+    const type = encodingType(node);
+    if (type === 'dataframe') {
+      const declared = attributeValue(node, '_index');
+      const indexName = typeof declared === 'string' ? declared : '_index';
+      const order = attributeValue(node, 'column-order');
+      const indexNode = node.get(indexName);
+      if (!isArrayNode(indexNode) || !Array.isArray(order)) return null;
+      const columns = [];
+      for (const name of order.map(String)) {
+        const column = node.get(name);
+        if (!isArrayNode(column) || column.shape.length !== 1 || valueKind(column) === 'string') return null;
+        columns.push({ name, values: await column.read(undefined, readOptions) });
+      }
+      return { $frame: { index: Array.from(await indexNode.read(undefined, readOptions), String), columns } };
+    }
+    if (type !== '' && type !== 'dict') return null;
+    const out = {};
+    for (const key of node.keys()) {
+      const value = await storedUnsValue(node.get(key), readOptions);
+      if (value === null) return null;
+      out[key] = value;
+    }
+    return out;
+  }
+  if (!isArrayNode(node)) return null;
+  if (node.dtype?.kind === 'compound') {
+    if (node.shape.length !== 1 || typeof node.readField !== 'function') return null;
+    const fields = [];
+    for (const field of node.dtype.fields) {
+      const values = await node.readField(field.name, undefined, readOptions);
+      fields.push({ name: field.name, values: field.dtype.kind === 'string' ? Array.from(values, String) : values });
+    }
+    return { $records: { rows: node.shape[0], fields } };
+  }
+  const kind = valueKind(node);
+  if (kind === 'unknown' || node.shape.length > 1) return null;
+  const value = await node.read(undefined, readOptions);
+  if (node.shape.length === 0) {
+    if (kind === 'bool') return Boolean(value);
+    return typeof value === 'bigint' ? Number(value) : value;
+  }
+  if (kind === 'string') return Array.from(value, String);
+  return value;
+}
+
+/** The keys of the elements of a slot (`ELEMENT_SLOTS`) a group of the store holds: a frame's columns, a mapping's keys. */
+function slotKeys(root, slot, prefix, placed, modalities) {
+  const node = root.get(`${prefix}${ELEMENT_SLOTS[slot].path}`);
+  if (!isGroup(node)) return [];
+  let keys;
+  if (ELEMENT_SLOTS[slot].form === 'column') {
+    const order = attributeValue(node, 'column-order');
+    keys = Array.isArray(order) ? order.map(String) : [];
+  } else {
+    keys = node.keys().map(String);
+  }
+  if (prefix !== '') return keys;
+  // The dataset's own of a MuData: not what it places from its modalities (`<modality>:<key>`), nor, in
+  // `obsm`, the mask of each modality's cells MuData keeps under the modality's name.
+  return keys.filter(key => !placed(key) && !(slot === 'obsm' && modalities.includes(key)));
+}
+
+/**
  * The obs columns of the store at `source` (a MuData's global obs: the
  * columns placed from its modalities, `<modality>:<key>`, apart), the
  * values of the columns `names` lists that it has, its root `uns` keys, the
- * keys of its `obsm` and `obsp` (those placed from a MuData's modalities
- * apart) and of each `var` and `varm` it holds (`elements`: what a computed
- * element would be written over), the colors of the columns `colors` lists
- * (`uns['<column>_colors']` as text, or null), and its `uns['cellucid']`.
- *
- * Also the columns of the var frame a copy's var changes go to (`varModality`'s
- * in a MuData, as `copy.js` `CopyChanges` names it; the root's otherwise).
+ * keys of the elements of every slot of `ELEMENT_SLOTS` (`elements`, by slot
+ * and modality: what a computed element would be written over, and the
+ * columns of the frame a copy's var changes go to, `var` or `raw.var` of
+ * the modality `copy.js` `CopyChanges` names), the colors of the columns
+ * `colors` lists (`uns['<column>_colors']` as text, or null), its
+ * `uns['cellucid']`, and the root `uns` records `analyses` lists, as a copy
+ * writes them (null for one it does not hold, or holds in a form a copy
+ * never writes).
  *
  * @param {Object} source - The store root as stored (`AnnDataReader.storedRoot`)
  * @param {string[]} names - The obs columns whose values the plan reads
  * @param {{signal?: AbortSignal|null, activity?: Object|null}} [readOptions]
- * @param {{varModality?: string|null, colors?: string[]}} [options]
- * @returns {Promise<{nObs: number, obsColumns: string[], modalityColumns: string[], varColumns: string[],
+ * @param {{colors?: string[], analyses?: string[]}} [options]
+ * @returns {Promise<{nObs: number, obsColumns: string[], modalityColumns: string[],
  *   columns: Record<string, Object>, unsKeys: string[], colors: Record<string, string[]|null>, cellucid: Object|null,
- *   elements: {obsm: string[], obsp: string[], var: Record<string, string[]>, varm: Record<string, string[]>}}>}
- *   `elements.var`, `elements.varm`: by modality (`''`: the dataset's own, where it has no modalities)
+ *   elements: Record<string, Record<string, string[]>>, analyses: Record<string, Object|null>}>}
+ *   `elements[slot][modality]`: the keys of a slot of `ELEMENT_SLOTS`, by modality (`''`: the dataset's own; a
+ *   MuData's own leaves out what it places from its modalities); a slot no modality has its own of is under `''` only
  */
-export async function readCopyTarget(source, names, readOptions = {}, { varModality = null, colors: colorsOf = [] } = {}) {
+export async function readCopyTarget(source, names, readOptions = {}, { colors: colorsOf = [], analyses: analysesOf = [] } = {}) {
   if (!isGroup(source)) throw new TypeError('A copy is planned against a store root group.');
   const root = isOlderAnnDataLayout(source) ? await currentLayoutView(source, readOptions) : source;
   await root.load(undefined, readOptions);
@@ -136,30 +217,20 @@ export async function readCopyTarget(source, names, readOptions = {}, { varModal
       columns[name] = await readColumn(obs.get(name), order, `obs column '${name}'`, readOptions);
     }
   }
-  const modality = modalities.length === 0 ? null : varModality ?? root.defaultModality ?? modalities[0];
-  const varFrame = modality === null ? root.get('var') : root.get(`mod/${modality}/var`);
-  const varOrder = isGroup(varFrame) ? attributeValue(varFrame, 'column-order') : null;
-  const varColumns = Array.isArray(varOrder) ? varOrder.map(String) : [];
   const unsKeys = isGroup(unsNode) ? unsNode.keys().map(String) : [];
   const colors = {};
   for (const name of new Set(colorsOf)) {
     throwIfAborted(readOptions.signal ?? null);
     colors[name] = await readTextColors(unsNode, name, readOptions);
   }
-  const keysOf = path => {
-    const group = root.get(path);
-    return isGroup(group) ? group.keys().map(String) : [];
-  };
-  const columnsOf = path => {
-    const frame = root.get(path);
-    const order = isGroup(frame) ? attributeValue(frame, 'column-order') : null;
-    return Array.isArray(order) ? order.map(String) : [];
-  };
-  const elements = {
-    obsm: keysOf('obsm').filter(name => !placed(name) && !modalities.includes(name)),
-    obsp: keysOf('obsp').filter(name => !placed(name)),
-    var: Object.fromEntries(modalities.length === 0 ? [['', columnsOf('var')]] : modalities.map(name => [name, columnsOf(`mod/${name}/var`)])),
-    varm: Object.fromEntries(modalities.length === 0 ? [['', keysOf('varm')]] : modalities.map(name => [name, keysOf(`mod/${name}/varm`)])),
-  };
-  return { nObs, obsColumns, modalityColumns: stored.filter(placed), varColumns, columns, unsKeys, colors, cellucid, elements };
+  const elements = {};
+  for (const slot of ELEMENT_SLOT_NAMES) {
+    elements[slot] = { '': slotKeys(root, slot, '', placed, modalities) };
+    if (ELEMENT_SLOTS[slot].modality) for (const name of modalities) elements[slot][name] = slotKeys(root, slot, `mod/${name}/`, placed, modalities);
+  }
+  const analyses = {};
+  for (const key of new Set(analysesOf)) {
+    analyses[key] = isGroup(unsNode) && unsNode.has(key) ? await storedUnsValue(unsNode.get(key), readOptions) : null;
+  }
+  return { nObs, obsColumns, modalityColumns: stored.filter(placed), columns, unsKeys, colors, cellucid, elements, analyses };
 }

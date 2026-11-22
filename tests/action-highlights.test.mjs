@@ -19,6 +19,7 @@ import { getActionCatalog } from '../assets/js/app/actions/index.js';
 import { catalogDocument } from '../assets/js/app/actions/catalog.js';
 import { highlightActions } from '../assets/js/app/actions/definitions/highlights.js';
 import { provideHighlightActions } from '../assets/js/app/ui/modules/highlight/highlight-actions.js';
+import { sceneOf } from './helpers/scene.mjs';
 
 /** 40 cells; the subsample holds the even ones (original 2i is open cell i). */
 const N_OBS = 40;
@@ -59,7 +60,7 @@ async function scene() {
   state.setDimensionManager(manager);
   state.initVarData({ fields: [{ key: 'GENE1', kind: 'continuous', path: 'var/0', values: GENE.slice() }] });
   manager.setViewLayout('live', 'X_umap');
-  state.initScene(manager.getResidentPositions('X_umap'), {
+  state.initScene(sceneOf(state, manager.getResidentPositions('X_umap')), {
     fields: [
       { key: 'cluster', kind: 'category', categories: ['a', 'b', 'c', 'd'], codes: CLUSTER.slice() },
       { key: 'score', kind: 'continuous', values: SCORE.slice() },

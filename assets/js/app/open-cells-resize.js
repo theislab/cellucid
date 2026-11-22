@@ -289,9 +289,10 @@ export function createOpenCellsResize({ state, viewer, runtime, notify = () => {
         if (!growing) return { inPlace: false };
         throw new Error(why);
       }
-      const held = to > from
+      // With no layout shown, the cells have no positions to resize.
+      const held = liveLayout === null || (to > from
         ? read.positions.has(liveLayout)
-        : dimensionManager.residentLayouts().some(layout => layout.layoutKey === liveLayout);
+        : dimensionManager.residentLayouts().some(layout => layout.layoutKey === liveLayout));
       if (!held) throw new Error(`The live view's embedding "${liveLayout}" is not loaded.`);
       requireAddedRows(read, to - from, layoutKey => dimensionManager.getLayout(layoutKey).dimension);
     } catch (error) {
@@ -316,7 +317,7 @@ export function createOpenCellsResize({ state, viewer, runtime, notify = () => {
     runtime.connectivity.retireGraphKeepingChoices();
     viewer.resetVectorFieldOverlay?.();
     const layouts = dimensionManager.resizeCells(to, read.positions);
-    const positions = layouts.get(liveLayout);
+    const positions = liveLayout === null ? null : layouts.get(liveLayout);
     const outcome = state.resizeOpenCells({
       n: to,
       identity,
@@ -382,7 +383,7 @@ export function createOpenCellsResize({ state, viewer, runtime, notify = () => {
       if (identity?.n !== n || before?.n !== n) throw new Error(`The reader reopened ${formatCountOf(identity?.n ?? 0, 'cell')}, and ${formatCount(n)} are shown.`);
       priority = requireCellPriority(cellPriorityOf(annData.getCellSubset()), n);
       order = reorderOf(before, identity);
-      if (!dimensionManager.residentLayouts().some(layout => layout.layoutKey === liveLayout)) {
+      if (liveLayout !== null && !dimensionManager.residentLayouts().some(layout => layout.layoutKey === liveLayout)) {
         throw new Error(`The live view's embedding "${liveLayout}" is not loaded.`);
       }
     } catch (error) {
@@ -399,7 +400,8 @@ export function createOpenCellsResize({ state, viewer, runtime, notify = () => {
     // As in a resize: the graph goes with the cells' earlier order.
     runtime.connectivity.retireGraphKeepingChoices();
     viewer.resetVectorFieldOverlay?.();
-    const positions = dimensionManager.reorderCells(order).get(liveLayout);
+    const reordered = dimensionManager.reorderCells(order);
+    const positions = liveLayout === null ? null : reordered.get(liveLayout);
     const outcome = state.reorderOpenCells({ identity, priority, positions, order });
     runtime.adoptStage(Object.freeze({ ...stage, generation, positions, cellIdentity: identity, cellPriority: state.cellPriority }));
     runtime.invalidateAnalysisData();
@@ -556,7 +558,6 @@ export function createOpenCellsResize({ state, viewer, runtime, notify = () => {
       return serialized(() => resizeOnce({ annData, cellSubset, signal }));
     },
     grow,
-    stopGrowth,
     /** Whether a progressive opening is growing. */
     get growing() {
       return growth !== null;

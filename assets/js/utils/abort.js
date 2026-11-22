@@ -157,16 +157,6 @@ export function cancellationKind(error) {
 }
 
 /**
- * Whether `error` is a cancellation the work's owner asks again without the
- * person seeing anything (`released`, `page-left`): the work itself was
- * wanted, only what held it went.
- */
-export function isTransientCancellation(error) {
-  const kind = cancellationKind(error);
-  return kind === 'released' || kind === 'page-left';
-}
-
-/**
  * Why `signal` aborted, as what to throw: its reason when that is an error
  * (a cancellation, a deadline's `TimeoutError`, a failure the work was
  * stopped for), else a `user` cancellation carrying it.
@@ -293,16 +283,6 @@ export function onAbort(signal, callback) {
     if (registries.get(signal) === owner) registries.delete(signal);
     signal.removeEventListener('abort', owner.fire);
   };
-}
-
-/** The listeners `onAbort` keeps on `signal`: 1 while anything waits, else 0 (tests). */
-export function abortListenerCount(signal) {
-  return registries.get(signal)?.entries.size > 0 ? 1 : 0;
-}
-
-/** The callbacks waiting on `signal` (tests). */
-export function abortWaiterCount(signal) {
-  return registries.get(signal)?.entries.size ?? 0;
 }
 
 /**

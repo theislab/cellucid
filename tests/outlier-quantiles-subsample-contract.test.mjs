@@ -26,7 +26,8 @@ import { AnnDataFileSource } from '../assets/js/data/anndata-file-source.js';
 import { setNextCellSubsetRequest } from '../assets/js/data/cell-subset-policy.js';
 import { createCellIdentity } from '../assets/js/data/cell-identity.js';
 import { mappingLatentOutlierPath } from '../assets/js/data/data-mapping-candidates.js';
-import { computeLatentOutlierQuantiles, storedQuantilesDefect } from '../assets/js/data/latent-outliers.js';
+import { storedQuantilesDefect } from '../assets/js/data/latent-outliers.js';
+import { latentOutlierQuantiles } from './helpers/latent-outliers.mjs';
 import { outlierQuantilesEstimate } from '../assets/js/data/outlier-quantile-source.js';
 import { categoricalStorageForDtype } from '../assets/js/data/categorical-storage-contract.js';
 import { getReadActivityLog } from '../assets/js/data/read-activity-log.js';
@@ -133,7 +134,7 @@ test('computed quantiles of a subsample are the rule on its open cells, and say 
       const { codes, nCategories } = await codesOf(subset.adapter, field);
       const latent = new Float32Array(order.length * width);
       order.forEach((p, i) => latent.set(fullLatent.subarray(p * width, (p + 1) * width), i * width));
-      const want = computeLatentOutlierQuantiles({ latent, width, codes, nCategories, minPoints: MIN_POINTS });
+      const want = latentOutlierQuantiles({ latent, width, codes, nCategories, minPoints: MIN_POINTS });
       sameBits(got, want, `${label} ${field}: the rule on the open cells`);
       assert.deepEqual(outlierQuantilesEstimate(got), { open: request.k, of: 600 }, `${label} ${field}: an estimate`);
     }
@@ -151,7 +152,7 @@ test('the stored check on a subsample accepts the gathered quantiles and refuses
     const codes = Int32Array.from({ length: n }, () => (random() < 0.05 ? -1 : Math.floor(random() * random() * nCategories)));
     // Coarse values: many ties, as integer embeddings have.
     const latent = Float32Array.from({ length: n * width }, () => Math.round(random() * 6) / 2);
-    const quantiles = computeLatentOutlierQuantiles({ latent, width, codes, nCategories, minPoints });
+    const quantiles = latentOutlierQuantiles({ latent, width, codes, nCategories, minPoints });
     assert.equal(storedQuantilesDefect(quantiles, codes, nCategories, minPoints), null, `case ${c}: whole`);
     for (let s = 0; s < 6; s++) {
       const k = 1 + Math.floor(random() * (n - 1));

@@ -12,17 +12,18 @@
  * @module analysis-types/de-analysis-ui
  */
 
-import { PLACES, placePath } from '../../../ui/place-names.js';
+import { PLACES, placePath } from '../../../../words/place-names.js';
 import { countNoun, formatCount, formatCountOf, formatPercent, formatPValue } from '../../../../utils/format-units.js';
 import { FormBasedAnalysisUI } from './base/form-based-analysis.js';
 import { geneNameColumns, toCSVCell } from '../../operations/csv-export.js';
 import { isFiniteNumber } from '../../shared/number-utils.js';
 import { expandPagesWithDerived } from '../../shared/page-derivation-utils.js';
 import { DE_DISPLAY_KEYS, DE_OPTIONS } from '../../options/de-options.js';
+import { CORRECTION_LABELS, TEST_METHOD_LABELS } from '../../options/marker-options.js';
 import { GenesPanelController, categoryOptionId } from '../../genes-panel/genes-panel-controller.js';
 import { countGeneFamilies, geneIdentities } from '../../shared/gene-sets.js';
 import { describePseudobulkModel, describePseudobulkNormalisation, pairedUnits, pseudobulkUnits } from '../../stats/pseudobulk.js';
-import { describeValues, geneValueLabel, isValuesRecord, transformWords, RAW_VALUES } from '../../../../data/expression-transform.js';
+import { describeValues, geneValueLabel, isValuesRecord, RAW_VALUES } from '../../../../data/expression-transform.js';
 import { missingCategoryCode } from '../../../../data/categorical-storage-contract.js';
 import {
   createResultEnvelope,
@@ -47,12 +48,8 @@ const FOLD_CHANGE_ABOUT = Object.freeze({
   log2cpm: 'the group coefficient of the samples\' log2-CPM (limma; paired: within donors)'
 });
 
-const METHOD_NAMES = Object.freeze({
-  wilcox: 'Wilcoxon',
-  ttest: 't-test',
-  ttest_overestim_var: 't-test (overestimated variance)',
-  pseudobulk: 'Pseudobulk limma'
-});
+/** A result's test as its Statistics and its `about` say it: the form's words, and pseudobulk's, which samples choose. */
+const METHOD_NAMES = Object.freeze({ ...TEST_METHOD_LABELS, pseudobulk: 'Pseudobulk limma' });
 
 
 /** A finite number, or null (JSON has no NaN). */
@@ -402,7 +399,13 @@ export class DEAnalysisUI extends FormBasedAnalysisUI {
   /** Cells: the expression values; samples (pseudobulk): raw counts, whatever the setting. @override */
   _valuesRead(options) {
     if (options.replicates !== '') {
-      return { transform: RAW_VALUES, note: `Values: raw counts summed per sample (pseudobulk normalizes the samples, whatever ${placePath(PLACES.dataMapping, PLACES.expressionValues)} says)` };
+      return {
+        transform: RAW_VALUES,
+        note: {
+          text: 'Values: raw counts per sample',
+          detail: `Raw counts summed per sample: pseudobulk normalizes the samples itself, whatever ${placePath(PLACES.dataMapping, PLACES.expressionValues)} says.`,
+        },
+      };
     }
     return super._valuesRead(options);
   }
@@ -424,11 +427,12 @@ export class DEAnalysisUI extends FormBasedAnalysisUI {
     const pseudobulk = options.replicates !== '';
     // Cells: tested in the expression transform's values; samples: their
     // raw counts summed, each sample's library size from the cells' stored
-    // totals when the file has them (never a pass over the genes: null sums
-    // each sample's counts over every gene, edgeR's default).
+    // totals of the matrix summed when the file has them (never a pass over
+    // the genes: null sums each sample's counts over every gene, edgeR's
+    // default).
     const transform = pseudobulk ? RAW_VALUES : this.dataLayer.expressionTransformOf(options.matrix);
     const cellTotals = pseudobulk && this.dataLayer.matrixHoldsCounts(options.matrix)
-      ? await this.dataLayer.storedCellTotals({ signal: job?.signal ?? null })
+      ? await this.dataLayer.storedCellTotals({ matrix: options.matrix, signal: job?.signal ?? null })
       : null;
     const deResults = await this.multiVariableAnalysis.differentialExpression({
       groupA: resolved.a,
@@ -521,64 +525,61 @@ export class DEAnalysisUI extends FormBasedAnalysisUI {
       containerId: this._plotContainerIdBase,
       expandable: true
     });
-    if (rendered !== null && this._isCurrentAnalysisRequest(requestId)) {
-      const container = this._resultContainer;
-      container.querySelector(':scope > .analysis-result-header')?.remove();
-      const summary = result.full.summary;
-      const header = document.createElement('div');
-      header.className = 'analysis-result-header';
-      const line = document.createElement('p');
-      line.className = 'analysis-result-line';
-      line.textContent = [
-        `${summary.groupAName} (${formatCount(summary.groupASize)}) vs ${summary.groupBName} (${formatCount(summary.groupBSize)})`,
-        summary.replicates?.paired ? 'Pseudobulk limma, paired' : METHOD_NAMES[summary.method],
-        `${formatCountOf(summary.genesTested, 'gene')}`,
-        ...(summary.matrix === 'mapped' ? [] : [summary.matrixLabel]),
-        ...(summary.values == null ? [] : [transformWords(summary.values)])
-      ].join(' · ');
-      header.appendChild(line);
-      const chips = document.createElement('div');
-      chips.className = 'analysis-result-chips';
-      if (summary.lowN.length > 0) {
-        const chip = document.createElement('span');
-        chip.className = 'analysis-chip analysis-chip-warning';
-        chip.textContent = 'low n';
-        chip.title = `Fewer than ${formatCountOf(summary.minCells, 'cell')}: ${summary.lowN.join(', ')}`;
-        chips.appendChild(chip);
-      }
-      const replicates = summary.replicates;
-      const leftOut = replicates === null ? 0 : replicates.smallSamplesA + replicates.smallSamplesB;
-      if (leftOut > 0) {
-        const chip = document.createElement('span');
-        chip.className = 'analysis-chip analysis-chip-info';
-        chip.textContent = `${formatCount(leftOut)} small ${countNoun(leftOut, 'sample')} left out`;
-        chip.title = `Samples of ${replicates.field} with fewer than ${formatCountOf(replicates.minCellsPerSample, 'cell')} of a group are left out of that side (${formatCount(replicates.smallSamplesA)} of ${summary.groupAName}, ${formatCount(replicates.smallSamplesB)} of ${summary.groupBName}; ${formatCountOf(replicates.cellsInSmallSamples, 'cell')}): their means are mostly noise, and every sample weighs the same.`;
-        chips.appendChild(chip);
-      }
-      const unmeasured = replicates === null ? 0 : replicates.genesWithUnmeasuredSamples;
-      if (unmeasured > 0) {
-        const chip = document.createElement('span');
-        chip.className = 'analysis-chip analysis-chip-info';
-        chip.textContent = `${formatCountOf(unmeasured, 'gene')} with fewer samples`;
-        chip.title = `For ${formatCountOf(unmeasured, 'gene')}, some samples of ${replicates.field} have fewer than ${formatCountOf(replicates.minCellsPerSample, 'cell')} with a value (cells without one were not measured: NaN), so those samples are left out of that gene's test. Each gene's samples tested are n_a and n_b in the CSV.`;
-        chips.appendChild(chip);
-      }
-      if (chips.childElementCount > 0) header.appendChild(chips);
-      container.prepend(header);
-    }
+    if (rendered !== null && this._isCurrentAnalysisRequest(requestId)) this._showResultSummary(this._resultSay(result));
     return rendered;
+  }
+
+  /**
+   * What the result line says of a differential expression result: what was
+   * compared, in words of a known length that fit the narrowest panel (the
+   * groups' sizes), amber when a group has fewer cells than the minimum;
+   * behind its (i), the groups compared and what the test left out, each
+   * with why. The groups' names, the test, the matrix and the values are the
+   * Expand view's table (`_renderModalStats`).
+   * @param {Object} result
+   * @returns {import('../components/result-line.js').ResultSay}
+   */
+  _resultSay(result) {
+    const summary = result.full.summary;
+    const facts = [{ label: 'Compared', value: `${summary.groupAName} (${formatCountOf(summary.groupASize, 'cell')}) against ${summary.groupBName} (${formatCountOf(summary.groupBSize, 'cell')}).` }];
+    if (summary.lowN.length > 0) {
+      facts.push({ label: 'Low n', value: `Fewer than ${formatCountOf(summary.minCells, 'cell')}: ${summary.lowN.join(', ')}. The test runs all the same, and its p-values are less certain.` });
+    }
+    const replicates = summary.replicates;
+    const leftOut = replicates === null ? 0 : replicates.smallSamplesA + replicates.smallSamplesB;
+    if (leftOut > 0) {
+      facts.push({
+        label: `${formatCount(leftOut)} small ${countNoun(leftOut, 'sample')} left out`,
+        value: `Samples of ${replicates.field} with fewer than ${formatCountOf(replicates.minCellsPerSample, 'cell')} of a group are left out of that side (${formatCount(replicates.smallSamplesA)} of ${summary.groupAName}, ${formatCount(replicates.smallSamplesB)} of ${summary.groupBName}; ${formatCountOf(replicates.cellsInSmallSamples, 'cell')}): their means are mostly noise, and every sample weighs the same.`,
+      });
+    }
+    const unmeasured = replicates === null ? 0 : replicates.genesWithUnmeasuredSamples;
+    if (unmeasured > 0) {
+      facts.push({
+        label: `${formatCountOf(unmeasured, 'gene')} with fewer samples`,
+        value: `For ${formatCountOf(unmeasured, 'gene')}, some samples of ${replicates.field} have fewer than ${formatCountOf(replicates.minCellsPerSample, 'cell')} with a value (cells without one were not measured: NaN), so those samples are left out of that gene's test. Each gene's samples tested are n_a and n_b in the CSV.`,
+      });
+    }
+    return {
+      text: `${formatCount(summary.groupASize)} vs ${formatCountOf(summary.groupBSize, 'cell')}`,
+      tone: summary.lowN.length > 0 ? 'warning' : 'muted',
+      facts,
+    };
   }
 
   _renderModalStats(container) {
     const result = this._lastResult;
     const summary = result?.full?.summary;
     if (!summary) {
-      container.innerHTML = '<p class="empty-state">Statistics not available</p>';
+      container.replaceChildren();
       return;
     }
     const options = this._options;
     const { up, down } = this._significantCounts(result.data.results, options);
     const rows = [
+      ['Group A', `${summary.groupAName} (${formatCountOf(summary.groupASize, 'cell')})`],
+      ['Group B', `${summary.groupBName} (${formatCountOf(summary.groupBSize, 'cell')})`],
+      ['Method', summary.replicates?.paired ? 'Pseudobulk limma, paired' : METHOD_NAMES[summary.method]],
       ['Genes tested', formatCount(summary.genesTested)],
       [
         summary.replicates === null ? 'Not tested (fewer than 2 cells with a value)' : 'Not tested (not expressed in the samples, or no sample with a value on a side)',
@@ -601,7 +602,7 @@ export class DEAnalysisUI extends FormBasedAnalysisUI {
       ['Up in A', formatCount(up)],
       ['Down in A', formatCount(down)],
       ...(summary.method === 'wilcox' ? [['p-values', P_CONVENTION_NAMES[summary.pConvention]]] : []),
-      ['Multiple testing', summary.correction === 'bh' ? 'Benjamini–Hochberg' : 'Bonferroni'],
+      ['Multiple testing', CORRECTION_LABELS[summary.correction]],
       ['Expression matrix', summary.matrixLabel],
       ['Values', summary.replicates === null
         ? describeValues(summary.values, { counts: summary.counts })
@@ -706,7 +707,7 @@ export class DEAnalysisUI extends FormBasedAnalysisUI {
    * each), as an agent reads the result (`describeResult`).
    * @override
    */
-  _resultTable(result, top) {
+  _resultTable(result, top, { withheld }) {
     const rows = [...(result?.full?.results ?? [])].filter(row => Number.isFinite(row.score));
     rows.sort((a, b) => b.score - a.score);
     const row = (entry, direction) => [direction, entry.gene, finiteOrNull(entry.score), finiteOrNull(entry.log2FoldChange),
@@ -717,7 +718,7 @@ export class DEAnalysisUI extends FormBasedAnalysisUI {
       columns: ['higher_in', 'gene', 'score', 'log2_fold_change', 'p_adjusted', 'percent_a', 'percent_b', 'auroc'],
       rows: [...up.map(entry => row(entry, 'A')), ...down.map(entry => row(entry, 'B'))],
       total: rows.length,
-      about: this._resultAbout(result, top)
+      about: this._resultAbout(result, top, withheld)
     };
   }
 
@@ -728,7 +729,7 @@ export class DEAnalysisUI extends FormBasedAnalysisUI {
    * how many genes pass the shown cutoffs, so the rows alone need no guess at
    * the group sizes or at the values being raw counts.
    */
-  _resultAbout(result, top) {
+  _resultAbout(result, top, withheld) {
     const summary = result?.full?.summary;
     if (!summary) return null;
     const { up, down } = this._significantCounts(result.data.results, this._options);
@@ -751,10 +752,10 @@ export class DEAnalysisUI extends FormBasedAnalysisUI {
             ? `unpaired; ${formatCountOf(replicates.samplesInBoth, 'sample')} of ${replicates.field} are in both groups: paired: true tests them paired`
             : `unpaired; ${formatCountOf(replicates.samplesInBoth, 'sample')} of ${replicates.field} in both groups, too few to pair`
       }),
-      multiple_testing: summary.correction === 'bh' ? 'Benjamini–Hochberg' : 'Bonferroni',
+      multiple_testing: CORRECTION_LABELS[summary.correction],
       expression_matrix: summary.matrixLabel,
       values: replicates === null
-        ? describeValues(summary.values, { counts: summary.counts })
+        ? describeValues(summary.values, { counts: summary.counts, withheld })
         : describePseudobulkNormalisation(replicates.model),
       ...(replicates === null ? {} : { model: describePseudobulkModel(replicates.model, replicates.field) }),
       fold_change: FOLD_CHANGE_ABOUT[summary.foldChange.mode],

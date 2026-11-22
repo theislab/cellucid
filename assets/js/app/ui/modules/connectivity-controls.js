@@ -27,9 +27,10 @@ import { joinFailure, sayFailure } from '../../../utils/errors.js';
 import { formatBytes, formatCountOf, formatCompactCount as formatNumber } from '../../../utils/format-units.js';
 import { bytesOfHex } from '../../../utils/hex-color.js';
 import { clamp } from '../../utils/number-utils.js';
-import { setControlAvailability } from '../core/control-availability.js';
-import { defineControlReadout } from '../core/control-readout.js';
-import { noDatasetOpenTo } from '../no-dataset.js';
+import { setControlAvailability } from '../../utils/control-availability.js';
+import { defineControlReadout } from '../../utils/control-readout.js';
+import { noDatasetOpenTo } from '../../../words/no-dataset.js';
+import { positionsOf, positionsUnavailableReason } from '../../dataset/positions-availability.js';
 
 
 /**
@@ -45,7 +46,7 @@ const KNN_SCAN_EDGES_PER_MS = 100_000;
  * publication. Every DOM element it uses is looked up now.
  *
  * @param {{
- *   viewer: Object, state: Object, notifications: Object, dataSourceManager: Object,
+ *   viewer: Object, state: Object, notifications: import('../../../utils/notices.js').NoticeCards, dataSourceManager: Object,
  *   userSource: Object, applicationSignal: AbortSignal,
  *   getDatasetBaseUrl: () => string, getPublicationGeneration: () => number,
  *   getGraphSummary: () => Object|null, getGraphUrl: () => string|null,
@@ -418,12 +419,17 @@ export function initializeConnectivityControls({
     }
   }
 
+  /** Why the edges toggle is off: no cells, or no layout places them; or null. */
+  function edgesUnavailableReason() {
+    return positionsUnavailableReason(positionsOf({ cells: state.pointCount > 0, layout: viewer.hasLayout('live') }), 'show the edges');
+  }
+
   function synchronizeDatasetPublication() {
     actualVisibleEdges = getTotalEdges();
     setUserEdgeLimit(null);
     if (connectivityCheckbox) {
       connectivityCheckbox.checked = false;
-      setControlAvailability(connectivityCheckbox, null);
+      setControlAvailability(connectivityCheckbox, edgesUnavailableReason());
     }
     if (connectivitySliders) {
       connectivitySliders.hidden = true;
@@ -1032,6 +1038,21 @@ export function initializeConnectivityControls({
   });
   state.on('visibility:changed', onVisibilityChange);
 
+  // Edges join cells where a view places them: with no layout there is none
+  // to draw. The live view leaving its last layout (the viewer dropped the
+  // edges with its points) turns them off, keeping the person's Max edges,
+  // and the toggle says why until a layout comes back. A graph may still be
+  // chosen meanwhile (Use as graph): it is drawn once there is a layout.
+  state.on('view:representation-changed', ({ viewId, layoutKey }) => {
+    if (viewId !== 'live' || !connectivityCheckbox) return;
+    if (layoutKey === null && (edgesLoaded || connectivityCheckbox.checked)) {
+      connectivityCheckbox.checked = false;
+      if (connectivitySliders) connectivitySliders.hidden = true;
+      retireGraphKeepingChoices();
+    }
+    setControlAvailability(connectivityCheckbox, edgesUnavailableReason());
+  });
+
   // Wire up color picker
   if (connectivityColorInput) {
     connectivityColorInput.addEventListener('input', () => {
@@ -1041,7 +1062,7 @@ export function initializeConnectivityControls({
   }
 
   // Wire up alpha slider (its readout also names a value of the past in
-  // the history, `core/control-readout.js`)
+  // the history, `app/utils/control-readout.js`)
   if (connectivityAlphaInput && connectivityAlphaDisplay) {
     const alphaReadout = defineControlReadout(connectivityAlphaInput, value => (parseFloat(value) / 100).toFixed(2));
     connectivityAlphaInput.addEventListener('input', () => {

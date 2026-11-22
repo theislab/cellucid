@@ -21,7 +21,7 @@ turn an exploratory view into a reproducible figure or shared session.
 - Independent multiview comparisons with per-view colors and filter stacks
 - Animated RNA-velocity and drift overlays, KNN connectivity, and volumetric smoke
 - Built-in marker genes and differential expression with scanpy-compatible statistics on X, a layer or raw, dot plots, gene signatures (module score, UCell), cell-type composition across samples and conditions, correlation and quick insights
-- Compute in the browser: a neighbor graph, a UMAP in 2 or 3 dimensions and Leiden clusters from a stored latent space, with scanpy's parameter names and keys and the same result in every browser; each is a step of the history, is colored, filtered, mapped and analysed like stored data, and is written into the saved AnnData
+- Compute in the browser, from a raw count matrix to clusters: QC metrics and outlier flags, gene selection (binomial deviance, Pearson residuals, seurat_v3, seurat, cell_ranger), PCA, a neighbor graph, a UMAP in 2 or 3 dimensions and Leiden clusters, with scanpy's parameter names and keys and the same result in every browser; each is a step of the history, is colored, filtered, mapped and analysed like stored data, and is written into the saved AnnData. A count matrix with no embedding (a 10x `.h5`, a MatrixMarket folder) opens to an empty view and is computed from there
 - Orbit, Planar, and Free Fly navigation with reproducible Camera Path animation
 - Community annotation, voting, and consensus with optional GitHub collaboration
 - An undoable, branching history of every step, replayable on another dataset, written up as methods; shareable session state, dataset links, badges, embeds, SVG and high-DPI PNG export

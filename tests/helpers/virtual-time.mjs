@@ -139,3 +139,48 @@ export function virtualTime() {
     settle,
   };
 }
+
+/**
+ * Run `body` with `performance.now` reading `now` (a virtual clock's
+ * `now`), then put the real one back: for code under test that times its
+ * own work with `performance.now` (a measured read rate, a time left), so
+ * what it measures is what the test set, not how busy the machine is.
+ *
+ * @template T
+ * @param {() => number} now
+ * @param {() => T|Promise<T>} body
+ * @returns {Promise<T>}
+ */
+export async function onClock(now, body) {
+  const realNow = performance.now;
+  performance.now = now;
+  try {
+    return await body();
+  } finally {
+    performance.now = realNow;
+  }
+}
+
+/**
+ * Run `body` with the global `setTimeout` and `clearTimeout` on `clock` (a
+ * `virtualTime()`), then put the real ones back: for code under test whose
+ * own timer is the subject (a grace of one round trip, a debounce), so it
+ * fires at the clock's time, in order with the test's own sleeps on it,
+ * however late the machine would fire a real one. Nothing in `body` may
+ * wait on a real timer of its own (`until`'s poll is one).
+ *
+ * @template T
+ * @param {ReturnType<typeof virtualTime>} clock
+ * @param {() => T|Promise<T>} body
+ * @returns {Promise<T>}
+ */
+export async function onTimers(clock, body) {
+  const real = { setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout };
+  globalThis.setTimeout = (callback, ms = 0, ...args) => ({ cancel: clock.after(Math.max(0, Number(ms) || 0), () => callback(...args)) });
+  globalThis.clearTimeout = timer => { timer?.cancel?.(); };
+  try {
+    return await body();
+  } finally {
+    Object.assign(globalThis, real);
+  }
+}

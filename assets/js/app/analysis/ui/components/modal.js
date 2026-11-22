@@ -7,6 +7,8 @@
  * - Internal panel splitters, by pointer and keyboard
  * - Moving by the header; a double-click on it maximizes
  * - Size and splits remembered per analysis (shared/analysis-view-sizes.js)
+ * - A pane offered only while it holds something (`offerPanes`): no options
+ *   column, statistics or statistical analysis that would stand empty
  * - Full screen on a narrow screen, with a touch grip on its split
  * - Lifecycle management (open/close)
  */
@@ -27,6 +29,7 @@ import { capturePointer } from '../../../ui/pointer-capture.js';
 import { wireAppDialog } from '../../../ui/components/app-dialog.js';
 import { formatCountOf } from '../../../../utils/format-units.js';
 import { promiseWithResolvers } from '../../../../utils/promise-resolvers.js';
+import { mediaMatches } from '../../../../utils/media-query.js';
 
 // =============================================================================
 // CONSTANTS
@@ -44,6 +47,25 @@ const MIN_SIZES = {
 const FOCUSABLE_SELECTOR =
   'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])';
 let analysisModalIdCounter = 0;
+
+/**
+ * The panes an expanded view offers only while they hold something
+ * (`offerPanes`), each by the element its owner draws it into. A pane not
+ * offered is named on the content as `data-<pane>="none"` (_modals.css).
+ */
+const OFFERED_PANES = Object.freeze({
+  options: '_optionsContent',
+  stats: '_statsContent',
+  annotations: '_annotationsContent',
+});
+
+/**
+ * The splits whose size a drag or a remembered size writes, each an inline
+ * custom property of its pane, read back by `rememberModalSizes` while the
+ * pane is not offered: the stylesheet gives each its default (_modals.css).
+ */
+const OPTIONS_WIDTH = '--analysis-modal-options-width';
+const FOOTER_HEIGHT = '--analysis-modal-footer-height';
 
 function getFocusableElements(modal) {
   return [...modal.querySelectorAll(FOCUSABLE_SELECTOR)].filter(element => {
@@ -380,6 +402,7 @@ export function createAnalysisModal(options = {}) {
   modal._cleanupFns.push(initializeModalDrag(modal, content, header));
 
   // Store references
+  modal._content = content;
   modal._plotContainer = plotContainer;
   modal._optionsContent = optionsContent;
   modal._statsContent = statsContent;
@@ -388,7 +411,58 @@ export function createAnalysisModal(options = {}) {
   // The region every expanded-view render replaces (plot, stats, annotations).
   modal._body = body;
 
+  // A pane not offered is offered again the moment something is drawn into
+  // it, by whichever writer draws it (an option shown after a change, a
+  // statistic that arrives later): no writer has to ask.
+  const reveal = new MutationObserver(records => {
+    const grown = new Set(records.map(record => record.target));
+    const panes = Object.keys(OFFERED_PANES).filter(pane => grown.has(modal[OFFERED_PANES[pane]]) && modal[OFFERED_PANES[pane]].childElementCount > 0);
+    if (panes.length > 0) offerPanes(modal, panes);
+  });
+  for (const field of Object.values(OFFERED_PANES)) reveal.observe(modal[field], { childList: true });
+  modal._cleanupFns.push(() => reveal.disconnect());
+
   return modal;
+}
+
+/**
+ * Offer each named pane of an expanded view only while it holds something,
+ * so the view reserves no empty area: an options pane with no option is no
+ * column beside the plot (its Export row stands above the plot instead), and
+ * a footer with neither summary statistics nor a statistical analysis is no
+ * band under it; one of the two alone takes the footer's width. Until its
+ * owner asks, every pane is offered (a view being drawn); the plot panel asks
+ * once the view is drawn, and for the options before its plot is drawn, so
+ * the plot is laid out at its final size (`ui/components/plot-panel.js`). A pane
+ * that gains content later is offered at once (`createAnalysisModal`).
+ *
+ * @param {HTMLElement} modal - From `createAnalysisModal`
+ * @param {ReadonlyArray<'options'|'stats'|'annotations'>} [panes] - Every pane by default
+ */
+export function offerPanes(modal, panes = Object.keys(OFFERED_PANES)) {
+  const content = modal._content;
+  for (const pane of panes) {
+    if (!Object.hasOwn(OFFERED_PANES, pane)) throw new RangeError(`An expanded view has no pane "${pane}"`);
+    if (modal[OFFERED_PANES[pane]].childElementCount > 0) content.removeAttribute(`data-${pane}`);
+    else content.setAttribute(`data-${pane}`, 'none');
+  }
+  // An open view's least size follows the panes it shows (`openModal` set it first).
+  if (content.style.getPropertyValue('--modal-min-width') !== '') writeContentMinimum(content);
+}
+
+/**
+ * Whether an expanded view's content offers a pane now (`offerPanes`).
+ *
+ * @param {HTMLElement} content
+ * @param {'options'|'stats'|'annotations'} pane
+ */
+function offers(content, pane) {
+  return content.getAttribute(`data-${pane}`) !== 'none';
+}
+
+/** Whether the footer is offered: its summary statistics or its statistical analysis are. */
+function offersFooter(content) {
+  return offers(content, 'stats') || offers(content, 'annotations');
 }
 
 // =============================================================================
@@ -414,8 +488,9 @@ const MODAL_EDGE_CURSORS = {
   ne: 'nesw-resize', sw: 'nesw-resize', nw: 'nwse-resize', se: 'nwse-resize'
 };
 
+/** Asked at each gesture and placement, never kept (`utils/media-query.js`). */
 function isFullScreenLayout() {
-  return window.matchMedia(FULL_SCREEN_QUERY).matches;
+  return mediaMatches(window, FULL_SCREEN_QUERY);
 }
 
 function modalViewport() {
@@ -425,7 +500,8 @@ function modalViewport() {
 /**
  * The least size the content still lays out in: the plot's and the options'
  * least widths beside each other, and the header, the plot's least height
- * and the footer's least height above each other.
+ * and the footer's least height above each other; a pane the view does not
+ * offer takes no room (`offerPanes`).
  *
  * @param {HTMLElement} content
  */
@@ -433,11 +509,19 @@ function contentMinimum(content) {
   const header = content.querySelector('.analysis-modal-header');
   const vertical = content.querySelector('.analysis-modal-resizer-vertical');
   const horizontal = content.querySelector('.analysis-modal-resizer-horizontal');
+  const options = offers(content, 'options') ? MIN_SIZES.optionsWidth + (vertical?.offsetWidth ?? 0) : 0;
+  const footer = offersFooter(content) ? MIN_SIZES.footerHeight + (horizontal?.offsetHeight ?? 0) : 0;
   return {
-    minWidth: MIN_SIZES.plotWidth + MIN_SIZES.optionsWidth + (vertical?.offsetWidth ?? 0) + 2,
-    minHeight: (header?.offsetHeight ?? 0) + MIN_SIZES.bodyHeight
-      + (horizontal?.offsetHeight ?? 0) + MIN_SIZES.footerHeight + 2
+    minWidth: MIN_SIZES.plotWidth + options + 2,
+    minHeight: (header?.offsetHeight ?? 0) + MIN_SIZES.bodyHeight + footer + 2
   };
+}
+
+/** Give the content its least size (`contentMinimum`), which its stylesheet holds it to. */
+function writeContentMinimum(content) {
+  const { minWidth, minHeight } = contentMinimum(content);
+  content.style.setProperty('--modal-min-width', `${minWidth}px`);
+  content.style.setProperty('--modal-min-height', `${minHeight}px`);
 }
 
 /** The content's box in layout pixels, which the open transition never scales. */
@@ -496,16 +580,23 @@ function syncModalHandles(content, handles) {
 function rememberModalSizes(modal) {
   const key = modal._sizeKey ?? null;
   if (key === null || isFullScreenLayout()) return;
-  const content = modal.querySelector('.analysis-modal-content');
+  const content = modal._content;
   const options = modal.querySelector('.analysis-modal-options');
   const footer = modal.querySelector('.analysis-modal-footer-area');
   const stats = modal.querySelector('.analysis-modal-stats-panel');
+  // A split the view does not show (a pane not offered, `offerPanes`) is not the person's now: it is remembered as
+  // the view holds it (the size a drag or the opening gave it, else the stylesheet's), the statistics' share as last
+  // remembered, else half the view.
+  const before = analysisViewSizes.expandedViewSize(key);
+  const held = (element, property) => parseFloat(getComputedStyle(element).getPropertyValue(property));
   const size = {
-    width: content?.offsetWidth ?? 0,
-    height: content?.offsetHeight ?? 0,
-    optionsWidth: options?.offsetWidth ?? 0,
-    footerHeight: footer?.offsetHeight ?? 0,
-    statsWidth: stats?.offsetWidth ?? 0
+    width: content.offsetWidth,
+    height: content.offsetHeight,
+    optionsWidth: offers(content, 'options') ? options.offsetWidth : held(options, OPTIONS_WIDTH),
+    footerHeight: offersFooter(content) ? footer.offsetHeight : held(footer, FOOTER_HEIGHT),
+    statsWidth: offers(content, 'stats') && offers(content, 'annotations')
+      ? stats.offsetWidth
+      : before?.statsWidth ?? Math.round(content.offsetWidth / 2)
   };
   if (Object.values(size).some(value => !(value > 0))) return;
   analysisViewSizes.personResizedExpandedView(key, size);
@@ -893,7 +984,7 @@ function initializeResizers(content, body, footerArea, verticalResizer, horizont
         MIN_SIZES.optionsWidth,
         Math.min(startOptionsWidth - deltaX, maxOptionsWidth)
       );
-      optionsPanel.style.width = `${newOptionsWidth}px`;
+      optionsPanel.style.setProperty(OPTIONS_WIDTH, `${newOptionsWidth}px`);
     }
 
     // Horizontal resizer (footer height). Dragging up raises the footer.
@@ -904,7 +995,7 @@ function initializeResizers(content, body, footerArea, verticalResizer, horizont
         MIN_SIZES.footerHeight,
         Math.min(startFooterHeight - deltaY, maxFooterHeight)
       );
-      footerArea.style.height = `${newFooterHeight}px`;
+      footerArea.style.setProperty(FOOTER_HEIGHT, `${newFooterHeight}px`);
     }
 
     // Footer resizer (stats/annotations split)
@@ -1244,8 +1335,8 @@ function applyRememberedSizes(modal, content, size) {
   const options = modal.querySelector('.analysis-modal-options');
   const footer = modal.querySelector('.analysis-modal-footer-area');
   const stats = modal.querySelector('.analysis-modal-stats-panel');
-  if (options) options.style.width = `${Math.round(size.optionsWidth)}px`;
-  if (footer) footer.style.height = `${Math.round(size.footerHeight)}px`;
+  if (options) options.style.setProperty(OPTIONS_WIDTH, `${Math.round(size.optionsWidth)}px`);
+  if (footer) footer.style.setProperty(FOOTER_HEIGHT, `${Math.round(size.footerHeight)}px`);
   if (stats) {
     stats.style.flex = 'none';
     stats.style.width = `${Math.round(size.statsWidth)}px`;
@@ -1315,9 +1406,7 @@ export function openModal(modal) {
   // transition: a client rectangle read while that transition runs is scaled
   // about the box center, and a timer cannot know when it has finished.
   if (content) {
-    const { minWidth, minHeight } = contentMinimum(content);
-    content.style.setProperty('--modal-min-width', `${minWidth}px`);
-    content.style.setProperty('--modal-min-height', `${minHeight}px`);
+    writeContentMinimum(content);
     const { left, top } = layoutOffsetWithin(content, modal);
     content.style.position = 'absolute';
     content.style.left = `${left}px`;

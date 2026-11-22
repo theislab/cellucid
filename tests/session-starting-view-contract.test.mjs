@@ -30,7 +30,7 @@ async function save(page, { chats = false, header = HEADER } = {}) {
   const whole = await page.history.readWhole();
   try {
     const { blob } = await writeSharedHistory({
-      snapshot: whole.snapshot, shown: page.history.shownHashes(), valueOf: whole.valueOf,
+      snapshot: whole.snapshot, shown: page.history.shownHashes(), valueOf: whole.valueOf, staleAt: page.history.staleAt,
       choice: { ...SAVE_DEFAULTS, chats }, header, catalog: page.dispatcher.catalog, version: '0.9.6',
       newTrackerId: () => 't-00000000-0000-4000-8000-0000000000ff', now: Date.parse(header.createdAt),
     });
@@ -145,7 +145,7 @@ async function captureWith(values) {
   // Saved in a browser that holds none of the values: each result travels as its recipe.
   const computed = await carriedComputed(namedComputed(history, hash => pool.get(hash), scope), { record: async () => null, read: null, scopeCells: async () => null });
   return writeHistoryFile({
-    header: { ...HEADER, source: null }, app: { version: '0.9.8', catalog: 'c'.repeat(64) }, actions: [], scope, history, valueOf: hash => pool.get(hash), computed,
+    header: { ...HEADER, source: null }, app: { version: '0.9.8', catalog: 'c'.repeat(64) }, actions: [], scope, history, stale: [], valueOf: hash => pool.get(hash), computed,
   });
 }
 

@@ -26,7 +26,7 @@ import { unxz } from './xz.js';
 import { WasmCodecError, zstdStream } from '../io/wasm-codecs.js';
 import { gunzipWorkerScript } from '../../../workers/scripts.js';
 import { startWorker } from '../../workers/worker-script.js';
-import { allocateTypedArray } from '../../data/sparse-column-index.js';
+import { allocateTypedArray } from '../../utils/large-arrays.js';
 import { abortReason, cancel, onAbort, throwIfAborted } from '../../utils/abort.js';
 
 /** Input bytes handed to the native decompressor per write (see `formats/io/inflate.js`). */

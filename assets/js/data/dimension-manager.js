@@ -28,7 +28,7 @@
  * Supports:
  * - Lazy loading of layout positions
  * - Positions kept with exactly the layout's components per cell (x, xy or
- *   xyz; see `rendering/position-layout.js`) — nothing is padded to 3D
+ *   xyz; see `data/position-layout.js`) — nothing is padded to 3D
  * - In-place normalization of positions to [-1,1] range for consistent rendering
  * - Per-view layout state tracking
  * - A least-recently-used position cache bounded by `maxPositionBytes` (by
@@ -45,14 +45,13 @@
 
 import { loadCellOrderDigest, loadPointsBinary } from './data-loaders.js';
 import { MappingLoadError } from './data-mapping-candidates.js';
-import { normalizePositions } from '../rendering/gl-utils.js';
-import { publishPositionBounds, readPositionBounds } from '../rendering/position-layout.js';
-import { publishUnplacedCount, unplacedCountOf } from '../rendering/unplaced-positions.js';
+import { publishPositionBounds, readPositionBounds, normalizePositions } from './position-layout.js';
+import { publishUnplacedCount, unplacedCountOf } from './unplaced-cells.js';
 import { residencyBudgetBytes } from './memory-budget.js';
 import { formatCountOf } from '../utils/format-units.js';
 import { cellsSteady, trackCellWork, useOpenCells } from './open-cells-work.js';
-import { cellOrderDigest } from './cell-order-digest.js';
-import { allocateTypedArray } from './sparse-column-index.js';
+import { CELL_ORDER_NAMES_ROUTE, cellOrderDigest } from './cell-order-digest.js';
+import { allocateTypedArray } from '../utils/large-arrays.js';
 import { isCancellation, cancelled, cancel } from '../utils/abort.js';
 
 const SUPPORTED_DIMENSIONS = new Set([1, 2, 3]);
@@ -73,7 +72,7 @@ const LAYOUT_DESCRIPTOR_KEYS = Object.freeze([
  * @param {unknown} error
  * @returns {boolean}
  */
-export function isAllocationFailure(error) {
+function isAllocationFailure(error) {
   return error instanceof RangeError &&
     /alloc|out of memory|array buffer|invalid array length/i.test(String(error.message));
 }
@@ -94,6 +93,9 @@ function requireSupportedDimension(value, label = 'Layout dimension') {
   }
   return dimension;
 }
+
+/** The view that shows the dataset as it changes; only it can show no layout. */
+const LIVE_VIEW_ID = 'live';
 
 function requireViewId(viewId) {
   if (typeof viewId !== 'string' || viewId.length === 0) {
@@ -258,11 +260,13 @@ export function requireRepresentationRef(ref) {
  * id, in item order; `defaults` names each dimension's default. The exact route
  * and ordering rules are enforced by `validateDatasetIdentity`,
  * which every identity passes before its embeddings reach this parser; this
- * parser checks the structure it relies on.
+ * parser checks the structure it relies on. A dataset that stores no
+ * embedding has `{items: {}, defaults: {}, default_dimension: null}`, which
+ * parses to no layout and a null default dimension.
  *
  * @param {unknown} meta
  * @returns {{
- *   defaultDimension: number,
+ *   defaultDimension: number|null,
  *   layouts: readonly ReturnType<typeof requireLayoutDescriptor>[],
  *   defaults: ReadonlyMap<number, string>
  * }}
@@ -280,13 +284,8 @@ export function parseEmbeddingMetadata(meta) {
     );
   }
   const items = meta.items;
-  if (
-    !items ||
-    typeof items !== 'object' ||
-    Array.isArray(items) ||
-    Object.keys(items).length === 0
-  ) {
-    throw new Error('Embeddings metadata items must be a non-empty object.');
+  if (!items || typeof items !== 'object' || Array.isArray(items)) {
+    throw new Error('Embeddings metadata items must be an object.');
   }
   const layouts = [];
   for (const [id, item] of Object.entries(items)) {
@@ -362,6 +361,12 @@ export function parseEmbeddingMetadata(meta) {
     defaultLayouts.set(dimension, layoutKey);
   }
 
+  if (layouts.length === 0) {
+    if (meta.default_dimension !== null) {
+      throw new Error('default_dimension must be null when there is no embedding.');
+    }
+    return Object.freeze({ defaultDimension: null, layouts: Object.freeze(layouts), defaults: defaultLayouts });
+  }
   const defaultDimension = toSupportedDimension(meta.default_dimension);
   if (defaultDimension == null || !defaultLayouts.has(defaultDimension)) {
     throw new Error(
@@ -512,7 +517,7 @@ export function createInMemoryDimensionManager(candidate) {
   // The caller owns these coordinates for the dataset's lifetime, so evicting
   // them would free nothing and lose the only copy.
   manager._layoutPins.set(layoutKey, 1);
-  manager.viewLayouts.set('live', layoutKey);
+  manager.viewLayouts.set(LIVE_VIEW_ID, layoutKey);
   return manager;
 }
 
@@ -710,23 +715,24 @@ class DimensionManager {
     this._openingDimension = parsed.defaultDimension;
 
     console.log(
-      `[DimensionManager] ${keys.length} representation(s), ` +
-      `dimensions ${this.getAvailableDimensions().join(', ')}D, opening on ${this.getDefaultDimension()}D`
+      keys.length === 0
+        ? '[DimensionManager] no representation: the dataset opens with nothing drawn'
+        : `[DimensionManager] ${keys.length} representation(s), ` +
+          `dimensions ${this.getAvailableDimensions().join(', ')}D, opening on ${this.getDefaultDimension()}D`
     );
   }
 
   /**
    * Register layouts. The whole batch is validated before any is published:
-   * a key may be registered only once.
+   * a key may be registered only once. An empty batch registers nothing (a
+   * dataset that stores no embedding).
    *
    * @param {readonly object[]} descriptors - See `requireLayoutDescriptor`.
    * @returns {readonly string[]} The registered layout keys, in order.
    */
   registerLayouts(descriptors) {
-    if (!Array.isArray(descriptors) || descriptors.length === 0) {
-      throw new TypeError(
-        'Layout registration requires a non-empty array of descriptors.'
-      );
+    if (!Array.isArray(descriptors)) {
+      throw new TypeError('Layout registration requires an array of descriptors.');
     }
     const staged = [];
     const stagedKeys = new Set();
@@ -779,20 +785,6 @@ class DimensionManager {
   }
 
   /**
-   * Registered layouts of one dimension, in registration order.
-   * @param {number} dim
-   * @returns {ReturnType<typeof requireLayoutDescriptor>[]}
-   */
-  getLayoutsForDimension(dim) {
-    const dimension = requireSupportedDimension(dim);
-    const layouts = [];
-    for (const layout of this._layouts.values()) {
-      if (layout.dimension === dimension) layouts.push(layout);
-    }
-    return layouts;
-  }
-
-  /**
    * Publish the representations a view can show and the default of each
    * dimension, as one replacement. Every key must be registered and listed
    * once; every default must be an enabled layout of its dimension; at least
@@ -803,15 +795,20 @@ class DimensionManager {
    * @param {ReadonlyMap<number, string>} defaultLayouts - dimension -> layoutKey
    */
   setRepresentations(enabledLayoutKeys, defaultLayouts) {
-    if (!Array.isArray(enabledLayoutKeys) || enabledLayoutKeys.length === 0) {
-      throw new TypeError('At least one representation must be enabled.');
+    if (!Array.isArray(enabledLayoutKeys)) {
+      throw new TypeError('The enabled representations must be an array of layout keys.');
     }
     const enabled = enabledLayoutKeys.map(key => this.getLayout(key).layoutKey);
     if (new Set(enabled).size !== enabled.length) {
       throw new RangeError('A representation is enabled twice.');
     }
-    if (!(defaultLayouts instanceof Map) || defaultLayouts.size === 0) {
-      throw new TypeError('Representation defaults must be a non-empty Map of dimension to layout.');
+    if (!(defaultLayouts instanceof Map)) {
+      throw new TypeError('Representation defaults must be a Map of dimension to layout.');
+    }
+    // Nothing enabled and no default is a dataset shown with nothing drawn;
+    // an enabled representation always has a default to open on.
+    if (enabled.length > 0 && defaultLayouts.size === 0) {
+      throw new RangeError('An enabled representation needs a default to open on.');
     }
     const defaults = new Map();
     for (const [dim, layoutKey] of defaultLayouts) {
@@ -1096,26 +1093,24 @@ class DimensionManager {
 
   /**
    * The dimension the dataset opens on: the one its identity names when that
-   * dimension has a default, else the highest dimension that has one.
-   * @returns {number}
+   * dimension has a default, else the highest dimension that has one; null
+   * when no representation is enabled (nothing is drawn).
+   * @returns {number|null}
    */
   getDefaultDimension() {
-    if (
-      this._defaultLayouts.size === 0 ||
-      this._defaultLayouts.has(this._openingDimension)
-    ) {
-      return this._openingDimension;
-    }
+    if (this._defaultLayouts.size === 0) return null;
+    if (this._defaultLayouts.has(this._openingDimension)) return this._openingDimension;
     return Math.max(...this._defaultLayouts.keys());
   }
 
   /**
    * The layout the dataset opens on: the default of `getDefaultDimension()`,
-   * or null before any representation is published.
+   * or null when no representation is enabled.
    * @returns {string|null}
    */
   getDefaultLayoutKey() {
-    return this._defaultLayouts.get(this.getDefaultDimension()) ?? null;
+    const dimension = this.getDefaultDimension();
+    return dimension === null ? null : this._defaultLayouts.get(dimension);
   }
 
   /**
@@ -1302,15 +1297,24 @@ class DimensionManager {
    * summed them as it read them. Nothing on the page is folded, and the
    * layout need not be loaded. A layout held only in memory (a generated
    * dataset: every cell open, nothing stored) is digested over the
-   * coordinates it holds. Taken once no change of the open cells is under
-   * way, as work on them (`open-cells-work.js`).
+   * coordinates it holds. `layoutKey` null digests the open cells' obs
+   * names (the names basis: the data mapping enables no embedding the file
+   * stores). Taken once no change of the open cells is under way, as work on
+   * them (`open-cells-work.js`).
    *
-   * @param {string} layoutKey
+   * @param {string|null} layoutKey
    * @returns {Promise<string>} 16 lowercase hexadecimal characters
    */
   async getCellOrderDigest(layoutKey) {
     return useOpenCells(async () => {
       const generation = this._generation;
+      if (layoutKey === null) {
+        const digest = await loadCellOrderDigest(`${this.baseUrl}${CELL_ORDER_NAMES_ROUTE}`, {
+          candidateAnnDataBinding: this.candidateAnnDataBinding
+        });
+        this._assertGeneration(generation);
+        return digest;
+      }
       const layout = this.getLayout(layoutKey);
       if (layout.path === null) {
         const positions = await this.getPositions(layout.layoutKey);
@@ -1477,7 +1481,7 @@ class DimensionManager {
   _evictableLayouts(alsoProtected = new Set()) {
     const protectedLayouts = new Set(alsoProtected);
     for (const layoutKey of this.viewLayouts.values()) {
-      protectedLayouts.add(layoutKey);
+      if (layoutKey !== null) protectedLayouts.add(layoutKey);
     }
     for (const layoutKey of this._layoutPins.keys()) {
       protectedLayouts.add(layoutKey);
@@ -1649,9 +1653,10 @@ class DimensionManager {
   }
 
   /**
-   * Get the layout a view shows.
+   * Get the layout a view shows: null when the live view shows none (no
+   * embedding is enabled; a kept view always shows a layout).
    * @param {string} viewId - View identifier
-   * @returns {string} Layout key
+   * @returns {string|null} Layout key
    */
   getViewLayout(viewId) {
     requireViewId(viewId);
@@ -1661,6 +1666,7 @@ class DimensionManager {
       );
     }
     const layoutKey = this.viewLayouts.get(viewId);
+    if (layoutKey === null) return null;
     if (!this._layouts.has(layoutKey)) {
       throw new Error(
         `Published layout state for view "${viewId}" is invalid.`
@@ -1670,21 +1676,30 @@ class DimensionManager {
   }
 
   /**
-   * Get the dimension of the layout a view shows.
+   * Get the dimension of the layout a view shows: null when it shows none.
    * @param {string} viewId - View identifier
-   * @returns {number}
+   * @returns {number|null}
    */
   getViewDimension(viewId) {
-    return this._layouts.get(this.getViewLayout(viewId)).dimension;
+    const layoutKey = this.getViewLayout(viewId);
+    return layoutKey === null ? null : this._layouts.get(layoutKey).dimension;
   }
 
   /**
-   * Publish the layout a view shows.
+   * Publish the layout a view shows. Null leaves the live view showing no
+   * layout; every other view always shows one.
    * @param {string} viewId - View identifier
-   * @param {string} layoutKey - Registered layout
+   * @param {string|null} layoutKey - Registered layout, or null for the live view
    */
   setViewLayout(viewId, layoutKey) {
     requireViewId(viewId);
+    if (layoutKey === null) {
+      if (viewId !== LIVE_VIEW_ID) {
+        throw new RangeError(`Only the live view can show no layout; view "${viewId}" always shows one.`);
+      }
+      this.viewLayouts.set(viewId, null);
+      return;
+    }
     const key = this.getLayout(layoutKey).layoutKey;
     this.viewLayouts.set(viewId, key);
   }
@@ -1705,14 +1720,6 @@ class DimensionManager {
   removeView(viewId) {
     requireViewId(viewId);
     this.viewLayouts.delete(viewId);
-  }
-
-  /**
-   * Get number of cells
-   * @returns {number}
-   */
-  getCellCount() {
-    return this.nCells;
   }
 
   /**

@@ -24,13 +24,6 @@ export function assertNullableString(value, context) {
   return assertNonEmptyString(value, context);
 }
 
-export function assertBoolean(value, context) {
-  if (typeof value !== 'boolean') {
-    throw new TypeError(`${context} must be boolean.`);
-  }
-  return value;
-}
-
 /**
  * One category name, for a message a person reads.
  *
@@ -63,13 +56,6 @@ export function indexCategoryPositions(categories) {
     );
   }
   return positions;
-}
-
-export function assertFiniteNumber(value, context) {
-  if (typeof value !== 'number' || !Number.isFinite(value)) {
-    throw new TypeError(`${context} must be a finite number.`);
-  }
-  return value;
 }
 
 export function assertSafeInteger(value, context, { minimum = 0, maximum = Number.MAX_SAFE_INTEGER } = {}) {

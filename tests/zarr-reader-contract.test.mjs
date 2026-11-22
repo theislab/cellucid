@@ -24,7 +24,8 @@ import { vlenItems } from '../assets/js/formats/zarr/codecs/vlen.js';
 import { AnnDataReader } from '../assets/js/data/anndata/reader.js';
 import { ZARR_FORMAT } from '../assets/js/data/anndata/elements.js';
 import { sparseContract } from '../assets/js/data/anndata/sparse.js';
-import { gatheredGraph, sparseGraphLines } from '../assets/js/data/anndata/graph-lines.js';
+import { sparseGraphLines } from '../assets/js/data/anndata/graph-lines.js';
+import { gatheredGraph } from './helpers/graph-on-cells.mjs';
 import { nullableContract } from '../assets/js/data/anndata/dataframe.js';
 import { AnnDataFileSource } from '../assets/js/data/anndata-file-source.js';
 import { BaseAnnDataAdapter } from '../assets/js/data/base-anndata-adapter.js';
@@ -39,6 +40,7 @@ import {
   EmbeddingLoadError,
   describeAnnDataProbes,
 } from '../assets/js/data/data-mapping-candidates.js';
+import { mappingReport } from '../assets/js/data/data-mapping.js';
 import {
   annData,
   array,
@@ -57,6 +59,7 @@ import {
   zarrEntries,
 } from './helpers/anndata-store.mjs';
 import { edgeWeightsFrom, edgeWeightsOf, edgeListOf } from './helpers/connectivity-edges.mjs';
+import { matrixRows } from './helpers/matrix-rows.mjs';
 
 const MiB = 1024 * 1024;
 const encoder = new TextEncoder();
@@ -1340,7 +1343,7 @@ test('a sparse coordinate outside its shape is corruption, never a dropped value
         indptr: new Int32Array([0, 1, 2]),
       }));
       await assert.rejects(reader.getMatrixColumn('X', 0), new RegExp(`${bad}.*outside`, 'i'));
-      await assert.rejects(reader.getMatrixRows('X', [1]), new RegExp(`${bad}.*outside`, 'i'));
+      await assert.rejects(matrixRows(reader, 'X', [1]), new RegExp(`${bad}.*outside`, 'i'));
     });
   }
 });
@@ -1356,7 +1359,7 @@ test('a sparse matrix must agree with its own declared shape', async t => {
       await assert.rejects(async () => {
         const { reader } = await openAnnData(sparseStore({ format: 'csr', shape: [2, 2], ...arrays }));
         await reader.getMatrixColumn('X', 0);
-        await reader.getMatrixRows('X', [0, 1]);
+        await matrixRows(reader, 'X', [0, 1]);
       }, /sparse X/i);
     });
   }
@@ -1590,7 +1593,7 @@ test('sparse components are checked for kind and length, never for size', async 
 
 test('validates sparse matrix structure before narrowing or conversion, read line by line', async t => {
   const sparseX = async options => (await openRoot(zarrEntries(sparseStore(options)))).root.get('X');
-  const read = async group => gatheredGraph(await sparseGraphLines(group, ZARR_FORMAT, 'Sparse X'), 'Sparse X');
+  const read = async group => gatheredGraph(await sparseGraphLines(group, ZARR_FORMAT, 'Sparse X'));
   const valid = await read(await sparseX({}));
   assert.deepEqual({
     format: valid.format,
@@ -2383,7 +2386,7 @@ test('propagates malformed connectivity and enforces obs-aligned square shape', 
       indptr: new Int32Array([0, 1, 1]),
     })));
     await assert.rejects(
-      reader.getConnectivities('connectivities'),
+      reader.getConnectivityEdges('connectivities'),
       /data.*indices.*length/i
     );
   });
@@ -2396,7 +2399,7 @@ test('propagates malformed connectivity and enforces obs-aligned square shape', 
       indptr: new Int32Array([0, 1, 1, 1]),
     }), 2));
     await assert.rejects(
-      reader.getConnectivities('connectivities'),
+      reader.getConnectivityEdges('connectivities'),
       /connectivity.*shape.*3.*2 cells/i
     );
   });
@@ -2468,43 +2471,9 @@ test('public Zarr loading best-guesses a file without a UMAP and records the gue
       });
     }
 
-    await t.test('a store whose obsm holds no array of cell coordinates is refused before its cells are read, as every format refuses one', async () => {
+    await t.test('a file with nothing plottable opens with nothing drawn, and says what obsm holds', async () => {
       const source = new AnnDataFileSource();
       try {
-        const files = completeZarrStoreFiles({
-          embeddingValues: [0, 0, 1, 1],
-          geneValues: [1, 0, 2, 0]
-        });
-        for (const path of [...files.keys()]) if (path.startsWith('obsm/X_umap_2d/')) files.delete(path);
-        const read = [];
-        const listed = fileListFromMap(files, 'bare.zarr').map(file => ({
-          ...file,
-          arrayBuffer: () => { read.push(file.webkitRelativePath.slice('bare.zarr/'.length)); return file.arrayBuffer(); },
-        }));
-        const error = await source.loadFolder(listed).then(() => null, rejection => rejection);
-        assert.match(error?.message ?? '', /^bare\.zarr has no cell embedding, and Cellucid draws cells at embedding coordinates/);
-        assert.match(error.message, /cellucid_prepare\(/);
-        // Only metadata was read: no value of a cell (X, obs columns) nor of the matrix.
-        const values = read.filter(path => !/(^|\/)\.z(group|attrs|array|metadata)$|(^|\/)zarr\.json$/.test(path));
-        assert.deepEqual(values, []);
-      } finally {
-        source.clear();
-      }
-    });
-
-    await t.test('a file with nothing plottable is refused and the working source kept', async () => {
-      const source = new AnnDataFileSource();
-      try {
-        await source.loadFolder(
-          fileListFromMap(
-            completeZarrStoreFiles({
-              embeddingValues: [0, 0, 1, 1],
-              geneValues: [1, 0, 2, 0]
-            }),
-            'working.zarr'
-          )
-    );
-        const workingAdapter = source.getAdapter();
         const constant = completeZarrStoreFiles({
           embeddingValues: [3, 3, 3, 3],
           geneValues: [9, 0, 10, 0]
@@ -2513,19 +2482,19 @@ test('public Zarr loading best-guesses a file without a UMAP and records the gue
           constant.set(`obsm/X_spatial/${file}`, constant.get(`obsm/X_umap_2d/${file}`));
           constant.delete(`obsm/X_umap_2d/${file}`);
         }
-        const error = await source.loadFolder(
-          fileListFromMap(constant, 'constant.zarr')
-    ).then(() => null, rejection => rejection);
-        assert.equal(error?.code, 'NO_PLOTTABLE_EMBEDDING');
-        assert.equal(
-          error.message,
-          'Cellucid found nothing to plot. It needs an obsm array with one ' +
-          'row per cell (2) and at least one numeric column. obsm holds: ' +
-          'X_spatial (2 × 2, no coordinate variation).' +
-          ' Add a 2-D embedding to obsm (for example with sc.tl.umap in Scanpy), then open the data again.'
-        );
-        assert.equal(source.filename, 'working.zarr');
-        assert.equal(source.getAdapter(), workingAdapter);
+        const identity = await source.loadFolder(fileListFromMap(constant, 'constant.zarr'));
+        assert.deepEqual(identity.embeddings, { items: {}, defaults: {}, default_dimension: null });
+        assert.equal(identity.stats.n_cells, 2);
+        assert.equal(source.filename, 'constant.zarr');
+        const adapter = source.getAdapter();
+        const mapping = adapter.getMappingCandidates().defaults;
+        assert.deepEqual(mapping.embeddings.enabled, []);
+        assert.deepEqual(mappingReport(mapping), ['no_embedding']);
+        // A Zarr store says nothing of where an embedding of it is; what its
+        // obsm holds names the constant array it could not draw.
+        const notes = adapter.noEmbeddingNotes();
+        assert.equal(notes.hint, null);
+        assert.match(notes.detail, /X_spatial/);
       } finally {
         source.clear();
       }
@@ -2792,19 +2761,22 @@ function cscStore() {
 
 test('a later sparse X caller starts clean after an earlier rejected invocation', async () => {
   let failures = 0;
+  // The column pointers read as the dataset opens fail while the first gene waits for them.
+  let geneAsked;
+  const asked = new Promise(resolve => { geneAsked = resolve; });
   const { reader, reads } = await openAnnData(cscStore(), {
-    onChunk(key) {
+    async onChunk(key) {
       if (key === 'X/indptr/0' && failures === 0) {
         failures++;
+        await asked;
         throw new Error('transient sparse read failure');
       }
     },
   });
 
-  await assert.rejects(
-    reader.getMatrixColumn('X', 0),
-    /transient sparse read failure/i
-  );
+  const first = reader.getMatrixColumn('X', 0);
+  geneAsked();
+  await assert.rejects(first, /transient sparse read failure/i);
   assert.deepEqual(Array.from(await reader.getMatrixColumn('X', 0)), [4, 0]);
   assert.equal(readsOf(reads, 'X/indptr').length, 2);
 });
@@ -3092,13 +3064,14 @@ test('rejects async results from a superseded Zarr dataset generation', async t 
       onChunk: hold.onChunk,
     });
 
-    const staleAssertion = assert.rejects(reader.getConnectivities('connectivities'), SUPERSEDED);
+    const staleAssertion = assert.rejects(reader.getConnectivityEdges('connectivities'), SUPERSEDED);
     await hold.started;
     reader.clearCache();
     hold.release();
 
     await staleAssertion;
-    assert.deepEqual(Array.from((await reader.getConnectivities('connectivities')).data), [0, 1, 1, 0]);
+    const { sources, destinations } = edgeListOf(await reader.getConnectivityEdges('connectivities'));
+    assert.deepEqual([Array.from(sources), Array.from(destinations)], [[0], [1]]);
   });
 });
 
@@ -3467,20 +3440,6 @@ test('Zarr and H5AD share one value-kind contract for dense X and booleans', asy
   }
   for (const corrupt of [2, -1, 255, 0.5, '1', null, Number.NaN]) {
     assert.throws(() => decodeAnnDataBoolean(corrupt, 'not a boolean'), /not a boolean/);
-  }
-});
-
-test('Zarr does not keep the raw connectivity matrix once it is read', async () => {
-  const { reader } = await openAnnData(connectivityStore(sparse({
-    shape: [2, 2],
-    data: new Float32Array([1, 1]),
-    indices: new Int32Array([1, 0]),
-    indptr: new Int32Array([0, 1, 2]),
-  })));
-  const first = await reader.getConnectivities('connectivities');
-  assert.equal(first.indices.length, 2);
-  for (const [key, value] of reader._cache) {
-    assert.notStrictEqual(value, first, `cache entry "${key}" retains the raw matrix`);
   }
 });
 

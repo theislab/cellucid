@@ -8,7 +8,7 @@
  */
 
 import { createIntentPrefetcher } from '../../../utils/intent-prefetch.js';
-import { setControlAvailability } from '../../../ui/core/control-availability.js';
+import { setControlAvailability } from '../../../utils/control-availability.js';
 import { NONE_VALUE } from '../../shared/dom-utils.js';
 import { createField, markMissingChoice, missingChoiceLabel } from '../../../ui/components/controls.js';
 import { createWindowedListbox } from '../../../ui/components/windowed-listbox.js';

@@ -58,7 +58,8 @@
  * @module analysis/stats/pseudobulk
  */
 
-import { lmFit, eBayes, rMedian } from './limma.js';
+import { medianInPlace } from '../../../numerics/order-stats.js';
+import { lmFit, eBayes } from './limma.js';
 import { tmmNormFactors, logCpm } from './edger-normalization.js';
 import { foldChangeOfMeans } from '../operations/gene-statistics.js';
 import { formatCountOf } from '../../../utils/format-units.js';
@@ -390,7 +391,7 @@ export function pseudobulkLimma({
     genesFit: fitGenes.length,
     genesNotExpressed: geneCount - fitGenes.length,
     priorDf: moderated.dfPrior,
-    priorVariance: { min: s2Prior[0], median: rMedian(s2Prior), max: s2Prior[s2Prior.length - 1] },
+    priorVariance: { min: s2Prior[0], median: medianInPlace(Float64Array.from(s2Prior), s2Prior.length), max: s2Prior[s2Prior.length - 1] },
     trend: moderated.splineDf >= 2,
     splineDf: moderated.splineDf,
     dfPooled: moderated.dfPooled

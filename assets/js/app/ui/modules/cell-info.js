@@ -32,7 +32,7 @@
  */
 
 import { formatCount, formatCountOf, formatSignificant } from '../../../utils/format-units.js';
-import { setControlAvailability } from '../core/control-availability.js';
+import { setControlAvailability } from '../../utils/control-availability.js';
 import { POINT_VISIBILITY_THRESHOLD } from '../../../rendering/alpha-visibility.js';
 import { drawnCellRgb } from '../../../rendering/read-cell-layer.js';
 import { GENES_READ_PLACE, geneSampleText } from '../../../data/gene-read-plan.js';
@@ -40,6 +40,7 @@ import { RAW_VALUES, geneValueLabel } from '../../../data/expression-transform.j
 import { categoryCssAt } from '../../utils/category-state.js';
 import { MISSING_LABEL } from '../../state/managers/filter-manager.js';
 import { categoryDisplayName, isUnnamedCategory } from '../../actions/targets/names.js';
+import { log10 } from '../../../numerics/det-math.js';
 
 const PICK_MOVE_THRESHOLD_PX = 2;
 // A lookup runs only once the pointer has rested this long, like a tooltip:
@@ -293,9 +294,9 @@ export function initCellInfo({ viewer, state, toggle, categoriesToggle, canvas }
     const useLog = domain.scale === 'log';
     let t = 0.5;
     if (Number.isFinite(value) && !(useLog && value <= 0)) {
-      const lo = useLog ? Math.log10(domain.min) : domain.min;
-      const hi = useLog ? Math.log10(domain.max) : domain.max;
-      const v = useLog ? Math.log10(value) : value;
+      const lo = useLog ? log10(domain.min) : domain.min;
+      const hi = useLog ? log10(domain.max) : domain.max;
+      const v = useLog ? log10(value) : value;
       t = hi === lo ? 0.5 : Math.min(1, Math.max(0, (v - lo) / (hi - lo)));
     }
     parts.scaleBar.style.setProperty('--cell-info-stops', colormap.cssStops.join(', '));

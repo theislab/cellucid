@@ -1,0 +1,41 @@
+{
+  "about": "The rows of a computed element whose key the object holds in another letter case (scripts/generate-history-golden.mjs).",
+  "branch": "Prepare",
+  "holds": {
+    "obsm": [
+      "x_pca"
+    ]
+  },
+  "rows": [
+    {
+      "kind": "computed",
+      "domain": "computed",
+      "name": "obsm/X_pca",
+      "column": null,
+      "from": [],
+      "cells": 400,
+      "status": "not-applied",
+      "note": "The object has obsm['x_pca'], which differs only in letter case from obsm['X_pca']; it is never replaced."
+    },
+    {
+      "kind": "computed",
+      "domain": "computed",
+      "name": "varm/PCs",
+      "column": null,
+      "from": [],
+      "cells": 400,
+      "status": "not-applied",
+      "note": "Written with obsm['X_pca'], which is not applied."
+    },
+    {
+      "kind": "computed",
+      "domain": "computed",
+      "name": "uns/pca",
+      "column": null,
+      "from": [],
+      "cells": null,
+      "status": "not-applied",
+      "note": "Written with obsm['X_pca'], which is not applied."
+    }
+  ]
+}

@@ -39,7 +39,7 @@
  * @module data/input-formats
  */
 
-import { PLACES, placePath } from '../app/ui/place-names.js';
+import { PLACES, placePath } from '../words/place-names.js';
 
 /**
  * @typedef {'file'|'zip'|'folder'} InputLayout
@@ -67,7 +67,7 @@ import { PLACES, placePath } from '../app/ui/place-names.js';
  */
 
 /** The document's version: a reader of `input-formats.json` checks it. */
-export const INPUT_FORMATS_SCHEMA = 1;
+const INPUT_FORMATS_SCHEMA = 1;
 
 /**
  * Container signatures: bytes at the start of one file (at any of
@@ -476,7 +476,7 @@ export function defaultDatasetIdOf(format, name, structure) {
  * @param {InputLayout} layout
  * @returns {string[]}
  */
-export function namesOfLayout(layout) {
+function namesOfLayout(layout) {
   return INPUT_FORMATS.flatMap(format => format.names[layout] ?? []);
 }
 
@@ -692,7 +692,7 @@ export function readsFromHead(named) {
  *
  * @returns {Object}
  */
-export function inputFormatsDocument() {
+function inputFormatsDocument() {
   return {
     schema: INPUT_FORMATS_SCHEMA,
     signatures: SIGNATURES.map(item => ({ ...item, offsets: [...item.offsets] })),

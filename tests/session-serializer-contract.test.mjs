@@ -128,6 +128,7 @@ test('a saved session holds the history and the dataset part, taken once; loadin
   const blob = await sessionOf(source);
   const manifest = await readHistoryFileManifest(blob);
   // A history that names no computed result: the file holds no `computed`.
+  // No step of it is stale: the file holds no `stale`.
   assert.deepEqual(Object.keys(manifest), ['createdAt', 'app', 'actions', 'scope', 'datasetFingerprint', 'source', 'requires', 'chrome', 'activeTracker', 'trackers', 'chunks']);
   assert.deepEqual(manifest.chrome, { pressed: {} }, 'a page that keeps no chrome writes none');
   assert.equal(manifest.app.version, SESSION_TEST_VERSION);

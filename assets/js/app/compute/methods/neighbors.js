@@ -46,13 +46,15 @@ export const NEIGHBORS = defineMethod({
     },
     SEED_OPTION,
   ],
-  inputs: [{ role: 'rep', kind: 'latent', option: 'use_rep' }],
+  // A dataset with no latent space has PCA computed first, on the same cells.
+  inputs: [{ role: 'rep', kind: 'latent', option: 'use_rep', makes: { method: 'pca', output: 'latent', pass: ['cells'] } }],
   outputs: [
     { role: 'distances', structure: 'obsp.distances', final: false },
     { role: 'connectivities', structure: 'obsp.connectivities', final: false },
     { role: 'neighbors', structure: 'uns.record', final: false },
   ],
   name: {
+    form: 'named',
     base: () => USUAL_NAME,
     // scanpy's keys: with no name given it writes `distances` and `connectivities`; a name prefixes them.
     keys: (base, given) => (!given && base === USUAL_NAME
@@ -60,6 +62,9 @@ export const NEIGHBORS = defineMethod({
       : { distances: `${base}_distances`, connectivities: `${base}_connectivities`, neighbors: base }),
   },
   kernel: NEIGHBORS_KERNEL,
+  refusals: {
+    'too-few-columns': ({ columns, asked }) => `The latent space has ${formatCountOf(columns, 'column')}, fewer than the first ${asked} asked for.`,
+  },
   recorded: {
     dimensions: 'Columns compared',
     metric: 'Distance',
@@ -75,15 +80,18 @@ export const NEIGHBORS = defineMethod({
     { key: 'cells', label: 'Cells', type: 'integer' },
     { key: 'edges', label: 'Edges', type: 'integer' },
     { key: 'recall_mean', label: 'Recall, mean', type: 'number' },
-    { key: 'recall_p01', label: 'Recall, 1st percentile', type: 'number' },
+    { key: 'recall_p01', label: 'Recall, 1st percentile', type: 'number', cellValue: true },
     { key: 'under_bar', label: 'Recall under the bar', type: 'boolean' },
     { key: 'exact', label: 'Exact search', type: 'boolean' },
     { key: 'non_finite', label: 'Cells left out', type: 'integer' },
   ],
-  diagnostics: summary => [
-    summary.under_bar ? `The search found ${formatPercent(summary.recall_mean * 100, 1)} of the true neighbors on average and ${formatPercent(summary.recall_p01 * 100, 1)} for the hardest hundredth of the cells, under what it aims for (${formatPercent(RECALL_BAR.mean * 100)} and ${formatPercent(RECALL_BAR.firstPercentile * 100)}): what is computed from this graph may differ from an exact graph's.` : null,
+  // The 1st percentile is one cell's recall: withheld (null) from an agent under names and summaries only, the note
+  // is said without it.
+  notes: summary => [
+    summary.under_bar ? `The search found ${formatPercent(summary.recall_mean * 100, 1)} of the true neighbors on average${summary.recall_p01 === null ? '' : ` and ${formatPercent(summary.recall_p01 * 100, 1)} for the hardest hundredth of the cells`}, under what it aims for (${formatPercent(RECALL_BAR.mean * 100)} and ${formatPercent(RECALL_BAR.firstPercentile * 100)}): what is computed from this graph may differ from an exact graph's.` : null,
     summary.non_finite > 0 ? `${formatCountOf(summary.non_finite, 'cell')} with a latent value that is not finite ${summary.non_finite === 1 ? 'has' : 'have'} no neighbors.` : null,
   ].filter(sentence => sentence !== null),
+  diagnostics: [],
   describe: (params, outcome, quote = PLAIN_QUOTE) => {
     const of = params.use_rep === null || params.use_rep === undefined ? '' : ` of ${quote.bare(params.use_rep)}`;
     const made = typeof outcome?.cells === 'number' ? `: ${formatCountOf(outcome.cells, 'cell')}, recall ${formatSignificant(outcome.recall_mean)}` : '';
@@ -99,7 +107,8 @@ export const NEIGHBORS = defineMethod({
   },
   cite: [
     { text: 'McInnes, L., Healy, J. & Melville, J. UMAP: Uniform Manifold Approximation and Projection for Dimension Reduction. Preprint at arXiv (2018).', doi: '10.48550/arXiv.1802.03426' },
-    { text: 'Dong, W., Charikar, M. & Li, K. Efficient k-nearest neighbor graph construction for generic similarity measures. In Proc. 20th International Conference on World Wide Web 577-586 (2011).', doi: '10.1145/1963405.1963487' },
+    // NN-descent: the search of a scope too large for the exact one.
+    { text: 'Dong, W., Charikar, M. & Li, K. Efficient k-nearest neighbor graph construction for generic similarity measures. In Proc. 20th International Conference on World Wide Web 577-586 (2011).', doi: '10.1145/1963405.1963487', when: params => params.exact === false },
   ],
   differsFromScanpy: [
     'The neighbors are found by Cellucid\'s own search, not pynndescent: exact under 5,600 cells, approximate from there, searching wider lists than it returns. Every result reports the recall of its search against an exact sample of 2,000 cells.',

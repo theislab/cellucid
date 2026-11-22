@@ -3491,7 +3491,7 @@
         "additionalProperties": false,
         "properties": {
           "analysis": {
-            "description": "The analysis: markers (marker genes), differential (differential expression), dotplot, signature (gene signature), composition, quick, detailed, correlation. Or a row of Compute: neighbors (neighbors and embeddings), clustering (clustering), computed (what was computed).",
+            "description": "The analysis: markers (marker genes), differential (differential expression), dotplot, signature (gene signature), composition, quick, detailed, correlation. Or a row of Compute: prepare (prepare), neighbors (neighbors and embeddings), clustering (clustering), computed (what was computed).",
             "enum": [
               "markers",
               "differential",
@@ -3501,6 +3501,7 @@
               "quick",
               "detailed",
               "correlation",
+              "prepare",
               "neighbors",
               "clustering",
               "computed"
@@ -3539,7 +3540,7 @@
         "layout"
       ],
       "type": "analysis.open",
-      "version": 2
+      "version": 3
     },
     {
       "captures": [],
@@ -8868,6 +8869,683 @@
       "params": {
         "additionalProperties": false,
         "properties": {
+          "batch_key": {
+            "default": null,
+            "description": "A categorical obs key whose batches are selected in apart (null: one batch).",
+            "minLength": 1,
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-array": "obs"
+          },
+          "cells": {
+            "default": "all",
+            "oneOf": [
+              {
+                "pattern": "^(all|visible|page:.+)$",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "categories": {
+                    "items": {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "minItems": 1,
+                    "type": "array",
+                    "uniqueItems": true
+                  },
+                  "field": {
+                    "minLength": 1,
+                    "type": "string",
+                    "x-array": "obs"
+                  }
+                },
+                "required": [
+                  "field",
+                  "categories"
+                ],
+                "type": "object"
+              }
+            ],
+            "x-doc": "The cells it is computed on: every open cell, the cells the view in focus shows, a highlight page, or some categories of a field. The other cells get no value: a missing label, no position, no edge."
+          },
+          "clip": {
+            "default": null,
+            "minimum": 0,
+            "type": [
+              "number",
+              "null"
+            ],
+            "x-doc": "The largest magnitude a Pearson residual keeps. Left blank, the square root of the number of cells, each batch its own."
+          },
+          "flavor": {
+            "default": "auto",
+            "enum": [
+              "auto",
+              "deviance",
+              "pearson_residuals",
+              "seurat_v3",
+              "seurat",
+              "cell_ranger"
+            ],
+            "type": "string",
+            "x-doc": "How a gene's variation is measured. Automatic: the binomial deviance of the counts (Single-cell Best Practices), or seurat's dispersion on a matrix that holds no counts or when cut-offs select. Pearson residuals and seurat_v3 model the counts too; seurat and cell_ranger read normalised values."
+          },
+          "if_exists": {
+            "default": "replace",
+            "enum": [
+              "replace",
+              "keep"
+            ],
+            "type": "string",
+            "x-doc": "What happens when an earlier computed result has the name. Replace it: the earlier one leaves with this step, and Undo brings it back. Keep both: this one gets the next free number (leiden_2)."
+          },
+          "key_added": {
+            "default": null,
+            "minLength": 1,
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-doc": "The name the result is written under. For a method scanpy names with key_added (neighbors, Leiden, UMAP, PCA) it is that name; for one that writes scanpy's fixed columns (QC metrics, QC flags, gene selection) it is a suffix every column takes (total_counts_raw). A name the file stores is never replaced: the usual name then gets a number, every key of the result together (leiden_2, total_counts_2), and a name you typed is refused with one that is free."
+          },
+          "matrix": {
+            "default": null,
+            "description": "X, raw or layer:<name> (null: the counts, else the mapped matrix).",
+            "pattern": "^(X|raw|layer:.+)$",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "max_disp": {
+            "default": null,
+            "type": [
+              "number",
+              "null"
+            ],
+            "x-doc": "Selecting by cut-offs, a gene's normalised dispersion must be below this. Left blank, there is no upper cut-off."
+          },
+          "max_mean": {
+            "default": 3,
+            "type": "number",
+            "x-doc": "Selecting by cut-offs, a gene's mean (seurat: of log1p values) must be below this, which leaves out the most highly expressed genes."
+          },
+          "min_cells": {
+            "default": 20,
+            "minimum": 0,
+            "type": "integer",
+            "x-doc": "A gene with counts in fewer cells is not selected, as Single-cell Best Practices filters genes before it selects; its statistics are still written. 0 lets every gene in."
+          },
+          "min_disp": {
+            "default": 0.5,
+            "type": "number",
+            "x-doc": "Selecting by cut-offs, a gene's dispersion normalised among genes of a similar mean must be above this: how far it varies beyond its peers."
+          },
+          "min_mean": {
+            "default": 0.0125,
+            "type": "number",
+            "x-doc": "Selecting by cut-offs, a gene's mean (seurat: of log1p values) must be above this."
+          },
+          "n_bins": {
+            "default": 20,
+            "minimum": 1,
+            "type": "integer",
+            "x-doc": "seurat normalises a gene's dispersion within the genes of a similar mean, in this many bins of equal width; cell_ranger bins by percentiles and does not read it."
+          },
+          "n_top_genes": {
+            "default": 4000,
+            "description": "How many genes; null: seurat and cell_ranger by cut-offs, the others 4000.",
+            "minimum": 1,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "show": {
+            "default": false,
+            "type": "boolean",
+            "x-doc": "Show the result in the view in focus once it is computed: color by the new field, show the new embedding, draw the new graph. If you do something else in the view meanwhile, the result is added without being shown, and its notification and its row in Computed offer Show. Without it the result is added to the dataset and nothing shown changes."
+          },
+          "span": {
+            "default": 0.3,
+            "exclusiveMinimum": 0,
+            "maximum": 1,
+            "type": "number",
+            "x-doc": "The share of the genes each local fit of the log variance on the log mean takes in, for seurat_v3's trend."
+          },
+          "theta": {
+            "default": 100,
+            "exclusiveMinimum": 0,
+            "type": "number",
+            "x-doc": "The overdispersion of the negative binomial the Pearson residuals are of: larger is closer to a Poisson. 100 is scanpy's and Lause et al.'s choice."
+          }
+        },
+        "type": "object"
+      },
+      "prepares": true,
+      "reads": [
+        "cells",
+        "computed",
+        "mapping",
+        "expression",
+        "field-overlays",
+        "highlights",
+        "filters",
+        "visibility",
+        "views"
+      ],
+      "result": {
+        "additionalProperties": false,
+        "properties": {
+          "arrays": {
+            "description": "The elements it wrote, each by its slot and key.",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "key": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "modality": {
+                  "description": "The modality whose own element it is; null for the dataset's.",
+                  "minLength": 1,
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "slot": {
+                  "enum": [
+                    "obs",
+                    "var",
+                    "raw.var",
+                    "obsm",
+                    "varm",
+                    "raw.varm",
+                    "obsp",
+                    "uns"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "slot",
+                "key"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "asked": {
+            "description": "Asked",
+            "type": "integer"
+          },
+          "batches": {
+            "description": "Batches",
+            "type": "integer"
+          },
+          "batches_left_out": {
+            "description": "Batches left out",
+            "type": "integer"
+          },
+          "candidates": {
+            "description": "Candidates",
+            "type": "integer"
+          },
+          "cells": {
+            "description": "Cells",
+            "type": "integer"
+          },
+          "cells_no_batch": {
+            "description": "Cells in no batch",
+            "type": "integer"
+          },
+          "cite": {
+            "description": "What to cite for it, the references apart by \"; \".",
+            "type": "string"
+          },
+          "clipped": {
+            "description": "Genes read twice",
+            "type": "integer"
+          },
+          "counts": {
+            "description": "Read counts",
+            "type": "boolean"
+          },
+          "distinct_totals": {
+            "description": "Distinct cell totals",
+            "type": "integer"
+          },
+          "followed": {
+            "description": "The data mapping's roles it read (knn, latent, expression), apart by spaces: an input left to Automatic, the matrix it reads, what its cells follow.",
+            "type": "string"
+          },
+          "genes": {
+            "description": "Genes",
+            "type": "integer"
+          },
+          "labelings": {
+            "description": "The obs fields its groupings read, one left to Automatic as it resolved.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "merged_bins": {
+            "description": "Bins merged",
+            "type": "integer"
+          },
+          "name": {
+            "description": "The name it was written under.",
+            "type": "string"
+          },
+          "non_finite": {
+            "description": "Values left out",
+            "type": "integer"
+          },
+          "notes": {
+            "description": "What to know before relying on it.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "resolved": {
+            "additionalProperties": false,
+            "description": "What it was computed with as its recipe resolved it: each Automatic choice as it was taken, the total its values were normalized to.",
+            "properties": {
+              "batch_key": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "cells": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "clip": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "flavor": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "if_exists": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "key_added": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "log_base": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "matrix": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "max_disp": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "max_mean": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "min_cells": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "min_disp": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "min_mean": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "n_bins": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "n_top_genes": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "show": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "span": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "target_sum": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "theta": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "totals": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "result": {
+            "description": "The result's id: the hash of what it was computed from.",
+            "type": "string"
+          },
+          "selected": {
+            "description": "Selected",
+            "type": "integer"
+          },
+          "shown": {
+            "description": "With show: whether it was shown. False when something else was done in the view meanwhile; the result is then there to be shown.",
+            "type": "boolean"
+          },
+          "tied": {
+            "description": "Tied at the cut and left out",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "result",
+          "name",
+          "arrays",
+          "genes",
+          "candidates",
+          "selected",
+          "asked",
+          "tied",
+          "cells",
+          "counts",
+          "non_finite",
+          "batches",
+          "batches_left_out",
+          "notes",
+          "resolved",
+          "cite"
+        ],
+        "type": "object"
+      },
+      "summary": "The genes that vary most across the cells, by binomial deviance, Pearson residuals or scanpy's dispersion flavors (sc.pp.highly_variable_genes): var highly_variable and the flavor's statistics, uns hvg.",
+      "title": "Compute gene selection",
+      "tool": "compute_highly_variable_genes",
+      "touches": [
+        "computed",
+        "mapping",
+        "views",
+        "active-field",
+        "filters",
+        "colors",
+        "highlights",
+        "camera"
+      ],
+      "type": "compute.highly-variable-genes",
+      "version": 1
+    },
+    {
+      "captures": [],
+      "confirm": null,
+      "context": [],
+      "effect": "state",
+      "example": {},
+      "group": "Compute",
+      "opensLinks": false,
+      "params": {
+        "additionalProperties": false,
+        "properties": {
           "cells": {
             "default": "all",
             "oneOf": [
@@ -8928,7 +9606,7 @@
               "string",
               "null"
             ],
-            "x-doc": "The name the result is written under, as scanpy's key_added. Left blank, it is the method's usual name (leiden, X_umap, neighbors). A name the file already stores is never replaced: the usual name then gets a number (leiden_2), and a name you typed is refused with one that is free."
+            "x-doc": "The name the result is written under. For a method scanpy names with key_added (neighbors, Leiden, UMAP, PCA) it is that name; for one that writes scanpy's fixed columns (QC metrics, QC flags, gene selection) it is a suffix every column takes (total_counts_raw). A name the file stores is never replaced: the usual name then gets a number, every key of the result together (leiden_2, total_counts_2), and a name you typed is refused with one that is free."
           },
           "n_iterations": {
             "default": 2,
@@ -8962,11 +9640,12 @@
         "cells",
         "computed",
         "mapping",
+        "expression",
         "field-overlays",
+        "highlights",
         "filters",
         "visibility",
-        "views",
-        "highlights"
+        "views"
       ],
       "result": {
         "additionalProperties": false,
@@ -8980,12 +9659,22 @@
                   "minLength": 1,
                   "type": "string"
                 },
+                "modality": {
+                  "description": "The modality whose own element it is; null for the dataset's.",
+                  "minLength": 1,
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
                 "slot": {
                   "enum": [
                     "obs",
                     "var",
+                    "raw.var",
                     "obsm",
                     "varm",
+                    "raw.varm",
                     "obsp",
                     "uns"
                   ],
@@ -9005,7 +9694,7 @@
             "type": "integer"
           },
           "cite": {
-            "description": "What to cite for it.",
+            "description": "What to cite for it, the references apart by \"; \".",
             "type": "string"
           },
           "clusters": {
@@ -9017,8 +9706,15 @@
             "type": "integer"
           },
           "followed": {
-            "description": "The data mapping's roles an input was left to (knn, latent), apart by spaces.",
+            "description": "The data mapping's roles it read (knn, latent, expression), apart by spaces: an input left to Automatic, the matrix it reads, what its cells follow.",
             "type": "string"
+          },
+          "labelings": {
+            "description": "The obs fields its groupings read, one left to Automatic as it resolved.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "largest": {
             "description": "Largest cluster (cells)",
@@ -9038,6 +9734,189 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "resolved": {
+            "additionalProperties": false,
+            "description": "What it was computed with as its recipe resolved it: each Automatic choice as it was taken, the total its values were normalized to.",
+            "properties": {
+              "cells": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "graph": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "if_exists": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "key_added": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "n_iterations": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "quality": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "random_state": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "randomness": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "resolution": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "show": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "weighted": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              }
+            },
+            "type": "object"
           },
           "result": {
             "description": "The result's id: the hash of what it was computed from.",
@@ -9063,6 +9942,7 @@
           "smallest",
           "edgeless",
           "notes",
+          "resolved",
           "cite"
         ],
         "type": "object"
@@ -9109,6 +9989,10 @@
                 "method": {
                   "description": "A method, by its id.",
                   "enum": [
+                    "qc-metrics",
+                    "qc-flags",
+                    "highly-variable-genes",
+                    "pca",
                     "neighbors",
                     "umap",
                     "leiden"
@@ -9171,6 +10055,10 @@
                 "method": {
                   "description": "Its method, by its id; pushed for an embedding or a graph a notebook pushed.",
                   "enum": [
+                    "qc-metrics",
+                    "qc-flags",
+                    "highly-variable-genes",
+                    "pca",
                     "neighbors",
                     "umap",
                     "leiden",
@@ -9292,7 +10180,7 @@
               "string",
               "null"
             ],
-            "x-doc": "The name the result is written under, as scanpy's key_added. Left blank, it is the method's usual name (leiden, X_umap, neighbors). A name the file already stores is never replaced: the usual name then gets a number (leiden_2), and a name you typed is refused with one that is free."
+            "x-doc": "The name the result is written under. For a method scanpy names with key_added (neighbors, Leiden, UMAP, PCA) it is that name; for one that writes scanpy's fixed columns (QC metrics, QC flags, gene selection) it is a suffix every column takes (total_counts_raw). A name the file stores is never replaced: the usual name then gets a number, every key of the result together (leiden_2, total_counts_2), and a name you typed is refused with one that is free."
           },
           "n_neighbors": {
             "default": 15,
@@ -9339,11 +10227,12 @@
         "cells",
         "computed",
         "mapping",
+        "expression",
         "field-overlays",
+        "highlights",
         "filters",
         "visibility",
-        "views",
-        "highlights"
+        "views"
       ],
       "result": {
         "additionalProperties": false,
@@ -9357,12 +10246,22 @@
                   "minLength": 1,
                   "type": "string"
                 },
+                "modality": {
+                  "description": "The modality whose own element it is; null for the dataset's.",
+                  "minLength": 1,
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
                 "slot": {
                   "enum": [
                     "obs",
                     "var",
+                    "raw.var",
                     "obsm",
                     "varm",
+                    "raw.varm",
                     "obsp",
                     "uns"
                   ],
@@ -9382,7 +10281,7 @@
             "type": "integer"
           },
           "cite": {
-            "description": "What to cite for it.",
+            "description": "What to cite for it, the references apart by \"; \".",
             "type": "string"
           },
           "edges": {
@@ -9394,8 +10293,15 @@
             "type": "boolean"
           },
           "followed": {
-            "description": "The data mapping's roles an input was left to (knn, latent), apart by spaces.",
+            "description": "The data mapping's roles it read (knn, latent, expression), apart by spaces: an input left to Automatic, the matrix it reads, what its cells follow.",
             "type": "string"
+          },
+          "labelings": {
+            "description": "The obs fields its groupings read, one left to Automatic as it resolved.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "name": {
             "description": "The name it was written under.",
@@ -9419,6 +10325,285 @@
           "recall_p01": {
             "description": "Recall, 1st percentile",
             "type": "number"
+          },
+          "resolved": {
+            "additionalProperties": false,
+            "description": "What it was computed with as its recipe resolved it: each Automatic choice as it was taken, the total its values were normalized to.",
+            "properties": {
+              "cells": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "columns_searched": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "delta": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "dimensions": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "exact": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "if_exists": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "key_added": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "leaf_size": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "method": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "metric": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "n_neighbors": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "n_pcs": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "random_state": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "rounds": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "show": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "trees": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "use_rep": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              }
+            },
+            "type": "object"
           },
           "result": {
             "description": "The result's id: the hash of what it was computed from.",
@@ -9445,11 +10630,12 @@
           "exact",
           "non_finite",
           "notes",
+          "resolved",
           "cite"
         ],
         "type": "object"
       },
-      "summary": "The k-nearest-neighbor graph of a latent space, with the recall of its search (sc.pp.neighbors): obsp distances and connectivities, uns neighbors.",
+      "summary": "The k-nearest-neighbor graph of a latent space, with the recall of its search (sc.pp.neighbors): obsp distances and connectivities, uns neighbors. Computes PCA first when there is no latent space.",
       "title": "Compute neighbors",
       "tool": "compute_neighbors",
       "touches": [
@@ -9469,9 +10655,611 @@
       "captures": [],
       "confirm": null,
       "context": [],
+      "effect": "state",
+      "example": {},
+      "group": "Compute",
+      "opensLinks": false,
+      "params": {
+        "additionalProperties": false,
+        "properties": {
+          "cells": {
+            "default": "all",
+            "oneOf": [
+              {
+                "pattern": "^(all|visible|page:.+)$",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "categories": {
+                    "items": {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "minItems": 1,
+                    "type": "array",
+                    "uniqueItems": true
+                  },
+                  "field": {
+                    "minLength": 1,
+                    "type": "string",
+                    "x-array": "obs"
+                  }
+                },
+                "required": [
+                  "field",
+                  "categories"
+                ],
+                "type": "object"
+              }
+            ],
+            "x-doc": "The cells it is computed on: every open cell, the cells the view in focus shows, a highlight page, or some categories of a field. The other cells get no value: a missing label, no position, no edge."
+          },
+          "clip": {
+            "default": null,
+            "minimum": 0,
+            "type": [
+              "number",
+              "null"
+            ],
+            "x-doc": "The largest magnitude a Pearson residual keeps. Left blank, the square root of the number of cells, as scanpy clips them."
+          },
+          "if_exists": {
+            "default": "replace",
+            "enum": [
+              "replace",
+              "keep"
+            ],
+            "type": "string",
+            "x-doc": "What happens when an earlier computed result has the name. Replace it: the earlier one leaves with this step, and Undo brings it back. Keep both: this one gets the next free number (leiden_2)."
+          },
+          "key_added": {
+            "default": null,
+            "minLength": 1,
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-doc": "The name the result is written under. For a method scanpy names with key_added (neighbors, Leiden, UMAP, PCA) it is that name; for one that writes scanpy's fixed columns (QC metrics, QC flags, gene selection) it is a suffix every column takes (total_counts_raw). A name the file stores is never replaced: the usual name then gets a number, every key of the result together (leiden_2, total_counts_2), and a name you typed is refused with one that is free."
+          },
+          "mask_var": {
+            "default": null,
+            "description": "A boolean var column of the matrix's gene axis (null: the newest computed gene selection, else the data mapping's highly variable genes).",
+            "minLength": 1,
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-array": "var"
+          },
+          "matrix": {
+            "default": null,
+            "description": "X, raw or layer:<name> (null: the counts, else the mapped matrix).",
+            "pattern": "^(X|raw|layer:.+)$",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "n_comps": {
+            "default": 50,
+            "minimum": 1,
+            "type": "integer",
+            "x-doc": "How many principal components to compute. They are capped at one fewer than the cells and than the genes the selection marks, where scanpy would refuse; the result says how many it holds."
+          },
+          "random_state": {
+            "default": 0,
+            "maximum": 4294967295,
+            "minimum": 0,
+            "type": "integer",
+            "x-doc": "The seed of its random draws. The same seed gives the same result in every browser and on any number of cores; another seed gives another result of the same kind."
+          },
+          "scale": {
+            "default": false,
+            "type": "boolean",
+            "x-doc": "Divide each gene by its standard deviation, so every gene weighs the same whatever its spread. Off by default, as Single-cell Best Practices advises: scaling lifts genes that only vary by noise. A gene that never varies is left as it is."
+          },
+          "show": {
+            "default": false,
+            "type": "boolean",
+            "x-doc": "Show the result in the view in focus once it is computed: color by the new field, show the new embedding, draw the new graph. If you do something else in the view meanwhile, the result is added without being shown, and its notification and its row in Computed offer Show. Without it the result is added to the dataset and nothing shown changes."
+          },
+          "theta": {
+            "default": 100,
+            "minimum": 0,
+            "type": "number",
+            "x-doc": "The overdispersion of the negative binomial the Pearson residuals are of: larger is closer to a Poisson. 100 is scanpy's and Lause et al.'s choice."
+          },
+          "use_mask": {
+            "default": true,
+            "type": "boolean",
+            "x-doc": "Compute the components of the genes a gene selection marks (highly variable genes), as Single-cell Best Practices advises. Off, every gene of the matrix is used, which is slower and lets genes that only add noise in."
+          },
+          "values": {
+            "default": "auto",
+            "enum": [
+              "auto",
+              "log1p",
+              "pearson_residuals",
+              "stored"
+            ],
+            "type": "string",
+            "x-doc": "What the components are computed from. Automatic: on counts, each cell normalised to the Expression values target and log1p taken (log-normalised), as the values shown are; on a matrix that holds no counts, the values as stored. Pearson residuals model the counts instead of normalising them."
+          },
+          "zero_center": {
+            "default": true,
+            "type": "boolean",
+            "x-doc": "Take each gene's mean out before the components are computed, as principal components are defined. Off, the components are of the values as they are (scanpy's truncated SVD), which keeps the first component close to the mean."
+          }
+        },
+        "type": "object"
+      },
+      "prepares": true,
+      "reads": [
+        "cells",
+        "computed",
+        "mapping",
+        "expression",
+        "field-overlays",
+        "highlights",
+        "filters",
+        "visibility",
+        "views"
+      ],
+      "result": {
+        "additionalProperties": false,
+        "properties": {
+          "arrays": {
+            "description": "The elements it wrote, each by its slot and key.",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "key": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "modality": {
+                  "description": "The modality whose own element it is; null for the dataset's.",
+                  "minLength": 1,
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "slot": {
+                  "enum": [
+                    "obs",
+                    "var",
+                    "raw.var",
+                    "obsm",
+                    "varm",
+                    "raw.varm",
+                    "obsp",
+                    "uns"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "slot",
+                "key"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "cells": {
+            "description": "Cells",
+            "type": "integer"
+          },
+          "cite": {
+            "description": "What to cite for it, the references apart by \"; \".",
+            "type": "string"
+          },
+          "components": {
+            "description": "Components",
+            "type": "integer"
+          },
+          "elbow": {
+            "description": "Elbow",
+            "type": "integer"
+          },
+          "explained": {
+            "description": "Variance explained",
+            "type": "number"
+          },
+          "first": {
+            "description": "Variance of the first",
+            "type": "number"
+          },
+          "followed": {
+            "description": "The data mapping's roles it read (knn, latent, expression), apart by spaces: an input left to Automatic, the matrix it reads, what its cells follow.",
+            "type": "string"
+          },
+          "genes": {
+            "description": "Genes",
+            "type": "integer"
+          },
+          "labelings": {
+            "description": "The obs fields its groupings read, one left to Automatic as it resolved.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "left_out": {
+            "description": "Cells left out",
+            "type": "integer"
+          },
+          "name": {
+            "description": "The name it was written under.",
+            "type": "string"
+          },
+          "notes": {
+            "description": "What to know before relying on it.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "rank": {
+            "description": "Components that vary",
+            "type": "integer"
+          },
+          "resolved": {
+            "additionalProperties": false,
+            "description": "What it was computed with as its recipe resolved it: each Automatic choice as it was taken, the total its values were normalized to.",
+            "properties": {
+              "block": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "cells": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "clip": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "if_exists": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "key_added": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "krylov": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "mask_var": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "matrix": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "n_comps": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "random_state": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "scale": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "show": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "target_sum": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "theta": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "totals": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "use_mask": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "values": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "zero_center": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "result": {
+            "description": "The result's id: the hash of what it was computed from.",
+            "type": "string"
+          },
+          "shown": {
+            "description": "With show: whether it was shown. False when something else was done in the view meanwhile; the result is then there to be shown.",
+            "type": "boolean"
+          },
+          "variance_ratio": {
+            "description": "Variance ratio by component",
+            "items": {
+              "type": "number"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "result",
+          "name",
+          "arrays",
+          "cells",
+          "genes",
+          "components",
+          "rank",
+          "explained",
+          "first",
+          "elbow",
+          "left_out",
+          "variance_ratio",
+          "notes",
+          "resolved",
+          "cite"
+        ],
+        "type": "object"
+      },
+      "summary": "Principal components of the selected genes' log-normalised values (sc.pp.pca): obsm X_pca, varm PCs, uns pca. Computes gene selection first when there is no gene selection.",
+      "title": "Compute PCA",
+      "tool": "compute_pca",
+      "touches": [
+        "computed",
+        "mapping",
+        "views",
+        "active-field",
+        "filters",
+        "colors",
+        "highlights",
+        "camera"
+      ],
+      "type": "compute.pca",
+      "version": 1
+    },
+    {
+      "captures": [],
+      "confirm": null,
+      "context": [],
       "effect": "read",
       "example": {
-        "method": "neighbors"
+        "method": "qc-metrics"
       },
       "group": "Compute",
       "opensLinks": false,
@@ -9514,6 +11302,10 @@
           "method": {
             "description": "A method, by its id.",
             "enum": [
+              "qc-metrics",
+              "qc-flags",
+              "highly-variable-genes",
+              "pca",
               "neighbors",
               "umap",
               "leiden"
@@ -9530,11 +11322,15 @@
                   "type": "string"
                 },
                 "value": {
+                  "items": {
+                    "type": "string"
+                  },
                   "type": [
                     "string",
                     "number",
                     "boolean",
-                    "null"
+                    "null",
+                    "array"
                   ]
                 }
               },
@@ -9566,6 +11362,16 @@
             "description": "A time rests on a rate not measured on this machine.",
             "type": "boolean"
           },
+          "keeps_bytes": {
+            "description": "What it adds to what this browser keeps.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "kept_bytes": {
+            "description": "What this browser keeps already of the matrix it reads.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "limit": {
             "description": "Why it may not finish here, or null.",
             "oneOf": [
@@ -9590,6 +11396,11 @@
               }
             ]
           },
+          "matrix_reads": {
+            "description": "Those that read the matrix from its source; the rest read what the run holds of it.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "ms": {
             "description": "Its time (null: a program has not run here yet and states no rate).",
             "type": [
@@ -9597,8 +11408,115 @@
               "null"
             ]
           },
+          "passed_over": {
+            "description": "Stored latent spaces an option left to Automatic passed over (no name Cellucid recognizes): with the option set to one, it is read and instead_of is not computed.",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "instead_of": {
+                  "items": {
+                    "description": "A method, by its id.",
+                    "enum": [
+                      "qc-metrics",
+                      "qc-flags",
+                      "highly-variable-genes",
+                      "pca",
+                      "neighbors",
+                      "umap",
+                      "leiden"
+                    ],
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "keys": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "minItems": 1,
+                  "type": "array"
+                },
+                "method": {
+                  "description": "A method, by its id.",
+                  "enum": [
+                    "qc-metrics",
+                    "qc-flags",
+                    "highly-variable-genes",
+                    "pca",
+                    "neighbors",
+                    "umap",
+                    "leiden"
+                  ],
+                  "type": "string"
+                },
+                "option": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "method",
+                "option",
+                "keys",
+                "instead_of"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "passes": {
+            "description": "Its traversals of the expression matrix.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "peak_bytes": {
             "description": "The memory it holds at its peak.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "reads": {
+            "description": "The matrix it reads and the values it computes from, or null when it reads none.",
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "matrix": {
+                    "type": "string"
+                  },
+                  "modality": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "orientation": {
+                    "enum": [
+                      "cells",
+                      "genes"
+                    ],
+                    "type": "string"
+                  },
+                  "values": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "matrix",
+                  "modality",
+                  "orientation",
+                  "values"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "resident_bytes": {
+            "description": "What it holds of the matrix to read it once (part of peak_bytes).",
             "minimum": 0,
             "type": "integer"
           },
@@ -9642,6 +11560,10 @@
                 "method": {
                   "description": "A method, by its id.",
                   "enum": [
+                    "qc-metrics",
+                    "qc-flags",
+                    "highly-variable-genes",
+                    "pca",
                     "neighbors",
                     "umap",
                     "leiden"
@@ -9707,8 +11629,15 @@
           "transport",
           "estimated",
           "steps",
+          "passes",
+          "matrix_reads",
+          "kept_bytes",
+          "keeps_bytes",
+          "resident_bytes",
+          "reads",
           "limit",
           "smaller",
+          "passed_over",
           "words"
         ],
         "type": "object"
@@ -9719,6 +11648,842 @@
       "touches": [],
       "type": "compute.price",
       "version": null
+    },
+    {
+      "captures": [],
+      "confirm": null,
+      "context": [],
+      "effect": "state",
+      "example": {},
+      "group": "Compute",
+      "opensLinks": false,
+      "params": {
+        "additionalProperties": false,
+        "properties": {
+          "cells": {
+            "default": "all",
+            "oneOf": [
+              {
+                "pattern": "^(all|visible|page:.+)$",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "categories": {
+                    "items": {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "minItems": 1,
+                    "type": "array",
+                    "uniqueItems": true
+                  },
+                  "field": {
+                    "minLength": 1,
+                    "type": "string",
+                    "x-array": "obs"
+                  }
+                },
+                "required": [
+                  "field",
+                  "categories"
+                ],
+                "type": "object"
+              }
+            ],
+            "x-doc": "The cells it is computed on: every open cell, the cells the view in focus shows, a highlight page, or some categories of a field. The other cells get no value: a missing label, no position, no edge."
+          },
+          "groupby": {
+            "default": null,
+            "description": "A categorical obs key (null: the sample field by its name, else every cell together).",
+            "minLength": 1,
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-array": "obs"
+          },
+          "if_exists": {
+            "default": "replace",
+            "enum": [
+              "replace",
+              "keep"
+            ],
+            "type": "string",
+            "x-doc": "What happens when an earlier computed result has the name. Replace it: the earlier one leaves with this step, and Undo brings it back. Keep both: this one gets the next free number (leiden_2)."
+          },
+          "key_added": {
+            "default": null,
+            "minLength": 1,
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-doc": "The name the result is written under. For a method scanpy names with key_added (neighbors, Leiden, UMAP, PCA) it is that name; for one that writes scanpy's fixed columns (QC metrics, QC flags, gene selection) it is a suffix every column takes (total_counts_raw). A name the file stores is never replaced: the usual name then gets a number, every key of the result together (leiden_2, total_counts_2), and a name you typed is refused with one that is free."
+          },
+          "metrics": {
+            "default": null,
+            "description": "A computed QC metrics result as obs/<key> (null: the newest one holding what is read, else the file's own columns, else one computed first).",
+            "pattern": "^([^:/]+:)?(obs|var|raw\\.var|obsm|varm|raw\\.varm|obsp|uns)/.+$",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-array": "slot/key"
+          },
+          "mt_nmads": {
+            "default": 3,
+            "exclusiveMinimum": 0,
+            "type": [
+              "number",
+              "null"
+            ],
+            "x-doc": "How many median absolute deviations above the median a cell's mitochondrial fraction (as a logit) may lie before it is flagged in mt_outlier, together with the share below. Left blank, no mitochondrial flag is written."
+          },
+          "mt_percent": {
+            "default": 8,
+            "minimum": 0,
+            "type": "number",
+            "x-doc": "The mitochondrial share, in percent, a cell must also be above to be flagged in mt_outlier: Best Practices flags only cells beyond both the deviations and this cut-off, since the share differs between cell types."
+          },
+          "nmads": {
+            "default": 5,
+            "exclusiveMinimum": 0,
+            "type": "number",
+            "x-doc": "How many median absolute deviations from the median a cell's log1p total counts, log1p genes or top 20 share may lie, on either side, before it is flagged as an outlier. Best Practices takes 5, which flags only clear outliers."
+          },
+          "per_sample": {
+            "default": true,
+            "type": "boolean",
+            "x-doc": "Take the medians and deviations within each sample, so a sample sequenced deeper is not flagged as a whole. Off, every cell is held to one set of thresholds."
+          },
+          "show": {
+            "default": false,
+            "type": "boolean",
+            "x-doc": "Show the result in the view in focus once it is computed: color by the new field, show the new embedding, draw the new graph. If you do something else in the view meanwhile, the result is added without being shown, and its notification and its row in Computed offer Show. Without it the result is added to the dataset and nothing shown changes."
+          }
+        },
+        "type": "object"
+      },
+      "prepares": true,
+      "reads": [
+        "cells",
+        "computed",
+        "mapping",
+        "expression",
+        "field-overlays",
+        "highlights",
+        "filters",
+        "visibility",
+        "views"
+      ],
+      "result": {
+        "additionalProperties": false,
+        "properties": {
+          "arrays": {
+            "description": "The elements it wrote, each by its slot and key.",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "key": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "modality": {
+                  "description": "The modality whose own element it is; null for the dataset's.",
+                  "minLength": 1,
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "slot": {
+                  "enum": [
+                    "obs",
+                    "var",
+                    "raw.var",
+                    "obsm",
+                    "varm",
+                    "raw.varm",
+                    "obsp",
+                    "uns"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "slot",
+                "key"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "cells": {
+            "description": "Cells",
+            "type": "integer"
+          },
+          "cite": {
+            "description": "What to cite for it, the references apart by \"; \".",
+            "type": "string"
+          },
+          "flagged_genes": {
+            "description": "Flagged by genes",
+            "type": "integer"
+          },
+          "flagged_top": {
+            "description": "Flagged by top 20 share",
+            "type": "integer"
+          },
+          "flagged_total": {
+            "description": "Flagged by total counts",
+            "type": "integer"
+          },
+          "followed": {
+            "description": "The data mapping's roles it read (knn, latent, expression), apart by spaces: an input left to Automatic, the matrix it reads, what its cells follow.",
+            "type": "string"
+          },
+          "groups": {
+            "description": "Groups",
+            "type": "integer"
+          },
+          "labelings": {
+            "description": "The obs fields its groupings read, one left to Automatic as it resolved.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "mt_outliers": {
+            "description": "Mitochondrial outliers",
+            "type": "integer"
+          },
+          "name": {
+            "description": "The name it was written under.",
+            "type": "string"
+          },
+          "no_deviation": {
+            "description": "Metrics with no deviation",
+            "type": "integer"
+          },
+          "notes": {
+            "description": "What to know before relying on it.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "outliers": {
+            "description": "Outliers",
+            "type": "integer"
+          },
+          "resolved": {
+            "additionalProperties": false,
+            "description": "What it was computed with as its recipe resolved it: each Automatic choice as it was taken, the total its values were normalized to.",
+            "properties": {
+              "cells": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "groupby": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "if_exists": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "key_added": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "metrics": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "mt_nmads": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "mt_percent": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "nmads": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "per_sample": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "show": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "result": {
+            "description": "The result's id: the hash of what it was computed from.",
+            "type": "string"
+          },
+          "shown": {
+            "description": "With show: whether it was shown. False when something else was done in the view meanwhile; the result is then there to be shown.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "result",
+          "name",
+          "arrays",
+          "cells",
+          "outliers",
+          "mt_outliers",
+          "flagged_total",
+          "flagged_genes",
+          "flagged_top",
+          "groups",
+          "no_deviation",
+          "notes",
+          "resolved",
+          "cite"
+        ],
+        "type": "object"
+      },
+      "summary": "Outlier flags from the QC metrics, by median absolute deviations (Best Practices) (Single-cell best practices, quality control): obs outlier and mt_outlier, uns outlier_thresholds. Computes QC metrics first when there is no result.",
+      "title": "Compute QC flags",
+      "tool": "compute_qc_flags",
+      "touches": [
+        "computed",
+        "mapping",
+        "views",
+        "active-field",
+        "filters",
+        "colors",
+        "highlights",
+        "camera"
+      ],
+      "type": "compute.qc-flags",
+      "version": 1
+    },
+    {
+      "captures": [],
+      "confirm": null,
+      "context": [],
+      "effect": "state",
+      "example": {},
+      "group": "Compute",
+      "opensLinks": false,
+      "params": {
+        "additionalProperties": false,
+        "properties": {
+          "cells": {
+            "default": "all",
+            "oneOf": [
+              {
+                "pattern": "^(all|visible|page:.+)$",
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "categories": {
+                    "items": {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "minItems": 1,
+                    "type": "array",
+                    "uniqueItems": true
+                  },
+                  "field": {
+                    "minLength": 1,
+                    "type": "string",
+                    "x-array": "obs"
+                  }
+                },
+                "required": [
+                  "field",
+                  "categories"
+                ],
+                "type": "object"
+              }
+            ],
+            "x-doc": "The cells it is computed on: every open cell, the cells the view in focus shows, a highlight page, or some categories of a field. The other cells get no value: a missing label, no position, no edge."
+          },
+          "if_exists": {
+            "default": "replace",
+            "enum": [
+              "replace",
+              "keep"
+            ],
+            "type": "string",
+            "x-doc": "What happens when an earlier computed result has the name. Replace it: the earlier one leaves with this step, and Undo brings it back. Keep both: this one gets the next free number (leiden_2)."
+          },
+          "key_added": {
+            "default": null,
+            "minLength": 1,
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-doc": "The name the result is written under. For a method scanpy names with key_added (neighbors, Leiden, UMAP, PCA) it is that name; for one that writes scanpy's fixed columns (QC metrics, QC flags, gene selection) it is a suffix every column takes (total_counts_raw). A name the file stores is never replaced: the usual name then gets a number, every key of the result together (leiden_2, total_counts_2), and a name you typed is refused with one that is free."
+          },
+          "matrix": {
+            "default": null,
+            "description": "X, raw or layer:<name> (null: the counts, else the mapped matrix).",
+            "pattern": "^(X|raw|layer:.+)$",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "percent_top": {
+            "default": [
+              "20"
+            ],
+            "items": {
+              "enum": [
+                "20",
+                "50",
+                "100",
+                "200",
+                "500"
+              ],
+              "type": "string"
+            },
+            "type": "array",
+            "uniqueItems": true,
+            "x-doc": "For each number N chosen, the share of each cell's counts its N largest genes hold. Single-cell Best Practices flags outliers by the top 20; a number above the genes is every gene, 100%."
+          },
+          "qc_vars": {
+            "default": [
+              "mt",
+              "ribo",
+              "hb"
+            ],
+            "items": {
+              "enum": [
+                "mt",
+                "ribo",
+                "hb"
+              ],
+              "type": "string"
+            },
+            "type": "array",
+            "uniqueItems": true,
+            "x-doc": "The gene families whose share of each cell's counts it writes, found by the gene names the data mapping shows: mitochondrial (MT-), ribosomal (RPS, RPL) and hemoglobin (HB) genes, human or mouse."
+          },
+          "show": {
+            "default": false,
+            "type": "boolean",
+            "x-doc": "Show the result in the view in focus once it is computed: color by the new field, show the new embedding, draw the new graph. If you do something else in the view meanwhile, the result is added without being shown, and its notification and its row in Computed offer Show. Without it the result is added to the dataset and nothing shown changes."
+          }
+        },
+        "type": "object"
+      },
+      "prepares": true,
+      "reads": [
+        "cells",
+        "computed",
+        "mapping",
+        "expression",
+        "field-overlays",
+        "highlights",
+        "filters",
+        "visibility",
+        "views"
+      ],
+      "result": {
+        "additionalProperties": false,
+        "properties": {
+          "arrays": {
+            "description": "The elements it wrote, each by its slot and key.",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "key": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "modality": {
+                  "description": "The modality whose own element it is; null for the dataset's.",
+                  "minLength": 1,
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "slot": {
+                  "enum": [
+                    "obs",
+                    "var",
+                    "raw.var",
+                    "obsm",
+                    "varm",
+                    "raw.varm",
+                    "obsp",
+                    "uns"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "slot",
+                "key"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "cells": {
+            "description": "Cells",
+            "type": "integer"
+          },
+          "cite": {
+            "description": "What to cite for it, the references apart by \"; \".",
+            "type": "string"
+          },
+          "counts": {
+            "description": "Read counts",
+            "type": "boolean"
+          },
+          "followed": {
+            "description": "The data mapping's roles it read (knn, latent, expression), apart by spaces: an input left to Automatic, the matrix it reads, what its cells follow.",
+            "type": "string"
+          },
+          "genes": {
+            "description": "Genes",
+            "type": "integer"
+          },
+          "hb_genes": {
+            "description": "Hemoglobin genes",
+            "type": "integer"
+          },
+          "labelings": {
+            "description": "The obs fields its groupings read, one left to Automatic as it resolved.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "median_genes": {
+            "description": "Median genes",
+            "type": "number"
+          },
+          "median_total": {
+            "description": "Median total counts (counts)",
+            "type": "number"
+          },
+          "mt_genes": {
+            "description": "Mitochondrial genes",
+            "type": "integer"
+          },
+          "name": {
+            "description": "The name it was written under.",
+            "type": "string"
+          },
+          "non_finite": {
+            "description": "Values left out",
+            "type": "integer"
+          },
+          "notes": {
+            "description": "What to know before relying on it.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "resolved": {
+            "additionalProperties": false,
+            "description": "What it was computed with as its recipe resolved it: each Automatic choice as it was taken, the total its values were normalized to.",
+            "properties": {
+              "cells": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "if_exists": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "key_added": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "matrix": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "percent_top": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "qc_vars": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "show": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "result": {
+            "description": "The result's id: the hash of what it was computed from.",
+            "type": "string"
+          },
+          "ribo_genes": {
+            "description": "Ribosomal genes",
+            "type": "integer"
+          },
+          "shown": {
+            "description": "With show: whether it was shown. False when something else was done in the view meanwhile; the result is then there to be shown.",
+            "type": "boolean"
+          },
+          "zero_cells": {
+            "description": "Cells with no counts",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "result",
+          "name",
+          "arrays",
+          "cells",
+          "genes",
+          "median_total",
+          "median_genes",
+          "zero_cells",
+          "counts",
+          "non_finite",
+          "notes",
+          "resolved",
+          "cite"
+        ],
+        "type": "object"
+      },
+      "summary": "Each cell's and each gene's counts, genes and shares of gene families, as scanpy's calculate_qc_metrics (sc.pp.calculate_qc_metrics): obs total_counts, n_genes_by_counts, their log1p, pct_counts_in_top_20_genes, total_counts_mt and pct_counts_mt (and ribo, hb); var n_cells_by_counts, mean_counts, pct_dropout_by_counts, total_counts.",
+      "title": "Compute QC metrics",
+      "tool": "compute_qc_metrics",
+      "touches": [
+        "computed",
+        "mapping",
+        "views",
+        "active-field",
+        "filters",
+        "colors",
+        "highlights",
+        "camera"
+      ],
+      "type": "compute.qc-metrics",
+      "version": 1
     },
     {
       "captures": [],
@@ -9738,7 +12503,7 @@
             "examples": [
               "obs/leiden"
             ],
-            "pattern": "^(obs|var|obsm|varm|obsp|uns)/.+$",
+            "pattern": "^([^:/]+:)?(obs|var|raw\\.var|obsm|varm|raw\\.varm|obsp|uns)/.+$",
             "type": "string",
             "x-array": "slot/key"
           },
@@ -9770,7 +12535,7 @@
         "camera"
       ],
       "type": "compute.remove",
-      "version": 1
+      "version": 2
     },
     {
       "captures": [],
@@ -9785,14 +12550,25 @@
       "params": {
         "additionalProperties": false,
         "properties": {
+          "component": {
+            "description": "PCA: the component whose top genes it answers.",
+            "minimum": 1,
+            "type": "integer"
+          },
           "result": {
             "description": "A computed result, by an element it wrote as slot/key.",
             "examples": [
               "obs/leiden"
             ],
-            "pattern": "^(obs|var|obsm|varm|obsp|uns)/.+$",
+            "pattern": "^([^:/]+:)?(obs|var|raw\\.var|obsm|varm|raw\\.varm|obsp|uns)/.+$",
             "type": "string",
             "x-array": "slot/key"
+          },
+          "top": {
+            "default": 20,
+            "description": "The rows of each table and genes answered.",
+            "minimum": 1,
+            "type": "integer"
           }
         },
         "required": [
@@ -9821,6 +12597,18 @@
             "items": {
               "additionalProperties": false,
               "properties": {
+                "axis": {
+                  "description": "What its rows are: the cells, the genes of its axis, or none (a record).",
+                  "enum": [
+                    "cells",
+                    "genes",
+                    null
+                  ],
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
                 "categories": {
                   "description": "A categorical's categories with their cells.",
                   "items": {
@@ -9862,6 +12650,14 @@
                   "minLength": 1,
                   "type": "string"
                 },
+                "modality": {
+                  "description": "The modality whose own element it is; null for the dataset's.",
+                  "minLength": 1,
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
                 "shape": {
                   "items": {
                     "minimum": 0,
@@ -9873,8 +12669,10 @@
                   "enum": [
                     "obs",
                     "var",
+                    "raw.var",
                     "obsm",
                     "varm",
+                    "raw.varm",
                     "obsp",
                     "uns"
                   ],
@@ -9892,9 +12690,42 @@
             },
             "type": "array"
           },
+          "genes": {
+            "description": "The genes it ranks first (a gene selection; with component, a component's), at most top, or null for a result that ranks none or is not made.",
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "names": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "of": {
+                    "description": "How many it ranks in all.",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "names",
+                  "of"
+                ],
+                "type": "object"
+              }
+            ]
+          },
           "method": {
             "description": "Its method, by its id; pushed for an embedding or a graph a notebook pushed.",
             "enum": [
+              "qc-metrics",
+              "qc-flags",
+              "highly-variable-genes",
+              "pca",
               "neighbors",
               "umap",
               "leiden",
@@ -9933,7 +12764,7 @@
             "type": "string"
           },
           "scanpy": {
-            "description": "The scanpy line that asks for the same.",
+            "description": "The lines that ask for the same in the package it stands for.",
             "type": "string"
           },
           "stale": {
@@ -9961,13 +12792,40 @@
             "additionalProperties": false,
             "description": "The numbers its method answers.",
             "properties": {
+              "asked": {
+                "type": "integer"
+              },
+              "batches": {
+                "type": "integer"
+              },
+              "batches_left_out": {
+                "type": "integer"
+              },
+              "candidates": {
+                "type": "integer"
+              },
               "cells": {
+                "type": "integer"
+              },
+              "cells_no_batch": {
+                "type": "integer"
+              },
+              "clipped": {
                 "type": "integer"
               },
               "clusters": {
                 "type": "integer"
               },
+              "components": {
+                "type": "integer"
+              },
+              "counts": {
+                "type": "boolean"
+              },
               "dimensions": {
+                "type": "integer"
+              },
+              "distinct_totals": {
                 "type": "integer"
               },
               "edgeless": {
@@ -9976,19 +12834,73 @@
               "edges": {
                 "type": "integer"
               },
+              "elbow": {
+                "type": "integer"
+              },
               "epochs": {
                 "type": "integer"
               },
               "exact": {
                 "type": "boolean"
               },
+              "explained": {
+                "type": "number"
+              },
+              "first": {
+                "type": "number"
+              },
+              "flagged_genes": {
+                "type": "integer"
+              },
+              "flagged_top": {
+                "type": "integer"
+              },
+              "flagged_total": {
+                "type": "integer"
+              },
+              "genes": {
+                "type": "integer"
+              },
+              "groups": {
+                "type": "integer"
+              },
+              "hb_genes": {
+                "type": "integer"
+              },
               "largest": {
+                "type": "integer"
+              },
+              "left_out": {
+                "type": "integer"
+              },
+              "median_genes": {
+                "type": "number"
+              },
+              "median_total": {
+                "type": "number"
+              },
+              "merged_bins": {
                 "type": "integer"
               },
               "modularity": {
                 "type": "number"
               },
+              "mt_genes": {
+                "type": "integer"
+              },
+              "mt_outliers": {
+                "type": "integer"
+              },
+              "no_deviation": {
+                "type": "integer"
+              },
               "non_finite": {
+                "type": "integer"
+              },
+              "outliers": {
+                "type": "integer"
+              },
+              "rank": {
                 "type": "integer"
               },
               "recall_mean": {
@@ -9997,14 +12909,75 @@
               "recall_p01": {
                 "type": "number"
               },
+              "ribo_genes": {
+                "type": "integer"
+              },
+              "selected": {
+                "type": "integer"
+              },
               "smallest": {
+                "type": "integer"
+              },
+              "tied": {
                 "type": "integer"
               },
               "under_bar": {
                 "type": "boolean"
+              },
+              "variance_ratio": {
+                "items": {
+                  "type": "number"
+                },
+                "type": "array"
+              },
+              "zero_cells": {
+                "type": "integer"
               }
             },
             "type": "object"
+          },
+          "tables": {
+            "description": "The numbers of each of its diagnostics that has a table, at most top rows each in the table's order; none for a result that is not made.",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "columns": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "of": {
+                  "description": "How many rows the table has in all.",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "rows": {
+                  "items": {
+                    "items": {
+                      "type": [
+                        "string",
+                        "number",
+                        "null"
+                      ]
+                    },
+                    "type": "array"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "id",
+                "columns",
+                "rows",
+                "of"
+              ],
+              "type": "object"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -10113,7 +13086,7 @@
               "string",
               "null"
             ],
-            "x-doc": "The name the result is written under, as scanpy's key_added. Left blank, it is the method's usual name (leiden, X_umap, neighbors). A name the file already stores is never replaced: the usual name then gets a number (leiden_2), and a name you typed is refused with one that is free."
+            "x-doc": "The name the result is written under. For a method scanpy names with key_added (neighbors, Leiden, UMAP, PCA) it is that name; for one that writes scanpy's fixed columns (QC metrics, QC flags, gene selection) it is a suffix every column takes (total_counts_raw). A name the file stores is never replaced: the usual name then gets a number, every key of the result together (leiden_2, total_counts_2), and a name you typed is refused with one that is free."
           },
           "maxiter": {
             "default": 300,
@@ -10168,11 +13141,12 @@
         "cells",
         "computed",
         "mapping",
+        "expression",
         "field-overlays",
+        "highlights",
         "filters",
         "visibility",
-        "views",
-        "highlights"
+        "views"
       ],
       "result": {
         "additionalProperties": false,
@@ -10186,12 +13160,22 @@
                   "minLength": 1,
                   "type": "string"
                 },
+                "modality": {
+                  "description": "The modality whose own element it is; null for the dataset's.",
+                  "minLength": 1,
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
                 "slot": {
                   "enum": [
                     "obs",
                     "var",
+                    "raw.var",
                     "obsm",
                     "varm",
+                    "raw.varm",
                     "obsp",
                     "uns"
                   ],
@@ -10211,7 +13195,7 @@
             "type": "integer"
           },
           "cite": {
-            "description": "What to cite for it.",
+            "description": "What to cite for it, the references apart by \"; \".",
             "type": "string"
           },
           "dimensions": {
@@ -10223,8 +13207,15 @@
             "type": "integer"
           },
           "followed": {
-            "description": "The data mapping's roles an input was left to (knn, latent), apart by spaces.",
+            "description": "The data mapping's roles it read (knn, latent, expression), apart by spaces: an input left to Automatic, the matrix it reads, what its cells follow.",
             "type": "string"
+          },
+          "labelings": {
+            "description": "The obs fields its groupings read, one left to Automatic as it resolved.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "name": {
             "description": "The name it was written under.",
@@ -10240,6 +13231,285 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "resolved": {
+            "additionalProperties": false,
+            "description": "What it was computed with as its recipe resolved it: each Automatic choice as it was taken, the total its values were normalized to.",
+            "properties": {
+              "a": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "alpha": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "b": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "cells": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "dimensions": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "gamma": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "graph": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "if_exists": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "init": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "key_added": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "maxiter": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "min_dist": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "n_components": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "negative_sample_rate": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "random_state": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "show": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              },
+              "spread": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null",
+                  "array"
+                ]
+              }
+            },
+            "type": "object"
           },
           "result": {
             "description": "The result's id: the hash of what it was computed from.",
@@ -10259,6 +13529,7 @@
           "dimensions",
           "non_finite",
           "notes",
+          "resolved",
           "cite"
         ],
         "type": "object"
@@ -10727,7 +13998,7 @@
                     "type": "boolean"
                   },
                   "normalize": {
-                    "description": "Asked: each cell scaled to 10,000 counts.",
+                    "description": "Asked: each cell scaled to the target total.",
                     "type": "boolean"
                   },
                   "offered": {
@@ -10742,8 +14013,39 @@
                     ]
                   },
                   "shown": {
-                    "description": "What every gene view, filter, read and analysis uses now: Raw values, Normalized, log1p or Normalized · log1p (pseudobulk differential expression always sums raw counts).",
+                    "description": "What every gene view, filter, read and analysis uses now: Raw values, Normalized, Normalized to the median (<total>), log1p, or either normalization · log1p (pseudobulk differential expression always sums raw counts).",
                     "type": "string"
+                  },
+                  "target": {
+                    "additionalProperties": false,
+                    "description": "The total each cell is scaled to, kept while normalize is off: fixed (10,000), or the median of the cells' totals as taken (a number, and the cells it was taken over). The computations that normalize use it too.",
+                    "properties": {
+                      "cells": {
+                        "description": "The cells a median was taken over (their totals above 0); null for fixed.",
+                        "minimum": 1,
+                        "type": [
+                          "integer",
+                          "null"
+                        ]
+                      },
+                      "rule": {
+                        "enum": [
+                          "fixed",
+                          "median"
+                        ],
+                        "type": "string"
+                      },
+                      "sum": {
+                        "description": "The total.",
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "rule",
+                      "sum",
+                      "cells"
+                    ],
+                    "type": "object"
                   },
                   "totals": {
                     "additionalProperties": false,
@@ -10784,6 +14086,7 @@
                 "required": [
                   "normalize",
                   "log1p",
+                  "target",
                   "shown",
                   "offered",
                   "reason",
@@ -10810,6 +14113,16 @@
               "string",
               "null"
             ]
+          },
+          "mapping_notes": {
+            "description": "Facts of the data mapping: \"no_embedding\" when no embedding is on, so no view draws the cells (they are all there to color, filter and analyze); compute_umap computes one, and the first one computed is shown.",
+            "items": {
+              "enum": [
+                "no_embedding"
+              ],
+              "type": "string"
+            },
+            "type": "array"
           },
           "name": {
             "type": [
@@ -10841,6 +14154,7 @@
           "cells",
           "genes",
           "embeddings",
+          "mapping_notes",
           "vector_fields",
           "fields"
         ],
@@ -11154,12 +14468,22 @@
                   "minLength": 1,
                   "type": "string"
                 },
+                "modality": {
+                  "description": "The modality whose own element it is; null for the dataset's.",
+                  "minLength": 1,
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
                 "slot": {
                   "enum": [
                     "obs",
                     "var",
+                    "raw.var",
                     "obsm",
                     "varm",
+                    "raw.varm",
                     "obsp",
                     "uns"
                   ],
@@ -11233,8 +14557,16 @@
             "type": "boolean"
           },
           "normalize": {
-            "description": "Each cell's values scaled to 10,000 counts: x · 10,000 / the cell's total.",
+            "description": "Each cell's values scaled to the target total: x · target / the cell's total.",
             "type": "boolean"
+          },
+          "target": {
+            "description": "The total each cell is scaled to: fixed, 10,000 (scanpy's usual target_sum=1e4); median, the median of the cells' totals, taken now and kept as that number (Single-cell Best Practices' target_sum=None). Kept while normalize is off.",
+            "enum": [
+              "fixed",
+              "median"
+            ],
+            "type": "string"
           }
         },
         "type": "object"
@@ -11242,7 +14574,7 @@
       "prepares": false,
       "reads": [],
       "result": null,
-      "summary": "Show and analyze the genes normalized to 10,000 counts per cell and/or log1p (Data mapping › Expression values; scanpy normalize_total(target_sum=1e4) then log1p). One setting for coloring, legends, filters, the cell card, reads and every analysis (pseudobulk differential expression always sums raw counts). The person's setting: an agent changes it only when the person asks. Offered when the mapped matrix holds counts; normalizing reads each cell's total from an obs column, else sums every gene once (heavy on a large matrix: asked first).",
+      "summary": "Show and analyze the genes normalized to a common total per cell and/or log1p (Data mapping › Expression values; scanpy normalize_total then log1p), the total being 10,000 or the median of the cells' totals (`target`). One setting for coloring, legends, filters, the cell card, reads, every analysis and the computations that normalize (pseudobulk differential expression always sums raw counts). The person's setting: an agent changes it only when the person asks. Offered when the mapped matrix holds counts; normalizing, or taking the median, reads each cell's total from an obs column, else sums every gene once (heavy on a large matrix: asked first). The median is taken when asked, over the cells whose totals are known (every cell of the file when it stores them), and kept as that number: the step records it, and a state put back keeps it.",
       "title": "Set the expression values",
       "tool": "expression_transform_set",
       "touches": [
@@ -11251,7 +14583,7 @@
         "colors"
       ],
       "type": "expression.transform.set",
-      "version": 2
+      "version": 3
     },
     {
       "captures": [],
@@ -14589,12 +17921,22 @@
                   "minLength": 1,
                   "type": "string"
                 },
+                "modality": {
+                  "description": "The modality whose own element it is; null for the dataset's.",
+                  "minLength": 1,
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
                 "slot": {
                   "enum": [
                     "obs",
                     "var",
+                    "raw.var",
                     "obsm",
                     "varm",
+                    "raw.varm",
                     "obsp",
                     "uns"
                   ],
@@ -15526,6 +18868,7 @@
                     "field-deleted",
                     "gene-set",
                     "column-colors",
+                    "analysis-result",
                     "presentation"
                   ]
                 },
@@ -22651,7 +25994,7 @@
         "properties": {
           "embeddings": {
             "additionalProperties": false,
-            "description": "The embeddings views can show, sorted by key then columns, and the default of each dimension.",
+            "description": "The embeddings views can show, sorted by key then columns (none: no embedding shown), and the default of each dimension.",
             "properties": {
               "defaults": {
                 "additionalProperties": false,
@@ -22774,7 +26117,6 @@
                   ],
                   "type": "object"
                 },
-                "minItems": 1,
                 "type": "array"
               }
             },
@@ -22798,12 +26140,13 @@
             "type": "string"
           },
           "highly_variable": {
-            "description": "The boolean var column marking highly variable genes, or null.",
+            "description": "The boolean column of the genes the expression matrix is on (var, or raw.var for raw) marking highly variable genes, or null.",
             "minLength": 1,
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "x-array": "var"
           },
           "knn": {
             "description": "The obsp neighbor graph, or null for none.",
@@ -22914,7 +26257,7 @@
         "analysis"
       ],
       "type": "mapping.set",
-      "version": 1
+      "version": 2
     },
     {
       "captures": [],

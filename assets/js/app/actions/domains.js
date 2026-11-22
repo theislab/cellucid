@@ -34,7 +34,7 @@ export const DOMAINS = Object.freeze([
   ['cells', 'Open cells', 'Which cells are open (every cell, or a subsample) and how many of them genes are read for.'],
   ['computed', 'Computed data', 'The results of computations the dataset is shown with (clusterings, embeddings, neighbor graphs, scores), each by its recipe.'],
   ['mapping', 'Data mapping', 'Which stored arrays are plotted and read (the data mapping).'],
-  ['expression', 'Expression values', 'The values the genes are shown and analyzed in: normalized to 10,000 counts per cell, log1p, or as stored.'],
+  ['expression', 'Expression values', 'The values the genes are shown and analyzed in: normalized to 10,000 counts per cell or to the median of the cells\' totals, log1p, or as stored.'],
   ['field-overlays', 'Fields and labels', 'Field and category renames, deleted fields, user-defined fields with their values.'],
   ['gene-sets', 'Gene sets', 'Gene sets pushed by a notebook or made in the app.'],
   ['views', 'Views', 'Kept views, their layout, the focused view, camera lock, the representation each view shows.'],
@@ -148,15 +148,21 @@ export function domainDescription(id) {
  *   value (JSON), or undefined for the whole value;
  * - `partMade(of)`: which part the step made, or undefined when it made none
  *   that stands on its own (the whole value is what it left);
- * - `part(value, which)`: that part of `value` (what one of the two
+ * - `part(value, which, names)`: that part of `value` (what one of the two
  *   answered), plain data compared by content; undefined when `value` has
- *   none.
+ *   none. An owner whose value names categories by the labels they are
+ *   shown under says `named: true`, and is given `names`, the
+ *   `field-overlays` value of the state `value` is in, to tell the part by
+ *   what no rename changes (undefined where it is not at hand: the part is
+ *   then told in the labels the value holds).
  * `of` is the step's own facts (`app/history/parts.js`): `{type, params,
- * outcome, views, before, after, arrays}`, its action, parameters and
- * outcome as recorded, the `views` value it ran with, this domain's value
- * before and after it (undefined when it did not change the domain), and
- * the stored arrays its parameters name (`[{slot, key}]`, read from the
- * action's parameter schema: `app/actions/param-names.js` `arraysNamed`). A step whose
+ * outcome, views, before, after, found, arrays, genes}`, its action,
+ * parameters and outcome as recorded, the `views` value it ran with, this
+ * domain's value before and after it (undefined when it did not change the
+ * domain), any domain as the step found it (`found(domain)`), and the
+ * stored arrays and the genes its parameters name (`[{slot, key}]`, gene
+ * names; read from the action's parameter schema: `app/actions/param-names.js`
+ * `arraysNamed`, `namesMapped`). A step whose
  * input differs only outside the part it read is not stale, a step is looked
  * at for as long as the part it made is in the value shown, and the step
  * named as the cause is the one that changed that part (`provenance.js`); a

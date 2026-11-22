@@ -22,7 +22,7 @@ import {
   writePointShaderFrame
 } from './shaders/high-perf-shaders.js';
 import { writeFogUniforms } from './shaders/fog-shaders.js';
-import { getNotificationCenter } from '../app/notification-center.js';
+import { notices } from '../utils/notices.js';
 import {
   configureStraightAlphaBlending,
   deleteGlObject,
@@ -90,7 +90,7 @@ import {
   positionByteLength,
   readPositionBounds,
   requirePositionArray,
-} from './position-layout.js';
+} from '../data/position-layout.js';
 import { formatBytes, formatCountOf, formatCount } from '../utils/format-units.js';
 import { realmHosts } from '../formats/io/hosts.js';
 import { upperFirst } from '../utils/text-case.js';
@@ -555,7 +555,7 @@ function builtUnderStalePriority(built, buildLOD, current) {
  * @param {number} end
  * @returns {Uint32Array} `end - first` slots, the first for slot `first`.
  */
-export function earlierSlotsOf(base, baseEnd, indices, first, end) {
+function earlierSlotsOf(base, baseEnd, indices, first, end) {
   const count = end - first;
   const slotOf = new Uint32Array(count);
   for (let slot = first; slot < end; slot++) {
@@ -1106,14 +1106,6 @@ export class HighPerfRenderer {
     const vid = requireViewId(viewId, 'HighPerfRenderer clearViewState viewId');
     // Per-view state owns no GPU object, so forgetting it is the whole job.
     this._perViewState.delete(vid);
-  }
-
-  /**
-   * Clear all per-view state (call on data reload or major state reset)
-   */
-  clearAllViewState() {
-    this._assertOperational('clear all view state');
-    this._perViewState.clear();
   }
 
   /**
@@ -2375,6 +2367,15 @@ export class HighPerfRenderer {
     return retirement;
   }
 
+  /**
+   * GPU memory was released (a retired store, texture or vertex array of the
+   * live cells or of a kept view): a tree build refused for memory may
+   * succeed now (`_requestSpatialIndex`).
+   */
+  _noteGpuMemoryReleased() {
+    this._releaseEpoch = (this._releaseEpoch ?? 0) + 1;
+  }
+
   _drainDataRetirements() {
     this._ensureRetirementOwnershipState();
     const failures = [];
@@ -2390,9 +2391,7 @@ export class HighPerfRenderer {
         try {
           deleteGlObject(gl, deleteMethod, handle);
           entry.handle = null;
-          // GPU memory was released: a tree build refused for memory may
-          // succeed now (`_requestSpatialIndex`).
-          this._releaseEpoch = (this._releaseEpoch ?? 0) + 1;
+          this._noteGpuMemoryReleased();
         } catch (error) {
           let stillAlive = true;
           try {
@@ -3183,6 +3182,7 @@ export class HighPerfRenderer {
       try {
         deleteGlObject(this.gl, deleteMethod, handle);
         retirement[property] = null;
+        this._noteGpuMemoryReleased();
       } catch (error) {
         let stillAlive = true;
         try {
@@ -3833,7 +3833,7 @@ export class HighPerfRenderer {
     // Its build is said in those words while it runs past NOTICE_AFTER_MS
     // (notification-center.js), and ends without a word: the view is its
     // answer. A failure is said.
-    const notifications = getNotificationCenter();
+    const notifications = notices;
     const cellCount = this.pointCount;
     const notifId = announce
       ? notifications.startCalculation(
@@ -5034,11 +5034,6 @@ export class HighPerfRenderer {
     this._currentAlphas = alphas;
   }
 
-  /** Get current alphas array reference (for comparison) */
-  getCurrentAlphas() {
-    return this._currentAlphas;
-  }
-
   /**
    * Force immediate buffer rebuild (use sparingly, prefer letting render() handle it)
    */
@@ -6207,7 +6202,7 @@ export class HighPerfRenderer {
       this._adoptionFailures.add(drawOrder);
       const byRank = this._rankLevelsOf(store) !== null;
       // Levels of detail by rank (`byRank`) still thin the picture; culling (cells off screen skipped) is off.
-      getNotificationCenter().error(
+      notices.error(
         `Drawing the ${store.kind === 'live' ? 'live view' : 'kept views of an embedding'} may be slower: `
           + `the graphics card could not sort its ${formatCountOf(drawOrder.pointCount, 'cell')}, so `
           + (byRank ? 'cells off screen are drawn too.' : 'every cell is drawn at full detail.'),
@@ -6449,7 +6444,7 @@ export class HighPerfRenderer {
     }
     this._permuter?.releaseRangeSource();
     this._drainDataRetirements();
-    getNotificationCenter().error(
+    notices.error(
       `Drawing the ${store.kind === 'live' ? 'live view' : 'kept views of an embedding'} may be slower: `
         + `the graphics card could not sort its ${formatCountOf(drawOrder.pointCount, 'cell')}, so cells off screen are drawn too.`,
       { category: 'render', details: failureText(error) }
@@ -7628,7 +7623,7 @@ export class HighPerfRenderer {
     }
     const pointCount = target.kind === 'live' ? this.pointCount : snapshot.pointCount;
     const label = `${target.kind === 'live' ? 'the live' : 'a kept'} view`;
-    const notifications = getNotificationCenter();
+    const notifications = notices;
     // `needsLOD` may be raised while the build waits (above); `job` is its
     // place in the worker's queue (null for a build made here).
     const build = { needsLOD, priority, settled: settled ? [settled] : [], job: null };
@@ -7992,57 +7987,6 @@ export class HighPerfRenderer {
     viewState.statsPublished = true;
     this.stats.lastFrameTime = lastFrameTime;
     this.stats.fps = fps;
-  }
-
-  /**
-   * Get aggregated stats across all views (for multiview rendering).
-   * Returns sum/average of per-view stats plus a views array with individual stats.
-   * @returns {Object} Aggregated stats: { totalVisiblePoints, totalDrawCalls, avgCullPercent, viewCount, views: [...] }
-   */
-  getAggregatedStats() {
-    const views = [];
-    let totalVisiblePoints = 0;
-    let totalDrawCalls = 0;
-    let totalCullPercent = 0;
-    let culledViewCount = 0;
-    let totalFrameTime = 0;
-
-    for (const [viewId, viewState] of this._perViewState) {
-      if (viewState.statsPublished === true) {
-        const vs = viewState.stats;
-        views.push({
-          viewId,
-          lastFrameTime: vs.lastFrameTime,
-          fps: vs.fps,
-          visiblePoints: vs.visiblePoints,
-          lodLevel: vs.lodLevel,
-          drawCalls: vs.drawCalls,
-          frustumCulled: vs.frustumCulled,
-          cullPercent: vs.cullPercent
-        });
-        totalVisiblePoints += vs.visiblePoints;
-        totalDrawCalls += vs.drawCalls;
-        totalFrameTime += vs.lastFrameTime;
-        if (vs.frustumCulled) {
-          totalCullPercent += vs.cullPercent;
-          culledViewCount++;
-        }
-      }
-    }
-
-    return {
-      totalVisiblePoints,
-      totalDrawCalls,
-      avgCullPercent: culledViewCount > 0 ? totalCullPercent / culledViewCount : 0,
-      viewCount: views.length,
-      views,
-      // A complete grid frame performs each published view render serially.
-      lastFrameTime: totalFrameTime,
-      fps: totalFrameTime > 0
-        ? Math.round(1000 / totalFrameTime)
-        : 0,
-      gpuMemoryMB: this.stats.gpuMemoryMB
-    };
   }
 
   getPositions() {
@@ -9715,7 +9659,7 @@ export class HighPerfRenderer {
           `a kept view (${exactDimensionLevel}D)`
         );
       }
-      const notifications = getNotificationCenter();
+      const notifications = notices;
       const cellCount = snapshot.pointCount;
       const notifId = announce
         ? notifications.startCalculation(

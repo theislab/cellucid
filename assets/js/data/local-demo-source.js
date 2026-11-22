@@ -400,10 +400,6 @@ export class LocalDemoDataSource {
     this._availabilityError = null;
   }
 
-  requiresManualReconnect() {
-    return false;
-  }
-
   /** Another source is shown: its datasets are released. */
   onDeactivate() {
     this.releaseExcept(null);

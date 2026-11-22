@@ -1,10 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import {
-  createBenchmarkMatrixRunner,
-  expandMatrix
-} from '../assets/js/app/ui/modules/benchmark/matrix-runner.js';
+import { createBenchmarkMatrixRunner } from '../assets/js/app/ui/modules/benchmark/matrix-runner.js';
 import { instrumentGlUploads } from '../assets/js/app/ui/modules/benchmark/gl-upload-counter.js';
 
 /** A scheduler that runs animation frames as fast as the event loop allows. */
@@ -156,59 +153,6 @@ function createHarnessDouble({ lodLevels = [4], geometrySettledAfter = 0 } = {})
   return { viewer, ownerDocument, record, keepViewButton, layoutSelect };
 }
 
-test('the matrix expands LOD, culling and view count into ordered cells', () => {
-  const cells = expandMatrix({
-    lod: [false, true],
-    frustumCulling: [false, true],
-    viewCount: [1, 2, 4]
-  });
-  assert.equal(cells.length, 2 * 2 * 3 * 2);
-  assert.deepEqual(cells[0], {
-    viewCount: 1,
-    lod: false,
-    frustumCulling: false,
-    forceLodLevel: -1,
-    regime: 'static'
-  });
-  assert.deepEqual(cells[1].regime, 'orbit');
-  // Every cell must run under both regimes: the difference between them is the
-  // measurement, so a single-regime cell is not a cell.
-  const regimeCounts = new Map();
-  for (const cell of cells) {
-    const key = `${cell.viewCount}|${cell.lod}|${cell.frustumCulling}`;
-    regimeCounts.set(key, (regimeCounts.get(key) ?? 0) + 1);
-  }
-  for (const count of regimeCounts.values()) assert.equal(count, 2);
-});
-
-test('a forced LOD probe is never scheduled with adaptive LOD off', () => {
-  const cells = expandMatrix({
-    lod: [false, true],
-    frustumCulling: [true],
-    viewCount: [1],
-    forceLodLevel: [-1, 0, 17]
-  });
-  for (const cell of cells) {
-    if (cell.forceLodLevel !== -1) {
-      assert.equal(cell.lod, true, 'a forced level requires adaptive LOD');
-    }
-  }
-  assert.equal(cells.filter(cell => cell.lod === false).length, 2);
-});
-
-test('the view-count axis takes any number of views', () => {
-  // The viewer keeps any number of views, so the harness drives any number.
-  assert.equal(expandMatrix({ viewCount: [12] }).every(cell => cell.viewCount === 12), true);
-  assert.throws(() => expandMatrix({ viewCount: [0] }), /positive/i);
-  assert.throws(() => expandMatrix({ lod: [] }), /non-empty array/);
-  assert.throws(() => expandMatrix({ regime: ['spin'] }), /Matrix regime/);
-  assert.throws(() => expandMatrix({ lod: ['yes'] }), /exact boolean/);
-  assert.throws(
-    () => expandMatrix({ forceLodLevel: [-2] }),
-    /-1 or greater/
-  );
-});
-
 test('view count is driven through the application controls and verified', async () => {
   const scheduler = createScheduler();
   const { viewer, ownerDocument, keepViewButton, layoutSelect } =
@@ -231,6 +175,9 @@ test('view count is driven through the application controls and verified', async
   const one = await runner.ensureViewCount(1);
   assert.deepEqual(one, { viewCount: 1, layoutMode: 'single' });
   assert.equal(viewer.getSnapshotViews().length, 0);
+
+  // No view is no layout.
+  await assert.rejects(runner.ensureViewCount(0), /view count must be one positive safe integer/);
 });
 
 test('any view count is reached through the keep-view control', async () => {
@@ -387,33 +334,25 @@ test('a configuration applies every axis and reports what it achieved', async ()
     requestFrame: scheduler.requestFrame,
     cancelFrame: scheduler.cancelFrame
   });
-  const results = await runner.runMatrix({
-    axes: {
-      lod: [true],
-      frustumCulling: [true],
-      viewCount: [2],
-      regime: ['orbit']
-    },
+  const layout = await runner.applyConfiguration({
+    viewCount: 2,
+    lod: true,
+    frustumCulling: true,
+    forceLodLevel: -1
+  });
+  const summary = await runner.runWindow({
+    regime: 'orbit',
+    path: runner.createPathFromCurrentCamera(),
     warmupFrames: 1,
     measureFrames: 12
   });
 
-  assert.equal(results.length, 1);
-  const cell = results[0];
-  assert.deepEqual(cell.configuration, {
-    viewCount: 2,
-    lod: true,
-    frustumCulling: true,
-    forceLodLevel: -1,
-    regime: 'orbit'
-  });
-  assert.deepEqual(cell.layout, { viewCount: 2, layoutMode: 'grid' });
+  assert.deepEqual(layout, { viewCount: 2, layoutMode: 'grid' });
   assert.deepEqual(record.adaptiveLod, [true]);
   assert.deepEqual(record.frustumCulling, [true]);
   assert.deepEqual(record.forceLod, [-1]);
-  assert.equal(cell.summary.samples, 12);
-  assert.equal(cell.summary.lod.distinctLevels, 3);
-  assert.ok(cell.cameraPath.distanceBounds.farDistance > cell.cameraPath.distanceBounds.nearDistance);
+  assert.equal(summary.samples, 12);
+  assert.equal(summary.lod.distinctLevels, 3);
 });
 
 test('a window starts only once every presented view draws from its final geometry', async () => {
@@ -484,40 +423,4 @@ test('the runner refuses a viewer that cannot drive the axes', () => {
       }),
     /instrumentGlUploads/
   );
-});
-
-test('every matrix cell runs the one path fitted to the camera before the sweep', async () => {
-  const scheduler = createScheduler();
-  const { viewer, ownerDocument } = createHarnessDouble();
-  // A real viewer reports back the pose the previous cell published.
-  let published = null;
-  const initial = viewer.getCameraState();
-  const publish = viewer.setCameraState;
-  viewer.setCameraState = state => {
-    publish(state);
-    published = structuredClone(state);
-  };
-  viewer.getCameraState = () => structuredClone(published ?? initial);
-  const runner = createBenchmarkMatrixRunner({
-    viewer,
-    document: ownerDocument,
-    requestFrame: scheduler.requestFrame,
-    cancelFrame: scheduler.cancelFrame
-  });
-  const results = await runner.runMatrix({
-    axes: {
-      lod: [true, false],
-      frustumCulling: [true],
-      viewCount: [1],
-      regime: ['static', 'orbit']
-    },
-    warmupFrames: 2,
-    measureFrames: 12
-  });
-
-  assert.equal(results.length, 4);
-  for (const cell of results) {
-    assert.equal(cell.cameraPath.baseRadius, initial.orbit.radius);
-    assert.deepEqual(cell.cameraPath, results[0].cameraPath);
-  }
 });

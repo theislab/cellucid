@@ -4,11 +4,11 @@
  * @module ui/modules/field-selector-deleted-fields
  */
 
-import { getNotificationCenter } from '../../notification-center.js';
+import { notices } from '../../../utils/notices.js';
 import { showConfirmDialog } from '../components/confirm-dialog.js';
 import { getFieldRegistry } from '../../utils/field-registry.js';
 import { FieldSource } from '../../utils/field-constants.js';
-import { StateValidator } from '../../utils/state-validator.js';
+import { validateFieldKey } from '../../../data/field-key.js';
 import { ICONS, createButton, createDisclosure, createIconButton } from '../components/controls.js';
 import { formatCountOf } from '../../../utils/format-units.js';
 import { requireExactKeys } from '../../../utils/exact-record.js';
@@ -75,7 +75,7 @@ function requireField(field, label) {
   ) {
     throw new TypeError(`${label} must be one field metadata object`);
   }
-  StateValidator.validateFieldKey(field.key);
+  validateFieldKey(field.key);
   return field;
 }
 
@@ -307,7 +307,7 @@ export function initDeletedFieldsPanel(options) {
         row.className = 'deleted-field-row';
         let fieldLabel = field.key;
         if (Object.hasOwn(field, '_originalKey')) {
-          StateValidator.validateFieldKey(field._originalKey);
+          validateFieldKey(field._originalKey);
           fieldLabel = `${field.key} *`;
         }
         // Rows of one name are told apart by their place, the `which` their actions name.
@@ -476,7 +476,7 @@ export function initDeletedFieldsPanel(options) {
             { failure: 'Deleting the field for good failed', category: 'filter' }
           ).then(done => {
             if (done === null) return;
-            getNotificationCenter().success(
+            notices.success(
               `Deleted "${field.key}" for good`,
               { category: 'filter', duration: 2500 }
             );
@@ -500,7 +500,7 @@ export function initDeletedFieldsPanel(options) {
       { failure: 'Could not restore the field', category: 'filter' }
     ).then(done => {
       if (done === null) return;
-      getNotificationCenter().success(
+      notices.success(
         `Restored "${done.outcome.name}"`,
         { category: 'filter', duration: 2500 }
       );

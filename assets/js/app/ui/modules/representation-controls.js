@@ -23,9 +23,10 @@
  * @module ui/modules/representation-controls
  */
 
-import { getNotificationCenter } from '../../notification-center.js';
-import { PLACES, placePath } from '../place-names.js';
-import { setControlAvailability } from '../core/control-availability.js';
+import { notices } from '../../../utils/notices.js';
+import { PLACES, placePath } from '../../../words/place-names.js';
+import { positionsOf, positionsRefusal } from '../../dataset/positions-availability.js';
+import { setControlAvailability } from '../../utils/control-availability.js';
 import { getActions } from '../../actions/index.js';
 import { ActionRefused } from '../../actions/dispatcher.js';
 import { resolveViewName, viewLabelOf, viewNameOf, withViewLabel } from '../../actions/targets/views.js';
@@ -55,6 +56,26 @@ function asRefusal(error) {
 
 function noEmbeddingOfDimension(dimension) {
   return `No ${dimension}D embedding is on. Turn one on in ${placePath(PLACES.session, PLACES.dataMapping)}.`;
+}
+
+/**
+ * Why a dimension key or step cannot switch, as a refusal: no dataset is
+ * open, or no embedding is on at all (the data mapping enables none, so the
+ * live view shows none), both by the positions rule
+ * (`app/dataset/positions-availability.js`) and `unavailable`; or none of that
+ * dimension is on, which the data mapping changes.
+ *
+ * @param {{pointCount: number}} state
+ * @param {readonly {dimension: number}[]} representations - The enabled ones
+ * @param {number} dimension
+ * @returns {ActionRefused}
+ */
+function cannotSwitchTo(state, representations, dimension) {
+  const positions = positionsOf({ cells: state.pointCount > 0, layout: representations.length > 0 });
+  const unavailable = positionsRefusal(positions, 'switch dimensions');
+  return unavailable === null
+    ? new ActionRefused(noEmbeddingOfDimension(dimension))
+    : new ActionRefused(unavailable, { code: 'unavailable' });
 }
 
 /**
@@ -189,7 +210,7 @@ export function initRepresentationControls({ state, viewer, dom, callbacks }) {
     if (destroyed || busy) return null;
     busy = true;
     render();
-    const notifications = getNotificationCenter();
+    const notifications = notices;
     try {
       const [type, params] = build();
       const { outcome } = await getActions().dispatch(type, params);
@@ -226,7 +247,7 @@ export function initRepresentationControls({ state, viewer, dom, callbacks }) {
     if (destroyed) return;
     const representations = state.getEnabledRepresentations();
     if (!representations.some(item => item.dimension === dimension)) {
-      getNotificationCenter().info(noEmbeddingOfDimension(dimension), {
+      notices.info(cannotSwitchTo(state, representations, dimension).message, {
         category: 'dimension', duration: CYCLE_NOTICE_MS,
       });
       return;
@@ -242,7 +263,7 @@ export function initRepresentationControls({ state, viewer, dom, callbacks }) {
       { view: viewNameOf(viewer, state.getActiveViewId()), dimension },
     ]);
     if (outcome === null || destroyed) return;
-    const notifications = getNotificationCenter();
+    const notifications = notices;
     const text = `${dimension}D · ${outcome.embedding}` +
       (outcome.count > 1 ? ` (${outcome.position} of ${outcome.count})` : '');
     if (cycleNoticeId !== null && notifications.hasNotification(cycleNoticeId)) {
@@ -278,8 +299,9 @@ export function initRepresentationControls({ state, viewer, dom, callbacks }) {
     actions.provide('view.embedding.default', async ({ view, dimension }, { signal }) => {
       requireOpen();
       const viewId = resolveViewName(viewer, view);
-      if (!state.getEnabledRepresentations().some(item => item.dimension === dimension)) {
-        throw new ActionRefused(noEmbeddingOfDimension(dimension));
+      const representations = state.getEnabledRepresentations();
+      if (!representations.some(item => item.dimension === dimension)) {
+        throw cannotSwitchTo(state, representations, dimension);
       }
       throwIfAborted(signal);
       let layoutKey;
@@ -293,8 +315,9 @@ export function initRepresentationControls({ state, viewer, dom, callbacks }) {
     actions.provide('view.embedding.cycle', async ({ view, dimension }, { signal }) => {
       requireOpen();
       const viewId = resolveViewName(viewer, view);
-      if (!state.getEnabledRepresentations().some(item => item.dimension === dimension)) {
-        throw new ActionRefused(noEmbeddingOfDimension(dimension));
+      const representations = state.getEnabledRepresentations();
+      if (!representations.some(item => item.dimension === dimension)) {
+        throw cannotSwitchTo(state, representations, dimension);
       }
       throwIfAborted(signal);
       let result;

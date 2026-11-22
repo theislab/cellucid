@@ -71,7 +71,9 @@ test('a saved state is written by one tab: another is told it is open there, and
   expect(await b.evaluate(async () => (await navigator.locks.query()).held.map(lock => lock.name))).toContain(`cellucid-history/${id}`);
   const offer = await b.evaluate(async () => {
     const shown = [];
-    await window.kit.instance.offerContinue({ notifications: { show: notice => { shown.push(notice); return 'n'; } }, onContinue: () => {} });
+    // The offer is withdrawn when a history loads here (`dismiss`).
+    const notifications = { show: notice => { shown.push(notice); return 'n'; }, dismiss: () => true };
+    await window.kit.instance.offerContinue({ notifications, onContinue: () => {} });
     return { message: shown[0].message, action: shown[0].action.label };
   });
   expect(offer.message).toMatch(/open in another tab/);

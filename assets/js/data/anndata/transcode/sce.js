@@ -8,7 +8,7 @@
  * | SingleCellExperiment | AnnData |
  * | --- | --- |
  * | `colnames` / `colData` | `obs` index / `obs` columns (`Rle` columns expanded) |
- * | `int_colData$reducedDims` | `obsm['X_<name>']`, the name's case kept |
+ * | `int_colData$reducedDims` | `obsm`: scater's `PCA`, `UMAP`, `TSNE` as `X_pca`, `X_umap`, `X_tsne`; any other `<name>` as `X_<name>` |
  * | `int_colData$sizeFactor` (or `colData$sizeFactor`) | `obs['size_factor']` |
  * | `assays`: `logcounts`, else `counts`, else the first | `X`; the others `layers` |
  * | row names, `rowData` (`rowRanges` mcols for ranged objects) | `var` |
@@ -18,6 +18,12 @@
  *
  * Assays backed by files outside the `.rds` (HDF5Array, DelayedArray) are
  * refused with the R line that brings them in.
+ *
+ * A reducedDim's key follows one table (`SCATER_REDUCED_DIMS`), which
+ * cellucid-r reads both ways as the shared `reduced-dim-names.json`: its
+ * `cellucid_prepare(data = )` and `cellucid_view()` read an object's
+ * reducedDims by it, and its session apply writes `X_pca` as `PCA`, so an
+ * object written and read again shows the session's keys.
  *
  * @module data/anndata/transcode/sce
  */
@@ -38,7 +44,26 @@ import {
 import { cellsByFeatures, describeMatrix } from './r-matrices.js';
 import { RObjectRefusal } from './refusals.js';
 import { formatCountOf } from '../../../utils/format-units.js';
-import { allocateTypedArray, copyTypedArray } from '../../sparse-column-index.js';
+import { allocateTypedArray, copyTypedArray } from '../../../utils/large-arrays.js';
+
+/**
+ * The reducedDim name scater gives each obsm key it names its own way
+ * (`runPCA()`, `runUMAP()`, `runTSNE()`); every other reducedDim `<name>`
+ * is `X_<name>`, its case kept.
+ */
+const SCATER_REDUCED_DIMS = Object.freeze({ X_pca: 'PCA', X_tsne: 'TSNE', X_umap: 'UMAP' });
+
+const SCATER_KEYS = new Map(Object.entries(SCATER_REDUCED_DIMS).map(([key, name]) => [name, key]));
+
+/** The obsm key a reducedDim is read as: scanpy's for scater's names, else `X_<name>`. */
+function reducedDimKey(name) {
+  return SCATER_KEYS.get(name) ?? `X_${name}`;
+}
+
+/** `SCATER_REDUCED_DIMS` as the exact bytes of the shared `reduced-dim-names.json`. */
+export function reducedDimNamesJson() {
+  return `${JSON.stringify({ schema: 1, names: SCATER_REDUCED_DIMS }, null, 2)}\n`;
+}
 
 /** Whether a parsed object is a SummarizedExperiment (or a class extending it). */
 export function isSummarizedExperiment(node) {
@@ -190,13 +215,22 @@ export async function sceModel(root, context) {
 
   const obsm = [];
   const reduced = await dataFrameOf(internalItem('reducedDims'), context);
+  // Two reducedDims read as one key (scater's `UMAP` beside a `umap`): the
+  // first in the object's order is read, as cellucid-r reads it.
+  const readAs = new Map();
   for (const { name, node } of reduced?.columns ?? []) {
     const matrix = describeMatrix(node);
     if (matrix.kind !== 'dense' || matrix.nrow !== nCells || matrix.ncol === 0) {
       notes.push(`reducedDims$${name} is not a ${nCells}-row numeric matrix and was not read.`);
       continue;
     }
-    obsm.push({ name: `X_${name}`, rows: nCells, columns: matrix.ncol, node: matrix.values });
+    const key = reducedDimKey(name);
+    if (readAs.has(key)) {
+      notes.push(`reducedDims$${name} is read as obsm['${key}'], as reducedDims$${readAs.get(key)} is, and was not read.`);
+      continue;
+    }
+    readAs.set(key, name);
+    obsm.push({ name: key, rows: nCells, columns: matrix.ncol, node: matrix.values });
   }
 
   const obsp = [];

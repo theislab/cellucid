@@ -21,23 +21,23 @@
  */
 
 import { ActionRefused } from '../actions/dispatcher.js';
-import { buildOverlayFidelityWarnings, readShownVectorFieldId } from '../ui/modules/figure-export/utils/overlay-fidelity.js';
-import { buildRenderModeFidelityWarnings } from '../ui/modules/figure-export/utils/render-mode.js';
+import { buildOverlayFidelityWarnings, readShownVectorFieldId } from '../exports/figure/overlay-fidelity.js';
+import { buildRenderModeFidelityWarnings } from '../exports/figure/render-mode.js';
 import {
   buildViewerBackgroundFidelityWarnings,
   readActiveReferenceGridAppearance,
-} from '../ui/modules/figure-export/utils/viewer-background.js';
+} from '../exports/figure/viewer-background.js';
 import { kindWord } from '../actions/targets/fields.js';
 import { formatCountOf, formatPercent } from '../../utils/format-units.js';
 import { openViewIds, resolveViewName, viewLabelOf, viewNameOf } from '../actions/targets/views.js';
 import { runAfterNextFrame } from '../../rendering/frame-phases.js';
 import { prefersReducedMotion } from '../../utils/reduced-motion.js';
-import { readShownCaption } from '../ui/modules/cinematic-camera/captions.js';
-import { pngSidesOf } from '../ui/modules/figure-export/utils/png-metadata.js';
-import { devicePxOf, figureSizeText, formatMm, mmOfFigurePx } from '../ui/modules/figure-export/utils/figure-size.js';
-import { applyColorblindSimulationToImageData } from '../ui/modules/figure-export/utils/colorblindness.js';
+import { pngSidesOf } from '../exports/figure/png-metadata.js';
+import { devicePxOf, figureSizeText, formatMm, mmOfFigurePx } from '../exports/figure/figure-size.js';
+import { applyColorblindSimulationToImageData } from '../exports/figure/colorblindness.js';
 import { base64OfBytes } from '../../utils/byte-text.js';
-import { NO_DATASET_OPEN } from '../ui/no-dataset.js';
+import { NO_DATASET_OPEN } from '../../words/no-dataset.js';
+import { positionsOf, positionsRefusal } from '../dataset/positions-availability.js';
 
 /** The title a person reads on a view's chip: the live view's label or a kept view's. */
 function viewTitleOf(viewer, viewId) {
@@ -72,9 +72,18 @@ function drawCaption(context, caption, width, height) {
 const PICTURE_DPI = 96;
 
 /**
- * @param {{state: object, viewer: object, documentRef: Document, getFigureExport: () => ({renderFigure: Function}|null)}} owners
+ * @param {{
+ *   state: object,
+ *   viewer: object,
+ *   documentRef: Document,
+ *   getFigureExport: () => ({renderFigure: Function}|null),
+ *   shownCaption: () => (string|null),
+ * }} owners - `shownCaption`: the camera path's caption on screen now, or
+ *   null; the camera path's interface draws it and says what it shows, so a
+ *   read below the interface never reaches into its overlay.
  */
-export function createViewReads({ state, viewer, documentRef, getFigureExport }) {
+export function createViewReads({ state, viewer, documentRef, getFigureExport, shownCaption }) {
+  if (typeof shownCaption !== 'function') throw new TypeError('The view reads need the caption on screen (shownCaption).');
   function sourceOfActiveField(viewId) {
     if (viewId === state.getActiveViewId()) return state.activeFieldSource ?? null;
     return state.viewContexts?.get(String(viewId))?.activeFieldSource ?? null;
@@ -181,7 +190,7 @@ export function createViewReads({ state, viewer, documentRef, getFigureExport })
     out.height = Math.max(1, Math.round(sh * fit));
     const context = out.getContext('2d');
     context.drawImage(canvas, sx, sy, sw, sh, 0, 0, out.width, out.height);
-    const caption = readShownCaption(documentRef);
+    const caption = shownCaption();
     if (caption !== null) drawCaption(context, caption, out.width, out.height);
     const blob = await new Promise((resolve, reject) => out.toBlob(
       value => (value === null ? reject(new Error('The screen picture could not be encoded as PNG.')) : resolve(value)),
@@ -226,7 +235,7 @@ export function createViewReads({ state, viewer, documentRef, getFigureExport })
 
   /** A camera path's caption on screen now, which a figure leaves out. */
   function captionNotes() {
-    const caption = readShownCaption(documentRef);
+    const caption = shownCaption();
     return caption === null ? [] : [`The camera path is playing with the caption "${caption}" on screen; a figure leaves captions out (source "screen" shows it).`];
   }
 
@@ -282,7 +291,9 @@ export function createViewReads({ state, viewer, documentRef, getFigureExport })
   }
 
   async function picture({ view, source = 'figure', width, height, legend }, { signal }) {
-    if (!(state.pointCount > 0)) throw new ActionRefused(NO_DATASET_OPEN, { code: 'unavailable' });
+    // No cells, or no view places them: there is nothing to draw.
+    const refusal = positionsRefusal(positionsOf({ cells: state.pointCount > 0, layout: viewer.hasLayout('live') }), 'take a picture');
+    if (refusal !== null) throw new ActionRefused(refusal, { code: 'unavailable' });
     if (source === 'export') return exportPicture(view, width, height, signal);
     if (source === 'screen') {
       const viewId = view === undefined ? state.getActiveViewId() : resolveViewName(viewer, view);

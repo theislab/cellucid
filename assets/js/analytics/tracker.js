@@ -15,7 +15,6 @@
  */
 
 import {
-  FEATURES,
   SOURCE_TYPES,
   countBucket,
   describeError,
@@ -26,11 +25,19 @@ import {
   validateEvent,
   validateUserProperties,
 } from './schema.js';
+import {
+  ANNOTATION_ACTIONS,
+  CHANGE_CONTROLS,
+  CLICK_CONTROLS,
+  DECLARED_CHANGE_CONTROLS,
+  DECLARED_CONTROLS,
+} from './controls.js';
 import { DATA_CONFIG } from '../data/sample-catalog-config.js';
 import {
   SOFTWARE_RASTERIZER_MARKERS,
-} from '../app/ui/modules/benchmark/renderer-identity.js';
+} from '../rendering/renderer-identity.js';
 import { detectSmokeSupport } from '../rendering/smoke-cloud/smoke-capabilities.js';
+import { mediaMatches } from '../utils/media-query.js';
 
 const SAMPLE_CATALOG_META_SELECTOR = 'meta[name="cellucid-sample-catalog"]';
 
@@ -109,9 +116,7 @@ function isCount(value) {
 // --------------------------------------------------------------------------
 
 function inputClass() {
-  const media = query => (
-    typeof window.matchMedia === 'function' && window.matchMedia(query).matches
-  );
+  const media = query => typeof window.matchMedia === 'function' && mediaMatches(window, query);
   const fine = media('(any-pointer: fine)');
   const coarse = media('(any-pointer: coarse)');
   if (fine && coarse) return 'hybrid';
@@ -167,103 +172,8 @@ function readPublicSampleCatalog() {
 }
 
 // --------------------------------------------------------------------------
-// Feature adoption
+// Feature adoption: the controls counted are `controls.js`'s.
 // --------------------------------------------------------------------------
-
-/**
- * Developer-declared controls, by element id, mapped to `[feature, variant]`.
- * A control is identified only by an id or attribute a developer wrote; its
- * label, value or text is never read, because those carry dataset content.
- */
-const CLICK_CONTROLS = Object.freeze({
-  'history-share-save': ['session_save'],
-  'load-state-btn': ['session_load'],
-  'figure-export-btn': ['figure_export'],
-  'add-highlight-page': ['highlight_page', 'add'],
-  'select-bar-confirm': ['highlight_selection'],
-  'split-keep-view-btn': ['multiview', 'keep_view'],
-  'cinematic-save-btn': ['camera_path'],
-  'benchmark-run': ['benchmark'],
-  'highlight-mode-lasso': ['highlight_tool', 'lasso'],
-  'highlight-mode-proximity': ['highlight_tool', 'proximity'],
-  'highlight-mode-knn': ['highlight_tool', 'knn'],
-  'highlight-mode-annotation': ['highlight_tool', 'annotation'],
-  'analysis-header-simple': ['analysis', 'simple'],
-  'analysis-header-detailed': ['analysis', 'detailed'],
-  'analysis-header-correlation': ['analysis', 'correlation'],
-  'analysis-header-differential': ['analysis', 'differential'],
-  'analysis-header-signature': ['analysis', 'signature'],
-  'analysis-header-genesPanel': ['analysis', 'genes_panel'],
-  'analysis-header-dotplot': ['analysis', 'dotplot'],
-  'analysis-header-composition': ['analysis', 'composition'],
-  'gene-expression-dropdown': ['color_by_gene'],
-});
-
-/** `data-analytics-id` values declared on generated controls. */
-const DECLARED_CONTROLS = Object.freeze({
-  'data-mapping:default': ['data_mapping', 'default'],
-  'data-mapping:add-columns': ['data_mapping', 'embedding_columns'],
-  'legend:toggle-category': ['filter', 'category'],
-  'legend:highlight-category': ['legend_highlight'],
-  'highlight:delete-page': ['highlight_page', 'delete'],
-});
-
-/** `data-community-annotation-action` values. */
-const ANNOTATION_ACTIONS = Object.freeze({
-  'github-connection': ['community_annotation', 'github_connection'],
-});
-
-/**
- * Controls counted on `change`. A select's variant comes from its option
- * value only where those values are a fixed developer vocabulary; field
- * selects carry dataset field names and are never read.
- */
-const CHANGE_CONTROLS = Object.freeze({
-  'categorical-field': () => ['color_by_category'],
-  'continuous-field': () => ['color_by_continuous'],
-  'outlier-filter': () => ['filter', 'outlier'],
-  'toggle-connectivity': el => (el.checked ? ['connectivity'] : null),
-  'velocity-overlay-enabled': el => (el.checked ? ['vector_field'] : null),
-  'render-mode': el => {
-    if (el.value === 'points') return ['render_mode', 'points'];
-    if (el.value !== 'smoke') return null;
-    return ['render_mode', smokeSupported === false ? 'smoke_unsupported' : 'smoke'];
-  },
-  'view-layout-mode': el => (
-    el.value === 'grid' || el.value === 'single'
-      ? ['multiview', `layout_${el.value}`]
-      : null
-  ),
-  'navigation-mode': el => (
-    FEATURES.navigation_mode.includes(el.value)
-      ? ['navigation_mode', el.value]
-      : null
-  ),
-  // The representation picker: which dimension a view was switched to (its
-  // option group); the option value is a dataset key and is never read.
-  'view-representation-select': el => {
-    const dimension = el.selectedOptions?.[0]?.parentElement?.label?.[0];
-    return FEATURES.dimension.includes(dimension) ? ['dimension', dimension] : null;
-  },
-});
-
-/**
- * `data-analytics-id` values declared on generated selects, counted on
- * `change` (their option values are dataset keys and are never read).
- */
-const DECLARED_CHANGE_CONTROLS = Object.freeze({
-  'data-mapping:embedding': ['data_mapping', 'embedding'],
-  'data-mapping:embedding-columns': ['data_mapping', 'embedding_columns'],
-  'data-mapping:knn': ['data_mapping', 'knn'],
-  'data-mapping:gene-names': ['data_mapping', 'gene_names'],
-  'data-mapping:modality': ['data_mapping', 'modality'],
-  'data-mapping:expression': ['data_mapping', 'expression'],
-  'data-mapping:log1p': ['data_mapping', 'log1p'],
-  'data-mapping:highly-variable': ['data_mapping', 'highly_variable'],
-  'data-mapping:latent': ['data_mapping', 'latent'],
-  'data-mapping:vector-fields': ['data_mapping', 'vector_fields'],
-});
-
 
 const MAX_ANCESTOR_DEPTH = 8;
 
@@ -315,7 +225,7 @@ function attachFeatureListeners() {
       return;
     }
     if (!target?.id || !Object.hasOwn(CHANGE_CONTROLS, target.id)) return;
-    recordFeature(CHANGE_CONTROLS[target.id](target));
+    recordFeature(CHANGE_CONTROLS[target.id](target, { smokeSupported }));
   }, { capture: true, passive: true });
 }
 

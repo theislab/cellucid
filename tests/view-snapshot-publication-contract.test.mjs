@@ -11,6 +11,7 @@ import {
   retireSnapshotView,
 } from '../assets/js/app/view-snapshot-publication.js';
 import { createViewsDomain } from '../assets/js/app/state/domains/views.js';
+import { assertSnapshotConfig } from '../assets/js/rendering/viewer/viewer-contracts.js';
 import { createCameraDomain } from '../assets/js/app/state/domains/camera.js';
 
 // Layouts are embedding ids, every one enabled, none named by an obsm array
@@ -714,6 +715,9 @@ test('a views restore publishes every kept view in every owner', async t => {
   assert.equal(state.activeViewId, 'snap_1');
   assert.equal(publishedConfigs.length, 1);
   assert.equal(publishedConfigs[0].dimensionLevel, 2);
+  // The kept view the restore builds is one the viewer's own contract takes
+  // (`keptViewConfigOf`, which Keep view builds too).
+  assert.equal(assertSnapshotConfig(publishedConfigs[0], state.pointCount).label, 'All cells');
   assert.deepEqual(
     Array.from(state.viewContexts.get('snap_1').colorsArray),
     [21, 22, 23, 255, 31, 32, 33, 255],

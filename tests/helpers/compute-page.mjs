@@ -1,27 +1,33 @@
 /**
  * Compute on a page without a browser, for the contract tests of the run,
- * the queue and the price (`tests/compute-run-contract.test.mjs`): the
- * computed page of `computed-page.mjs` (a dataset with a latent space open
- * in a reader of its own over a storage on disk, a real `DataState` and the
- * page's computed data), the page's worker pool on real threads
+ * the queue and the price (`tests/compute-run-contract.test.mjs`,
+ * `compute-run-paths-contract`) and of a computation's steps in the
+ * history (`compute-history-contract`): the computed page of
+ * `computed-page.mjs` (a dataset with a latent space open in a reader of
+ * its own over a storage on disk, a real `DataState` and the page's
+ * computed data), the page's worker pool on real threads
  * (`node-pool-workers.mjs`), a real dispatcher with the `compute.*`
  * definitions and Compute installed on it (`app/compute/actions.js`), and
  * a real history that records its steps. The kernels are the product's;
- * nothing of a run is faked.
+ * nothing of a run is faked. With what the files read of it: the steps
+ * recorded, the queue's events, the results this browser keeps and a
+ * result's elements. Counts to plant are `compute-counts.mjs`'s.
  */
 import { computeActions } from '../../assets/js/app/actions/definitions/compute.js';
 import { installCompute } from '../../assets/js/app/compute/actions.js';
 import { CancellableJob } from '../../assets/js/app/jobs/cancellable-job.js';
 import { forgetMeasured } from '../../assets/js/app/compute/price.js';
+import { indexOf } from '../../assets/js/app/compute/computed-value.js';
 import { createComputedDomain } from '../../assets/js/app/state/domains/computed.js';
 import { forgetGangWorkers } from '../../assets/js/app/worker-pool/frame-watch.js';
 import { forgetKernelNs } from '../../assets/js/app/worker-pool/kernel-run.js';
 import { getWorkerPool } from '../../assets/js/app/worker-pool/worker-pool.js';
 import { createCellIdentity } from '../../assets/js/data/cell-identity.js';
+import { keptCatalog } from '../../assets/js/data/kept/catalog.js';
 import { resetMemoryModel } from '../../assets/js/data/memory-budget.js';
 import { holdMachine } from '../../assets/js/utils/machine.js';
 import { makePage } from '../history-fake-page.mjs';
-import { array, categorical, dense, mapping, minimalAnnData, sparse } from './anndata-store.mjs';
+import { annData, array, categorical, dense, group, mapping, minimalAnnData, sparse, stringFrame } from './anndata-store.mjs';
 import { openComputedPage } from './computed-page.mjs';
 import { pickedFolder } from './mounted-twins.mjs';
 import { installPoolWorkers } from './node-pool-workers.mjs';
@@ -71,15 +77,26 @@ export function plantedLatent({ n = 480, broken = 0 } = {}) {
  * stores a neighbor graph (`connectivities`, each cell joined to the two
  * before and after it in its group) with its scanpy record; `labels`: it
  * also stores a column `leiden`; `broken`: that many of its first latent
- * rows hold a value that is not finite.
+ * rows hold a value that is not finite; `X` (with its `genes`): the
+ * expression matrix it stores, else one of zeros over two genes; `layers`:
+ * the matrices it stores beside it, by name; `uns`: entries of its `uns`
+ * (beside a graph's record); `vars`:
+ * columns of its genes (`var`); `latent: false`: it stores no latent space
+ * (its embedding alone), and a key: it stores the planted latent space under
+ * that key instead; `adt` (a count of cells): a MuData of two
+ * modalities, `adt` (counts of three proteins, `PROTEINS`, on that many of
+ * the cells, spread over them: `adtMeasured`), the one it opens with (the
+ * first, neither named for gene expression), and `hto` (the expression
+ * matrix, on every cell), the cells' own columns and arrays at its root.
  *
  * @returns {{files: Map<string, File>, rootName: string}} A folder a person picked
  */
-export function plantedDataset({ n = 480, graph = false, labels = false, broken = 0 } = {}) {
+export function plantedDataset({ n = 480, graph = false, labels = false, broken = 0, X = undefined, genes = ['gene-a', 'gene-b'], layers = {}, uns = {}, vars = {}, latent: stored = true, adt = null } = {}) {
   const latent = plantedLatent({ n, broken });
   const obs = { cell_type: categorical(Int8Array.from({ length: n }, (_, cell) => groupOf(cell)), [...GROUPS]) };
   if (labels) obs.leiden = categorical(Int8Array.from({ length: n }, (_, cell) => cell % 2), ['0', '1']);
-  const extra = {};
+  const extra = Object.keys(layers).length === 0 ? {} : { layers: mapping(layers) };
+  const unsEntries = { ...uns };
   if (graph) {
     // Within a group the cells are every fourth one: each is joined to the two before and after it there.
     const indptr = new Int32Array(n + 1);
@@ -91,48 +108,86 @@ export function plantedDataset({ n = 480, graph = false, labels = false, broken 
     }
     extra.obsp = mapping({ connectivities: sparse({ indptr, indices: Int32Array.from(indices), data: new Float32Array(indices.length).fill(1), shape: [n, n] }) });
     const text = value => array([value], { dtype: '|O', shape: [], attrs: { 'encoding-type': 'string', 'encoding-version': '0.2.0' } });
-    extra.uns = mapping({ neighbors: mapping({ connectivities_key: text('connectivities'), params: mapping({ use_rep: text(LATENT.key), method: text('umap') }) }) });
+    unsEntries.neighbors = mapping({ connectivities_key: text('connectivities'), params: mapping({ use_rep: text(LATENT.key), method: text('umap') }) });
   }
-  const tree = minimalAnnData({
-    nObs: n, genes: ['gene-a', 'gene-b'], obs,
-    obsm: mapping({
-      X_umap_2d: dense(Float32Array.from({ length: n * 2 }, (_, at) => latent[(at >> 1) * LATENT.width + (at & 1)]), [n, 2]),
-      [LATENT.key]: dense(latent, [n, LATENT.width]),
-    }),
-    extra,
+  if (Object.keys(unsEntries).length > 0) extra.uns = mapping(unsEntries);
+  const obsm = mapping({
+    X_umap_2d: dense(Float32Array.from({ length: n * 2 }, (_, at) => latent[(at >> 1) * LATENT.width + (at & 1)]), [n, 2]),
+    ...(stored === false ? {} : { [stored === true ? LATENT.key : stored]: dense(latent, [n, LATENT.width]) }),
   });
-  return pickedFolder(tree, 'planted.zarr');
+  const tree = minimalAnnData({
+    nObs: n, genes, X, obs, obsm,
+    extra: { ...extra, ...(Object.keys(vars).length === 0 ? {} : { var: stringFrame(genes, vars) }) },
+  });
+  if (adt === null) return pickedFolder(tree, 'planted.zarr');
+  // A MuData store: the cells' own columns and arrays at the root, each modality its matrix and genes.
+  const measured = adtMeasured(n, adt);
+  const rows = new Uint32Array(n);
+  measured.forEach((cell, row) => { rows[cell] = row + 1; });
+  const cellNames = cells => Array.from(cells, cell => `cell-${cell}`);
+  const proteins = dense(Float32Array.from({ length: adt * PROTEINS.length }, (_, at) => (at * 5) % 7), [adt, PROTEINS.length]);
+  const muData = group({
+    obs: tree.children.obs,
+    obsm,
+    ...extra,
+    obsmap: group({ adt: array(rows, { dtype: '<u4' }), hto: array(Uint32Array.from({ length: n }, (_, cell) => cell + 1), { dtype: '<u4' }) }),
+    mod: group({
+      adt: annData({ X: proteins, obs: stringFrame(cellNames(measured)), var: stringFrame([...PROTEINS]) }),
+      hto: annData({ X: tree.children.X, obs: stringFrame(cellNames(Array.from({ length: n }, (_, cell) => cell))), var: tree.children.var }),
+    }, { 'mod-order': ['adt', 'hto'] }),
+  }, { 'encoding-type': 'MuData', 'encoding-version': '0.1.0', axis: 0 });
+  return pickedFolder(muData, 'planted.zarr');
+}
+
+/** The proteins the `adt` modality of a two-modality fixture measures (`plantedDataset`'s `adt`). */
+export const PROTEINS = Object.freeze(['CD3', 'CD4', 'CD8']);
+
+/**
+ * The cells the `adt` modality of a two-modality fixture of `n` cells measures, `count` of them spread over the cells
+ * (a cell is measured where the running share `count / n` passes a whole number): ascending original positions.
+ *
+ * @param {number} n
+ * @param {number} count
+ * @returns {Uint32Array}
+ */
+export function adtMeasured(n, count) {
+  return Uint32Array.from({ length: n }, (_, cell) => cell).filter(cell => Math.floor(((cell + 1) * count) / n) > Math.floor((cell * count) / n));
 }
 
 /**
  * @param {import('node:test').TestContext} t
- * @param {{isolated?: boolean, extra?: object[], provide?: Function, dataset?: object, pool?: object, owners?: object}} [options] - `isolated`: whether
+ * @param {{isolated?: boolean, extra?: object[], provide?: Function, dataset?: object, source?: object|null, pool?: object, owners?: object}} [options] - `isolated`: whether
  *   the page shares memory with its workers (the first transport) or hands buffers over (the second); `dataset`:
- *   the fixture's options (`plantedDataset`); `pool`: the history's value pool (one that keeps arrays in storage);
+ *   the fixture's options (`plantedDataset`); `source`: the folder opened in its place (a fixture's files, one of
+ *   them changed); `pool`: the history's value pool (one that keeps arrays in storage);
  *   `owners`: what the owner of a toy domain says beyond capture and restore (`history-fake-page.mjs`)
  * @returns {Promise<Object>} The computed page, with `dispatcher`, `history`, `compute`, `act` (an action's
  *   outcome), `step` (the step it made), `fake` (the fake page the history's other domains are held by,
  *   `history-fake-page.mjs`: what a toy action of a test changes) and `offers` (what each finished run's
  *   notification offered: `{message, label, run}`)
  */
-export async function openComputePage(t, { isolated = true, extra = [], provide = () => {}, dataset = {}, pool = undefined, owners = {} } = {}) {
+export async function openComputePage(t, { isolated = true, extra = [], provide = () => {}, dataset = {}, source = null, pool = undefined, owners = {} } = {}) {
   installPoolWorkers(t);
   const before = Object.getOwnPropertyDescriptor(globalThis, 'crossOriginIsolated');
   Object.defineProperty(globalThis, 'crossOriginIsolated', { configurable: true, value: isolated });
-  holdMachine({ cores: 5, gangWorkers: null });
+  // Three cores: the pool's two workers make every gang one of several members, and a page starts no more threads
+  // than that. Each thread loads every module of the pool worker, which is most of what a page costs a test.
+  holdMachine({ cores: 3, gangWorkers: null });
   forgetKernelNs();
   forgetGangWorkers();
   forgetMeasured();
   resetMemoryModel();
-  const page = await openComputedPage(t, { source: plantedDataset(dataset) });
+  const page = await openComputedPage(t, { source: source ?? plantedDataset(dataset) });
   page.state.setCellIdentity(createCellIdentity({ nObs: page.n }));
-  // The data mapping's own stage of a neighbor graph reads it through the loaders of a published dataset, which
-  // this page has none of: a change of the graph is taken as it is (and a mapped graph bound again reads nothing),
-  // every other group through the state's own path.
+  // The data mapping's own stages of a neighbor graph, of the highly variable genes and of the values' log1p read
+  // them through the loaders of a published dataset, which this page has none of: a change of any is taken as it is
+  // (and a mapped graph bound again reads nothing), every other group through the state's own path.
   page.state.rebindMappedArrays = async () => {};
   const applyMapping = page.state.applyDataMapping.bind(page.state);
   page.state.applyDataMapping = async (next, how) => {
-    if (next.knn !== page.state.dataMapping.knn) page.state.dataMapping = Object.freeze({ ...page.state.dataMapping, knn: next.knn });
+    for (const group of ['knn', 'highlyVariable', 'log1p']) {
+      if (JSON.stringify(next[group]) !== JSON.stringify(page.state.dataMapping[group])) page.state.dataMapping = Object.freeze({ ...page.state.dataMapping, [group]: next[group] });
+    }
     if (JSON.stringify(next) !== JSON.stringify(page.state.dataMapping)) await applyMapping(next, how);
   };
   const viewer = { getSnapshotViews: () => [], getLiveViewHidden: () => false, getViewLayout: () => ({ mode: 'grid', activeId: 'live', liveViewHidden: false }), isSelectionGestureActive: () => false };
@@ -149,10 +204,13 @@ export async function openComputePage(t, { isolated = true, extra = [], provide 
         actions: dispatcher, state: page.state, viewer, computed: page.computed,
         getAdapter: () => page.adapter, getHistory: () => history, datasetKey: () => DATASET_KEY,
         // A page without a document shows no notification: the job is the product's, told to show none. What a
-        // finished run's notification offers (a result that was not shown: Show) is kept for a test to press.
+        // finished run's notification offers (a result that was not shown: Show) is kept for a test to press, and
+        // answered with its card's id, as the cards answer.
         makeJob: options => new CancellableJob({
           ...options, notifyAfterMs: Infinity, failureNotice: false,
-          notifications: { success: (message, { action }) => { offers.push({ message, label: action.label, run: action.run }); } },
+          notifications: {
+            success: (message, { action }) => `offer-${offers.push({ message, label: action.label, run: action.run })}`,
+          },
         }),
       });
       provide(dispatcher, page);
@@ -169,3 +227,30 @@ export async function openComputePage(t, { isolated = true, extra = [], provide 
   });
   return { ...page, fake: made.page, dispatcher: made.dispatcher, history, compute, offers, viewer, act: made.act, step: made.step };
 }
+
+/** The steps of the history in use, oldest first, each as `[label, group's title or null]`. */
+export function stepsOf(history) {
+  const tracker = history.snapshot().trackers.find(each => each.id === history.snapshot().activeTracker) ?? history.snapshot().trackers[0];
+  const groups = new Map(tracker.groups.map(group => [group.id, group.name]));
+  return tracker.steps.filter(step => step.parent !== null).map(step => [step.label, groups.get(step.group) ?? null]);
+}
+
+/** The queue's events as short words, one a change of what a run is doing. */
+export function heard(compute) {
+  const events = [];
+  compute.queue.subscribe(event => {
+    const words = [event.kind, event.run.method, event.run.kind, event.outcome ?? ''].filter(word => word !== '').join(' ');
+    // Progress is told many times a run; every other event once.
+    if (event.kind !== 'progress' || events[events.length - 1] !== words) events.push(words);
+  });
+  return events;
+}
+
+/** The computed results this browser keeps of the open dataset, by id. */
+export const keptIds = async page => (await keptCatalog(page.disk.environment).list()).filter(record => record.kind === 'computed').map(record => record.id).sort();
+
+/** One element of a mounted result, read whole from the computed store. */
+export const readElement = (page, id, slot, key) => page.adapter.computedRead(id, { slot, key });
+
+/** The id of the mounted result that wrote the element `name` (`slot/key`). */
+export const idOf = (page, name) => indexOf(page.computed.value()).byKey.get(name).result.id;

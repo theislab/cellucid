@@ -18,6 +18,7 @@ import {
   createGroupSummaryContext,
   summarizeGenesByGroup
 } from '../assets/js/app/analysis/operations/group-expression-summary.js';
+import { log2 } from '../assets/js/numerics/det-math.js';
 
 const MISSING = 255;
 // cell: [side, sample, value]; side 0 is in neither group.
@@ -86,7 +87,7 @@ test('the sample-level t matches limma on the per-sample means, from one pass of
     // Cells above 0: A 4 of 5 grouped, B 5 of 7.
     assert.ok(Math.abs(row.pctA - 80) < 1e-9);
     assert.ok(Math.abs(row.pctB - (500 / 7)) < 1e-9);
-    assert.ok(Math.abs(row.log2FoldChange - Math.log2((row.meanA + 0.01) / (row.meanB + 0.01))) < 1e-6);
+    assert.ok(Math.abs(row.log2FoldChange - log2((row.meanA + 0.01) / (row.meanB + 0.01))) < 1e-6);
   }
 });
 

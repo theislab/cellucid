@@ -35,6 +35,7 @@ import { computeCentroidsForDimension } from '../assets/js/app/registries/user-d
 import { getCategoryColor } from '../assets/js/data/palettes.js';
 import { loadsAsReader } from './helpers/dimension-loads.mjs';
 import { colorsOf, rgbListOf, visibleListOf, visibleOf } from './helpers/category-state.mjs';
+import { sceneOf } from './helpers/scene.mjs';
 
 const RED = [1, 0, 0];
 const GREEN = [0, 1, 0];
@@ -138,7 +139,7 @@ async function createScene() {
   state.setDimensionManager(manager);
   state.initVarData({ fields: [] });
   manager.setViewLayout('live', 'X_umap_2d');
-  state.initScene(manager.getResidentPositions('X_umap_2d'), { fields: [] });
+  state.initScene(sceneOf(state, manager.getResidentPositions('X_umap_2d')), { fields: [] });
   return { manager, state };
 }
 

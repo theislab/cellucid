@@ -50,7 +50,7 @@ import {
   rasterizePointsWebgl,
   webgl2RasterAvailable,
 } from './webgl-point-rasterizer.js';
-import { embedPngMetadata } from './png-metadata.js';
+import { embedPngMetadata } from '../../../../exports/figure/png-metadata.js';
 import { PieceReceiver } from '../../../../../utils/large-arrays.js';
 import { writeSvgPointMarkup } from '../renderers/svg-point-markup.js';
 import { toWire } from '../../../../../utils/error-wire.js';

@@ -24,6 +24,8 @@
  * is set. The spec fails once a Firefox no longer crashes, which is when
  * this guard goes.
  */
+import { addInitScriptOnce } from './init-scripts.mjs';
+
 export const FIREFOX_ARIA_REFLECTION_BUG = 'https://bugzilla.mozilla.org/show_bug.cgi?id=2090055';
 
 /** Contexts guarded already: the fixture meets a test's own context twice. */
@@ -33,7 +35,7 @@ const guarded = new WeakSet();
 export async function guardFirefoxAriaReflection(context, browserName) {
   if (browserName !== 'firefox' || guarded.has(context)) return;
   guarded.add(context);
-  await context.addInitScript(() => {
+  await addInitScriptOnce(context, '__cellucidAriaReflectionGuarded', () => {
     const native = Object.getOwnPropertyDescriptor(Element.prototype, 'ariaLabelledByElements');
     if (native === undefined) return;
     Object.defineProperty(Element.prototype, 'ariaLabelledByElements', {

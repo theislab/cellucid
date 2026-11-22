@@ -15,7 +15,8 @@
 // - Float32 arithmetic in one fixed order, never contracted (the build sets
 //   `-ffp-contract=off`): a squared distance is four lanes, lane l summing the
 //   dimensions t with t % 4 == l in order, then ((l0 + l1) + l2) + l3, then
-//   the dimensions past the last full four, in order. `neighbors-twin.js` is
+//   the dimensions past the last full four, in order. The tests' twin
+//   (`tests/helpers/neighbors-twin.mjs`) is
 //   the same arithmetic in JavaScript and must give the same bytes.
 // - Where an order is chosen, equal distances go to the smaller original
 //   position of the cell: `pi[j]` when the cells are permuted (`pi` given),

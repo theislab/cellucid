@@ -238,7 +238,10 @@ function previewHarness(modeCase) {
   ui._analysisInvalidationOwner = null;
   ui._isDestroyed = false;
   ui._isLoading = false;
-  ui._createOwnedPlotSlot = (host, candidateClassName) => ({
+  ui._notifications = { error() {}, success() {} };
+  ui._plotPanel = ui._createPlotPanel();
+  // The panel's slots draw a stand-in plot into their host.
+  ui._plotPanel._slot = (host, candidateClassName) => ({
     async render() {
       const candidate = new FakeElement('div');
       candidate.className = candidateClassName;

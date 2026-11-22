@@ -1,3 +1,5 @@
+// The inventory asks git what it tracks, and esbuild builds the bundles: child processes.
+import './helpers/process-of-its-own.mjs';
 import assert from 'node:assert/strict';
 import {
   mkdtemp,

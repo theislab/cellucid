@@ -31,6 +31,11 @@
 
 import { expect } from '@playwright/test';
 
+import { addInitScriptOnce } from './init-scripts.mjs';
+
+/** Where each window keeps the downloads its pages asked for: `{url, name, type}` each. */
+const ASKED = '__cellucidDownloadsAsked';
+
 /** Contexts watched already: the fixture meets a test's own context twice. */
 const watched = new WeakSet();
 /** Per context: `${type}\n${name}` → the name the browser saves it under. */
@@ -45,7 +50,10 @@ const savedNames = new WeakMap();
 export async function watchDownloadNames(context) {
   if (watched.has(context)) return;
   watched.add(context);
-  await context.addInitScript(() => {
+  // Once a window: a window kept for a second document would wrap the
+  // wrappers and record each download twice (`init-scripts.mjs`).
+  await addInitScriptOnce(context, ASKED, () => {
+    const asked = [];
     const types = new Map();
     const create = URL.createObjectURL;
     const revoke = URL.revokeObjectURL;
@@ -58,14 +66,14 @@ export async function watchDownloadNames(context) {
       types.delete(url);
       return revoke.call(this, url);
     };
-    window.__cellucidDownloadsAsked = [];
     const click = HTMLAnchorElement.prototype.click;
     HTMLAnchorElement.prototype.click = function clickRecordingDownload() {
       if (this.hasAttribute('download')) {
-        window.__cellucidDownloadsAsked.push({ url: this.href, name: this.download, type: types.get(this.href) ?? null });
+        asked.push({ url: this.href, name: this.download, type: types.get(this.href) ?? null });
       }
       return click.call(this);
     };
+    return asked;
   });
 }
 
@@ -77,11 +85,11 @@ export async function watchDownloadNames(context) {
  */
 export async function askedDownload(download) {
   const url = download.url();
-  const asked = await download.page().evaluate(address => {
-    const list = window.__cellucidDownloadsAsked ?? null;
+  const asked = await download.page().evaluate(([name, address]) => {
+    const list = window[name] ?? null;
     if (list === null) return null;
     return list.filter(entry => entry.url === address).at(-1) ?? { url: address, missing: true };
-  }, url);
+  }, [ASKED, url]);
   if (asked === null) throw new Error('This page is not watched for downloads (watchDownloadNames).');
   if (asked.missing) throw new Error(`The page asked for no download of ${url} through an <a download>.`);
   return { name: asked.name, type: asked.type };

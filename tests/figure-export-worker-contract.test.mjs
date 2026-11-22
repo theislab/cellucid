@@ -6,11 +6,10 @@
  * honors a requested depth sort at every point count.
  */
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 
 import { createFigureExportZip } from '../assets/js/app/ui/modules/figure-export/utils/zip-archive.js';
-import { embedPngMetadata } from '../assets/js/app/ui/modules/figure-export/utils/png-metadata.js';
+import { embedPngMetadata } from '../assets/js/app/exports/figure/png-metadata.js';
 import { forEachProjectedPoint } from '../assets/js/app/ui/modules/figure-export/utils/point-projector.js';
 import { sourceHasDrawnCells } from '../assets/js/app/ui/modules/figure-export/utils/coordinate-mapper.js';
 import { writeSvgPointMarkup } from '../assets/js/app/ui/modules/figure-export/renderers/svg-point-markup.js';
@@ -22,9 +21,9 @@ import {
 import { createInProcessFigureExportWorker } from './helpers/figure-export-worker-in-process.mjs';
 import { setFigureExportWorkerFactory } from '../assets/js/app/ui/modules/figure-export/utils/figure-export-worker-client.js';
 import { allocateInMemory, copyLargeArray, isMemoryBacked } from '../assets/js/utils/large-arrays.js';
+import { renderFigureToSvgBlob } from '../assets/js/app/ui/modules/figure-export/renderers/svg-renderer.js';
+import { gridPayload } from './helpers/figure-payloads.mjs';
 
-const figureExportRoot = new URL('../assets/js/app/ui/modules/figure-export/', import.meta.url);
-const source = path => readFile(new URL(path, figureExportRoot), 'utf8');
 
 const IDENTITY = Float32Array.from([
   1, 0, 0, 0,
@@ -53,60 +52,39 @@ function pseudoRandomBytes(length, seed) {
   return bytes;
 }
 
-test('the renderers run no per-cell pass and no encode on the page', async () => {
-  const [png, svg] = await Promise.all([
-    source('renderers/png-renderer.js'),
-    source('renderers/svg-renderer.js'),
-  ]);
-  for (const [name, text] of [['png-renderer', png], ['svg-renderer', svg]]) {
-    for (const module of [
-      'coordinate-mapper.js',
-      'point-projector.js',
-      'density-reducer.js',
-      'webgl-point-rasterizer.js',
-      'png-metadata.js',
-      'svg-point-markup.js',
-    ]) {
-      assert.doesNotMatch(text, new RegExp(`from '[^']*${module.replace('.', '\\.')}'`), `${name} imports ${module}`);
-    }
-    assert.doesNotMatch(text, /\.toBlob\(|\.toDataURL\(|parts\.join\(/, name);
-    assert.match(text, /openFigureExportWorkerSession\(\{ signal \}\)/, name);
-    assert.match(text, /\}\s*finally\s*\{[^}]*session\.close\(\);/, name);
-  }
-});
-
-test('the PNG figure is composed in one task, after every worker answer', async () => {
-  const png = await source('renderers/png-renderer.js');
-  const start = png.indexOf('// ── The composition: one synchronous run of canvas commands.');
-  const end = png.indexOf('const pixels = await pagePixelsInBands(canvas, signal);');
-  assert.ok(start > 0 && end > start);
-  // A composition split across tasks is flushed in pieces, and the browser
-  // rasterizes antialiased rules differently in pieces (measured:
-  // 36_decisions_figure_export.md).
-  assert.doesNotMatch(png.slice(start, end), /\bawait\b/);
-  const prepare = png.slice(png.indexOf('async function preparePanel('), start);
-  assert.doesNotMatch(prepare, /ctx\.(fill|stroke|draw|clip|beginPath|rect)\w*\(/);
-});
-
-test('the worker script is its module here and its shipped bundle on a deployed site', async () => {
-  const { figureExportWorkerScript } = await import('../assets/workers/scripts.js');
-  assert.equal(
-    figureExportWorkerScript().href,
-    new URL('../assets/js/app/ui/modules/figure-export/utils/figure-export-worker.js', import.meta.url).href
-  );
-  // On a deployed site: the bundle named by its bytes, which is shipped.
-  globalThis.location = { hostname: 'www.cellucid.com' };
-  let bundle;
+/** The in-process worker, recording each request's op, for one render. */
+async function renderedThroughTheWorker(render) {
+  const worker = createInProcessFigureExportWorker();
+  setFigureExportWorkerFactory(() => worker);
   try {
-    bundle = figureExportWorkerScript();
+    const outcome = await render().then(value => ({ value }), error => ({ error }));
+    return { ...outcome, ops: worker.requests.map(message => message.op ?? null) };
   } finally {
-    delete globalThis.location;
+    setFigureExportWorkerFactory(null);
   }
-  assert.match(
-    bundle.href,
-    new RegExp(`^${new URL('../assets/workers/', import.meta.url).href}figure-export-worker\\.[0-9a-f]{12}\\.js$`)
-  );
-  assert.ok((await readFile(bundle)).includes('createFigureExportWorkerHandler'));
+}
+
+test('an SVG figure\'s per-cell passes run in the worker, and its session is closed however the render ends', async () => {
+  for (const strategy of ['full-vector', 'optimized-vector']) {
+    const { value, error, ops } = await renderedThroughTheWorker(
+      () => renderFigureToSvgBlob({ payload: gridPayload({ referenceGrid: null, strategy }) }),
+    );
+    assert.equal(error, undefined, strategy);
+    assert.ok(value instanceof Blob);
+    // The cells drawn and their markup are the worker's work: a pass the
+    // page ran itself would never reach it.
+    assert.ok(ops.includes('svgPointMarkup'), `${strategy}: ${ops}`);
+    assert.equal(ops.at(-1), 'close', `${strategy}: the session ends closed`);
+  }
+  // Cancelled while the worker works: still closed.
+  const controller = new AbortController();
+  const { error, ops } = await renderedThroughTheWorker(() => {
+    const rendering = renderFigureToSvgBlob({ payload: gridPayload({ referenceGrid: null }), signal: controller.signal });
+    queueMicrotask(() => controller.abort(new DOMException('The export was cancelled.', 'AbortError')));
+    return rendering;
+  });
+  assert.equal(error?.name, 'AbortError');
+  assert.equal(ops.at(-1), 'close', 'a cancelled render closes its session');
 });
 
 /** A worker that answers `webgl2` with `drawing` and records every request. */

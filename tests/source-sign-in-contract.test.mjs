@@ -34,7 +34,7 @@ import {
 } from '../assets/js/data/sources/auth/token-store.js';
 import { codeChallengeOf, createPkce } from '../assets/js/data/sources/auth/pkce.js';
 import { SignInSteps } from '../assets/js/data/sources/auth/sign-in.js';
-import { isWaitingOnPerson } from '../assets/js/utils/person-wait.js';
+import { waitingOnPerson } from './helpers/person-wait.mjs';
 import { GOOGLE_ADMIN_HELP, REVOKE_URL, createGoogleAuth } from '../assets/js/data/sources/auth/google.js';
 import { DRIVE_FILE_SCOPE, GOOGLE_WINDOW_PATH } from '../assets/js/data/sources/auth/google-window.js';
 import { GAPI_SCRIPT_URL, GIS_SCRIPT_URL, serveGoogleWindow } from '../assets/js/data/sources/auth/google-window-page.js';
@@ -189,18 +189,18 @@ test('sign-in steps: one per account and kind, run inside the click, a failed at
 
 test('the page waits on the person while a sign-in step is open', async () => {
   const steps = new SignInSteps();
-  assert.equal(isWaitingOnPerson(), false);
+  assert.equal(waitingOnPerson(), false);
   let finish;
   const act = () => new Promise(resolve => {
     finish = resolve;
   });
   const pending = steps.request({ account: 'google', kind: 'expired', text: 'Google sign-in expired.', action: 'Sign in again', act });
-  assert.equal(isWaitingOnPerson(), true, 'a step waits on the person');
+  assert.equal(waitingOnPerson(), true, 'a step waits on the person');
   steps.run(steps.list()[0].id);
   finish(TOKEN);
   assert.equal(await pending, TOKEN);
   await Promise.resolve();
-  assert.equal(isWaitingOnPerson(), false, 'the wait ends with the step');
+  assert.equal(waitingOnPerson(), false, 'the wait ends with the step');
 });
 
 test('sign-in steps: an attempt reported unfinished offers the button again and still ends the step when it signs in', async () => {

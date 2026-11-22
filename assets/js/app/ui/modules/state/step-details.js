@@ -27,13 +27,13 @@
 
 import { outsideOfTurn } from '../../../agent/history-link.js';
 import { outsideText } from '../../../agent/presence/activity.js';
-import { authorOf, flagOf, formatStepTime, runLabel } from './model.js';
+import { authorOf, flagOf, runLabel } from './model.js';
 import { notesBlock } from './notes.js';
 import { createButton } from '../../components/controls.js';
 import { idNumber } from '../../../history/model.js';
 import { parameterFacts } from '../../../history/exports/step-text.js';
 import { staleReasons } from '../../../history/provenance.js';
-import { formatCountOf, formatDuration } from '../../../../utils/format-units.js';
+import { formatCountOf, formatDuration, formatStepTime } from '../../../../utils/format-units.js';
 
 /**
  * @typedef {object} DetailsContext

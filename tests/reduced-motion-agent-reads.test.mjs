@@ -105,6 +105,8 @@ test('reduced motion turned on while a path plays: the play says the rest went a
 
 function viewReads() {
   const viewer = {
+    // Every view shows a layout (a file with no embedding is another test's).
+    hasLayout: () => true,
     getViewLayout: () => ({ mode: 'single' }),
     getLiveViewHidden: () => false,
     getSnapshotViews: () => [],
@@ -120,7 +122,7 @@ function viewReads() {
     getFilterSummaryForView: () => [],
     getHighlightPages: () => [],
   };
-  return createViewReads({ state, viewer, documentRef: null, getFigureExport: () => null });
+  return createViewReads({ state, viewer, documentRef: null, getFigureExport: () => null, shownCaption: () => null });
 }
 
 test('views.state says whether the person\'s system asks for reduced motion, and its result schema holds it', () => {

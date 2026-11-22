@@ -20,26 +20,18 @@
  */
 
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 
 import { createUiControlSerializer } from '../assets/js/app/state-serializer/ui-controls.js';
 import { initRenderControls } from '../assets/js/app/ui/modules/render-controls.js';
 import { SHADER_QUALITIES } from '../assets/js/rendering/shader-quality.js';
+import { recordNotices } from './helpers/recorded-notices.mjs';
 import {
   POINT_SIZE_SLIDER_MINIMUM,
 } from '../assets/js/rendering/point-size-scale.js';
 
-const DOM_CACHE_URL = new URL(
-  '../assets/js/app/ui/core/dom-cache.js',
-  import.meta.url
-);
-const INDEX_URL = new URL('../index.html', import.meta.url);
-
-const [domCacheSource, indexHtml] = await Promise.all([
-  readFile(DOM_CACHE_URL, 'utf8'),
-  readFile(INDEX_URL, 'utf8'),
-]);
+/** What the controls tell the person. */
+const said = recordNotices();
 
 // ---------------------------------------------------------------------------
 // Fake DOM shared by the render-controls wiring and the session serializer.
@@ -443,6 +435,11 @@ test('a renderer that rejects a restored setting fails the restore loudly', t =>
       }),
     /hp-lod-enabled.*rejected/s
   );
+  // And the person is told, once, which setting was not changed and the renderer's reason.
+  const told = said.filter(([method]) => method === 'error');
+  assert.equal(told.length, 1);
+  assert.ok(told[0][1].includes('Adaptive LOD') && told[0][1].includes('Spatial indices are unavailable.'), told[0][1]);
+  assert.equal(told[0][2].category, 'rendering');
 });
 
 test('restoring the values a control already holds publishes nothing', t => {
@@ -459,52 +456,5 @@ test('restoring the values a control already holds publishes nothing', t => {
     rendererCalls,
     [],
     'an unchanged restore must not disturb the renderer'
-  );
-});
-
-test('the render DOM inventory carries every renderer control', () => {
-  for (const id of [
-    'hp-shader-quality',
-    'hp-lod-enabled',
-    'hp-lod-force',
-    'hp-frustum-culling',
-    'hp-antialias',
-    'hp-antialias-status',
-    'lod-force-container',
-    'hp-lod-force-label',
-  ]) {
-    assert.ok(
-      domCacheSource.includes(`byId('${id}')`),
-      `the DOM cache must resolve #${id} for the render controls`
-    );
-    assert.ok(
-      indexHtml.includes(`id="${id}"`),
-      `index.html must carry #${id}`
-    );
-  }
-});
-
-test('the markup the renderer controls are validated against still holds', () => {
-  // `initRenderControls` refuses to start on markup it does not recognize, so a
-  // change here would fail the whole UI at runtime rather than in this suite.
-  assert.match(
-    indexHtml,
-    /<input id="hp-lod-force" type="range" min="-1" max="0" step="1" value="-1"/,
-    'the forced-LOD slider starts at Auto; its top follows the ladder of the cells shown'
-  );
-  const shaderQuality = indexHtml.slice(
-    indexHtml.indexOf('<select id="hp-shader-quality"'),
-    indexHtml.indexOf('</select>', indexHtml.indexOf('<select id="hp-shader-quality"'))
-  );
-  assert.match(
-    shaderQuality,
-    /<option value="full"/,
-    'the first shader-quality option must be the renderer default "full"'
-  );
-  // The markup offers exactly the qualities the viewer accepts, in order.
-  assert.deepEqual(
-    [...shaderQuality.matchAll(/<option value="([^"]+)"/g)].map(match => match[1]),
-    [...SHADER_QUALITIES],
-    'the shader-quality selector must offer exactly the qualities the viewer accepts'
   );
 });

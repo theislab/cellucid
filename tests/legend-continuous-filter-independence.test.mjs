@@ -318,7 +318,7 @@ test('drawing the legend does not rewrite the filter it displays', () => {
 });
 
 test('a color range following a filter of "≥ 1" on counts keeps the cells at 1 colored; with gray for zero, only zeros are gray', async () => {
-  const { NEUTRAL_GRAY_UINT8 } = await import('../assets/js/app/state/core/constants.js');
+  const { NEUTRAL_GRAY_UINT8 } = await import('../assets/js/rendering/neutral-gray.js');
   const counts = [0, 0, 1, 1, 1, 2, 5, 9];
   const legend = renderLegend(counts);
   // Colored as a gene with gray for zero on: count data has a gray floor at its zeros.
@@ -366,7 +366,7 @@ test('a diverging colormap over data spanning 0 is centred there; a sequential o
 });
 
 test('gray for zero is off by default: a gene\'s 0 takes the scale\'s lowest color; on, it is gray beneath; never for an obs field or data with negatives', async () => {
-  const { NEUTRAL_GRAY_UINT8 } = await import('../assets/js/app/state/core/constants.js');
+  const { NEUTRAL_GRAY_UINT8 } = await import('../assets/js/rendering/neutral-gray.js');
   const { getColormap, getColormapByteTable } = await import('../assets/js/data/palettes.js');
   const { BENEATH_ALPHA_BYTE } = await import('../assets/js/rendering/alpha-visibility.js');
   const counts = [0, 0, 1, 4];

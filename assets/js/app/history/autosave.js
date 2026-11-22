@@ -50,9 +50,11 @@
  * - **Saved states** (`listSavedStates`, `openSavedState`, `renameSavedState`,
  *   `removeSavedStates`, `onSavedStatesChange`): every autosave and named save
  *   of this browser, what the State section and the Stored dialog list.
- * - **Room** (`savedStatesStorage`, `keepSavedStatesWhenSpaceIsLow`): the
- *   browser's figures, and its promise to keep the site's storage when the
- *   disk runs low, asked only on the person's click. A write the browser
+ * - **Room**: the browser's figures for the site's storage, and its promise
+ *   to keep it when the disk runs low, are the Stored dialog's
+ *   (`data/anndata/transcode/space.js` `keptStoragePlace`,
+ *   `keepKeptStoresWhenSpaceIsLow`): the promise covers the whole site, saved
+ *   states included. A write the browser
  *   refuses for room pauses the autosave and says so once (`onQuotaExceeded`);
  *   any removal of saved states, wherever it is made (the Stored dialog, My
  *   datasets, Saved states, another tab), resumes it, and it writes
@@ -793,7 +795,7 @@ export function createAutosave({
 
   function withdrawOffer() {
     if (offer === null) return;
-    offer.notifications.dismiss?.(offer.id);
+    offer.notifications.dismiss(offer.id);
     offer = null;
   }
 
@@ -1103,7 +1105,7 @@ export function createAutosave({
      * is offered as a copy. Resolves to the offered saved state's id, or
      * null when there is none.
      *
-     * @param {{notifications: {show: Function}, onContinue: (saved: {id: string, createdAt: number}) => void}} options
+     * @param {{notifications: import('../../utils/notices.js').NoticeCards, onContinue: (saved: {id: string, createdAt: number}) => void}} options
      * @returns {Promise<string|null>}
      */
     async offerContinue({ notifications, onContinue }) {
@@ -1437,40 +1439,6 @@ export async function removeSavedStates(ids, store = defaultHistoryStore()) {
     removals.notify(wanted);
   }
   return removed;
-}
-
-/**
- * The browser's figures for this site's storage, and whether it keeps it
- * when the disk runs low; null where it says nothing.
- *
- * @param {Navigator|undefined} [navigatorLike]
- * @returns {Promise<{usage: number, quota: number, persisted: boolean|null}|null>}
- */
-export async function savedStatesStorage(navigatorLike = globalThis.navigator) {
-  const storage = navigatorLike?.storage;
-  if (typeof storage?.estimate !== 'function') return null;
-  try {
-    const { usage = 0, quota = 0 } = await storage.estimate();
-    const persisted = typeof storage.persisted === 'function' ? await storage.persisted() : null;
-    return { usage, quota, persisted };
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Ask the browser to keep this site's storage when the disk runs low (on the
- * person's click only). Resolves to whether it will.
- *
- * @param {Navigator|undefined} [navigatorLike]
- * @returns {Promise<boolean>}
- */
-export async function keepSavedStatesWhenSpaceIsLow(navigatorLike = globalThis.navigator) {
-  try {
-    return typeof navigatorLike?.storage?.persist === 'function' ? await navigatorLike.storage.persist() : false;
-  } catch {
-    return false;
-  }
 }
 
 /**

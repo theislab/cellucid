@@ -125,12 +125,6 @@ export class OverlayManager {
     return matching.length > 0;
   }
 
-  initAll() {
-    for (const overlay of this._overlays.values()) {
-      overlay.init();
-    }
-  }
-
   hasEnabledOverlays() {
     for (const overlay of this._overlays.values()) {
       if (overlay?.enabled) return true;

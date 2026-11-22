@@ -15,24 +15,41 @@ import { dismissWelcome } from './welcome.mjs';
 import { chooseFiles } from './file-input.mjs';
 import { openCollapsedPanels, openSessionSectionsOnLoad } from './panels.mjs';
 import { waitForPageAtRest, whenActionsDone } from './dataset-ready.mjs';
+import { waitForHistory } from './state-history.mjs';
 import { lookAt } from './walk.mjs';
 
+const FIXTURES = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'fixtures');
 // A file a person picks: 300 cells, a latent space of 10 columns, three stored graphs.
-export const ROWS_FIXTURE = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'fixtures', 'data-mapping-full.h5ad');
+export const ROWS_FIXTURE = path.join(FIXTURES, 'data-mapping-full.h5ad');
 export const ROWS_CELLS = 300;
+/**
+ * A file of counts with no embedding and no latent space (`scripts/generate-counts-fixtures.py`): 600 cells of three samples, 300
+ * genes of which 13 are mitochondrial, 12 ribosomal and 4 hemoglobin, X and layers['counts'] both counts; its twin
+ * holds log1p values only (no matrix of counts).
+ */
+export const PREPARE_FIXTURE = path.join(FIXTURES, 'compute-counts.h5ad');
+export const PREPARE_LOG1P_FIXTURE = path.join(FIXTURES, 'compute-counts-log1p.h5ad');
+export const PREPARE_CELLS = 600;
+/**
+ * A Cell Ranger `.h5` of counts and nothing else (`tests/fixtures/compute/synthetic-counts.h5`, 3,000 cells; no obs
+ * field, so none names a sample): the file workflow 1 starts from.
+ */
+export const NO_FIELDS_FILE = path.join(FIXTURES, '..', '..', 'fixtures', 'compute', 'synthetic-counts.h5');
+export const NO_FIELDS_CELLS = 3000;
 
 /**
  * The parts of the Analysis panel's rows that are one line each: none is wider than its box, and none takes two
  * lines. Compute's rows, and what an analysis says of its own state (why Run is off, a setting that names a field
- * the dataset no longer holds).
+ * the dataset no longer holds, the values its genes are read in, its result's one line).
  */
 const ONE_LINE = [
   '.compute-status', '.compute-queue-line', '.compute-result-about', '.compute-result-state', '.compute-computed > .empty-state',
-  '.compute-family .field-label', '.compute-family .disclosure-title',
-  '.analysis-run-reason', '.analysis-setting-gone',
+  '.compute-family .field-label', '.compute-family .disclosure-title', '.compute-diagnostic-title > span', '.compute-diagnostic-missing',
+  '.compute-numbers-list .disclosure-title',
+  '.analysis-run-reason', '.analysis-setting-gone', '.analysis-values-line', '.analysis-result-line',
 ].join(', ');
 /** The rows of controls that stand on one line: every control of one is at the same height. */
-const ONE_ROW = '.compute-status-row, .compute-actions, .compute-result-actions, .compute-queue-run';
+const ONE_ROW = '.compute-status-row, .compute-actions, .compute-result-actions, .compute-queue-run, .compute-diagnostic-title';
 
 /**
  * Dispatch an action in the page: its outcome, or `{refused: code}`. Through the registry the app sets for dev
@@ -52,16 +69,17 @@ export const act = (page, type, params = {}) => page.evaluate(async ([actionType
  *
  * @param {import('@playwright/test').Page} page
  * @param {string} acceptance - Names the opening in the start address
+ * @param {{file?: string, cells?: number}} [picked] - The file picked and its cells (the rows' file by default)
  */
-export async function openRows(page, acceptance) {
+export async function openRows(page, acceptance, { file = ROWS_FIXTURE, cells = ROWS_CELLS } = {}) {
   await openSessionSectionsOnLoad(page);
   await page.goto(`/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=${acceptance}`, { waitUntil: 'domcontentloaded' });
   await dismissWelcome(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
   await openCollapsedPanels(page);
-  await chooseFiles(page.locator('#user-data-file-input'), ROWS_FIXTURE);
-  await expect.poll(() => page.evaluate(() => window._cellucidState.pointCount)).toBe(ROWS_CELLS);
-  await page.waitForFunction(() => window._cellucidHistories?.current()?.active != null);
+  await chooseFiles(page.locator('#user-data-file-input'), file);
+  await expect.poll(() => page.evaluate(() => window._cellucidState.pointCount)).toBe(cells);
+  await waitForHistory(page);
   await whenActionsDone(page);
   await waitForPageAtRest(page);
   const panel = page.locator('#page-analysis-section');

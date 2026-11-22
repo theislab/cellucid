@@ -9,7 +9,7 @@
  * @module ui/modules/highlight/selection-state
  */
 
-import { CellSet, cellListsEqual } from '../../../utils/cell-set.js';
+import { CellSet, cellListsEqual } from '../../../../data/cell-set.js';
 import { registerResidentHolder, residencyBudgetBytes } from '../../../../data/memory-budget.js';
 
 const HISTORY_KEYS = Object.freeze([
@@ -59,7 +59,7 @@ export function pushHistoryStep(
 }
 
 /** Bytes every tool's recorded steps hold. */
-export function historyBytes(selectionState) {
+function historyBytes(selectionState) {
   let total = 0;
   for (const historyKey of HISTORY_KEYS) {
     for (const recorded of selectionState[historyKey]) total += historyEntryBytes(recorded);
@@ -78,7 +78,7 @@ export function historyBytes(selectionState) {
  * @param {string|null} [keep]
  * @returns {number} Steps dropped
  */
-export function trimHistory(selectionState, budgetBytes, keep = null) {
+function trimHistory(selectionState, budgetBytes, keep = null) {
   // Keyed by the four tool names, not by cells.
   const toolBytes = {};
   let total = 0;

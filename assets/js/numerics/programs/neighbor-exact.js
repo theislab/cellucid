@@ -17,7 +17,7 @@
  */
 
 import { formatCountOf } from '../../utils/format-units.js';
-import { defineProgram } from '../program.js';
+import { AGAIN, defineProgram } from '../program.js';
 
 /** The most rows of a unit; a smaller latent has smaller units, so it still has many. */
 const ROW_UNIT_MOST = 2 ** 14;
@@ -48,15 +48,17 @@ export function rowUnitOf(n) {
   return rows;
 }
 
-/**
- * The rows `[from, to)` of row unit `u`.
- *
- * @returns {[number, number]}
- */
-export const rowsOf = (S, u) => [u * S.rowUnit, Math.min(S.n, (u + 1) * S.rowUnit)];
+/** The first row of row unit `u` (`rowUnitOf`). @param {{rowUnit: number}} S @param {number} u */
+export const unitRowFirst = (S, u) => u * S.rowUnit;
 
-/** No buffer: the kernels' null pointer, of the type the memory's pointers have. */
-export const nonePointer = at => at.latent - at.latent;
+/** Past the last row of row unit `u` (`unitRowFirst`). @param {{n: number, rowUnit: number}} S @param {number} u */
+export const unitRowEnd = (S, u) => Math.min(S.n, (u + 1) * S.rowUnit);
+
+/** The null pointer of a 64-bit memory, whose pointers are BigInts: one, made with the module. */
+const NONE_WIDE = 0n;
+
+/** No buffer: the kernels' null pointer, of the type the memory's pointers have (a constant: a unit makes none). */
+export const nonePointer = at => (typeof at.latent === 'bigint' ? NONE_WIDE : 0);
 
 /**
  * A small latent for an example: `n` cells of `d` dimensions around a few
@@ -83,11 +85,12 @@ export function exampleLatent(rng, n, d) {
  */
 export const FINITE_PHASE = Object.freeze({
   units: S => S.rowUnits,
-  writes: (S, a, u) => [['finite', ...rowsOf(S, u)]],
+  scratch: [],
+  writes: (S, a, u, P, into) => into.write('finite', unitRowFirst(S, u), unitRowEnd(S, u)),
+  sends: (S, b) => b.finite,
   partial: 1,
   run(c, u) {
-    const [from, to] = rowsOf(c.S, u);
-    c.part[0] = c.x.finite_rows(c.at.latent, c.S.d, from, to, c.at.finite);
+    c.part[0] = c.x.finite_rows(c.at.latent, c.S.d, unitRowFirst(c.S, u), unitRowEnd(c.S, u), c.at.finite);
   },
 });
 
@@ -124,34 +127,40 @@ export const NEIGHBOR_EXACT = defineProgram({
     // The rows of a unit against every row, a stretch of rows a kernel call.
     search: {
       units: S => S.rowUnits,
-      weight: (S, a, u) => rowsOf(S, u)[1] - rowsOf(S, u)[0],
-      writes: (S, a, u) => {
-        const [from, to] = rowsOf(S, u);
-        return [['knnIndices', from * S.k, to * S.k], ['knnDistances', from * S.k, to * S.k]];
+      scratch: ['count', 'head', 'rowsD', 'rowsI'],
+      sends: (S, b) => b.knnIndices + b.knnDistances,
+      weight: (S, a, u) => unitRowEnd(S, u) - unitRowFirst(S, u),
+      writes: (S, a, u, P, into) => {
+        into.write('knnIndices', unitRowFirst(S, u) * S.k, unitRowEnd(S, u) * S.k);
+        into.write('knnDistances', unitRowFirst(S, u) * S.k, unitRowEnd(S, u) * S.k);
       },
-      *run(c, u) {
+      // A stretch of rows a step (a kernel call), and the unit's rows to the outputs after the last.
+      run(c, u) {
         const { n, d, k } = c.S;
         const { count, rowsI, rowsD, knnIndices, knnDistances } = c.v;
-        const [from, to] = rowsOf(c.S, u);
-        const queries = to - from;
-        count.fill(0, 0, queries);
-        const step = Math.max(EXACT_BLOCK, Math.ceil(EXACT_CALL_DISTANCES / queries / EXACT_BLOCK) * EXACT_BLOCK);
+        const from = unitRowFirst(c.S, u);
+        const queries = unitRowEnd(c.S, u) - from;
+        if (c.step === 0) count.fill(0, 0, queries);
+        const stretch = Math.max(EXACT_BLOCK, Math.ceil(EXACT_CALL_DISTANCES / queries / EXACT_BLOCK) * EXACT_BLOCK);
         const none = nonePointer(c.at);
-        for (let j0 = 0; j0 < n; j0 += step) {
-          c.x.exact_rows(
-            c.at.latent, d, k, none, c.at.finite, none, from, queries, j0, Math.min(n, j0 + step),
-            none, c.at.rowsI, c.at.rowsD, 0, c.at.count, c.at.head
-          );
-          yield;
-        }
+        const j0 = c.step * stretch;
+        c.x.exact_rows(
+          c.at.latent, d, k, none, c.at.finite, none, from, queries, j0, Math.min(n, j0 + stretch),
+          none, c.at.rowsI, c.at.rowsD, 0, c.at.count, c.at.head
+        );
+        if (j0 + stretch < n) return AGAIN;
         for (let t = 0; t < queries; t++) {
           const held = count[t];
           const out = (from + t) * k;
-          knnIndices.set(rowsI.subarray(t * k, t * k + held), out);
-          knnDistances.set(rowsD.subarray(t * k, t * k + held), out);
+          // Entry by entry: a view of each row would be made a row.
+          for (let e = 0; e < held; e++) {
+            knnIndices[out + e] = rowsI[t * k + e];
+            knnDistances[out + e] = rowsD[t * k + e];
+          }
           knnIndices.fill(-1, out + held, out + k);
           knnDistances.fill(Infinity, out + held, out + k);
         }
+        return undefined;
       },
     },
   },
@@ -168,13 +177,13 @@ export const NEIGHBOR_EXACT = defineProgram({
     };
   },
 
-  work: S => [{ phase: 'search', count: S.n * S.n * S.d }],
+  work: S => [{ phase: 'finite', count: S.n * S.d }, { phase: 'search', count: S.n * S.n * S.d }],
 
   // One worker's nanoseconds for one count, as the slowest engine ran it (measured: developer doc 40); the few
   // cells it searches cross threads in no time on either transport.
   rates: {
-    shared: { search: 0.29 },
-    handed: { search: 0.29 },
+    shared: { finite: 3.3, search: 0.29 },
+    handed: { finite: 4.2, search: 0.29 },
   },
 
   examples: [

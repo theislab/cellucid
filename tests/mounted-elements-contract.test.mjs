@@ -49,9 +49,12 @@ import { createComputedStore } from '../assets/js/data/kept/computed-store.js';
 import { COMPUTED_NOT_MADE } from '../assets/js/data/kept/not-made.js';
 import { sha256Hex } from '../assets/js/utils/sha256.js';
 import { compareCopy, copyToMemory, openCopy } from './helpers/anndata-copy.mjs';
-import { openReader } from './helpers/anndata-store.mjs';
-import { CLUSTERS, describeTwins, pickedFolder } from './helpers/mounted-twins.mjs';
+import { AnnDataReader } from '../assets/js/data/anndata/reader.js';
+import { MUDATA_ZARR_FORMAT, muDataView } from '../assets/js/data/anndata/views/mudata.js';
+import { openReader, openStore } from './helpers/anndata-store.mjs';
+import { CLUSTERS, GENES, describeTwins, pickedFolder } from './helpers/mounted-twins.mjs';
 import { opfsOnDisk } from './helpers/opfs-on-disk.mjs';
+import { target } from './helpers/compute-reads.mjs';
 import './helpers/anndata-reader-in-process.mjs';
 
 const idOf = recipe => sha256Hex(new TextEncoder().encode(canonicalJson(recipe)));
@@ -106,26 +109,21 @@ async function openTwins(t, twins, { cellSubset = null } = {}) {
   return { stored, mounted, request, snapshot };
 }
 
-/** An array in shared memory for a read to fill (`numerics/engine/handoff.js`), and the array as filled. */
-function sharedTarget(type, length, row = 1) {
-  const Type = { f32: Float32Array, i32: Int32Array }[type];
-  const buffer = new SharedArrayBuffer(Math.max(1, length) * Type.BYTES_PER_ELEMENT);
-  return { handoff: { type, length, row, shared: { buffer, byteOffset: 0 } }, filled: () => new Type(buffer, 0, length).slice() };
-}
-
-/** The scopes a computation's reads are asked for: every cell, and three cells in four of the file's. */
-const readScopes = () => [null, Uint32Array.from({ length: N }, (_, i) => i).filter(i => i % 4 !== 2)];
+/**
+ * The scopes a computation's reads are asked for: every cell, three cells in four of the file's, and the scope of the
+ * twins that leave cells out with some of its cells (a computed element is read on its result's own rows when its
+ * result holds every cell of the scope, `compute-reads.js` `elementRows`, and as presented otherwise).
+ */
+const readScopes = () => [null, Uint32Array.from({ length: N }, (_, i) => i).filter(i => i % 4 !== 2), twoThirds(N), twoThirds(N).filter(i => i % 5 !== 0)];
 
 /** A graph among a scope's cells, filled as a computation asks for it: its rows, each row's entries by partner. */
-async function filledGraph(call, cells, check) {
+async function filledGraph(call, cells) {
   const scope = await call('defineScope', cells);
   const shape = await call('graphShape', 'neighbors_graph', { scope: scope.digest });
-  const targets = { indptr: sharedTarget('i32', shape.n + 1), indices: sharedTarget('i32', shape.nnzBound), data: sharedTarget('f32', shape.nnzBound) };
-  const answer = await call('fillGraph', 'neighbors_graph', { scope: scope.digest, check, targets: Object.fromEntries(Object.entries(targets).map(([name, target]) => [name, target.handoff])) });
-  const [indptr, indices, data] = [targets.indptr.filled(), targets.indices.filled(), targets.data.filled()];
-  // Rows handed over unchecked keep the order they are stored in: a row is its entries, whatever their order.
-  const rows = Array.from({ length: shape.n }, (_, row) => Array.from({ length: indptr[row + 1] - indptr[row] }, (_, i) => [indices[indptr[row] + i], data[indptr[row] + i]]).sort((a, b) => a[0] - b[0]));
-  return { n: shape.n, float32: shape.float32, answer, indptr, rows, ...(check === 'symmetric' ? { indices: indices.slice(0, answer.nnz), data: data.slice(0, answer.nnz) } : {}) };
+  const targets = { indptr: target('i32', shape.n + 1), indices: target('i32', shape.nnzBound), data: target('f32', shape.nnzBound) };
+  const answer = await call('fillGraph', 'neighbors_graph', { scope: scope.digest, targets: Object.fromEntries(Object.entries(targets).map(([name, target]) => [name, target.handoff])) });
+  const [indptr, indices, data] = await Promise.all([targets.indptr.taken(), targets.indices.taken(), targets.data.taken()]);
+  return { n: shape.n, float32: shape.float32, answer, indptr, indices: indices.slice(0, answer.nnz), data: data.slice(0, answer.nnz) };
 }
 
 /** Neighbor rows compared as what they are: each cell's neighbors, a set. */
@@ -173,22 +171,23 @@ const REQUESTS = {
   writeAnnDataCopy: 'writes the stored root, held to its twin by the copy test below',
   // A gene is read the same with elements mounted beside the matrix.
   getMatrixColumn: { calls: () => [['X', 1], ['X', 4]] },
-  readVarNames: { calls: () => [['X', null]] },
+  readVarNames: { calls: ({ axis }) => [[axis, null]] },
   readObsNames: { calls: ({ n }) => [[null], [[0, Math.min(n, 12)]]] },
   probeMapping: { calls: () => [[{ counts: false }], [{ counts: true }]] },
   getDatasetMetadata: { calls: () => [[]] },
-  getObsFieldKind: { calls: () => OBS.map(key => [key]) },
-  getObsFieldInfo: { calls: () => OBS.map(key => [key]) },
-  getObsField: { calls: ({ n }) => OBS.flatMap(key => [[key], [key, [Math.floor(n / 5), Math.floor(n / 2)]]]) },
-  subsampleRepresentation: { calls: () => [['leiden'], ['batch']] },
-  readEmbedding: { calls: ({ n }) => [['X_umap', [0, 1], true], ['X_umap', [1, 0], false], ['X_zpca', [0, 2, 3], true], ['X_umap', [0, 1], true, [3, Math.floor(n / 3)]]] },
-  readVectorField: { calls: () => [['X_zpca', [0, 1], { key: 'X_umap', columns: [0, 1] }, true]] },
-  readCellOrderDigest: { calls: () => [['X_umap', [0, 1]], ['X_zpca', [1, 2]]] },
-  readObsmColumns: { calls: ({ n }) => [['X_zpca', [1, 3]], ['X_umap', [0], [2, Math.floor(n / 2)]], ['X_zpca', [0, 1, 2, 3], null, Uint32Array.of(1, 5, n - 1)]] },
-  describeLatentOutliers: { calls: () => [['X_zpca', 4]], as: ({ storedBytes: _stored, ...rest }) => rest },
+  getObsFieldKind: { calls: ({ at }) => OBS.map(key => [at(key)]) },
+  getObsFieldInfo: { calls: ({ at }) => OBS.map(key => [at(key)]) },
+  getObsField: { calls: ({ n, at }) => OBS.flatMap(key => [[at(key)], [at(key), [Math.floor(n / 5), Math.floor(n / 2)]]]) },
+  subsampleRepresentation: { calls: ({ at }) => [[at('leiden')], ['batch']] },
+  readEmbedding: { calls: ({ n, at }) => [[at('X_umap'), [0, 1], true], [at('X_umap'), [1, 0], false], [at('X_zpca'), [0, 2, 3], true], [at('X_umap'), [0, 1], true, [3, Math.floor(n / 3)]]] },
+  readVectorField: { calls: ({ at }) => [[at('X_zpca'), [0, 1], { key: at('X_umap'), columns: [0, 1] }, true]] },
+  readCellOrderDigest: { calls: ({ at }) => [[at('X_umap'), [0, 1]], [at('X_zpca'), [1, 2]]] },
+  readObsmColumns: { calls: ({ n, at }) => [[at('X_zpca'), [1, 3]], [at('X_umap'), [0], [2, Math.floor(n / 2)]], [at('X_zpca'), [0, 1, 2, 3], null, Uint32Array.of(1, 5, n - 1)]] },
+  describeLatentOutliers: { calls: ({ at }) => [[at('X_zpca'), 4]], as: ({ storedBytes: _stored, ...rest }) => rest },
   latentOutlierQuantiles: { calls: () => [['X_zpca', 4, [{ key: 'batch', codes: null }], 3]], skip: 'asked with a field\'s codes, which the adapter test passes' },
-  readVarFlags: { calls: () => [['X', 'z_variable']] },
-  readCopyTarget: { calls: () => [[['leiden', 'pseudotime', 'n_neighbors', 'is_root', 'batch']]] },
+  readVarFlags: { calls: ({ axis }) => [[axis, 'z_variable']] },
+  readVarColumn: { calls: ({ axis }) => [[axis, 'z_variable']] },
+  readCopyTarget: { calls: ({ at }) => [[['leiden', 'pseudotime', 'n_neighbors', 'is_root', 'batch'].map(at)]] },
   hasConnectivities: { calls: () => [['neighbors_graph'], ['absent']] },
   // The edges themselves: the arrays may be made with room they did not need.
   getConnectivityEdges: { calls: () => [['neighbors_graph']], as: edges => (edges === null ? null : { ...edges, partners: edges.partners.slice(0, edges.nEdges), strengths: edges.strengths.slice(0, edges.nEdges) }) },
@@ -201,13 +200,13 @@ const REQUESTS = {
   scopeCells: 'answers the cells of a scope, which are no element',
   releaseScopes: 'says the work that named scopes has ended, which reads no element',
   fillObsmRows: {
-    async run(call) {
+    async run(call, { at }) {
       const filled = [];
       for (const cells of readScopes()) {
         const scope = await call('defineScope', cells);
-        for (const [key, columns, width] of [['X_zpca', null, 4], ['X_umap', [1, 2], 1]]) {
-          const target = sharedTarget('f32', scope.n * width, width);
-          filled.push({ answer: await call('fillObsmRows', key, { scope: scope.digest, columns, target: target.handoff }), values: target.filled() });
+        for (const [key, columns, width] of [[at('X_zpca'), null, 4], [at('X_umap'), [1, 2], 1]]) {
+          const given = target('f32', scope.n * width, width);
+          filled.push({ answer: await call('fillObsmRows', key, { scope: scope.digest, columns, target: given.handoff }), values: await given.taken() });
         }
       }
       return filled;
@@ -217,16 +216,59 @@ const REQUESTS = {
   fillGraph: {
     async run(call) {
       const filled = [];
-      for (const cells of readScopes()) for (const check of ['symmetric', 'rows']) filled.push(await filledGraph(call, cells, check));
+      for (const cells of readScopes()) filled.push(await filledGraph(call, cells));
       return filled;
     },
   },
-  readUns: { calls: () => [['zneighbors'], [['zneighbors', 'params']], ['absent']] },
+  readUns: { calls: ({ own }) => [['zneighbors'], [['zneighbors', 'params']], ['absent']].map(args => (own === null ? args : [...args, { modality: own }])) },
+  // A computed column of the cells at a scope's cells, as its codes or its numbers; a computed gene column's flags,
+  // how many genes it marks, and the gene families of the genes it is beside.
+  fillObsValues: {
+    async run(call, { at }) {
+      const filled = [];
+      for (const cells of readScopes()) {
+        const scope = await call('defineScope', cells);
+        for (const [key, as, type] of [[at('leiden'), 'codes', 'i32'], ['batch', 'codes', 'i32'], [at('pseudotime'), 'values', 'f32'], [at('n_neighbors'), 'values', 'f64'], [at('is_root'), 'values', 'f32'], ['depth', 'values', 'f64']]) {
+          const given = target(type, scope.n);
+          filled.push({ key, answer: await call('fillObsValues', key, { scope: scope.digest, as, target: given.handoff }), values: await given.taken() });
+        }
+      }
+      return filled;
+    },
+  },
+  fillVarFlags: {
+    async run(call, { axis, genes: of }) {
+      const genes = (await call('readVarNames', axis, null)).index.length;
+      const given = target('u8', genes);
+      return { answer: await call('fillVarFlags', 'z_variable', { ...of, target: given.handoff }), values: await given.taken() };
+    },
+  },
+  varFlagCount: { calls: ({ genes }) => [['z_variable', genes]] },
+  fillGeneFamilies: {
+    async run(call, { axis, genes: of }) {
+      const genes = (await call('readVarNames', axis, null)).index.length;
+      const given = target('u8', genes);
+      return { answer: await call('fillGeneFamilies', { ...of, patterns: [{ family: 'g', source: '1', flags: '' }], target: given.handoff }), values: await given.taken() };
+    },
+  },
+  modalityCells: 'answers the cells a modality measured, which are no element',
+  // The matrix pass (`reader/matrix-pass.js`) reads an expression matrix, which a computation never mounts.
+  matrixPassFacts: 'prices a pass over an expression matrix, which is never mounted',
+  matrixPassMajors: 'plans a pass over an expression matrix, which is never mounted',
+  fillPassOrder: 'orders a pass over an expression matrix by its scope, which reads no element',
+  streamMatrix: 'reads an expression matrix into a stream, which is never mounted (compute-reads-contract holds it to scipy\'s)',
+  streamFree: 'frees the slots of a stream, which reads no element',
+  streamLanded: 'says which blocks of a stream reached the gang, which reads no element',
+  storedKeys: 'answers the keys the file stores, which a mounted element is never among (compute-reads-contract holds them to anndata\'s)',
 };
 const OBS = ['leiden', 'pseudotime', 'n_neighbors', 'is_root', 'batch', 'depth'];
 
-/** Hold every request of the worker to the twins: the same answer, or the same refusal. */
-async function sameAnswers(t, { stored, mounted }, context, { modalities = false } = {}) {
+/**
+ * Hold every request of the worker to the twins: the same answer, or the
+ * same refusal. `context`: the cells open (`n`) and what the twins say of
+ * where their elements are (`contextOf`).
+ */
+async function sameAnswers(t, { stored, mounted }, context) {
   for (const method of mounted.methods) {
     assert.ok(Object.hasOwn(REQUESTS, method), `the reader's request '${method}' is held to no twin: add it to REQUESTS, with its calls or why it reads no computed element`);
     const entry = REQUESTS[method];
@@ -239,15 +281,25 @@ async function sameAnswers(t, { stored, mounted }, context, { modalities = false
       assert.ok(!('refused' in expected), `${method} answers for the stored twin: ${expected.refused}`);
       continue;
     }
-    for (const args of entry.calls(context)) {
-      // A MuData store names its features by modality.
-      const given = modalities && (method === 'readVarFlags' || method === 'readVarNames') ? ['mod/rna', ...args.slice(1)] : args;
+    for (const given of entry.calls(context)) {
       const answer = call => call(method, ...structuredClone(given)).then(value => ({ value: entry.as === undefined ? value : entry.as(value) }), error => ({ refused: error.message }));
       const [expected, actual] = [await answer(stored), await answer(mounted)];
       assert.deepEqual(actual, expected, `${method}(${JSON.stringify(given).slice(0, 80)})`);
       assert.ok(method === 'subsampleRepresentation' || method === 'hasConnectivities' || !('refused' in expected) || context.mayRefuse?.(method, given), `${method}(${JSON.stringify(given).slice(0, 80)}) answers for the stored twin: ${expected.refused}`);
     }
   }
+}
+
+/**
+ * What the requests name of the twins' elements: the name the cells are
+ * shown each under (`at`), the modality whose own they are (`own`), the
+ * gene axis of the gene-axis ones as a var axis (`axis`: `X`, `raw`,
+ * `mod/<name>`) and as a computation's read names it (`genes`).
+ */
+function contextOf(twins, described, n) {
+  const features = described.modalities === true ? described.own ?? 'rna' : null;
+  const axis = twins.raw ? 'raw' : features === null ? 'X' : `mod/${features}`;
+  return { n, at: twins.at, own: twins.own, axis, genes: { modality: features, axis: twins.raw ? 'raw' : 'var' } };
 }
 
 /** A scope that leaves out a third of `n` cells. */
@@ -265,6 +317,11 @@ const FIXTURES = {
   'a scope that leaves cells out': { n: N, scope: twoThirds(N) },
   'a file in priority order and a scope that leaves cells out': { n: N, order: 'priority', scope: twoThirds(N) },
   'a MuData store': { n: N, modalities: true },
+  'a MuData store whose elements are the own of a modality that measured every cell': { n: N, modalities: true, own: 'rna' },
+  'a MuData store whose elements are a modality\'s own, and a scope that leaves cells out': { n: N, modalities: true, own: 'rna', scope: twoThirds(N) },
+  'a MuData store whose elements are the own of a modality that measured every other cell': { n: N, modalities: true, own: 'prot' },
+  'a MuData store whose elements are the own of a modality that measured every other cell, and a scope that leaves cells out': { n: N, modalities: true, own: 'prot', scope: twoThirds(N) },
+  'a file whose gene-axis elements are on raw\'s genes': { n: N, raw: true },
 };
 
 for (const [fixture, described] of Object.entries(FIXTURES)) {
@@ -273,27 +330,32 @@ for (const [fixture, described] of Object.entries(FIXTURES)) {
       storage(t);
       const twins = describeTwins(described);
       const opened = await openTwins(t, twins, { cellSubset });
-      assert.deepEqual(opened.snapshot.added, twins.refs);
+      assert.deepEqual(opened.snapshot.added, twins.presented);
       assert.ok(opened.snapshot.results.every(result => result.made && result.reason === null));
       const n = (await opened.mounted('probeMapping', { counts: false })).nObs;
-      await sameAnswers(t, opened, { n }, { modalities: described.modalities === true });
+      await sameAnswers(t, opened, contextOf(twins, described, n));
     });
   }
 }
 
-test('an opening read again with other cells keeps the mount: the cells it adds are outside a scope they were not in', async t => {
-  storage(t);
-  // The elements were computed on a third of the cells; the opening grows from a subsample to more cells, then to every cell.
-  const twins = describeTwins({ n: N, order: 'priority', scope: twoThirds(N) });
-  const opened = await openTwins(t, twins, { cellSubset: { mode: 'subsample', method: 'uniform', k: 60, seed: 3 } });
-  for (const cellSubset of [{ mode: 'subsample', method: 'uniform', k: 150, seed: 3 }, { mode: 'all' }, { mode: 'subsample', method: 'uniform', k: 40, seed: 9 }]) {
-    for (const call of [opened.stored, opened.mounted]) await call('open', { heldSource: true, reopen: true, cellSubset });
-    const carried = await opened.mounted('mounted');
-    assert.deepEqual(carried.results.map(result => [result.id, result.made]), [[opened.request.id, true]], 'the result stays open under the new reading');
-    assert.deepEqual(carried.obsKeys, (await opened.stored('getDatasetMetadata')).obs_fields.map(field => field.key));
-    await sameAnswers(t, opened, { n: carried.probes.nObs });
-  }
-});
+for (const [fixture, described] of Object.entries({
+  'a file in priority order': { n: N, order: 'priority', scope: twoThirds(N) },
+  'a MuData store whose elements are the own of a modality that measured every other cell': { n: N, modalities: true, own: 'prot', scope: twoThirds(N) },
+})) {
+  test(`an opening read again with other cells keeps the mount: the cells it adds are outside a scope they were not in (${fixture})`, async t => {
+    storage(t);
+    // The elements were computed on a third of the cells; the opening grows from a subsample to more cells, then to every cell.
+    const twins = describeTwins(described);
+    const opened = await openTwins(t, twins, { cellSubset: { mode: 'subsample', method: 'uniform', k: 60, seed: 3 } });
+    for (const cellSubset of [{ mode: 'subsample', method: 'uniform', k: 150, seed: 3 }, { mode: 'all' }, { mode: 'subsample', method: 'uniform', k: 40, seed: 9 }]) {
+      for (const call of [opened.stored, opened.mounted]) await call('open', { heldSource: true, reopen: true, cellSubset });
+      const carried = await opened.mounted('mounted');
+      assert.deepEqual(carried.results.map(result => [result.id, result.made]), [[opened.request.id, true]], 'the result stays open under the new reading');
+      assert.deepEqual(carried.obsKeys, (await opened.stored('getDatasetMetadata')).obs_fields.map(field => field.key));
+      await sameAnswers(t, opened, contextOf(twins, described, carried.probes.nObs));
+    }
+  });
+}
 
 test('a mount names the whole set: the reader applies the difference, the file\'s keys keep their order and the mounted ones follow', async t => {
   storage(t);
@@ -336,9 +398,68 @@ test('a mount names the whole set: the reader applies the difference, the file\'
   const file = { ...first, elements: [{ slot: 'obs', key: 'batch', modality: null, about: {} }] };
   await assert.rejects(call('mount', [file]), /obs\['batch'\] is part of the dataset as stored/);
   await assert.rejects(call('mount', [first, { ...other, id: other.id }]), /obsm\['X_umap'\] is named by two results/);
-  await assert.rejects(call('mount', [{ ...first, elements: [{ slot: 'layers', key: 'x', about: {} }] }]), /mounted in one of obs, obsm, obsp, var, varm, uns/);
+  await assert.rejects(call('mount', [{ ...first, elements: [{ slot: 'layers', key: 'x', about: {} }] }]), /'layers'/);
   await assert.rejects(call('mount', [{ ...first, scope: { digest: 'f'.repeat(16) } }]), /cells of the scope f{16} are not known here/);
   assert.deepEqual((await call('mounted')).results, [], 'a refused mount changed nothing');
+});
+
+test('a mount refuses whole, before anything changes, an element that cannot be where it says', async t => {
+  storage(t);
+  /** A request of one element of a result that stands in (its values are never read): what is said of it is all there is. */
+  const standIn = (element, scope = { digest: null }) => ({ id: 'f'.repeat(64), scope, elements: [{ modality: null, ...element }] });
+  const refusedAll = async (call, cases) => {
+    const before = await call('mounted');
+    for (const [request, names] of cases) await assert.rejects(call('mount', [request]), names, JSON.stringify(request.elements[0]));
+    assert.deepEqual(await call('mounted'), before, 'a refused mount changed nothing');
+  };
+  const anndata = worker(t);
+  await anndata('open', { source: pickedFolder(describeTwins({ n: N }).base, 'computed.zarr') });
+  await refusedAll(anndata, [
+    // A name Cellucid or anndata writes for itself, in any letter case.
+    [standIn({ slot: 'obs', key: '_INDEX', about: { encoding: 'array', dtype: '<f4', shape: [N] } }), /_INDEX/],
+    [standIn({ slot: 'obs', key: 'cellucid_original_position', about: { encoding: 'array', dtype: '<u4', shape: [N] } }), /cellucid_original_position/],
+    [standIn({ slot: 'uns', key: 'Cellucid', about: { encoding: 'dict' } }), /Cellucid/],
+    // A gene-axis element of another gene count than its frame's.
+    [standIn({ slot: 'var', key: 'z_variable', about: { encoding: 'array', dtype: '|b1', shape: [GENES.length + 1] } }), /z_variable/],
+    [standIn({ slot: 'varm', key: 'zPCs', about: { encoding: 'array', dtype: '<f4', shape: [GENES.length - 1, 2] } }), /zPCs/],
+    // A modality on a dataset of one feature space, and on a slot no modality holds its own of.
+    [standIn({ slot: 'obs', key: 'leiden', modality: 'rna', about: { encoding: 'array', dtype: '<f4', shape: [N] } }), /'rna'/],
+  ]);
+  const mudata = worker(t);
+  await mudata('open', { source: pickedFolder(describeTwins({ n: N, modalities: true, own: 'prot' }).stored, 'stored.zarr') });
+  const odd = Uint32Array.of(0, 1, 2);
+  await refusedAll(mudata, [
+    [standIn({ slot: 'obsp', key: 'graph', modality: 'rna', about: { encoding: 'csr_matrix', dtype: '<f4', shape: [N, N], nnz: 0 } }), /'rna'/],
+    // A key the cells are shown a stored modality column under (`prot:leiden`), and one its modality stores.
+    [standIn({ slot: 'obs', key: 'leiden', modality: 'prot', about: { encoding: 'array', dtype: '<f4', shape: [N / 2] } }), /prot:leiden/],
+    // A modality's gene-axis element of another feature count than the modality's.
+    [standIn({ slot: 'var', key: 'marked', modality: 'prot', about: { encoding: 'array', dtype: '|b1', shape: [GENES.length] } }), /marked/],
+    // A modality's element computed on a cell the modality did not measure (cell 1).
+    [standIn({ slot: 'obs', key: 'score', modality: 'prot', about: { encoding: 'array', dtype: '<f4', shape: [odd.length] } }, { digest: cellSetDigest(N, odd), cells: odd }), /'prot'/],
+  ]);
+});
+
+test('a modality\'s element run again under its key is read anew where the cells are shown it', async t => {
+  storage(t);
+  const twins = describeTwins({ n: N, modalities: true, own: 'prot' });
+  const call = worker(t);
+  await call('open', { source: pickedFolder(twins.base, 'computed.zarr'), cellSubset: { mode: 'subsample', method: 'uniform', k: 90, seed: 7 } });
+  const kept = element => ['leiden', 'X_umap'].includes(element.key);
+  await call('mount', [await compute(call, twins, { method: 'first', keep: kept })]);
+  // What the reader holds of each between reads: a column's description, an embedding's rows.
+  const shown = async () => ({
+    categories: (await call('getObsFieldInfo', 'prot:leiden')).categories,
+    rows: await call('readEmbedding', 'prot:X_umap', [0, 1], false),
+  });
+  const before = await shown();
+  const renamed = { ...twins, elements: twins.elements.map(element => (element.key === 'leiden' ? { ...element, column: { ...element.column, categories: element.column.categories.map(name => `again ${name}`) } }
+    : element.key === 'X_umap' ? { ...element, array: { ...element.array, values: element.array.values.map(value => value * 2) } } : element)) };
+  const mounted = await call('mount', [await compute(call, renamed, { method: 'again', keep: kept })]);
+  assert.deepEqual(mounted.replaced, [{ slot: 'obs', key: 'prot:leiden', modality: null }, { slot: 'obsm', key: 'prot:X_umap', modality: null }]);
+  const after = await shown();
+  assert.deepEqual(after.categories, before.categories.map(name => `again ${name}`));
+  assert.ok(before.rows !== null && typeof before.rows === 'object');
+  assert.notDeepEqual(after.rows, before.rows);
 });
 
 test('the reader holds the cells of a scope while a mounted element is of it, and a mount, a read and a save find them again once it let them go', async t => {
@@ -353,9 +474,9 @@ test('the reader holds the cells of a scope while a mounted element is of it, an
     return { reader: sum('computed maps'), store: sum('computed scopes') };
   };
   const latent = async scope => {
-    const target = sharedTarget('f32', twins.scope.length * 2, 2);
-    await call('fillObsmRows', 'X_draw', { scope, target: target.handoff });
-    return target.filled();
+    const given = target('f32', twins.scope.length * 2, 2);
+    await call('fillObsmRows', 'X_draw', { scope, target: given.handoff });
+    return given.taken();
   };
   assert.deepEqual(counted(), { reader: 0, store: 0 });
 
@@ -402,6 +523,32 @@ test('the reader holds the cells of a scope while a mounted element is of it, an
   assert.equal(await call('scopeCells', 'f'.repeat(16)), null, 'a scope nothing was told of is not known');
 });
 
+test('a computation reads a computed column, latent space and graph on the rows its result was computed on: on a priority-ordered file nothing is placed on the file\'s rows for it', async t => {
+  storage(t);
+  /** What the reader holds to place its mounted elements: the scopes' cells, the placements and their lookups. */
+  const placed = () => Object.entries(memoryReport().workingSet).filter(([part]) => part.startsWith('computed maps')).reduce((bytes, [, held]) => bytes + held, 0);
+  for (const scope of [null, twoThirds(N)]) {
+    for (const [key, fill] of [
+      ['pseudotime', (call, read) => call('fillObsValues', 'pseudotime', { scope: read.digest, as: 'values', target: target('f64', read.n).handoff })],
+      ['leiden', (call, read) => call('fillObsValues', 'leiden', { scope: read.digest, as: 'codes', target: target('i32', read.n).handoff })],
+      ['X_zpca', (call, read) => call('fillObsmRows', 'X_zpca', { scope: read.digest, target: target('f32', read.n * 4, 4).handoff })],
+      ['neighbors_graph', (call, read, cells) => filledGraph(call, cells)],
+    ]) {
+      const twins = describeTwins({ n: N, order: 'priority', scope });
+      const call = worker(t);
+      await call('open', { source: pickedFolder(twins.base, 'computed.zarr') });
+      await call('mount', [await compute(call, twins, { method: key, keep: element => element.key === key })]);
+      const mounted = placed();
+      // On the result's own scope, and on a scope of some of its cells.
+      for (const cells of [scope, (scope ?? Uint32Array.from({ length: N }, (_, i) => i)).filter(i => i % 5 !== 0)]) {
+        await fill(call, await call('defineScope', cells), cells);
+        assert.equal(placed(), mounted, `${key} on ${scope === null ? 'every cell' : 'some cells'}, read at ${cells?.length ?? N} of them: not placed on the file's rows`);
+      }
+      await call('mount', []);
+    }
+  }
+});
+
 test('a result whose values are not here stands in from what is said of it, refuses its value reads, and reads as stored once it is made', async t => {
   const disk = storage(t);
   // Enough cells for the result to be a file of its own (a smaller one is kept with its record).
@@ -436,6 +583,7 @@ test('a result whose values are not here stands in from what is said of it, refu
     ['obs', 'leiden', 'getObsField', 'leiden'], ['obs', 'pseudotime', 'getObsField', 'pseudotime'], ['obsm', 'X_umap', 'readEmbedding', 'X_umap', [0, 1], true],
     ['obsm', 'X_zpca', 'readObsmColumns', 'X_zpca', [0]], ['obsp', 'neighbors_graph', 'getConnectivityEdges', 'neighbors_graph'],
     ['obsp', 'neighbors_graph', 'getConnectivityRows', 'neighbors_graph', Uint32Array.of(2)], ['var', 'z_variable', 'readVarFlags', 'X', 'z_variable'],
+    ['var', 'z_variable', 'readVarColumn', 'X', 'z_variable'],
   ]) {
     const error = await refusal(method, ...args);
     assert.equal(error.code, COMPUTED_NOT_MADE, `${method}: ${error.message}`);
@@ -450,7 +598,7 @@ test('a result whose values are not here stands in from what is said of it, refu
   const made = await mounted('mount', [request]);
   assert.deepEqual([made.added, made.removed, made.replaced], [[], [], twins.refs], 'every element is now another node under its key');
   assert.ok(made.results[0].made);
-  await sameAnswers(t, { stored, mounted }, { n: cells });
+  await sameAnswers(t, { stored, mounted }, contextOf(twins, {}, cells));
 
   // Written by other code since: it stands in again once it left the mount and is mounted anew.
   await mounted('mount', []);
@@ -479,15 +627,31 @@ test('a result whose values are not here stands in from what is said of it, refu
   assert.deepEqual(await mounted('getObsField', 'leiden'), await stored('getObsField', 'leiden'));
 });
 
+/** A twin's tree open in a reader of this thread: a MuData store through the MuData view, as the worker opens one. */
+async function openTwin(tree, name, mudata) {
+  if (!mudata) return openReader(tree, { name });
+  const { root: store } = await openStore(tree, { name });
+  const root = await muDataView(store, { name });
+  const reader = new AnnDataReader();
+  await reader.open(root, { format: MUDATA_ZARR_FORMAT, name });
+  return { reader, root };
+}
+
 test('the copy of a dataset with mounted elements is the copy of its stored twin', async t => {
   const disk = storage(t);
-  for (const described of [{ n: N, order: 'priority' }, { n: N, scope: twoThirds(N) }]) {
+  for (const described of [
+    { n: N, order: 'priority' },
+    { n: N, scope: twoThirds(N) },
+    { n: N, raw: true },
+    { n: N, modalities: true, own: 'rna', scope: twoThirds(N) },
+    { n: N, modalities: true, own: 'prot' },
+  ]) {
     const twins = describeTwins(described);
-    const stored = await openReader(twins.stored, { name: 'stored.zarr' });
-    const base = await openReader(twins.base, { name: 'computed.zarr' });
+    const stored = await openTwin(twins.stored, 'stored.zarr', described.modalities === true);
+    const base = await openTwin(twins.base, 'computed.zarr', described.modalities === true);
     t.after(() => stored.reader.close());
     t.after(() => base.reader.close());
-    const store = createComputedStore({ identity: { kind: 'file', name: `twin-${described.order ?? 'scope'}.zarr`, size: 1, lastModified: 1 }, opening: 'copy', environment: disk.environment, betweenPieces: async () => {} });
+    const store = createComputedStore({ identity: { kind: 'file', name: `twin-${JSON.stringify(described)}.zarr`, size: 1, lastModified: 1 }, opening: 'copy', environment: disk.environment, betweenPieces: async () => {} });
     t.after(() => store.close());
     base.reader.computed = store;
     const request = await compute(Object.assign((method, ...args) => store[{ computedClaim: 'claim', computedPut: 'put', computedFinish: 'finish' }[method]](...args), {}), twins);
@@ -500,10 +664,15 @@ test('the copy of a dataset with mounted elements is the copy of its stored twin
     t.after(() => actual.root.close?.());
     const compared = await compareCopy(expected.root, actual.root);
     assert.ok(compared.arrays > 20, `${compared.arrays} arrays compared`);
-    // An element the plan does not write is left out, with nothing else moved.
-    const without = base.reader.storedRoot({ without: [{ slot: 'obsm', key: 'X_umap' }, { slot: 'obs', key: 'leiden' }] });
-    assert.deepEqual(without.get('obsm').keys(), ['X_draw', 'X_zpca']);
-    assert.ok(!without.get('obs').has('leiden') && without.get('obs').has('pseudotime'));
+    // An element the plan does not write is left out, with nothing else moved: where it is, and where the cells are shown it.
+    const own = twins.own;
+    const without = base.reader.storedRoot({ without: [{ slot: 'obsm', key: 'X_umap', modality: own }, { slot: 'obs', key: 'leiden', modality: own }] });
+    assert.deepEqual(without.get('obsm').keys().filter(key => !key.endsWith(':measured')), ['X_draw', twins.at('X_zpca')]);
+    assert.ok(!without.get('obs').has(twins.at('leiden')) && without.get('obs').has(twins.at('pseudotime')));
+    if (own !== null) {
+      assert.deepEqual(without.get(`mod/${own}/obsm`).keys(), ['X_zpca']);
+      assert.ok(!without.get(`mod/${own}/obs`).has('leiden') && without.get(`mod/${own}/obs`).has('pseudotime'));
+    }
     await base.reader.mount([]);
     await compareCopy(base.root, base.reader.storedRoot());
   }

@@ -26,6 +26,7 @@
 import { CELL_SCOPE_MEANS, defineOptions } from './option-schema.js';
 import { defaultCellTypeField } from './composition-options.js';
 import { compileGenePattern, GENE_FAMILIES } from '../shared/gene-sets.js';
+import { SCANPY_CORRECTIONS, SCANPY_METHODS } from '../shared/rank-genes-groups.js';
 import { formatCount } from '../../../utils/format-units.js';
 
 
@@ -44,17 +45,33 @@ export function matrixOption(group) {
   };
 }
 
+/**
+ * What the form calls each test and correction, and what a result says it
+ * was tested with (its Statistics, and what an agent reads of it). The
+ * values are the rows of scanpy's names (`SCANPY_METHODS`,
+ * `SCANPY_CORRECTIONS`), so a test the form offers is one a saved AnnData
+ * can name.
+ */
+export const TEST_METHOD_LABELS = Object.freeze({
+  wilcox: 'Wilcoxon rank-sum',
+  ttest: 't-test (Welch)',
+  ttest_overestim_var: 't-test, overestimated variance',
+});
+export const CORRECTION_LABELS = Object.freeze({
+  bh: 'Benjamini–Hochberg',
+  bonferroni: 'Bonferroni',
+});
+
+/** One choice for each row of a scanpy table, with the form's label. */
+const choicesOf = (table, labels) => Object.keys(table).map(value => ({ value, label: labels[value] }));
+
 /** Test options shared with Differential expression. */
 export function testOptions(group) {
   return [
     {
       key: 'method', kind: 'select', label: 'Method', tip: 'analysis-test-options', group,
       default: 'wilcox',
-      choices: [
-        { value: 'wilcox', label: 'Wilcoxon rank-sum' },
-        { value: 'ttest', label: 't-test (Welch)' },
-        { value: 'ttest_overestim_var', label: 't-test, overestimated variance' },
-      ],
+      choices: choicesOf(SCANPY_METHODS, TEST_METHOD_LABELS),
     },
     {
       key: 'pConvention', kind: 'select', label: 'Wilcoxon p-values', tip: 'analysis-wilcoxon-p', group,
@@ -69,10 +86,7 @@ export function testOptions(group) {
     {
       key: 'correction', kind: 'segmented', label: 'Multiple testing', tip: 'analysis-multiple-testing', group,
       default: 'bh',
-      choices: [
-        { value: 'bh', label: 'Benjamini–Hochberg' },
-        { value: 'bonferroni', label: 'Bonferroni' },
-      ],
+      choices: choicesOf(SCANPY_CORRECTIONS, CORRECTION_LABELS),
     },
     matrixOption(group),
     {
@@ -88,6 +102,9 @@ export function testOptions(group) {
 }
 
 /** Gene-filter options (which genes are tested) shared with DE. */
+/** The "Only genes in" choice that reads the genes the data mapping's highly variable column marks. */
+export const ONLY_HIGHLY_VARIABLE = 'hvg';
+
 export function geneFilterOptions(group) {
   return [
     {
@@ -112,7 +129,7 @@ export function geneFilterOptions(group) {
       defaultText: 'All genes',
       choices: context => [
         { value: 'all', label: 'All genes' },
-        ...(context?.hasHighlyVariable ? [{ value: 'hvg', label: 'Highly variable' }] : []),
+        ...(context?.hasHighlyVariable ? [{ value: ONLY_HIGHLY_VARIABLE, label: 'Highly variable' }] : []),
         { value: 'list', label: 'A gene list' },
       ],
     },
@@ -122,6 +139,18 @@ export function geneFilterOptions(group) {
       when: record => record.onlyGenes === 'list',
     },
   ];
+}
+
+/**
+ * Whether an analysis's options read the cells the view in focus shows
+ * ("Visible cells" as its Cells, or as the cells a comparison is made
+ * within): a change of those cells is a change of its input.
+ *
+ * @param {{cells?: unknown, within?: unknown}|null|undefined} options
+ * @returns {boolean}
+ */
+export function readsVisibleCells(options) {
+  return options?.cells === 'visible' || options?.within === 'visible';
 }
 
 /** Choices of "Cells": every cell, the visible ones, or a page's. */

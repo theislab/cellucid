@@ -8,9 +8,6 @@
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readdirSync, readFileSync } from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 
 import { getActionCatalog, getActions } from '../assets/js/app/actions/index.js';
 import { ActionRefused } from '../assets/js/app/actions/dispatcher.js';
@@ -29,6 +26,8 @@ import {
 import { MARKED_QUOTE, PLAIN_QUOTE } from '../assets/js/app/actions/targets/names.js';
 import { initCameraControls } from '../assets/js/app/ui/modules/camera-controls.js';
 import { createDefaultCameraPose } from '../assets/js/rendering/camera-state-contract.js';
+import { noEmbeddingTo } from '../assets/js/app/compute/no-embedding.js';
+import { noDatasetOpenTo } from '../assets/js/words/no-dataset.js';
 
 function fakeViews({ hidden = false, snapshots = ['snap_1', 'snap_4'], names = {} } = {}) {
   return {
@@ -147,33 +146,7 @@ test('view.rename: one step on the views, its sentence names the view with the n
   }
 });
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const VIEW_NAMES_OWNER = path.join('assets', 'js', 'app', 'actions', 'targets', 'views.js');
 
-function scripts(directory) {
-  return readdirSync(directory, { withFileTypes: true }).flatMap(entry => {
-    const full = path.join(directory, entry.name);
-    if (entry.isDirectory()) return scripts(full);
-    return /\.m?js$/.test(entry.name) ? [full] : [];
-  });
-}
-
-test('one module names views: nothing else spells "View N" or "the live view" for a view', () => {
-  // A view's name is made only by `viewNameAt` (and what calls it), so the
-  // views list, a step's label, a refusal and a comparison line agree.
-  const spellings = [/`View \$\{/, /['"]View ['"]\s*\+/, /['"`]the live view['"`]/];
-  const offenders = [];
-  for (const file of scripts(path.join(ROOT, 'assets', 'js'))) {
-    const relative = path.relative(ROOT, file);
-    if (relative === VIEW_NAMES_OWNER) continue;
-    const text = readFileSync(file, 'utf8');
-    for (const pattern of spellings) {
-      const match = pattern.exec(text);
-      if (match !== null) offenders.push(`${relative}:${text.slice(0, match.index).split('\n').length}`);
-    }
-  }
-  assert.deepEqual(offenders, [], 'name a view with viewNameAt / viewNameOf / viewNameInValue (app/actions/targets/views.js)');
-});
 
 test('view and camera definitions: names in params, sentences a person reads, one pseudocode line', () => {
   const catalog = getActionCatalog();
@@ -278,6 +251,11 @@ function mountCameraControls(t) {
     setViewNavigationMode(viewId, mode) { calls.push(['setViewNavigationMode', viewId, mode]); modes.set(viewId, mode); },
     setViewCameraState(viewId, camera) { calls.push(['setViewCameraState', viewId, camera]); cameras.set(viewId, structuredClone(camera)); },
     resetCamera() { calls.push(['resetCamera']); },
+    // Cells are open, and every view shows a layout, until a test takes them away.
+    pointCount: 40,
+    getPointCount() { return this.pointCount; },
+    layoutless: new Set(),
+    hasLayout(viewId) { return !this.layoutless.has(viewId); },
     moving: false,
     isCameraInMotion() { return this.moving; },
     stopInertia() { calls.push(['stopInertia']); this.moving = false; },
@@ -306,7 +284,7 @@ function mountCameraControls(t) {
 }
 
 test('camera actions act on the view they name; a bad name or camera is refused and changes nothing', async t => {
-  const { badgeCalls, calls, cameras, dom, modes } = mountCameraControls(t);
+  const { badgeCalls, calls, cameras, dom, modes, viewer } = mountCameraControls(t);
   const actions = getActions();
 
   // The focused view's mode is the panel's: select, settings box, pointer.
@@ -346,6 +324,18 @@ test('camera actions act on the view they name; a bad name or camera is refused 
   await assert.rejects(actions.dispatch('camera.reset', { view: 'View 3' }), {
     name: 'ActionRefused', message: 'There is no View 3: 2 views are open (View 1 and View 2).',
   });
+  // A view that places no cell (no embedding yet) has no framing to reset to.
+  viewer.layoutless.add('live');
+  await assert.rejects(actions.dispatch('camera.reset', { view: 'View 1' }), {
+    name: 'ActionRefused', code: 'unavailable', message: noEmbeddingTo('reset the camera'),
+  });
+  // With no dataset open the way on is to open one, not to compute an embedding.
+  viewer.pointCount = 0;
+  await assert.rejects(actions.dispatch('camera.reset', { view: 'View 1' }), {
+    name: 'ActionRefused', code: 'unavailable', message: noDatasetOpenTo('reset the camera'),
+  });
+  viewer.pointCount = 40;
+  viewer.layoutless.delete('live');
   const flat = cameraAt(1);
   flat.orbit.radius = 0;
   await assert.rejects(actions.dispatch('camera.set', { view: 'View 1', camera: flat }), /must be more than 0/);

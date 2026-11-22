@@ -16,6 +16,8 @@
  * @module session/codecs/varint
  */
 
+import { powerOfTwo } from '../../../numerics/det-math.js';
+
 function assertUvarintValue(value) {
   if (!Number.isSafeInteger(value) || value < 0) {
     throw new TypeError('Uvarint value must be a non-negative safe integer.');
@@ -63,20 +65,6 @@ export function writeUvarint(out, offset, value) {
 }
 
 /**
- * Encode a short list of uvarints into its own buffer.
- * @param {number[]} values
- * @returns {Uint8Array}
- */
-export function encodeUvarints(values) {
-  let length = 0;
-  for (const value of values) length += uvarintLength(value);
-  const out = new Uint8Array(length);
-  let offset = 0;
-  for (const value of values) offset = writeUvarint(out, offset, value);
-  return out;
-}
-
-/**
  * Decode an unsigned varint from bytes starting at `offset`.
  * @param {Uint8Array} bytes
  * @param {number} [offset=0]
@@ -100,7 +88,7 @@ export function decodeUvarint(bytes, offset = 0) {
     }
     const b = bytes[pos++];
     const group = b & 0x7f;
-    result += group * Math.pow(2, shift);
+    result += group * powerOfTwo(shift);
     if (!Number.isSafeInteger(result)) {
       throw new Error('decodeUvarint: value exceeds JS safe integer range.');
     }

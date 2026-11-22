@@ -1,5 +1,5 @@
 /**
- * The two short test sets, said once.
+ * The test sets, said once.
  *
  * `npm test` is every contract test and `npm run test:browser` every browser
  * spec: they are the gate. Two shorter sets answer first while code is being
@@ -8,7 +8,19 @@
  * - `npm run test:core` runs the core contract tests: for each layer of the
  *   application, the files that run that layer's modules and say the most
  *   for their time. No file that only reads the text of other files, none
- *   that waits on a real timer, none that needs the bundles rebuilt first.
+ *   that waits on a real timer, none that needs the bundles rebuilt first,
+ *   and none that starts another language's runtime (Python's anndata). A
+ *   corpus (every file of every writer, read against its own library) is a
+ *   full-size check: it is core only where no other core file reads that
+ *   format. The tier holds its 15 s with a margin of at least 1.5 s, run
+ *   alone: a bar held by less fails on an ordinary day. Where the files do
+ *   not fit, those of a second or more that run the least code no other
+ *   core file runs, for their time, run in `npm test` only; and a file that
+ *   is the tier's time by itself is split by what its cases answer: the
+ *   cases that answer first stay here, and its exhaustive sweeps run in
+ *   `npm test` (`numerics-programs` compares each example under the cuts
+ *   that lead, `numerics-programs-sweep` under every other). The decision
+ *   record of testing has the order and what each one cost.
  * - `npm run test:browser:smoke` runs the smoke specs: one walk from start
  *   to export (start, open each format, color, filter, select, analyze,
  *   undo, save, export, an agent's turn), in the engine or engines named.
@@ -17,8 +29,14 @@
  * test` and every spec in Chromium when a piece of work is complete; every
  * spec in the three engines before `main` is pushed, where CI runs them too.
  *
+ * A third set is no shorter: the tests that compare a time with a price or a
+ * budget. They declare `BROWSER_ALONE_TAG` and are in no other run, CI's
+ * included, since a time taken beside other work measures that work too;
+ * `CELLUCID_BROWSER_SET=alone` runs them, one engine a run, on a machine
+ * that runs nothing else.
+ *
  * `scripts/run-web-tests.mjs --core` and `playwright.config.mjs`
- * (`CELLUCID_BROWSER_SET=smoke`) read these lists, and
+ * (`CELLUCID_BROWSER_SET=smoke` or `alone`) read these lists, and
  * `tests/test-suites-contract.test.mjs` holds them to the tree.
  */
 
@@ -27,119 +45,126 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-/** The core contract tests, by layer: each name is `tests/<name>.test.mjs`. */
+/**
+ * The core contract tests, by layer: each name is `tests/<name>.test.mjs`.
+ * The runner starts them in this order, as many at once as there are cores
+ * but one, so the longest files come first: the layers in the order of
+ * their longest file, and each layer's files longest first, as they run in
+ * the tier (the decision record of testing has the times). A long file
+ * started late runs on alone after every other file has finished.
+ */
 export const CORE_CONTRACT_TESTS = Object.freeze([
   {
-    layer: 'formats and codecs',
+    layer: 'numerics',
     files: [
-      'zip-format-contract', 'zarr-format-conformance', 'zarr-format-codecs', 'zarr-format-fixtures',
-      'zarr-folder-reads', 'hdf5-reader-conformance', 'codec-layer-contract', 'h5ad-byte-order-contract',
-      'formats-corpus-conformance', 'rds-corpus-conformance', 'rds-parser-contract',
-      'matrix-market-scanner-contract', 'formats-io-contract', 'page-checks-contract', 'decoded-chunks',
-      'session-gzip-codec', 'input-formats-registry',
+      'numerics-programs', 'numerics-engine-contract', 'numerics-det-math', 'numerics-pass', 'numerics-prepare',
+      'numerics-graph', 'numerics-special',
     ],
   },
   {
     layer: 'reader and share planner',
     files: [
-      'anndata-corpus-conformance', 'anndata-reader-contract', 'zarr-reader-contract',
-      'legacy-anndata-contract', 'anndata-adapter-lifecycle', 'anndata-sparse-columns-contract',
-      'sparse-column-index-contract', 'categorical-storage-contract', 'categorical-integration-contract',
-      'connectivity-extraction-contract', 'graph-csr-contract', 'compute-reads-contract', 'anndata-cellucid-metadata-contract',
-      'anndata-launch-defaults-contract', 'data-mapping-conformance', 'subsample-conformance',
-      'subsample-auto-fit', 'gene-sample-contract', 'share-open-every-chunk-contract',
-      'gene-reads-fetch-once', 'every-cell-opening-parity-contract', 'lod-priority-order',
-      'cell-rows-lookups-contract', 'anndata-reader-worker-contract', 'memory-budget-contract',
-      'outlier-quantile-exact-contract',
-    ],
-  },
-  {
-    layer: 'sources and viewer channel',
-    files: [
-      'data-source-selection-transaction', 'dataset-identity-contract', 'gene-read-every-source',
-      'link-source-contract', 'anndata-catalog-contract', 'served-anndata-contract', 'served-priority-store',
-      'viewer-protocol-contract', 'viewer-host-source-contract', 'viewer-host-command-handler-contract',
+      'gene-sample-contract', 'compute-reads-contract', 'share-open-every-chunk-contract', 'anndata-reader-contract',
+      'every-cell-opening-parity-contract', 'sparse-column-index-contract', 'lod-priority-order',
+      'gene-reads-fetch-once', 'cell-rows-lookups-contract', 'zarr-reader-contract',
+      'anndata-launch-defaults-contract', 'outlier-quantile-exact-contract', 'anndata-reader-worker-contract',
+      'graph-csr-contract', 'anndata-sparse-columns-contract', 'legacy-anndata-contract',
+      'anndata-cellucid-metadata-contract', 'categorical-integration-contract', 'subsample-auto-fit',
+      'data-mapping-conformance', 'anndata-adapter-lifecycle', 'subsample-conformance',
+      'connectivity-extraction-contract', 'memory-budget-contract', 'categorical-storage-contract',
     ],
   },
   {
     layer: 'state and domains',
     files: [
-      'state-domains-contract', 'computed-domain-contract', 'kept-view-category-ownership', 'ui-state-exact-contract',
-      'view-dimension-exact-contract', 'filter-visibility-index-contract',
-      'user-defined-field-identity-contract', 'open-cells-resize-state',
-      'highlight-membership-definition-contract', 'camera-state-boundaries', 'category-color-table-contract',
-      'continuous-color-table-contract',
+      'computed-domain-contract', 'highlight-membership-definition-contract', 'filter-visibility-index-contract',
+      'continuous-color-table-contract', 'kept-view-category-ownership', 'open-cells-resize-state',
+      'user-defined-field-identity-contract', 'state-domains-contract', 'view-dimension-exact-contract',
+      'ui-state-exact-contract', 'camera-state-boundaries', 'category-color-table-contract',
     ],
   },
   {
-    layer: 'actions and history',
+    layer: 'compute methods',
     files: [
-      'action-catalog-contract', 'action-catalog-document-contract', 'action-history-core',
-      'action-fields-contract', 'action-highlights', 'action-views-camera',
-      'actions-settings-layout-analysis', 'action-dispatch-stop-contract', 'action-reads-contract',
-      'dataset-open-action', 'history-v2-core', 'history-v2-restore', 'history-v2-replay-steps',
-      'history-v2-concurrency', 'history-model-contract', 'history-model-schema', 'history-autosave',
-      'history-pool-storage', 'history-golden-fixture',
+      'compute-run-contract', 'compute-pushes-contract', 'compute-validation-qc-metrics', 'compute-validation-leiden',
+      'compute-registry-contract', 'compute-diagnostics-contract', 'compute-tools-budget',
+    ],
+  },
+  {
+    layer: 'exports',
+    files: [
+      'history-anndata-copy', 'cell-export-reads', 'figure-export-scientific-fidelity',
+      'figure-export-viewer-layer-fidelity', 'figure-export-vector-field', 'element-names-contract',
+      'figure-export-multiview-parity', 'history-exports', 'figure-export-physical-size',
+      'figure-export-crop-raster-parity',
     ],
   },
   {
     layer: 'session files',
     files: [
-      'session-serializer-contract', 'session-history-file', 'session-share-scope', 'computed-travel-contract',
-      'session-cell-order-identity-contract', 'session-adjacent-exact-contract',
-      'session-ui-controls-exact-contract', 'session-bundle-not-a-session-contract', 'library-file',
+      'computed-travel-contract', 'session-serializer-contract', 'library-file',
+      'session-cell-order-identity-contract', 'session-adjacent-exact-contract', 'session-ui-controls-exact-contract',
+      'session-bundle-not-a-session-contract',
+    ],
+  },
+  {
+    layer: 'formats and codecs',
+    files: [
+      'formats-corpus-conformance', 'rds-corpus-conformance', 'rds-parser-contract', 'zarr-folder-reads',
+      'formats-io-contract', 'zarr-format-codecs', 'matrix-market-scanner-contract', 'h5ad-byte-order-contract',
+      'codec-layer-contract', 'zarr-format-fixtures', 'session-gzip-codec', 'zip-format-contract', 'decoded-chunks',
+      'page-checks-contract', 'input-formats-registry',
+    ],
+  },
+  {
+    layer: 'sources and viewer channel',
+    files: [
+      'gene-read-every-source', 'served-anndata-contract', 'viewer-host-source-contract', 'anndata-catalog-contract',
+      'served-priority-store', 'link-source-contract', 'viewer-protocol-contract',
+      'viewer-host-command-handler-contract', 'data-source-selection-transaction', 'dataset-identity-contract',
     ],
   },
   {
     layer: 'rendering math',
     files: [
-      'renderer-exact-contract', 'high-perf-draw-order-contract', 'spatial-index-draw-order-contract',
-      'spatial-index-lod-cpu-ownership', 'picking-spatial-query', 'camera-navigation-contract',
-      'camera-default-pose-contract', 'point-sprite-contract', 'read-cell-layer',
-      'ambient-frame-pacing-contract', 'full-detail-frame-cost', 'snapshot-buffer-transaction',
-      'unplaced-cells',
+      'spatial-index-lod-cpu-ownership', 'high-perf-draw-order-contract', 'spatial-index-draw-order-contract',
+      'picking-spatial-query', 'ambient-frame-pacing-contract', 'read-cell-layer', 'unplaced-cells',
+      'snapshot-buffer-transaction', 'renderer-exact-contract', 'full-detail-frame-cost',
+      'camera-navigation-contract', 'point-sprite-contract', 'camera-default-pose-contract',
     ],
   },
   {
     layer: 'analysis numerics',
     files: [
-      'statistical-tests', 'analysis-engine-rank-kernel-identity', 'analysis-scanpy-rank-genes-parity',
-      'analysis-pseudobulk-limma', 'analysis-composition-stats', 'analysis-correlation-stability',
-      'expression-transform', 'analysis-compute-contract', 'analysis-engine-streaming-bounds',
-      'analysis-box-statistics-identity', 'analysis-histogram-bins-identity',
-      'analysis-session-results-contract',
+      'analysis-engine-rank-kernel-identity', 'expression-transform', 'analysis-session-results-contract',
+      'statistical-tests', 'analysis-pseudobulk-limma', 'analysis-engine-streaming-bounds',
+      'analysis-scanpy-rank-genes-parity', 'analysis-histogram-bins-identity', 'analysis-compute-contract',
+      'analysis-composition-stats', 'plot-panel-contract', 'analysis-correlation-stability',
+      'analysis-box-statistics-identity',
     ],
   },
   {
-    layer: 'numerics',
-    files: ['numerics-programs', 'numerics-engine-contract', 'numerics-neighbors', 'numerics-det-math', 'numerics-graph', 'kernel-run-contract'],
-  },
-  {
-    layer: 'compute methods',
-    files: ['compute-registry-contract', 'compute-validation-neighbors', 'compute-validation-umap', 'compute-validation-leiden', 'compute-tools-budget', 'compute-run-contract', 'compute-pushes-contract'],
-  },
-  {
-    layer: 'exports',
+    layer: 'actions and history',
     files: [
-      'figure-export-scientific-fidelity', 'figure-export-viewer-layer-fidelity',
-      'figure-export-crop-raster-parity', 'figure-export-physical-size', 'figure-export-multiview-parity',
-      'figure-export-vector-field', 'cell-export-reads', 'history-exports', 'history-anndata-copy',
-      'computed-copy-contract', 'element-names-contract',
+      'history-v2-core', 'history-pool-storage', 'history-autosave', 'action-history-core', 'history-v2-restore',
+      'history-v2-replay-steps', 'history-model-contract', 'history-v2-concurrency',
+      'action-catalog-document-contract', 'action-dispatch-stop-contract', 'actions-settings-layout-analysis',
+      'action-highlights', 'dataset-open-action', 'action-fields-contract', 'history-model-schema',
+      'action-catalog-contract', 'action-views-camera', 'action-reads-contract',
     ],
   },
   {
     layer: "agents' bridge",
     files: [
-      'agent-bridge', 'agent-calls', 'agent-chat', 'agent-providers', 'agent-relay-client', 'agent-presence',
-      'agent-data-guard', 'relay-oauth', 'mcp-tools-document-contract',
+      'agent-chat', 'agent-calls', 'relay-oauth', 'agent-providers', 'agent-data-guard', 'agent-relay-client',
+      'agent-bridge', 'agent-presence', 'mcp-tools-document-contract',
     ],
   },
   {
     layer: 'utils and shared files',
     files: [
-      'cancellation-and-errors-contract', 'number-format-significant-contract',
-      'sha256-secure-context-contract', 'debounce-contract', 'indexed-db-database', 'shared-files-contract',
-      'type-check-contract', 'comment-history-contract',
+      'shared-files-contract', 'sha256-secure-context-contract', 'cancellation-and-errors-contract',
+      'indexed-db-database', 'debounce-contract', 'number-format-significant-contract',
     ],
   },
 ].map(({ layer, files }) => Object.freeze({ layer, files: Object.freeze(files) })));
@@ -181,6 +206,13 @@ export const BROWSER_SMOKE = Object.freeze({
   firefox: Object.freeze(['engine-console', 'firefox-aria-reflection']),
   webkit: Object.freeze(['style-gate']),
 });
+
+/**
+ * The tag a browser test declares (`test(title, { tag }, body)`) when it
+ * compares a time with a price or a budget: `playwright.config.mjs` leaves it
+ * out of every run but `CELLUCID_BROWSER_SET=alone`.
+ */
+export const BROWSER_ALONE_TAG = '@alone';
 
 /** Every core contract test file, as an absolute path, in the order of the list. */
 export function coreTestFiles() {

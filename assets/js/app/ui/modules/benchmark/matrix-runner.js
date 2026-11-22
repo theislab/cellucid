@@ -1,12 +1,13 @@
 /**
  * @fileoverview Configuration-matrix runner for the render benchmark.
  *
- * Sweeps the render configuration against the application's live viewer and
- * records one frame-time distribution per cell. It toggles the three axes that
- * decide which code path the renderer takes — adaptive LOD, frustum culling and
- * view count — and runs every cell under both camera regimes, because the
- * STATIC/ORBIT difference is the direct measure of the avoidable per-frame CPU
- * work the axes gate.
+ * Applies one render configuration to the application's live viewer
+ * (`applyConfiguration`) and records one frame-time distribution of a camera
+ * regime over it (`runWindow`); a sweep is those two per cell. A configuration
+ * sets the three axes that decide which code path the renderer takes —
+ * adaptive LOD, frustum culling and view count — and each cell is measured
+ * under both camera regimes, because the STATIC/ORBIT difference is the direct
+ * measure of the avoidable per-frame CPU work the axes gate.
  *
  * Measuring the viewer the user actually runs is the point: a matrix swept
  * against a renderer built for the benchmark would report LOD and culling
@@ -74,13 +75,6 @@ function requireViewer(viewer) {
   return viewer;
 }
 
-function requireBoolean(value, label) {
-  if (typeof value !== 'boolean') {
-    throw new TypeError(`${label} must be an exact boolean.`);
-  }
-  return value;
-}
-
 function requirePositiveInteger(value, label) {
   if (!Number.isSafeInteger(value) || value < 1) {
     throw new TypeError(`${label} must be one positive safe integer.`);
@@ -99,89 +93,6 @@ function requireElement(root, id, label) {
 }
 
 /**
- * Expand the axes into the exact ordered list of configurations to run.
- *
- * Order is chosen so the expensive axis changes least often: view count is the
- * slowest to apply because it publishes and retires renderer resources.
- *
- * @param {Object} axes - Axis value lists.
- * @param {boolean[]} axes.lod - Adaptive-LOD states to sweep.
- * @param {boolean[]} axes.frustumCulling - Culling states to sweep.
- * @param {number[]} axes.viewCount - View counts to sweep, each 1..4.
- * @param {number[]} [axes.forceLodLevel] - Forced levels; -1 means automatic.
- * @param {string[]} [axes.regime] - Camera regimes; both by default.
- * @returns {Object[]} Frozen configuration records.
- */
-export function expandMatrix(axes) {
-  if (axes === null || typeof axes !== 'object' || Array.isArray(axes)) {
-    throw new TypeError('Benchmark matrix axes must be one plain object.');
-  }
-  const lodValues = axes.lod ?? [false, true];
-  const cullingValues = axes.frustumCulling ?? [false, true];
-  const viewCounts = axes.viewCount ?? [1];
-  const forceLodLevels = axes.forceLodLevel ?? [-1];
-  const regimes = axes.regime ?? CAMERA_REGIMES;
-
-  for (const [label, values] of [
-    ['lod', lodValues],
-    ['frustumCulling', cullingValues],
-    ['viewCount', viewCounts],
-    ['forceLodLevel', forceLodLevels],
-    ['regime', regimes]
-  ]) {
-    if (!Array.isArray(values) || values.length === 0) {
-      throw new TypeError(
-        `Benchmark matrix axis "${label}" must be one non-empty array.`
-      );
-    }
-  }
-  for (const value of lodValues) requireBoolean(value, 'Matrix lod value');
-  for (const value of cullingValues) {
-    requireBoolean(value, 'Matrix frustumCulling value');
-  }
-  for (const value of viewCounts) {
-    requirePositiveInteger(value, 'Matrix viewCount value');
-  }
-  for (const value of forceLodLevels) {
-    if (!Number.isInteger(value) || value < -1) {
-      throw new TypeError(
-        'Matrix forceLodLevel value must be an integer of -1 or greater.'
-      );
-    }
-  }
-  for (const value of regimes) {
-    if (!CAMERA_REGIMES.includes(value)) {
-      throw new RangeError(
-        `Matrix regime value must be one of ${CAMERA_REGIMES.join(', ')}.`
-      );
-    }
-  }
-
-  const configurations = [];
-  for (const viewCount of viewCounts) {
-    for (const lod of lodValues) {
-      for (const frustumCulling of cullingValues) {
-        for (const forceLodLevel of forceLodLevels) {
-          if (forceLodLevel !== -1 && !lod) continue;
-          for (const regime of regimes) {
-            configurations.push(
-              Object.freeze({
-                viewCount,
-                lod,
-                frustumCulling,
-                forceLodLevel,
-                regime
-              })
-            );
-          }
-        }
-      }
-    }
-  }
-  return configurations;
-}
-
-/**
  * Build a runner bound to one live viewer and document.
  *
  * @param {Object} options - Exact runner dependencies.
@@ -190,7 +101,7 @@ export function expandMatrix(axes) {
  * @param {Object} [options.uploadCounters] - Handle from `instrumentGlUploads`.
  * @param {(callback: FrameRequestCallback) => number} [options.requestFrame]
  * @param {(handle: number) => void} [options.cancelFrame]
- * @returns {Object} Runner with `runConfiguration()` and `runMatrix()`.
+ * @returns {Object} Runner: `applyConfiguration()`, `runWindow()` and the steps they take.
  */
 export function createBenchmarkMatrixRunner(options = {}) {
   if (
@@ -496,7 +407,7 @@ export function createBenchmarkMatrixRunner(options = {}) {
   /**
    * Apply one configuration's renderer axes.
    *
-   * @param {Object} configuration - Record from `expandMatrix()`.
+   * @param {{viewCount: number, lod: boolean, frustumCulling: boolean, forceLodLevel: number}} configuration
    * @returns {Promise<Object>} Achieved layout description.
    */
   async function applyConfiguration(configuration) {
@@ -520,73 +431,10 @@ export function createBenchmarkMatrixRunner(options = {}) {
     return layout;
   }
 
-  /**
-   * Run one configuration end to end.
-   *
-   * @param {Object} configuration - Record from `expandMatrix()`.
-   * @param {Object} [runOptions] - Window overrides.
-   * @returns {Promise<Object>} Frozen result cell.
-   */
-  async function runConfiguration(configuration, runOptions = {}) {
-    const layout = await applyConfiguration(configuration);
-    const path =
-      runOptions.path ?? createPathFromCurrentCamera(runOptions.pathOptions);
-    const summary = await runWindow({
-      regime: configuration.regime,
-      path,
-      warmupFrames: runOptions.warmupFrames,
-      measureFrames: runOptions.measureFrames,
-      viewId: runOptions.viewId
-    });
-    return Object.freeze({
-      configuration,
-      layout,
-      cameraPath: Object.freeze({
-        seed: path.seed,
-        periodFrames: path.periodFrames,
-        baseRadius: path.baseRadius,
-        distanceBounds: Object.freeze(path.getDistanceBounds())
-      }),
-      summary
-    });
-  }
-
-  /**
-   * Run every configuration the axes expand to.
-   *
-   * @param {Object} matrixOptions - Axes plus window overrides.
-   * @returns {Promise<Object[]>} One frozen cell per configuration.
-   */
-  async function runMatrix(matrixOptions = {}) {
-    const configurations = expandMatrix(matrixOptions.axes ?? {});
-    // Fit the path once, to the camera the sweep starts from. Each window
-    // leaves the camera wherever its path ended, so a path fitted per cell
-    // would anchor every cell on the previous cell's last pose and the cells
-    // would be measured at compounding, incomparable camera distances.
-    const path =
-      matrixOptions.path ??
-      createPathFromCurrentCamera(matrixOptions.pathOptions);
-    const cellOptions = { ...matrixOptions, path };
-    const results = [];
-    for (const configuration of configurations) {
-      if (typeof matrixOptions.onProgress === 'function') {
-        matrixOptions.onProgress({
-          completed: results.length,
-          total: configurations.length,
-          configuration
-        });
-      }
-      results.push(await runConfiguration(configuration, cellOptions));
-    }
-    return results;
-  }
-
   return Object.freeze({
     applyConfiguration,
     createPathFromCurrentCamera,
     ensureViewCount,
-    runConfiguration,
-    runMatrix,
     runWindow,
     waitForFrames
   });

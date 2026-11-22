@@ -24,6 +24,8 @@
  * load (measured: 38_decisions_testing_and_hosted_runners.md).
  */
 
+// It lists the shards with Playwright, in child processes.
+import './helpers/process-of-its-own.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
@@ -141,7 +143,7 @@ async function planJob(job, compared, cacheRoot) {
   return { reports, comparisons };
 }
 
-// Playwright lists the specs ten times here, each a process of its own (four of them the walk's
+// Playwright lists the specs eleven times here, each a process of its own (five of them the walk's
 // files alone): slow on hosted runners and on a machine at work, past the suite's fence for a
 // hung test. Nothing here waits for anything but those processes, so this fence is only for one of
 // them hanging.

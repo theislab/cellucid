@@ -99,7 +99,7 @@ import {
   assertPublishedDefaultRoot,
 } from '../assets/js/app/session/published-default.js';
 import { createUiControlSerializer } from '../assets/js/app/state-serializer/ui-controls.js';
-import { createDomId } from '../assets/js/app/ui/components/dom-id.js';
+import { createDomId } from '../assets/js/app/utils/dom-id.js';
 
 const INDEX_URL = new URL('../index.html', import.meta.url);
 /**

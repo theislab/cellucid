@@ -81,7 +81,7 @@ export function createRunTunerFor(dataLayer, poolSize, geneCount, { cells = null
  *
  * @param {ReturnType<typeof createRunTuner>} tuner
  */
-export function taskTiming(tuner) {
+function taskTiming(tuner) {
   tuner.taskStarted();
   return ({ runMs }) => tuner.observeTask({ ms: runMs });
 }

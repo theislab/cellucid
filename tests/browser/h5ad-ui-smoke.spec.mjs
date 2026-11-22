@@ -307,7 +307,8 @@ test(
       { waitUntil: 'domcontentloaded' },
     );
     await dismissWelcome(page);
-    await openCollapsedPanels(page);
+    // The opening's first coloring is held above: its history begins once the codes are let go.
+    await openCollapsedPanels(page, { opening: 'held' });
     await expect(page.locator('#dataset-cells')).toHaveText('48');
     await expect.poll(() => geneNames.requests).toBeGreaterThan(0);
     const search = page.locator('#gene-expression-search');
@@ -499,24 +500,13 @@ test('the viewer refuses what it cannot hold', async ({ page }) => {
   // The snapshots first, on the page as it opened: their ids count from one.
   // The step after reloads the page, so it starts without them.
   await test.step('viewer owns snapshot atomicity, exact identity, any number of snapshots, and smoke exclusion', async () => {
-    const outcome = await page.evaluate(() => {
+    const outcome = await page.evaluate(async () => {
+      const { keptViewConfig } = await import('/tests/browser/helpers/viewer-payloads.mjs');
       const viewer = window._cellucidViewer;
       const state = window._cellucidState;
       const payload = state.getSnapshotPayload();
       const liveCameraState = viewer.getViewCameraState('live');
-      const makeConfig = sourceViewId => ({
-        label: payload.label,
-        fieldKey: payload.fieldKey,
-        fieldKind: payload.fieldKind,
-        colors: payload.colors,
-        transparency: payload.transparency,
-        centroidPositions: payload.centroidPositions,
-        centroidColors: payload.centroidColors,
-        dimensionLevel: payload.dimensionLevel,
-        sourceViewId,
-        meta: { filtersText: payload.filtersText },
-        cameraState: liveCameraState,
-      });
+      const makeConfig = sourceViewId => keptViewConfig(payload, viewer, { sourceViewId, cameraState: liveCameraState });
       const attempt = operation => {
         try {
           return { name: null, message: null, value: operation() };

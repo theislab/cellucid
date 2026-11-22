@@ -26,7 +26,7 @@
  */
 
 import { delimiterOf, forEachLine, lineText, ownText, splitFields, textPieces } from '../../../formats/text/lines.js';
-import { allocateTypedArray } from '../../sparse-column-index.js';
+import { allocateTypedArray } from '../../../utils/large-arrays.js';
 import { StringIndex } from '../../../utils/string-index.js';
 
 const MISSING = new Set(['', 'NA', 'NaN', 'nan', 'N/A', 'null', 'NULL']);
@@ -298,40 +298,13 @@ export async function readTable(reader, { cells, signal = null, activity = null,
   return { names, rows, key, rowOf, numbers, text, ragged, cellNames };
 }
 
-/**
- * Whether a table may hold an embedding, from its first lines alone (a few
- * small reads of a file of any size, `readInOrder`): its header names (or,
- * without a header, `column_1`, `column_2`, … as `readTable` names them)
- * hold a group `embeddingColumns` takes, whatever the values turn out to
- * be. False: reading it whole cannot give one.
- *
- * @param {{size: number, read: Function}} reader
- * @param {{signal?: AbortSignal|null, activity?: Object|null, header?: boolean|null}} [options]
- * @returns {Promise<boolean>}
- */
-export async function mayHoldEmbedding(reader, { signal = null, activity = null, header = null } = {}) {
-  const head = [];
-  await forEachLine(await textPieces(reader, { signal, activity, head: true }), (bytes, start, end) => {
-    if (end > start) head.push(lineText(bytes, start, end));
-    return head.length < 20;
-  });
-  if (head.length === 0) return false;
-  if (head[0].charCodeAt(0) === 0xfeff) head[0] = head[0].slice(1);
-  const delimiter = delimiterOf(head);
-  const rows = head.map(line => splitFields(line, delimiter));
-  const width = Math.max(...rows.map(fields => fields.length));
-  const named = header ?? rows[0].slice(1).some(field => !isNumberText(field));
-  const names = named ? [...rows[0]] : Array.from({ length: width }, (_, i) => `column_${i + 1}`);
-  return embeddingColumns(names, () => true).length > 0;
-}
-
 function isNumberText(text) {
   const trimmed = text.trim();
   return MISSING.has(trimmed) || (trimmed !== '' && Number.isFinite(Number(trimmed))) || /^[+-]?inf(inity)?$/i.test(trimmed);
 }
 
 /** Which column holds the cell names. */
-export function cellColumnOf(names) {
+function cellColumnOf(names) {
   const named = names.findIndex(name => CELL_COLUMN.test(name.trim()));
   return named >= 0 ? named : 0;
 }
@@ -342,7 +315,7 @@ export function cellColumnOf(names) {
  * @param {string[]} names
  * @param {(index: number) => boolean} isNumeric
  */
-export function embeddingColumns(names, isNumeric) {
+function embeddingColumns(names, isNumeric) {
   const groups = new Map();
   names.forEach((name, index) => {
     const match = /^(.*?[A-Za-z])[_\-. ]?(\d+)$/.exec(name.trim());

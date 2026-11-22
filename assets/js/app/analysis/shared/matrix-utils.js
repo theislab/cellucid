@@ -18,6 +18,7 @@
  * @module shared/matrix-utils
  */
 
+import { log1p } from '../../../numerics/det-math.js';
 import { isFiniteNumber, mean, std } from './number-utils.js';
 
 // =============================================================================
@@ -65,8 +66,15 @@ export function zscoreRows(matrix, nRows, nCols) {
 }
 
 /**
- * Apply log1p transform (log(1 + x)) to all values.
- * Handles negative values by clamping to 0.
+ * The heatmap's "log1p" view option: log(1 + x) of each value the heatmap
+ * shows, a negative clamped to 0.
+ *
+ * It is a view of the values as they reach the heatmap (the Expression
+ * values the person chose), not the dataset's expression transform
+ * (`data/expression-transform.js`), which normalises counts per cell before
+ * its logarithm: the option compresses a wide range for the colours alone,
+ * and on values that are already logged it logs them again, as asked. The
+ * logarithm is det-math's, so the colours are the same in every engine.
  *
  * @param {Float32Array} values - Input values
  * @returns {Float32Array} Transformed values
@@ -79,7 +87,7 @@ export function zscoreRows(matrix, nRows, nCols) {
 export function log1pTransform(values) {
   const result = new Float32Array(values.length);
   for (let i = 0; i < values.length; i++) {
-    result[i] = Math.log1p(Math.max(0, values[i]));
+    result[i] = log1p(Math.max(0, values[i]));
   }
   return result;
 }

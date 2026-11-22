@@ -12,6 +12,7 @@
  */
 
 import { shapeOf } from '../../../numerics/program.js';
+import { exampleGraph } from '../../../numerics/programs/graph-input.js';
 import { LEIDEN } from '../../../numerics/programs/leiden.js';
 
 /** What the clusters are the best of, and how freely a vertex joins a group in the refinement: the one choice of each this method has. */
@@ -93,4 +94,24 @@ export const LEIDEN_KERNEL = Object.freeze({
       edgeless: clustering.edgeless,
     };
   },
+
+  examples: Object.freeze([
+    {
+      name: 'a graph of 200 cells with cells of no edge, each cell\'s weight to itself handed apart',
+      params: {},
+      run: rng => {
+        const graph = exampleGraph(rng, { n: 200, groups: 5, degree: 6, alone: 3 });
+        const diagonal = Float32Array.from({ length: 200 }, (_, cell) => (cell % 9 === 0 ? 0.5 : 0));
+        return { shape: { cells: 200, entriesMost: graph.indices.length }, inputs: { graph: { key: 'connectivities', parts: { ...graph, diagonal } } } };
+      },
+    },
+    {
+      name: 'a finer resolution, more iterations, another seed',
+      params: { resolution: 1.7, n_iterations: 4, random_state: 5 },
+      run: rng => {
+        const graph = exampleGraph(rng, { n: 160, groups: 4, degree: 8 });
+        return { shape: { cells: 160, entriesMost: graph.indices.length }, inputs: { graph: { key: 'connectivities', parts: { ...graph, diagonal: new Float32Array(160) } } } };
+      },
+    },
+  ]),
 });

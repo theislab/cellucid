@@ -13,7 +13,7 @@
  * @module plots/plotly-hints
  */
 
-import { getNotificationCenter } from '../../notification-center.js';
+import { notices } from '../../../utils/notices.js';
 
 let observer = null;
 let cssHidden = false;
@@ -76,7 +76,7 @@ function forward(message) {
   if (!text) return;
   if (shouldDedupe(text)) return;
 
-  const nc = getNotificationCenter();
+  const nc = notices;
   if (typeof nc.show !== 'function' || typeof nc.registerCategory !== 'function') {
     throw new TypeError('NotificationCenter show and registerCategory are required');
   }

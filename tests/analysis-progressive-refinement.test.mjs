@@ -26,6 +26,7 @@ import {
 } from '../assets/js/app/analysis/shared/progressive-cells.js';
 import { describeGeneSampleUse } from '../assets/js/app/analysis/shared/open-cell-choice.js';
 import { DataLayer } from '../assets/js/app/analysis/data/data-layer.js';
+import { formatCount } from '../assets/js/utils/format-units.js';
 import { computeStats } from '../assets/js/app/analysis/shared/number-utils.js';
 import { runStatisticalTests } from '../assets/js/app/analysis/stats/statistical-tests.js';
 import { histogramSamples } from '../assets/js/app/analysis/plots/plotly-histogram-bins.js';
@@ -301,8 +302,16 @@ function createHarness(title, n, runImpl) {
   ui._notifications = { loading: () => 'p', complete() {}, fail() {}, dismiss() {}, error() {} };
   const button = { disabled: false, textContent: 'Run', dataset: {}, removeAttribute() {}, setAttribute() {} };
   ui._runRow = { button, reason: { root: { removeAttribute() {}, title: '' }, set() {} } };
-  // What the line says while shown (an empty line is hidden).
-  ui._cellsUsedLine = { root: { hidden: true, dataset: {} }, set: text => { if (text !== '') ui.used.push(text); } };
+  // What the result line says while shown, with the row of its (i) that says the cells used; set to nothing, it is
+  // hidden.
+  ui._resultLine = {
+    root: { hidden: true },
+    line: { dataset: {} },
+    set: say => {
+      ui._resultLine.root.hidden = say === null;
+      if (say !== null) ui.used.push({ text: say.text, detail: say.facts.find(fact => fact.label === 'Cells')?.value ?? null });
+    },
+  };
   ui._runAnalysisImpl = runImpl;
   return ui;
 }
@@ -323,10 +332,10 @@ test('a form analysis draws its first pass, says so, and refines in place to eve
   assert.equal(passes[1], null);
   assert.deepEqual(ui.renders, [m, n]);
   assert.equal(ui.getLastResult().data.cells, n);
-  assert.equal(ui.used[0], describeCellsUsed({ m, n }, n, 'refining'));
-  assert.equal(ui.used.at(-1), describeCellsUsed(null, n));
-  assert.match(ui.used[0], /uniform sample of 50% of the open cells \(about 500,000 of 1,000,000\) · refining/);
-  assert.equal(ui._cellsUsedLine.root.dataset.cellsUsed, 'all');
+  assert.deepEqual(ui.used[0], describeCellsUsed({ m, n }, n, 'refining'));
+  assert.deepEqual(ui.used.at(-1), describeCellsUsed(null, n));
+  assert.match(ui.used[0].detail, /uniform sample of 50% of the open cells \(about 500,000 of 1,000,000\); refining/);
+  assert.equal(ui._resultLine.line.dataset.cellsUsed, 'all');
 });
 
 test('a refinement that is cancelled leaves the first pass on screen, saying it is one', async () => {
@@ -341,8 +350,9 @@ test('a refinement that is cancelled leaves the first pass on screen, saying it 
   });
   await ui._runForm();
   assert.equal(ui.renders.length, 1);
-  assert.match(ui.used.at(-1), /Stopped before every cell/);
-  assert.equal(ui._cellsUsedLine.root.dataset.cellsUsed, 'sample');
+  assert.deepEqual(ui.used.at(-1), describeCellsUsed({ m: Math.floor(FIRST_ANSWER_TARGET_MS / (2_000 / n)), n }, n, 'stopped'));
+  assert.match(ui.used.at(-1).detail, /Stopped before every cell/);
+  assert.equal(ui._resultLine.line.dataset.cellsUsed, 'sample');
 });
 
 // Differential expression on an atlas whose genes were read for 6,320 of its
@@ -354,34 +364,38 @@ test('a result read on a gene sample says it used each group\'s cells among it, 
   const genes = { cells: 6_320, of: n, groups: [{ name: 'A', used: 108, of: 10_234 }, { name: 'B', used: 94, of: 9_503 }] };
   const ui = createHarness('Gene sample line', n, async () => ({ data: { cells: n, geneSample: genes } }));
   await ui._runForm();
-  // The line says nothing (the gene sample's own line, linked to Genes read
-  // for, says it: `describeGeneSampleUse`), and never "every cell".
-  assert.equal(ui._cellsUsedLine.root.hidden, true);
-  assert.ok(ui.used.every(text => !/^Every cell/.test(text)), ui.used.join('\n'));
-  assert.equal(ui._cellsUsedLine.root.dataset.cellsUsed, 'genes');
+  // Neither the line nor its (i) says "every cell": the cells used are said by the gene sample
+  // (`describeGeneSampleUse`), which this page, with no cell identity, has no line for.
+  assert.equal(ui._resultLine.root.hidden, true);
+  assert.deepEqual(ui.used.filter(said => said.text === describeCellsUsed(null, n).text || said.detail !== null), []);
+  assert.equal(ui._resultLine.line.dataset.cellsUsed, 'genes');
   const note = describeGeneSampleUse(genes);
   assert.equal(note.text, 'Genes read for 6.3K of 585K cells');
   assert.match(note.detail, /^Genes are read for 6,320 of the 584,944 open cells, .* among them: 202 of its groups' 19,737 cells \(A: 108 of 10,234; B: 94 of 9,503\)\. .*Session › Subsampling: Genes read for, then run it again\.$/);
   // Discarded: the line goes, and the next result on every cell says so.
   ui._showCellsUsed(null);
   ui._showCellChoice(null);
-  assert.equal(ui._cellsUsedLine.root.hidden, true);
+  assert.equal(ui._resultLine.root.hidden, true);
   ui._showCellsUsed(null, n, null, true);
   ui._showCellChoice(null);
-  assert.equal(ui.used.at(-1), describeCellsUsed(null, n));
-  assert.equal(ui._cellsUsedLine.root.dataset.cellsUsed, 'all');
+  assert.deepEqual(ui.used.at(-1), describeCellsUsed(null, n));
+  assert.equal(ui._resultLine.line.dataset.cellsUsed, 'all');
 });
 
-test('the cells-used sentence: every cell, a gene sample, and a first pass on either', () => {
+test('the cells-used line: every cell, a gene sample, and a first pass on either, in a few words with the counts behind its (i)', () => {
   const n = 1_000_000;
   const genes = { cells: 40_000, of: n, groups: [] };
-  assert.equal(describeCellsUsed(null, n), 'Every cell: computed on all cells of its groups (1,000,000 open cells).');
+  const every = describeCellsUsed(null, n);
+  assert.match(every.detail, /\(1,000,000 open cells\)/);
   assert.equal(describeCellsUsed(null, n, null, genes), null, 'the gene sample\'s own line says it');
   const first = { m: 10_000, n };
-  assert.equal(describeCellsUsed(first, n, 'refining'),
-    'First pass: each group\'s cells in a uniform sample of 1% of the open cells (about 10,000 of 1,000,000) · refining on every cell…');
-  assert.equal(describeCellsUsed(first, n, 'refining', genes),
-    'First pass: each group\'s cells in a uniform sample of 1% of the open cells (about 10,000 of 1,000,000) · refining on the cells genes are read for…');
-  assert.equal(describeCellsUsed(first, n, 'stopped', genes),
-    'First pass: each group\'s cells in a uniform sample of 1% of the open cells (about 10,000 of 1,000,000). Stopped before the cells genes are read for; run again for all of them.');
+  const refining = describeCellsUsed(first, n, 'refining');
+  assert.match(refining.detail, /uniform sample of 1% of the open cells \(about 10,000 of 1,000,000\); refining on every cell\.$/);
+  assert.match(describeCellsUsed(first, n, 'refining', genes).detail, /; refining on the cells genes are read for\.$/);
+  assert.match(describeCellsUsed(first, n, 'stopped', genes).detail, /\. Stopped before the cells genes are read for; run again for all of them\.$/);
+  // The line holds no count: the open cells and the sample's are in the detail only, so its length does not grow
+  // with the data (a browser walk holds it to one line at the narrowest panel).
+  for (const said of [every, refining, describeCellsUsed(first, n, 'stopped'), describeCellsUsed(first, n)]) {
+    for (const count of [n, first.m]) assert.ok(!said.text.includes(formatCount(count)), said.text);
+  }
 });

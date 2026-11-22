@@ -1,6 +1,5 @@
 /**
- * The reader's `obsm`: the refusal of a store with nothing to draw, an
- * `obsm` array checked, its rows in slabs and their cost, its selected
+ * The reader's `obsm`: an `obsm` array checked, its rows in slabs and their cost, its selected
  * columns (of the open cells, a range, or listed cells), and the embedding,
  * cell-order digest and vector-field payloads made of them
  * (`embedding-payload.js`, which the reader holds as `_payloads`).
@@ -13,7 +12,7 @@
 
 import { requireObsmColumnSelection } from '../../data-mapping-candidates.js';
 import { isAnnDataNumericValueKind } from '../../anndata-value-kinds.js';
-import { allocateTypedArray } from '../../sparse-column-index.js';
+import { allocateTypedArray } from '../../../utils/large-arrays.js';
 import { isGroup } from '../../../formats/store.js';
 import {
   AnnDataFormatError,
@@ -25,43 +24,11 @@ import {
   valueKind,
 } from '../elements.js';
 import { asNumbers, readRowSlabs, readRowsInStoreOrder, scatterRows } from '../values.js';
-import { noEmbeddingRefusal } from '../views/refusal.js';
 import { gatheredArray, runsOfPositions } from '../views/cell-subset.js';
 import { formatCount, formatCountOf } from '../../../utils/format-units.js';
 import { requirePositions } from '../positions.js';
-import { probeElement } from '../probe.js';
 
 export class AnnDataReaderObsmMethods {
-  /**
-   * Refuse a store whose `obsm` holds no array of cell coordinates -- no
-   * dense numeric array of one or two dimensions with a column -- with the
-   * no-embedding refusal every format gives, from the metadata opening
-   * loaded: no cell is resolved and no value read for it.
-   * (An array listed here whose rows or values cannot be drawn is refused
-   * once read, by the data mapping, with its reason.)
-   * @this {import('../reader.js').AnnDataReader}
-   */
-  async _requireEmbedding(readOptions) {
-    const probesOf = () => {
-      const obsm = child(this._root, 'obsm');
-      return isGroup(obsm) ? obsm.keys().map(key => probeElement(key, obsm.get(key))) : [];
-    };
-    const coordinates = probe => probe.storage === 'dense' && probe.numeric
-      && (probe.shape?.length === 1 || (probe.shape?.length === 2 && probe.shape[1] >= 1));
-    if (probesOf().some(coordinates)) return;
-    // Refused: its groups (a sparse matrix, a table) are loaded to be named.
-    await this._ready([{ path: 'obsm', depth: 2 }], readOptions);
-    const what = probe => {
-      if (probe.storage === 'csr' || probe.storage === 'csc') return 'sparse';
-      if (probe.storage === 'dataframe') return 'a table';
-      if (probe.storage !== 'dense') return 'not an array';
-      if (!probe.numeric) return 'not numeric';
-      return probe.shape?.length === 2 ? 'no columns' : 'not one- or two-dimensional';
-    };
-    const held = probesOf().map(probe => `${probe.key} (${what(probe)})`);
-    throw noEmbeddingRefusal(this._name, held.length === 0 ? '' : `Its obsm holds ${held.join(', ')}: no array of cell coordinates.`);
-  }
-
   /**
    * One dense numeric `obsm` array, checked: one row per cell, one or two
    * dimensions. Of the open cells' root unless another is named: a

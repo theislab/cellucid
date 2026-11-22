@@ -29,7 +29,7 @@
  */
 
 import { StyleManager } from '../../../utils/style-manager.js';
-import { createDomId } from './dom-id.js';
+import { createDomId } from '../../utils/dom-id.js';
 
 /**
  * Answer a key pressed in an open menu.

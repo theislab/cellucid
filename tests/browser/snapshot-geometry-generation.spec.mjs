@@ -37,24 +37,13 @@ test('kept views on one page: clean-up errors, shared immutable geometry, and fo
 
   await test.step('snapshot cleanup errors cannot leave viewer inventory half-published', async () => {
     const outcome = await page.evaluate(async () => {
+      const { keptViewConfig } = await import('/tests/browser/helpers/viewer-payloads.mjs');
       const viewer = window._cellucidViewer;
       const state = window._cellucidState;
       const ui = window._cellucidUi;
       const renderer = viewer.getHPRenderer();
       const payload = state.getSnapshotPayload();
-      const makeConfig = label => ({
-        label,
-        fieldKey: payload.fieldKey,
-        fieldKind: payload.fieldKind,
-        colors: payload.colors,
-        transparency: payload.transparency,
-        centroidPositions: payload.centroidPositions,
-        centroidColors: payload.centroidColors,
-        dimensionLevel: payload.dimensionLevel,
-        sourceViewId: 'live',
-        meta: { filtersText: payload.filtersText },
-        cameraState: viewer.getViewCameraState('live'),
-      });
+      const makeConfig = label => keptViewConfig(payload, viewer, { label });
       const first = ui.publishSnapshotView(makeConfig('Cleanup 1'));
       const second = ui.publishSnapshotView(makeConfig('Cleanup 2'));
       viewer.setViewLayout('grid', first.id);
@@ -159,24 +148,13 @@ test('kept views on one page: clean-up errors, shared immutable geometry, and fo
   await test.step('same-reference live publication preserves immutable kept-view geometry', async () => {
     const diagnosticsBefore = consoleDiagnostics.length;
     const publication = await page.evaluate(async () => {
+      const { keptViewConfig } = await import('/tests/browser/helpers/viewer-payloads.mjs');
       const viewer = window._cellucidViewer;
       const state = window._cellucidState;
       const ui = window._cellucidUi;
       const renderer = viewer.getHPRenderer();
       const payload = state.getSnapshotPayload();
-      const makeConfig = label => ({
-        label,
-        fieldKey: payload.fieldKey,
-        fieldKind: payload.fieldKind,
-        colors: payload.colors,
-        transparency: payload.transparency,
-        centroidPositions: payload.centroidPositions,
-        centroidColors: payload.centroidColors,
-        dimensionLevel: payload.dimensionLevel,
-        sourceViewId: 'live',
-        meta: { filtersText: payload.filtersText },
-        cameraState: viewer.getViewCameraState('live'),
-      });
+      const makeConfig = label => keptViewConfig(payload, viewer, { label });
 
       const first = ui.publishSnapshotView(makeConfig('Frozen 1'));
       const second = ui.publishSnapshotView(makeConfig('Frozen 2'));
@@ -375,6 +353,7 @@ test('kept views on one page: clean-up errors, shared immutable geometry, and fo
   await page.evaluate(() => { window._cellucidUi.clearSnapshotViews(); });
   await test.step('public retirement repairs hidden-live focus to a surviving snapshot', async () => {
     const outcome = await page.evaluate(async () => {
+      const { keptViewConfig } = await import('/tests/browser/helpers/viewer-payloads.mjs');
       const viewer = window._cellucidViewer;
       const state = window._cellucidState;
       const ui = window._cellucidUi;
@@ -382,19 +361,7 @@ test('kept views on one page: clean-up errors, shared immutable geometry, and fo
       // the views are kept uncolored, so the survivor shows no field.
       state.clearActiveField();
       const payload = state.getSnapshotPayload();
-      const makeConfig = label => ({
-        label,
-        fieldKey: payload.fieldKey,
-        fieldKind: payload.fieldKind,
-        colors: payload.colors,
-        transparency: payload.transparency,
-        centroidPositions: payload.centroidPositions,
-        centroidColors: payload.centroidColors,
-        dimensionLevel: payload.dimensionLevel,
-        sourceViewId: 'live',
-        meta: { filtersText: payload.filtersText },
-        cameraState: viewer.getViewCameraState('live'),
-      });
+      const makeConfig = label => keptViewConfig(payload, viewer, { label });
       const first = ui.publishSnapshotView(makeConfig('Retire active'));
       const second = ui.publishSnapshotView(makeConfig('Survivor'));
       state.setActiveView(first.id);

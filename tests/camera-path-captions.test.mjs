@@ -15,7 +15,6 @@ import {
   CAPTION_FADE_MS,
   captionAt,
   createCaptionOverlay,
-  hasCaptions,
   isCaptionLabel,
   readShownCaption,
 } from '../assets/js/app/ui/modules/cinematic-camera/captions.js';
@@ -41,8 +40,6 @@ test('each named keyframe is the caption from halfway into its move to halfway o
   assert.equal(captionAt([], TIMING, 1), null);
   assert.equal(isCaptionLabel('KF 12'), false);
   assert.equal(isCaptionLabel('KF 1 close-up'), true);
-  assert.equal(hasCaptions([{ id: 'x', label: 'KF 1' }, { id: 'y', label: 'KF 2' }]), false);
-  assert.equal(hasCaptions(KEYFRAMES), true);
 });
 
 function fakeDocument() {
@@ -100,7 +97,9 @@ function withReducedMotion(reduce, run) {
   }
 }
 
-test('the caption is up while the film plays or is paused, fades between captions, and goes when it stops', async () => {
+test('the caption is up while the film plays or is paused, fades between captions, and goes when it stops', async t => {
+  // The fade is the subject: its timer runs on the test's virtual clock.
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   await withReducedMotion(false, async () => {
     const documentRef = fakeDocument();
     const controller = fakeController();
@@ -118,20 +117,22 @@ test('the caption is up while the film plays or is paused, fades between caption
     controller.at(3);
     // Fading out the shown caption first, then the next in.
     assert.equal(element.classList.contains('visible'), false);
-    await new Promise(resolve => setTimeout(resolve, CAPTION_FADE_MS + 30));
+    t.mock.timers.tick(CAPTION_FADE_MS - 1);
+    assert.equal(readShownCaption(documentRef), 'Overview', 'the shown caption fades out first');
+    t.mock.timers.tick(1);
     assert.equal(readShownCaption(documentRef), 'Beta cells');
     assert.equal(element.classList.contains('visible'), true);
     controller.pause();
     assert.equal(readShownCaption(documentRef), 'Beta cells', 'a paused film keeps its title');
     enabled = false;
     overlay.refresh();
-    await new Promise(resolve => setTimeout(resolve, CAPTION_FADE_MS + 30));
+    t.mock.timers.tick(CAPTION_FADE_MS);
     assert.equal(readShownCaption(documentRef), null, 'captions off');
     enabled = true;
     overlay.refresh();
     assert.equal(readShownCaption(documentRef), 'Beta cells');
     controller.stop();
-    await new Promise(resolve => setTimeout(resolve, CAPTION_FADE_MS + 30));
+    t.mock.timers.tick(CAPTION_FADE_MS);
     assert.equal(readShownCaption(documentRef), null, 'gone when the film stops');
     overlay.destroy();
     assert.equal(documentRef.getElementById(CAPTION_ELEMENT_ID), null);

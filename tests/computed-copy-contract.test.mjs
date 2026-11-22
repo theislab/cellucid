@@ -21,9 +21,15 @@
  * - `uns['cellucid']['computed']` records each result written; opened again,
  *   the copy's arrays are the file's own, and a copy of it with the same
  *   state writes nothing of them again (`unchanged`).
- * - anndata reads the copy: the same values, in pandas', numpy's and
+ * - anndata reads each copy: the same values, in pandas', numpy's and
  *   scipy's own types (skipped, saying why, on a machine without it).
+ * - A Marker genes result of the state is written as scanpy keeps it
+ *   (`uns['rank_genes_groups']`) and recorded in
+ *   `uns['cellucid']['analyses']`; a copy of the copy reads the record back
+ *   through the reader and writes it again unchanged.
  */
+// Its Python checks (`helpers/anndata-copy-python.mjs`) run Python in a child process.
+import './helpers/process-of-its-own.mjs';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -48,20 +54,24 @@ import { createComputedStore } from '../assets/js/data/kept/computed-store.js';
 import { COMPUTED_NOT_MADE } from '../assets/js/data/kept/not-made.js';
 import { AnnDataReader } from '../assets/js/data/anndata/reader.js';
 import { ZARR_FORMAT } from '../assets/js/data/anndata/elements.js';
+import { isGroup } from '../assets/js/formats/store.js';
 import { memorySink, openCopy } from './helpers/anndata-copy.mjs';
+import { analysesValue, markersEnvelope } from './helpers/markers-envelope.mjs';
+import { analysesApplied } from '../assets/js/app/history/exports/anndata-copy.js';
 import { SKIP, python } from './helpers/anndata-copy-python.mjs';
-import { annData, categorical, dataFrame, dense, mapping, openReader, stringFrame, strings } from './helpers/anndata-store.mjs';
+import { annData, categorical, dataFrame, dense, mapping, openReader, sparse, stringFrame, strings } from './helpers/anndata-store.mjs';
 
 const expected = JSON.parse(readFileSync(HISTORY_GOLDEN_EXPECTED_PATH, 'utf8'));
 const { dataset } = expected;
 
-/** The golden dataset as a store: its obs columns, its embedding, a matrix of its genes. */
+/** The golden dataset as a store: its obs columns, its embedding, its counts, its genes and their ids. */
 function goldenTree() {
   const obs = Object.fromEntries(Object.entries(dataset.obs).map(([name, { categories, codes }]) => [name, categorical(Int8Array.from(codes), [...categories])]));
+  const { X } = dataset;
   return annData({
-    X: dense(Float32Array.from({ length: dataset.n_obs * dataset.var_names.length }, (_, i) => (i % 7 === 0 ? i % 5 : 0)), [dataset.n_obs, dataset.var_names.length]),
+    X: sparse({ format: X.format, shape: X.shape, indptr: Int32Array.from(X.indptr), indices: Int32Array.from(X.indices), data: Int32Array.from(X.data), dataDtype: '<i4' }),
     obs: dataFrame({ _index: strings(dataset.obs_names), ...obs }, { columnOrder: Object.keys(obs) }),
-    var: stringFrame([...dataset.var_names]),
+    var: stringFrame([...dataset.var_names], Object.fromEntries(Object.entries(dataset.var).map(([name, values]) => [name, strings(values)]))),
     obsm: mapping({ X_umap: dense(Float32Array.from(dataset.obsm.X_umap.flat()), [dataset.n_obs, 2]) }),
     obsp: mapping({}),
     uns: mapping({}),
@@ -69,16 +79,18 @@ function goldenTree() {
 }
 
 /**
- * The page at the tip of the golden's computations: the dataset open in a
- * reader whose computed store keeps the results the golden file carries,
- * all four mounted (the one it does not carry stands in), and the action
- * provided over them. `tree`: the dataset opened (the golden's, or a copy).
+ * The page at the tip of one of the golden's branches of computations
+ * (`branch`: "Computed", or "Prepare", which prepares the counts): the
+ * dataset open in a reader whose computed store keeps the results of the
+ * tip the golden file carries, every one mounted (one it does not carry
+ * stands in), and the action provided over them. `open`: the dataset
+ * opened (the golden's, or a copy).
  */
-async function page(t, open = () => openReader(goldenTree(), { name: 'golden.zarr' })) {
+async function page(t, open = () => openReader(goldenTree(), { name: 'golden.zarr' }), branch = 'Computed') {
   const session = await goldenSession();
   const source = session.trackers.find(tracker => tracker.id === session.activeTracker);
-  // The same history, shown at the tip of its branch of computations.
-  const tip = source.branches.find(branch => branch.name === 'Computed');
+  // The same history, shown at the tip of the branch.
+  const tip = source.branches.find(each => each.name === branch);
   const tracker = { ...source, headId: tip.tip, activeBranch: tip.id };
   const trackers = session.trackers.map(each => (each === source ? tracker : each));
   const value = session.values.get(valuesAtStep(tracker.steps, tracker.headId).computed);
@@ -89,7 +101,7 @@ async function page(t, open = () => openReader(goldenTree(), { name: 'golden.zar
   t.after(() => store.close());
   reader.computed = store;
   const here = new Set();
-  for (const carried of session.computed.results.filter(result => result.carry)) {
+  for (const carried of session.computed.results.filter(result => result.carry && value.results.some(each => each.id === result.id))) {
     const result = value.results.find(each => each.id === carried.id);
     const claim = await store.claim(result.id);
     for (const element of carried.elements) await store.put(claim.write, specOfRead(element, await session.computed.read(result.id, element)));
@@ -100,15 +112,18 @@ async function page(t, open = () => openReader(goldenTree(), { name: 'golden.zar
   return { session, trackers, tracker, value, reader, here, cells };
 }
 
-/** Mount what the state names and run the action; the copy's bytes and what the action answered. */
-async function save(t, at, { mounted = at.value } = {}) {
+/**
+ * Mount what the state names and run the action; the copy's bytes and what the action answered.
+ * `analysis`: the state's analyses in place of the golden's.
+ */
+async function save(t, at, { mounted = at.value, analysis = null } = {}) {
   const { session, trackers, tracker, reader, here, cells } = at;
   await reader.mount(mountRequestsOf(mounted).map(request => ({ ...request, scope: { ...request.scope, cells } })));
   const calls = [];
   const adapter = {
-    readCopyTarget: (names, { varModality = null, colors = [], without = null } = {}) => {
+    readCopyTarget: (names, { varModality = null, colors = [], analyses = [], without = null } = {}) => {
       calls.push(['readCopyTarget', names, without]);
-      return readCopyTarget(reader.storedRoot({ without }), names, {}, { varModality, colors });
+      return readCopyTarget(reader.storedRoot({ without }), names, {}, { varModality, colors, analyses });
     },
     async writeAnnDataCopy(changes, { sink, without = null }) {
       calls.push(['writeAnnDataCopy', without]);
@@ -121,7 +136,10 @@ async function save(t, at, { mounted = at.value } = {}) {
   const history = {
     active: { id: tracker.id },
     snapshot: () => ({ trackers, activeTracker: tracker.id }),
-    pool: { get: hash => session.values.get(hash), hold: () => () => {}, load: async () => () => {} },
+    pool: {
+      get: hash => (analysis !== null && hash === valuesAtStep(tracker.steps, tracker.headId).analysis ? analysis : session.values.get(hash)),
+      hold: () => () => {}, load: async () => () => {},
+    },
     trackerRecord: id => trackers.find(each => each.id === id),
   };
   const dispatcher = createActionDispatcher({ catalog: createActionCatalog(ACTION_DEFINITIONS) });
@@ -147,6 +165,65 @@ async function save(t, at, { mounted = at.value } = {}) {
 }
 
 const close = (a, b) => Math.abs(a - b) <= 1e-6 * Math.max(1, Math.abs(a), Math.abs(b));
+
+/** `uns['cellucid']['computed']` of a copy of a tip: the shared record's results that the tip's value holds. */
+const recordOf = value => expected.computed.record.filter(entry => value.results.some(result => result.id === entry.id));
+
+/** A list of numbers as the shared expected values hold one: NaN as null. */
+const listed = values => Array.from(values, value => (typeof value === 'number' && Number.isNaN(value) ? null : value));
+const DTYPES = { Float32Array: 'float32', Float64Array: 'float64', Int32Array: 'int32', Int8Array: 'int8', Uint8Array: 'bool' };
+/** A typed array's dtype as a store names it. */
+const DTYPE_NAMES = { Float32Array: 'float32', Float64Array: 'float64', Int32Array: 'int32', Int16Array: 'int16', Int8Array: 'int8', Uint32Array: 'uint32', Uint16Array: 'uint16', Uint8Array: 'uint8' };
+
+/**
+ * An element of a copy as the shared expected values say one
+ * (`history-golden.expected.json` `computed.elements`, written by the
+ * generator from the store): a column's dtype and values, a nullable
+ * column's values (a masked one null), an array's shape and rows, a
+ * record with each array in place as its dtype, shape and values.
+ */
+async function copiedElement(root, name, want) {
+  const [slot, key] = name.split('/');
+  const node = root.get(`${slot}/${key}`);
+  const kind = node.attrs['encoding-type'];
+  if (want.encoding !== undefined) {
+    const [values, mask] = await Promise.all([node.get('values').read(), node.get('mask').read()]);
+    const boolean = kind === 'nullable-boolean';
+    return { structure: want.structure, encoding: kind, values: Array.from(values, (value, at) => (mask[at] ? null : boolean ? value === 1 || value === true : Number(value))) };
+  }
+  if (want.dtype !== undefined) {
+    const values = await node.read();
+    const boolean = want.dtype === 'bool';
+    return { structure: want.structure, dtype: DTYPES[values.constructor.name] === 'bool' || values.constructor === Array ? 'bool' : DTYPES[values.constructor.name], values: boolean ? Array.from(values, Boolean) : listed(values) };
+  }
+  if (want.rows !== undefined) {
+    const values = await node.read();
+    const [rows, width] = node.shape.map(Number);
+    return {
+      structure: want.structure, shape: [rows, width],
+      rows: Array.from({ length: rows }, (_, row) => {
+        const of = listed(values.subarray(row * width, (row + 1) * width));
+        return of.every(value => value === null) ? null : of;
+      }),
+    };
+  }
+  const recordOfNode = async item => {
+    if (isGroup(item)) {
+      const out = {};
+      for (const child of item.keys()) out[child] = await recordOfNode(item.get(child));
+      return out;
+    }
+    const read = await item.read();
+    const values = read instanceof BigInt64Array || read instanceof BigUint64Array ? Float64Array.from(read, Number) : read;
+    const kind = item.attrs['encoding-type'];
+    if (kind === 'string') return Array.isArray(values) ? values[0] : values;
+    if (kind === 'numeric-scalar') return item.dtype.kind === 'bool' ? Boolean(ArrayBuffer.isView(values) ? values[0] : values) : Number(ArrayBuffer.isView(values) ? values[0] : values);
+    if (kind === 'string-array') return Array.from(values);
+    if (item.dtype.kind === 'bool') return Array.from(values, Boolean);
+    return { shape: item.shape.map(Number), values: listed(values) };
+  };
+  return { structure: want.structure, value: await recordOfNode(node) };
+}
 
 test('the copy holds every structure a method writes, on the dataset\'s rows, as the shared expected values say; what is not here is left out and said', async t => {
   const at = await page(t);
@@ -212,7 +289,7 @@ test('the copy holds every structure a method writes, on the dataset\'s rows, as
   assert.ok(!root.get('uns').has('leiden_r0.5'));
   // What the copy says of itself: the results written, each with its recipe, in a record the app opens.
   const cellucid = { ...await readUnsCellucid(root.get('uns/cellucid'), {}), ...await readUnsCellucidRecords(root.get('uns/cellucid'), {}) };
-  assert.deepEqual(computedApplied(cellucid), expected.computed.record);
+  assert.deepEqual(computedApplied(cellucid), recordOf(at.value));
   requireCellucidFileMetadata(await readUnsCellucid(root.get('uns/cellucid'), {}), 'anndata');
 
   // Opened again, the copy is a dataset whose arrays are its own: the same state mounts nothing of what it
@@ -220,7 +297,7 @@ test('the copy holds every structure a method writes, on the dataset\'s rows, as
   const reopened = new AnnDataReader();
   await reopened.open(root, { format: ZARR_FORMAT, name: 'copy.zarr.zip', decodedChunkBytes: 64 * 1024 * 1024 });
   const again = await page(t, async () => ({ reader: reopened }));
-  const held = new Set(expected.computed.record.map(entry => entry.id));
+  const held = new Set(recordOf(at.value).map(entry => entry.id));
   const second = await save(t, again, { mounted: { ...again.value, results: again.value.results.filter(result => !held.has(result.id)) } });
   const rows = Object.fromEntries(second.outcome.rows.filter(row => row.kind === 'computed').map(row => [row.name, row.status]));
   assert.deepEqual(rows, Object.fromEntries(plan.map(row => [row.name, row.status === 'write' ? 'unchanged' : row.status])));
@@ -229,7 +306,74 @@ test('the copy holds every structure a method writes, on the dataset\'s rows, as
   await twice.root.load();
   assert.deepEqual(Array.from(await twice.root.get('obs/leiden_2/codes').read()), elements['obs/leiden_2'].codes);
   const kept = { ...await readUnsCellucidRecords(twice.root.get('uns/cellucid'), {}) };
-  assert.deepEqual(computedApplied(kept), expected.computed.record);
+  assert.deepEqual(computedApplied(kept), recordOf(at.value));
+});
+
+test('the copy at the tip that prepares the counts holds every element of QC metrics, QC flags, gene selection and PCA as the shared expected values say, and each Marker genes result as scanpy keeps it', async t => {
+  const at = await page(t, undefined, 'Prepare');
+  const { outcome, bytes } = await save(t, at);
+  const plan = expected.apply.sequence.find(entry => entry.name === 'prepare' && entry.expect.step === at.tracker.headId);
+  // On a fresh dataset every row of the tip's results is written, and both Marker genes results.
+  const fresh = row => ({ ...row, status: row.status === 'unchanged' ? 'write' : row.status });
+  assert.deepEqual(outcome.rows.filter(row => row.kind === 'computed'), plan.rows.filter(row => row.kind === 'computed').map(({ kind, name, status, cells, note }) => fresh({ kind, name, status, cells, note })));
+  assert.deepEqual(outcome.rows.filter(row => row.kind === 'analysis-result').map(row => [row.name, row.status, row.cells]), [
+    ['uns/rank_genes_groups', 'write', dataset.n_obs], ['uns/rank_genes_groups_2', 'write', dataset.n_obs],
+  ]);
+  const copy = await openCopy(bytes);
+  t.after(() => copy.root.close?.());
+  await copy.root.load();
+  const names = at.value.results.flatMap(result => result.elements.map(element => `${element.slot}/${element.key}`));
+  assert.ok(names.length > 0);
+  for (const name of names) assert.deepEqual(await copiedElement(copy.root, name, expected.computed.elements[name]), expected.computed.elements[name], name);
+  // A record's arrays keep the dtype they were made in: the copy writes each in the dtype the session file
+  // carries it in (QC flags' thresholds, their cell counts too, are float64), as the packages' applies do.
+  let arrays = 0;
+  for (const result of at.value.results) {
+    for (const element of result.elements.filter(each => each.slot === 'uns')) {
+      const { parts } = await at.session.computed.read(result.id, element);
+      for (const [part, values] of Object.entries(parts)) {
+        assert.equal(copy.root.get(`uns/${element.key}/${part}`).dtype.name, DTYPE_NAMES[values.constructor.name], `uns/${element.key}/${part}`);
+        arrays++;
+      }
+    }
+  }
+  assert.ok(arrays > 0);
+  const cellucid = { ...await readUnsCellucid(copy.root.get('uns/cellucid'), {}), ...await readUnsCellucidRecords(copy.root.get('uns/cellucid'), {}) };
+  assert.deepEqual(computedApplied(cellucid), recordOf(at.value));
+  // Each Marker genes result as the shared record says: its groups' names and statistics in record arrays.
+  for (const [key, record] of Object.entries(expected.apply.analyses)) {
+    assert.deepEqual(JSON.parse(JSON.stringify(Object.fromEntries(Object.entries(record.params)))), record.params);
+    for (const field of ['names', 'scores', 'pvals']) {
+      const node = copy.root.get(`uns/${key}/${field}`);
+      for (const { name, values } of record[field].$records.fields) assert.deepEqual(listed(Array.from(await node.readField(name), value => (typeof value === 'string' ? value : Number(value)))), values, `${key} ${field} ${name}`);
+    }
+  }
+});
+
+test('a Marker genes result of the state is written as scanpy keeps it, and a copy of the copy writes it again unchanged', async t => {
+  const genes = dataset.var_names.slice(0, 3);
+  const analysis = analysesValue(markersEnvelope(genes));
+  const at = await page(t);
+  const first = await save(t, at, { analysis });
+  const row = first.outcome.rows.find(each => each.kind === 'analysis-result');
+  assert.deepEqual(row, { kind: 'analysis-result', name: 'uns/rank_genes_groups', status: 'write', cells: 350, note: `Computed on 350 of the ${dataset.n_obs} cells.` });
+  const copy = await openCopy(first.bytes);
+  t.after(() => copy.root.close?.());
+  await copy.root.load();
+  assert.equal(copy.root.get('uns/rank_genes_groups/names').attrs['encoding-type'], 'rec-array');
+  const names = await copy.root.get('uns/rank_genes_groups/names').readField('A');
+  assert.deepEqual(Array.from(names, String), [genes[1], genes[0], genes[2]]);
+  const records = await readUnsCellucidRecords(copy.root.get('uns/cellucid'), {});
+  assert.deepEqual(analysesApplied({ ...await readUnsCellucid(copy.root.get('uns/cellucid'), {}), ...records }), [
+    { kind: 'markers', key: 'rank_genes_groups', provenance: { cells: 350, scope: null, gene_sample: false } },
+  ]);
+  // The copy opened again: the record is read back through the reader and is the same values.
+  const reopened = new AnnDataReader();
+  await reopened.open(copy.root, { format: ZARR_FORMAT, name: 'copy.zarr.zip', decodedChunkBytes: 64 * 1024 * 1024 });
+  const again = await page(t, async () => ({ reader: reopened }));
+  const held = new Set(expected.computed.record.map(entry => entry.id));
+  const second = await save(t, again, { analysis, mounted: { ...again.value, results: again.value.results.filter(result => !held.has(result.id)) } });
+  assert.equal(second.outcome.rows.find(each => each.kind === 'analysis-result').status, 'unchanged');
 });
 
 test('a read of a mounted result that is not here is refused, so a copy that left it in would not begin', async t => {
@@ -238,69 +382,133 @@ test('a read of a mounted result that is not here is refused, so a copy that lef
   assert.throws(() => at.reader.storedRoot(), error => error.code === COMPUTED_NOT_MADE);
 });
 
-test('anndata reads the copy: each computed element in pandas\', numpy\'s and scipy\'s own types, with the expected values', { skip: SKIP }, async t => {
-  const at = await page(t);
-  const { bytes } = await save(t, at);
+/** A copy's bytes as a `.zarr.zip` file in a folder removed after the test, for Python to read. */
+function copyFile(t, bytes, name) {
   const folder = mkdtempSync(path.join(tmpdir(), 'cellucid-computed-copy-'));
   t.after(() => rmSync(folder, { recursive: true, force: true }));
-  const file = path.join(folder, 'golden with this state.zarr.zip');
+  const file = path.join(folder, name);
   writeFileSync(file, bytes);
+  return file;
+}
+
+test('anndata reads each copy: every computed element and every column, array and record of QC metrics, QC flags, gene selection and PCA in its own types, with the expected values', { skip: SKIP }, async t => {
+  // One Python reads both copies: starting it (importing anndata) takes longer than either reading.
+  const computed = await page(t);
+  const computedFile = copyFile(t, (await save(t, computed)).bytes, 'golden with this state.zarr.zip');
+  const prepared = await page(t, undefined, 'Prepare');
+  const preparedFile = copyFile(t, (await save(t, prepared)).bytes, 'golden prepared.zarr.zip');
+  const names = prepared.value.results.flatMap(result => result.elements.map(element => `${element.slot}/${element.key}`));
   const read = python(String.raw`
 import json, sys, math
 import numpy as np, pandas as pd, scipy.sparse as sp
 import anndata, zarr
+
+def computed(given):
+    adata = anndata.read_zarr(zarr.storage.ZipStore(given["file"], mode="r"))
+    out = {"obs": {}, "obsm": {}, "obsp": {}, "uns": {}}
+    for key in given["obs"]:
+        column = adata.obs[key]
+        out["obs"][key] = {"categorical": isinstance(column.dtype, pd.CategoricalDtype), "categories": [str(c) for c in column.cat.categories],
+                           "codes": [int(c) for c in column.cat.codes], "ordered": bool(column.cat.ordered)}
+    for key in given["obsm"]:
+        array = np.asarray(adata.obsm[key])
+        out["obsm"][key] = {"dtype": str(array.dtype), "shape": list(array.shape),
+                            "rows": [None if np.isnan(row).all() else [float(v) for v in row] for row in array]}
+    for key in given["obsp"]:
+        matrix = adata.obsp[key]
+        csr = matrix.tocsr() if hasattr(matrix, "tocsr") else sp.csr_matrix(matrix)
+        csr.sort_indices()
+        out["obsp"][key] = {"sparse": sp.issparse(matrix), "format": matrix.format, "dtype": str(csr.data.dtype), "shape": list(csr.shape), "nnz": int(csr.nnz),
+                            "indptr": [int(v) for v in csr.indptr], "index_sum": int(csr.indices.astype(np.int64).sum()), "data_sum": float(csr.data.astype(np.float64).sum()),
+                            "rows": {cell: {"indices": [int(v) for v in csr.indices[csr.indptr[int(cell)]:csr.indptr[int(cell) + 1]]],
+                                            "data": [float(v) for v in csr.data[csr.indptr[int(cell)]:csr.indptr[int(cell) + 1]]]} for cell in given["rows"]}}
+    def plain(value):
+        if isinstance(value, dict): return {str(k): plain(v) for k, v in value.items()}
+        if isinstance(value, np.generic): return value.item()
+        if isinstance(value, np.ndarray): return [plain(v) for v in value.tolist()]
+        return value
+    for key in given["uns"]:
+        out["uns"][key] = plain(adata.uns[key])
+    out["computed"] = json.loads(adata.uns["cellucid"]["computed"])
+    out["columns"] = list(adata.obs.columns)
+    return out
+
+def prepared(given):
+    adata = anndata.read_zarr(zarr.storage.ZipStore(given["file"], mode="r"))
+    def number(value):
+        if value is None or value is pd.NA: return None
+        if isinstance(value, (bool, np.bool_)): return bool(value)
+        value = float(value)
+        return None if math.isnan(value) else (int(value) if value.is_integer() and abs(value) < 2**53 else value)
+    def record(value):
+        if isinstance(value, dict): return {str(k): record(v) for k, v in value.items()}
+        if isinstance(value, np.ndarray):
+            if value.dtype == bool: return [bool(v) for v in value.tolist()]
+            if value.dtype.kind in "fiu": return {"shape": list(value.shape), "values": [number(v) for v in value.reshape(-1)]}
+            return [str(v) for v in value.tolist()]
+        if isinstance(value, (np.bool_, bool)): return bool(value)
+        if isinstance(value, np.generic): return value.item()
+        return value
+    out = {}
+    for name in given["names"]:
+        slot, key = name.split("/", 1)
+        if slot in ("obs", "var"):
+            column = getattr(adata, slot)[key]
+            out[name] = {"dtype": str(column.dtype), "values": [number(v) for v in column.tolist()]}
+        elif slot in ("obsm", "varm"):
+            array = np.asarray(getattr(adata, slot)[key])
+            out[name] = {"dtype": str(array.dtype), "shape": list(array.shape), "rows": [None if np.isnan(row).all() else [number(v) for v in row] for row in array]}
+        else:
+            out[name] = {"value": record(adata.uns[key])}
+    return out
+
 given = json.load(sys.stdin)
-adata = anndata.read_zarr(zarr.storage.ZipStore(given["file"], mode="r"))
-def number(value):
-    return None if isinstance(value, float) and math.isnan(value) else float(value)
-out = {"obs": {}, "obsm": {}, "obsp": {}, "uns": {}}
-for key in given["obs"]:
-    column = adata.obs[key]
-    out["obs"][key] = {"categorical": isinstance(column.dtype, pd.CategoricalDtype), "categories": [str(c) for c in column.cat.categories],
-                       "codes": [int(c) for c in column.cat.codes], "ordered": bool(column.cat.ordered)}
-for key in given["obsm"]:
-    array = np.asarray(adata.obsm[key])
-    out["obsm"][key] = {"dtype": str(array.dtype), "shape": list(array.shape),
-                        "rows": [None if np.isnan(row).all() else [float(v) for v in row] for row in array]}
-for key in given["obsp"]:
-    matrix = adata.obsp[key]
-    csr = matrix.tocsr() if hasattr(matrix, "tocsr") else sp.csr_matrix(matrix)
-    csr.sort_indices()
-    out["obsp"][key] = {"sparse": sp.issparse(matrix), "format": matrix.format, "dtype": str(csr.data.dtype), "shape": list(csr.shape), "nnz": int(csr.nnz),
-                        "indptr": [int(v) for v in csr.indptr], "index_sum": int(csr.indices.astype(np.int64).sum()), "data_sum": float(csr.data.astype(np.float64).sum()),
-                        "rows": {cell: {"indices": [int(v) for v in csr.indices[csr.indptr[int(cell)]:csr.indptr[int(cell) + 1]]],
-                                        "data": [float(v) for v in csr.data[csr.indptr[int(cell)]:csr.indptr[int(cell) + 1]]]} for cell in given["rows"]}}
-def plain(value):
-    if isinstance(value, dict): return {str(k): plain(v) for k, v in value.items()}
-    if isinstance(value, np.generic): return value.item()
-    if isinstance(value, np.ndarray): return [plain(v) for v in value.tolist()]
-    return value
-for key in given["uns"]:
-    out["uns"][key] = plain(adata.uns[key])
-out["computed"] = json.loads(adata.uns["cellucid"]["computed"])
-out["columns"] = list(adata.obs.columns)
-print(json.dumps(out))
-`, { file, obs: ['leiden_2'], obsm: ['X_umap_2'], obsp: ['connectivities', 'distances'], uns: ['neighbors', 'leiden_2', 'umap_2'], rows: Object.keys(expected.computed.elements['obsp/connectivities'].rows) });
-  const elements = expected.computed.elements;
-  assert.deepEqual(read.obs.leiden_2, {
-    categorical: true, ordered: false, categories: ['T-like', ...elements['obs/leiden_2'].categories.slice(1)], codes: elements['obs/leiden_2'].codes,
+print(json.dumps({"computed": computed(given["computed"]), "prepared": prepared(given["prepared"])}))
+`, {
+    computed: { file: computedFile, obs: ['leiden_2'], obsm: ['X_umap_2'], obsp: ['connectivities', 'distances'], uns: ['neighbors', 'leiden_2', 'umap_2'], rows: Object.keys(expected.computed.elements['obsp/connectivities'].rows) },
+    prepared: { file: preparedFile, names },
   });
-  assert.equal(read.obsm.X_umap_2.dtype, 'float32');
-  assert.deepEqual(read.obsm.X_umap_2.shape, elements['obsm/X_umap_2'].shape);
-  assert.deepEqual(read.obsm.X_umap_2.rows, elements['obsm/X_umap_2'].rows);
-  for (const key of ['connectivities', 'distances']) {
-    const want = elements[`obsp/${key}`];
-    const got = read.obsp[key];
-    assert.deepEqual([got.sparse, got.format, got.dtype, got.shape, got.nnz], [true, 'csr', 'float32', want.shape, want.nnz], key);
-    assert.deepEqual(got.indptr, want.indptr, key);
-    assert.equal(got.index_sum, want.index_sum, key);
-    assert.ok(close(got.data_sum, want.data_sum), key);
-    for (const [cell, row] of Object.entries(want.rows)) {
-      const sorted = row.indices.map((column, i) => [column, row.data[i]]).sort((a, b) => a[0] - b[0]);
-      assert.deepEqual(got.rows[cell], { indices: sorted.map(([column]) => column), data: sorted.map(([, weight]) => weight) }, `${key} row ${cell}`);
+  const elements = expected.computed.elements;
+
+  await t.test('each computed element in pandas\', numpy\'s and scipy\'s own types', () => {
+    const got = read.computed;
+    assert.deepEqual(got.obs.leiden_2, {
+      categorical: true, ordered: false, categories: ['T-like', ...elements['obs/leiden_2'].categories.slice(1)], codes: elements['obs/leiden_2'].codes,
+    });
+    assert.equal(got.obsm.X_umap_2.dtype, 'float32');
+    assert.deepEqual(got.obsm.X_umap_2.shape, elements['obsm/X_umap_2'].shape);
+    assert.deepEqual(got.obsm.X_umap_2.rows, elements['obsm/X_umap_2'].rows);
+    for (const key of ['connectivities', 'distances']) {
+      const want = elements[`obsp/${key}`];
+      const graph = got.obsp[key];
+      assert.deepEqual([graph.sparse, graph.format, graph.dtype, graph.shape, graph.nnz], [true, 'csr', 'float32', want.shape, want.nnz], key);
+      assert.deepEqual(graph.indptr, want.indptr, key);
+      assert.equal(graph.index_sum, want.index_sum, key);
+      assert.ok(close(graph.data_sum, want.data_sum), key);
+      for (const [cell, row] of Object.entries(want.rows)) {
+        const sorted = row.indices.map((column, i) => [column, row.data[i]]).sort((a, b) => a[0] - b[0]);
+        assert.deepEqual(graph.rows[cell], { indices: sorted.map(([column]) => column), data: sorted.map(([, weight]) => weight) }, `${key} row ${cell}`);
+      }
     }
-  }
-  for (const key of ['neighbors', 'leiden_2', 'umap_2']) assert.deepEqual(read.uns[key], elements[`uns/${key}`].value, key);
-  assert.deepEqual(read.computed, expected.computed.record);
-  assert.ok(read.columns.includes('leiden_2') && !read.columns.includes('leiden_r0.5'));
+    for (const key of ['neighbors', 'leiden_2', 'umap_2']) assert.deepEqual(got.uns[key], elements[`uns/${key}`].value, key);
+    assert.deepEqual(got.computed, recordOf(computed.value));
+    assert.ok(got.columns.includes('leiden_2') && !got.columns.includes('leiden_r0.5'));
+  });
+
+  await t.test('the copy that prepares the counts: each column, array and record of its results in its own types', () => {
+    const pandasOf = { 'nullable-integer': 'Int32', 'nullable-boolean': 'boolean' };
+    for (const name of names) {
+      const want = elements[name];
+      const got = read.prepared[name];
+      if (want.encoding !== undefined) {
+        assert.deepEqual([got.dtype, got.values], [pandasOf[want.encoding], want.values], name);
+      } else if (want.dtype !== undefined) {
+        assert.deepEqual([got.dtype, got.values.map(value => (typeof value === 'number' && want.dtype === 'bool' ? value === 1 : value))], [want.dtype, want.values], name);
+      } else if (want.rows !== undefined) {
+        assert.deepEqual([got.dtype, got.shape, got.rows], ['float32', want.shape, want.rows], name);
+      } else {
+        assert.deepEqual(got.value, want.value, name);
+      }
+    }
+  });
 });

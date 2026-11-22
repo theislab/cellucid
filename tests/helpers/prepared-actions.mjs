@@ -21,7 +21,7 @@
  */
 import { defineAction } from '../../assets/js/app/actions/catalog.js';
 import { ActionRefused } from '../../assets/js/app/actions/dispatcher.js';
-import { referencedHashes } from '../../assets/js/app/history/tree.js';
+import { referencedHashes, valuesAt } from '../../assets/js/app/history/tree.js';
 import { makePage } from '../history-fake-page.mjs';
 
 const SUM_PARAMS = Object.freeze({
@@ -208,7 +208,8 @@ export async function preparedPage({ hold = true, extra = [], provide = () => {}
 
 /** The values the pool holds that no tracker's record, nothing shown and no head refers to. */
 export function looseValues(history) {
-  const referenced = new Set([...Object.values(history.shownHashes()), ...Object.values(history.headHashes())]);
+  const head = history.active === null ? {} : valuesAt(history.active, history.active.headId);
+  const referenced = new Set([...Object.values(history.shownHashes()), ...Object.values(head)]);
   for (const tracker of history.allTrackers()) referencedHashes(tracker, referenced);
   return history.pool.hashes().filter(hash => !referenced.has(hash));
 }

@@ -13,7 +13,7 @@
  * @module ui/modules/figure-export/utils/coordinate-mapper
  */
 
-import { requirePositionArray } from '../../../../../rendering/position-layout.js';
+import { requirePositionArray } from '../../../../../data/position-layout.js';
 import { figureSourceRect, projectIntoSource } from './plot-fit.js';
 import {
   assertLodMembership,

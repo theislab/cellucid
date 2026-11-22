@@ -11,7 +11,8 @@ format reader (hdf5/, zarr/, rds/ …)
      │                them (merge gaps priced by the link: planMergeGap),
      │                splits large ones (requestPieceBytes), caps concurrency,
      │                keeps metadata blocks and merged-gap surplus a while
-     ├─ own memory  →  kept-parts.js (this machine's disk, earlier visits)
+     ├─ own memory  →  kept parts (this machine's disk, earlier visits; a byte
+     │                 source the data layer wraps, data/kept/kept-parts.js)
      │              →  range-cache.js (the page's memory of other readers' bytes)
      └─ byte-source.js  blobByteSource (local File) | httpByteSource (Range
                         requests through fetchOnce, the one place a request to
@@ -20,7 +21,8 @@ format reader (hdf5/, zarr/, rds/ …)
                            over messages instead of the network
 link.js     LinkMeter, measured from every request: round trip (latencyMs),
             round trip under load (loadedLatencyMs, loadedRoundTripMs),
-            requests a host completes under load (loadedRequestMs), bandwidth
+            requests a host completes under load (loadedRequestMs, and a
+            pass's, passRequestMs), bandwidth
             (bytesPerMs), concurrency from the protocol; mergeGapBytes,
             maxRequestBytes, roundTripBytes, readsAhead follow from them
 hosts.js    per-origin knowledge shared by every request: answer time,
@@ -42,17 +44,18 @@ keys it meets again once, while idle); `inflate.js` (native `DecompressionStream
 | `byte-reader.js` | Planning reads into requests; the only caller of a byte source. |
 | `byte-source.js` | Where a file's bytes come from; `REMOTE_POLICY` / `LOCAL_POLICY` priors; retry and transient-failure rules; `fetchOnce`; a host failing on its side said as that (`isHostSideStatus`, `hostFaultSentence`). |
 | `link.js` | The measured link and everything derived from it (see header). |
+| `identity.js` | **The** identity and version rule every keeper files under (kept stores, kept parts, the page's range cache, Zarr store objects): `fileIdentityOf`, `persistsAcrossVisits`, `strongEtag`. |
+| `link-credentials.js` | A link's two forms: what it is read with, and what it may be shown or kept as (`publicLink`, `linkIdentity`): tokens and signatures never reach logs, sessions or identities. What a kept directory is filed under, so the code fingerprints of kept data cover it: only what says what a link is lives here. |
+| `link-text.js` | What a message says of a link, built on the public form: `textWithPublicLinks` (every address in a text made public), `linkLeavesOutParts`. Apart from `link-credentials.js`, so that wording a link changes no code fingerprint. |
 | `hosts.js` | What this realm knows of each web host (by origin), shared across readers and tabs (`BroadcastChannel`). |
 | `mirrors.js`, `s3.js` | Other addresses of the same bytes (public S3 mirrors). |
 | `read-witness.js` | What was read, as checksums: when a host's validator moves, the bytes decide whether the file changed (a redeployed site gives every file new validators although its bytes are the same). Used by `byte-source.js` and `zarr/stores/http.js`. |
-| `kept-parts.js` | Bytes of remote files kept in the origin-private file system across visits, as journals filed under the file's identity and size; checked by `page-checks.js`, written through `sync-access.js`. A file's journals are merged into one once an opening's reads went quiet. Storage itself is `data/anndata/transcode/space.js`, recorded in the catalog of kept data (`data/kept/`); what a journal's files hold is `data/anndata/transcode/kept-format.js` and `kept-journal.js` (with `page-checks.js`, all that the code fingerprint of kept parts covers). |
 | `range-cache.js` | Worker side of the page's range cache (`data/byte-range-cache.js` is the page side). |
-| `activity.js` | `ReadActivity`: what one operation read (requests, bytes, chunks), for progress and the read activity log. |
-| `decode-pool.js`, `decode-worker.js`, `decoded-budget.js` | Decoding off the reader thread; one byte budget for decoded chunks of a store. |
+| `activity.js` | `ReadActivity`: what one operation read (requests, bytes, chunks), for progress and the read activity log, and the reading thread's own time on its bytes (`threadMs`, `spent`: what a matrix pass prices its reader's intake by). |
+| `decode-pool.js`, `decode-worker.js`, `decoded-budget.js` | Decoding off the reader thread, a page's reads before those of background work (a task's read activity's `background`: a gene index built ahead, a pass of Compute, which takes every decode worker); this thread's time sending a task and taking its answer counted to the task's read (`activity.spent`); how fast one decoder decodes, timed on its worker from its decode's start (`decodePoolStats().decodedBytesPerMs`); one byte budget for decoded chunks of a store. |
 | `byte-cache.js` | The one least-recently-used cache of decoded pieces of a store (`ByteCache`): a Zarr store's decoded chunks and shard indexes, an HDF5 file's decoded chunks and global heap collections, charged to a `decoded-budget.js` budget. |
 | `decoder-choice.js`, `decoder-memory.js` | Measured decoder choice per family, kept in IndexedDB: a starting point each visit measures again. |
 | `inflate.js`, `wasm-codecs.js`, `shuffle.js`, `lz-match.js`, `byte-order.js` | Codecs and byte-level primitives. |
-| `deflate-seek.js` | Random access into an unindexed DEFLATE stream (rapidgzip technique). Imported only by `tests/text-matrix-stream-contract.test.mjs` and `tests/per-cell-allocation-contract.test.mjs`. |
 | `host-fetch.js` | Requests to a notebook kernel through the widget's frame. |
 
 ## Link vocabulary
@@ -64,6 +67,7 @@ keys it meets again once, while idle); `inflate.js` (native `DecompressionStream
 | `latencyMs` | the shortest recent round trip (windowed minimum) | shaping requests (merge gaps, request size) |
 | `loadedLatencyMs`, `loadedRoundTripMs(link)` | a request's time under load less its transfer (median), and the price function that takes the larger of it and `latencyMs` | pricing reads (gene sample, Genes read for, exports, progressive first view) |
 | `loadedRequestMs` | time between completions with every slot busy, less transfer | what one more request costs when a read is request-bound |
+| `passRequestMs` | over a stretch of requests of background work keeping the background concurrency under way (none waiting, or some), time between completions less transfer, kept once the stretch ends, and per host across visits (`data/host-link-memory.js`) | what a request of a pass costs: a matrix pass's price (`data/anndata/reader/matrix-pass.js` `passLinkOf`), a host of this machine's too; a revisit's first pass at the kept one |
 | `requestCostMs` | the larger of the host's request budget interval and `loadedRequestMs` | the floor of a request's price |
 | `requestMs` | the larger of `latencyMs / shapingConcurrency` and `requestCostMs` | one more request of a plan (`mergeGapBytes`); `byte-reader.js` `planMergeGap` and `companionsOf` compute the same expression per concurrency themselves |
 | `bytesPerMs`, `roundTripBytes` | bandwidth, and bandwidth × round trip | transfer time; a request's price in bytes |
@@ -73,7 +77,7 @@ keys it meets again once, while idle); `inflate.js` (native `DecompressionStream
 ## Invariants
 
 - A plan fetches a gap only when it saves time under the link as measured
-  now; plans never merge across bytes already kept (`kept-parts.js`) or held.
+  now; plans never merge across bytes already kept (`data/kept/kept-parts.js`) or held.
 - Requests in flight are registered by their bytes: a later read joins the
   request carrying its bytes instead of asking again (`byte-reader.js`
   `inFlight`).
@@ -82,8 +86,8 @@ keys it meets again once, while idle); `inflate.js` (native `DecompressionStream
 - Prices of reads use the round trip **under load** (`loadedRoundTripMs`);
   request shaping uses the **shortest** round trip.
 - Only a file whose identity names a version keeps parts or range-cache
-  entries (`data/sources/identity.js`); signature and token query parameters
-  are never part of an identity (`data/sources/link-credentials.js`).
+  entries (`identity.js`); signature and token query parameters
+  are never part of an identity (`link-credentials.js`).
 
 ## Tests
 

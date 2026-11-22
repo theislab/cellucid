@@ -252,6 +252,8 @@ export function initHighlightControls(options) {
   return {
     renderHighlightSummary,
     renderHighlightPages,
+    // The selection tools follow the live view's positions (`ui-coordinator.js` `publishPositions`).
+    setPositions: positions => selectionTools.modeUi.setPositions(positions),
     destroy
   };
 }

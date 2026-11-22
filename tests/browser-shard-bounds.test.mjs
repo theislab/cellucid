@@ -1,3 +1,5 @@
+// A case plans ports with the real probe, which asks a child process which ports are free.
+import './helpers/process-of-its-own.mjs';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';

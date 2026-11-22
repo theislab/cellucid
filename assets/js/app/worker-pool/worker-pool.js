@@ -40,10 +40,10 @@
  * (on shared memory the pool says so in the run's control block; elsewhere
  * a member looks by itself). A task prefers a worker outside the gang. A
  * held worker is never replaced after a cancelled task and never retired
- * as idle: on a page that shares no memory it holds its part of the run.
- * `restart` ends a gang's workers (how a run on handed-over buffers is
- * stopped) once the tasks under way in them have answered, and starts new
- * ones with the state the pool keeps.
+ * as idle: it holds its part of the run, and the run's arena.
+ * `restart` ends a gang's workers (how a run is stopped, and how its arena
+ * is given back) once the tasks under way in them have answered, and starts
+ * new ones with the state the pool keeps.
  *
  * Memory (`data/memory-budget.js`): the pool runs one worker per core less
  * two, and no more than the `analysis` share holds the per-cell state a run
@@ -68,7 +68,7 @@ import { explainWorkerFailure, noteWorkerScript, workerFailureReason } from '../
 import { formatCountOf } from '../../utils/format-units.js';
 import { fromWire } from '../../utils/error-wire.js';
 import { InternalError } from '../../utils/errors.js';
-import { yieldToMacrotask } from '../../utils/yield-macrotask.js';
+import { yieldToFrame } from '../../utils/next-frame.js';
 import { promiseWithResolvers } from '../../utils/promise-resolvers.js';
 import { storeLent } from '../../numerics/engine/control.js';
 import { KERNEL_PASS, KERNEL_RUN } from './task-types.js';
@@ -243,6 +243,15 @@ export class WorkerPool {
     this._lifecycle = 'new';
     this._terminalError = null;
     this._initPromise = null;
+    /** How long the latest start of every worker took, to the last one's acknowledgement (ms); null before one. */
+    this._startMs = null;
+    /** How long the latest start of a gang's workers in place of the ended ones took, to the last one's start (ms); null before one. */
+    this._gangStartMs = null;
+    /**
+     * When the start of workers under way began (`performance.now()`): the pool's own, or a gang's in place of its
+     * ended workers from its first new one; null while none is.
+     */
+    this._startingSince = null;
     this._initializationAcks = new Map();
     this._nextWorkerIndex = 0;
     // Dispatch pacing (DISPATCH_CLONE_BYTES_PER_TASK): bytes cloned in the
@@ -393,12 +402,15 @@ export class WorkerPool {
 
   async _initializeWorkers() {
     const acknowledgements = [];
+    const startedAt = performance.now();
+    this._startingSince = startedAt;
     try {
       for (let index = 0; index < this.poolSize; index++) {
-        // One worker per task: each module worker's construction runs on
-        // the page's thread, so a pool built in one loop holds it for the
-        // sum of them.
-        if (index > 0) await yieldToMacrotask();
+        // One worker a frame: each module worker's start runs on the page's
+        // thread (and, under a test driver, the driver's hook for it), so a
+        // pool started in one loop, or one macrotask apart, holds one frame
+        // for the sum of them (`yieldToFrame`).
+        if (index > 0) await yieldToFrame();
         if (this._lifecycle !== 'initializing') throw this._terminalError;
         acknowledgements.push(this._spawnWorker(index));
       }
@@ -410,6 +422,7 @@ export class WorkerPool {
 
       this.initialized = true;
       this._lifecycle = 'ready';
+      this._startMs = performance.now() - startedAt;
       debug('WorkerPool', `Initialized with ${formatCountOf(this.poolSize, 'worker')}`);
       return true;
     } catch (error) {
@@ -419,6 +432,8 @@ export class WorkerPool {
           : new TypeError('WorkerPool initialization failed with a non-Error value')
       );
       throw this._fail(failure);
+    } finally {
+      this._startingSince = null;
     }
   }
 
@@ -1177,13 +1192,14 @@ export class WorkerPool {
    * (module overview). One gang is held at a time.
    *
    * @param {number} members
-   * @returns {Promise<{ends: Array<{run: (start: Object, transfer: Transferable[], onEvent: (event: Object) => void) => Promise<Object>, pass: (message: Object, transfer: Transferable[]) => void}>, restart: (reason: unknown) => Promise<void>, release: () => void}>}
+   * @returns {Promise<{ends: Array<{run: (start: Object, transfer: Transferable[], onEvent: (event: Object) => void) => Promise<Object>, pass: (message: Object, transfer: Transferable[]) => void}>, restart: (reason: unknown, onEnded?: (() => void)|null) => Promise<void>, release: () => void}>}
    *   `ends`: one a member (`numerics/engine/gang.js` `runGang`'s), each
    *   posting a member's start to its worker and settling with its answer,
    *   and passing a peer's message on to that worker (dropped, with its
    *   buffers, when the gang is released or the worker is gone);
-   *   `restart(reason)`: ends the gang's workers once their own tasks under
-   *   way have answered, rejects their runs with `reason` and starts new
+   *   `restart(reason, onEnded)`: ends the gang's workers once their own
+   *   tasks under way have answered (`onEnded` is called then: what they
+   *   held is given back), rejects their runs with `reason` and starts new
    *   workers; `release()`: the workers are the pool's again
    */
   async holdGang(members) {
@@ -1215,11 +1231,16 @@ export class WorkerPool {
           this.workers[slot].postMessage({ type: KERNEL_PASS, payload: message }, transfer);
         },
       })),
-      restart: reason => {
+      restart: (reason, onEnded = null) => {
         held();
-        gang.restarting ??= this._restartGang(gang, reason).finally(() => {
-          gang.restarting = null;
-        });
+        if (gang.restarting === null) {
+          gang.restarting = this._restartGang(gang, reason, onEnded).finally(() => {
+            gang.restarting = null;
+          });
+        } else if (onEnded !== null) {
+          // Ended by the restart under way.
+          void gang.restarting.then(onEnded, () => {});
+        }
         return gang.restarting;
       },
       release: () => {
@@ -1254,10 +1275,11 @@ export class WorkerPool {
   /**
    * End the workers of `gang` and start new ones. A task under way in one of
    * them has moved its payload there and cannot be sent again, so it
-   * answers first; meanwhile no task is sent to them.
+   * answers first; meanwhile no task is sent to them. `onEnded` is called
+   * once they are ended, before the new ones start.
    * @private
    */
-  async _restartGang(gang, reason) {
+  async _restartGang(gang, reason, onEnded = null) {
     gang.closing = true;
     try {
       const free = /** @type {{promise: Promise<void>, resolve: () => void}} */ (promiseWithResolvers());
@@ -1275,15 +1297,21 @@ export class WorkerPool {
       }
       gang.runs.clear();
       for (const slot of gang.slots) if (!this._endWorker(slot)) throw this._terminalError;
+      onEnded?.();
+      const startedAt = performance.now();
+      this._startingSince = startedAt;
       const started = [];
       for (const slot of gang.slots) {
-        // One worker per task, as when the pool starts: each construction runs on the page's thread.
-        if (started.length > 0) await yieldToMacrotask();
+        // One worker a frame, as when the pool starts: each start runs on the page's thread, in the frames the run
+        // that closed the gang is landing in.
+        if (started.length > 0) await yieldToFrame();
         if (this._gang !== gang) throw this._terminalError;
         started.push(this._respawn(slot));
       }
       await Promise.all(started);
+      this._gangStartMs = performance.now() - startedAt;
     } finally {
+      this._startingSince = null;
       gang.closing = false;
       gang.laneFree = null;
     }
@@ -1341,6 +1369,32 @@ export class WorkerPool {
   isTerminal() {
     return this._lifecycle === 'failed' || this._lifecycle === 'terminated';
   }
+
+  /**
+   * What a task asked `afterMs` from now waits for the workers to start,
+   * as far as this pool knows: nothing while they run. Before they start
+   * (a new pool, or one whose idle workers ended), the whole of a start:
+   * the task starts them. While a start is under way, what is left of it
+   * then: what such a start took last, less the time since this one began
+   * and `afterMs` (none once that has passed). A start is the pool's own,
+   * or, while a gang's workers are ended and new ones start in their place
+   * (`restart`: a chain's close ends its gang's workers, and the next chain
+   * holds its gang once the new ones have started), the gang's: what the
+   * latest such start took, or before one, the latest start of every
+   * worker; its workers' ending, until the first new one starts, counts as
+   * none of it gone. Null where no start was made yet and `expectedMs` (what
+   * the caller takes a start to take before one) is null.
+   * @param {number} [afterMs]
+   * @param {number|null} [expectedMs]
+   * @returns {number|null} Milliseconds
+   */
+  startWaitMs(afterMs = 0, expectedMs = null) {
+    const left = took => (took === null || this._startingSince === null ? took : Math.max(0, took - (performance.now() + afterMs - this._startingSince)));
+    if (this._lifecycle === 'initializing') return left(this._startMs ?? expectedMs);
+    if (this._lifecycle !== 'ready') return this._startMs ?? expectedMs;
+    if (this._gang !== null && this._gang.restarting !== null) return left(this._gangStartMs ?? this._startMs);
+    return 0;
+  }
 }
 
 /**
@@ -1364,6 +1418,18 @@ export function poolWorkerCount() {
   return poolInstance !== null
     ? poolInstance.poolSize
     : analysisPoolSize({ memoryBytes: residencyBudgetBytes('analysis'), cells: openCellCount() });
+}
+
+/**
+ * What a task asked `afterMs` from now waits for the pool's workers to
+ * start (`WorkerPool#startWaitMs`); `expectedMs` before a start was made,
+ * which a pool not made yet takes whole.
+ * @param {number} [afterMs]
+ * @param {number|null} [expectedMs]
+ * @returns {number|null} Milliseconds
+ */
+export function poolStartWaitMs(afterMs = 0, expectedMs = null) {
+  return poolInstance === null ? expectedMs : poolInstance.startWaitMs(afterMs, expectedMs);
 }
 
 export function getWorkerPool(options) {

@@ -8,17 +8,23 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
-  UNPLACED_GPU_POSITION,
   isProvenCellRows,
   isUnplacedCell,
-  positionsForGpu,
   requirePlacedOrUnplacedRows,
   unplacedCountOf,
+} from '../assets/js/data/unplaced-cells.js';
+import {
+  UNPLACED_GPU_POSITION,
+  positionsForGpu,
   vectorsForGpu,
 } from '../assets/js/rendering/unplaced-positions.js';
 import { SpatialIndex } from '../assets/js/rendering/high-perf/spatial-index.js';
 import { buildSpatialTreeJob } from '../assets/js/rendering/high-perf/spatial-tree-job.js';
-import { isProvenFiniteFloat32Array, publishPositionBounds, readPositionBounds } from '../assets/js/rendering/position-layout.js';
+import {
+  isProvenFiniteFloat32Array,
+  publishPositionBounds,
+  readPositionBounds,
+} from '../assets/js/data/position-layout.js';
 import { HP_VS_FULL, HP_VS_LIGHT, HP_VS_HIGHLIGHT } from '../assets/js/rendering/shaders/high-perf-shaders.js';
 import { LINE_INSTANCED_VS_SOURCE } from '../assets/js/rendering/shaders/edge-grid-shaders.js';
 import {
@@ -30,6 +36,7 @@ import {
 } from '../assets/js/rendering/connectivity-edge-selection.js';
 import { VelocityOverlay } from '../assets/js/rendering/overlays/velocity/velocity-overlay.js';
 import { connectivityEdgesFromPairs, edgeListOf } from './helpers/connectivity-edges.mjs';
+import { spawnTableOf } from './helpers/velocity-overlay.mjs';
 
 /** `n` cells in 3D, every `every`-th in a run of `run` unplaced. */
 function cloud(n, unplacedOf) {
@@ -160,7 +167,7 @@ test('velocity particles never spawn at an unplaced cell', () => {
   const table = overlay._finishSpawnTableBuild(build);
   assert.equal(table.length, 30);
   for (const cell of table) assert.notEqual(cell % 4, 0, `cell ${cell} spawns`);
-  assert.deepEqual(table, overlay._buildSpawnTable(transparency, cellCount, null, placement));
+  assert.deepEqual(table, spawnTableOf(overlay, transparency, cellCount, null, placement));
 });
 
 test('a proof of rows with unplaced cells is not a proof of finiteness', () => {

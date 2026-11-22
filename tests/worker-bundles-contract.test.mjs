@@ -7,6 +7,8 @@
 // document, so its code names none of the page's globals and none of its
 // modules reaches the page's notices.
 
+// esbuild builds the bundles in a child process of its own.
+import './helpers/process-of-its-own.mjs';
 import assert from 'node:assert/strict';
 import { readFile, readdir } from 'node:fs/promises';
 import { join, posix, relative, sep } from 'node:path';
@@ -136,10 +138,12 @@ function relativeUrls(code) {
 }
 
 /**
- * The page's notices and dialogs: the notification center and the interface's
- * components. The page tells the person; a worker reports to the page.
+ * The page's notices and dialogs: the channel every layer publishes to
+ * (`utils/notices.js`, which refuses a notice in a realm with no cards), the
+ * notification center and the interface's components. The page tells the
+ * person; a worker reports to the page.
  */
-const PAGE_NOTICES = /^assets\/js\/app\/(?:notification-center(?:\.js$|\/)|ui\/components\/)/;
+const PAGE_NOTICES = /^assets\/js\/(?:utils\/notices\.js$|app\/(?:notification-center(?:\.js$|\/)|ui\/components\/))/;
 
 /**
  * Every module of the app each of `sources` reaches, as the type checker

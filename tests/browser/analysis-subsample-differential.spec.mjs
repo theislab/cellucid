@@ -52,6 +52,8 @@ import { ENCODED_SAMPLE_CATALOG_URL, SAMPLE_ORIGIN } from './helpers/origins.mjs
 import { fulfillFile } from './helpers/anndata-zarr-zip.mjs';
 import { openCollapsedPanels, openSessionSectionsOnLoad } from './helpers/panels.mjs';
 import { clickSaveSession, clickLoadSession } from './helpers/session-buttons.mjs';
+import { resultFacts, resultLine } from './helpers/result-line.mjs';
+import { notificationsMark, notificationsShown } from './helpers/what-pages-said.mjs';
 
 // Cells to open, Genes read for and the data mapping are in the Session
 // panel's sections, collapsed by default: open, as a viewer who opened them.
@@ -192,7 +194,7 @@ async function runComposition(page) {
     const result = window._comparisonModule.getUI('composition')._lastResult;
     return result !== null && result !== undefined && result !== window.__resultBefore;
   })).toBe(true);
-  await expect(panel.locator('.analysis-cells-used')).toHaveAttribute('data-cells-used', 'all');
+  await expect(resultLine(panel)).toHaveAttribute('data-cells-used', 'all');
   return page.evaluate(() => {
     const { types, units, counts } = window._comparisonModule.getUI('composition')._lastResult.composition;
     return { types: types.map(type => type.label ?? type), units: units.map(unit => unit.label), counts: Array.from(counts) };
@@ -218,16 +220,20 @@ for (const name of ['all-priority', 'uniform-file-seed', 'stratified-balanced', 
     const opening = OPENING[name];
     await open(page, opening);
     expectDE(await runDE(page), opening);
-    // Every result says how the open cells were chosen: a warning when they
-    // are not a random sample of the file at one rate.
-    const chip = page.locator('#analysis-panel-differential .analysis-cell-choice');
+    // Every result says how the open cells were chosen, behind its line's (i), the line amber when they are not a
+    // random sample of the file at one rate.
+    const differential = page.locator('#analysis-panel-differential');
+    const line = resultLine(differential);
     const method = opening.request?.method ?? null;
     if (method === null) {
-      await expect(chip).toBeHidden();
+      await expect(line).toHaveAttribute('data-cell-choice', '');
     } else {
-      await expect(chip).toHaveAttribute('data-cell-choice', method);
+      await expect(line).toHaveAttribute('data-cell-choice', method);
       const representative = method === 'uniform' || (method === 'stratified' && opening.request.allocation === 'proportional');
-      await expect(chip).toHaveClass(representative ? /analysis-chip-info/ : /analysis-chip-warning/);
+      await expect(line).toHaveAttribute('data-tone', representative ? 'muted' : 'warning');
+      const said = await resultFacts(page, differential);
+      expect(Object.keys(said.facts)).toContain('Open cells');
+      await said.close();
     }
     if (method === 'stratified' && opening.request.field === 'cell_type' && opening.request.allocation === 'balanced') {
       // Cells kept at a chosen size per cell type: Composition by cell type
@@ -266,32 +272,31 @@ test('raised and lowered in place: the result goes stale, is not passed on, and 
   await expect.poll(() => page.evaluate(() => window._cellucidState.pointCount), { timeout: 60_000 }).toBe(large.kept.length);
   await expectOpenCells(page, large);
   const panel = await openMode(page, 'differential');
-  const chip = panel.locator('.analysis-stale-chip');
-  await expect(chip).toBeVisible();
-  await expect(chip).toHaveAttribute('title', 'The open cells changed since this result (150 cells then, 300 cells now). Run again.');
+  await expect(resultLine(panel)).toHaveText('Out of date');
+  const said = await resultFacts(page, panel);
+  expect(said.facts['Out of date']).toContain('150 cells then, 300 cells now');
+  await said.close();
+  const since = await notificationsMark(page);
   const passedOn = await page.evaluate(async () => {
     const ui = window._comparisonModule.getUI('differential');
-    const warnings = [];
-    const warning = ui._notifications.warning.bind(ui._notifications);
-    ui._notifications.warning = (text, options) => { warnings.push(text); return warning(text, options); };
     const refused = await ui._refuseStaleExport('CSV');
     const stale = (await ui.getStaleReasons()).length > 0;
-    return { savedOn: ui.exportResult().provenance.cells.open, stale, refused, warnings };
+    return { savedOn: ui.exportResult().provenance.cells.open, stale, refused };
   });
-  expect(passedOn).toEqual({
-    savedOn: 150,
-    stale: true,
-    refused: true,
-    warnings: ['CSV not exported. The open cells changed since this result (150 cells then, 300 cells now). Run it again to export it.'],
-  });
+  expect(passedOn).toEqual({ savedOn: 150, stale: true, refused: true });
+  // The person is told why, in the card the page shows (the page's record of what it said).
+  await expect.poll(async () => (await notificationsShown(page, { since }))
+    .filter(notice => notice.type === 'warning').map(notice => notice.message)).toEqual([
+    'CSV not exported. The open cells changed since this result (150 cells then, 300 cells now). Run it again to export it.',
+  ]);
   expectDE(await runDE(page), large);
-  await expect(chip).toHaveCount(0);
+  await expect(resultLine(panel)).not.toHaveText('Out of date');
 
   // Lowered back to 150 in place.
   await apply((100 * small.kept.length) / REFERENCE.nObs);
   await expect.poll(() => page.evaluate(() => window._cellucidState.pointCount), { timeout: 60_000 }).toBe(small.kept.length);
   await expectOpenCells(page, small);
-  await expect(chip).toBeVisible();
+  await expect(resultLine(panel)).toHaveText('Out of date');
   expectDE(await runDE(page), small);
   expectComposition(await runComposition(page), small);
   expect(errors).toEqual([]);
@@ -398,7 +403,7 @@ test('a progressive opening caught at its first view: analyses run on its cells,
   await expect.poll(() => page.evaluate(() => window._cellucidState.pointCount), { timeout: 60_000 }).toBe(asked.kept.length);
   await expectOpenCells(page, asked);
   const panel = await openMode(page, 'differential');
-  await expect(panel.locator('.analysis-stale-chip')).toBeVisible();
+  await expect(resultLine(panel)).toHaveText('Out of date');
   expectDE(await runDE(page), asked);
   expectComposition(await runComposition(page), asked);
   expect(errors).toEqual([]);
@@ -622,7 +627,7 @@ test('Differential expression\'s CSV names each gene by its var index id, the sy
   await open(page, opening);
   expectDE(await runDE(page), opening);
   const download = page.waitForEvent('download');
-  await page.evaluate(() => window._comparisonModule.getUI('differential')._exportModalCSV());
+  await page.evaluate(() => window._comparisonModule.getUI('differential')._plotPanel.exportCSV());
   const file = await (await download).path();
   const lines = readFileSync(file, 'utf8').trim().split('\n');
   expect(lines[0].split(',').slice(0, 3)).toEqual(['names', 'symbols', 'scores']);

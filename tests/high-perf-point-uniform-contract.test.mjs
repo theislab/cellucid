@@ -1,30 +1,78 @@
+/**
+ * Every point pass (live or kept, every cell or a reduced level, culled or
+ * not) publishes one uniform set through one rule (`_applyPointUniforms`):
+ * the products the vertex shaders would otherwise form per vertex, the
+ * sprite cap, the shared fog model and the light. And a culled pass culls
+ * with a tree it has validated against its cells.
+ */
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 
 import { HighPerfRenderer } from '../assets/js/rendering/high-perf-renderer.js';
 import { fogScale } from '../assets/js/rendering/shaders/fog-shaders.js';
-import { sculptedCenterShade } from '../assets/js/rendering/shaders/high-perf-shaders.js';
+import {
+  HP_FS_FULL, HP_FS_FULL_NO_DEPTH, HP_FS_LIGHT, HP_FS_LIGHT_NO_DEPTH, HP_FS_SCULPTED, HP_FS_SCULPTED_NO_DEPTH, HP_FS_ULTRALIGHT,
+  sculptedCenterShade,
+} from '../assets/js/rendering/shaders/high-perf-shaders.js';
+import { viewerInNode } from './helpers/viewer-in-node.mjs';
 
-const rendererSource = await readFile(
-  new URL('../assets/js/rendering/high-perf-renderer.js', import.meta.url),
-  'utf8',
-);
+const POINT_FRAGMENT_SHADERS = new Set([
+  HP_FS_FULL, HP_FS_FULL_NO_DEPTH, HP_FS_LIGHT, HP_FS_LIGHT_NO_DEPTH, HP_FS_ULTRALIGHT, HP_FS_SCULPTED, HP_FS_SCULPTED_NO_DEPTH,
+]);
 
-test('every point pass publishes its uniforms through one shared helper', () => {
-  const occurrences = rendererSource.match(
-    /gl\.uniformMatrix4fv\(uniforms\.u_mvpMatrix,/g,
-  ) ?? [];
-  assert.equal(occurrences.length, 1);
-  const calls = rendererSource.match(/this\._applyPointUniforms\(/g) ?? [];
-  // Every live and snapshot pass -- full detail, a reduced level, culled or
-  // not -- draws through `_drawPoints`, the one caller.
-  assert.equal(calls.length, 1, 'every point pass shares the one draw seam');
-  assert.match(
-    HighPerfRenderer.prototype._drawPoints.toString(),
-    /this\._applyPointUniforms\(/,
-  );
+/** A grid of the live view in 2-D and a kept view in 3-D, culled and with levels of detail. */
+async function gridOfPanes(t, quality = 'full') {
+  const harness = await viewerInNode(t);
+  const { viewer } = harness;
+  const { positions } = harness.publishCells(30_000, 3);
+  viewer.setShaderQuality(quality);
+  viewer.setFrustumCulling(true);
+  viewer.setAdaptiveLOD(true);
+  harness.keepView();
+  viewer.updatePositions(positions.subarray(0, 60_000).slice(), 2, 'X_flat');
+  viewer.setViewEmbedding('live', { dimension: 2, layoutKey: 'X_flat' });
+  viewer.setViewLayout('grid', 'live');
+  viewer.start();
+  for (let frame = 0; frame < 6; frame++) harness.frame();
+  return harness;
+}
 
+const POINT_UNIFORMS = [
+  'u_mvpMatrix', 'u_modelViewMatrix', 'u_projectionMatrix',
+  'u_pointSize', 'u_sizeAttenuation', 'u_pointScale', 'u_pointSizeMax',
+  'u_fogNear', 'u_fogScale', 'u_fogColor', 'u_lightDir', 'u_halfDir', 'u_invCenterShade',
+];
+
+test('every point pass publishes the whole uniform set of its program before it draws', async t => {
+  for (const quality of ['full', 'light', 'sculpted', 'ultralight']) {
+    const harness = await gridOfPanes(t, quality);
+    const { context, viewer } = harness;
+    const from = context.calls.length;
+    viewer.setPointSize(3);
+    harness.frame();
+    let program = null;
+    let written = new Set();
+    const passes = [];
+    for (const [name, ...args] of context.calls.slice(from)) {
+      if (name === 'useProgram') {
+        program = args[0];
+        written = new Set();
+      } else if (name.startsWith('uniform') && args[0]?.program === program) {
+        written.add(args[0].name);
+      } else if ((name.startsWith('draw') || name.startsWith('multiDraw')) && program !== null
+        && context.programSources(program).some(source => POINT_FRAGMENT_SHADERS.has(source))) {
+        passes.push(written);
+      }
+    }
+    assert.ok(passes.length >= 2, `${quality}: both panes draw points`);
+    for (const pass of passes) {
+      const missing = POINT_UNIFORMS.filter(name => !pass.has(name));
+      assert.deepEqual(missing, [], `${quality}: every point uniform is published for its pass`);
+    }
+  }
+});
+
+test('the point uniforms are the camera\'s products, the sprite cap, the fog model and the light', () => {
   const published = [];
   const gl = {
     uniform1f(location, value) { published.push([location, value]); },
@@ -72,13 +120,31 @@ test('every point pass publishes its uniforms through one shared helper', () => 
   ]);
 });
 
-test('live and snapshot frustum passes validate their spatial owner the same way', () => {
-  // Both cull in the one draw seam, which validates the tree it culls.
-  assert.match(
-    HighPerfRenderer.prototype._drawPoints.toString(),
-    /this\._validateSpatialOwnerOnce\(tree\)/,
-    '_drawPoints must validate the exact tree it culls',
-  );
+test('a culled pass, live or kept, culls with a tree it has validated against its cells', async t => {
+  const validated = new Set();
+  const own = HighPerfRenderer.prototype._validateSpatialOwnerOnce;
+  HighPerfRenderer.prototype._validateSpatialOwnerOnce = function (tree) {
+    validated.add(tree.root);
+    return own.call(this, tree);
+  };
+  const collect = HighPerfRenderer.prototype._collectVisibleLeafRuns;
+  const culledRoots = new Set();
+  HighPerfRenderer.prototype._collectVisibleLeafRuns = function (state, root, planes) {
+    culledRoots.add(root);
+    return collect.call(this, state, root, planes);
+  };
+  t.after(() => {
+    HighPerfRenderer.prototype._validateSpatialOwnerOnce = own;
+    HighPerfRenderer.prototype._collectVisibleLeafRuns = collect;
+  });
+  const harness = await gridOfPanes(t);
+  harness.viewer.setPointSize(4);
+  harness.frame();
+  assert.equal(culledRoots.size, 2, 'the live pane and the kept pane each cull with their own tree');
+  for (const root of culledRoots) assert.ok(validated.has(root), 'every tree culled with was validated');
+});
+
+test('a spatial owner is validated once, however many frames cull with it', () => {
   let walks = 0;
   const renderer = Object.assign(Object.create(HighPerfRenderer.prototype), {
     _validatedSpatialIndices: new WeakSet(),

@@ -24,8 +24,10 @@
  * @module analysis/stats/edger-normalization
  */
 
+import { exp, log, log2, pow } from '../../../numerics/det-math.js';
 import { computeRanksWithTies } from '../operations/math-utils.js';
-import { rMean, rMedian, rQuantile7 } from './limma.js';
+import { medianInPlace, quantileLinear } from '../../../numerics/order-stats.js';
+import { rMean } from './limma.js';
 
 /** edgeR's prior count of `cpm(log = TRUE)`. */
 const LOG_CPM_PRIOR_COUNT = 2;
@@ -44,8 +46,8 @@ function tmmFactor(counts, geneRows, sampleCount, sample, reference, libraryOf, 
   for (const gene of geneRows) {
     const obs = counts[gene * sampleCount + sample];
     const ref = counts[gene * sampleCount + reference];
-    const m = Math.log2((obs / nO) / (ref / nR));
-    const a = (Math.log2(obs / nO) + Math.log2(ref / nR)) / 2;
+    const m = log2((obs / nO) / (ref / nR));
+    const a = (log2(obs / nO) + log2(ref / nR)) / 2;
     if (!Number.isFinite(m) || !Number.isFinite(a) || !(a > Acutoff)) continue;
     logR.push(m);
     absE.push(a);
@@ -79,7 +81,7 @@ function tmmFactor(counts, geneRows, sampleCount, sample, reference, libraryOf, 
   }
   let f = doWeighting ? numerator / denominator : total / kept;
   if (Number.isNaN(f)) f = 0;
-  return 2 ** f;
+  return pow(2, f);
 }
 
 /**
@@ -121,10 +123,10 @@ export function tmmNormFactors(counts, geneCount, sampleCount, librarySizes, {
   const column = new Float64Array(geneRows.length);
   for (let s = 0; s < sampleCount; s++) {
     geneRows.forEach((gene, k) => { column[k] = counts[gene * sampleCount + s]; });
-    upperQuartile[s] = rQuantile7(Float64Array.from(column).sort(), 0.75) / librarySizes[s];
+    upperQuartile[s] = quantileLinear(Float64Array.from(column).sort(), column.length, 0.75) / librarySizes[s];
   }
   let reference = 0;
-  if (rMedian(upperQuartile) < 1e-20) {
+  if (medianInPlace(Float64Array.from(upperQuartile), sampleCount) < 1e-20) {
     let best = -Infinity;
     for (let s = 0; s < sampleCount; s++) {
       let sum = 0;
@@ -149,8 +151,8 @@ export function tmmNormFactors(counts, geneCount, sampleCount, librarySizes, {
   for (let s = 0; s < sampleCount; s++) {
     factors[s] = tmmFactor(counts, geneRows, sampleCount, s, reference, librarySizes[s], librarySizes[reference], options);
   }
-  const logs = Float64Array.from(factors, Math.log);
-  const geometricMean = Math.exp(rMean(logs));
+  const logs = Float64Array.from(factors, factor => log(factor));
+  const geometricMean = exp(rMean(logs));
   for (let s = 0; s < sampleCount; s++) factors[s] /= geometricMean;
   return { factors, reference, genesUsed: geneRows.length };
 }
@@ -174,14 +176,14 @@ export function logCpm(counts, geneCount, sampleCount, effectiveLibrarySizes, pr
   const logLibrary = new Float64Array(sampleCount);
   for (let s = 0; s < sampleCount; s++) {
     prior[s] = (priorCount * effectiveLibrarySizes[s]) / meanLibrary;
-    logLibrary[s] = Math.log(effectiveLibrarySizes[s] + 2 * prior[s]);
+    logLibrary[s] = log(effectiveLibrarySizes[s] + 2 * prior[s]);
   }
-  const logMillion = Math.log(1e6);
+  const logMillion = log(1e6);
   const out = new Float64Array(counts.length);
   for (let gene = 0; gene < geneCount; gene++) {
     const base = gene * sampleCount;
     for (let s = 0; s < sampleCount; s++) {
-      out[base + s] = (Math.log(counts[base + s] + prior[s]) - logLibrary[s] + logMillion) / Math.LN2;
+      out[base + s] = (log(counts[base + s] + prior[s]) - logLibrary[s] + logMillion) / Math.LN2;
     }
   }
   return out;

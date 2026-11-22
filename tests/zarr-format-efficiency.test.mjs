@@ -13,7 +13,8 @@ import { deflateSync } from 'node:zlib';
 
 import { bytesByteSource } from '../assets/js/formats/io/byte-source.js';
 import { createByteReader } from '../assets/js/formats/io/byte-reader.js';
-import { crc32, openZipArchive } from '../assets/js/formats/zip/index.js';
+import { crc32 } from '../assets/js/formats/zip/crc32.js';
+import { openZipArchive } from '../assets/js/formats/zip/index.js';
 import { httpStore, memoryStore, openZarr, zipStore } from '../assets/js/formats/zarr/index.js';
 
 import { settle, virtualTime } from './helpers/virtual-time.mjs';
@@ -408,6 +409,7 @@ test('a web host store asks for an absent object once: a re-read, another openin
 
 test('a read across shards asks for every shard index before any inner chunk, each index once', async () => {
   const entries = await corpusEntries('v3/cases.zarr');
+  const time = virtualTime();
   const log = [];
   const fetch = async (url, init = {}) => {
     const relative = decodeURIComponent(new URL(url).pathname.replace(/^\/host\//, ''));
@@ -419,9 +421,9 @@ test('a read across shards asks for every shard index before any inner chunk, ea
     const [, a, b] = /^bytes=(\d*)-(\d*)$/.exec(range);
     const start = a === '' ? bytes.length - Number(b) : Number(a);
     const end = a === '' ? bytes.length : Number(b) + 1;
-    // An index answers late for one shard: the others' chunks still wait for it.
+    // An index answers late for one shard (on a virtual clock): the others' chunks still wait for it.
     if (a === '' && relative.endsWith('/c/2/1')) {
-      await new Promise(resolve => setTimeout(resolve, 30));
+      await time.sleep(30);
       log.push({ key: 'late index answered', range: null });
     }
     return new Response(bytes.subarray(start, end), { status: 206 });

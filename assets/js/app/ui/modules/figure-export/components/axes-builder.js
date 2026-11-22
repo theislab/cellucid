@@ -26,6 +26,7 @@ import { figureSourceRect } from '../utils/plot-fit.js';
 import { invertMatrix4 } from '../utils/plot-projection.js';
 import { denormalizeXY } from '../utils/coordinate-mapper.js';
 import { assertCameraState } from '../../../../../rendering/camera-state-contract.js';
+import { log10 } from '../../../../../numerics/det-math.js';
 
 /**
  * @typedef {object} AxisBounds
@@ -200,7 +201,7 @@ const NICE_MANTISSAS = [1, 2, 2.5, 4, 5];
 
 /** The next coarser nice step after `step`. */
 function nextNiceStep(step) {
-  const exponent = Math.floor(Math.log10(step));
+  const exponent = Math.floor(log10(step));
   const decade = Number(`1e${exponent}`);
   const mantissa = step / decade;
   for (const nice of NICE_MANTISSAS) {

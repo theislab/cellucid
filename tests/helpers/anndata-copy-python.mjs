@@ -10,10 +10,11 @@
  * hands Python the bytes a browser wrote (`tests/browser/anndata-copy.spec.mjs`).
  */
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+import { runChild } from './sync-child.mjs';
 
 const REPOSITORY = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 /** The workspace folder: the checkout's parent (a worktree's is four levels further down). */
@@ -24,9 +25,12 @@ const WORKSPACE = (() => {
   return path.resolve(REPOSITORY, '..');
 })();
 export const PYTHON_ROOT = process.env.CELLUCID_PYTHON_ROOT ?? path.join(WORKSPACE, 'cellucid-python');
+// A Python is taken when it has the three installed: whether they are is asked of its import system without importing
+// them, which takes longer than the checks themselves. One that is installed and fails to import fails the check.
+const HAS_PACKAGES = 'import importlib.util, sys; sys.exit(0 if all(importlib.util.find_spec(name) for name in ("anndata", "mudata", "zarr")) else 1)';
 export const PYTHON = [process.env.CELLUCID_PYTHON, path.join(WORKSPACE, '.environments/python/venv/bin/python'), 'python3'].filter(Boolean).find(candidate => {
   if (candidate.includes('/') && !existsSync(candidate)) return false;
-  return spawnSync(candidate, ['-c', 'import anndata, mudata, zarr'], { encoding: 'utf8' }).status === 0;
+  return runChild(candidate, ['-c', HAS_PACKAGES], { encoding: 'utf8' }).status === 0;
 });
 /** Why the Python checks cannot run here, or false. */
 export const SKIP = PYTHON === undefined
@@ -42,7 +46,7 @@ if (SKIP !== false && process.env.CELLUCID_REQUIRE_VIEWERS === '1') {
 export function python(script, input) {
   // `-I` ignores PYTHONPATH (and leaves this folder off the path), so the sources go first from inside.
   const sources = `import sys; sys.path.insert(0, ${JSON.stringify(path.join(PYTHON_ROOT, 'src'))})\n`;
-  const run = spawnSync(PYTHON, ['-I', '-W', 'ignore', '-c', sources + script], {
+  const run = runChild(PYTHON, ['-I', '-W', 'ignore', '-c', sources + script], {
     input: JSON.stringify(input),
     encoding: 'utf8',
     maxBuffer: 64 * 1024 * 1024,

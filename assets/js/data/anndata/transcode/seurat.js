@@ -46,7 +46,7 @@ import {
 } from './r-values.js';
 import { assembleColumns, cellsByFeatures, describeMatrix } from './r-matrices.js';
 import { RObjectRefusal } from './refusals.js';
-import { allocateTypedArray } from '../../sparse-column-index.js';
+import { allocateTypedArray } from '../../../utils/large-arrays.js';
 import { StringIndex } from '../../../utils/string-index.js';
 
 /** Slots passed over while the file streams: never read, never kept. */

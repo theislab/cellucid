@@ -94,7 +94,7 @@ import {
  * the point draw's own split (`MAX_VERTICES_PER_DRAW`), so one pass is one
  * draw call on every engine.
  */
-export const GATHER_CHUNK_POINTS = MAX_VERTICES_PER_DRAW;
+const GATHER_CHUNK_POINTS = MAX_VERTICES_PER_DRAW;
 
 const VS_HEAD = `#version 300 es
 precision highp int;

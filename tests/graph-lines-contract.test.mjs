@@ -13,7 +13,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { extractConnectivityEdges, connectivityEdgesFromLines } from '../assets/js/data/connectivity-edges.js';
-import { denseGraphLines, gatheredGraph, heldGraphLines, inducedGraphLines, placedGraphLines, readPlacedGraphRows, sparseGraphLines } from '../assets/js/data/anndata/graph-lines.js';
+import { denseGraphLines, graphLinesOn, heldGraphLines, inducedGraphLines, placedGraphLines, readPlacedGraphRows, sparseGraphLines } from '../assets/js/data/anndata/graph-lines.js';
+import { gatheredGraph } from './helpers/graph-on-cells.mjs';
 import { CellRows } from '../assets/js/data/anndata/views/cell-subset.js';
 import { placedGraph } from '../assets/js/data/anndata/views/modalities.js';
 import { SLAB_BYTES } from '../assets/js/data/anndata/values.js';
@@ -89,11 +90,11 @@ test('64-bit indices and pointers are read through their words, and a position o
     },
   });
   const { root } = await openStore(tree);
-  const gathered = await gatheredGraph(await sparseGraphLines(root.get('g'), ZARR_FORMAT, 'Graph'), 'Graph');
+  const gathered = await gatheredGraph(await sparseGraphLines(root.get('g'), ZARR_FORMAT, 'Graph'));
   assert.deepEqual(Array.from(gathered.indices), Array.from(graph.indices));
   assert.deepEqual(Array.from(gathered.indptr), Array.from(graph.indptr));
   assert.ok(gathered.data instanceof Float64Array);
-  await assert.rejects(gatheredGraph(await sparseGraphLines(root.get('bad'), ZARR_FORMAT, 'Graph'), 'Graph'), /Graph index 1099511627776 is outside axis bounds \[0, 1\)/);
+  await assert.rejects(gatheredGraph(await sparseGraphLines(root.get('bad'), ZARR_FORMAT, 'Graph')), /Graph index 1099511627776 is outside axis bounds \[0, 1\)/);
 });
 
 test('a dense graph is read by row slab, and gives the edges of the matrix held whole', async () => {
@@ -160,10 +161,34 @@ test('the k-NN tool\'s rows are read by cell from every kind of stored graph: CS
   }
 });
 
-test('a held graph (a subsample\'s induced subgraph) is one slab', async () => {
-  const graph = ring(10, 1);
-  const lines = heldGraphLines({ format: 'csr', ...graph });
-  assert.deepEqual(await connectivityEdgesFromLines(lines, 10), extractConnectivityEdges({ format: 'csr', ...graph }, 10));
+test('a dense graph opened on a subsample gives the edges of its induced subgraph, and the share it keeps', async () => {
+  const n = 12;
+  const { indptr, indices, data } = ring(n, 2);
+  const whole = new Float32Array(n * n);
+  for (let row = 0; row < n; row++) for (let e = indptr[row]; e < indptr[row + 1]; e++) whole[row * n + indices[e]] = data[e];
+  const { root } = await openStore(group({ g: dense(whole, [n, n]) }));
+  const kept = Uint32Array.from({ length: n }, (_, cell) => cell).filter(cell => cell % 4 !== 1);
+  const k = kept.length;
+  const induced = new Float32Array(k * k);
+  let of = 0;
+  for (let i = 0; i < k; i++) {
+    for (let c = 0; c < n; c++) if (whole[kept[i] * n + c] !== 0) of++;
+    for (let j = 0; j < k; j++) induced[i * k + j] = whole[kept[i] * n + kept[j]];
+  }
+  let share = null;
+  const lines = await graphLinesOn({ kind: 'dense', node: root.get('g'), shape: [n, n] }, new CellRows(kept, n), n, {
+    format: ZARR_FORMAT, mergeGapBytes: () => 0, onShare: value => { share = value; },
+  });
+  assert.deepEqual(await connectivityEdgesFromLines(lines, k), extractConnectivityEdges({ format: 'dense', shape: [k, k], data: induced }, k));
+  assert.deepEqual(share, { kept: induced.filter(value => value !== 0).length, of });
+});
+
+test('a held dense graph (a dense subsample\'s induced subgraph) is one slab', async () => {
+  const { indptr, indices, data } = ring(10, 1);
+  const dense = new Float32Array(100);
+  for (let row = 0; row < 10; row++) for (let e = indptr[row]; e < indptr[row + 1]; e++) dense[row * 10 + indices[e]] = data[e];
+  const lines = heldGraphLines({ shape: [10, 10], data: dense });
+  assert.deepEqual(await connectivityEdgesFromLines(lines, 10), extractConnectivityEdges({ format: 'dense', shape: [10, 10], data: dense }, 10));
 });
 
 test('a MuData modality graph streams its lines and reads its rows on the store\'s cells, never building the placed arrays', async () => {

@@ -11,17 +11,15 @@
  */
 
 // Import mathematical functions from centralized math-utils (DRY principle)
+import { ascendingOrder } from '../../../numerics/numeric-order.js';
 import {
   centredMoments,
   sampleMoments,
-  chiSquaredPValue,
-  fDistributionPValue,
   computeRanksWithTies,
-  ascendingOrder,
   mannWhitneyU as computeMannWhitneyU,
-  tTwoSidedPValue,
   welchTTestFromMoments
 } from '../operations/math-utils.js';
+import { chiSquaredSurvival, fSurvival, tTwoSidedP } from '../../../numerics/special.js';
 import { isFiniteNumber } from '../shared/number-utils.js';
 import { chiSquaredIndependence, fisherExact2x2 } from './categorical-tests.js';
 import { categoryCounts } from '../shared/category-counts.js';
@@ -304,25 +302,6 @@ function chiSquaredTestFromTable(table) {
   };
 }
 
-/**
- * Chi-squared test for independence
- * Tests whether categorical distributions differ across groups
- * @param {Object[]} pageData - Array of page data with categorical values
- * @returns {StatisticalResult}
- */
-export function chiSquaredTest(pageData) {
-  if (!Array.isArray(pageData)) {
-    throw new TypeError('Chi-squared page data must be an array');
-  }
-  if (pageData.length < 2) {
-    return invalidCategoricalResult(
-      'Chi-squared test',
-      'Need at least 2 groups for comparison'
-    );
-  }
-  return chiSquaredTestFromTable(buildCategoricalTable(pageData));
-}
-
 function fisherExactTestFromTable(table) {
   const { categoryValues, rowLabels, observed, grandTotal } = table;
   if (grandTotal === 0) {
@@ -353,25 +332,6 @@ function fisherExactTestFromTable(table) {
       ? 'Significant association between group and category'
       : 'No significant association between group and category'
   };
-}
-
-/**
- * Fisher's exact test for a 2x2 categorical table.
- *
- * @param {Object[]} pageData - Two page-data objects with categorical values
- * @returns {StatisticalResult}
- */
-export function fisherExactTest(pageData) {
-  if (!Array.isArray(pageData)) {
-    throw new TypeError("Fisher's exact page data must be an array");
-  }
-  if (pageData.length < 2) {
-    return invalidCategoricalResult(
-      "Fisher's exact test",
-      'Need at least 2 groups for comparison'
-    );
-  }
-  return fisherExactTestFromTable(buildCategoricalTable(pageData));
 }
 
 function shouldUseFisherExact(table) {
@@ -432,7 +392,7 @@ export function tTest(group1, group2) {
 
   // Both groups being constant does *not* land here: a zero standard error with
   // equal means reports p = 1 and with unequal means reports p = 0. The only way
-  // `welchTTest` yields a non-finite probability once both groups hold at least
+  // the Welch test yields a non-finite probability once both groups hold at least
   // two finite values is a sample moment that is itself not finite — a mean or a
   // variance that overflowed to Infinity on extreme-magnitude input. Naming the
   // real condition matters: this string is the interpretation the comparison UI
@@ -500,11 +460,11 @@ export function pairedTTest(a, b) {
   const n = d.length;
   if (n < 2) return { statistic: NaN, pValue: NaN, n };
   const mean = d.reduce((sum, value) => sum + value, 0) / n;
-  const squares = d.reduce((sum, value) => sum + (value - mean) ** 2, 0);
+  const squares = d.reduce((sum, value) => sum + (value - mean) * (value - mean), 0);
   const standardError = Math.sqrt(squares / (n - 1) / n);
   if (!(standardError > 0)) return { statistic: NaN, pValue: NaN, n };
   const statistic = mean / standardError;
-  return { statistic, pValue: tTwoSidedPValue(statistic, n - 1), n };
+  return { statistic, pValue: tTwoSidedP(statistic, n - 1), n };
 }
 
 /**
@@ -642,7 +602,7 @@ export function oneWayANOVA(groups) {
   // Sum of squares between groups (SSB)
   let SSB = 0;
   for (let i = 0; i < validGroups.length; i++) {
-    SSB += groupSizes[i] * Math.pow(groupMeans[i] - grandMean, 2);
+    SSB += groupSizes[i] * ((groupMeans[i] - grandMean) * (groupMeans[i] - grandMean));
   }
 
   // Sum of squares within groups (SSW)
@@ -686,7 +646,7 @@ export function oneWayANOVA(groups) {
   const F = MSW > 0 ? MSB / MSW : Infinity;
 
   // p-value
-  const pValue = fDistributionPValue(F, dfB, dfW);
+  const pValue = fSurvival(F, dfB, dfW);
 
   // Effect size: eta-squared
   const SST = SSB + SSW;
@@ -788,14 +748,14 @@ export function kruskalWallis(groups) {
   let H = 0;
   for (let i = 0; i < validGroups.length; i++) {
     if (groupSizes[i] > 0) {
-      H += Math.pow(rankSums[i], 2) / groupSizes[i];
+      H += (rankSums[i] * rankSums[i]) / groupSizes[i];
     }
   }
   H = (12 / (N * (N + 1))) * H - 3 * (N + 1);
 
   // Correct H for tied ranks. This is essential for zero-inflated expression
   // and categorical-like continuous fields where repeated values are common.
-  const tieCorrection = 1 - tieTerm / (N ** 3 - N);
+  const tieCorrection = 1 - tieTerm / (N * N * N - N);
   if (!(tieCorrection > 0)) {
     return {
       testName: 'Kruskal-Wallis H',
@@ -815,7 +775,7 @@ export function kruskalWallis(groups) {
   const df = validGroups.length - 1;
 
   // p-value (chi-squared approximation)
-  const pValue = chiSquaredPValue(H, df);
+  const pValue = chiSquaredSurvival(H, df);
 
   // Effect size: epsilon-squared
   const epsilonSquared = Math.min(1, Math.max(0, H / (N - 1)));

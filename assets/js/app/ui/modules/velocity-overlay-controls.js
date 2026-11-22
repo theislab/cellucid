@@ -13,7 +13,7 @@
  * @module ui/modules/velocity-overlay-controls
  */
 
-import { getNotificationCenter } from '../../notification-center.js';
+import { notices } from '../../../utils/notices.js';
 import { coalesceToFrame } from '../components/controls.js';
 import { formatDecimal, formatMultiplier, formatWithUnit } from '../components/display-format.js';
 import { formatPercent, formatCompactCount } from '../../../utils/format-units.js';
@@ -22,9 +22,9 @@ import {
   parseRangeInput
 } from '../core/numeric-input-contract.js';
 import { isCancellation } from '../../../utils/abort.js';
-import { setControlAvailability } from '../core/control-availability.js';
-import { defineControlReadout } from '../core/control-readout.js';
-import { PLACES } from '../place-names.js';
+import { setControlAvailability } from '../../utils/control-availability.js';
+import { defineControlReadout } from '../../utils/control-readout.js';
+import { PLACES } from '../../../words/place-names.js';
 import { representationOptionText } from '../../../data/representation-names.js';
 import { failureDetails, joinFailure, sayFailure } from '../../../utils/errors.js';
 import { promiseWithResolvers } from '../../../utils/promise-resolvers.js';
@@ -579,7 +579,7 @@ export function initVelocityOverlayControls(options) {
 
   /**
    * Whether `Show overlay` can be turned on now, and if not why
-   * (`ui/core/control-availability.js`: the tooltip on the dimmed control,
+   * (`app/utils/control-availability.js`: the tooltip on the dimmed control,
    * and the reason a `setting.set` refusal gives).
    * @param {string|null} reason
    */
@@ -787,7 +787,7 @@ export function initVelocityOverlayControls(options) {
       // A read superseded (another dataset, or the open cells changed and
       // the field is read again for them) is not a failure.
       if (isCancellation(error)) return;
-      getNotificationCenter().error(`${joinFailure(`The vector field could not be shown`, sayFailure(error))}`, { category: 'render', ...failureDetails(error) });
+      notices.error(`${joinFailure(`The vector field could not be shown`, sayFailure(error))}`, { category: 'render', ...failureDetails(error) });
       disableOverlayUi();
       failureInfo = 'The vector field could not be shown.';
     } finally {
@@ -877,7 +877,7 @@ export function initVelocityOverlayControls(options) {
   const sliderFrames = [];
   for (const slider of VELOCITY_SLIDERS) {
     const input = dom[VELOCITY_NUMERIC_INPUTS[slider.name].domKey];
-    // Its readout of any position, for the history as for the row (`core/control-readout.js`).
+    // Its readout of any position, for the history as for the row (`app/utils/control-readout.js`).
     defineControlReadout(input, raw => slider.format(slider.read(Number(raw))));
     const apply = () => {
       const value = readSlider(slider);
@@ -970,7 +970,6 @@ export function initVelocityOverlayControls(options) {
   }
 
   return {
-    syncAvailability,
     /**
      * Draw the field shown again (a restored graphics context made a new
      * overlay without it), as after a representation change.
@@ -1029,7 +1028,7 @@ export function initVelocityOverlayControls(options) {
         );
       }
       try {
-        getNotificationCenter().error(
+        notices.error(
           `Velocity rendering stopped: ${sayFailure(error)}`,
           { category: 'render', ...failureDetails(error) }
         );

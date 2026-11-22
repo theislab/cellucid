@@ -46,6 +46,7 @@ import {
   BACKDROP_AMBIENT_MAX_HZ,
   BACKDROP_LOOK_FADE_SECONDS,
   BACKDROP_LOOKS,
+  SHADOW_FADE_BAND,
   SHADOW_MAP_SIZE,
   extractDominantColors,
   isBackdropLook,
@@ -99,10 +100,15 @@ const BAKE_REFINE_BUDGET_MS = 2000;
 const TILE_SIZE = 512;
 const MOTE_COUNT = 3200;
 
-/** Per family: which bake program and which draw program. */
+/**
+ * Per family: which bake program and which draw program, and what else it
+ * holds while it is on screen: the drifting motes' vertex buffer (`motes`),
+ * each pane's contact shadow map (`shadow`). Everything a family holds is let
+ * go with it.
+ */
 const FAMILY_PROGRAMS = Object.freeze({
   nebula: { bake: 'bake:nebula', draw: 'draw:nebula', cube: 'byte', tile: true },
-  atelier: { bake: null, draw: 'draw:atelier', cube: null, tile: false },
+  atelier: { bake: null, draw: 'draw:atelier', cube: null, tile: false, shadow: true },
   abyss: { bake: 'bake:abyss', draw: 'draw:abyss', cube: 'byte', tile: true, motes: true },
   aurora: { bake: 'bake:aurora', draw: 'draw:aurora', cube: 'byte', tile: true },
 });
@@ -167,6 +173,55 @@ function* boxBlur(field, size, radius, passes, scratch) {
       if ((x + 1) % BLUR_LINES_PER_UNIT === 0) yield;
     }
   }
+}
+
+/**
+ * The contact shadow's channels: the sharp shadow low cells cast and the
+ * soft one high cells cast (both along the light), and the occlusion under
+ * every cell (straight down). A cell is splatted onto the texels beside its
+ * point (one texel on at most), then each channel is blurred by
+ * `SHADOW_BLUR_PASSES` box passes of its radius: `share` of a unit, in
+ * texels, and at least `least`.
+ */
+const SHADOW_CHANNELS = Object.freeze({
+  sharp: Object.freeze({ share: 0.035, least: 1, cast: true }),
+  soft: Object.freeze({ share: 0.11, least: 2, cast: true }),
+  occlusion: Object.freeze({ share: 0.16, least: 3, cast: false }),
+});
+const SHADOW_BLUR_PASSES = 3;
+
+/** A channel's blur radius on a map of `texelsPerUnit`. */
+const shadowBlurRadius = (channel, texelsPerUnit) => Math.max(channel.least, Math.round(texelsPerUnit * channel.share));
+
+/**
+ * The half size of the contact shadow's square window, centred on the
+ * stage, that holds every shadow the stage's cells make, short of the band
+ * the draw fades out (`SHADOW_FADE_BAND`): on each axis, the farthest a
+ * cell's point lies from the centre (its half-extent, and for a cast
+ * channel the light's whole reach from the highest cell too), plus the
+ * texels its splat and blur spread it by. The blur's radius is a whole
+ * number of texels of the map the window makes, so the spread is bounded
+ * by both of its cases (the least radius, and the share rounded up).
+ *
+ * @param {{extent: [number, number], reach: [number, number], size: number}} stage -
+ *   the half-extents and the cast reach along the map's two axes, in data units
+ * @returns {number}
+ */
+function shadowWindowHalf({ extent, reach, size }) {
+  const room = (0.5 - SHADOW_FADE_BAND) * size;
+  let half = 0;
+  for (const channel of Object.values(SHADOW_CHANNELS)) {
+    for (const axis of [0, 1]) {
+      const far = extent[axis] + (channel.cast ? reach[axis] : 0);
+      // Texels per unit the window can have: `far * scale + 1 + passes * radius` within `room`.
+      const scale = Math.min(
+        (room - 1 - SHADOW_BLUR_PASSES * channel.least) / far,
+        (room - 1 - SHADOW_BLUR_PASSES * 0.5) / (far + SHADOW_BLUR_PASSES * channel.share),
+      );
+      half = Math.max(half, size / (2 * scale));
+    }
+  }
+  return half;
 }
 
 /** A cheap content signature of a visibility array (positions + filter). */
@@ -332,10 +387,12 @@ export function createBackdropLookRenderer(gl, { invalidate, requestFrame, prefe
   gl.bindVertexArray(null);
   gl.bindBuffer(gl.ARRAY_BUFFER, null);
 
-  let moteVao = null;
-  let moteBuffer = null;
-  function ensureMotes() {
-    if (moteVao !== null) return;
+  /**
+   * The motes' seeds as a vertex buffer, held by the family that draws them
+   * and deleted with its bakes (`releaseMotes`). The seeds are the same each
+   * time they are made.
+   */
+  function createMotes() {
     const seeds = new Float32Array(MOTE_COUNT * 4);
     let s = 1234567;
     const random = () => {
@@ -349,16 +406,25 @@ export function createBackdropLookRenderer(gl, { invalidate, requestFrame, prefe
       seeds[i * 4 + 2] = random() * 2 - 1;
       seeds[i * 4 + 3] = random();
     }
-    moteVao = gl.createVertexArray();
-    moteBuffer = gl.createBuffer();
-    gl.bindVertexArray(moteVao);
-    gl.bindBuffer(gl.ARRAY_BUFFER, moteBuffer);
+    const vao = gl.createVertexArray();
+    const buffer = gl.createBuffer();
+    gl.bindVertexArray(vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
     gl.bufferData(gl.ARRAY_BUFFER, seeds, gl.STATIC_DRAW);
     gl.enableVertexAttribArray(0);
     gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 0, 0);
     gl.bindVertexArray(null);
     gl.bindBuffer(gl.ARRAY_BUFFER, null);
     textureBytes += seeds.byteLength;
+    return { vao, buffer, bytes: seeds.byteLength };
+  }
+
+  function releaseMotes(state) {
+    if (state.motes === null) return;
+    gl.deleteVertexArray(state.motes.vao);
+    gl.deleteBuffer(state.motes.buffer);
+    textureBytes -= state.motes.bytes;
+    state.motes = null;
   }
 
   // Bindings from the context; the rest from its state shadow
@@ -473,6 +539,8 @@ export function createBackdropLookRenderer(gl, { invalidate, requestFrame, prefe
         ready: false,
         job: null,
         framebuffer: null,
+        // The motes' vertex buffer, for a family that draws them (`createMotes`).
+        motes: null,
         stats: null,
       };
       families.set(family, state);
@@ -597,7 +665,10 @@ export function createBackdropLookRenderer(gl, { invalidate, requestFrame, prefe
     job.stage = 'allocate';
     stats.programsReadyMs = now() - job.startedAt;
     if (records.some((record) => record.failed)) return;
-    if (spec.motes) ensureMotes();
+    if (spec.motes) {
+      state.motes ??= createMotes();
+      stats.motesBytes = state.motes.bytes;
+    }
     if (spec.bake) {
       const bake = programs.get(spec.bake);
       const tileBytes = Math.round(TILE_SIZE * TILE_SIZE * 4 * 4 / 3);
@@ -713,8 +784,10 @@ export function createBackdropLookRenderer(gl, { invalidate, requestFrame, prefe
   }
 
   /**
-   * Release every family's baked textures except `keep`'s: only the look on
-   * screen (and its twin, which shares the bake) stays resident.
+   * Release everything each family holds except `keep`'s (null: every
+   * family's): its baked textures, its motes, and the panes' contact shadow
+   * maps when `keep` draws none. Only the look on screen (and its twin, which
+   * shares the bake) stays resident.
    */
   function evictFamiliesExcept(keep) {
     for (const [family, state] of families) {
@@ -726,6 +799,7 @@ export function createBackdropLookRenderer(gl, { invalidate, requestFrame, prefe
       if (state.candidateCube) deleteTextureTracked(gl, state.candidateCube);
       if (state.tile) deleteTextureTracked(gl, state.tile);
       if (state.framebuffer) gl.deleteFramebuffer(state.framebuffer);
+      releaseMotes(state);
       state.cube = null;
       state.cubeSize = 0;
       state.candidateCube = null;
@@ -733,6 +807,7 @@ export function createBackdropLookRenderer(gl, { invalidate, requestFrame, prefe
       state.framebuffer = null;
       state.ready = false;
     }
+    if (keep === null || !FAMILY_PROGRAMS[keep].shadow) releaseShadows();
   }
 
   const readyWaiters = new Set();
@@ -834,14 +909,17 @@ export function createBackdropLookRenderer(gl, { invalidate, requestFrame, prefe
       paperZ = geometry.stageZ - geometry.extentZ - ATELIER_PAPER_GAP;
       centerU = geometry.stageX;
       centerV = geometry.centerY;
-      half = Math.max(geometry.extentX, geometry.extentY) * 1.3 + heightRange * 0.8 + 0.3;
+      half = shadowWindowHalf({
+        extent: [geometry.extentX, geometry.extentY], reach: [Math.abs(lightU) * heightRange, Math.abs(lightV) * heightRange], size,
+      });
     } else {
       lightU = -ATELIER_KEY_LIGHT[0] / ATELIER_KEY_LIGHT[1];
       lightV = -ATELIER_KEY_LIGHT[2] / ATELIER_KEY_LIGHT[1];
       centerU = geometry.stageX;
       centerV = geometry.stageZ;
-      const reach = heightRange * Math.hypot(lightU, lightV);
-      half = Math.max(geometry.extentX, geometry.extentZ) * 1.25 + reach * 0.6 + 0.35;
+      half = shadowWindowHalf({
+        extent: [geometry.extentX, geometry.extentZ], reach: [Math.abs(lightU) * heightRange, Math.abs(lightV) * heightRange], size,
+      });
     }
     const scale = size / (2 * half);
     const originU = centerU - half;
@@ -912,16 +990,12 @@ export function createBackdropLookRenderer(gl, { invalidate, requestFrame, prefe
       if (job.cancelled) return;
     }
     // Blur: a near-Gaussian from three box passes per channel.
-    const texelsPerUnit = scale;
-    const sharpRadius = Math.max(1, Math.round(texelsPerUnit * 0.035));
-    const softRadius = Math.max(2, Math.round(texelsPerUnit * 0.11));
-    const aoRadius = Math.max(3, Math.round(texelsPerUnit * 0.16));
     job.stage = 'shadow-blur';
-    yield* boxBlur(sharp, size, sharpRadius, 3, scratch);
+    yield* boxBlur(sharp, size, shadowBlurRadius(SHADOW_CHANNELS.sharp, scale), SHADOW_BLUR_PASSES, scratch);
     if (job.cancelled) return;
-    yield* boxBlur(soft, size, softRadius, 3, scratch);
+    yield* boxBlur(soft, size, shadowBlurRadius(SHADOW_CHANNELS.soft, scale), SHADOW_BLUR_PASSES, scratch);
     if (job.cancelled) return;
-    yield* boxBlur(ao, size, aoRadius, 3, scratch);
+    yield* boxBlur(ao, size, shadowBlurRadius(SHADOW_CHANNELS.occlusion, scale), SHADOW_BLUR_PASSES, scratch);
     if (job.cancelled) return;
     // Normalize each channel to a high percentile of its own density, so the
     // shadow's darkness does not depend on the cell count.
@@ -1030,7 +1104,7 @@ export function createBackdropLookRenderer(gl, { invalidate, requestFrame, prefe
       pane.generation = generation;
       pane.tintJob = enqueue(`tints ${viewId}`, (job) => computeTints(viewId, source, look, job));
     }
-    if (look.family === 'atelier' && look.program === 'atelier' && source !== null && source.positions.length > 0) {
+    if (FAMILY_PROGRAMS[look.program].shadow && source !== null && source.positions.length > 0) {
       // A representation switch publishes a new positions array.
       if (pane.positionsRef !== source.positions) {
         pane.positionsRef = source.positions;
@@ -1188,9 +1262,18 @@ export function createBackdropLookRenderer(gl, { invalidate, requestFrame, prefe
     if (location !== undefined) gl.uniform4f(location, value[0], value[1], value[2], value[3]);
   }
 
-  // Figure export draws with the screen's own shadow map, uploaded once.
+  // Figure export draws with the screen's own shadow map, uploaded once, counted, and let go with the look's
+  // family (`releaseShadows`).
   let frozenShadowTexture = null;
   let frozenShadowPacked = null;
+  let frozenShadowBytes = 0;
+  function releaseFrozenShadow() {
+    if (frozenShadowTexture !== null) deleteTextureTracked(gl, frozenShadowTexture);
+    textureBytes -= frozenShadowBytes;
+    frozenShadowTexture = null;
+    frozenShadowPacked = null;
+    frozenShadowBytes = 0;
+  }
   function frozenShadow(shadow) {
     if (shadow === null) return { texture: null, window: [0, 0, 1], ready: false };
     if (frozenShadowPacked !== shadow.packed) {
@@ -1207,6 +1290,8 @@ export function createBackdropLookRenderer(gl, { invalidate, requestFrame, prefe
       gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG16F, shadow.size, shadow.size, 0, gl.RG, gl.HALF_FLOAT, shadow.packed);
       frozenShadowPacked = shadow.packed;
+      textureBytes += shadow.size * shadow.size * 4 - frozenShadowBytes;
+      frozenShadowBytes = shadow.size * shadow.size * 4;
     }
     return { texture: frozenShadowTexture, window: shadow.window, ready: true };
   }
@@ -1299,7 +1384,7 @@ export function createBackdropLookRenderer(gl, { invalidate, requestFrame, prefe
       const location = program.uniforms.get('u_tile');
       if (location !== undefined) gl.uniform1i(location, UNIT_TILE);
     }
-    if (familyKey === 'atelier') {
+    if (spec.shadow) {
       const shadow = frozen === null
         ? { texture: pane.shadowTexture, window: pane.shadowWindow, ready: pane.shadowTexture !== null && pane.shadowKey !== null }
         : frozenShadow(frozen.shadow);
@@ -1316,7 +1401,7 @@ export function createBackdropLookRenderer(gl, { invalidate, requestFrame, prefe
     gl.drawArrays(gl.TRIANGLES, 0, 3);
 
     let savedBlendFunc = null;
-    if (spec.motes && moteVao !== null) {
+    if (spec.motes && family.motes !== null) {
       const motes = programs.get('draw:motes');
       if (motes && motes.ready) {
         const blendFunc = glState.blendFunc;
@@ -1340,7 +1425,7 @@ export function createBackdropLookRenderer(gl, { invalidate, requestFrame, prefe
         setUniform1(motes, 'u_maxPointSize', maxPointSize);
         setUniform3(motes, 'u_tint0', _tintScratch[0]);
         setUniform3(motes, 'u_tint1', _tintScratch[1]);
-        gl.bindVertexArray(moteVao);
+        gl.bindVertexArray(family.motes.vao);
         gl.drawArrays(gl.POINTS, 0, MOTE_COUNT);
       }
     }
@@ -1354,18 +1439,41 @@ export function createBackdropLookRenderer(gl, { invalidate, requestFrame, prefe
     return true;
   }
 
-  function forgetView(viewId) {
-    const pane = panes.get(viewId);
-    if (!pane) return;
-    cancelJob(pane.tintJob);
+  /**
+   * Let a pane's contact shadow go: its maps, its packed copy (figure
+   * export's) and the bake under way. A look that draws one bakes it again
+   * from the pane's cells (`syncPane`).
+   */
+  function releaseShadow(viewId, pane) {
     cancelJob(pane.shadowJob);
+    pane.shadowJob = null;
     for (const texture of [pane.shadowTexture, pane.shadowSpare]) {
       if (texture === null) continue;
       deleteTextureTracked(gl, texture);
       textureBytes -= SHADOW_MAP_SIZE * SHADOW_MAP_SIZE * 4;
     }
-    panes.delete(viewId);
+    pane.shadowTexture = null;
+    pane.shadowSpare = null;
+    pane.shadowPacked = null;
+    pane.shadowKey = null;
+    pane.checkedKey = null;
+    pane.positionsRef = null;
+    pane.shadowStats = null;
     exportStateCache.delete(viewId);
+  }
+
+  /** Every pane's contact shadow, and figure export's upload of one: no look on screen draws them. */
+  function releaseShadows() {
+    for (const [viewId, pane] of panes) releaseShadow(viewId, pane);
+    releaseFrozenShadow();
+  }
+
+  function forgetView(viewId) {
+    const pane = panes.get(viewId);
+    if (!pane) return;
+    cancelJob(pane.tintJob);
+    releaseShadow(viewId, pane);
+    panes.delete(viewId);
   }
 
   function teardown(deleteObjects) {
@@ -1390,6 +1498,7 @@ export function createBackdropLookRenderer(gl, { invalidate, requestFrame, prefe
       if (state.candidateCube) deleteTextureTracked(gl, state.candidateCube);
       if (state.tile) deleteTextureTracked(gl, state.tile);
       if (state.framebuffer) gl.deleteFramebuffer(state.framebuffer);
+      releaseMotes(state);
     }
     for (const pane of panes.values()) {
       if (pane.shadowTexture) deleteTextureTracked(gl, pane.shadowTexture);
@@ -1398,8 +1507,6 @@ export function createBackdropLookRenderer(gl, { invalidate, requestFrame, prefe
     if (frozenShadowTexture) deleteTextureTracked(gl, frozenShadowTexture);
     gl.deleteVertexArray(triangleVao);
     gl.deleteBuffer(triangleBuffer);
-    if (moteVao) gl.deleteVertexArray(moteVao);
-    if (moteBuffer) gl.deleteBuffer(moteBuffer);
   }
 
   function getDiagnostics() {
@@ -1488,7 +1595,6 @@ export function createBackdropLookRenderer(gl, { invalidate, requestFrame, prefe
     dispose: () => teardown(true),
     abandon: () => teardown(false),
     isActive: () => activeId !== null,
-    getVersion: () => version,
     setAmbientMotion(enabled) {
       ambientEnabled = enabled === true;
       syncAmbient();

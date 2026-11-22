@@ -4,6 +4,7 @@ import { openCollapsedPanels } from './helpers/panels.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chooseFiles } from './helpers/file-input.mjs';
+import { notificationsMark, notificationsShown } from './helpers/what-pages-said.mjs';
 
 // Every opening is shown from its first moment (data/opening-progress.js,
 // app/opening-progress-view.js): over the empty viewer while no dataset is
@@ -63,31 +64,18 @@ test('a file opened while a dataset is shown is a notification with Cancel, clos
   await expect(page.locator('#dataset-cells')).toHaveText('120');
   await expect(page.locator('.opening-overlay')).toBeHidden();
 
-  // Every state the notification center shows, as it shows it: the opening
-  // of a small local file can be over between two looks.
-  await page.evaluate(() => {
-    const seen = [];
-    window.__openingNotifications = seen;
-    new MutationObserver(() => {
-      for (const element of document.querySelectorAll('#notification-center .notification')) {
-        seen.push({
-          type: element.dataset.type,
-          text: element.textContent.replace(/\s+/g, ' ').trim(),
-          cancel: element.querySelector('[data-role="cancel"]') !== null,
-        });
-      }
-    }).observe(document.getElementById('notification-center'), {
-      subtree: true, childList: true, characterData: true, attributes: true,
-    });
-  });
+  // Every state the notification center showed since the file was chosen, as
+  // it showed it (`helpers/what-pages-said.mjs`): the opening of a small local
+  // file can be over between two looks.
+  const since = await notificationsMark(page);
+  const statesSince = async () => (await notificationsShown(page, { since })).flatMap(notice => notice.states);
   await chooseFiles(page.locator('#user-data-file-input'), ARCHIVE_FILE);
   // Shown while the linked dataset stays on screen, then closed with its outcome.
-  await expect.poll(() => page.evaluate(() => {
-    const seen = window.__openingNotifications;
-    const shown = seen.some(entry => entry.type === 'progress' && entry.text.includes('Opening current-ui-smoke.zarr.zip'));
-    return shown && document.querySelector('#notification-center .notification-progress') === null;
-  })).toBe(true);
-  const seen = await page.evaluate(() => window.__openingNotifications);
+  await expect.poll(async () => {
+    const shown = (await statesSince()).some(entry => entry.type === 'progress' && entry.text.includes('Opening current-ui-smoke.zarr.zip'));
+    return shown && await page.locator('#notification-center .notification-progress').count() === 0;
+  }).toBe(true);
+  const seen = await statesSince();
   const running = seen.filter(entry => entry.type === 'progress' && entry.text.includes('Opening current-ui-smoke.zarr.zip'));
   expect(running.every(entry => entry.cancel)).toBe(true);
   expect(seen.some(entry => entry.type === 'error')).toBe(false);

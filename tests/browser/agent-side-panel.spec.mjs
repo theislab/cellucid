@@ -123,7 +123,7 @@ test('the panel\'s edge sets its width: by keys and by dragging (taken on releas
   await page.mouse.down();
   await page.mouse.move(WIDE.width - 600, 450, { steps: 6 });
   expect((await geometry(page)).inset).toBe(448);
-  await expect(page.locator('#agent-dock')).toHaveAttribute('data-resizing', 'true');
+  await expect(page.locator('html')).toHaveAttribute('data-resizing', 'agent-dock');
   await page.mouse.up();
   await expect.poll(async () => (await geometry(page)).inset).toBe(600);
   // Never so wide that the plot beside it and the sidebar is under 480 px

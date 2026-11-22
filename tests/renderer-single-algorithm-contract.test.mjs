@@ -5,6 +5,7 @@ import test from 'node:test';
 import {
   VelocityOverlay,
 } from '../assets/js/rendering/overlays/velocity/velocity-overlay.js';
+import { spawnTableOf } from './helpers/velocity-overlay.mjs';
 
 const renderingRoot = new URL('../assets/js/rendering/', import.meta.url);
 
@@ -21,8 +22,8 @@ test('velocity spawn tables are deterministic samples without replacement', () =
 
   try {
     Date.now = () => 123456789;
-    const first = overlay._buildSpawnTable(transparency, 512, null);
-    const second = overlay._buildSpawnTable(transparency, 512, null);
+    const first = spawnTableOf(overlay, transparency, 512, null);
+    const second = spawnTableOf(overlay, transparency, 512, null);
 
     assert.deepEqual(first, second);
     assert.equal(first.length, 128);
@@ -30,7 +31,7 @@ test('velocity spawn tables are deterministic samples without replacement', () =
     assert.notDeepEqual(first, Uint32Array.from({ length: 128 }, (_, index) => index));
     // The level is a renderer `LodMembership`, nothing else.
     assert.throws(
-      () => overlay._buildSpawnTable(transparency, 512, new Uint32Array([0, 1])),
+      () => spawnTableOf(overlay, transparency, 512, new Uint32Array([0, 1])),
       /must be null or one frozen level-of-detail membership/
     );
   } finally {
@@ -41,7 +42,7 @@ test('velocity spawn tables are deterministic samples without replacement', () =
 test('projectile collision owns one full-resolution query and one geometric normal', async () => {
   const projectileSource = await source('projectiles.js');
 
-  assert.doesNotMatch(projectileSource, /queryRadiusAtLOD|avgNormal|opposite of velocity/i);
+  assert.doesNotMatch(projectileSource, /avgNormal|opposite of velocity/i);
   assert.match(
     projectileSource,
     /const indices = spatialIndex\.queryRadius\(center, radius, maxResults\)/

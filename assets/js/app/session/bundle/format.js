@@ -37,7 +37,7 @@
  * @module session/bundle/format
  */
 
-import { PLACES, placePath } from '../../ui/place-names.js';
+import { PLACES, placePath } from '../../../words/place-names.js';
 
 /** The session format this release writes and reads. */
 export const SESSION_FORMAT_VERSION = 4;
@@ -90,7 +90,7 @@ export function otherSessionFormatMessage(version) {
  * @param {Uint8Array} magic
  * @returns {string}
  */
-export function sessionSignatureRefusal(magic) {
+function sessionSignatureRefusal(magic) {
   const text = new TextDecoder('ascii').decode(magic);
   if (text.startsWith(LIBRARY_SIGNATURE_PREFIX)) return LIBRARY_FILE_NOT_A_SESSION_MESSAGE;
   const version = otherSessionFormatOf(magic);
@@ -104,7 +104,7 @@ export function sessionSignatureRefusal(magic) {
  * @param {Uint8Array} magic
  * @returns {number|null}
  */
-export function otherSessionFormatOf(magic) {
+function otherSessionFormatOf(magic) {
   const text = new TextDecoder('ascii').decode(magic);
   if (!text.startsWith(SESSION_SIGNATURE_PREFIX)) return null;
   const match = /^(\d+)(?:\n|$)/.exec(text.slice(SESSION_SIGNATURE_PREFIX.length));

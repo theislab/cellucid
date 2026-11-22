@@ -19,17 +19,11 @@ import { createHistory } from '../assets/js/app/history/history.js';
 import { readReplayPlan, replayPlanOf } from '../assets/js/app/history/replay.js';
 import { cancelled, isCancellation } from '../assets/js/utils/abort.js';
 import { deferred, definitions, fakePage, historyProblem, makePage, trackerId } from './history-fake-page.mjs';
+// A Stop not answered or a lock not freed never ends: a test that finishes nothing, which the runner's stall bound fails.
+import { outcomeOf } from './helpers/settles.mjs';
 
 const AGENT = Object.freeze({ origin: 'agent', agent: 'Claude', turn: 'turn-replay' });
 
-/** `promise`, or 'hung' after `ms` (a hang fails the test instead of stalling the run). */
-function within(promise, ms = 2000) {
-  let timer;
-  return Promise.race([
-    promise.then(value => ({ value }), error => ({ error })),
-    new Promise(resolve => { timer = setTimeout(() => resolve('hung'), ms); }),
-  ]).finally(() => clearTimeout(timer));
-}
 
 let made = 0;
 
@@ -69,13 +63,12 @@ test('a replay stopped while it reads the saved state ends at once, cancels the 
   await new Promise(resolve => setImmediate(resolve));
   const reason = cancelled('user', 'The person stopped Claude.');
   assert.equal(dispatcher.stop({ turn: AGENT.turn }, reason), 1);
-  const out = await within(replay);
-  assert.notEqual(out, 'hung', 'the replay answered the Stop');
-  assert.equal(out.error, reason);
+  const out = await outcomeOf(replay);
+  assert.equal(out.error, reason, 'the replay answered the Stop');
   assert.equal(source.cancelledWith, reason, 'the saved state\'s read is cancelled');
-  assert.notEqual(await within(history.idle()), 'hung', 'the history is free');
-  // The next move runs.
-  assert.notEqual(await within(history.undo()), 'hung');
+  // The history is free: it idles, and the next move runs.
+  await history.idle();
+  await history.undo();
   hold.resolve();
 });
 
@@ -96,9 +89,8 @@ test('readReplayPlan stopped between its reads, or during one, ends with the Sto
     await new Promise(resolve => setImmediate(resolve));
     const reason = cancelled('user', 'Stopped.');
     controller.abort(reason);
-    const out = await within(reading);
-    assert.notEqual(out, 'hung', `stopped during the ${at} read`);
-    assert.equal(out.error, reason);
+    const out = await outcomeOf(reading);
+    assert.equal(out.error, reason, `stopped during the ${at} read`);
     assert.equal(source.cancelledWith, reason);
     hold.resolve();
   }
@@ -151,14 +143,14 @@ test('a replay whose step is refused, fails or is stopped between steps ends, an
     const unsubscribe = dispatcher.subscribe(event => {
       if (ending === 'stopped' && event.kind === 'done' && event.meta.origin === 'replay') controller.abort(cancelled('user', 'Stopped.'));
     });
-    const out = await within(history.replay({ ...plan, name: `Again ${ending}` }, { signal: controller.signal }));
+    const out = await outcomeOf(history.replay({ ...plan, name: `Again ${ending}` }, { signal: controller.signal }));
     unsubscribe();
-    assert.notEqual(out, 'hung', `the replay ${ending} ends`);
     const outcomes = out.value?.report.map(entry => entry.outcome) ?? null;
     if (ending === 'stopped') assert.ok(out.error ? isCancellation(out.error) : outcomes.at(-1) === 'stopped', JSON.stringify(out));
     else assert.deepEqual(outcomes, ['unmatched', 'applied']);
-    assert.notEqual(await within(history.idle()), 'hung', `the lock is free after a replay ${ending}`);
-    assert.notEqual(await within(history.undo()), 'hung');
+    // The lock is free after the replay: the history idles, and the next move runs.
+    await history.idle();
+    await history.undo();
     assert.equal(historyProblem(history), null);
   }
 });
@@ -174,21 +166,19 @@ test('a history.share stopped while it waits (for an action still running, or fo
   await new Promise(resolve => setImmediate(resolve));
   const reason = cancelled('user', 'The person stopped Claude.');
   first.abort(reason);
-  const out = await within(sharing);
-  assert.notEqual(out, 'hung', 'the share answered the Stop');
-  assert.equal(out.error, reason);
+  const out = await outcomeOf(sharing);
+  assert.equal(out.error, reason, 'the share answered the Stop');
   // Waiting for its turn behind an operation that does not end: it never runs.
   const held = deferred();
   const before = serializer._exclusive(() => held.promise);
   const second = new AbortController();
   const queued = serializer.writeShare({ signal: second.signal });
   second.abort(reason);
-  const queuedOut = await within(queued);
-  assert.notEqual(queuedOut, 'hung');
+  const queuedOut = await outcomeOf(queued);
   assert.equal(queuedOut.error, reason);
   held.resolve();
   await before;
   // The session is free: the next operation runs.
-  assert.deepEqual(await within(serializer._exclusive(async () => 'ran')), { value: 'ran' });
+  assert.equal(await serializer._exclusive(async () => 'ran'), 'ran');
   stuck.resolve();
 });

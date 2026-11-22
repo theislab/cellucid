@@ -33,11 +33,12 @@ import { ZARR_FORMAT } from '../assets/js/data/anndata/elements.js';
 import { createMulberry32 } from '../assets/js/app/utils/random-utils.js';
 import { GENE_READ_TARGET_MS, firstGeneReadCost, geneTimeFit, linkReadMs } from '../assets/js/data/anndata/subsample-plan.js';
 import { geneLayoutFacts, geneLayoutReason, geneReadPlanFacts, geneSampleFacts } from '../assets/js/data/gene-read-plan.js';
-import { subsampleBlocks } from '../assets/js/data/subsample.js';
+import { createSubsampleCache } from '../assets/js/data/subsample.js';
 import { wholeGeneIndexActivity } from '../assets/js/data/anndata/prefix-column-index.js';
 import { CellRows } from '../assets/js/data/anndata/views/cell-subset.js';
 
 import { until } from './helpers/until.mjs';
+import { onTimers, virtualTime } from './helpers/virtual-time.mjs';
 
 const N_OBS = 6000;
 const N_VARS = 40;
@@ -144,8 +145,9 @@ async function openCells(reader) {
 
 test('every byte is fetched at most once across opening, growth and three genes, the second picked while the first indexes', async () => {
     const { tree, values } = csrTree();
-    // Pause the index's matrix reads until the first gene has read a few
-    // slabs, so it is given up while its pass runs.
+    // The index's matrix reads answer a millisecond late on a virtual
+    // clock; the first gene is given up at its sixth, while its pass runs.
+    const clock = virtualTime();
     let xReads = 0;
     let giveUp = null;
     const { store, reads } = countingStore(tree, {
@@ -153,7 +155,7 @@ test('every byte is fetched at most once across opening, growth and three genes,
         if (!key.startsWith('X/indices/')) return;
         xReads++;
         if (xReads === 6) giveUp?.();
-        await new Promise(resolve => setTimeout(resolve, 1));
+        await clock.sleep(1);
       },
     });
     const root = await openZarr(store, { decodedChunkCacheBytes: 0 });
@@ -216,10 +218,12 @@ function sparseFixture(nRows, nCols) {
 /**
  * A gene index over `fixture` read over a link of `latencyMs` (values on
  * demand, as over any link slower than a disk), every read of indices
- * recorded as its entry range and answered after `readMs`.
+ * recorded as its entry range and answered `readMs` later on `clock`.
+ * `readsReach(n)` resolves once `n` reads of indices were asked.
  */
-function slowIndex(fixture, { latencyMs, readMs = 2 }) {
+function slowIndex(fixture, { latencyMs, clock, readMs = 2 }) {
   const indexReads = [];
+  const waiting = [];
   let stopped = 0;
   const index = new RowMajorColumnIndex({
     layout: 'sparse',
@@ -229,7 +233,11 @@ function slowIndex(fixture, { latencyMs, readMs = 2 }) {
     readRowPointers: async (start, end) => fixture.indptr.slice(start, end),
     readIndices: async (start, end, { signal } = {}) => {
       indexReads.push([start, end]);
-      await new Promise(resolve => setTimeout(resolve, readMs));
+      for (const waiter of waiting.filter(entry => indexReads.length >= entry.count)) {
+        waiting.splice(waiting.indexOf(waiter), 1);
+        waiter.resolve();
+      }
+      await clock.sleep(readMs);
       if (signal?.aborted) {
         stopped++;
         throw signal.reason;
@@ -244,7 +252,10 @@ function slowIndex(fixture, { latencyMs, readMs = 2 }) {
     link: () => ({ measured: latencyMs > 0, latencyMs, bytesPerMs: 1000, concurrency: 2, mergeGapBytes: 0, roundTripBytes: 0 }),
     label: 'X',
   });
-  return { index, indexReads, stopped: () => stopped };
+  const readsReach = count => (indexReads.length >= count
+    ? Promise.resolve()
+    : new Promise(resolve => { waiting.push({ count, resolve }); }));
+  return { index, indexReads, readsReach, stopped: () => stopped };
 }
 
 function columnOf(fixture, col) {
@@ -258,15 +269,19 @@ function entriesReadTwice(reads) {
 
 test('a gene asked within one round trip of the one it replaces joins the index pass: no slab is read twice, none stopped', async () => {
   const fixture = sparseFixture(3000, 30);
-  const { index, indexReads, stopped } = slowIndex(fixture, { latencyMs: 30 });
-  const first = new AbortController();
-  const firstRead = index.column(4, { signal: first.signal });
-  while (indexReads.length < 8) await new Promise(resolve => setTimeout(resolve, 1));
-  first.abort(new DOMException('another gene', 'AbortError'));
-  await assert.rejects(firstRead, error => error?.name === 'AbortError');
-  // The next gene, a few milliseconds later (the page's next request).
-  await new Promise(resolve => setTimeout(resolve, 3));
-  assert.deepEqual(Array.from(await index.column(9)), Array.from(columnOf(fixture, 9)));
+  // The link's reads and the index's wait of one round trip on one virtual clock.
+  const clock = virtualTime();
+  const { index, indexReads, readsReach, stopped } = slowIndex(fixture, { latencyMs: 30, clock });
+  await onTimers(clock, async () => {
+    const first = new AbortController();
+    const firstRead = index.column(4, { signal: first.signal });
+    await readsReach(8);
+    first.abort(new DOMException('another gene', 'AbortError'));
+    await assert.rejects(firstRead, error => error?.name === 'AbortError');
+    // The next gene, a few milliseconds later (the page's next request).
+    await clock.sleep(3);
+    assert.deepEqual(Array.from(await index.column(9)), Array.from(columnOf(fixture, 9)));
+  });
   assert.deepEqual(Array.from(await index.column(4)), Array.from(columnOf(fixture, 4)), 'the withdrawn gene, from the index');
   assert.equal(stopped(), 0, 'no read was stopped');
   assert.equal(entriesReadTwice(indexReads), 0);
@@ -275,10 +290,10 @@ test('a gene asked within one round trip of the one it replaces joins the index 
 test('a gene asked after the pass stopped goes on from where it stopped: the slabs counted are never read again', async () => {
   const fixture = sparseFixture(3000, 30);
   // No round trip to wait: the pass stops as the only gene withdraws.
-  const { index, indexReads } = slowIndex(fixture, { latencyMs: 0 });
+  const { index, indexReads, readsReach } = slowIndex(fixture, { latencyMs: 0, clock: virtualTime() });
   const first = new AbortController();
   const firstRead = index.column(4, { signal: first.signal });
-  while (indexReads.length < 12) await new Promise(resolve => setTimeout(resolve, 1));
+  await readsReach(12);
   first.abort(new DOMException('cancelled', 'AbortError'));
   await assert.rejects(firstRead, error => error?.name === 'AbortError');
   // Stopped once its reads in flight have come back.
@@ -315,6 +330,8 @@ test('growth indexes only the cells it adds: the gene index of the cells open be
 
 test('the kept rows\' pointers are asked for in one batch, and read as an activity of their own', async () => {
   const { tree } = csrTree();
+  // Each pointer chunk answers 5 ms late on a virtual clock: chunks asked for together overlap.
+  const clock = virtualTime();
   let inFlight = 0;
   let most = 0;
   let pointerChunks = 0;
@@ -324,7 +341,7 @@ test('the kept rows\' pointers are asked for in one batch, and read as an activi
       pointerChunks++;
       inFlight++;
       most = Math.max(most, inFlight);
-      await new Promise(resolve => setTimeout(resolve, 5));
+      await clock.sleep(5);
       inFlight--;
     },
   });
@@ -352,7 +369,7 @@ test('the gene sample prices the first gene of a cell-major matrix at the measur
   const { store } = countingStore(tree);
   const root = await openZarr(store, { decodedChunkCacheBytes: 0 });
   const link = { measured: true, latencyMs: 100, bytesPerMs: 20, concurrency: 6, shapingConcurrency: 6 };
-  const rowsOf = k => (k >= N_OBS ? Uint32Array.from({ length: N_OBS }, (_, i) => i) : subsampleBlocks(N_OBS, k, 0, 25));
+  const rowsOf = k => (k >= N_OBS ? Uint32Array.from({ length: N_OBS }, (_, i) => i) : createSubsampleCache().blocks(N_OBS, k, 0, 25));
   // Nothing of it kept in this browser: every kept cell's rows are read.
   const rowsAt = async k => ({ rows: rowsOf(k), indexed: 0 });
   const context = { link, targetMs: 2000, valuesOnDemand: true, decodedChunkBytes: 1e9, rowsAt };

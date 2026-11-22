@@ -14,6 +14,10 @@
  *   chunks it needs;
  * - `storedSize(key)` → the key's stored bytes, 0 when absent, or null when
  *   the backend cannot tell without fetching (a web host);
+ * - `objectRequests` (a web host's folder): true when each key is fetched
+ *   by a request of its own, so a run of chunks is as many requests as it
+ *   has chunks; left out where keys are ranges of one object a reader
+ *   joins (a ZIP archive) or no request is made (this machine's files);
  * - `list()` (when the backend can list) → every key;
  * - `stats()` → `{requests, bytes}` fetched so far.
  *
@@ -275,7 +279,7 @@ export function storeRootPrefix(keys) {
  * @param {number} gap
  * @param {number} maxBytes
  */
-export function mergeRanges(ranges, gap, maxBytes) {
+function mergeRanges(ranges, gap, maxBytes) {
   const order = ranges.map((range, index) => index).sort((a, b) => ranges[a].offset - ranges[b].offset);
   const requests = [];
   let current = null;

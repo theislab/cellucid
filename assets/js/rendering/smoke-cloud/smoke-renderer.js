@@ -15,7 +15,6 @@ import {
 import {
   buildDensityTextureGPU,
   buildDerivedVolumesGPU,
-  createDensityTexture3D,
   disposeDensityPipelineResources,
   invalidateDensityPipelineResources,
 } from './smoke-density.js';
@@ -31,7 +30,7 @@ import {
   getResolutionScaleFactor,
   startCloudNoiseTextureGeneration,
 } from './noise-textures.js';
-import { getNotificationCenter } from '../../app/notification-center.js';
+import { notices } from '../../utils/notices.js';
 import { InternalError } from '../../utils/errors.js';
 
 const TRANSPARENT_BLACK = new Float32Array([0, 0, 0, 0]);
@@ -760,28 +759,6 @@ export class SmokeRenderer {
     return true;
   }
 
-  setVolume(volumeDesc) {
-    this._assertMutableLifecycle('publish a volume');
-    this._convergePendingDirectResources('Smoke volume publication');
-    const gl = this.gl;
-    // Checks the record (`requireSmokeVolume`) before it allocates anything.
-    const nextTextureInfo = createDensityTexture3D(gl, volumeDesc);
-    const { boundsMin, boundsMax } = volumeDesc;
-    const previousTexture = this.textureInfo?.texture ?? null;
-    this.textureInfo = nextTextureInfo;
-    this._builtInputs = null;
-    this._retireDerivedVolumes();
-    this.volumeMin.set(boundsMin);
-    this.volumeMax.set(boundsMax);
-    if (previousTexture) {
-      this._pendingTextureDeletes.add(previousTexture);
-      this._convergePendingDirectResources(
-        'Smoke prior-volume retirement'
-      );
-    }
-    console.log(`[SmokeRenderer] Created 3D density texture (${volumeDesc.gridSize}³)`);
-  }
-
   clearVolume() {
     this._assertMutableLifecycle('clear its volume');
     this._convergePendingDirectResources('Smoke volume clearing');
@@ -824,7 +801,7 @@ export class SmokeRenderer {
     // notification; its owner reports the human reason.
     const support = this.getSupport();
     if (!support.supported) throw new SmokeUnsupportedError(support);
-    const notifications = getNotificationCenter();
+    const notifications = notices;
     const notificationId = notifications.startCalculation(
       'Building smoke density volume',
       'render'

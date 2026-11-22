@@ -52,7 +52,7 @@ const COUNTDOWN_MS = 1000;
  * @param {{
  *   actions: object,
  *   dataSourceManager: object|null,
- *   notifications: {success: Function, error: Function, info: Function},
+ *   notifications: import('../../../utils/notices.js').NoticeCards,
  *   startClient?: typeof startRelayClientForPage,
  *   permissionFor?: (question: {kind: string, connection: {id: string, kind: string}}) => ('ask'|'allow'|'deny'|null),
  *   pairedNow?: () => boolean,

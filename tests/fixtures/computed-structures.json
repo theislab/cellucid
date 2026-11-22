@@ -1,53 +1,170 @@
 {
-  "schema": 1,
+  "schema": 2,
   "encodings": {
     "categorical": "A categorical column: one code a cell, and the categories in order.",
-    "array": "A dense array of float32 rows, one a cell.",
+    "array": "A dense array: a column of numbers or booleans, or rows of float32, one a cell or a gene.",
     "csr_matrix": "A sparse matrix in rows, cells by cells, with float32 values.",
-    "dict": "A record of parameters and names: text, numbers, booleans and records of them."
+    "dict": "A record of parameters and names: text, numbers, booleans, arrays and records of them.",
+    "nullable-integer": "A column of whole numbers with a mask: a masked row holds none.",
+    "nullable-boolean": "A column of booleans with a mask: a masked row holds none."
   },
   "outside": {
     "missing": "No value: the column's missing value (a categorical's code -1).",
-    "nan": "A row of NaN.",
-    "masked": "A value under the column's mask.",
+    "nan": "Not a number: a column's value, or a row of NaN.",
+    "masked": "A value under the column's mask (its nullable kind).",
     "no-edge": "An empty row and an empty column."
+  },
+  "unused": {
+    "zero": "Zero: the loadings of a gene the method did not use.",
+    "nan": "Not a number: a statistic not defined for that gene."
   },
   "lands": {
     "color": "A field of the cells; when asked to show it, the view in focus is colored by it.",
     "embedding": "Enabled in the data mapping as an embedding; when asked to show it (or when the dataset shows none), the view in focus shows it.",
     "latent": "The data mapping's latent space when it names none.",
-    "graph": "The data mapping's neighbor graph when it names none, or when asked to show it."
+    "graph": "The data mapping's neighbor graph when it names none, or when asked to show it.",
+    "genes": "The data mapping's highly variable genes when it names none on this gene axis, or when asked to show."
   },
   "structures": {
     "obs.labels": {
       "slot": "obs",
+      "form": "column",
+      "axis": "cells",
       "encoding": "categorical",
       "outside": "missing",
-      "lands": "color"
+      "unused": null,
+      "lands": "color",
+      "with": null
+    },
+    "obs.numbers": {
+      "slot": "obs",
+      "form": "column",
+      "axis": "cells",
+      "encoding": "array",
+      "outside": "nan",
+      "unused": null,
+      "lands": "color",
+      "with": null
+    },
+    "obs.counts": {
+      "slot": "obs",
+      "form": "column",
+      "axis": "cells",
+      "encoding": "array",
+      "outside": "masked",
+      "unused": null,
+      "lands": "color",
+      "with": null
+    },
+    "obs.flags": {
+      "slot": "obs",
+      "form": "column",
+      "axis": "cells",
+      "encoding": "array",
+      "outside": "masked",
+      "unused": null,
+      "lands": "color",
+      "with": null
+    },
+    "var.numbers": {
+      "slot": "var",
+      "form": "column",
+      "axis": "genes",
+      "encoding": "array",
+      "outside": null,
+      "unused": "nan",
+      "lands": null,
+      "with": null
+    },
+    "var.selection": {
+      "slot": "var",
+      "form": "column",
+      "axis": "genes",
+      "encoding": "array",
+      "outside": null,
+      "unused": null,
+      "lands": "genes",
+      "with": null
+    },
+    "var.flags": {
+      "slot": "var",
+      "form": "column",
+      "axis": "genes",
+      "encoding": "array",
+      "outside": null,
+      "unused": null,
+      "lands": null,
+      "with": null
     },
     "obsm.embedding": {
       "slot": "obsm",
+      "form": "array",
+      "axis": "cells",
       "encoding": "array",
       "outside": "nan",
-      "lands": "embedding"
+      "unused": null,
+      "lands": "embedding",
+      "with": null
+    },
+    "obsm.latent": {
+      "slot": "obsm",
+      "form": "array",
+      "axis": "cells",
+      "encoding": "array",
+      "outside": "nan",
+      "unused": null,
+      "lands": "latent",
+      "with": null
+    },
+    "varm.loadings": {
+      "slot": "varm",
+      "form": "array",
+      "axis": "genes",
+      "encoding": "array",
+      "outside": null,
+      "unused": "zero",
+      "lands": null,
+      "with": "obsm.latent"
     },
     "obsp.connectivities": {
       "slot": "obsp",
+      "form": "sparse",
+      "axis": "cells",
       "encoding": "csr_matrix",
       "outside": "no-edge",
-      "lands": "graph"
+      "unused": null,
+      "lands": "graph",
+      "with": null
     },
     "obsp.distances": {
       "slot": "obsp",
+      "form": "sparse",
+      "axis": "cells",
       "encoding": "csr_matrix",
       "outside": "no-edge",
-      "lands": null
+      "unused": null,
+      "lands": null,
+      "with": null
     },
     "uns.record": {
       "slot": "uns",
+      "form": "value",
+      "axis": null,
       "encoding": "dict",
       "outside": null,
-      "lands": null
+      "unused": null,
+      "lands": null,
+      "with": null
+    },
+    "uns.decomposition": {
+      "slot": "uns",
+      "form": "value",
+      "axis": null,
+      "encoding": "dict",
+      "outside": null,
+      "unused": null,
+      "lands": null,
+      "with": "obsm.latent"
     }
   }
 }

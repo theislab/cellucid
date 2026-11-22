@@ -6,7 +6,14 @@
  * - operation-handlers.js
  *
  * This eliminates code duplication and ensures consistent implementations.
+ * The special functions behind every p-value live in `numerics/special.js`
+ * and the elementary functions in `numerics/det-math.js`, so each number
+ * here is the same bits in every engine.
  */
+
+import { expOfNonPositive, log2 } from '../../../numerics/det-math.js';
+import { normalSurvival, tTwoSidedP } from '../../../numerics/special.js';
+import { ascendingOrder, sortedAscending } from '../../../numerics/numeric-order.js';
 
 // ============================================================================
 // Basic Statistical Functions
@@ -66,7 +73,10 @@ export function centredMoments(values, pivot = 0) {
   if (n === 0) return { n, mean: NaN, shifted: NaN, m2: NaN };
   const shifted = compensatedMean(values, pivot);
   let m2 = 0;
-  for (let i = 0; i < n; i++) m2 += ((values[i] - pivot) - shifted) ** 2;
+  for (let i = 0; i < n; i++) {
+    const deviation = (values[i] - pivot) - shifted;
+    m2 += deviation * deviation;
+  }
   return { n, mean: pivot + shifted, shifted, m2 };
 }
 
@@ -125,723 +135,8 @@ export function sampleMoments(values, pivot = 0) {
 }
 
 // ============================================================================
-// Statistical Distribution Functions
+// Distinct Values and Ranks
 // ============================================================================
-
-/**
- * Standard-normal survival function P(Z > z).
- *
- * The gamma relationship evaluates positive tails directly, avoiding the
- * catastrophic cancellation caused by subtracting a CDF rounded to one.
- *
- * @param {number} z - Z-score value
- * @returns {number} Upper-tail probability
- */
-export function normalSurvival(z) {
-  if (Number.isNaN(z)) return NaN;
-  if (z === Infinity) return 0;
-  if (z === -Infinity) return 1;
-
-  const positiveTail = 0.5 * regularizedGammaQ(0.5, (z * z) / 2);
-  return z >= 0 ? positiveTail : 1 - positiveTail;
-}
-
-/**
- * Standard-normal cumulative distribution function P(Z <= z).
- *
- * @param {number} z - Z-score value
- * @returns {number} Cumulative probability
- */
-function normalCDF(z) {
-  return normalSurvival(-z);
-}
-
-/**
- * Student t-distribution CDF.
- *
- * Uses the regularized incomplete beta identity for finite degrees of freedom.
- * This remains important around common significance thresholds even at
- * moderately large df, where substituting the normal CDF can change the
- * reported significance.
- *
- * @param {number} t - T-statistic value
- * @param {number} df - Degrees of freedom
- * @returns {number} Cumulative probability
- */
-export function tCDF(t, df) {
-  if (Number.isNaN(t) || df <= 0 || Number.isNaN(df)) return NaN;
-  if (t === -Infinity) return 0;
-  if (t === Infinity) return 1;
-  if (df === Infinity) return normalCDF(t);
-  if (!Number.isFinite(t) || !Number.isFinite(df)) return NaN;
-
-  const x = df / (df + t * t);
-  const lowerTail = 0.5 * incompleteBeta(x, df / 2, 0.5);
-  return t < 0 ? lowerTail : 1 - lowerTail;
-}
-
-/**
- * Two-sided Student t p-value evaluated through the stable lower tail.
- *
- * @param {number} t - T statistic
- * @param {number} df - Degrees of freedom
- * @returns {number} Two-sided p-value
- */
-export function tTwoSidedPValue(t, df) {
-  if (Number.isNaN(t)) return NaN;
-  const pValue = 2 * tCDF(-Math.abs(t), df);
-  return Number.isNaN(pValue) ? NaN : Math.min(1, Math.max(0, pValue));
-}
-
-/**
- * Incomplete beta function approximation using continued fraction method.
- *
- * @param {number} x - Value in [0, 1]
- * @param {number} a - Shape parameter a
- * @param {number} b - Shape parameter b
- * @returns {number} Incomplete beta function value
- */
-function incompleteBeta(x, a, b) {
-  if (x === 0) return 0;
-  if (x === 1) return 1;
-
-  if (x > (a + 1) / (a + b + 2)) {
-    return 1 - incompleteBeta(1 - x, b, a);
-  }
-
-  const bt = Math.exp(
-    gammaLn(a + b) - gammaLn(a) - gammaLn(b) +
-    a * Math.log(x) + b * Math.log(1 - x)
-  );
-
-  // Continued fraction
-  let c = 1;
-  let d = 1 - (a + b) * x / (a + 1);
-  if (Math.abs(d) < 1e-30) d = 1e-30;
-  d = 1 / d;
-  let h = d;
-
-  for (let m = 1; m <= 100; m++) {
-    const m2 = 2 * m;
-
-    let aa = m * (b - m) * x / ((a + m2 - 1) * (a + m2));
-    d = 1 + aa * d;
-    if (Math.abs(d) < 1e-30) d = 1e-30;
-    c = 1 + aa / c;
-    if (Math.abs(c) < 1e-30) c = 1e-30;
-    d = 1 / d;
-    h *= d * c;
-
-    aa = -(a + m) * (a + b + m) * x / ((a + m2) * (a + m2 + 1));
-    d = 1 + aa * d;
-    if (Math.abs(d) < 1e-30) d = 1e-30;
-    c = 1 + aa / c;
-    if (Math.abs(c) < 1e-30) c = 1e-30;
-    d = 1 / d;
-    const del = d * c;
-    h *= del;
-
-    if (Math.abs(del - 1) < 1e-10) break;
-  }
-
-  return bt * h / a;
-}
-
-/**
- * Log gamma function using Lanczos approximation.
- * Accurate to about 15 decimal places.
- *
- * @param {number} z - Input value
- * @returns {number} Natural log of gamma(z)
- */
-export function gammaLn(z) {
-  const g = 7;
-  const c = [
-    0.99999999999980993,
-    676.5203681218851,
-    -1259.1392167224028,
-    771.32342877765313,
-    -176.61502916214059,
-    12.507343278686905,
-    -0.13857109526572012,
-    9.9843695780195716e-6,
-    1.5056327351493116e-7
-  ];
-
-  if (z < 0.5) {
-    return Math.log(Math.PI / Math.sin(Math.PI * z)) - gammaLn(1 - z);
-  }
-
-  z -= 1;
-  let x = c[0];
-  for (let i = 1; i < g + 2; i++) {
-    x += c[i] / (z + i);
-  }
-
-  const t = z + g + 0.5;
-  return 0.5 * Math.log(2 * Math.PI) + (z + 0.5) * Math.log(t) - t + Math.log(x);
-}
-
-const GAMMA_EPSILON = 1e-14;
-const GAMMA_MIN_ITERATIONS = 1000;
-const GAMMA_MAX_ITERATIONS = 100000;
-const GAMMA_FPMIN = 1e-300;
-
-function regularizedGammaSeries(a, x) {
-  let sum = 1 / a;
-  let term = sum;
-  let ap = a;
-  const maxIterations = Math.min(
-    GAMMA_MAX_ITERATIONS,
-    Math.max(GAMMA_MIN_ITERATIONS, Math.ceil(16 * Math.sqrt(a)))
-  );
-
-  for (let n = 1; n <= maxIterations; n++) {
-    ap += 1;
-    term *= x / ap;
-    sum += term;
-    if (Math.abs(term) <= Math.abs(sum) * GAMMA_EPSILON) {
-      return sum * Math.exp(-x + a * Math.log(x) - gammaLn(a));
-    }
-  }
-  return NaN;
-}
-
-function regularizedGammaContinuedFraction(a, x) {
-  let b = x + 1 - a;
-  if (Math.abs(b) < GAMMA_FPMIN) b = GAMMA_FPMIN;
-
-  let c = 1 / GAMMA_FPMIN;
-  let d = 1 / b;
-  let h = d;
-  const maxIterations = Math.min(
-    GAMMA_MAX_ITERATIONS,
-    Math.max(GAMMA_MIN_ITERATIONS, Math.ceil(16 * Math.sqrt(a)))
-  );
-
-  for (let i = 1; i <= maxIterations; i++) {
-    const an = -i * (i - a);
-    b += 2;
-    d = an * d + b;
-    if (Math.abs(d) < GAMMA_FPMIN) d = GAMMA_FPMIN;
-    c = b + an / c;
-    if (Math.abs(c) < GAMMA_FPMIN) c = GAMMA_FPMIN;
-    d = 1 / d;
-    const delta = d * c;
-    h *= delta;
-    if (Math.abs(delta - 1) <= GAMMA_EPSILON) {
-      return Math.exp(-x + a * Math.log(x) - gammaLn(a)) * h;
-    }
-  }
-  return NaN;
-}
-
-/**
- * Regularized upper incomplete gamma Q(a, x).
- *
- * @param {number} a - Positive shape parameter
- * @param {number} x - Non-negative evaluation point
- * @returns {number} Upper-tail probability in [0, 1]
- */
-function regularizedGammaQ(a, x) {
-  if (!(a > 0) || x < 0 || Number.isNaN(x)) return NaN;
-  if (x === 0) return 1;
-  if (x === Infinity) return 0;
-  if (!Number.isFinite(a) || !Number.isFinite(x)) return NaN;
-
-  const value = x < a + 1
-    ? 1 - regularizedGammaSeries(a, x)
-    : regularizedGammaContinuedFraction(a, x);
-  return Math.min(1, Math.max(0, value));
-}
-
-/**
- * Calculate chi-squared p-value (upper tail).
- *
- * @param {number} statistic - Chi-squared statistic value
- * @param {number} df - Degrees of freedom
- * @returns {number} P-value
- */
-export function chiSquaredPValue(statistic, df) {
-  if (!Number.isFinite(df) || df <= 0 || Number.isNaN(statistic)) return NaN;
-  if (statistic <= 0) return 1;
-  if (statistic === Infinity) return 0;
-  const probability = regularizedGammaQ(df / 2, statistic / 2);
-  if (!Number.isNaN(probability)) return probability;
-
-  const z = (Math.cbrt(statistic / df) - (1 - 2 / (9 * df))) /
-    Math.sqrt(2 / (9 * df));
-  return normalSurvival(z);
-}
-
-/**
- * F-distribution p-value approximation using incomplete beta function.
- *
- * @param {number} f - F-statistic value
- * @param {number} df1 - Numerator degrees of freedom
- * @param {number} df2 - Denominator degrees of freedom
- * @returns {number} P-value (upper tail)
- */
-export function fDistributionPValue(f, df1, df2) {
-  if (!Number.isFinite(df1) || !Number.isFinite(df2) || df1 <= 0 || df2 <= 0) {
-    return NaN;
-  }
-  if (Number.isNaN(f)) return NaN;
-  if (f <= 0) return 1;
-  if (f === Infinity) return 0;
-  // Using beta function approximation
-  const x = df2 / (df2 + df1 * f);
-  return incompleteBeta(x, df2 / 2, df1 / 2);
-}
-
-// ============================================================================
-// Correlation Functions
-// ============================================================================
-
-// ============================================================================
-// Linear-time Ordering
-// ============================================================================
-//
-// A comparison sort (the engine's native numeric sort for a sorted copy, an
-// index sort driven by a JavaScript comparator for ranks) is O(n log n), and
-// the comparator form runs a callback per comparison — seconds for the ranks of
-// a million distinct values (measured: 37_decisions_analysis.md). So every
-// order statistic, rank and sorted copy in the analysis layer comes from a
-// radix pass instead.
-//
-// An IEEE-754 number maps to an unsigned key whose unsigned order is the
-// number's numeric order (flip every bit of a negative, set the sign bit of a
-// positive), so a least-significant-digit radix sort orders numbers in a fixed
-// number of linear passes. The order it produces is exactly the native numeric
-// sort's: ascending, -0 before +0 (their keys are adjacent and distinct), and
-// NaN last (every NaN is given the canonical quiet-NaN key, the largest).
-
-/**
- * Below this many values an index permutation is ordered through a comparator
- * at least as fast as by radix.
- */
-const RADIX_MIN_LENGTH = 1024;
-
-/**
- * Below this many values the engine's native numeric sort (compiled code,
- * O(n log n)) produces a sorted copy, or the few order statistics a caller
- * needs, faster than a radix pass that has not been optimized yet: they cross
- * at a length of the order of 100,000 values on a first call (measured:
- * 37_decisions_analysis.md).
- */
-const NATIVE_SORT_MAX_LENGTH = 131072;
-
-const SIGN_BIT = 0x80000000;
-
-const LITTLE_ENDIAN = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
-
-/**
- * Whether every value is exactly a float32 number (or NaN), so 32-bit keys
- * order it without loss.
- * @param {ArrayLike<number>} values
- */
-function holdsFloat32Values(values) {
-  if (
-    values instanceof Float32Array ||
-    values instanceof Int8Array ||
-    values instanceof Uint8Array ||
-    values instanceof Uint8ClampedArray ||
-    values instanceof Int16Array ||
-    values instanceof Uint16Array
-  ) {
-    return true;
-  }
-  for (let i = 0; i < values.length; i++) {
-    const value = values[i];
-    if (Math.fround(value) !== value && value === value) return false;
-  }
-  return true;
-}
-
-/**
- * Order-preserving 32-bit keys of float32-exact values.
- * @param {ArrayLike<number>} values
- * @returns {Uint32Array}
- */
-function float32Keys(values) {
-  const n = values.length;
-  const floats = new Float32Array(n);
-  if (values instanceof Float32Array) floats.set(values);
-  else for (let i = 0; i < n; i++) floats[i] = values[i];
-  const keys = new Uint32Array(floats.buffer);
-  for (let i = 0; i < n; i++) {
-    let bits = keys[i];
-    if ((bits & 0x7fffffff) > 0x7f800000) bits = 0x7fc00000;
-    keys[i] = (bits & SIGN_BIT) ? ~bits : (bits | SIGN_BIT);
-  }
-  return keys;
-}
-
-/**
- * Order-preserving 64-bit keys, as separate low and high words.
- * @param {ArrayLike<number>} values
- * @returns {{lo: Uint32Array, hi: Uint32Array}}
- */
-function float64Keys(values) {
-  const n = values.length;
-  const doubles = new Float64Array(n);
-  if (values instanceof Float64Array) doubles.set(values);
-  else for (let i = 0; i < n; i++) doubles[i] = values[i];
-  const words = new Uint32Array(doubles.buffer);
-  const lo = new Uint32Array(n);
-  const hi = new Uint32Array(n);
-  for (let i = 0; i < n; i++) {
-    let low = words[2 * i];
-    let high = words[2 * i + 1];
-    const magnitude = high & 0x7fffffff;
-    if (magnitude > 0x7ff00000 || (magnitude === 0x7ff00000 && low !== 0)) {
-      high = 0x7ff80000;
-      low = 0;
-    }
-    if (high & SIGN_BIT) {
-      hi[i] = ~high;
-      lo[i] = ~low;
-    } else {
-      hi[i] = high | SIGN_BIT;
-      lo[i] = low;
-    }
-  }
-  return { lo, hi };
-}
-
-/**
- * Stable least-significant-digit radix sort of 32-bit keys, carrying an
- * optional payload. Digits every key shares are skipped.
- *
- * @param {Uint32Array} keys - Reordered or replaced; use the returned arrays
- * @param {Uint32Array|null} payload
- * @param {Uint32Array|null} [scratch] - Key-sized space the sort may use
- * @returns {{keys: Uint32Array, payload: Uint32Array|null}} `keys` is either
- *   the given keys array or the scratch array
- */
-function radixSort32(keys, payload, scratch = null) {
-  const n = keys.length;
-  let fromKeys = keys;
-  let toKeys = scratch ?? new Uint32Array(n);
-  let fromPayload = payload;
-  let toPayload = payload === null ? null : new Uint32Array(n);
-  const counts = new Uint32Array(2048);
-  for (let shift = 0; shift < 32; shift += 11) {
-    const mask = shift === 22 ? 0x3ff : 0x7ff;
-    counts.fill(0);
-    for (let i = 0; i < n; i++) counts[(fromKeys[i] >>> shift) & mask]++;
-    if (counts[(fromKeys[0] >>> shift) & mask] === n) continue;
-    let total = 0;
-    for (let digit = 0; digit <= mask; digit++) {
-      const count = counts[digit];
-      counts[digit] = total;
-      total += count;
-    }
-    if (fromPayload === null) {
-      for (let i = 0; i < n; i++) {
-        const key = fromKeys[i];
-        toKeys[counts[(key >>> shift) & mask]++] = key;
-      }
-    } else {
-      for (let i = 0; i < n; i++) {
-        const key = fromKeys[i];
-        const at = counts[(key >>> shift) & mask]++;
-        toKeys[at] = key;
-        toPayload[at] = fromPayload[i];
-      }
-      const swapPayload = fromPayload;
-      fromPayload = toPayload;
-      toPayload = swapPayload;
-    }
-    const swapKeys = fromKeys;
-    fromKeys = toKeys;
-    toKeys = swapKeys;
-  }
-  return { keys: fromKeys, payload: fromPayload };
-}
-
-/**
- * Stable least-significant-digit radix sort of 64-bit keys (16-bit digits),
- * carrying an optional payload. Digits every key shares are skipped. The keys
- * are unsigned: `hi` is the more significant word.
- *
- * @param {Uint32Array} lo
- * @param {Uint32Array} hi
- * @param {Uint32Array|null} payload
- * @returns {{lo: Uint32Array, hi: Uint32Array, payload: Uint32Array|null}}
- */
-export function radixSort64(lo, hi, payload) {
-  const n = lo.length;
-  const counts = new Uint32Array(4 * 65536);
-  for (let i = 0; i < n; i++) {
-    const low = lo[i];
-    const high = hi[i];
-    counts[low & 0xffff]++;
-    counts[65536 + (low >>> 16)]++;
-    counts[131072 + (high & 0xffff)]++;
-    counts[196608 + (high >>> 16)]++;
-  }
-  let fromLo = lo;
-  let fromHi = hi;
-  let fromPayload = payload;
-  let toLo = new Uint32Array(n);
-  let toHi = new Uint32Array(n);
-  let toPayload = payload === null ? null : new Uint32Array(n);
-  for (let pass = 0; pass < 4; pass++) {
-    const base = pass * 65536;
-    const digitWord = pass < 2 ? fromLo : fromHi;
-    const shift = pass % 2 === 0 ? 0 : 16;
-    if (counts[base + ((digitWord[0] >>> shift) & 0xffff)] === n) continue;
-    let total = 0;
-    for (let digit = 0; digit < 65536; digit++) {
-      const count = counts[base + digit];
-      counts[base + digit] = total;
-      total += count;
-    }
-    for (let i = 0; i < n; i++) {
-      const at = counts[base + ((digitWord[i] >>> shift) & 0xffff)]++;
-      toLo[at] = fromLo[i];
-      toHi[at] = fromHi[i];
-      if (fromPayload !== null) toPayload[at] = fromPayload[i];
-    }
-    let swap = fromLo; fromLo = toLo; toLo = swap;
-    swap = fromHi; fromHi = toHi; toHi = swap;
-    if (fromPayload !== null) {
-      swap = fromPayload; fromPayload = toPayload; toPayload = swap;
-    }
-  }
-  return { lo: fromLo, hi: fromHi, payload: fromPayload };
-}
-
-/**
- * The values sorted ascending into a new Float64Array — exactly
- * `Float64Array.from(values).sort()`: numeric order, -0 before +0, NaN last —
- * in linear time.
- *
- * @param {ArrayLike<number>} values
- * @returns {Float64Array}
- */
-export function sortedAscending(values) {
-  const n = values.length;
-  if (n < NATIVE_SORT_MAX_LENGTH || !LITTLE_ENDIAN) {
-    const copy = new Float64Array(n);
-    for (let i = 0; i < n; i++) copy[i] = values[i];
-    return copy.sort();
-  }
-  const sorted = new Float64Array(n);
-  if (holdsFloat32Values(values)) {
-    // The output's first half is the sort's scratch space. When the sorted
-    // keys end there, they are decoded in place from the last to the first:
-    // value i overwrites key slots 2i and 2i+1, which are read already.
-    const scratch = new Uint32Array(sorted.buffer, 0, n);
-    const keys = radixSort32(float32Keys(values), null, scratch).keys;
-    const bits = new Uint32Array(1);
-    const float = new Float32Array(bits.buffer);
-    if (keys === scratch) {
-      for (let i = n - 1; i >= 0; i--) {
-        const key = keys[i];
-        bits[0] = (key & SIGN_BIT) ? (key ^ SIGN_BIT) : ~key;
-        sorted[i] = float[0];
-      }
-    } else {
-      for (let i = 0; i < n; i++) {
-        const key = keys[i];
-        bits[0] = (key & SIGN_BIT) ? (key ^ SIGN_BIT) : ~key;
-        sorted[i] = float[0];
-      }
-    }
-    return sorted;
-  }
-  const { lo, hi } = float64Keys(values);
-  const ordered = radixSort64(lo, hi, null);
-  const words = new Uint32Array(sorted.buffer);
-  for (let i = 0; i < n; i++) {
-    const high = ordered.hi[i];
-    if (high & SIGN_BIT) {
-      words[2 * i] = ordered.lo[i];
-      words[2 * i + 1] = high ^ SIGN_BIT;
-    } else {
-      words[2 * i] = ~ordered.lo[i];
-      words[2 * i + 1] = ~high;
-    }
-  }
-  return sorted;
-}
-
-const selectScratch = new Float64Array(1);
-const selectScratchWords = new Uint32Array(selectScratch.buffer);
-const selectScratch32 = new Float32Array(1);
-const selectScratch32Bits = new Uint32Array(selectScratch32.buffer);
-
-/**
- * Values at given positions of the ascending order (as `sortedAscending` holds
- * them), selected in linear time without copying the values: a
- * most-significant-digit radix selection that fixes each requested key 16 bits
- * per pass — two passes for float32-exact values, four otherwise — counting
- * only the values that share the key prefix fixed so far.
- *
- * @param {ArrayLike<number>} values - At least one value
- * @param {ArrayLike<number>} positions - 0-based positions within the values
- * @returns {number[]}
- */
-function radixSelect(values, positions) {
-  const n = values.length;
-  const requested = positions.length;
-  const float32 = holdsFloat32Values(values);
-  const bits32 = values instanceof Float32Array
-    ? new Uint32Array(values.buffer, values.byteOffset, n)
-    : null;
-  const passes = float32 ? 2 : 4;
-
-  // The order key of value i as two or four 16-bit digits, most significant
-  // first. `digitsOf` fills `keyDigits` and returns nothing, so the selection
-  // loop allocates nothing per value.
-  const keyDigits = new Uint32Array(4);
-  const digitsOf = (i) => {
-    if (float32) {
-      let bits;
-      if (bits32 !== null) bits = bits32[i];
-      else {
-        selectScratch32[0] = values[i];
-        bits = selectScratch32Bits[0];
-      }
-      const key = (bits & SIGN_BIT) ? ~bits : (bits | SIGN_BIT);
-      keyDigits[0] = key >>> 16;
-      keyDigits[1] = key & 0xffff;
-      return;
-    }
-    selectScratch[0] = values[i];
-    let low = selectScratchWords[LITTLE_ENDIAN ? 0 : 1];
-    let high = selectScratchWords[LITTLE_ENDIAN ? 1 : 0];
-    if (high & SIGN_BIT) {
-      high = ~high;
-      low = ~low;
-    } else {
-      high |= SIGN_BIT;
-    }
-    keyDigits[0] = high >>> 16;
-    keyDigits[1] = high & 0xffff;
-    keyDigits[2] = low >>> 16;
-    keyDigits[3] = low & 0xffff;
-  };
-
-  const rank = Float64Array.from(positions);
-  // The key digits fixed so far for each request.
-  const chosen = new Uint32Array(requested * 4);
-  const groupOf = new Int32Array(requested);
-  for (let pass = 0; pass < passes; pass++) {
-    // Requests sharing every digit fixed so far share one histogram.
-    const leaders = [];
-    for (let j = 0; j < requested; j++) {
-      let group = -1;
-      for (let g = 0; g < leaders.length && group === -1; g++) {
-        const leader = leaders[g];
-        let same = true;
-        for (let d = 0; d < pass && same; d++) {
-          same = chosen[leader * 4 + d] === chosen[j * 4 + d];
-        }
-        if (same) group = g;
-      }
-      if (group === -1) {
-        group = leaders.length;
-        leaders.push(j);
-      }
-      groupOf[j] = group;
-    }
-    const histograms = leaders.map(() => new Float64Array(65536));
-    if (bits32 !== null) {
-      // Float32 input, the common case: keys read straight from its bits.
-      const tops = leaders.map(leader => chosen[leader * 4]);
-      for (let i = 0; i < n; i++) {
-        const bits = bits32[i];
-        const key = (bits & SIGN_BIT) ? ~bits : (bits | SIGN_BIT);
-        if (pass === 0) {
-          histograms[0][key >>> 16]++;
-          continue;
-        }
-        const top = key >>> 16;
-        for (let g = 0; g < tops.length; g++) {
-          if (tops[g] === top) {
-            histograms[g][key & 0xffff]++;
-            break;
-          }
-        }
-      }
-    } else for (let i = 0; i < n; i++) {
-      digitsOf(i);
-      for (let g = 0; g < leaders.length; g++) {
-        const base = leaders[g] * 4;
-        let same = true;
-        for (let d = 0; d < pass && same; d++) same = keyDigits[d] === chosen[base + d];
-        if (same) {
-          histograms[g][keyDigits[pass]]++;
-          break;
-        }
-      }
-    }
-    for (let j = 0; j < requested; j++) {
-      const histogram = histograms[groupOf[j]];
-      let digit = 0;
-      while (rank[j] >= histogram[digit]) {
-        rank[j] -= histogram[digit];
-        digit++;
-      }
-      chosen[j * 4 + pass] = digit;
-    }
-  }
-
-  const selected = new Array(requested);
-  for (let j = 0; j < requested; j++) {
-    const high = ((chosen[j * 4] << 16) | chosen[j * 4 + 1]) >>> 0;
-    if (float32) {
-      selectScratch32Bits[0] = (high & SIGN_BIT) ? (high ^ SIGN_BIT) : ~high;
-      selected[j] = selectScratch32[0];
-    } else {
-      const low = ((chosen[j * 4 + 2] << 16) | chosen[j * 4 + 3]) >>> 0;
-      const positive = (high & SIGN_BIT) !== 0;
-      selectScratchWords[LITTLE_ENDIAN ? 0 : 1] = positive ? low : ~low;
-      selectScratchWords[LITTLE_ENDIAN ? 1 : 0] = positive ? (high ^ SIGN_BIT) : ~high;
-      selected[j] = selectScratch[0];
-    }
-  }
-  return selected;
-}
-
-/**
- * The permutation that orders the values ascending, in linear time.
- *
- * `order[k]` is the index of the k-th smallest value. The order is the native
- * numeric sort's (-0 before +0, NaN last), and values that are otherwise equal
- * keep their index order, so the permutation is fully determined by the input.
- *
- * @param {ArrayLike<number>} values
- * @returns {Uint32Array}
- */
-export function ascendingOrder(values) {
-  const n = values.length;
-  const indices = new Uint32Array(n);
-  for (let i = 0; i < n; i++) indices[i] = i;
-  if (n < RADIX_MIN_LENGTH || !LITTLE_ENDIAN) {
-    return indices.sort((a, b) => {
-      const x = values[a];
-      const y = values[b];
-      if (x < y) return -1;
-      if (x > y) return 1;
-      if (x !== x) return y !== y ? a - b : 1;
-      if (y !== y) return -1;
-      if (x === 0) {
-        const negativeX = Object.is(x, -0);
-        if (negativeX !== Object.is(y, -0)) return negativeX ? -1 : 1;
-      }
-      return a - b;
-    });
-  }
-  if (holdsFloat32Values(values)) {
-    return radixSort32(float32Keys(values), indices).payload;
-  }
-  const { lo, hi } = float64Keys(values);
-  return radixSort64(lo, hi, indices).payload;
-}
 
 /**
  * Largest number of distinct values a rank kernel will tabulate before it
@@ -980,10 +275,11 @@ function tabulateValueCounts(values) {
 /**
  * Values at given positions of the ascending order of `values`.
  *
- * This is what an order statistic — a minimum, a median, a quartile — actually
- * needs: a handful of positions, not a fully materialized sorted array. Every
- * copy of a value is the same number, so reading position `p` from a counted
- * tabulation and reading it from a sorted copy give the same result.
+ * This is what an order statistic — a minimum, a median, a quartile — needs: a
+ * handful of positions. Values with few distinct numbers are read from a
+ * counted tabulation, the others from a sorted copy (`sortedAscending`). Every
+ * copy of a value is the same number, so reading position `p` from either
+ * gives the same result.
  *
  * `values` must already be free of non-finite entries; every caller filters
  * first. `positions` must be within `[0, values.length)`.
@@ -999,9 +295,7 @@ export function selectSorted(values, positions) {
 
   const tabulated = tabulateValueCounts(values);
   if (tabulated === null) {
-    if (values.length >= NATIVE_SORT_MAX_LENGTH && LITTLE_ENDIAN) {
-      return radixSelect(values, positions);
-    }
+    // A sorted copy, read at the positions: the fastest way to them in every engine (37_decisions_analysis.md).
     const sorted = sortedAscending(values);
     for (let i = 0; i < requested; i++) selected[i] = sorted[positions[i]];
     return selected;
@@ -1043,52 +337,6 @@ export function selectSorted(values, positions) {
     selected[i] = value;
   }
   return selected;
-}
-
-/**
- * Median of the first `count` entries of `values`, reordering them.
- *
- * A median is two order statistics, and an order statistic is one number
- * however it is found, so selecting it in place (Hoare's selection, expected
- * linear) returns exactly what sorting and indexing returned — without a
- * comparator call per comparison. The even case averages the same two values
- * in the same order: the largest of the lower half, then the selected middle.
- *
- * @param {Float64Array} values - Finite values; the first `count` are used
- * @param {number} count
- * @returns {number} NaN when `count` is zero
- */
-export function medianInPlace(values, count) {
-  if (count === 0) return NaN;
-  const middle = count >>> 1;
-  let low = 0;
-  let high = count - 1;
-  while (low < high) {
-    const pivot = values[(low + high) >>> 1];
-    let i = low;
-    let j = high;
-    while (i <= j) {
-      while (values[i] < pivot) i++;
-      while (values[j] > pivot) j--;
-      if (i <= j) {
-        const swap = values[i];
-        values[i] = values[j];
-        values[j] = swap;
-        i++;
-        j--;
-      }
-    }
-    if (middle <= j) high = j;
-    else if (middle >= i) low = i;
-    else break;
-  }
-  const upper = values[middle];
-  if (count % 2 === 1) return upper;
-  let lower = values[0];
-  for (let i = 1; i < middle; i++) {
-    if (values[i] > lower) lower = values[i];
-  }
-  return (lower + upper) / 2;
 }
 
 /**
@@ -1142,7 +390,7 @@ export function computeRanksWithTies(values) {
     let tieTerm = 0;
     for (let number = 0; number < index.size; number++) {
       const count = counts[number];
-      if (count > 1) tieTerm += count ** 3 - count;
+      if (count > 1) tieTerm += count * count * count - count;
     }
     return { ranks, tieTerm };
   }
@@ -1170,7 +418,7 @@ export function computeRanksWithTies(values) {
     for (let k = i; k < j; k++) ranks[order[k]] = avgRank;
     const count = j - i;
     if (count > 1) {
-      const term = count ** 3 - count;
+      const term = count * count * count - count;
       tieTerm += term;
       if (term > Number.MAX_SAFE_INTEGER) orderIndependent = false;
       blockFirst.push(first);
@@ -1188,7 +436,7 @@ export function computeRanksWithTies(values) {
   tieTerm = 0;
   for (const block of blocks) {
     const count = blockSize[block];
-    tieTerm += count ** 3 - count;
+    tieTerm += count * count * count - count;
   }
   return { ranks, tieTerm };
 }
@@ -1327,7 +575,7 @@ export class TwoSampleRankSum {
   addBlock(countA, countB) {
     const tieCount = countA + countB;
     if (tieCount > 1) {
-      this.tieTerm += tieCount ** 3 - tieCount;
+      this.tieTerm += tieCount * tieCount * tieCount - tieCount;
     }
     // Ranks are 1-based: this block occupies ranks `ranked+1 … ranked+tieCount`.
     this.rankSumA += countA * (this.ranked + (tieCount + 1) / 2);
@@ -1499,45 +747,15 @@ export function welchTTestFromMoments(mean1, variance1, n1, mean2, variance2, n2
   const t = (mean1 - mean2) / se;
 
   // Welch-Satterthwaite degrees of freedom
-  const num = Math.pow(variance1 / n1 + variance2 / n2, 2);
-  const denom =
-    Math.pow(variance1 / n1, 2) / (n1 - 1) +
-    Math.pow(variance2 / n2, 2) / (n2 - 1);
+  const share1 = variance1 / n1;
+  const share2 = variance2 / n2;
+  const num = (share1 + share2) * (share1 + share2);
+  const denom = (share1 * share1) / (n1 - 1) + (share2 * share2) / (n2 - 1);
   const df = num / denom;
 
-  const pValue = tTwoSidedPValue(t, df);
+  const pValue = tTwoSidedP(t, df);
 
   return { statistic: t, pValue, df };
-}
-
-/**
- * Welch's t-test.
- * Parametric test for comparing two independent samples with unequal variances.
- *
- * @param {number[]} group1 - First group of values
- * @param {number[]} group2 - Second group of values
- * @returns {{statistic: number, pValue: number, df: number}} Test statistic, p-value, and degrees of freedom
- */
-export function welchTTest(group1, group2) {
-  const n1 = group1.length;
-  const n2 = group2.length;
-  if (n1 < 2 || n2 < 2) {
-    return { statistic: NaN, pValue: NaN, df: NaN };
-  }
-
-  // One pivot for both groups: only the difference of the means enters t.
-  const pivot = group1[0];
-  const momentsA = sampleMoments(group1, pivot);
-  const momentsB = sampleMoments(group2, pivot);
-
-  return welchTTestFromMoments(
-    momentsA.shifted,
-    momentsA.variance,
-    n1,
-    momentsB.shifted,
-    momentsB.variance,
-    n2
-  );
 }
 
 // This module focuses on mathematical computations only; interface number
@@ -1546,16 +764,6 @@ export function welchTTest(group1, group2) {
 // ============================================================================
 // Value Filtering Utilities
 // ============================================================================
-
-/**
- * Filter array to only valid numeric values (excludes NaN, null, undefined).
- *
- * @param {Array} values - Array of values
- * @returns {number[]} Array of valid numeric values
- */
-export function filterNumeric(values) {
-  return values.filter(v => typeof v === 'number' && Number.isFinite(v));
-}
 
 /**
  * Check if a value is a valid number (not NaN, not null, not undefined).
@@ -1692,7 +900,7 @@ export function log2FoldChangeOfMeans(
     throw new RangeError('Fold change pseudocount must be a positive finite number');
   }
   const shift = minimum < 0 ? -minimum : 0;
-  return Math.log2(
+  return log2(
     (meanA + shift + pseudocount) / (meanB + shift + pseudocount)
   );
 }
@@ -1701,10 +909,14 @@ export function log2FoldChangeOfMeans(
  * Gaussian kernel density at each evaluation point, from a weighted support.
  *
  * `density[i] = sum_k weights[k] * phi((xs[i] - support[k]) / bandwidth) / (count * bandwidth)`,
- * summed over the support in order. The density plot evaluates this on the
- * main thread and, for a large page, in disjoint slices of `xs` across the
- * analysis workers; every point's sum is the same loop either way, so the
- * curve is the same to the last bit wherever it ran.
+ * summed over the support in order (`addKernelTerms`). The density plot sums
+ * a large page in disjoint slices of `xs` across the analysis workers, and a
+ * small one on the page's thread in runs of the support between which the
+ * thread is handed back (`plots/density-curve.js` `densitySteps`); every
+ * point's sum is the same terms added in the same order either way, so the
+ * curve is the same to the last bit wherever it ran. Its exponential is
+ * `expOfNonPositive`, as the argument `−u²/2` is never above 0: `exp`'s bits
+ * at `Math.exp`'s cost.
  *
  * @param {ArrayLike<number>} support - Distinct values, or every value
  * @param {ArrayLike<number>|null} weights - Multiplicity of each support
@@ -1717,21 +929,38 @@ export function log2FoldChangeOfMeans(
 export function kernelDensityAt(support, weights, xs, bandwidth, count) {
   const density = new Float64Array(xs.length);
   for (let i = 0; i < xs.length; i++) {
-    const xi = xs[i];
-    let sum = 0;
-    if (weights === null) {
-      // Unit weights: `1 * term` is `term`, exactly.
-      for (let k = 0; k < support.length; k++) {
-        const u = (xi - support[k]) / bandwidth;
-        sum += Math.exp(-0.5 * u * u) / Math.sqrt(2 * Math.PI);
-      }
-    } else {
-      for (let k = 0; k < support.length; k++) {
-        const u = (xi - support[k]) / bandwidth;
-        sum += weights[k] * (Math.exp(-0.5 * u * u) / Math.sqrt(2 * Math.PI));
-      }
-    }
-    density[i] = sum / (count * bandwidth);
+    density[i] = addKernelTerms(0, xs[i], support, weights, bandwidth, 0, support.length) / (count * bandwidth);
   }
   return density;
+}
+
+/**
+ * `sum` plus the kernel terms of `support[from, to)` at the point `xi`, added
+ * one after another in support order: a point's whole sum is this over the
+ * whole support, or over consecutive runs of it with each run's result
+ * carried into the next, with the same bits.
+ *
+ * @param {number} sum - The terms of the support before `from`, or 0
+ * @param {number} xi - The evaluation point
+ * @param {ArrayLike<number>} support
+ * @param {ArrayLike<number>|null} weights - As `kernelDensityAt`'s
+ * @param {number} bandwidth
+ * @param {number} from
+ * @param {number} to
+ * @returns {number}
+ */
+export function addKernelTerms(sum, xi, support, weights, bandwidth, from, to) {
+  if (weights === null) {
+    // Unit weights: `1 * term` is `term`, exactly.
+    for (let k = from; k < to; k++) {
+      const u = (xi - support[k]) / bandwidth;
+      sum += expOfNonPositive(-0.5 * u * u) / Math.sqrt(2 * Math.PI);
+    }
+  } else {
+    for (let k = from; k < to; k++) {
+      const u = (xi - support[k]) / bandwidth;
+      sum += weights[k] * (expOfNonPositive(-0.5 * u * u) / Math.sqrt(2 * Math.PI));
+    }
+  }
+  return sum;
 }

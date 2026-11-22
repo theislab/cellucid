@@ -1391,15 +1391,12 @@ test('an opening stopped while its first view is read stops that read: initializ
   const adapter = new BaseAnnDataAdapter(withObsmPayloads(loader));
   const opening = new AbortController();
   const initialized = adapter.initialize({ signal: opening.signal });
+  // The first view's read is under way: it never answers on its own, so an
+  // initialize that waited for it rather than for the stop would never end
+  // (and the runner's stall bound fails the file).
   await started;
-  // Everything else of initialize() is done; only the first view's read is under way.
-  await new Promise(resolve => setTimeout(resolve, 20));
   opening.abort(new Error('another dataset was chosen'));
-  const answered = await Promise.race([
-    initialized.then(() => 'resolved', error => error.message),
-    new Promise(resolve => setTimeout(() => resolve('still reading'), 500)),
-  ]);
-  assert.equal(answered, 'another dataset was chosen');
+  await assert.rejects(initialized, { message: 'another dataset was chosen' });
   assert.notEqual(readSignal, null, 'the read is given a signal');
   assert.equal(readSignal.aborted, true, 'the read is told to stop');
   assert.equal(adapter._metadata, null);

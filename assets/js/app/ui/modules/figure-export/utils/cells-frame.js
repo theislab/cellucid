@@ -14,8 +14,8 @@
  * @module ui/modules/figure-export/utils/cells-frame
  */
 
-import { readPositionXYZ } from '../../../../../rendering/position-layout.js';
-import { MIN_NORM_SIZE } from './crop.js';
+import { readPositionXYZ } from '../../../../../data/position-layout.js';
+import { MIN_NORM_SIZE } from '../../../../exports/figure/crop.js';
 
 /**
  * The margin around the cells, as a share of their extent's larger side on
@@ -131,7 +131,7 @@ export const SHAPE_FAR = 1.5;
  * (the frame that holds them on that pane, `cellsFrameRect01`, in its pane's
  * pixels), and the farthest one's side. A plot takes its pane's shape
  * and the figure fills its width at the height that shape gives
- * (`utils/figure-size.js`), so a narrow pane of a wide embedding is a tall
+ * (`app/exports/figure/figure-size.js`), so a narrow pane of a wide embedding is a tall
  * figure with the cells in a band: Fit the cells frames them instead.
  * @param {Array<{source: number, cells: number}>} panels - each panel's source
  *   and cells' width / height

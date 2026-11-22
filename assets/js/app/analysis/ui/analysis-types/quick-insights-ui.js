@@ -50,7 +50,7 @@ import {
 } from '../../../ui/components/controls.js';
 import { formatCells, formatCountOf, formatPercent, formatSignificant, countNoun } from '../../../../utils/format-units.js';
 import { PageSelectorComponent, PAGE_MODE } from '../shared/page-selector.js';
-import { createDomId } from '../../../ui/components/dom-id.js';
+import { createDomId } from '../../../utils/dom-id.js';
 import { isHexColor } from '../../../../utils/hex-color.js';
 import { debounce } from '../../../../utils/debounce.js';
 
@@ -732,7 +732,7 @@ export class QuickInsights extends BaseAnalysisUI {
     insights.totalCells = stillValidPages.reduce((sum, p) => sum + (p.cellCount || 0), 0);
     this._renderInsights(insights);
     this._showCellsUsed(null);
-    this._contentContainer?.append(this._getCellsUsedLine().root, this._getCellChoiceChip());
+    this._contentContainer?.append(this._getResultLine().root);
     this._showCellChoice(this.dataLayer.state?.cellIdentity ?? null);
     return true;
   }

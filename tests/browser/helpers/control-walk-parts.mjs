@@ -5,7 +5,10 @@
  * the spec files declare from).
  *
  * A part is a test: a section of the sidebar each, then everything outside
- * them; one more test walks the graph and vector controls. The spec files
+ * them; a part too long for one test is walked in pieces, a test each
+ * (`PIECES`). One more test walks the graph and vector controls, and one the
+ * controls a file of counts with no embedding shows (Compute's Prepare row,
+ * the Computed list with its diagnostics, the empty view's Compute one). The spec files
  * `control-walk-<k>-of-<n>.spec.mjs` hold a share each, and CI runs a share
  * a job, so the walk ends when its heaviest share does. The shares hold as
  * many tests as each other and are filled by weight (`walkShares`): a test weighs the controls its walk
@@ -50,11 +53,63 @@ export const LEFT_OUT = Object.freeze([
  */
 export const PARTS = [...SECTIONS.filter(id => !LEFT_OUT.some(item => item.place === id && item.namePrefix === undefined)), OUTSIDE_SECTIONS];
 
+/** The row of the Analysis section whose id is `id` (`comparison-module.js` `_drawRow`): its header, (i), copy action and region. */
+const analysisRow = id => `.analysis-mode[data-mode="${id}"]`;
+
+/**
+ * The parts walked in pieces, a test each: part → its pieces, in order. A
+ * test of the walk must end well within a CI job's and a local heavy slot's
+ * time (each runs at most a share), and the Analysis section alone, every
+ * analysis with its windows and every Compute row, takes most of one
+ * (14_testing_ci_and_release_process.md, "Long, sharded and opt-in suites"). A piece holds the
+ * controls of its part inside an element `within` names (CSS selectors), with
+ * everything each opens; the last piece names none (`within: null`) and holds
+ * every control of the part the others do not, so a row added to the section
+ * is walked there, and the pieces of a part hold each of its controls once.
+ *
+ * @type {Readonly<Record<string, ReadonlyArray<{name: string, within: ReadonlyArray<string>|null}>>>}
+ */
+export const PIECES = Object.freeze({
+  'page-analysis-section': Object.freeze([
+    Object.freeze({ name: 'Marker genes and Differential expression', within: Object.freeze(['genesPanel', 'differential'].map(analysisRow)) }),
+    Object.freeze({
+      name: 'the other analyses',
+      within: Object.freeze(['dotplot', 'signature', 'composition', 'simple', 'detailed', 'correlation'].map(analysisRow)),
+    }),
+    Object.freeze({ name: 'Compute\'s rows and the rest', within: null }),
+  ]),
+});
+
+/**
+ * The walk's tests of the parts, in page order: a part whole (`within` and
+ * `without` null), or a piece of one, which walks the part's controls inside
+ * an element `within` names; the last piece's `without` names every other
+ * piece's elements, and it walks the part's controls inside none of them.
+ *
+ * @type {ReadonlyArray<{name: string, part: string, piece: string|null,
+ *   within: ReadonlyArray<string>|null, without: ReadonlyArray<string>|null}>}
+ */
+export const PART_TESTS = Object.freeze(PARTS.flatMap(part => {
+  const pieces = PIECES[part];
+  if (pieces === undefined) return [Object.freeze({ name: part, part, piece: null, within: null, without: null })];
+  const named = pieces.flatMap(piece => piece.within ?? []);
+  return pieces.map(piece => Object.freeze({
+    name: `${part}: ${piece.name}`,
+    part,
+    piece: piece.name,
+    within: piece.within,
+    without: piece.within === null ? Object.freeze(named) : null,
+  }));
+}));
+
 /** The test that walks the graph and vector controls of another dataset. */
 export const GRAPH_AND_VECTORS = 'graph and vectors';
 
-/** Every test of the walk by name: the parts, then the graph and vectors. */
-export const WALK_TESTS = [...PARTS, GRAPH_AND_VECTORS];
+/** The test that walks what a file of counts with no embedding shows: Prepare, the Computed list, the empty view. */
+export const COUNTS = 'counts';
+
+/** Every test of the walk by name: the parts (or their pieces), then the graph and vectors, then the counts. */
+export const WALK_TESTS = [...PART_TESTS.map(item => item.name), GRAPH_AND_VECTORS, COUNTS];
 
 /** The recorded weights: test name → controls its walk operated. */
 export function readWalkWeights() {

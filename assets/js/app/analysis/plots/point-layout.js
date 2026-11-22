@@ -13,9 +13,15 @@
  * - Position: `pos + bPos + bdPos · (pointpos + offset)` on the position axis.
  * - Pixels: `l2p(v) = round2(_b + _m · v)` (`d3.round(·, 2)`), after `log10`
  *   on a log axis (no pixel for v ≤ 0).
+ * - For the scatter markers the layer draws from values Plotly never holds:
+ *   the markers Plotly would draw and the ranges its autorange and color
+ *   scale take over them (`scatterExtent`), a marker's color on its color
+ *   scale (`plotlyScaleColor`), and the hover's distance to a marker
+ *   (`scatterHoverDistance`), with the index a hover looks a marker up in
+ *   (`hoverIndex`).
  *
  * tests/browser/analysis-point-layer-identity.spec.mjs compares every position
- * and pixel with Plotly's own SVG points.
+ * and pixel, color and hover with Plotly's own SVG points.
  *
  * @module plots/point-layout
  */
@@ -117,4 +123,140 @@ export function axisToPixels({ type, m, b }) {
     return v => (Number.isFinite(v) ? round2(b + m * v) : NaN);
   }
   throw new RangeError(`Points cannot be laid out on a ${type} axis`);
+}
+
+/**
+ * Plotly's color of a marker's value on its color scale
+ * (`Drawing.tryColorscale`: `Colorscale.makeColorScaleFunc` of
+ * `extractScale`), operation for operation: a value that is no finite number
+ * takes `Color.defaultLine` (#444); any other is d3 v3's clamped
+ * piecewise-linear scale of the stops' channels (`a·(1 − t) + b·t`, `t =
+ * (v − d₀) / (d₁ − d₀)` clamped to [0, 1], the segment found by bisecting
+ * right), then tinycolor's `toRgbString` of those channels (each bounded to
+ * [0, 255] as `(n mod 255) / 255 · 255`, rounded; an alpha that is not 1
+ * rounded to two decimals).
+ *
+ * @param {number} value
+ * @param {{domain: ArrayLike<number>, rgba: ArrayLike<number>}} scale - The stops' values (`cmin + s · (cmax − cmin)`)
+ *   and their channels as tinycolor reads each stop's color, four a stop
+ * @returns {[number, number, number, number]} Red, green and blue (0–255) and alpha (0–1), as the SVG fill says them
+ */
+export function plotlyScaleColor(value, { domain, rgba }) {
+  if (!(typeof value === 'number' && value - value < 1)) return [68, 68, 68, 1];
+  const k = domain.length - 1;
+  // d3.bisect(domain, value, 1, k) − 1
+  let lo = 1;
+  let hi = k;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (value < domain[mid]) hi = mid;
+    else lo = mid + 1;
+  }
+  const j = lo - 1;
+  const d0 = domain[j];
+  let span = domain[j + 1] - d0;
+  span = span || 1 / span;
+  const t = Math.max(0, Math.min(1, (value - d0) / span));
+  const channel = c => {
+    const n = Math.min(255, Math.max(0, c));
+    return Math.round(Math.min(255, Math.max(Math.abs(n - 255) < 0.000001 ? 255 : (n % 255) / 255 * 255, 0)));
+  };
+  const at = 4 * j;
+  const mix = c => rgba[at + c] * (1 - t) + rgba[at + 4 + c] * t;
+  // tinycolor's `boundAlpha`: an alpha that is not a number in [0, 1] is 1.
+  const mixed = mix(3);
+  const alpha = Number.isNaN(mixed) || mixed < 0 || mixed > 1 ? 1 : mixed;
+  return [channel(mix(0)), channel(mix(1)), channel(mix(2)), alpha === 1 ? 1 : Math.round(100 * alpha) / 100];
+}
+
+/**
+ * Plotly's hover distance from a pixel to a scatter marker of radius `mrc`
+ * (scatter `hoverPoints` through `Fx.getDistanceFunction`): in `closest`
+ * mode its distance less its radius, never under `1 − 3 / radius`; in a mode
+ * along `x` or `y` (`x`, `x unified`, …) the distance along that axis,
+ * eased inside the marker. A hover takes the marker of least distance, the
+ * last of them in order when several tie, within the hover distance.
+ *
+ * @param {string} hovermode - The layout's
+ * @param {number} dx - The marker's pixel less the cursor's, across
+ * @param {number} dy - The same, down
+ * @param {number} mrc - The marker's radius
+ */
+export function scatterHoverDistance(hovermode, dx, dy, mrc) {
+  const radius = Math.max(3, mrc || 0);
+  if (hovermode === 'closest') return Math.max(Math.sqrt(dx * dx + dy * dy) - radius, 1 - 3 / radius);
+  const eased = 1 - 1 / radius;
+  const along = Math.abs(hovermode.charAt(0) === 'x' ? dx : dy);
+  return along < radius ? eased * along / radius : along - radius + eased;
+}
+
+/**
+ * The markers a scatter draws of values `x`, `y` (each a number, and above 0
+ * on a log axis: where Plotly has a pixel), and the range of each axis and
+ * of `color` over them, as Plotly's autorange and color scale take them.
+ *
+ * @param {{x: ArrayLike<number>, y: ArrayLike<number>, color: ArrayLike<number>|null, logX: boolean, logY: boolean}} request
+ */
+export function scatterExtent({ x, y, color, logX, logY }) {
+  const length = Math.min(x.length, y.length);
+  let count = 0;
+  let x0 = Infinity; let x1 = -Infinity; let y0 = Infinity; let y1 = -Infinity; let c0 = Infinity; let c1 = -Infinity;
+  for (let i = 0; i < length; i++) {
+    const a = x[i];
+    const b = y[i];
+    if (!Number.isFinite(a) || !Number.isFinite(b) || (logX && a <= 0) || (logY && b <= 0)) continue;
+    count++;
+    if (a < x0) x0 = a;
+    if (a > x1) x1 = a;
+    if (b < y0) y0 = b;
+    if (b > y1) y1 = b;
+    if (color !== null && Number.isFinite(color[i])) {
+      if (color[i] < c0) c0 = color[i];
+      if (color[i] > c1) c1 = color[i];
+    }
+  }
+  return {
+    count, x: [x0, x1], y: [y0, y1],
+    // No marker with a color: Plotly's auto range of none, before it widens an empty range by a half each way.
+    color: color === null ? null : (c0 <= c1 ? [c0, c1] : [0, 0]),
+  };
+}
+
+/** The side of a cell of the hover index, in CSS pixels. */
+export const HOVER_CELL = 16;
+
+/**
+ * The hover index of markers laid out at `xs`, `ys` (CSS pixels, NaN where
+ * there is none) over a plot area of `width` × `height`: the markers of each
+ * cell of `HOVER_CELL` pixels, in their order, a marker outside the area in
+ * the cell at its edge, so that a lookup visits only the cells within reach
+ * and still sees every marker.
+ *
+ * @param {ArrayLike<number>} xs
+ * @param {ArrayLike<number>} ys
+ * @param {number} width
+ * @param {number} height
+ * @returns {{columns: number, rows: number, starts: Int32Array, markers: Int32Array}}
+ */
+export function hoverIndex(xs, ys, width, height) {
+  const columns = Math.max(1, Math.ceil(width / HOVER_CELL));
+  const rows = Math.max(1, Math.ceil(height / HOVER_CELL));
+  const cellOf = new Int32Array(xs.length);
+  const starts = new Int32Array(columns * rows + 1);
+  for (let i = 0; i < xs.length; i++) {
+    if (!Number.isFinite(xs[i]) || !Number.isFinite(ys[i])) {
+      cellOf[i] = -1;
+      continue;
+    }
+    const column = Math.min(columns - 1, Math.max(0, Math.floor(xs[i] / HOVER_CELL)));
+    const row = Math.min(rows - 1, Math.max(0, Math.floor(ys[i] / HOVER_CELL)));
+    const cell = row * columns + column;
+    cellOf[i] = cell;
+    starts[cell + 1]++;
+  }
+  for (let cell = 0; cell < columns * rows; cell++) starts[cell + 1] += starts[cell];
+  const next = starts.slice(0, columns * rows);
+  const markers = new Int32Array(starts[columns * rows]);
+  for (let i = 0; i < xs.length; i++) if (cellOf[i] >= 0) markers[next[cellOf[i]]++] = i;
+  return { columns, rows, starts, markers };
 }

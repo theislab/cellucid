@@ -4,18 +4,19 @@ Reads files as **containers**, with no knowledge of AnnData or of Cellucid's
 features. Everything above (the AnnData reader in `data/anndata/`) is written
 once against the store model in `store.js`.
 
-Layer: L1. Imports `utils/`, `workers/` and other `formats/` modules. Its edges into
-`data/` are wrong-way imports; do not add more: `data/sources/identity.js`,
-`data/sources/link-credentials.js`, `data/sources/link-text.js`,
-`data/anndata/transcode/space.js`, `kept-format.js` and `kept-journal.js`, and
-`allocateTypedArray` from `data/sparse-column-index.js`.
+Layer: L1. Imports `utils/`, `workers/` and other `formats/` modules, and nothing
+above (`tests/module-layers-contract.test.mjs`). What the bytes of a file are
+(its identity and version, `io/identity.js`; a link's public form,
+`io/link-credentials.js` and `io/link-text.js`) is this layer's; what this
+browser keeps of a file across visits (`data/kept/kept-parts.js`) is the data
+layer's, which hands it to a byte source (`withKeptParts`).
 
 | Folder / file | Owns | Entry points |
 | --- | --- | --- |
 | `store.js` | The store contract every container is opened as: `Group` (`load`, `keys`, `get`, `has`, `loaded`), `ArrayNode` (`read`, `storedBytes`, `readRows`, `chunkIndexReads`), dtypes, selections, `StoreNotLoadedError`. Read its header before touching any reader. | `isGroup`, `isArrayNode`, `loadBelow`, `normalizeSelection` |
 | `io/` | Bytes: where they come from (local `File`, HTTP range reads, a notebook kernel), how reads become requests, the link model, kept parts, the page's range cache, decoding on other cores. See `io/README.md`. | `createByteReader`, `httpByteSource`, `blobByteSource` |
 | `hdf5/` | HDF5 (`.h5ad`, `.loom`, 10x `.h5`, `.h5mu`): superblock, object headers, B-trees and every chunk index, heaps, filters, a lazy tree (`load.js`: nothing read before something asks), and the read plan of a selection (`read-plan.js`). `writer.js` is the minimal `.h5ad` writer. | `index.js` `openHdf5(reader, {load})` |
-| `zarr/` | Zarr v2 and v3 (folders, `.zarr.zip`, web hosts): metadata, dtypes, codec pipelines (`codecs/`), store backends (`stores/`: directory, http, zip, memory, mapped). The whole tree is read at open (consolidated or listed metadata). `format-v2.js` is the Zarr v2 format as the app writes it (documents' JSON, dtypes, the `.zarray` document, `vlen-utf8` bytes), shared with the transcoders' kept stores; `writer.js` streams a compressed store (codecs, chunks in order with any number encoded at once), `encode-task.js` encodes a chunk on a decode worker. Keys are compared in one Unicode form (`open.js` `sameForm`, the zip and folder stores' lookups), so a name written decomposed finds its entry. | `index.js` `openZarr`, store backends `httpStore`, `directoryStore`, `zipStore`; `writer.js` `ZarrV2StoreWriter` |
+| `zarr/` | Zarr v2 and v3 (folders, `.zarr.zip`, web hosts): metadata, dtypes, codec pipelines (`codecs/`), store backends (`stores/`: directory, http, zip, memory, mapped). The whole tree is read at open (consolidated or listed metadata). `format-v2.js` is the Zarr v2 format as the app writes it (documents' JSON, dtypes, the `.zarray` document, `vlen-utf8` bytes), shared with the transcoders' kept stores; `writer.js` streams a compressed store (codecs, chunks in order with any number encoded at once), `encode-task.js` encodes a chunk on a decode worker. Keys are compared in one Unicode form (`open.js` `sameForm`, the zip and folder stores' lookups), so a name written decomposed finds its entry. An array node says when each chunk is a request of its own (`chunkObjects`: a web host's Zarr folder, unsharded), from its store backend (`objectRequests`); a chunk read for a pass over the matrix decodes as `background` work (`chunks.js` `decodeChunk`). | `index.js` `openZarr`, store backends `httpStore`, `directoryStore`, `zipStore`; `writer.js` `ZarrV2StoreWriter` |
 | `zarr/codecs/javascript/` | JavaScript decoders of Zstandard, LZ4 and Blosc, measured against the WebAssembly ones (`io/wasm-codecs.js`) by `io/decoder-choice.js`. | via `zarr/codecs/pipeline.js` |
 | `zip/` | ZIP archives read in place through a byte reader; `writer.js` writes one as a stream (stored entries, ZIP64 where a field overflows, deterministic bytes). | `index.js` `openZipArchive`; `writer.js` `createZipWriter` |
 | `rds/` | R serialization (`.rds`, `.rda`): one stream (gzip, bzip2, xz), parsed into plain records while large payloads go where the caller's plan says. | `index.js` `readRFile` |

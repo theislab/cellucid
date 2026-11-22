@@ -46,7 +46,7 @@
  * @module rendering/read-cell-layer
  */
 
-import { NEUTRAL_GRAY_UINT8 } from '../app/state/core/constants.js';
+import { NEUTRAL_GRAY_UINT8 } from './neutral-gray.js';
 import { BENEATH_ALPHA_BYTE, UNREAD_ALPHA_BYTE } from './alpha-visibility.js';
 import { drawnPointRadiusCss } from './picking.js';
 
@@ -63,7 +63,7 @@ export const ZERO_LIGHTNESS_CONTRAST = 100 - lightnessOf([NEUTRAL_GRAY_UINT8 / 2
  * cloud of the map to show its shape, small enough that it recedes behind
  * every cell read.
  */
-export const UNREAD_LIGHTNESS_STEP = 8;
+const UNREAD_LIGHTNESS_STEP = 8;
 
 /**
  * The share of the map's on-screen area the read cells cover at their

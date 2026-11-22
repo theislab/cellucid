@@ -10,14 +10,9 @@ import { deflateRawSync } from 'node:zlib';
 import { bytesByteSource } from '../assets/js/formats/io/byte-source.js';
 import { createByteReader } from '../assets/js/formats/io/byte-reader.js';
 import { virtualTime } from './helpers/virtual-time.mjs';
-import {
-  ZipFormatError,
-  ZipUnsupportedError,
-  crc32,
-  entryMap,
-  openZipArchive,
-  singleRootFolder,
-} from '../assets/js/formats/zip/index.js';
+import { entryMap } from '../assets/js/formats/zip/archive.js';
+import { crc32 } from '../assets/js/formats/zip/crc32.js';
+import { ZipFormatError, ZipUnsupportedError, openZipArchive } from '../assets/js/formats/zip/index.js';
 import { openZarr, zipStore } from '../assets/js/formats/zarr/index.js';
 
 const encoder = new TextEncoder();
@@ -344,7 +339,6 @@ test('entry maps address a zipped folder by paths inside it, without macOS metad
     { name: '__MACOSX/experiment.zarr/._.zgroup', content: 'fork' },
     { name: 'experiment.zarr/x/.zarray', content: '{}' },
   ]).bytes);
-  assert.equal(singleRootFolder(archive), 'experiment.zarr');
   assert.deepEqual([...entryMap(archive, 'experiment.zarr/').keys()], ['.zgroup', 'x/.zarray']);
   const store = zipStore(archive);
   assert.equal(store.name, 'experiment.zarr');

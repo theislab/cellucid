@@ -7,7 +7,7 @@
  */
 
 import { mappedStore } from '../../../formats/zarr/stores/mapped.js';
-import { allocateTypedArray } from '../../sparse-column-index.js';
+import { allocateTypedArray } from '../../../utils/large-arrays.js';
 import { base64OfBytes, bytesOfBase64 } from '../../../utils/byte-text.js';
 
 /** The bytes an entry holds, allocated as the memory model counts them. */

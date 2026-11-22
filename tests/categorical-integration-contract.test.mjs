@@ -20,6 +20,7 @@ import {
 import { getDataSourceManager } from '../assets/js/data/data-source-manager.js';
 import { narrowCategoricalCodes } from '../assets/js/data/categorical-storage-contract.js';
 import { codeDiscoveredColumn } from '../assets/js/data/discovered-categories.js';
+import { sceneOf } from './helpers/scene.mjs';
 
 /** A text or boolean column as a loader answers it: coded by the reader (`AnnDataReader.getObsField`). */
 function discoveredPayload(values, categories = null) {
@@ -619,7 +620,7 @@ test('mutable state owns a writable copy of immutable loader categories', () => 
 
   viewContextViewerSyncMethods.initScene.call(
     state,
-    new Float32Array(6),
+    { positions: new Float32Array(6), pointCount: 3 },
     {
       fields: [{
         categories: loaderCategories,
@@ -690,7 +691,7 @@ test('dataset publication retires stale field and batch owners before notifying 
 
   viewContextViewerSyncMethods.initScene.call(
     state,
-    new Float32Array(6),
+    { positions: new Float32Array(6), pointCount: 3 },
     {
       fields: [{
         categories: ['new-a', 'new-b'],
@@ -957,7 +958,7 @@ test('DataState keeps exact field descriptors separate from mutable load state',
       'anndata://state-descriptor-direct/var'
     ));
     state.initVarData(checkGeneList(await adapter.getGeneList()));
-    state.initScene(new Float32Array(6), obs);
+    state.initScene(sceneOf(state, new Float32Array(6)), obs);
 
     const categoricalIndex = state.obsData.fields.findIndex(
       field => field.key === 'numeric_category'

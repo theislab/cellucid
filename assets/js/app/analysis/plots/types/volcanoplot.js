@@ -17,9 +17,11 @@ import { getFiniteMinMax, isFiniteNumber } from '../../shared/number-utils.js';
 import { applyLegendPosition } from '../../shared/legend-utils.js';
 import { getPlotTheme } from '../../shared/plot-theme.js';
 import { escapeHtml } from '../../../utils/dom-utils.js';
-import { POINT_LAYER } from '../point-layer.js';
+import { POINT_LAYER, plottedWithPoints } from '../point-layer.js';
+import { scatterExtent } from '../point-layout.js';
 import { niceNumbers } from '../../../../utils/nice-ticks.js';
 import { formatSignificant } from '../../../../utils/format-units.js';
+import { log10 } from '../../../../numerics/det-math.js';
 
 /**
  * Precomputed, columnar volcano-plot data for a single DE result set.
@@ -228,7 +230,7 @@ function readProbability(value, field, gene) {
 function negativeLog10Probability(probability) {
   if (Number.isNaN(probability)) return NaN;
   if (probability === 0) return Number.POSITIVE_INFINITY;
-  return -Math.log10(probability);
+  return -log10(probability);
 }
 
 /**
@@ -689,7 +691,7 @@ export function buildVolcanoFigure(deResults, options, viewport) {
   const xRange = [-(xMax * 1.1), xMax * 1.1];
 
   const { max: rawFiniteYMax } = getFiniteMinMax(displayYValues);
-  const pThresholdY = -Math.log10(pValueThreshold);
+  const pThresholdY = -log10(pValueThreshold);
   const finiteYMax = Number.isFinite(rawFiniteYMax) ? rawFiniteYMax : 0;
   const finiteDomainTop = Math.max(finiteYMax, pThresholdY, 1);
   const infinityBoundaryY = zeroProbabilityIndices.length > 0
@@ -713,19 +715,23 @@ export function buildVolcanoFigure(deResults, options, viewport) {
     [1.0, colors.up]
   ];
 
+  // Every gene's marker drawn as one image from the values themselves (`point-layer.js`, as the scatter plot's
+  // `pointLayer`): Plotly holds the two ends of each axis' finite values only, and each gene's name, p-value and
+  // code at its place, which its hover reads and the layer paints from. A gene with no finite position (p = 0 is
+  // drawn by the trace below) has no marker.
+  const extent = scatterExtent({ x: pre.log2FoldChange, y: displayYValues, color: null, logX: false, logY: false });
   /** @type {Object[]} */
   const traces = [{
     type: PLOTLY_2D_SCATTER_TRACE_TYPE,
     mode: 'markers',
     name: 'Genes',
-    x: pre.log2FoldChange,
-    y: displayYValues,
+    x: extent.count === 0 ? [] : extent.x,
+    y: extent.count === 0 ? [] : extent.y,
     text: safeGenes,
     customdata: selectedPValues,
-    meta: { cellucid: 'volcano', version: 3 },
-    // One image of every gene's marker instead of one SVG path per gene
-    // (point-layer.js); hover reads the same points.
+    meta: { cellucid: 'volcano', version: 4 },
     _cellucidPointLayer: POINT_LAYER,
+    _cellucidPoints: { x: pre.log2FoldChange, y: displayYValues },
     marker: {
       // Encode categories as numeric codes to avoid allocating large color-string arrays.
       color: codes,
@@ -1005,7 +1011,7 @@ const volcanoPlotDefinition = {
     const viewport = requireVolcanoViewport(container);
     const Plotly = await createMinimalPlotly();
     const figure = buildVolcanoFigure(deResults, options, viewport);
-    const plot = await Plotly.newPlot(container, figure.traces, figure.layout, figure.config);
+    const plot = await plottedWithPoints(container, () => Plotly.newPlot(container, figure.traces, figure.layout, figure.config));
     // Its bands are laid out for this size, and again for each new one.
     return fitToSize(plot, () => this.update(plot, deResults, options));
   },
@@ -1024,11 +1030,11 @@ const volcanoPlotDefinition = {
 
     const hasExpectedTrace = (
       figure?.data?.[0]?.meta?.cellucid === 'volcano' &&
-      figure?.data?.[0]?.meta?.version === 3
+      figure?.data?.[0]?.meta?.version === 4
     );
     if (!hasExpectedTrace) {
       throw new TypeError(
-        'Volcano plot update requires the current version 3 figure contract'
+        'Volcano plot update requires the current version 4 figure contract'
       );
     }
     if (typeof Plotly.react !== 'function') {
@@ -1036,12 +1042,12 @@ const volcanoPlotDefinition = {
     }
     fitToSize(figure, () => this.update(figure, deResults, options));
 
-    return await Plotly.react(
+    return await plottedWithPoints(figure, () => Plotly.react(
       figure,
       nextFigure.traces,
       nextFigure.layout,
       nextFigure.config
-    );
+    ));
   },
 
   /**
@@ -1120,7 +1126,7 @@ const volcanoPlotDefinition = {
           adjustedPValue: isFiniteNumber(adjustedPValue) ? adjustedPValue : '',
           negLog10P: pVal === 0
             ? '+Infinity'
-            : (isFiniteNumber(pVal) ? -Math.log10(pVal) : ''),
+            : (isFiniteNumber(pVal) ? -log10(pVal) : ''),
           meanA: isFiniteNumber(meanA) ? meanA : '',
           meanB: isFiniteNumber(meanB) ? meanB : '',
           significant: isSignificant ? 'yes' : 'no',

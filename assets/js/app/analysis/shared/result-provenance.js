@@ -53,12 +53,13 @@
  */
 
 import { formatCountOf } from '../../../utils/format-units.js';
-import { transformKey } from '../../../data/expression-transform.js';
+import { transformKey, transformKeyWords } from '../../../data/expression-transform.js';
 
-/** Each expression values key (`transformKey`) in a person's words. */
-const VALUES_WORDS = Object.freeze({
-  raw: 'raw values', normalized: 'normalized', log1p: 'log1p', 'normalized-log1p': 'normalized · log1p',
-});
+/**
+ * An expression values key (`transformKey`) in a person's words, lower case as a sentence holds them; `withheld`:
+ * for an agent while the dataset is set to names and summaries only, a median without its sum (`transformKeyWords`).
+ */
+const valuesWords = (key, withheld = false) => /** @type {string} */ (transformKeyWords(key, { withheld })).replace(/^\S/, first => first.toLowerCase());
 import { hashValue, typedArrayDigest } from '../../history/value-pool.js';
 import { isPlainRecord, requireExactKeys } from '../../../utils/exact-record.js';
 import {
@@ -198,12 +199,15 @@ function sameJson(a, b) {
 /**
  * What changed since `recorded`, one sentence each; empty when nothing did.
  * `current.genesReadFor` is the gene sample now (null: every open cell).
+ * `withheld`: said for an agent while the dataset is set to names and
+ * summaries only, the expression values without a median's sum.
  *
  * @param {object} recorded
  * @param {object} current
+ * @param {{withheld?: boolean}} [options]
  * @returns {string[]}
  */
-export function staleReasons(recorded, current) {
+export function staleReasons(recorded, current, { withheld = false } = {}) {
   const reasons = [];
   if (recorded.dataset !== current.dataset) {
     reasons.push('This result was computed on another dataset.');
@@ -223,7 +227,7 @@ export function staleReasons(recorded, current) {
     reasons.push('The data mapping changed since this result.');
   }
   if (recorded.values !== current.values) {
-    const words = key => (key === null ? 'no gene values' : VALUES_WORDS[key] ?? key);
+    const words = key => (key === null ? 'no gene values' : valuesWords(key, withheld));
     reasons.push(`The expression values changed since this result (${words(recorded.values)} then, ${words(current.values)} now).`);
   }
   const thenPages = recorded.pages.map(page => page.name);
@@ -263,7 +267,7 @@ export function requireProvenance(value, label = 'Analysis result provenance') {
   };
   text(dataset, 'dataset');
   text(mapping, 'mapping');
-  if (values !== null && !Object.hasOwn(VALUES_WORDS, values)) throw new TypeError(`${label} values must be ${Object.keys(VALUES_WORDS).join(', ')} or null`);
+  if (values !== null && transformKeyWords(values) === null) throw new TypeError(`${label} values must be an expression values key (raw, log1p, normalized, normalized-log1p, normalized@<total>, normalized-log1p@<total>) or null`);
   text(visible, 'visible');
   if (cells !== null) {
     requireExactKeys(cells, ['digest', 'method', 'of', 'open', 'seed'], `${label} cells`);
@@ -289,8 +293,14 @@ export function requireProvenance(value, label = 'Analysis result provenance') {
   return value;
 }
 
-/** Provenance as an agent reads it (`analysis.list`, `analysis.result`): compact, snake_case. */
-export function describeProvenance(provenance) {
+/**
+ * Provenance as an agent reads it (`analysis.list`, `analysis.result`): compact, snake_case; `withheld`: while the
+ * dataset is set to names and summaries only, its values without a median's sum.
+ *
+ * @param {object} provenance
+ * @param {{withheld?: boolean}} [options]
+ */
+export function describeProvenance(provenance, { withheld = false } = {}) {
   const cells = provenance.cells;
   return {
     dataset: provenance.dataset,
@@ -300,7 +310,7 @@ export function describeProvenance(provenance) {
     },
     genes_read_for: provenance.genesReadFor,
     mapping: provenance.mapping,
-    values: provenance.values === null ? null : VALUES_WORDS[provenance.values],
+    values: provenance.values === null ? null : valuesWords(provenance.values, withheld),
     pages: provenance.pages.map(page => ({ name: page.name, cells: page.cells })),
     visible_only: provenance.visible !== null,
   };

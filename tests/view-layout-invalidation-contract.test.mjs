@@ -12,7 +12,6 @@
  */
 
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import { createDataState } from '../assets/js/app/state/core/data-state.js';
@@ -27,11 +26,8 @@ import {
 } from '../assets/js/data/vector-field-manager.js';
 import { VelocityOverlay } from '../assets/js/rendering/overlays/velocity/velocity-overlay.js';
 import { loadsAsReader } from './helpers/dimension-loads.mjs';
-
-const viewerSource = readFileSync(
-  new URL('../assets/js/rendering/viewer.js', import.meta.url),
-  'utf8',
-);
+import { sceneOf } from './helpers/scene.mjs';
+import { viewerInNode } from './helpers/viewer-in-node.mjs';
 
 const RAW_LAYOUTS = Object.freeze({
   // Two cells per layout. "X_umap" fills the 2D slot; "X_tsne" is a second
@@ -127,7 +123,7 @@ async function createScene(viewerOptions = {}) {
   const manager = await createTwoLayoutManager();
   state.setDimensionManager(manager);
   const positions = await manager.getPositions('X_umap', { showProgress: false });
-  state.initScene(positions, { fields: [] });
+  state.initScene(sceneOf(state, positions), { fields: [] });
   const notifications = [];
   state.on('view:representation-changed', change => notifications.push(change));
   viewer.calls.length = 0;
@@ -142,7 +138,7 @@ test('two layouts of one dimension are distinct registry entries with their own 
   const manager = await createTwoLayoutManager();
 
   assert.deepEqual(
-    manager.getLayoutsForDimension(2).map(layout => layout.layoutKey),
+    manager.getRegisteredLayouts().filter(layout => layout.dimension === 2).map(layout => layout.layoutKey),
     ['X_tsne', 'X_umap'],
   );
   // The default is the item `defaults` names, not the first 2D item; both
@@ -362,7 +358,7 @@ test('centroids are built for the layout a view shows, from that layout\'s posit
   const positions = await manager.getPositions('X_umap', { showProgress: false });
   await manager.getPositions('X_tsne', { showProgress: false });
   await manager.getPositions('X_umap_3d', { showProgress: false });
-  state.initScene(positions, {
+  state.initScene(sceneOf(state, positions), {
     fields: [{
       key: 'group',
       kind: 'category',
@@ -502,33 +498,107 @@ test('vector bindings belong to exactly the embeddings their mapping names', asy
   assert.deepEqual(released, [['generation', 'live']]);
 });
 
-test('the viewer invalidates LOD, picking and vector state whenever a view\'s layout changes', () => {
-  const start = viewerSource.indexOf('    setViewEmbedding(viewId, embedding) {');
-  const end = viewerSource.indexOf('\n    /**', start + 1);
-  assert.ok(start >= 0 && end > start);
-  const body = viewerSource.slice(start, end);
+/**
+ * The real viewer (`helpers/viewer-in-node.mjs`) with `cells` cells on a
+ * line in layout `X_a`, and the same cells in the reverse order in `X_b`.
+ */
+async function viewerOnTwoLayouts(t) {
+  const harness = await viewerInNode(t);
+  const { viewer } = harness;
+  const cells = 200;
+  const along = new Float32Array(cells * 2);
+  const reversed = new Float32Array(cells * 2);
+  for (let cell = 0; cell < cells; cell++) {
+    along[cell * 2] = (cell / cells) * 1.6 - 0.8;
+    reversed[cell * 2] = 0.8 - (cell / cells) * 1.6;
+  }
+  viewer.setData({
+    positions: along,
+    colors: new Uint8Array(cells * 4).fill(255),
+    transparency: new Uint8Array(cells).fill(1),
+    dimensionLevel: 2,
+    layoutKey: 'X_a',
+    pointCount: cells,
+  });
+  viewer.setAdaptiveLOD(true);
+  viewer.setFrustumCulling(true);
+  viewer.start();
+  await settle(harness);
+  return { harness, viewer, cells, reversed };
+}
 
-  assert.match(body, /const layoutChanged = oldLayoutKey !== layoutKey;/);
-  // Each per-view geometry cache is keyed on the layout, not the dimension.
-  assert.match(
-    body,
-    /if \(vid === LIVE_VIEW_ID && layoutChanged\) \{\s*cancelPendingProjectileBuild\(/,
-  );
-  assert.match(
-    body,
-    /if \(layoutChanged\) \{\s*hpRenderer\.invalidateViewState\(vid\);\s*highlightTools\.retireSpatialInteractions\(vid\);\s*\}/,
-  );
-  assert.match(
-    body,
-    /if \(layoutChanged\) \{\s*vectorFieldOverlay\?\.markLayoutDirty\?\.\(vid\);\s*\}/,
-  );
-  assert.match(body, /cachedViewMatrices\.delete\(vid\);/);
-  assert.doesNotMatch(body, /oldLevel !== level\) \{\s*hpRenderer/);
-  assert.doesNotMatch(viewerSource, /setViewDimension|markDimensionDirty/);
+async function settle(harness) {
+  for (let frame = 0; frame < 4; frame++) {
+    harness.frame();
+    await harness.tasks();
+  }
+}
+
+/** The cell picked at each column of the canvas's middle row that holds one. */
+function pickedAlongTheMiddle(viewer) {
+  const picked = [];
+  for (let x = 0; x < 400; x += 5) {
+    const cell = viewer.pickCellAtScreen(x, 150);
+    if (cell >= 0) picked.push([x, cell]);
+  }
+  return picked;
+}
+
+test('a switch between two layouts of one dimension moves picking, the level of detail and the projectiles to the new layout', async t => {
+  const { harness, viewer, cells, reversed } = await viewerOnTwoLayouts(t);
+  const before = pickedAlongTheMiddle(viewer);
+  assert.ok(before.length > 10, 'cells are picked where they are drawn');
+  const lodBefore = viewer.getCurrentLodMembership('live', 2)?.generationToken ?? null;
+  // Projectiles on, in free fly: a press charges a shot (its ring shows on the overlay).
+  viewer.setNavigationMode('free');
+  await new Promise(resolve => viewer.setProjectilesEnabled(true, resolve));
+  const overlay = harness.canvas.parentNode.children.find(element => element.id === 'lasso-overlay');
+  const charges = () => {
+    const press = { clientX: 200, clientY: 150, button: 0, buttons: 1, target: harness.canvas, preventDefault() {}, stopPropagation() {} };
+    harness.canvas.dispatchEvent({ ...press, type: 'mousedown' });
+    for (let frame = 0; frame < 3; frame++) harness.frame(100);
+    const charged = overlay.style.display !== 'none';
+    harness.windowEvent('mouseup', { ...press, type: 'mouseup' });
+    harness.frame();
+    return charged;
+  };
+  assert.equal(charges(), true, 'a shot charges on the layout it was built for');
+  viewer.setNavigationMode('planar');
+
+  // A lasso drawn on the old layout when the switch lands.
+  viewer.setLassoEnabled(true);
+  const at = ([x, y], type) => ({ type, clientX: x, clientY: y, button: 0, buttons: 1, altKey: true, target: harness.canvas, preventDefault() {}, stopPropagation() {} });
+  harness.canvas.dispatchEvent(at([40, 100], 'mousedown'));
+  for (const point of [[360, 100], [360, 200]]) harness.windowEvent('mousemove', at(point, 'mousemove'));
+  assert.equal(overlay.style.display, '', 'the lasso is drawn');
+
+  viewer.setViewPositions('live', reversed, 2);
+  viewer.setViewEmbedding('live', { dimension: 2, layoutKey: 'X_b' });
+  assert.equal(viewer.getViewLayoutKey('live'), 'X_b');
+  // Its cells were the old layout's: the gesture ends with nothing selected.
+  assert.equal(overlay.style.display, 'none', 'the lasso is gone with its layout');
+  harness.windowEvent('mousemove', at([40, 200], 'mousemove'));
+  harness.windowEvent('mouseup', at([40, 200], 'mouseup'));
+  assert.equal(viewer.getUnifiedSelectionState().inProgress, false, 'no selection is left from the old layout');
+  viewer.setLassoEnabled(false);
+  await settle(harness);
+  // The projectiles' collision was built from the old layout: the switch ends them.
+  viewer.setNavigationMode('free');
+  assert.equal(charges(), false, 'no shot charges on a layout the projectiles were not built for');
+  viewer.setNavigationMode('planar');
+  await settle(harness);
+
+  // Each column now picks the cell the reversed layout draws there.
+  const after = pickedAlongTheMiddle(viewer);
+  assert.ok(after.length > 10);
+  for (const [x, cell] of after) {
+    const near = before.find(([column]) => column === x);
+    if (near !== undefined) assert.ok(Math.abs(cell - (cells - 1 - near[1])) <= 2, `column ${x}: ${cell} against ${near[1]}`);
+  }
+  const lodAfter = viewer.getCurrentLodMembership('live', 2)?.generationToken ?? null;
+  if (lodBefore !== null) assert.notEqual(lodAfter, lodBefore, 'the level of detail is rebuilt for the new layout');
 
   // A kept view starts on its source view's layout.
-  assert.match(
-    viewerSource,
-    /viewLayoutKeys\.set\(id, viewLayoutKeys\.get\(sourceViewId\) \?\? null\);/,
-  );
+  const kept = harness.keepView();
+  assert.equal(viewer.getViewLayoutKey(kept), 'X_b');
 });

@@ -24,10 +24,10 @@ import {
   VIEWER_ACTION_STEP_FIELDS,
   VIEWER_ACTION_UNRECORDED,
   VIEWER_HISTORY_CHANGE_KINDS,
+  VIEWER_VALUE_TYPES,
   decodeViewerBinaryCommand,
   encodeViewerLoadSession,
   requireViewerHistoryChanged,
-  decodeViewerResult,
   encodeViewerAction,
   isViewerActionType,
   encodeViewerResult,
@@ -232,6 +232,22 @@ test('binary frames are the header length, the JSON header and the body', () => 
   assert.throws(() => encodeViewerCells([1, 2]), /Uint32Array/);
 });
 
+/** A result frame read as a host reads it (the document's `results.body`): its header, cells and values. */
+function hostReadsResult(hex) {
+  const bytes = Buffer.from(hex, 'hex');
+  const headerLength = bytes.readUInt32LE(0);
+  const header = JSON.parse(bytes.subarray(4, 4 + headerLength).toString('utf8'));
+  let at = 4 + headerLength;
+  const cells = header.cells === null ? null : Array.from({ length: header.cells }, (_, i) => bytes.readUInt32LE(at + 4 * i));
+  at += 4 * (header.cells ?? 0);
+  const count = header.cells ?? header.nObs;
+  const read = { uint8: i => bytes.readUInt8(at + i), uint16: i => bytes.readUInt16LE(at + 2 * i), uint32: i => bytes.readUInt32LE(at + 4 * i),
+    float32: i => bytes.readFloatLE(at + 4 * i), float64: i => bytes.readDoubleLE(at + 8 * i) }[header.values];
+  const values = header.values === null ? null : Array.from({ length: count }, (_, i) => read(i));
+  assert.equal(at + (header.values === null ? 0 : count * VIEWER_VALUE_TYPES[header.values]), bytes.length, 'the body is its sections');
+  return { header, cells, values };
+}
+
 test('every result kind has an example, and each reads back to its cells and values', () => {
   const { examples, results } = viewerProtocolDocumentFixture();
   const resultExamples = examples.binaryEvents.filter(example => example.header.type === 'result');
@@ -242,10 +258,10 @@ test('every result kind has an example, and each reads back to its cells and val
   );
   assert.deepEqual(Object.keys(results.kinds).sort(), Object.keys(VIEWER_RESULT_META_FIELDS).sort());
   for (const example of resultExamples) {
-    const decoded = decodeViewerResult(Uint8Array.from(Buffer.from(example.hex, 'hex')));
+    const decoded = hostReadsResult(example.hex);
     assert.deepEqual(decoded.header, example.header);
-    assert.deepEqual(decoded.cells === null ? null : [...decoded.cells], example.cells);
-    assert.deepEqual(decoded.values === null ? null : [...decoded.values], example.values);
+    assert.deepEqual(decoded.cells, example.cells);
+    assert.deepEqual(decoded.values, example.values);
   }
 });
 

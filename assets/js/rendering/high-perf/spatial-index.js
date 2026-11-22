@@ -43,7 +43,7 @@ import { InternalError } from '../../utils/errors.js';
 export class SpatialIndex {
   /**
    * @param {Float32Array} positions - Position data, `dimensionLevel`
-   *   components per point (x, xy or xyz; see rendering/position-layout.js)
+   *   components per point (x, xy or xyz; see data/position-layout.js)
    * @param {Uint8Array} colors - RGBA color data
    * @param {number} dimensionLevel - 1, 2, or 3: tree type and position stride
    * @param {number} maxPointsPerNode - Max points before subdivision
@@ -854,74 +854,6 @@ export class SpatialIndex {
         for (const child of node.children) {
           if (child) stack.push(child);
         }
-      }
-    }
-
-    return results;
-  }
-
-  /**
-   * Query points within radius at a specific LOD level.
-   * Each result's lodIndex is its compact LOD-prefix position, while
-   * originalIndex is the exact source-data point ID.
-   * @param {Array} center - [x, y, z] center point
-   * @param {number} radius - Search radius
-   * @param {number} lodLevel - LOD level to query (0 = lowest detail, max = full detail)
-   * @param {number} maxResults - Maximum results to return
-   * @param {Float32Array} [customPositions] - Optional custom positions array for view-specific queries.
-   *   If provided, queries against these positions instead of the spatial index's source positions.
-   *   Must have the same point count and dimension (layout) as the source data.
-   * @returns {Array} Array of { lodIndex, position, originalIndex }
-   */
-  queryRadiusAtLOD(center, radius, lodLevel, maxResults, customPositions = null) {
-    if (radius <= 0) return [];
-
-    const numLevels = this.lodLevels.length;
-    if (!Number.isInteger(lodLevel) || lodLevel < 0 || lodLevel >= numLevels) {
-      throw new RangeError(
-        `SpatialIndex LOD level must be an integer in [0, ${numLevels - 1}].`
-      );
-    }
-    if (!Number.isInteger(maxResults) || maxResults <= 0) {
-      throw new TypeError('SpatialIndex maxResults must be a positive integer.');
-    }
-    if (
-      customPositions !== null &&
-      (!(customPositions instanceof Float32Array) ||
-        customPositions.length !== this.positions.length)
-    ) {
-      throw new TypeError(
-        `SpatialIndex customPositions must be null or a Float32Array with exactly ${formatCountOf(this.positions.length, 'value')}.`
-      );
-    }
-
-    const level = this.lodLevels[lodLevel];
-    const pointCount = level.pointCount;
-    const isFullDetail = level.isFullDetail;
-    const sourcePositions = customPositions ?? this.positions;
-
-    const results = [];
-    const r2 = radius * radius;
-
-    // Simple brute force over the LOD candidate IDs (reduced levels are small enough).
-    const stride = this.dimensionLevel;
-    for (let i = 0; i < pointCount && results.length < maxResults; i++) {
-      const originalIdx = isFullDetail ? i : level.indices[i];
-      const sourceOffset = originalIdx * stride;
-      const px = sourcePositions[sourceOffset];
-      const py = stride > 1 ? sourcePositions[sourceOffset + 1] : 0;
-      const pz = stride > 2 ? sourcePositions[sourceOffset + 2] : 0;
-
-      const dx = px - center[0];
-      const dy = py - center[1];
-      const dz = pz - center[2];
-      const dist2 = dx * dx + dy * dy + dz * dz;
-      if (dist2 <= r2) {
-        results.push({
-          lodIndex: i,
-          originalIndex: originalIdx,
-          position: [px, py, pz]
-        });
       }
     }
 

@@ -13,9 +13,11 @@ and the pseudocode); and the apply plan of "Save AnnData with this state…"
 `apply_cellucid_session_to_anndata` and cellucid-r's `cellucid_apply_session()`
 plan, and the changes a copy of the dataset writes for them, `CopyChanges`:
 renamed obs columns and categories in place, user fields and highlights as
-obs columns, gene sets in `uns['cellucid']['gene_sets']` and as boolean var
-columns `cellucid_gene_set__<name>` (`geneSetColumns`; the packages write
-the same, pinned by `expected.apply.sequence[].var_columns`), each written,
+obs columns, gene sets in `uns['cellucid']['gene_sets']` and as boolean
+columns `cellucid_gene_set__<name>` (`geneSetColumns`) on the frame of the
+gene axis the step's mapping reads (`geneSetFrame`: `var`, or `raw.var` for
+`raw.X`; `CopyChanges.varAxis`; the packages write the same, pinned by
+`expected.apply.*.var_axis` and `.var_columns`), each written,
 renamed or relabeled column's colors in `uns['<column>_colors']` as the
 packages keep them (`colorChanges`: a categorical user field with the colors
 it is shown in, in the view in focus, any other column written with none, a
@@ -28,17 +30,26 @@ mounts, one `computed` row an element before every other row
 has no such key of its own, `unchanged` when the file records the same
 result under it (`uns['cellucid']['computed']`, `computedApplied`), replaced
 only with `overwrite` when an earlier apply wrote another result's, and
-`not-applied` with how to get its values when only its recipe is here. The
+`not-applied` with how to get its values when only its recipe is here, when
+the file holds the key in another letter case (`heldKey`), or when it is
+written with a latent that is not applied (the structures' `with` rule). A row
+is named by `elementKey` and planned against what the file holds in that slot
+of that modality (`CopyTarget.keysOf({slot, modality})`); an element on the
+cells or the genes counts the cells its result was computed on. The
 copy takes the elements from the reader's mounted view, as the page reads
 them, and leaves out the ones the plan did not write (`computed.left`); the
 labels, colors and highlights are planned on the dataset with the computed
-columns in it).
+columns in it); and one `analysis-result` row a Marker genes result of the
+step's `analysis` value (`planAnalyses`), written as scanpy keeps it,
+`uns['rank_genes_groups']` and then `rank_genes_groups_2`, … (the one
+conversion `app/analysis/shared/rank-genes-groups.js`), recorded in
+`uns['cellucid']['analyses']` with what it was computed on (`analysesApplied`).
 
 **Entry points:** `historyPseudocode`, `methodsParagraph` + `methodsParts`,
 `reportDocument` + `reportEntries` + `reportPictureDefaults`, `formatWhen`,
 `originOf`, `originPhrase`, `squashPhrase`, `bookmarksOf`, `parameterFacts`, `branchPath`,
 `groupRuns`, `runHeadings`, `pathOf`; `chooseStep`, `planAnnDataCopy`,
-`unwritableName`, `highlightColumn`, `geneSetColumns`, `historyApplied` (`anndata-copy.js`: the
+`unwritableName`, `highlightColumn`, `geneSetColumns`, `geneSetFrame`, `historyApplied` (`anndata-copy.js`: the
 dataset it plans against comes through a `CopyTarget`, the open cells as the
 cells the state is known on). Each export takes `{tracker, branch, to}`:
 a `Tracker` record, one of its branches (id or name; the main branch when

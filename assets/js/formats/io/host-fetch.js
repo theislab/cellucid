@@ -26,7 +26,7 @@
  */
 
 import { onAbort, abortReason, cancelled, isCancellation } from '../../utils/abort.js';
-import { publicLink } from '../../data/sources/link-credentials.js';
+import { publicLink } from './link-credentials.js';
 
 /** The origin every URL of an embedded viewer's host is spelled with. */
 export const EMBEDDED_HOST_ORIGIN = 'https://host.cellucid.invalid';
@@ -51,11 +51,6 @@ export function setHostRequester(next) {
     throw new TypeError('A host requester is a function or null.');
   }
   requester = next;
-}
-
-/** Whether this realm reaches an embedded host. */
-export function hasHostRequester() {
-  return requester !== null;
 }
 
 /** Whether `url` names the embedded host. */

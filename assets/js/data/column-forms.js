@@ -25,7 +25,7 @@
  * @module data/column-forms
  */
 
-import { allocateTypedArray } from './sparse-column-index.js';
+import { allocateTypedArray } from '../utils/large-arrays.js';
 
 /** @typedef {{length: number, indices: Uint32Array, values: Float32Array|Float64Array, readRows: number}} ColumnForm */
 

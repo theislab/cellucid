@@ -51,7 +51,7 @@ import { createSelectionConfirmer } from './highlight-actions.js';
  * @param {ReturnType<import('./selection-state.js').createHighlightSelectionState>} options.selectionState
  * @param {object} options.ui
  * @param {HTMLElement|null} options.ui.modeDescriptionEl
- * @returns {{ handleProximityStep: (stepEvent: any) => void }}
+ * @returns {{ restoreProximitySelection: Function, destroy: () => Promise<void> }}
  */
 export function initProximitySelection(options) {
   requireExactKeys(
@@ -466,7 +466,6 @@ export function initProximitySelection(options) {
   viewer.setProximityPreviewCallback(handleProximityPreview);
 
   return {
-    handleProximityStep,
     restoreProximitySelection,
     destroy() {
       if (destructionPromise !== null) return destructionPromise;

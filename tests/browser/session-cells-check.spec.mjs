@@ -23,6 +23,7 @@ import { ENCODED_SAMPLE_CATALOG_URL, SAMPLE_ORIGIN } from './helpers/origins.mjs
 import { anndataZarrZip, fulfillFile } from './helpers/anndata-zarr-zip.mjs';
 import { openCollapsedPanels, openSessionSectionsOnLoad } from './helpers/panels.mjs';
 import { clickSaveSession, clickLoadSession } from './helpers/session-buttons.mjs';
+import { notificationsShown, whenNotified } from './helpers/what-pages-said.mjs';
 
 // Cells to open, Genes read for and the data mapping are in the Session
 // panel's sections, collapsed by default: open, as a viewer who opened them.
@@ -61,22 +62,9 @@ function collectBrowserErrors(page) {
   return errors;
 }
 
-async function recordNotifications(page) {
-  await page.addInitScript(() => {
-    const published = [];
-    window.__publishedNotifications = published;
-    new MutationObserver(records => {
-      for (const record of records) {
-        for (const node of record.addedNodes) {
-          if (node.nodeType === Node.ELEMENT_NODE && node.classList.contains('notification') && !published.includes(node)) published.push(node);
-        }
-      }
-    }).observe(document, { childList: true, subtree: true });
-  });
-}
-
-function messages(page) {
-  return page.evaluate(() => window.__publishedNotifications.map(element => element.querySelector('.notification-message')?.textContent.trim() ?? ''));
+/** The message, now, of every notification the page published (`helpers/what-pages-said.mjs`). */
+async function messages(page) {
+  return (await notificationsShown(page)).map(notice => notice.message);
 }
 
 /**
@@ -87,7 +75,6 @@ async function openTab(browser, query, { progressive = false } = {}) {
   const context = await browser.newContext(progressive ? { device: { openingMsPerCell: 2 } } : {});
   const page = await context.newPage();
   const errors = collectBrowserErrors(page);
-  await recordNotifications(page);
   const bytes = dataset();
   await page.route(URL_OF_FILE, route => fulfillFile(route, bytes));
   await page.goto(`/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&data=${encodeURIComponent(URL_OF_FILE)}${query}`, { waitUntil: 'domcontentloaded' });
@@ -109,8 +96,8 @@ async function highlightAndSave(page, testInfo, name) {
   const downloadPromise = page.waitForEvent('download');
   await clickSaveSession(page);
   // A save that fails says so at once; the test says why instead of waiting.
-  const failed = page.waitForFunction(() => window.__publishedNotifications.some(node => /Failed to save/.test(node.textContent)), null, { timeout: 0 })
-    .then(() => { throw new Error('Saving the session failed (see the console).'); });
+  const failed = whenNotified(page, /Failed to save/)
+    .then(said => { throw new Error(`Saving the session failed: ${said}`); });
   failed.catch(() => {});
   const download = await Promise.race([downloadPromise, failed]);
   const path = testInfo.outputPath(name);

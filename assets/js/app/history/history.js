@@ -67,7 +67,7 @@
 import { DOMAIN_IDS, PER_VIEW_DOMAINS, REREADING_DOMAINS, domainName, withDerivedDomains } from '../actions/domains.js';
 import { ActionRefused } from '../actions/dispatcher.js';
 import { ParamsNotUpgradable, outsideActOf, upgradeParams } from '../actions/catalog.js';
-import { abortReason, isCancellation, onAbort, throwIfAborted } from '../../utils/abort.js';
+import { abortReason, awaitWithSignal, isCancellation, onAbort, throwIfAborted } from '../../utils/abort.js';
 import { formatCountOf } from '../../utils/format-units.js';
 import {
   createBy, createGroup, createStep, HISTORY_ID_PATTERNS, HISTORY_SENTENCES, idNumber, idOf, nameKey, nameProblem, OUTSIDE_CHANGE_TYPE,
@@ -80,28 +80,33 @@ import {
 import { activeBranchAt, branchForNewStep, branchNamed, checkedName, placeStep, planBranchDelete, stepNamed, takeOut } from './branches.js';
 import { beginEdit, commitEdit, membershipStepIds, rollbackEdit } from './journal.js';
 import { bindingRefusal, byOfMeta, noteTurnOutside, noteTurnStep, turnUndoPlan } from './turns.js';
-import { readsOf, staleOnPath } from './provenance.js';
-import { createParts } from './parts.js';
+import { readsOf, staleOnPath, staleSteps } from './provenance.js';
+import { foreignActions } from '../session/app-stamp.js';
+import { arraysOfStep, createParts } from './parts.js';
 import { everyStep } from './step-records.js';
 import { searchSteps } from './search.js';
+import { stepOfReader, trackerAsSent } from './describe.js';
 import { HistoryValueUnreadable, createValuePool, hashShape, shapeArrays } from './value-pool.js';
 import { createDeleteRestore } from './delete-restore.js';
 import { createHistoryActions } from './actions.js';
-import { arraysNamed } from '../actions/param-names.js';
 import { arraysOfOutcome, isReplayable, mapParams, mappingWithArrays, namesCells, stepParamsIn } from './replay.js';
 import { quoteName } from '../actions/targets/names.js';
 import { viewLabelsInValue, viewNameInValue } from '../actions/targets/views.js';
 import { sameValue } from '../state/domains/same-value.js';
-import { HISTORY_WAITS_FOR_DATASET } from '../ui/no-dataset.js';
+import { HISTORY_WAITS_FOR_DATASET } from '../../words/no-dataset.js';
 import { onNextMacrotask } from '../../utils/yield-macrotask.js';
 import { createListenerSet } from '../../utils/listener-set.js';
 import { promiseWithResolvers } from '../../utils/promise-resolvers.js';
+import { isObjectRecord } from '../../utils/exact-record.js';
 
 /**
  * Keep only what a timeline needs of an outcome (counts, names), never arrays
- * of cells: its scalars, and `arrays`, the stored arrays the step made, each
- * by its slot and key (`replay.js` `arraysOfOutcome`: a replay compares them
- * with the keys it made here).
+ * of cells: its scalars; `arrays`, the stored arrays the step made, each by
+ * its slot and key (`replay.js` `arraysOfOutcome`: a replay compares them
+ * with the keys it made here); and `resolved`, what a computation's recipe
+ * resolved (its params: choices and numbers, never cells), which its label
+ * is said from (`definitions/compute.js`), so a label said again from the
+ * step reads what the run did.
  */
 function summarizeOutcome(outcome) {
   if (outcome === null || outcome === undefined || typeof outcome !== 'object') return null;
@@ -111,6 +116,7 @@ function summarizeOutcome(outcome) {
   }
   const arrays = arraysOfOutcome(outcome);
   if (arrays !== null) out.arrays = arrays;
+  if (isObjectRecord(outcome.resolved)) out.resolved = structuredClone(outcome.resolved);
   return Object.keys(out).length ? out : null;
 }
 
@@ -120,7 +126,7 @@ const refuse = (message, code, type = null) => new ActionRefused(message, { code
 const OUTSIDE_BY = Object.freeze({ origin: 'outside', agent: null, model: null, host: null, person: null, turn: null });
 
 /** A move's choice while paused with changes: keep them as one step first, or discard them. */
-export const PAUSED_CHOICES = Object.freeze(['keep', 'discard']);
+const PAUSED_CHOICES = Object.freeze(['keep', 'discard']);
 
 /**
  * `value` with every string in `names` (a generated id) replaced by its name,
@@ -180,6 +186,16 @@ export function createHistory({
   let coalesceStep = null;
   /** Trackers by recency of use (the one shown first after removing the one in use). */
   let usedOrder = [];
+  /**
+   * For each tracker a session file added, the steps it recorded with an
+   * action this catalogue cannot replay as recorded, by id, each with the
+   * sentence said of it (`session/app-stamp.js` `foreignActions`, from the
+   * file's stamps): a replay and a delete's re-apply flag them, never
+   * dispatch them. Only the file says it, so it is kept for this page.
+   */
+  const foreignSteps = new Map();
+  /** The sentence said of a step of `trackerId` a file recorded with an action this catalogue cannot replay as recorded, or null. */
+  const foreignOf = (trackerId, stepId) => foreignSteps.get(trackerId)?.get(stepId) ?? null;
   /** What a move while paused with changes does: one move's choice, or the paused period's. */
   let pausedChoice = { next: null, remembered: null };
   let exclusiveTail = Promise.resolve();
@@ -196,7 +212,36 @@ export function createHistory({
   const heavyOfSignal = new WeakMap();
   let restoringDepth = 0;
   let observedTail = Promise.resolve();
-  const pendingObserved = new Set();
+  /** Each observed change waiting for the work it set off → the domains it touches, with what follows them. */
+  const pendingObserved = new Map();
+  /**
+   * The changes observed so far, counted, and for each domain the count at
+   * the last one on it: a capture begun at count `n` may hold a change nothing
+   * has recorded yet when a domain it took moved past `n` (`observedSince`).
+   */
+  let observedCount = 0;
+  const lastObservedOn = new Map();
+  /**
+   * Resolves once every change observed so far that touches one of
+   * `domains` is recorded (every one when `domains` is null): those recorded
+   * in turn (`observedTail`) and those waiting for the work they set off
+   * (`pendingObserved`). One on other domains still waiting holds nothing
+   * back. A round waits for what was under way at its start and ends the
+   * wait once nothing more came meanwhile.
+   */
+  async function observedRecorded(domains = null) {
+    const meets = touches => domains === null || touches.some(id => domains.includes(id));
+    for (;;) {
+      const tail = observedTail;
+      const waiting = [...pendingObserved].filter(([, touches]) => meets(touches)).map(([done]) => done);
+      await Promise.all([tail, ...waiting]);
+      if (tail === observedTail && ![...pendingObserved.values()].some(meets)) return;
+    }
+  }
+  /** Whether a change on one of `domains` was observed after the count was `count`. */
+  function observedSince(count, domains) {
+    return domains.some(id => (lastObservedOn.get(id) ?? 0) > count);
+  }
   /** The person's moves so far, and the count each turn last saw (`carryTurn`, `bindingRefusal`). */
   let personMoves = 0;
   const turnSeen = new Map();
@@ -294,6 +339,17 @@ export function createHistory({
     const value = overlays === undefined || overlays === null ? null : pool.shape(overlays);
     const ids = Array.isArray(value?.userFields) ? value.userFields.map(item => item.id) : [];
     return ids.length === 0 ? null : new Map(ids.map((id, index) => [id, `user_${index + 1}`]));
+  }
+
+  /**
+   * `value` (a part a step read, naming user fields by id) with each user
+   * field's id as the canonical form of the state whose `field-overlays`
+   * hash is `overlays` names it (`canonicalValue`); as it is when that state
+   * holds no user field.
+   */
+  function canonicalIds(value, overlays) {
+    const names = userFieldNames(overlays);
+    return names === null ? value : renamedIds(value, names);
   }
 
   /**
@@ -545,11 +601,7 @@ export function createHistory({
       // move away from is a step.
       await dispatcher.settle();
       await dispatcher.whenApplied();
-      for (;;) {
-        const tail = observedTail;
-        await Promise.all([tail, ...pendingObserved]);
-        if (tail === observedTail && pendingObserved.size === 0) break;
-      }
+      await observedRecorded();
       throwIfAborted(signal);
       started = true;
       exclusiveBusy = true;
@@ -701,7 +753,10 @@ export function createHistory({
     // A squashed step says what it stands for unless it keeps the label it was recorded with (a replay's).
     const domainLabel = fields.label ?? (fields.kind === 'squashed' ? squashedText(fields.squashed, fields.touches) : fields.type);
     const mine = tracker === active;
-    const where = branchForNewStep(tracker, { pending: mine ? pending : null, by: fields.by, label: domainLabel, at: fields.at, stepId: id });
+    // A branch or a turn named after the step (an agent's "Claude: …") is named from its label as the data guard lets
+    // it out: a name is said to every reader as it was made (`describe.js` `stepOfReader`).
+    const named = stepOfReader({ type: fields.type ?? null, params: fields.params ?? null, outcome: fields.outcome ?? null, label: domainLabel }, catalog).label;
+    const where = branchForNewStep(tracker, { pending: mine ? pending : null, by: fields.by, label: named, at: fields.at, stepId: id });
     const step = createStep({
       id, parent: tracker.headId, branch: where.branch, kind: fields.kind ?? 'action', type: fields.type ?? null,
       params: fields.params ?? null, v: fields.v ?? null, code: fields.code ?? null, label: domainLabel,
@@ -724,7 +779,7 @@ export function createHistory({
     claim(hashesOfStep(step));
     if (mine) gesture = { step: step.coalesceKey === null ? null : step.id, owned };
     placeStep(tracker, where, step);
-    if (noteTurnStep(tracker, step, meta) !== null) turnSeen.set(step.by.turn, personMoves);
+    if (noteTurnStep(tracker, step, { ...meta, turnLabel: meta?.turnLabel ?? named }) !== null) turnSeen.set(step.by.turn, personMoves);
     if (mine) {
       headValues = { ...headValues, ...step.after };
       pending = null;
@@ -1044,18 +1099,19 @@ export function createHistory({
 
   /**
    * `reads` with each domain whose value shown holds a stored array the
-   * action's parameters name (its owner's `holds`; `actions/param-names.js`
-   * `arraysNamed`): a coloring by a computed column, a mapping set to a
-   * computed graph and an analysis grouped by computed clusters read that
-   * part of the computed data, whatever inputs their actions declare.
+   * step names (its owner's `holds`; `parts.js` `arraysOfStep`, resolved in
+   * `reads` and in `before`, the values of the domains it changes as they
+   * were before it): a coloring by a computed column, a mapping set to a
+   * computed graph, an analysis grouped by computed clusters and one kept
+   * to the highly variable genes a computed column marks read that part of
+   * the computed data, whatever inputs their actions declare.
    */
-  function withNamedArrays(reads, definition, params) {
+  function withNamedArrays(reads, definition, params, before) {
     let named = null;
-    for (const id of DOMAIN_IDS) {
-      if (id in reads || shown[id] === undefined || !domains.has(id)) continue;
+    for (const id of arrayHoldingDomains()) {
+      if (id in reads || shown[id] === undefined) continue;
       const owner = domains.owner(id);
-      if (typeof owner.holds !== 'function') continue;
-      named ??= arraysNamed(definition, params, domain => (shown[domain] === undefined ? undefined : pool.shape(shown[domain])));
+      named ??= arraysOfStep(definition, params, { reads, before }, hash => pool.shape(hash));
       if (named.length === 0) return reads;
       const value = pool.shape(shown[id]);
       if (named.some(array => owner.holds(value, array))) reads[id] = shown[id];
@@ -1063,32 +1119,79 @@ export function createHistory({
     return reads;
   }
 
+  /** The domains whose owner says which stored arrays its value holds (`holds`), in domain order. */
+  function arrayHoldingDomains() {
+    return DOMAIN_IDS.filter(id => domains.has(id) && typeof domains.owner(id).holds === 'function');
+  }
+
+  /**
+   * The domains a step of `definition` reads from what is shown when its
+   * inputs are taken: those it declares, and each whose value may hold an
+   * array its parameters name (`withNamedArrays`).
+   */
+  function domainsRead(definition) {
+    return [...new Set([...definition.reads.filter(input => DOMAIN_IDS.includes(input)), ...arrayHoldingDomains()])];
+  }
+
+  /**
+   * The inputs of its `reads` a step of `definition` takes (its `reading`,
+   * `catalog.js`), from its parameters and the state it found: each domain
+   * as it was before the step changed it (`before`), else as shown; every
+   * input it declares when it says none.
+   */
+  function readsTaken(definition, params, before) {
+    const declared = definition.reads ?? [];
+    if (typeof definition.reading !== 'function') return declared;
+    const taken = definition.reading(params, domain => {
+      const hash = before[domain] ?? shown[domain];
+      return hash === undefined ? undefined : pool.shape(hash);
+    });
+    if (!Array.isArray(taken) || taken.some(input => !declared.includes(input))) {
+      throw new TypeError(`"${definition.type}" takes inputs it declares (${declared.join(', ')})`);
+    }
+    return declared.filter(input => taken.includes(input));
+  }
+
   const recorder = Object.freeze({
     /**
      * Before the dataset's first tracker starts (while its starting view is
      * put back), an action is applied and not recorded: what it did is part
      * of the state the tracker starts from.
+     *
+     * `signal`: the dispatch's; stopped while it waits for the changes
+     * observed before it, it ends there, having changed nothing.
      */
-    async before({ definition, params, meta, reading = null }) {
+    async before({ definition, params, meta, reading = null, signal = null }) {
       if (active === null) return null;
-      // A change observed before this action (a gesture ended as it starts) is recorded first, so the
-      // capture below never reads it as a change made outside the history.
-      // Inside an exclusive task (a replay, a re-apply) the observed changes wait for the task instead.
-      if (meta.rewrite === null && !exclusiveBusy) await observedTail;
-      if (active === null || destroyed) return null;
-      const tracker = active;
-      if (meta.rewrite === null) {
-        const refusal = bindingRefusal(tracker, meta, personMovedSince);
-        if (refusal !== null) throw refusal;
-      }
       // What it touches and what follows that (`DERIVED_DOMAINS`): a selection that follows the pages is part of the step.
-      const captured = await capture(withDerivedDomains(definition.touches));
+      const touched = withDerivedDomains(definition.touches);
+      // A change observed before this action on what its step takes from what is shown (a gesture ended as
+      // it starts, a person's change still waiting for the work it set off) is recorded first, so the
+      // capture below never reads it as a change made outside the history, nor its inputs as they were
+      // before it; one observed while it waits or captures as well, by capturing again once it is recorded.
+      // Inside an exclusive task (a replay, a re-apply) the observed changes wait for the task instead.
+      const inTurn = meta.rewrite === null && !exclusiveBusy;
+      const taken = inTurn ? [...new Set([...touched, ...(reading === null ? domainsRead(definition) : [])])] : [];
+      let tracker;
+      let captured;
+      for (;;) {
+        const count = observedCount;
+        if (inTurn) await awaitWithSignal(observedRecorded(taken), signal);
+        if (active === null || destroyed) return null;
+        tracker = active;
+        if (meta.rewrite === null) {
+          const refusal = bindingRefusal(tracker, meta, personMovedSince);
+          if (refusal !== null) throw refusal;
+        }
+        captured = await capture(touched);
+        if (!observedSince(count, taken)) break;
+      }
       if (meta.rewrite === null) healOutsideChange(tracker, captured);
       else shown = { ...shown, ...captured };
       // An action that prepared records the inputs its plan read and the time since (`reading`); one
       // planned before this tracker started, those inputs as they are now.
-      const declared = reading === null ? definition.reads ?? [] : reading.inputs;
-      const reads = reading?.reads ?? withNamedArrays(readsOf(declared, shown, declared.includes('history') ? branchTipRead(tracker, params) : null), definition, params);
+      const declared = reading === null ? readsTaken(definition, params, captured) : reading.inputs;
+      const reads = reading?.reads ?? withNamedArrays(readsOf(declared, shown, declared.includes('history') ? branchTipRead(tracker, params) : null), definition, params, captured);
       // The values it captured stay readable until it is recorded or put back.
       const token = { tracker, definition, params, meta, before: captured, reads, startedAt: reading?.startedAt ?? now(), unhold: pool.hold(), meanwhile: new Set() };
       openTokens.add(token);
@@ -1105,17 +1208,22 @@ export function createHistory({
      * `narrow(inputs)`: its plan read only these of the declared inputs. The
      * step records them alone, so a later change of an input it did not read
      * makes nothing stale.
+     *
+     * `signal`: the dispatch's; stopped while it waits for the changes
+     * observed before it, it ends there.
      */
-    async reading({ definition, params, meta }) {
-      // A change observed before it (a gesture ended as it starts) is recorded first: its hash is what is read.
-      if (active !== null && meta.rewrite === null && !exclusiveBusy) await observedTail;
+    async reading({ definition, params, meta, signal = null }) {
+      // A change observed before it on what it reads (a gesture ended as it starts, a person's change still
+      // waiting for the work it set off) is recorded first: its hash is what is read.
+      if (active !== null && meta.rewrite === null && !exclusiveBusy) await awaitWithSignal(observedRecorded(domainsRead(definition)), signal);
       let reads = null;
       if (active !== null && !destroyed) {
         if (meta.rewrite === null) {
           const refusal = bindingRefusal(active, meta, personMovedSince);
           if (refusal !== null) throw refusal;
         }
-        reads = withNamedArrays(readsOf(definition.reads, shown, definition.reads.includes('history') ? branchTipRead(active, params) : null), definition, params);
+        // Planned, it has changed nothing yet: its names resolve in what its plan reads.
+        reads = withNamedArrays(readsOf(definition.reads, shown, definition.reads.includes('history') ? branchTipRead(active, params) : null), definition, params, {});
       }
       // What its parameters name is read whatever its plan narrows its declared inputs to.
       const named = reads === null ? [] : Object.keys(reads).filter(input => !definition.reads.includes(input));
@@ -1198,16 +1306,22 @@ export function createHistory({
      * Observed changes are recorded one after the other, in the order they
      * were observed, each against what is shown when it is recorded. `after`,
      * when given, is the work the change set off: the change is recorded once
-     * it has settled, so its step holds all of it.
+     * it has ended, finished or failed, so its step holds all of it, and
+     * until then an action or a move on its domains waits for it
+     * (`observedRecorded`). Work that failed is its owner's to report; the
+     * person's change is a step all the same.
      */
     observed({ definition, params, meta, outcome = null, after = null, person = false }) {
       if (restoringDepth > 0 || active === null) return Promise.resolve(null);
-      if (person) for (const token of openTokens) for (const id of withDerivedDomains(definition.touches)) token.meanwhile.add(id);
+      const touches = withDerivedDomains(definition.touches);
+      observedCount++;
+      for (const id of touches) lastObservedOn.set(id, observedCount);
+      if (person) for (const token of openTokens) for (const id of touches) token.meanwhile.add(id);
       const tracker = active;
       if (after !== null) {
-        const recorded = Promise.resolve(after).then(() => recordObservedNow(tracker, { definition, params, meta, outcome }));
+        const recorded = Promise.resolve(after).then(() => undefined, () => undefined).then(() => recordObservedNow(tracker, { definition, params, meta, outcome }));
         const done = recorded.then(() => undefined, () => undefined).then(() => { pendingObserved.delete(done); });
-        pendingObserved.add(done);
+        pendingObserved.set(done, touches);
         return recorded;
       }
       return recordObservedNow(tracker, { definition, params, meta, outcome });
@@ -1252,7 +1366,8 @@ export function createHistory({
         kept = await keptParams(params);
         paramsByWork.add(kept);
         const after = change.superseded ? await change.early : await capture(touches);
-        const reads = withNamedArrays(readsOf(definition.reads, shown, null), definition, params);
+        const before = readsOf(touches, shown, null);
+        const reads = withNamedArrays(readsOf(readsTaken(definition, params, before), shown, null), definition, params, before);
         return await recordAction(tracker, { definition, params, kept, meta, after, outcome, reads, startedAt, observed: true });
       } finally {
         paramsByWork.delete(kept);
@@ -1528,7 +1643,7 @@ export function createHistory({
    * of its own that replays none (`dispatcher.js`, required actions).
    * Returns the report (`ReplayEntry[]`).
    */
-  async function replaySteps(tracker, steps, { source, mapping = null, signal = null, onStep = null, made = new Map(), keptSteps = /** @type {(id: string) => boolean} */ (() => false), values = null, failures = null }) {
+  async function replaySteps(tracker, steps, { source, mapping = null, signal = null, onStep = null, made = new Map(), keptSteps = /** @type {(id: string) => boolean} */ (() => false), values = null, failures = null, foreign = null }) {
     requireExclusive('A replay');
     const report = [];
     // The names in use: the mapping given, and from each step that lands the arrays it made under other keys.
@@ -1562,6 +1677,12 @@ export function createHistory({
       if (step.status === 'unapplicable') {
         const reason = `It did not apply where it was recorded either: ${step.reason ?? 'no reason was kept'}`;
         say(step, 'unmatched', (await keepUnmatched(tracker, step, reason, replayOf)).id, reason);
+        continue;
+      }
+      // Recorded with an action this catalogue cannot replay as recorded (the file's stamps say it): shown, kept flagged.
+      const recorded = foreign?.(step) ?? (source === null ? null : foreignOf(source.tracker, step.id));
+      if (recorded !== null) {
+        say(step, 'unmatched', (await keepUnmatched(tracker, step, recorded, replayOf)).id, recorded);
         continue;
       }
       // A step of this history names its parameters' arrays (the pool holds them): an action takes them whole.
@@ -1630,9 +1751,11 @@ export function createHistory({
    *
    * @param {{steps: object[], from: object, name: string, mapping?: object|null}} plan - `from`: a `Link`
    */
-  async function replayIntoNewTracker({ steps, from, name, mapping = null, values = null }, { signal = null, onStep = null, meta = {} } = {}) {
+  async function replayIntoNewTracker({ steps, from, name, mapping = null, values = null, stamps = null }, { signal = null, onStep = null, meta = {} } = {}) {
     requireActive();
     throwIfAborted(signal);
+    // A plan read from a file says what wrote it: the steps it recorded with an action this catalogue cannot replay.
+    const foreign = stamps === null ? null : await foreignActions(stamps, catalog);
     const by = createBy({ origin: 'replay' });
     settleBeforeMove(active, byOf(meta));
     const rootValues = await capture(DOMAIN_IDS);
@@ -1646,7 +1769,7 @@ export function createHistory({
     // A replay records whatever the tracker's recording switch said; it never runs paused.
     tracker.paused = null;
     const report = await replaySteps(tracker, steps, {
-      source: { tracker: from.tracker.id, dataset: from.dataset }, mapping, signal, onStep, values,
+      source: { tracker: from.tracker.id, dataset: from.dataset }, mapping, signal, onStep, values, foreign,
     });
     tracker.start.report = report;
     if (!destroyed) notify('replayed', { tracker: tracker.id, report });
@@ -1677,6 +1800,34 @@ export function createHistory({
 
   // -------------------------------------------------------------------------
   // Load and import
+
+  /**
+   * Keep, for each tracker a file added, the steps it recorded with an action
+   * this catalogue cannot replay as recorded (`foreignSteps`), its own and
+   * those its Recently deleted holds (a restore applies them again). Returns
+   * how many there are of each sentence said of them, in the order first met.
+   *
+   * @param {object[]} added - the live trackers the file added
+   * @param {{app: {version: string}, actions: object[]|null}|null} stamps - what wrote the file
+   * @returns {Promise<Array<{reason: string, steps: number}>>}
+   */
+  async function markForeign(added, stamps) {
+    if (stamps === null) return [];
+    const foreign = await foreignActions(stamps, catalog);
+    const counts = new Map();
+    for (const tracker of added) {
+      const marked = new Map();
+      const journaled = tracker.journal.flatMap(entry => (entry.purged ? [] : [...entry.before.steps, ...entry.after.steps]));
+      for (const step of [...tracker.steps.values(), ...journaled]) {
+        const reason = foreign(step);
+        if (reason === null || marked.has(step.id)) continue;
+        marked.set(step.id, reason);
+        if (tracker.steps.has(step.id)) counts.set(reason, (counts.get(reason) ?? 0) + 1);
+      }
+      if (marked.size > 0) foreignSteps.set(tracker.id, marked);
+    }
+    return [...counts].map(([reason, steps]) => ({ reason, steps }));
+  }
 
   /** The values of `stepId` in a saved tracker record (steps by id), read from its root. */
   function valuesAtRecord(record, stepId) {
@@ -1873,7 +2024,7 @@ export function createHistory({
     return tracker;
   }
 
-  /** Re-issue tracker ids taken here, and every reference to them in the file (H2 note b). */
+  /** Re-issue the file's tracker ids that this history already uses, and every reference to them in the file. */
   function reissue(records) {
     // A new id is free of the history's trackers and of every tracker of the file, and of those issued now.
     const remap = new Map();
@@ -2085,7 +2236,7 @@ export function createHistory({
     get restoreEntry() { return deleteRestore.restoreEntry; },
     catalog, dataset, dispatcher, domains, now, openSaved, parts, person, pool, trackers,
     appendRecord, beginTracker, byOf, carryTurn, exclusive, journaled, jumpNow, liveTrackers, notify, removeTracker,
-    canonicalValue, notifyEdit, off, pausedDraftAt, prune, putBack, replayAsBranch, replaySteps, replayableParams, withParams,
+    canonicalIds, canonicalValue, foreignOf, notifyEdit, off, pausedDraftAt, prune, putBack, replayAsBranch, replaySteps, replayableParams, withParams,
     requireExclusive, requireStarted, restoreTo, sameCanonical, settleBeforeMove, show, startTracker,
     trackerNamed, trackerOf, use, useTrackerNow, withoutOff,
   };
@@ -2190,15 +2341,6 @@ export function createHistory({
         return squashPaused(active, byOf(meta))?.id ?? null;
       });
     },
-    /** Put a paused draft back after a reopen (the autosave's), without a step: resuming squashes it. */
-    restorePausedDraft(values) {
-      return exclusive(async () => {
-        const tracker = requireActive();
-        if (tracker.paused === null) throw new Error('A paused draft goes back only into a paused tracker');
-        await restoreTo({ ...headValues, ...values });
-        notePaused(tracker);
-      });
-    },
     /** Pause or resume the recording of `tracker` (the one in use by default). */
     setRecording(on, options = {}) {
       return exclusive(() => setRecordingNow(on, options));
@@ -2226,8 +2368,6 @@ export function createHistory({
     undoTurn(turnId, options = {}) {
       return exclusive(() => undoTurnNow(turnId, options), { signal: options.signal ?? null });
     },
-    /** What undoing a turn would do (the panel's two-choice dialog). */
-    turnUndoPlan: turnId => turnUndoPlan(requireActive(), turnId),
     /** Delete a step (journaled; only its dependants applied again). */
     deleteStep(stepId, { signal = null, meta = {} } = {}) {
       return exclusive(() => deleteStepNow(requireActive(), stepId, { signal, meta }), { signal });
@@ -2259,8 +2399,12 @@ export function createHistory({
       }
       return exclusive(() => replayIntoNewTracker(plan, { signal, onStep, meta }), heavy === undefined ? { signal } : { signal, heavy });
     },
-    /** What differs between two steps, domain by domain; the steps may be of two trackers. */
-    async diff(a, b) {
+    /**
+     * What differs between two steps, domain by domain; the steps may be of two trackers. `withheld`: said for an
+     * agent while the dataset is set to names and summaries only, each owner's lines without a number the data
+     * guard withholds (the expression values' median target).
+     */
+    async diff(a, b, { withheld = false } = {}) {
       const ta = typeof a === 'string' ? requireActive() : trackerNamed(a.tracker ?? requireActive().id);
       const tb = typeof b === 'string' ? requireActive() : trackerNamed(b.tracker ?? requireActive().id);
       const sa = typeof a === 'string' ? a : a.step;
@@ -2271,7 +2415,7 @@ export function createHistory({
       const vb = valuesAt(tb, sb);
       const out = [];
       const viewsAtB = vb.views === undefined ? null : pool.shape(vb.views);
-      const context = { liveHidden: viewsAtB?.liveHidden === true, viewLabels: viewLabelsInValue(viewsAtB) };
+      const context = { liveHidden: viewsAtB?.liveHidden === true, viewLabels: viewLabelsInValue(viewsAtB), withheld };
       for (const id of DOMAIN_IDS) {
         if (va[id] === vb[id]) continue;
         const owner = domains.owner(id);
@@ -2370,31 +2514,47 @@ export function createHistory({
     },
     /** The last step of the branch named `ref` (name or id) of the tracker in use. */
     tipNamed: ref => branchNamed(requireActive(), ref).tip,
-    /** The branch of the tracker in use a step is on. */
-    branchOf: stepId => branchOf(requireActive(), stepOf(requireActive(), stepId).branch),
     shownHashes: () => ({ ...shown }),
-    headHashes: () => ({ ...headValues }),
-    /** Stale steps on the path to the head (`provenance.js`). */
-    stale(trackerRef = null) {
-      const tracker = trackerRef === null ? requireActive() : trackerNamed(trackerRef);
+    /**
+     * Stale steps on the path to the head (`provenance.js`); `withheld`: for an agent while the dataset is set to
+     * names and summaries only, each step and cause as the data guard lets it out (`describe.js` `trackerAsSent`).
+     */
+    stale(trackerRef = null, { withheld = false } = {}) {
+      const live = trackerRef === null ? requireActive() : trackerNamed(trackerRef);
+      const tracker = withheld ? trackerAsSent(live, catalog) : live;
       return staleOnPath(tracker, tracker.headId, staleness);
     },
-    /** The steps that match (`search.js`). */
-    search(criteria, trackerRef = null) {
-      const tracker = trackerRef === null ? requireActive() : trackerNamed(trackerRef);
-      const stale = new Set(staleOnPath(tracker, tracker.headId, staleness).map(entry => entry.step.id));
-      return searchSteps(tracker, criteria, { catalog, isStale: id => stale.has(id) });
+    /**
+     * The steps of a tracker stale at a step of it, as a session file records
+     * them (`provenance.js` `staleSteps`): what a writer says of the history it
+     * writes, at the head the file shows (a share may show another head of a
+     * tracker than this history does).
+     *
+     * @param {string} trackerId
+     * @param {string} headId
+     */
+    staleAt(trackerId, headId) {
+      const tracker = trackers.get(trackerId);
+      if (tracker === undefined) throw new RangeError(`There is no tracker "${trackerId}"`);
+      return staleSteps(tracker, headId, staleness);
+    },
+    /**
+     * The steps that match (`search.js`); `withheld`: for an agent while the dataset is set to names and summaries
+     * only, matched and answered as the data guard lets each step out (`describe.js` `trackerAsSent`).
+     */
+    search(criteria, trackerRef = null, { withheld = false } = {}) {
+      const live = trackerRef === null ? requireActive() : trackerNamed(trackerRef);
+      const stale = new Set(staleOnPath(live, live.headId, staleness).map(entry => entry.step.id));
+      return searchSteps(withheld ? trackerAsSent(live, catalog) : live, criteria, { catalog, isStale: id => stale.has(id) });
     },
     /** The pending "Branch here", or null. */
     pending: () => (pending === null ? null : { ...pending }),
-    /** What is running now that a move waits for (the panel's "Waiting for …"). */
-    waitingFor: () => dispatcher.running?.() ?? [],
     async idle() {
       const quiet = tails => tails[0] === exclusiveTail && tails[1] === observedTail && pendingObserved.size === 0;
       for (;;) {
         const tails = [exclusiveTail, observedTail];
         await dispatcher.idle();
-        await Promise.all([...tails, ...pendingObserved]);
+        await Promise.all([...tails, ...pendingObserved.keys()]);
         if (quiet(tails)) {
           await dispatcher.idle();
           if (quiet(tails)) return;
@@ -2484,6 +2644,7 @@ export function createHistory({
           // way, one waiting to land) ends with it, or its result would land as a step of this one.
           dispatcher.closePlanned('The history this was started in was replaced.');
           trackers.clear();
+          foreignSteps.clear();
           for (const tracker of read.live) trackers.set(tracker.id, tracker);
           usedOrder = [];
           showLoaded(read);
@@ -2499,13 +2660,18 @@ export function createHistory({
      * says it was loaded (`start.kind 'import'` with the file; a replay keeps
      * its own start), gets a new id when its id is taken (every reference to
      * it remapped) and "(shared)" when its name is; the file's active
-     * tracker is shown.
+     * tracker is shown. `stamps` (the file's `app` and `actions`) say which
+     * of its steps were recorded with an action this catalogue cannot replay
+     * as recorded (`foreignActions`): they are shown and restore their
+     * values, a replay and a delete's re-apply flag them, and `foreign`
+     * counts them by what is said of them.
      */
-    importTrackers(saved, { file, values = new Map(), rest = null, signal = null, heavy = null }) {
+    importTrackers(saved, { file, values = new Map(), rest = null, signal = null, heavy = null, stamps = null }) {
       if (typeof file !== 'string' || file.length === 0) throw new TypeError('An import names its file');
       return exclusive(async () => {
         let added;
         let unrestored;
+        let foreign = [];
         const loads = new Map();
         try {
           const { records: remapped, rest: reissuedRest } = reissue(saved.trackers);
@@ -2537,11 +2703,12 @@ export function createHistory({
           const shownTracker = showLoaded(read);
           added = [...read.live, ...(read.live.includes(shownTracker) ? [] : [shownTracker])]
             .map(tracker => ({ id: tracker.id, name: tracker.name, journal: loads.get(tracker.id) ?? null }));
+          foreign = await markForeign(read.live, stamps);
         } finally {
           prune();
         }
         notify('loaded', { added: added.map(each => each.id), unrestored: unrestored.length });
-        return { trackers: added, tracker: { id: active.id, name: active.name }, head: active.headId, unrestored };
+        return { trackers: added, tracker: { id: active.id, name: active.name }, head: active.headId, unrestored, foreign };
       }, { signal, heavy });
     },
     destroy() {
@@ -2597,7 +2764,7 @@ export function createHistory({
  * could not put back: what is shown there is what was shown before.
  * @param {string[]} ids - domain ids
  */
-export function unrestoredLabel(ids) {
+function unrestoredLabel(ids) {
   return `Not restored from the saved state: ${ids.map(domainName).join(', ')} (kept as shown)`;
 }
 

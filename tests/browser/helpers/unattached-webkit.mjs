@@ -15,7 +15,7 @@
  * The page posts its result as the body of a request to `reportUrl` (a
  * no-cors `fetch` is enough: the body arrives, the answer is not read).
  */
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -23,11 +23,13 @@ import path from 'node:path';
 
 import { webkit } from '@playwright/test';
 
+import { runChild } from '../../helpers/sync-child.mjs';
+
 /** Stop the browser and every process it started (the launcher script's MiniBrowser among them). */
 function stop(child) {
   if (child.exitCode !== null || child.signalCode !== null) return;
   if (process.platform === 'win32') {
-    spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F']);
+    runChild('taskkill', ['/pid', String(child.pid), '/T', '/F']);
     return;
   }
   try {

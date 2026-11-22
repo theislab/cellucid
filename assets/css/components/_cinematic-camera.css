@@ -200,7 +200,7 @@
   pointer-events: auto;
 }
 
-.cinematic-transport-bar.sidebar-hidden {
+:root[data-sidebar="hidden"] .cinematic-transport-bar {
   left: var(--space-8);
 }
 
@@ -211,7 +211,7 @@
   transition: transform var(--duration-normal) var(--easing-smooth);
 }
 
-body:has(.cinematic-transport-bar.visible) #view-title-layer {
+:root[data-camera-transport="shown"] #view-title-layer {
   transform: translateY(var(--space-14));
 }
 
@@ -402,7 +402,7 @@ body:has(.cinematic-transport-bar.visible) #view-title-layer {
   transition: none;
 }
 
-body:has(#sidebar.hidden) .cinematic-caption {
+:root[data-sidebar="hidden"] .cinematic-caption {
   left: var(--space-8);
 }
 

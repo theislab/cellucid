@@ -1,11 +1,15 @@
 /**
  * A decode worker: decodes the chunks `decode-pool.js` sends it.
  *
- * A message is `{id, kind, description, input}`; the reply is `{id, output}`
- * (the decoded bytes, transferred) or `{id, error}` (the error as data). A
+ * A message is `{id, kind, description, input}`; the reply is `{id, output,
+ * ms}` (the decoded bytes, transferred) or `{id, error}` (the error as data). A
  * message of small chunks is `{id, items: [{kind, description, start, end}],
  * input}`, each item's bytes `input[start, end)`; the reply is `{id, results}`,
- * one `{output}` or `{error}` per item, every output transferred.
+ * one `{output, ms}` or `{error}` per item, every output transferred. `ms` is
+ * the time this worker spent decoding the chunk: from its decode's start to
+ * its end, a span shared with other chunks decoding at once divided among
+ * them (`DecodeTimes`), never the wait before it began (`decode-pool.js`
+ * `noteDecoded`: how fast one chunk decodes here).
  *
  * - `'zarr'`: `description` is `{codecs, sizes}`, the bytes-to-bytes codecs
  *   of a Zarr chunk in decode order and the size each must produce
@@ -85,6 +89,45 @@ async function decodeChosen(task, choices, check, dropped) {
   return expected;
 }
 
+/**
+ * This worker's time, given to the chunks decoding in it: each span between
+ * one decode starting or ending and the next is shared equally among the
+ * decodes under way in it (a decoder that awaits, the platform's stream,
+ * lets another begin), so their times add up to the time it was decoding.
+ */
+class DecodeTimes {
+  constructor() {
+    /** @type {Set<{ms: number}>} */
+    this.running = new Set();
+    this.since = 0;
+  }
+
+  /** Give the span since the last start or end to the decodes under way. */
+  _share() {
+    const now = performance.now();
+    const each = this.running.size === 0 ? 0 : (now - this.since) / this.running.size;
+    for (const own of this.running) own.ms += each;
+    this.since = now;
+  }
+
+  /** Decode with `work`, answering its value and this worker's time for it (its share up to its end). */
+  async timed(work) {
+    const own = { ms: 0 };
+    this._share();
+    this.running.add(own);
+    let value;
+    try {
+      value = await work();
+    } finally {
+      this._share();
+      this.running.delete(own);
+    }
+    return { value, ms: own.ms };
+  }
+}
+
+const times = new DecodeTimes();
+
 /** Contexts of work tasks, by key. */
 const contexts = new Map();
 
@@ -133,11 +176,11 @@ self.addEventListener('message', async event => {
     const transfer = [];
     const results = await Promise.all(task.items.map(async (item, index) => {
       try {
-        const output = await decodeChosen({ ...item, input: task.input.subarray(item.start, item.end) }, choices, task.check === true && index === 0, dropped);
+        const { value: output, ms } = await times.timed(() => decodeChosen({ ...item, input: task.input.subarray(item.start, item.end) }, choices, task.check === true && index === 0, dropped));
         // A view of the shared input cannot go back alone: it is copied out.
         const own = output.buffer === task.input.buffer ? output.slice() : output;
         transfer.push(own.buffer);
-        return { output: own };
+        return { output: own, ms };
       } catch (error) {
         return { error: toWire(error) };
       }
@@ -146,10 +189,10 @@ self.addEventListener('message', async event => {
     return;
   }
   try {
-    const output = await decodeChosen(task, choices, task.check === true, dropped);
+    const { value: output, ms } = await times.timed(() => decodeChosen(task, choices, task.check === true, dropped));
     // A view of a buffer this worker owns (it was made here, or is the input
     // the reader transferred): the whole buffer goes back with it.
-    self.postMessage({ id: task.id, output, dropped: [...dropped] }, [output.buffer]);
+    self.postMessage({ id: task.id, output, ms, dropped: [...dropped] }, [output.buffer]);
   } catch (error) {
     self.postMessage({ id: task.id, error: toWire(error) });
   }

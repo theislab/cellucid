@@ -29,7 +29,7 @@
 
 import { clamp } from '../../../../utils/number-utils.js';
 import { createMulberry32 } from '../../../../utils/random-utils.js';
-import { requirePositionArray } from '../../../../../rendering/position-layout.js';
+import { requirePositionArray } from '../../../../../data/position-layout.js';
 import { figureSourceRect, projectIntoSource } from './plot-fit.js';
 import {
   MIN_VISIBLE_ALPHA_BYTE,

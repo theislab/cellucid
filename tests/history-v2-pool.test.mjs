@@ -10,11 +10,12 @@ import assert from 'node:assert/strict';
 
 import { makePage, NONE } from './history-fake-page.mjs';
 import { defineAction } from '../assets/js/app/actions/catalog.js';
-import { referencedHashes } from '../assets/js/app/history/tree.js';
+import { referencedHashes, valuesAt } from '../assets/js/app/history/tree.js';
 import { createValuePool } from '../assets/js/app/history/value-pool.js';
 
 function loose(history) {
-  const referenced = new Set([...Object.values(history.shownHashes()), ...Object.values(history.headHashes())]);
+  const head = history.active === null ? {} : valuesAt(history.active, history.active.headId);
+  const referenced = new Set([...Object.values(history.shownHashes()), ...Object.values(head)]);
   for (const tracker of history.allTrackers()) referencedHashes(tracker, referenced);
   return history.pool.hashes().filter(hash => !referenced.has(hash));
 }

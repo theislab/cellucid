@@ -29,7 +29,7 @@
 import { DEFAULT_SUBSAMPLE_SEED, SUBSAMPLE_SPEC_VERSION, priorityOrder } from '../../subsample.js';
 import { byFeature, majorInOrder } from './entries.js';
 import { prefixLevels } from '../priority-layout.js';
-import { allocateTypedArray } from '../../sparse-column-index.js';
+import { allocateTypedArray } from '../../../utils/large-arrays.js';
 
 /** The seed of a transcoded store's priority order: the specification's default. */
 const TRANSCODED_PRIORITY_SEED = DEFAULT_SUBSAMPLE_SEED;

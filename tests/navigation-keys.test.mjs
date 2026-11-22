@@ -21,14 +21,12 @@ test('a key held through a frame is credited the whole frame', () => {
   assert.equal(keys.share(W, 116, 132), 1);
   keys.endFrame(132);
   assert.equal(keys.share(W, 132, 148), 1, 'and every frame after while held');
-  assert.equal(keys.isDown(W), true);
 });
 
 test('a tap between two frames still moves the camera, for its own length', () => {
   const keys = createHeldKeys();
   keys.press('KeyW', 1100);
   keys.release('KeyW', 1160);
-  assert.equal(keys.isDown(W), false);
   assert.equal(keys.isMovementDown(), true, 'the next frame must run to apply it');
   assert.equal(keys.share(W, 1000, 2000), 0.06);
   keys.endFrame(2000);
