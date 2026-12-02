@@ -69,6 +69,7 @@ import { renderSvgLegend } from '../components/legend-builder.js';
 import { renderSvgOrientationIndicator } from '../components/orientation-indicator.js';
 import { renderSvgCentroidOverlay } from '../components/centroid-overlay.js';
 import { vectorFieldSvgOf } from '../components/vector-field-figure.js';
+import { pagaSvgOf } from '../components/paga-figure.js';
 import {
   buildReferenceGridModel,
   renderSvgReferenceGrid,
@@ -641,6 +642,11 @@ export async function renderFigureToSvgBlob({ payload, signal = null }) {
       // Its key is the legend's rows; only a figure without a legend draws it in the plot.
       inPlotKey: !layout.vectorKeyInLegend,
     }));
+    // The PAGA graph the view draws, as the screen draws it, over the field and under the centroids.
+    parts.push(pagaSvgOf({
+      data, renderState, plotRect, crop, background, backgroundColor, ink, fontFamily,
+      fontSizePx: baseFontSize, inPlotKey: !layout.pagaKeyInLegend,
+    }));
 
     const centroidSvg = renderSvgCentroidOverlay({
       positions: centroidPositions,
@@ -877,6 +883,11 @@ export async function renderFigureToSvgBlob({ payload, signal = null }) {
         data, dimension: dim, renderState, plotRect, crop, ink, fontFamily,
         fontSizePx: baseFontSize, haloColor: background === 'transparent' ? ink.halo : backgroundColor,
         inPlotKey: !grid.panes[idx].vectorKeyInLegend,
+      }));
+      // The PAGA graph the panel draws, as the screen draws it.
+      parts.push(pagaSvgOf({
+        data, renderState, plotRect, crop, background, backgroundColor, ink, fontFamily,
+        fontSizePx: baseFontSize, inPlotKey: !grid.panes[idx].pagaKeyInLegend,
       }));
 
       const centroidSvg = renderSvgCentroidOverlay({

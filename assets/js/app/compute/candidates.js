@@ -15,19 +15,25 @@
  * - **labeling**: the categorical obs fields of the file and of
  *   computations (a person's own field is no data to compute from);
  *   automatic, the sample field by its name where the option says so.
+ * - **pseudotime**: the continuous obs fields of the file and of
+ *   computations; automatic, the newest computed one named like a
+ *   pseudotime, else the stored one named best like one (never one made
+ *   first: a pseudotime needs a root).
  * - **genes**: the true/false var columns of a gene axis, stored and
  *   computed; automatic, the newest computed gene selection, else the data
  *   mapping's highly variable genes on that axis.
  * - **result**: the results of a method holding what a run reads;
- *   automatic, the newest of them, else the file's own set of its keys.
+ *   automatic, the newest of them, else the file's own set of its keys,
+ *   each in its group and of its structure's shape.
  *
  * @module app/compute/candidates
  */
 
 import { latentCandidateReason, obsmWidth } from '../../data/data-mapping-candidates.js';
-import { matrixRef, presentedRef, slotOnGeneAxis, varAxisOf } from '../../data/anndata/element-slots.js';
-import { countsMatrix, latentRepresentation, sampleField } from '../utils/field-roles.js';
+import { ELEMENT_SLOTS, matrixRef, presentedRef, slotOnGeneAxis, varAxisOf } from '../../data/anndata/element-slots.js';
+import { clusterField, countsMatrix, firstColoringCandidates, latentRepresentation, pseudotimeFields, sampleField } from '../utils/field-roles.js';
 import { indexOf } from './computed-value.js';
+import { STRUCTURES } from './structures.js';
 import { keysAt, outputsOf } from './methods/define-method.js';
 import { methodOf } from './methods/index.js';
 
@@ -156,30 +162,82 @@ export function geneNamesColumn(state, at) {
  * The categorical obs fields a computation can group the cells by: the
  * file's and the computations', each by the key the dataset gives it, with
  * its categories where they are known. A person's own field is left out:
- * a computation reads the dataset and its results.
+ * a computation reads the dataset and its results; so is a categorical
+ * column of an `obsm` data frame, since a computation groups the cells by
+ * a column of `obs` (`resolve.js` `labelingNamed`).
  *
  * @param {any} state - The page's state (`obsData`)
  * @returns {Array<{key: string, field: Object, categories: number|null}>}
  */
 export function labelingCandidates(state) {
   return (state.obsData?.fields ?? [])
-    .filter(field => field?.kind === 'category' && field._isUserDefined !== true)
+    .filter(field => field?.kind === 'category' && field._isUserDefined !== true && (field.obsm ?? null) === null)
     .map(field => ({ key: field._originalKey ?? field.key, field, categories: Array.isArray(field.categories) ? field.categories.length : field.categoryCount ?? null }));
 }
 
 /**
- * The labeling an option reads when it is told none: the sample field by
- * its name where the option is `automatic: 'sample'` (`field-roles.js`
- * `sampleField`), else none (every cell together).
+ * The labeling an option reads when it is told none, by the option's
+ * `automatic`: the sample field by its name (`'sample'`, `field-roles.js`
+ * `sampleField`); a clustering by its name, else the first categorical
+ * field in the ranked order (`'cluster'`, `clusterField`,
+ * `firstColoringCandidates`), else the first in the file's order; none
+ * (`'none'`, every cell together). Null when it finds none.
  *
  * @param {any} state
- * @param {'sample'|'none'} automatic - The option's
+ * @param {'sample'|'cluster'|'none'} automatic - The option's
  * @returns {string|null}
  */
 export function automaticLabelingKey(state, automatic) {
-  if (automatic !== 'sample') return null;
-  const ranked = sampleField(labelingCandidates(state).map(({ key }) => ({ key })));
-  return ranked === '' ? null : ranked;
+  if (automatic === 'none') return null;
+  const fields = labelingCandidates(state).map(({ key, categories }) => ({ key, categoryCount: categories }));
+  if (automatic === 'sample') return sampleField(fields) || null;
+  // Any categorical field before none: with none at all, a method that reads one makes clusters.
+  return clusterField(fields) || firstColoringCandidates(fields)[0]?.key || fields[0]?.key || null;
+}
+
+/**
+ * The numeric fields of the cells a pseudotime may be read from: every
+ * continuous obs field of the file and of computations (a person's own is
+ * no data to compute from), a column of an `obsm` element among them
+ * (`X_diffmap[1]`), in the dataset's order, each with the result that
+ * computed it (its element's, for an obsm column; null for a stored one)
+ * and the obsm element it is a column of (null for a column of `obs`).
+ *
+ * @param {any} state - The page's state (`obsData`)
+ * @param {import('./computed-value.js').ComputedValue} value - The `computed` value
+ * @returns {Array<{key: string, result: string|null, obsm: string|null}>}
+ */
+export function pseudotimeCandidates(state, value) {
+  const { byKey } = indexOf(value);
+  return (state.obsData?.fields ?? [])
+    .filter(field => field?.kind === 'continuous' && field._isUserDefined !== true)
+    .map(field => {
+      const key = field._originalKey ?? field.key;
+      const obsm = field.obsm?.key ?? null;
+      return { key, result: byKey.get(obsm === null ? `obs/${key}` : `obsm/${obsm}`)?.result.id ?? null, obsm };
+    });
+}
+
+/**
+ * The pseudotime a method reads when it is told none: of the columns of
+ * `obs` named like a pseudotime (`field-roles.js` `pseudotimeFields`), the
+ * one the newest computation made (what the person just computed is what
+ * they meant), else the best named of the file's; null when no field is
+ * named so. An obsm column (`X_diffmap[1]`) is read when named, never
+ * taken by itself, as a pseudotime is an `obs` column. A pseudotime is
+ * never made first: it needs a root.
+ *
+ * @param {any} state
+ * @param {import('./computed-value.js').ComputedValue} value - The `computed` value
+ * @returns {string|null}
+ */
+export function automaticPseudotimeKey(state, value) {
+  const candidates = pseudotimeCandidates(state, value).filter(candidate => candidate.obsm === null);
+  for (const result of [...value.results].reverse()) {
+    const [made] = pseudotimeFields(candidates.filter(candidate => candidate.result === result.id));
+    if (made !== undefined) return made;
+  }
+  return pseudotimeFields(candidates.filter(candidate => candidate.result === null))[0] ?? null;
 }
 
 /**
@@ -294,32 +352,69 @@ export function resultCandidates(value, input, params) {
 }
 
 /**
- * The file's own set of the keys a `result` input reads: every element
- * read under the method's usual keys, all at one number (`total_counts`,
- * or `total_counts_2` and the rest at 2), among the obs fields the file
- * stores (not a computed one, not a person's own); null when the file holds
- * no such set.
+ * What a run reads of the file it is planned on to find a result the file
+ * stores: the keys each group holds, the dataset's own or a modality's
+ * (`adapter.storedKeys`), whether an element it stores is the shape a
+ * structure is (`adapter.storedElementFits`), each of the store as stored,
+ * without a computed element, and the file's modalities (null: one feature
+ * space).
  *
- * @param {any} state - The page's state (`obsData`)
- * @param {import('./computed-value.js').ComputedValue} value - The `computed` value
- * @param {{of: string, reads: Function}} input
- * @param {Object} params - The reading method's params (its `key_added` is passed on)
- * @returns {Record<string, {slot: 'obs', key: string, modality: null}>|null}
+ * @typedef {{
+ *   keys: (slot: string, modality: string|null) => Promise<ReadonlyArray<string>>,
+ *   fits: (ref: {slot: string, key: string, modality: string|null}, structure: Object) => Promise<{fits: boolean, why: string|null}>,
+ *   modalities: ReadonlyArray<string>|null
+ * }} StoredFile
  */
-export function storedResultKeys(state, value, input, params) {
-  const of = methodOf(input.of);
+
+/**
+ * The file's own set of the keys a `result` input reads: every element
+ * read under the method's usual keys, all at one number (`total_counts`, or
+ * `total_counts_2` and the rest at 2; `X_diffmap` with `diffmap_evals`),
+ * each in the group its output is written in (`obs`, `obsm`, `uns` and the
+ * rest) and of the shape its structure is (a diffusion map of two
+ * components at least, a data frame of fates, a graph of groups drawn by
+ * its column's categories: `adapter.storedElementFits`); null when the file
+ * holds no such set. A set stored in part (a diffusion map without its
+ * eigenvalues) is none: the run makes its own.
+ *
+ * A set is the dataset's own, or one modality's whole, as scanpy writes a
+ * result computed on a modality (`sc.tl.diffmap(mdata['rna'])`: its
+ * `X_diffmap` and `diffmap_evals` in `mod['rna']`): the dataset's groups
+ * are looked in first, then each modality's in the file's order. Each key
+ * is the element as the page names it (`presentedRef`: `obsm['rna:X_diffmap']`,
+ * a modality's `uns['diffmap_evals']`), with the modality the set is of.
+ *
+ * @param {StoredFile} file
+ * @param {ReturnType<typeof methodOf>} of - The method the input reads (`methodOf(input.of)`)
+ * @param {{reads: Function}} input
+ * @param {Object} params - The reading method's params (its `key_added` is passed on)
+ * @returns {Promise<{keys: Record<string, {slot: string, key: string, modality: string|null}>, modality: string|null}|null>}
+ */
+export async function storedResultKeys(file, of, input, params) {
   const { required, optional } = input.reads(params);
-  const computedKeys = indexOf(value).byKey;
-  const stored = new Set((state.obsData?.fields ?? [])
-    .filter(field => field !== null && field._isUserDefined !== true && !computedKeys.has(`obs/${field._originalKey ?? field.key}`))
-    .map(field => field._originalKey ?? field.key));
+  const roles = [...required, ...optional];
+  const declared = new Map(of.superset.map(output => [output.role, output]));
+  const slotOf = role => declared.get(role).slot;
+  const slots = [...new Set(roles.map(slotOf))];
   const defaults = { ...of.options.defaults(), ...Object.fromEntries(Object.entries(params).filter(([key]) => key === 'key_added')) };
-  for (let number = 1; ; number++) {
-    const { superset } = keysAt(of, { params: defaults, number });
-    const at = role => superset[role];
-    if ([...required, ...optional].every(role => at(role) === undefined || !stored.has(at(role)))) return null;
-    if (required.every(role => stored.has(at(role)))) {
-      return Object.fromEntries([...required, ...optional].filter(role => stored.has(at(role))).map(role => [role, { slot: /** @type {'obs'} */ ('obs'), key: at(role), modality: null }]));
+  // A modality holds a set only where each of its groups is one a modality has of its own.
+  const owners = [null, ...(slots.every(slot => ELEMENT_SLOTS[slot].modality) ? file.modalities ?? [] : [])];
+  for (const modality of owners) {
+    /** @type {Map<string, Set<string>>} */
+    const stored = new Map();
+    await Promise.all(slots.map(async slot => { stored.set(slot, new Set(await file.keys(slot, modality))); }));
+    for (let number = 1; ; number++) {
+      const { superset } = keysAt(of, { params: defaults, number });
+      const present = roles.filter(role => stored.get(slotOf(role)).has(superset[role]));
+      if (present.length === 0) break;
+      if (!required.every(role => present.includes(role))) continue;
+      const fit = await Promise.all(present.map(async role => {
+        const ref = { slot: slotOf(role), key: superset[role], modality };
+        return (await file.fits(ref, STRUCTURES[declared.get(role).structure])).fits ? [role, presentedRef(ref)] : null;
+      }));
+      const keys = Object.fromEntries(/** @type {Array<[string, {slot: string, key: string, modality: string|null}]>} */ (fit.filter(entry => entry !== null)));
+      if (required.every(role => Object.hasOwn(keys, role))) return { keys, modality };
     }
   }
+  return null;
 }

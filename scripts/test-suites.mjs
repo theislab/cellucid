@@ -131,6 +131,7 @@ export const CORE_CONTRACT_TESTS = Object.freeze([
       'picking-spatial-query', 'ambient-frame-pacing-contract', 'read-cell-layer', 'unplaced-cells',
       'snapshot-buffer-transaction', 'renderer-exact-contract', 'full-detail-frame-cost',
       'camera-navigation-contract', 'point-sprite-contract', 'camera-default-pose-contract',
+      'paga-plan-contract', 'paga-overlay-contract',
     ],
   },
   {
@@ -190,7 +191,7 @@ export const BROWSER_SMOKE = Object.freeze({
     // filter
     'filter-legend-sync', 'outlier-filtering',
     // select
-    'actions-highlights-views',
+    'actions-highlights-views', 'compute-cell-pick',
     // analyze
     'analysis-de-options', 'analysis-dotplot',
     // undo

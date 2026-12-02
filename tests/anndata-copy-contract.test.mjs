@@ -46,7 +46,7 @@ import { byteUnshuffle } from '../assets/js/formats/io/shuffle.js';
 import { parseJson } from '../assets/js/formats/zarr/json.js';
 import { memoryStore, openZarr, zipStore } from '../assets/js/formats/zarr/index.js';
 import { openDatasetStore } from '../assets/js/data/anndata/open.js';
-import { frameRows } from '../assets/js/data/anndata/views/modalities.js';
+import { frameRows } from '../assets/js/data/anndata/elements.js';
 import { ZarrV2StoreWriter, byteShuffle, v2Codecs, zarrZipSink } from '../assets/js/formats/zarr/writer.js';
 import { jsonBytes, recordDtype } from '../assets/js/formats/zarr/format-v2.js';
 import { CELL_CHUNK, GENE_ENTRY_CHUNK, WHOLE_CHUNK, chunkShapeOf, codecsOf, roleOf } from '../assets/js/data/anndata/write/layout.js';

@@ -24,6 +24,8 @@
  * | `toy-keeps-answer` | a plan that reads a call's answer after its next call: wrong everywhere, which the comparison must show |
  * | `toy-two-calls` | calls in a row that each write all of the state and all of the output from one unit, the second of two: on two members, the pieces the second member makes of two calls are under way at once |
  * | `toy-units` | many units a call, each writing elements of state far apart: a member gathers more ranges than its list holds and sends them on before its call is through; its units and declarations make nothing, so a member's allocations a unit are the engine's |
+ * | `toy-rows-out` | an output stream: rows a block's units write, held or spilled, a float kept in state per row and summed by a call that writes no block, an integer partial on block calls, a run of no row |
+ * | `toy-rows-in` | a stream of rows read in three traversals, in place where an earlier step holds it or filled where it spilled: column units, each summing its columns over the rows in their order |
  *
  * `toy-lends`, `toy-fold-lends`, `toy-peers-first` and `toy-made` move the clock of the
  * thread they run in by a step's time (`advanceClock`), so they are run on
@@ -38,7 +40,8 @@
 import { exampleCounts, firstAtOrAfter, streamOfMatrix } from '../../assets/js/numerics/pass/blocks.js';
 import { CELL_GRAIN } from '../../assets/js/numerics/pass/grain.js';
 import { geneUnitEnd, geneUnitFirst, geneUnitsOf } from '../../assets/js/numerics/pass/stream.js';
-import { AGAIN, defineProgram } from '../../assets/js/numerics/program.js';
+import { AGAIN, defineProgram, outputCutOf, outputRows } from '../../assets/js/numerics/program.js';
+import { rowsInput } from '../../assets/js/numerics/engine/handoff.js';
 import { fmix32, key3 } from '../../assets/js/numerics/rng.js';
 
 /** The first element of unit `u`: blocks of `S.block`, the last one shorter. */
@@ -1254,6 +1257,153 @@ export const TOY_TRAVERSALS = defineProgram({
   work: () => [],
 });
 
+/** Elements of `x` a unit of `toy-rows-in` sums a column range of: a few units a call on a small example. */
+const ROWS_IN_COLUMNS = 3;
+
+/**
+ * An output stream: row `r` of `D` (`rows` rows of `x`'s length) made from
+ * `x` alone, one unit a row of a block, its sum kept in state as a float
+ * (never merged across blocks: summed in row order by a call that writes
+ * no block), and the elements it made counted as an integer partial.
+ */
+export const TOY_ROWS_OUT = defineProgram({
+  id: 'toy-rows-out',
+  wasm: false,
+  streams: { D: { output: { rows: params => params.rows, row: (params, lengths) => lengths.x, type: 'f32' } } },
+  shape: (params, lengths, { D }) => ({ n: lengths.x, rows: D.rows, blocks: D.blocks, blockRows: D.blockRows }),
+  buffers: S => ({
+    x: { type: 'f32', length: S.n, role: 'input' },
+    head: { type: 'i32', length: 4, role: 'stream', stream: 'D' },
+    values: { type: 'f32', length: S.blockRows * S.n, role: 'stream', stream: 'D' },
+    rowSum: { type: 'f64', length: S.rows, role: 'state' },
+    total: { type: 'f64', length: 1, role: 'output' },
+  }),
+  phases: {
+    rows: {
+      stream: 'D',
+      units: S => S.blockRows,
+      scratch: [],
+      sends: (S, bytes) => bytes.values + S.blockRows * Float64Array.BYTES_PER_ELEMENT,
+      partial: 1,
+      writes(S, a, u, P, into) {
+        const r = (a[0] * S.blockRows) + u;
+        if (r >= S.rows) return;
+        into.write('values', u * S.n, (u + 1) * S.n);
+        into.write('rowSum', r, r + 1);
+      },
+      run(c, u, a) {
+        const { S } = c;
+        const r = (a[0] * S.blockRows) + u;
+        if (r >= S.rows) return;
+        const { x, values, rowSum } = c.v;
+        let sum = 0;
+        for (let j = 0; j < S.n; j++) {
+          const value = Math.fround((x[j] * (r + 1)) + ((r * 31 + j) % 7));
+          values[(u * S.n) + j] = value;
+          sum += value;
+        }
+        rowSum[r] = sum;
+        c.part[0] = S.n;
+      },
+    },
+    total: {
+      units: () => 1,
+      scratch: [],
+      sends: () => Float64Array.BYTES_PER_ELEMENT,
+      writes: (S, a, u, P, into) => into.write('total', 0, 1),
+      run(c) {
+        let sum = 0;
+        for (let r = 0; r < c.S.rows; r++) sum += c.v.rowSum[r];
+        c.v.total[0] = sum;
+      },
+    },
+  },
+  *plan(S) {
+    let elements = 0;
+    for (let b = 0; b < S.blocks; b++) elements += (yield ['rows', b])[0];
+    yield ['total'];
+    return { summary: { elements } };
+  },
+  work: S => [{ phase: 'rows', count: S.rows * S.n }, { phase: 'total', count: S.rows }],
+  rates: { shared: { rows: 2, total: 1 }, handed: { rows: 2, total: 1 } },
+  examples: [
+    { name: 'seven rows of five', params: { rows: 7 }, inputs: rng => ({ x: Float32Array.from({ length: 5 }, () => rng.unit() * 4 - 2), D: outputRows(TOY_ROWS_OUT, 'D', { rows: 7 }, { x: 5 }, 3) }) },
+    { name: 'no row', params: { rows: 0 }, inputs: rng => ({ x: Float32Array.from({ length: 4 }, () => rng.unit()), D: outputRows(TOY_ROWS_OUT, 'D', { rows: 0 }, { x: 4 }, 2) }) },
+  ],
+});
+
+/**
+ * A stream of rows read `traversals` times (an output stream of
+ * `toy-rows-out`, read in place or filled): each column's weighted sum over
+ * the rows, in row order, block after block, each traversal weighted by its
+ * number; owned by column units, so a block's call is one sum a column.
+ */
+export const TOY_ROWS_IN = defineProgram({
+  id: 'toy-rows-in',
+  wasm: false,
+  streams: { R: { traversals: (S, params) => params.traversals } },
+  shape: (params, lengths, { R }) => ({ n: R.row, rows: R.rows, blocks: R.blocks, blockRows: R.blockRows, units: Math.ceil(R.row / ROWS_IN_COLUMNS) }),
+  buffers: S => ({
+    w: { type: 'f32', length: S.rows, role: 'input' },
+    RHead: { type: 'i32', length: 4, role: 'stream', stream: 'R' },
+    RRows: { type: 'f32', length: S.blockRows * S.n, role: 'stream', stream: 'R' },
+    acc: { type: 'f64', length: S.n, role: 'state' },
+    out: { type: 'f64', length: S.n, role: 'output' },
+  }),
+  phases: {
+    add: {
+      stream: 'R',
+      units: S => S.units,
+      scratch: [],
+      sends: (S, bytes) => bytes.acc,
+      partial: 1,
+      writes: (S, a, u, P, into) => into.write('acc', u * ROWS_IN_COLUMNS, Math.min(S.n, (u + 1) * ROWS_IN_COLUMNS)),
+      run(c, u, a) {
+        const { S } = c;
+        const { RHead, RRows, w, acc } = c.v;
+        const weight = RHead[3] + 1;
+        const end = Math.min(S.n, (u + 1) * ROWS_IN_COLUMNS);
+        for (let r = RHead[0]; r < RHead[1]; r++) {
+          for (let j = u * ROWS_IN_COLUMNS; j < end; j++) acc[j] += weight * w[r] * RRows[((r - RHead[0]) * S.n) + j];
+        }
+        c.part[0] = RHead[2];
+      },
+    },
+    finish: {
+      units: () => 1,
+      scratch: [],
+      sends: (S, bytes) => bytes.out,
+      writes: (S, a, u, P, into) => into.write('out', 0, S.n),
+      run(c) {
+        for (let j = 0; j < c.S.n; j++) c.v.out[j] = c.v.acc[j];
+      },
+    },
+  },
+  *plan(S, params) {
+    let rows = 0;
+    for (let t = 0; t < params.traversals; t++) {
+      for (let j = 0; j < S.blocks; j++) rows += (yield ['add', (t * S.blocks) + j])[0];
+    }
+    yield ['finish'];
+    return { summary: { rows } };
+  },
+  work: (S, params) => [{ phase: 'add', count: params.traversals * S.rows * S.n }, { phase: 'finish', count: S.n }],
+  rates: { shared: { add: 2, finish: 1 }, handed: { add: 2, finish: 1 } },
+  examples: [
+    {
+      name: 'seven rows of five, three traversals',
+      params: { traversals: 3 },
+      inputs: rng => {
+        const values = Float32Array.from({ length: 35 }, () => rng.unit() * 2 - 1);
+        return { w: Float32Array.from({ length: 7 }, () => rng.unit()), R: rowsInput(values, { rows: 7, row: 5, blockRows: 2 }, { head: 'RHead', rows: 'RRows' }) };
+      },
+    },
+  ],
+});
+
+/** The cut of `toy-rows-out`'s `rows` rows of `row` elements, `blockRows` a block: the cut of any matrix of rows a toy reads. */
+export const toyRowsCut = ({ rows, row, blockRows }) => outputCutOf(TOY_ROWS_OUT, 'D', { rows }, { x: row }, { blockRows });
+
 /**
  * Move the clock of this thread by `ms`, where it is virtual
  * (`node-gang-virtual-clock-worker.mjs`): a step of a unit that takes `ms`
@@ -1684,7 +1834,7 @@ export const TOY_SHORT_SENDS = defineProgram({
   examples: [{ name: 'one call over all of the state', params: {}, inputs: () => ({}) }],
 });
 
-export const TOYS = Object.freeze([TOY_UNITS, TOY_FOLD, TOY_KEEPS_ANSWER, TOY_ROUNDS, TOY_RANKS, TOY_CHUNKS, TOY_KERNELS, TOY_BARE, TOY_PASS, TOY_OWNED_LATE, TOY_FLOAT_COUNTER, TOY_TRAVERSALS, TOY_LENDS, TOY_FOLD_LENDS, TOY_PEERS_FIRST, TOY_MADE, TOY_WIDTHS, TOY_READS, TOY_TWO_CALLS, TOY_DOUBLING, TOY_SHORT_SENDS]);
+export const TOYS = Object.freeze([TOY_ROWS_OUT, TOY_ROWS_IN, TOY_UNITS, TOY_FOLD, TOY_KEEPS_ANSWER, TOY_ROUNDS, TOY_RANKS, TOY_CHUNKS, TOY_KERNELS, TOY_BARE, TOY_PASS, TOY_OWNED_LATE, TOY_FLOAT_COUNTER, TOY_TRAVERSALS, TOY_LENDS, TOY_FOLD_LENDS, TOY_PEERS_FIRST, TOY_MADE, TOY_WIDTHS, TOY_READS, TOY_TWO_CALLS, TOY_DOUBLING, TOY_SHORT_SENDS]);
 
 /** The toys the comparison walks: each with examples, each right. */
-export const COMPARED_TOYS = Object.freeze([TOY_ROUNDS, TOY_RANKS, TOY_CHUNKS, TOY_KERNELS, TOY_PASS, TOY_FOLD, TOY_UNITS]);
+export const COMPARED_TOYS = Object.freeze([TOY_ROUNDS, TOY_RANKS, TOY_CHUNKS, TOY_KERNELS, TOY_PASS, TOY_FOLD, TOY_UNITS, TOY_ROWS_OUT, TOY_ROWS_IN]);

@@ -8,7 +8,8 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
-import { buffersOf, shapeOf, workOf } from '../../assets/js/numerics/program.js';
+import { buffersOf, checkedStreams, outputCutsOf, shapeOf, workOf } from '../../assets/js/numerics/program.js';
+import { STREAM_SLOTS } from '../../assets/js/numerics/engine/inline.js';
 
 const TYPES = { f32: Float32Array, i32: Int32Array, u16: Uint16Array, u8: Uint8Array };
 
@@ -77,10 +78,12 @@ export function float32Steps(a, b) {
 
 /**
  * What a run of `program` is priced from at a size: the work it states, summed, and the bytes of its buffers
- * (one worker's scratch included).
+ * (one worker's scratch included); an output stream cut as a run whose caller cuts none is (`outputCutsOf`), in the
+ * slots a chain gives it unless asked (`engine/chain.js`).
  */
 export function costOf(program, params, inputLengths) {
-  const S = shapeOf(program, params, inputLengths);
+  const streams = outputCutsOf(program, params, inputLengths);
+  const S = shapeOf(program, params, inputLengths, checkedStreams(program, streams), Object.fromEntries(Object.entries(streams).map(([name, cut]) => [name, Math.max(1, Math.min(STREAM_SLOTS, cut.integers.blocks))])));
   const bytes = Object.values(buffersOf(program, S)).filter(spec => spec.over === null).reduce((sum, spec) => sum + spec.bytes, 0);
   const work = workOf(program, S, params).reduce((sum, { count }) => sum + count, 0);
   return { bytes, work };

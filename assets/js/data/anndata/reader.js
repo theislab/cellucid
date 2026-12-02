@@ -47,6 +47,7 @@ import {
   attributeValue,
   child,
   encodingType,
+  frameRows,
   requireExactStringAttribute,
   requireMapping,
   shapeFromAttribute,
@@ -63,7 +64,7 @@ import {
 import { sparseContract } from './sparse.js';
 import { SLAB_BYTES, readIntegers } from './values.js';
 import { currentLayoutView, isOlderAnnDataLayout } from './older-layouts.js';
-import { cellMapOf, frameRows } from './views/modalities.js';
+import { cellMapOf } from './views/modalities.js';
 import { cellSubsetView, CellRows, estimatedChunkShare } from './views/cell-subset.js';
 import { cellReadLayout, defaultExpressionPath, firstGeneReadCost, noteGeneSampleSeen, resolveCellSubset } from './subsample-plan.js';
 import { firstViewCost, planProgressiveOpening } from './progressive-open.js';
@@ -96,6 +97,7 @@ import { AnnDataReaderRowPointerMethods } from './reader/row-pointers.js';
 import { AnnDataReaderMatrixMethods } from './reader/matrices.js';
 import { AnnDataReaderGeneSegmentMethods } from './reader/gene-segments.js';
 import { AnnDataReaderMountedMethods } from './reader/mounted.js';
+import { AnnDataReaderObsmFieldMethods } from './reader/obsm-fields.js';
 
 /**
  * Readers made in this thread, naming each one's working-set part of an open
@@ -384,6 +386,19 @@ export class AnnDataReader {
     this._baseRoot = null;
     this._baseFullRoot = null;
     this._baseObsKeys = [];
+    /**
+     * The obsm column fields of the open root (`reader/obsm-fields.js`
+     * `_obsmFields`): made from the root and the person's own fields' keys,
+     * made again when either changes. Null until asked for.
+     * @type {{root: Object, own: Set<string>, table: Map<string, Object>, listing: Object}|null}
+     */
+    this._obsmFieldMemo = null;
+    /**
+     * The keys of the person's own fields (`setOwnFieldKeys`): an obsm
+     * column of one of their names is not offered.
+     * @type {Set<string>}
+     */
+    this._ownFieldKeys = new Set();
     /**
      * The computed store of the open dataset (`data/kept/computed-store.js`),
      * which mounted results are opened from; set by whoever holds both (the
@@ -1511,6 +1526,7 @@ export class AnnDataReader {
     this._nObs = 0;
     this._nVars = 0;
     this._obsKeys = [];
+    this._obsmFieldMemo = null;
     this._notes = Object.freeze([]);
     if (failure !== null) throw failure;
   }
@@ -1545,3 +1561,4 @@ applyMixin(AnnDataReader.prototype, AnnDataReaderRowPointerMethods.prototype);
 applyMixin(AnnDataReader.prototype, AnnDataReaderMatrixMethods.prototype);
 applyMixin(AnnDataReader.prototype, AnnDataReaderGeneSegmentMethods.prototype);
 applyMixin(AnnDataReader.prototype, AnnDataReaderMountedMethods.prototype);
+applyMixin(AnnDataReader.prototype, AnnDataReaderObsmFieldMethods.prototype);

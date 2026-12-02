@@ -10,7 +10,9 @@
  * its margins and the legend around it, and says its own size and the
  * plot's. What the
  * figure cannot draw of the view (an overlay, another render mode) is said
- * in `notes`, the warnings a download would ask the person about. A picture
+ * in `notes`, the warnings a download would ask the person about; what it
+ * draws of an overlay is said there too (the vector field as arrows, the
+ * PAGA graph as on screen, from the figure's own record of each panel). A picture
  * with `source: 'screen'` is the view's pane as the screen shows it (the
  * vector field's flow and the connectivity edges included), so an agent
  * tuning an overlay sees what the person sees. A camera path's
@@ -21,7 +23,7 @@
  */
 
 import { ActionRefused } from '../actions/dispatcher.js';
-import { buildOverlayFidelityWarnings, readShownVectorFieldId } from '../exports/figure/overlay-fidelity.js';
+import { buildOverlayFidelityWarnings, pagaDrawnText, readShownVectorFieldId } from '../exports/figure/overlay-fidelity.js';
 import { buildRenderModeFidelityWarnings } from '../exports/figure/render-mode.js';
 import {
   buildViewerBackgroundFidelityWarnings,
@@ -66,6 +68,14 @@ function drawCaption(context, caption, width, height) {
   context.textAlign = 'center';
   context.textBaseline = 'middle';
   context.fillText(caption, width / 2, y + boxHeight / 2, width * 0.8);
+}
+
+/**
+ * What a figure says it draws of the PAGA graph: a note for each panel that
+ * draws it, from the figure's own record of its panels (its provenance).
+ */
+function pagaNotes(metadata) {
+  return (metadata?.views ?? []).filter(view => view.paga !== null).map(view => pagaDrawnText(view.paga));
 }
 
 /** One figure pixel per CSS pixel: the PNG is exactly `width × height`. */
@@ -250,7 +260,7 @@ export function createViewReads({ state, viewer, documentRef, getFigureExport, s
     if (figureExport === null || typeof figureExport.renderExportPicture !== 'function') {
       throw new ActionRefused('The figure export is not available on this page.', { code: 'unavailable' });
     }
-    const { blob, notes, plot, asked, dpi, legendMovedBelow = false, colorblindMode = 'none' } = await figureExport.renderExportPicture({ signal });
+    const { blob, notes, plot, asked, dpi, metadata, legendMovedBelow = false, colorblindMode = 'none' } = await figureExport.renderExportPicture({ signal });
     const bitmap = await createImageBitmap(blob);
     signal?.throwIfAborted?.();
     // Drawn at 96 dpi: one pixel a figure pixel (1/96 inch).
@@ -286,7 +296,7 @@ export function createViewReads({ state, viewer, documentRef, getFigureExport, s
       plot: allViews ? null : { width: plot.width * fit, height: plot.height * fit },
       view: allViews ? null : viewNameOf(viewer, viewId),
       label: allViews ? null : viewLabelOf(viewer, viewId),
-      notes: [...sizeNotes(figure, asked, dpi, legendMovedBelow), `The picture is the figure at 96 dpi (${figure.width} × ${figure.height} px)${scale}.`, ...(simulated ? [`Drawn as a reader with ${colorblindMode} sees it (the preview's color-vision simulation); Export writes the true colors.`] : []), ...notes, ...highlightNotes(), ...captionNotes()],
+      notes: [...sizeNotes(figure, asked, dpi, legendMovedBelow), `The picture is the figure at 96 dpi (${figure.width} × ${figure.height} px)${scale}.`, ...(simulated ? [`Drawn as a reader with ${colorblindMode} sees it (the preview's color-vision simulation); Export writes the true colors.`] : []), ...notes, ...pagaNotes(metadata), ...highlightNotes(), ...captionNotes()],
     };
   }
 
@@ -326,7 +336,7 @@ export function createViewReads({ state, viewer, documentRef, getFigureExport, s
     notes.push(...highlightNotes());
     // A camera path's caption is on the screen, not in a figure.
     notes.push(...captionNotes());
-    const { blob, plot } = await figureExport.renderFigure({
+    const { blob, plot, metadata } = await figureExport.renderFigure({
       axisLabelFontSizePx: 12,
       background: 'viewer',
       backgroundColor: '#ffffff',
@@ -357,6 +367,8 @@ export function createViewReads({ state, viewer, documentRef, getFigureExport, s
       xLabel: '',
       yLabel: '',
     }, { viewId });
+    // The PAGA graph is drawn as on screen: what it drew is said.
+    notes.push(...pagaNotes(metadata));
     const bytes = new Uint8Array(await blob.arrayBuffer());
     const size = pngSidesOf(bytes);
     return {

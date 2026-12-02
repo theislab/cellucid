@@ -53,6 +53,7 @@ import {
   createTracker, historyModelDocument, squashedLabel,
 } from '../history/model.js';
 import { DOMAIN_IDS } from '../actions/domains.js';
+import { schemaProblem } from '../actions/schema.js';
 import { setOwnDataProperty } from '../../utils/exact-record.js';
 import { shareScopeOf } from '../actions/definitions/history.js';
 import { hashValue } from '../history/value-pool.js';
@@ -167,15 +168,34 @@ function withoutConversations(tracker) {
   return { ...tracker, chats: [], turns: tracker.turns.map(turn => ({ ...turn, conversation: null, message: null })) };
 }
 
-/** Parameters with `null` in place of every array that names cells (`x-cells`) or holds a value per cell (`x-values`). */
+/**
+ * Parameters with `null` in place of every value that names cells by their
+ * original positions, at any depth: a list of cells (`x-cells`), a value per
+ * cell (`x-values`), and one cell (`x-cell`: a root, whose category stays
+ * beside it, so the step still runs on the earliest cell of that category).
+ * A value of one of several forms (`oneOf`) is read as the form it is. The
+ * value itself where nothing in it names a cell.
+ */
 export function withoutCells(params, schema) {
-  if (params === null || typeof params !== 'object' || schema === null || typeof schema !== 'object') return params;
-  if (schema['x-cells'] === true || schema['x-values'] === true) return null;
-  if (Array.isArray(params)) return schema.items ? params.map(item => withoutCells(item, schema.items)) : params;
-  if (ArrayBuffer.isView(params)) return params;
-  const out = { ...params };
+  if (params === null || params === undefined || schema === null || typeof schema !== 'object') return params;
+  if (schema['x-cells'] === true || schema['x-values'] === true || schema['x-cell'] === true) return null;
+  if (Array.isArray(schema.oneOf)) {
+    const form = schema.oneOf.find(each => schemaProblem(each, params) === null);
+    if (form !== undefined) return withoutCells(params, form);
+  }
+  if (Array.isArray(params)) {
+    if (schema.items === undefined) return params;
+    const out = params.map(item => withoutCells(item, schema.items));
+    return out.every((item, at) => item === params[at]) ? params : out;
+  }
+  if (typeof params !== 'object' || ArrayBuffer.isView(params)) return params;
+  let out = params;
   for (const [key, inner] of Object.entries(schema.properties ?? {})) {
-    if (Object.hasOwn(out, key)) out[key] = withoutCells(out[key], inner);
+    if (!Object.hasOwn(params, key)) continue;
+    const next = withoutCells(params[key], inner);
+    if (next === params[key]) continue;
+    if (out === params) out = { ...params };
+    out[key] = next;
   }
   return out;
 }

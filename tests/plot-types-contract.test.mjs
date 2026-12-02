@@ -1,8 +1,10 @@
 /**
- * Contract: what a caller adds to the histogram, scatter plot and bar plot
- * (a threshold's reference lines, every point as one image with its name, a
- * continuous color scale, a curve over the points, bars given as they are
- * with a line on a second axis, marked categories) draws exactly that, and
+ * Contract: what a caller adds to the histogram, scatter plot, bar plot, box
+ * plot and gene heatmap (a threshold's reference lines, every point as one
+ * image with its name, a continuous color scale, a curve over the points,
+ * bars given as they are with a line on a second axis, marked categories, an
+ * outlined box, a matrix of its own with its color bar's words, dots on it
+ * and each row scaled to its range) draws exactly that, and
  * a plot without them draws the traces and layout it drew before they were
  * added: `tests/fixtures/plot-figures.json`, written from `main`'s plot types
  * by `scripts/generate-plot-figures.mjs`, so every analysis that draws these
@@ -17,7 +19,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import {
-  categoricalPage, figureJson, figureOf as drawnFigure, plainFigures, plotTypeOf, scatterFigure as drawnScatter, scatterPage, valuesPage,
+  categoricalPage, figureJson, figureOf as drawnFigure, heatmapPage, plainFigures, plotTypeOf, scatterFigure as drawnScatter, scatterPage, valuesPage,
 } from './helpers/plot-figures.mjs';
 
 const ROOT = new URL('../', import.meta.url);
@@ -176,4 +178,171 @@ test('a bar plot of counted values with no markers draws as before; bars given a
   assert.throws(() => figureOf(barplot, [scree[0], counted[0]], {}), /Every bar plot page gives its bars/);
   assert.throws(() => figureOf(barplot, [{ ...scree[0], heights: ratios.slice(1) }], {}), /same length/);
   assert.throws(() => figureOf(barplot, scree, { markers: [{ category: 'PC1' }] }), /marker/);
+});
+
+test('a box plot outlines the boxes it is asked to in the text\'s ink, and draws the others as before', async () => {
+  const boxplot = await loadPlotType('boxplot');
+  const pages = [valuesPage(HOSTILE, Float64Array.from({ length: 60 }, (_, i) => Math.sin(i))), valuesPage('Beta', Float64Array.from({ length: 40 }, (_, i) => i / 7))];
+  const plain = figureOf(boxplot, pages, {});
+  assert.deepEqual(figureJson(figureOf(boxplot, pages, { emphasis: [] })), figureJson(plain), 'none asked draws as before');
+  const outlined = figureOf(boxplot, pages, { emphasis: [HOSTILE] });
+  // The page is named as given; its box is drawn heavier in the ink, the other one as it was.
+  assert.equal(outlined.traces[0].line.width, 3);
+  assert.notEqual(outlined.traces[0].line.color, plain.traces[0].line.color);
+  assert.deepEqual({ ...outlined.traces[0], line: plain.traces[0].line }, plain.traces[0]);
+  assert.deepEqual(outlined.traces[1], plain.traces[1]);
+  assert.deepEqual(outlined.layout, plain.layout);
+  assert.throws(() => figureOf(boxplot, pages, { emphasis: [1] }), /emphasis/);
+});
+
+test('a gene heatmap of a matrix of its own: the color bar says what it is, dots mark places, each row may be scaled to its range', async () => {
+  const geneHeatmap = await loadPlotType('gene-heatmap');
+  const page = heatmapPage();
+  const plain = figureOf(geneHeatmap, page, {});
+  assert.deepEqual(figureJson(figureOf(geneHeatmap, page, { marks: [], scale: 'none' })), figureJson(plain), 'nothing asked draws as before');
+
+  // A connectivity matrix: groups by groups, its own words on the color bar, the tree's edges dotted.
+  const groups = ['Ductal', HOSTILE, 'Beta'];
+  const matrix = { values: Float32Array.of(NaN, 0.5, 0.1, 0.5, NaN, 0.9, 0.1, 0.9, NaN), genes: groups, groupNames: groups, nRows: 3, nCols: 3, transform: 'none' };
+  const marked = figureOf(geneHeatmap, { matrix, valueLabel: `connectivity ${HOSTILE}` }, { marks: [{ row: 1, column: 0 }, { row: 2, column: 1 }] });
+  const [cells, dots] = marked.traces;
+  assert.equal(cells.colorbar.title.text, `connectivity ${HOSTILE_ESCAPED}`);
+  assert.deepEqual(cells.z[0], [null, 0.5, Math.fround(0.1)], 'the diagonal is no value');
+  assert.deepEqual([dots.type, dots.mode, dots.x, dots.y], ['scatter', 'markers', ['Ductal', HOSTILE_ESCAPED], [HOSTILE_ESCAPED, 'Beta']]);
+  assert.equal(dots.hoverinfo, 'skip');
+  assert.throws(() => figureOf(geneHeatmap, { matrix }, { marks: [{ row: 3, column: 0 }] }), /mark/);
+
+  // Trends: each row drawn (a gene) from 0 at its least to 1 at its largest; a flat row is 0, a missing value stays missing.
+  const trends = { values: Float32Array.of(1, 5, 7, 2, 5, NaN, 3, 5, 9), genes: ['t0', 't1', 't2'], groupNames: ['Ins1', 'Flat', 'Gcg'], nRows: 3, nCols: 3, transform: 'none' };
+  const scaled = figureOf(geneHeatmap, { matrix: trends }, { scale: 'row-range' });
+  assert.deepEqual(scaled.traces[0].z, [[0, 0.5, 1], [0, 0, 0], [0, null, 1]]);
+  assert.throws(() => figureOf(geneHeatmap, { matrix: trends }, { scale: 'columns' }), /scale/);
+});
+
+test('a gene heatmap that scrolls its rows draws a window of them at the resolution its plot has room for, every row reached, and says which it shows', async () => {
+  const geneHeatmap = await loadPlotType('gene-heatmap');
+  const rowWindow = await import('../assets/js/app/analysis/plots/row-window.js');
+  // 1,000 genes over 6 bins, a missing value now and then; drawn in an order of their own, gene 3 not among them.
+  const genes = 1000;
+  const bins = 6;
+  const values = Float32Array.from({ length: genes * bins }, (_, at) => (at % 97 === 5 ? NaN : Math.sin(at * 0.37) * (1 + (at % 7))));
+  const order = Int32Array.from({ length: genes }, (_, at) => (at * 7) % genes).filter(row => row !== 3);
+  const names = Array.from({ length: genes }, (_, gene) => (gene === 0 ? `G${HOSTILE}` : `Gene${gene}`));
+  const matrix = { values, genes: names, groupNames: Array.from({ length: bins }, (_, bin) => `t${bin}`), nRows: genes, nCols: bins, transform: 'none', order };
+  const page = { matrix, valueLabel: 'trend', rowOrderLabel: 'by strength' };
+  const options = { ...geneHeatmap.defaultOptions, colorscale: 'Viridis', reverseColorscale: false, rangeMode: 'fixed', zmin: 0, zmax: 1, scale: 'row-range', scrollRows: true };
+  const viewport = { width: 400, height: 320 };
+  const drawn = (window, size = viewport) => {
+    const asked = window === undefined ? options : { ...options, rowWindow: window };
+    return { traces: geneHeatmap.buildTraces(page, asked, null, size), layout: geneHeatmap.buildLayout(page, asked, null, size) };
+  };
+  // A row as drawn: scaled to its own range over its finite values.
+  const scaled = row => {
+    const own = Array.from(values.subarray(row * bins, row * bins + bins));
+    const finite = own.filter(Number.isFinite);
+    const least = Math.min(...finite);
+    const span = Math.max(...finite) - least || 1;
+    return own.map(value => (Number.isFinite(value) ? (value - least) / span : null));
+  };
+  const plotHeight = layout => viewport.height - layout.margin.t - layout.margin.b;
+
+  // Opened: the first rows of the order, each tall enough for its name, named on the row axis.
+  const first = drawn();
+  const [cells] = first.traces;
+  const rows = Math.floor(plotHeight(first.layout) / rowWindow.READABLE_ROW_PX);
+  assert.deepEqual(first.layout.yaxis.range, [rows, 0], 'the first rows, top down');
+  assert.deepEqual(cells.y, Array.from({ length: rows + 1 }, (_, at) => at), 'a band a row');
+  assert.deepEqual(cells.x, Array.from({ length: bins + 1 }, (_, at) => at), 'a column a bin');
+  for (let band = 0; band < rows; band++) {
+    assert.deepEqual(cells.z[band].map(value => (value === null ? null : Number(value.toFixed(12)))), scaled(order[band]).map(value => (value === null ? null : Number(value.toFixed(12)))), `band ${band}`);
+  }
+  // Gene 0, first in the order, has a name Plotly would read as markup: drawn as its text.
+  assert.deepEqual(first.layout.yaxis.ticktext.slice(0, 2), [`G${HOSTILE_ESCAPED}`, names[order[1]]]);
+  assert.equal(cells.text[0][0], `G${HOSTILE_ESCAPED}`, 'the hover names the band\'s gene');
+  assert.equal(first.layout.annotations[0].text, `Genes 1–${rows} of 999`);
+  assert.equal(first.layout.yaxis.title.text, 'by strength');
+  assert.ok(first.layout.shapes[0].y1 === 1 && first.layout.shapes[0].y0 < 1, 'the window\'s bar at the top of the whole');
+  assert.deepEqual([cells.colorbar.y, cells.colorbar.yanchor, cells.colorbar.yref], [0, 'top', undefined], 'the color bar placed under the plot by pixels, at any size');
+  assert.ok(cells.colorbar.ypad > 0);
+
+  // Every row in view: bands of whole runs, each the mean of its rows' finite values, named by ranks.
+  const all = drawn({ top: 0, span: 999 });
+  const height = plotHeight(all.layout);
+  const per = rowWindow.rowsPerBand({ top: 0, span: 999 }, 999, height);
+  assert.ok(per > 1 && per < rowWindow.LEVEL_BLOCK_ROWS);
+  const [overview] = all.traces;
+  assert.ok(overview.z.length <= height, 'no more bands than pixel rows');
+  // Evenly spaced edges (Plotly draws them as one image), the last band reaching past the last row with those there are.
+  const steps = overview.y.slice(1).map((edge, at) => edge - overview.y[at]);
+  assert.ok(steps.every(step => step === per) && overview.y.at(-1) >= 999 && overview.y.at(-2) < 999, 'evenly to the last row');
+  const meanOf = (start, end, column) => {
+    const held = [];
+    for (let position = start; position < Math.min(end, order.length); position++) {
+      const value = scaled(order[position])[column];
+      if (value !== null) held.push(value);
+    }
+    return held.length === 0 ? null : held.reduce((sum, value) => sum + value, 0) / held.length;
+  };
+  for (const band of [0, 7, overview.z.length - 1]) {
+    for (let column = 0; column < bins; column++) assert.ok(Math.abs(overview.z[band][column] - meanOf(overview.y[band], overview.y[band + 1], column)) < 1e-12, `band ${band} column ${column}`);
+  }
+  assert.equal(overview.text[0][0], `genes 1–${per} (mean)`);
+  assert.equal(all.layout.annotations[0].text, `Genes 1–999 of 999 · ${per} a row`);
+  assert.ok(all.layout.yaxis.ticktext.every(text => /^[\d,]+$/.test(text)), 'ranks where rows have no room for names');
+  assert.equal(all.layout.shapes, undefined, 'no bar where the whole is in view');
+
+  // Zoomed out on a short plot: bands of whole blocks. Without levels the rows are summed; with them the blocks: the same means.
+  const short = { width: 400, height: 140 };
+  const blocked = drawn({ top: 0, span: 999 }, short);
+  const shortHeight = short.height - blocked.layout.margin.t - blocked.layout.margin.b;
+  assert.ok(rowWindow.needsLevels({ top: 0, span: 999 }, 999, shortHeight));
+  assert.ok(blocked.traces[0].y.every(edge => edge % rowWindow.LEVEL_BLOCK_ROWS === 0 || edge === 999), 'bands on block edges');
+  assert.ok(blocked.traces[0].z.length <= shortHeight, 'no more bands than pixel rows');
+  const levels = await rowWindow.ensureLevels(matrix, 'row-range');
+  assert.equal(rowWindow.levelsOf(matrix, 'row-range'), levels, 'built once');
+  const fromLevels = drawn({ top: 0, span: 999 }, short).traces[0];
+  assert.deepEqual(fromLevels.y, blocked.traces[0].y);
+  fromLevels.z.forEach((line, band) => line.forEach((value, column) => assert.ok(Math.abs(value - blocked.traces[0].z[band][column]) < 1e-6, `block band ${band} column ${column}`)));
+
+  // Scrolled: band edges stay on multiples of the band's length, so each band holds the same rows as it moves.
+  const scrolled = drawn({ top: 333.4, span: 600 }).traces[0];
+  const length = scrolled.y[1] - scrolled.y[0];
+  assert.ok(scrolled.y.slice(0, -1).every(edge => edge % length === 0) && scrolled.y[0] <= 333 && scrolled.y.at(-1) >= 933);
+  // Held inside the rows: past the last, the window ends on it.
+  assert.deepEqual(drawn({ top: 5000, span: 10 }).layout.yaxis.range, [999, 989]);
+  // Fewer pixel columns than bins: the bins grouped, the hover naming each group's first and last.
+  const narrow = drawn(undefined, { width: plotWidthFor(first.layout, 3), height: 320 }).traces[0];
+  assert.ok(narrow.x.length - 1 <= 3);
+  assert.equal(narrow.customdata[0][0], 't0–t1');
+
+  // Many bins on a large plot: bands longer than a pixel row, so a draw holds no more cells than a frame draws.
+  const wide = { matrix: { ...matrix, values: Float32Array.from({ length: genes * 600 }, (_, at) => Math.cos(at)), groupNames: Array.from({ length: 600 }, (_, bin) => `b${bin}`), nCols: 600 }, valueLabel: 'trend' };
+  const large = geneHeatmap.buildTraces(wide, { ...options, rowWindow: { top: 0, span: 999 } }, null, { width: 1100, height: 700 })[0];
+  assert.equal(large.x.length - 1, 600, 'every bin its own column where the plot has room');
+  assert.ok(large.z.length * large.z[0].length <= 150_000 && large.z.length < 700 - 94, `${large.z.length} bands`);
+  assert.ok(large.y.at(-1) >= 999 && large.y.at(-2) < 999);
+
+  // Its CSV is every row drawn, in order.
+  const csv = geneHeatmap.exportCSV(page, options);
+  assert.deepEqual(csv.rows.map(row => row.gene), [...order].map(row => names[row]));
+
+  // What it refuses: marks, dendrograms or values beside it; an order that repeats a row; an order on a heatmap that does not scroll.
+  assert.throws(() => geneHeatmap.buildTraces(page, { ...options, marks: [{ row: 0, column: 0 }] }, null, viewport), /scrolls its rows/);
+  assert.throws(() => geneHeatmap.buildTraces({ matrix: { ...matrix, order: Int32Array.of(1, 1) } }, options, null, viewport), /at most once/);
+  assert.throws(() => geneHeatmap.buildTraces(page, { ...options, scrollRows: false }, null, viewport), /only when it scrolls/);
+});
+
+/** The width of a figure whose plot is `pixels` wide, by its margins. */
+function plotWidthFor(layout, pixels) {
+  return pixels + layout.margin.l + layout.margin.r;
+}
+
+test('a gene heatmap of nothing says the caller\'s words, else the marker panel\'s', async () => {
+  const geneHeatmap = await loadPlotType('gene-heatmap');
+  const drawn = text => {
+    const container = { ownerDocument: { createElement: () => ({}) }, replaceChildren(child) { this.child = child; } };
+    return geneHeatmap.render({ matrix: null, ...(text === undefined ? {} : { emptyText: text }) }, geneHeatmap.defaultOptions, container, null).then(() => container.child.textContent);
+  };
+  assert.equal(await drawn('No group has a cell.'), 'No group has a cell.');
+  assert.equal(await drawn(undefined), 'No genes pass the filters.');
 });

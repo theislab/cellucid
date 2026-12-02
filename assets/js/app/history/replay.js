@@ -177,6 +177,104 @@ export function namesCells(definition) {
   return named;
 }
 
+/**
+ * `value` with every one cell its schema names by original position
+ * (`x-cell`, at any depth) put to null, and the path of each that named a
+ * cell pushed on `cleared`; the same value where nothing is.
+ */
+function oneCellsCleared(schema, value, path, cleared) {
+  if (value === null || value === undefined || schema === null || typeof schema !== 'object') return value;
+  if (schema['x-cell'] === true) {
+    cleared.push(path);
+    return null;
+  }
+  if (Array.isArray(schema.oneOf)) {
+    // The value is of one form: the first form that names a cell in it.
+    for (const form of schema.oneOf) {
+      const found = [];
+      const out = oneCellsCleared(form, value, path, found);
+      if (found.length > 0) {
+        cleared.push(...found);
+        return out;
+      }
+    }
+  }
+  if (Array.isArray(value)) {
+    let out = value;
+    value.forEach((item, index) => {
+      const next = oneCellsCleared(schema.items, item, `${path}[${index}]`, cleared);
+      if (next !== item) {
+        if (out === value) out = [...value];
+        out[index] = next;
+      }
+    });
+    return out;
+  }
+  if (typeof value !== 'object' || ArrayBuffer.isView(value)) return value;
+  let out = value;
+  for (const [key, inner] of Object.entries(schema.properties ?? {})) {
+    if (!Object.hasOwn(value, key)) continue;
+    const next = oneCellsCleared(inner, value[key], path === '' ? key : `${path}.${key}`, cleared);
+    if (next !== value[key]) {
+      if (out === value) out = { ...value };
+      out[key] = next;
+    }
+  }
+  return out;
+}
+
+/** Whether a schema names one cell by its original position (`x-cell`), at any depth. */
+function holdsOneCell(schema) {
+  if (schema === null || typeof schema !== 'object') return false;
+  if (schema['x-cell'] === true) return true;
+  if (Object.values(schema.properties ?? {}).some(holdsOneCell)) return true;
+  if (holdsOneCell(schema.items)) return true;
+  return Array.isArray(schema.oneOf) && schema.oneOf.some(holdsOneCell);
+}
+
+const NAMES_ONE_CELL = new WeakMap();
+
+/**
+ * An action's parameters as a replay on another dataset applies them: each
+ * one cell named by its original position (`x-cell`: a root, beside the
+ * category it is in) left out (null). Another dataset lists its cells in
+ * its own order, so the position names another cell there; the step itself
+ * stays portable, unlike one naming a list of cells (`namesCells`), since
+ * the parameter's null has a meaning there (a root: the earliest cell of
+ * its category, which travels beside it and is mapped as any category).
+ * On the dataset it was recorded on the cell is kept (`history.js`
+ * `replaySteps`).
+ *
+ * @param {{params: object}} definition
+ * @param {object} params - At this catalog's version
+ * @returns {{params: object, cleared: string[]}} `cleared`: the path of each
+ *   parameter that named a cell (`root.cell`), in schema order; empty, and
+ *   `params` itself, when none did
+ */
+export function withoutCellsElsewhere(definition, params) {
+  let named = NAMES_ONE_CELL.get(definition);
+  if (named === undefined) {
+    named = holdsOneCell(definition.params);
+    NAMES_ONE_CELL.set(definition, named);
+  }
+  if (!named) return { params, cleared: [] };
+  const cleared = [];
+  return { params: oneCellsCleared(definition.params, params, '', cleared), cleared };
+}
+
+/**
+ * What a replay's report says of a step applied on another dataset without
+ * the cells it named (`withoutCellsElsewhere`): which parameters, and why.
+ *
+ * @param {string[]} cleared - Their paths
+ * @param {string|null} datasetName - The dataset the step was recorded on
+ */
+export function cellsLeftOutNote(cleared, datasetName) {
+  const where = datasetName === null ? 'the dataset it was recorded on' : `"${datasetName}"`;
+  const named = cleared.length === 1 ? cleared[0] : `${cleared.slice(0, -1).join(', ')} and ${cleared.at(-1)}`;
+  return `${named} named a cell of ${where} by its position, which is another cell here, so it was applied without ${cleared.length === 1 ? 'it' : 'them'} (null).`;
+}
+
 /** Whether a recorded step names an action a replay applies again (not the root, an outside change or a squashed step). */
 export function isReplayable(step) {
   return step?.kind === 'action' && typeof step.type === 'string' && step.type !== OUTSIDE_CHANGE_TYPE;

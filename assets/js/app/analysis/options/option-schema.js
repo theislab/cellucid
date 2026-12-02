@@ -23,16 +23,29 @@
  *             names one: `"X"`, `"raw"`, `"layer:<name>"`, or null for
  *             the counts, else the mapped matrix) | 'labeling' (a
  *             categorical `obs` key as the page presents it, or null for
- *             what `automatic` says: `'none'`, no labeling, or `'sample'`,
- *             the sample field by its name) | 'genes' (a boolean column of
+ *             what `automatic` says: `'none'`, no labeling, `'sample'`,
+ *             the sample field by its name, or `'cluster'`, a clustering by
+ *             its name, else the first categorical field) | 'genes' (a boolean column of
  *             the genes the method reads, or null for the newest gene
  *             selection) | 'result' (a computed result by an element it
- *             wrote, `slot/key`, or null for the newest one). With a
- *             context, `context.cellsRefusal(value)`,
- *             `context.latentRefusal(key)`, `context.graphRefusal(key)`,
- *             `context.matrixRefusal(value)`, `context.labelingRefusal(key)`,
- *             `context.genesRefusal(key)` and `context.resultRefusal(name)`
- *             say why the open dataset has none such, or null
+ *             wrote, `slot/key`, or null for the newest one) | 'cell' (one
+ *             cell, a root: `{field, category, cell}`, a category of a
+ *             categorical field as the legend shows it and the cell by its
+ *             original position, or `cell: null` for the cell of that
+ *             category the method finds (its earliest); the category travels
+ *             with the cell, so a replay on another dataset, where a
+ *             position is another cell, still has what to start from; null
+ *             while none is chosen) | 'categories' (some categories of one
+ *             categorical field, `{field, categories}`, or null for what the
+ *             method finds by itself) | 'pseudotime' (a numeric `obs` key,
+ *             stored or computed, or null for the one the data offers). With a context,
+ *             `context.cellsRefusal(value)`, `context.latentRefusal(key)`,
+ *             `context.graphRefusal(key)`, `context.matrixRefusal(value)`,
+ *             `context.labelingRefusal(key)`, `context.genesRefusal(key)`,
+ *             `context.resultRefusal(name)`, `context.cellRefusal(value,
+ *             record)`, `context.categoriesRefusal(value, record)` and
+ *             `context.pseudotimeRefusal(key)` say why the open dataset has
+ *             none such, or null
  *   label     sentence case, no colon
  *   tip       the (i) tip registry key (`ui/components/info-tips.js`)
  *   group     'essentials' (always shown) or the id of a declared group
@@ -42,12 +55,17 @@
  *             choice the data rules out says why with `unusable(context,
  *             record) => string|null` (a clause: "needs counts"): it stays
  *             a choice, drawn disabled with its reason and refused with it
- *   automatic labeling: what null means, `'none'` or `'sample'`
+ *   automatic labeling: what null means, `'none'`, `'sample'` or `'cluster'`
  *   min, max  number bounds (inclusive); `integer: true` for whole numbers;
  *             `above` a bound the value must be more than; `values` the
  *             only numbers allowed (2 or 3 dimensions)
  *   nullable  number, text: `true` when the value may be null (a blank
  *             field: "every column", "the usual name")
+ *   required  `true` on an option whose null means nothing is chosen yet
+ *             (`REQUIRABLE_KINDS`; its default is null): a draft may hold
+ *             null (a form being filled, a session saving it), a record that
+ *             runs may not, and is refused with "<label> is needed"
+ *             (`validate`'s `draft`)
  *   when      `(record, context) => boolean`: shown and applied only then
  *   check     `(value, record, context) => string|null`: a further rule,
  *             returning the reason a value is refused
@@ -102,8 +120,31 @@ const CELL_SCOPE = new RegExp(CELL_SCOPE_PATTERN, 'u');
 
 export const OPTION_KINDS = Object.freeze([
   'select', 'segmented', 'number', 'boolean', 'text', 'flags', 'groups', 'gene-sets', 'variable',
-  'cells', 'latent', 'graph', 'expression', 'labeling', 'genes', 'result',
+  'cells', 'latent', 'graph', 'expression', 'labeling', 'genes', 'result', 'cell', 'categories', 'pseudotime',
 ]);
+
+/**
+ * The kinds whose null means nothing is chosen yet, never a choice of the
+ * data (Automatic, every column): the kinds an option may be `required` of,
+ * each with the words of what it then needs.
+ */
+const REQUIRABLE_KINDS = Object.freeze({
+  cell: () => 'a category (its earliest cell) or one cell of it',
+  variable: entry => `a variable of ${(entry.types ?? []).join(' or ')}`,
+});
+
+/**
+ * The kinds whose value is one column's key, or null for Automatic: what
+ * the key names, and the context's refusal of a key the open dataset lacks.
+ */
+const KEYED_KINDS = Object.freeze({
+  labeling: Object.freeze({ what: 'a categorical field (an obs key)', refusal: 'labelingRefusal' }),
+  pseudotime: Object.freeze({ what: 'a numeric field (an obs key)', refusal: 'pseudotimeRefusal' }),
+  genes: Object.freeze({ what: 'a boolean column of the genes (a var key)', refusal: 'genesRefusal' }),
+});
+
+/** The keys of a value of kind `cell`, in its canonical order (`normalize`). */
+const CELL_VALUE_KEYS = Object.freeze(['field', 'category', 'cell']);
 
 /** The slots an option's value may be the key of a stored array of (an entry's `names`). */
 const OPTION_ARRAY_SLOTS = Object.freeze(['obs', 'var', 'obsm', 'obsp']);
@@ -116,8 +157,13 @@ export const MATRIX_PATTERN = '^(X|raw|layer:.+)$';
 const MATRIX = new RegExp(MATRIX_PATTERN, 'u');
 const RESULT_NAME = new RegExp(RESULT_NAME_PATTERN, 'u');
 
-/** What null means for an option of kind `labeling` (its `automatic`): no labeling, or the sample field by its name. */
-const LABELING_AUTOMATIC = Object.freeze(['none', 'sample']);
+/**
+ * What null means for an option of kind `labeling` (its `automatic`): no
+ * labeling, the sample field by its name, or a clustering by its name, else
+ * the first categorical field (`app/compute/candidates.js`
+ * `automaticLabelingKey`).
+ */
+const LABELING_AUTOMATIC = Object.freeze(['none', 'sample', 'cluster']);
 
 const ESSENTIALS = 'essentials';
 
@@ -216,6 +262,9 @@ function validateEntry(entry, groupIds, keys) {
   if (entry.nullable !== undefined && (entry.nullable !== true || !['number', 'text'].includes(entry.kind))) {
     throw new TypeError(`Option "${key}" nullable is true on a number or a text, or left out`);
   }
+  if (entry.required !== undefined && (entry.required !== true || !Object.hasOwn(REQUIRABLE_KINDS, entry.kind) || entry.default !== null)) {
+    throw new TypeError(`Option "${key}" required is true on a ${Object.keys(REQUIRABLE_KINDS).join(' or ')} whose default is null (nothing chosen yet), or left out`);
+  }
   if ((entry.kind === 'labeling') !== LABELING_AUTOMATIC.includes(entry.automatic)) {
     throw new TypeError(`Option "${key}" automatic says what a labeling left to Automatic is (${LABELING_AUTOMATIC.join(' or ')}), on a labeling only`);
   }
@@ -278,9 +327,41 @@ export function choicesOf(entry, context, record) {
   return null;
 }
 
-/** The reason `value` is not a valid value of `entry`, or null. */
-function refuseValue(entry, value, record, context) {
+const isName = value => typeof value === 'string' && value.length > 0;
+
+/** Whether `value` is some categories of one field by name, `{field, categories}`: each category once, at least one. */
+function isCategoriesOfField(value) {
+  return isObjectRecord(value) && Object.keys(value).length === 2 && isName(value.field) &&
+    Array.isArray(value.categories) && value.categories.length > 0 && value.categories.every(isName) &&
+    new Set(value.categories).size === value.categories.length;
+}
+
+/**
+ * Whether `value` is one cell as a `cell` option holds it: a category of a
+ * field by name, and the cell by its original position or null (its
+ * earliest); `cell` may be left out (an agent's call), which `normalize`
+ * writes as null.
+ */
+function isCellValue(value) {
+  return isObjectRecord(value) && Object.keys(value).every(key => CELL_VALUE_KEYS.includes(key)) &&
+    isName(value.field) && isName(value.category) &&
+    (value.cell === undefined || value.cell === null || (Number.isSafeInteger(value.cell) && value.cell >= 0));
+}
+
+/** A `cell` value with its three keys in their order: one cell has one form, so two records that mean it compare equal. */
+function canonicalCell(value) {
+  return { field: value.field, category: value.category, cell: value.cell ?? null };
+}
+
+/**
+ * The reason `value` is not a valid value of `entry`, or null. A null of a
+ * `required` option is refused unless the record is a draft.
+ */
+function refuseValue(entry, value, record, context, draft = false) {
   const label = entry.label;
+  if (value === null && entry.required === true) {
+    return draft ? null : `${label} is needed: ${REQUIRABLE_KINDS[entry.kind](entry)}`;
+  }
   switch (entry.kind) {
     case 'select':
     case 'segmented': {
@@ -327,13 +408,22 @@ function refuseValue(entry, value, record, context) {
       break;
     case 'cells': {
       const named = typeof value === 'string' && CELL_SCOPE.test(value);
-      const categories = isObjectRecord(value) && Object.keys(value).length === 2 &&
-        typeof value.field === 'string' && value.field.length > 0 &&
-        Array.isArray(value.categories) && value.categories.length > 0 &&
-        value.categories.every(category => typeof category === 'string' && category.length > 0) &&
-        new Set(value.categories).size === value.categories.length;
-      if (!named && !categories) return `${label} must be ${CELL_SCOPE_MEANS}, or the categories of a field as { field, categories }`;
+      if (!named && !isCategoriesOfField(value)) return `${label} must be ${CELL_SCOPE_MEANS}, or the categories of a field as { field, categories }`;
       const reason = context?.cellsRefusal?.(value) ?? null;
+      if (reason !== null) return `${label}: ${reason}`;
+      break;
+    }
+    case 'cell': {
+      if (value === null) break;
+      if (!isCellValue(value)) return `${label} must be { field, category } (the earliest cell of that category), with cell (an original position) for one cell`;
+      const reason = context?.cellRefusal?.(canonicalCell(value), record) ?? null;
+      if (reason !== null) return `${label}: ${reason}`;
+      break;
+    }
+    case 'categories': {
+      if (value === null) break;
+      if (!isCategoriesOfField(value)) return `${label} must be { field, categories }, some categories of a categorical field, or left to be found automatically`;
+      const reason = context?.categoriesRefusal?.(value, record) ?? null;
       if (reason !== null) return `${label}: ${reason}`;
       break;
     }
@@ -354,11 +444,12 @@ function refuseValue(entry, value, record, context) {
       break;
     }
     case 'labeling':
+    case 'pseudotime':
     case 'genes': {
       if (value === null) break;
-      const what = entry.kind === 'labeling' ? 'a categorical field (an obs key)' : 'a boolean column of the genes (a var key)';
+      const { what, refusal } = KEYED_KINDS[entry.kind];
       if (typeof value !== 'string' || value.length === 0) return `${label} must be ${what}, or left to Automatic`;
-      const reason = (entry.kind === 'labeling' ? context?.labelingRefusal?.(value) : context?.genesRefusal?.(value)) ?? null;
+      const reason = context?.[refusal]?.(value) ?? null;
       if (reason !== null) return `${label}: ${reason}`;
       break;
     }
@@ -502,11 +593,14 @@ export function defineOptions(spec) {
      *   Null: every option. An action that sets some options checks those
      *   against the data and leaves the rest as they are: an option that
      *   names a field the dataset lost is no reason to refuse another.
+     * @param {{draft?: boolean}} [how] - `draft: true` for a record being
+     *   filled (a form, what a session saves of one): a `required` option
+     *   may still be null. A record that runs is no draft.
      * @returns {{ valid: boolean, errors: string[] }} Every reason the
      *   record is refused: not an object, an unknown or missing key, or a
      *   value its entry refuses.
      */
-    validate(record, context, keys = null) {
+    validate(record, context, keys = null, { draft = false } = {}) {
       const errors = [];
       if (!isObjectRecord(record)) {
         return { valid: false, errors: [`${id} options must be an object`] };
@@ -523,23 +617,29 @@ export function defineOptions(spec) {
           continue;
         }
         // An option that does not apply (`when`) keeps its value but is held
-        // only to its kind: its choices may name what this data lacks.
-        const applies = (keys === null || keys.includes(entry.key)) && (entry.when === undefined || context === undefined ||
-          (complete && entry.when(record, context) === true));
-        const reason = refuseValue(entry, record[entry.key], record, applies ? context : undefined);
+        // only to its kind: its choices may name what this data lacks, and
+        // it needs no value (`required`).
+        const holds = entry.when === undefined || context === undefined || (complete && entry.when(record, context) === true);
+        const applies = (keys === null || keys.includes(entry.key)) && holds;
+        const reason = refuseValue(entry, record[entry.key], record, applies ? context : undefined, draft || !holds);
         if (reason !== null) errors.push(reason);
       }
       return { valid: errors.length === 0, errors };
     },
 
-    /** The reason one value is refused, or null. */
-    refuse(key, value, record, context) {
-      return refuseValue(schema.entry(key), value, record, context);
+    /** The reason one value is refused, or null (`how` as `validate`'s). */
+    refuse(key, value, record, context, { draft = false } = {}) {
+      return refuseValue(schema.entry(key), value, record, context, draft);
     },
 
-    /** A validated copy (`validate`, with its `keys`); throws a TypeError naming every refusal. */
-    normalize(record, context, keys = null) {
-      const { valid, errors } = schema.validate(record, context, keys);
+    /**
+     * A validated copy (`validate`, with its `keys` and `how`); throws a
+     * TypeError naming every refusal. A value has one form in it: a choice
+     * given by another name is its own value, a list of groups is in the
+     * picker's order, a cell has its three keys.
+     */
+    normalize(record, context, keys = null, how = {}) {
+      const { valid, errors } = schema.validate(record, context, keys, how);
       if (!valid) throw new TypeError(errors.join('; '));
       const copy = {};
       for (const entry of entries) {
@@ -550,6 +650,7 @@ export function defineOptions(spec) {
           if (choices !== null) value = choiceNamed(choices, value)?.value ?? value;
         }
         if (entry.kind === 'groups') value = groupsInOrder(entry, value, record, context);
+        if (entry.kind === 'cell' && value !== null) value = canonicalCell(value);
         copy[entry.key] = cloneValue(value);
       }
       return copy;
@@ -713,17 +814,67 @@ export function describeValue(entry, value) {
       if (value === 'visible') return 'Visible cells';
       if (typeof value === 'string') return `Page ${value.slice('page:'.length)}`;
       return `${value.field}: ${value.categories.join(', ')}`;
+    case 'cell':
+      if (value === null) return 'Not chosen';
+      return value.cell === null || value.cell === undefined
+        ? `${value.category} (${value.field}), its earliest cell`
+        : `A cell of ${value.category} (${value.field})`;
+    case 'categories':
+      return value === null ? 'Found automatically' : `${value.categories.join(', ')} (${value.field})`;
     case 'latent':
     case 'graph':
     case 'genes':
     case 'result':
+    case 'pseudotime':
       return value === null ? 'Automatic' : value;
     case 'expression':
       return value === null ? 'Automatic' : expressionMatrixName(value);
     case 'labeling':
       if (value !== null) return value;
-      return entry.automatic === 'sample' ? 'Automatic' : 'None';
+      return entry.automatic === 'none' ? 'None' : 'Automatic';
     default:
       return value === null ? 'None' : String(value);
+  }
+}
+
+/**
+ * The values an option takes, in words, as the methods' reference and an
+ * agent read them. A choice the data may rule out says so; what no value
+ * means is the option's `defaultText`.
+ *
+ * @param {object} entry - An entry of a schema, its choices fixed
+ * @param {{code?: (text: string) => string, none?: string}} [as] - How a value to be given as it is written is marked,
+ *   and the word for no value
+ * @returns {string}
+ */
+export function optionValuesWords(entry, { code = text => text, none = 'nothing' } = {}) {
+  const orNothing = entry.nullable === true ? `, or ${none}` : '';
+  const choiceWords = choice => `${code(choice.value)} (${choice.label})${choice.unusable === undefined ? '' : ', when the data allows it'}`;
+  switch (entry.kind) {
+    case 'number': {
+      if (entry.values !== undefined) return `${entry.values.join(' or ')}${orNothing}`;
+      const bounds = [
+        entry.min === undefined ? null : `at least ${entry.min}`,
+        entry.above === undefined ? null : `more than ${entry.above}`,
+        entry.max === undefined ? null : `at most ${entry.max}`,
+      ].filter(bound => bound !== null);
+      return `A ${entry.integer === true ? 'whole number' : 'number'}${bounds.length === 0 ? '' : `, ${bounds.join(', ')}`}${orNothing}`;
+    }
+    case 'boolean': return 'On or off';
+    case 'text': return `Text${orNothing}`;
+    case 'select':
+    case 'segmented': return entry.choices.map(choiceWords).join(', ');
+    case 'flags': return `Any of ${entry.choices.map(choiceWords).join(', ')}`;
+    case 'cells': return `${code('"all"')}, ${code('"visible"')}, ${code('"page:<page name>"')}, or ${code('{field, categories}')}`;
+    case 'latent': return `An ${code('obsm')} key, or ${none}`;
+    case 'graph': return `An ${code('obsp')} key, or ${none}`;
+    case 'expression': return `${code('"X"')}, ${code('"raw"')} or ${code('"layer:<name>"')}, or ${none}`;
+    case 'labeling': return `A categorical ${code('obs')} key, or ${none}`;
+    case 'genes': return `A boolean ${code('var')} key of the genes read, or ${none}`;
+    case 'result': return `A computed result as ${code('slot/key')}, or ${none}`;
+    case 'cell': return `${code('{field, category}')} (the category's earliest cell), with ${code('cell')} (an original position) for one cell${entry.required === true ? '' : `, or ${none}`}`;
+    case 'categories': return `${code('{field, categories}')}, or ${none}`;
+    case 'pseudotime': return `A numeric ${code('obs')} key, or ${none}`;
+    default: throw new Error(`The values of an option of kind ${entry.kind} have no words here (option-schema.js optionValuesWords).`);
   }
 }

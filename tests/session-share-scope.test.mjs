@@ -188,7 +188,7 @@ async function timesIn(blob) {
   return found;
 }
 
-test('a share without times holds none, in its records, its values or its conversations (review S1)', async () => {
+test('a share without times holds none, in its records, its values or its conversations', async () => {
   for (const choice of [STATE_DEFAULTS, { ...SAVE_DEFAULTS, chats: true, times: 'none' }]) {
     const { read, blob } = await share(choice);
     assert.equal(read.manifest.createdAt, TIMELESS_CREATED_AT);
@@ -232,6 +232,30 @@ test('Steps only: no value, no cell, results recomputed; it reads as a replay pl
   assert.ok(stripped > 0, 'the golden names cells in some step, and they are gone');
   const schema = { type: 'object', properties: { label: { type: 'string' }, cells: { type: 'array', 'x-cells': true }, values: { type: 'array', 'x-values': true } } };
   assert.deepEqual(withoutCells({ label: 'T', cells: Uint32Array.of(1), values: [1] }, schema), { label: 'T', cells: null, values: null });
+});
+
+test('Steps only leaves out one cell (a root) and keeps its category, and cells under a parameter of several forms', () => {
+  // A root: the cell by its position goes, its field and category stay (the step runs on the category's earliest cell).
+  const root = {
+    type: 'object',
+    properties: {
+      root: {
+        type: ['object', 'null'],
+        properties: { field: { type: 'string', 'x-array': 'obs' }, category: { type: 'string' }, cell: { type: ['integer', 'null'], minimum: 0, 'x-cell': true } },
+      },
+    },
+  };
+  assert.deepEqual(withoutCells({ root: { field: 'clusters', category: 'Ductal', cell: 1834 } }, root), { root: { field: 'clusters', category: 'Ductal', cell: null } });
+  const earliest = { root: { field: 'clusters', category: 'Ductal', cell: null } };
+  assert.equal(withoutCells(earliest, root), earliest, 'nothing names a cell: the same value');
+  // Cells as one form of several (every cell, or a list of them): the list goes, every cell stays.
+  const shown = { type: 'object', properties: { cells: { oneOf: [{ type: 'array', items: { type: 'integer', minimum: 0 }, 'x-cells': true }, { type: 'null' }] } } };
+  assert.deepEqual(withoutCells({ cells: [0, 1, 2] }, shown), { cells: null });
+  assert.deepEqual(withoutCells({ cells: null }, shown), { cells: null });
+  // A form that names no cell leaves its value: only the form the value is decides.
+  const either = { type: 'object', properties: { pick: { oneOf: [{ type: 'string' }, { type: 'array', items: { type: 'integer' }, 'x-cells': true }] } } };
+  assert.deepEqual(withoutCells({ pick: 'visible' }, either), { pick: 'visible' });
+  assert.deepEqual(withoutCells({ pick: [4] }, either), { pick: null });
 });
 
 test('Results recomputed: each analysis result is left out, marked so with what it was computed on, its settings kept, under its own hash', async () => {

@@ -20,7 +20,11 @@
  * which an agent receives as an image rather than as text), and the Cellucid
  * annotation `x-cells: true` on an array of original cell positions (a
  * `Uint32Array` is accepted for it, so a binary protocol frame and a JSON
- * tool call land on the same check), `x-values: true` on an array of
+ * tool call land on the same check), `x-cell: true` on one integer (or
+ * null) that is one cell by its original position (a root beside its
+ * category: unlike `x-cells`, which keeps its whole step to the dataset it
+ * was recorded on, a replay on another dataset leaves only this value out,
+ * `app/history/replay.js` `withoutCellsElsewhere`), `x-values: true` on an array of
  * per-cell numbers (a column a notebook pushes: any numeric typed array is
  * accepted for it, as its binary frame carries it), and `x-array: '<slot>'`
  * on a string that names a stored or computed array of the dataset by its
@@ -32,7 +36,11 @@
  * `mapParams`). And `x-doc`: what a parameter is, in words for a person
  * reading a generated Python docstring or R help page, where an agent's tool
  * is told the same once in its instructions and the parameter's own
- * `description` stays empty (the options every computation has).
+ * `description` stays empty (the options every computation has). And
+ * `x-tool: false` on a parameter with a default: an agent's tool leaves it
+ * out, and a call takes its default (a computation's tuning, which the
+ * form, the packages and the docs still offer). It changes no value the
+ * action accepts.
  *
  * @module app/actions/schema
  */
@@ -87,7 +95,7 @@ const KEYWORDS = new Set([
   'type', 'properties', 'required', 'additionalProperties', 'items', 'minItems', 'maxItems',
   'uniqueItems', 'enum', 'const', 'minimum', 'maximum', 'exclusiveMinimum', 'minLength',
   'maxLength', 'pattern', 'oneOf', 'description', 'title', 'default', 'examples', 'x-cells',
-  'x-values', 'x-array', 'x-doc', 'contentEncoding', 'contentMediaType',
+  'x-cell', 'x-values', 'x-array', 'x-doc', 'x-tool', 'contentEncoding', 'contentMediaType',
 ]);
 const TYPES = new Set(['object', 'array', 'string', 'integer', 'number', 'boolean', 'null']);
 
@@ -139,6 +147,12 @@ export function assertActionSchema(schema, path = 'params') {
       fail(path, 'x-cells must annotate an array of integers');
     }
   }
+  if (schema['x-cell'] !== undefined) {
+    if (schema['x-cell'] !== true || !types?.includes('integer') || types.some(type => type !== 'integer' && type !== 'null')
+      || schema.minimum !== 0 || schema['x-cells'] === true || schema['x-values'] === true) {
+      fail(path, 'x-cell is true on one integer from 0 (or null), a cell by its original position, never beside x-cells or x-values');
+    }
+  }
   if (schema['x-values'] === true) {
     if (!types?.includes('array') || !['integer', 'number'].includes(schema.items?.type) || schema['x-cells'] === true) {
       fail(path, 'x-values must annotate an array of numbers that is not x-cells');
@@ -151,6 +165,9 @@ export function assertActionSchema(schema, path = 'params') {
   }
   if (schema['x-doc'] !== undefined && (typeof schema['x-doc'] !== 'string' || schema['x-doc'].trim() === '' || schema.description !== undefined)) {
     fail(path, 'x-doc is the words of a parameter that has no description of its own');
+  }
+  if (schema['x-tool'] !== undefined && (schema['x-tool'] !== false || schema.default === undefined)) {
+    fail(path, 'x-tool is false on a parameter with a default, which an agent\'s tool leaves out');
   }
   if (schema.contentEncoding !== undefined || schema.contentMediaType !== undefined) {
     if (!types?.includes('string') || schema.contentEncoding !== 'base64'

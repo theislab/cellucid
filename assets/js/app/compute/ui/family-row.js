@@ -17,7 +17,7 @@
  *   space"), what its passes fetch ("Reads 1.4 GB"), its cells; or that
  *   Run would be refused, or that the price failed (Run stays: it is no
  *   refusal); while a run of this family is running or waiting, that
- *   ("Leiden clusters · 42% · ~5 s", "Queued, 2nd · UMAP"), with a Cancel
+ *   ("Leiden · 42% · ~5 s", "Queued, 2nd · UMAP"), with a Cancel
  *   named for what it cancels beside Run. **Its (i)** holds the rest: the
  *   steps of the run as priced (what is made first, what is found computed
  *   already, each one's time, the stored arrays Automatic passed over and
@@ -40,6 +40,16 @@
  *   `target_sum`): the session's Expression values target, the same setting
  *   as Data mapping › Expression values, dispatched as there
  *   (`expression.transform.set`) and following every change of it.
+ * - **A cell of a category** (a root) is chosen in its control
+ *   (`analysis/ui/components/cell-control.js`) three ways: a category (its
+ *   earliest cell), a cell picked on the plot (`app/ui/modules/cell-pick.js`,
+ *   ended when the form goes), or one found by its obs name (the reader
+ *   looks it up in its worker). While the row is in sight, the cell its
+ *   form holds (or the earliest one, once a price resolved it) is marked on
+ *   the plot.
+ * - **An option the method needs** (`required`) left unchosen says so on
+ *   the line, "Needs a root", and Run is off with the same words, before
+ *   any price is asked.
  * - **Nothing here waits for a computation.** Run returns at once; the
  *   queue's events move the line.
  * - **A mount answers only while it stands.** The Analysis panel takes a
@@ -66,12 +76,17 @@ import { expressionMatrixName } from '../../../data/data-mapping.js';
 import { targetSumWords } from '../../../data/expression-transform.js';
 import { setControlAvailability } from '../../utils/control-availability.js';
 import { isCancellation } from '../../../utils/abort.js';
+import { missingCategoryCode } from '../../../data/categorical-storage-contract.js';
+import { positionsOf, positionsUnavailableReason } from '../../dataset/positions-availability.js';
+import { markCell, requestCellPick } from '../../ui/modules/cell-pick.js';
+import { firstColoringCandidates } from '../../utils/field-roles.js';
 import { debounce } from '../../../utils/debounce.js';
-import { countNoun, formatBytes, formatCompactCount, formatCountOf, formatDuration, formatPercent, formatRemaining } from '../../../utils/format-units.js';
+import { countNoun, formatBytes, formatCompactCount, formatCount, formatCountOf, formatDuration, formatPercent, formatRemaining } from '../../../utils/format-units.js';
 import { upperFirst } from '../../../utils/text-case.js';
 import {
-  automaticGeneColumn, automaticGraphKey, automaticLabelingKey, automaticLatentKey, geneAxisOfMatrix, geneColumnCandidates,
-  graphCandidates, labelingCandidates, latentCandidates, matrixCandidates, matrixRead, resultCandidates, storedResultKeys,
+  automaticGeneColumn, automaticGraphKey, automaticLabelingKey, automaticLatentKey, automaticPseudotimeKey, geneAxisOfMatrix,
+  geneColumnCandidates, graphCandidates, labelingCandidates, latentCandidates, matrixCandidates, matrixRead, pseudotimeCandidates,
+  resultCandidates,
 } from '../candidates.js';
 import { INPUT_KINDS, STATUS_TIP, methodTipKey } from '../methods/define-method.js';
 import { methodOf } from '../methods/index.js';
@@ -82,6 +97,9 @@ export const PRICE_AFTER_MS = 150;
 
 /** The line of a form Run would refuse; the refusal's own sentence is behind the line's (i) and on Run. */
 const REFUSED_LINE = 'Cannot run as set';
+
+/** The heading a select of the data's choices lists a computed column under, apart from the file's own. */
+const COMPUTED_GROUP = 'Computed';
 
 /** The line of a form whose price failed (a read it needs could not be made): its sentence is behind the line's (i). */
 const UNPRICED_LINE = 'Could not price this run';
@@ -268,6 +286,36 @@ function valuesWords(resolved, counts) {
   return 'counts';
 }
 
+/**
+ * The rows of the (i) for the options of a form that name cells of a
+ * category (a root, terminal states): what each names, and for a root left
+ * to the earliest cell of its category, which cell that is once the price
+ * resolved it (`price.resolved[<key>].cell`).
+ *
+ * @param {Object} price - `price.js` `priceOfPlans`
+ * @param {{options: Object}} method - The method the form is of
+ * @param {Object} record - Its options
+ * @returns {Array<{label: string, value: string}>}
+ */
+export function chosenCellsRows(price, method, record) {
+  const rows = [];
+  for (const entry of method.options.entries) {
+    const value = record[entry.key];
+    if (entry.kind === 'cell' && value !== null) {
+      const resolved = price?.resolved?.[entry.key]?.cell;
+      rows.push({
+        label: entry.label,
+        value: value.cell !== null ? `cell ${formatCount(value.cell)} of ${value.category}, in ${value.field}`
+          : Number.isSafeInteger(resolved) ? `cell ${formatCount(resolved)}, the earliest of ${value.category}, in ${value.field}`
+            : `the earliest cell of ${value.category}, in ${value.field}: found when it runs`,
+      });
+    } else if (entry.kind === 'categories') {
+      rows.push({ label: entry.label, value: value === null ? 'found automatically' : `${value.categories.join(', ')}, in ${value.field}` });
+    }
+  }
+  return rows;
+}
+
 /** The steps of a price as the rows of the table behind the status line's (i). */
 function priceRows(price, data) {
   const why = { needs: 'made first', 'out of date': 'out of date, made again first' };
@@ -275,6 +323,7 @@ function priceRows(price, data) {
     label: upperFirst(step.title),
     value: step.reuse ? 'computed already' : [why[step.why], about(step.ms)].filter(part => part !== undefined).join(' · '),
   }));
+  rows.push(...chosenCellsRows(price, data.method, data.record));
   rows.push(...passedOverRows(price));
   rows.push({ label: 'Cells', value: formatCountOf(price.cells, 'cell') });
   if (price.steps.some(step => !step.reuse)) {
@@ -297,20 +346,58 @@ function runRows(run) {
   }));
 }
 
+/** "a root", "an input": a label as the line says what is needed. */
+const withArticle = words => `${/^[aeiou]/i.test(words) ? 'an' : 'a'} ${words}`;
+
+/**
+ * What a form needs before any price is worth asking, as its status line
+ * says it and the sentence Run is off with; null when nothing. The first of:
+ * an option it needs (`required`) that applies and is left unchosen ("Needs
+ * a root"); a pseudotime left to Automatic where the data holds none to read
+ * ("Needs a pseudotime": one is never made first, since it needs a root).
+ *
+ * @param {{title: string, options: Object, inputs: ReadonlyArray<{kind: string, option: string}>}} method
+ * @param {Object} record
+ * @param {Object} context - The form's: what its `when` reads, and `pseudotimeChoices(entry, record)` → `{reads}`
+ *   (the field Automatic reads, or null)
+ * @returns {{line: string, sentence: string}|null}
+ */
+export function neededOption(method, record, context) {
+  const applies = entry => method.options.isVisible(entry.key, record, context);
+  const entry = method.options.entries.find(each => each.required === true && record[each.key] === null && applies(each));
+  if (entry !== undefined) return { line: `Needs ${withArticle(entry.label.toLowerCase())}`, sentence: `${method.options.refuse(entry.key, null, record)}.` };
+  for (const input of method.inputs.filter(each => each.kind === 'pseudotime')) {
+    const option = method.options.entry(input.option);
+    if (record[option.key] !== null || !applies(option) || context.pseudotimeChoices(option, record).reads !== null) continue;
+    const words = INPUT_KINDS.pseudotime.words;
+    return {
+      line: `Needs ${withArticle(words)}`,
+      sentence: `${upperFirst(method.title)} reads ${withArticle(words)}, and this dataset has none computed or stored: compute one first (it needs a root), or name a numeric field in ${option.label}.`,
+    };
+  }
+  return null;
+}
+
 /**
  * @param {object} options
  * @param {{id: string, title: string, tip: string, methods: ReadonlyArray<any>}} options.family - Of `familiesWithMethods()`
- * @param {{queue: any, priceRun: Function, geneNames: Function}} options.compute - Compute's handle (`../actions.js`)
+ * @param {{queue: any, priceRun: Function, geneNames: Function, fileResultKeys: Function}} options.compute - Compute's handle (`../actions.js`)
  * @param {{dispatch: Function}} options.actions
  * @param {any} options.state
  * @param {{subscribe: Function, value: Function}} options.computed - The computed data (`../computed-data.js`)
  * @param {() => any} options.getDataLayer - The analyses' data layer, for a field's categories
  * @param {() => ({subscribe: Function}|null)} options.getHistory - The open dataset's history: a step or a move
  *   changes what a run would read (the cells shown, the data mapping), and so its price
+ * @param {any} options.viewer - The plot: a cell is picked on it, and a form's cell marked
+ * @param {() => any} options.getAdapter - The adapter of the dataset shown: the obs names of its cells
  * @returns {{mount: (container: HTMLElement) => void, shown: (inSight: boolean) => void, unmount: () => void,
  *   focusMethod: (methodId: string) => void}}
  */
-export function createFamilyRow({ family, compute, actions, state, computed, getDataLayer, getHistory }) {
+export function createFamilyRow({ family, compute, actions, state, computed, getDataLayer, getHistory, viewer, getAdapter }) {
+  if (viewer === null || typeof viewer !== 'object') throw new TypeError('A Compute row needs the viewer: a cell is picked on it.');
+  if (typeof getAdapter !== 'function') throw new TypeError('A Compute row reads the obs names through getAdapter().');
+  /** Who marks a cell on the plot for this row's form (`cell-pick.js` `markCell`). */
+  const markerKey = `root-form:${family.id}`;
   /** The options as the person left them, by method: kept while the page lives, never recorded. */
   const drafts = new Map();
   /** The method the row is set to, which its next mount draws; what a mount prices and runs is its form's own. */
@@ -356,8 +443,45 @@ export function createFamilyRow({ family, compute, actions, state, computed, get
     let lastPrice = null;
     /** The genes of each gene family on a gene axis, by the axis, for the dataset's candidates they were read under. */
     let familyCountsOf = { of: null, byAxis: new Map() };
+    /**
+     * Whether the file stores its own set of what a `result` input reads (`candidates.js` `storedResultKeys`), by
+     * the input and what it reads, for the dataset's candidates it was read under: null while it is read.
+     */
+    let fileResultsOf = { of: null, byRead: new Map() };
+    /** Whether the file stores its own result for `input` read with `record`; null until it is known (the form says so when it is). */
+    function fileResult(input, record) {
+      const candidates = state.getMappingCandidates();
+      if (fileResultsOf.of !== candidates) fileResultsOf = { of: candidates, byRead: new Map() };
+      const byRead = fileResultsOf.byRead;
+      const key = JSON.stringify([input.of, input.reads(record), record.key_added ?? null]);
+      if (!byRead.has(key)) {
+        byRead.set(key, null);
+        compute.fileResultKeys(input, record).then(whileMounted(keys => {
+          if (fileResultsOf.byRead !== byRead) return;
+          byRead.set(key, keys !== null);
+          // Only a set found changes what Automatic says.
+          if (keys !== null) refreshContext();
+        }), whileMounted(error => {
+          byRead.delete(key);
+          if (!isCancellation(error)) reportActionFailure(error, { category: 'analysis' });
+        }));
+      }
+      return byRead.get(key);
+    }
     /** The input of the method shown that an option names. */
     const inputOf = entry => formOf.inputs.find(input => input.option === entry.key) ?? null;
+    /** The categorical field a labeling names by its key (the dataset's key, as `labelingCandidates` lists it). */
+    const labelingField = key => labelingCandidates(state).find(candidate => candidate.key === key)?.field ?? null;
+    /** The obs names read for the form, by original position, for the cells open when they were read: one read a cell. */
+    let cellNames = { of: null, byCell: new Map() };
+    /** The root the shown dataset's file stores, read once for its adapter. */
+    let storedRoots = { of: null, root: /** @type {Promise<{cell: number, name: string}|null>} */ (Promise.resolve(null)) };
+    /** The adapter whose obs names a form reads: the dataset shown. */
+    const namesAdapter = () => {
+      const adapter = getAdapter();
+      if (adapter === null) throw new Error('No dataset is open: its obs names cannot be read.');
+      return adapter;
+    };
     /** The matrix a record reads: the one it names, else the one Automatic reads. */
     const matrixOf = record => matrixRead(state, record.matrix ?? null)?.key ?? null;
     const context = {
@@ -387,9 +511,9 @@ export function createFamilyRow({ family, compute, actions, state, computed, get
       labelingChoices(entry) {
         const automatic = automaticLabelingKey(state, entry.automatic);
         return {
-          // A labeling read of no field (none named, none found by its name) takes every cell together: said as what
-          // the run does, beside a switch that asks for groups ("Per sample", with no sample field).
-          automatic: `Automatic: ${automatic ?? INPUT_KINDS.labeling.none}`,
+          // A labeling read of no field (none named, none found by its name) takes every cell together, or, where the
+          // input makes one (PAGA's groups: clusters), is computed first: said as what the run does.
+          automatic: automatic !== null ? `Automatic: ${automatic}` : inputOf(entry)?.makes ? 'Automatic: computes one' : `Automatic: ${INPUT_KINDS.labeling.none}`,
           choices: labelingCandidates(state).map(({ key }) => ({ value: key, label: key })),
         };
       },
@@ -400,7 +524,16 @@ export function createFamilyRow({ family, compute, actions, state, computed, get
         const automatic = automaticGeneColumn(state, computed.value(), at);
         return {
           automatic: automatic !== null ? `Automatic: ${automatic.key}` : inputOf(entry)?.makes ? 'Automatic: computes one' : `Automatic: ${INPUT_KINDS.genes.none}`,
-          choices: geneColumnCandidates(state, computed.value(), at).map(({ key, result }) => ({ value: key, label: result === null ? key : `${key} (computed)` })),
+          choices: geneColumnCandidates(state, computed.value(), at).map(({ key, result }) => ({ value: key, label: key, group: result === null ? null : COMPUTED_GROUP })),
+        };
+      },
+      pseudotimeChoices() {
+        const value = computed.value();
+        const reads = automaticPseudotimeKey(state, value);
+        return {
+          automatic: `Automatic: ${reads ?? 'none'}`,
+          reads,
+          choices: pseudotimeCandidates(state, value).map(({ key, result }) => ({ value: key, label: key, group: result === null ? null : COMPUTED_GROUP })),
         };
       },
       resultChoices(entry, record) {
@@ -410,7 +543,7 @@ export function createFamilyRow({ family, compute, actions, state, computed, get
         const held = resultCandidates(value, input, record);
         const newest = held.filter(({ keys }) => keys !== null).at(-1);
         const automatic = newest !== undefined ? `Automatic: ${resultName(newest.result)}`
-          : storedResultKeys(state, value, input, record) !== null ? 'Automatic: the file\'s own'
+          : fileResult(input, record) === true ? 'Automatic: the file\'s own'
             : input.makes ? 'Automatic: computes one' : 'Automatic: none';
         return {
           automatic,
@@ -450,11 +583,101 @@ export function createFamilyRow({ family, compute, actions, state, computed, get
         fields: getDataLayer().getAvailableVariables('categorical_obs').map(info => info.key),
       }),
       categoriesOf: field => fieldGroups.groups(field),
+      // A labeling's categories, read by the key the page shows its field under.
+      labelingCategories: key => {
+        const field = labelingField(key);
+        return field === null ? [] : fieldGroups.groups(field.key);
+      },
+      // The field the view in focus is colored by when it is one, else the first a dataset opens colored by.
+      defaultCategoricalField() {
+        const candidates = labelingCandidates(state);
+        const active = state.getActiveField?.() ?? null;
+        const shown = candidates.find(candidate => candidate.field === active);
+        if (shown !== undefined) return shown.key;
+        const ranked = firstColoringCandidates(candidates.map(({ key, categories }) => ({ key, categoryCount: categories })));
+        return ranked[0]?.key ?? candidates[0]?.key ?? null;
+      },
+      cellOf(original) {
+        const identity = state.cellIdentity;
+        const open = Number.isSafeInteger(original) && original >= 0 && original < identity.nOriginal ? identity.openPositionsOf([original])[0] : -1;
+        return {
+          open: open >= 0,
+          categoryIn(key) {
+            const field = labelingField(key);
+            if (field === null || open < 0) return null;
+            // Its values are read when its categories are asked for; until then its category is not known.
+            if (!field.codes) {
+              fieldGroups.groups(field.key);
+              return undefined;
+            }
+            const code = field.codes[open];
+            return code === missingCategoryCode(field.codes) ? null : String(field.categories[code]);
+          },
+        };
+      },
+      cellName(original, { signal }) {
+        if (cellNames.of !== state.cellIdentity) cellNames = { of: state.cellIdentity, byCell: new Map() };
+        const { byCell } = cellNames;
+        if (!byCell.has(original)) {
+          const open = state.cellIdentity.openPositionsOf([original])[0];
+          byCell.set(original, open < 0 ? Promise.resolve(null) : Promise.resolve().then(() => namesAdapter().getObsNames({ cells: [open] })).then(([name]) => name ?? null, error => {
+            // A name not read leaves the cell said by its number.
+            byCell.delete(original);
+            if (!isCancellation(error)) reportActionFailure(error, { category: 'analysis' });
+            return null;
+          }));
+        }
+        return byCell.get(original).then(name => {
+          signal?.throwIfAborted();
+          return name;
+        });
+      },
+      cellsNamed: async (name, { signal }) => namesAdapter().cellsNamed(name, { signal }),
+      // The root the file stores (scanpy's `uns['iroot']`), as the root control offers it: its cell and obs name, read
+      // once a dataset; null where it stores none or one that names no cell of it.
+      storedCell({ signal }) {
+        const adapter = getAdapter();
+        if (adapter === null) return Promise.resolve(null);
+        if (storedRoots.of !== adapter) {
+          storedRoots = {
+            of: adapter,
+            root: adapter.storedRoot().then(found => (found === null || 'problem' in found ? null : { cell: found.position, name: found.name }), error => {
+              if (!isCancellation(error)) reportActionFailure(error, { category: 'analysis' });
+              return null;
+            }),
+          };
+        }
+        return storedRoots.root.then(found => {
+          signal?.throwIfAborted();
+          return found;
+        });
+      },
+      pickCell: ({ label, accept, onPicked, onEnded, announce }) => requestCellPick({ viewer, state, label, accept, onPicked, onEnded, announce }),
+      pickCellUnavailable: () => positionsUnavailableReason(positionsOf({ cells: state.pointCount > 0, layout: viewer.hasLayout('live') }), 'pick a cell on the plot'),
     };
+    /**
+     * Mark on the plot the cell the form holds (a root picked or named, or the earliest of its category once the price
+     * resolved it), while the row is in sight; nothing otherwise.
+     */
+    function markFormCell() {
+      let cell = null;
+      if (inSight && formOf !== null) {
+        const record = draftOf(formOf);
+        for (const entry of formOf.options.entries) {
+          const value = record[entry.key];
+          if (entry.kind !== 'cell' || value === null || !formOf.options.isVisible(entry.key, record, context)) continue;
+          const resolved = context.resolvedChoice(entry, record)?.cell;
+          cell = value.cell ?? (Number.isSafeInteger(resolved) ? resolved : null);
+          if (cell !== null) break;
+        }
+      }
+      markCell({ viewer, state }, markerKey, cell);
+    }
     /** Let the form read the data again, keeping the record it reconciles to as its own method's draft. */
     function refreshContext() {
       if (form === null) return;
       drafts.set(formOf.id, form.setContext(context));
+      markFormCell();
     }
 
     let methodSelect = null;
@@ -590,14 +813,27 @@ export function createFamilyRow({ family, compute, actions, state, computed, get
         // A price of another form than the one shown (the method changed meanwhile) says nothing; the unmount
         // aborts `asked`.
         const stale = () => asked.signal.aborted || of !== formOf;
+        const needed = neededOption(of, draftOf(of), context);
+        if (needed !== null) {
+          // No price is worth asking without it: the line says what is needed, and Run is off with the same words.
+          if (lastPrice !== null) {
+            lastPrice = null;
+            refreshContext();
+          }
+          targetRow.hidden = true;
+          setControlAvailability(run, needed.sentence);
+          if (!showStatus()) say(needed.line, 'muted', needed.sentence, chosenCellsRows(null, of, draftOf(of)));
+          return;
+        }
         try {
           const record = draftOf(of);
           const price = await compute.priceRun(of.action, record, { signal: asked.signal });
           if (stale()) return;
           const resolvedBefore = lastPrice === null || lastPrice.method !== of ? null : JSON.stringify(lastPrice.price.resolved);
           lastPrice = { method: of, record: JSON.stringify(record), price };
-          // The selects' Automatic say what this price resolved them to.
+          // The selects' Automatic say what this price resolved them to, and the cell it resolved is marked.
           if (JSON.stringify(price.resolved) !== resolvedBefore) refreshContext();
+          else markFormCell();
           targetRow.hidden = price.resolved?.target_sum === undefined;
           setControlAvailability(run, null);
           if (showStatus()) return;
@@ -605,7 +841,7 @@ export function createFamilyRow({ family, compute, actions, state, computed, get
             : price.smaller === null ? price.limit.words
               : `${price.limit.words} ${formatCountOf(price.smaller.cells, 'cell')} would fit: ${about(price.smaller.ms)}.`;
           const normalizedTo = state.getExpressionTransform?.()?.target ?? { rule: 'fixed', sum: price.resolved?.target_sum, cells: null };
-          say(priceLine(price), limit === null ? 'muted' : 'warning', limit, priceRows(price, { holdsCounts: matrix => matrixRead(state, matrix)?.counts ?? null, target: normalizedTo }));
+          say(priceLine(price), limit === null ? 'muted' : 'warning', limit, priceRows(price, { holdsCounts: matrix => matrixRead(state, matrix)?.counts ?? null, target: normalizedTo, method: of, record }));
         } catch (error) {
           if (stale() || isCancellation(error)) return;
           // Nothing of an earlier price stands for this form: not its line, its steps, what its Automatic resolved to,
@@ -645,10 +881,12 @@ export function createFamilyRow({ family, compute, actions, state, computed, get
         onChange: record => {
           drafts.set(next.id, record);
           lastWord = null;
+          markFormCell();
           refreshPrice();
         },
       });
       formSlot.replaceChildren(form.root);
+      markFormCell();
       if (methodSelect !== null) methodSelect.value = next.id;
       run.setAttribute('aria-label', `Run ${next.title}`);
       run.dataset.tip = methodTipKey(next.id);
@@ -701,6 +939,11 @@ export function createFamilyRow({ family, compute, actions, state, computed, get
       refreshContext();
       refreshPrice();
     }) ?? (() => {}));
+    // A cell is picked on the cells the live view places: its Pick follows the view taking its first layout or
+    // leaving its last, which changes nothing computed.
+    stops.push(state.on?.('view:representation-changed', ({ viewId }) => {
+      if (viewId === 'live') refreshContext();
+    }) ?? (() => {}));
     showTarget();
 
     // The history of the dataset shown exists from its first step on: followed from when the row is next in sight.
@@ -733,6 +976,8 @@ export function createFamilyRow({ family, compute, actions, state, computed, get
           refreshContext();
           showTarget();
           refreshPrice();
+        } else {
+          markFormCell();
         }
       },
       unmount() {
@@ -741,7 +986,9 @@ export function createFamilyRow({ family, compute, actions, state, computed, get
         pricing?.abort();
         for (const stop of stops) stop();
         unfollow();
+        // The form's pick ends with it; its cell is no longer marked.
         form?.destroy();
+        markCell({ viewer, state }, markerKey, null);
         fieldGroups.reset();
         // An open tip stands above the page, outside the row.
         info.popover.remove();

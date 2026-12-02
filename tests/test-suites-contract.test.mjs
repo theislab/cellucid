@@ -10,9 +10,7 @@
 // It runs Playwright's listings and the runner as child processes.
 import './helpers/process-of-its-own.mjs';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -25,46 +23,10 @@ import {
   coreTestFiles,
   smokeSpecs,
 } from '../scripts/test-suites.mjs';
+import { listedBrowserTests } from './helpers/browser-listing.mjs';
 import { runChild } from './helpers/sync-child.mjs';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
-const PLAYWRIGHT = createRequire(import.meta.url).resolve('@playwright/test/cli');
-
-/**
- * Every test Playwright lists under `CELLUCID_BROWSER_SET=set` (unset when
- * empty), as `{project, file, title, tags}`, its tags as the specs declare
- * them (with their `@`).
- */
-function listed(set) {
-  const { CELLUCID_BROWSER_SET: _set, CELLUCID_CONTROL_WALK: _walk, NODE_TEST_CONTEXT: _part, ...env } = process.env;
-  return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [PLAYWRIGHT, 'test', '--list', '--reporter=json'], {
-      cwd: ROOT,
-      env: { ...env, FORCE_COLOR: '0', ...(set === '' ? {} : { CELLUCID_BROWSER_SET: set }) },
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    let stdout = '';
-    let stderr = '';
-    child.stdout.on('data', chunk => { stdout += chunk; });
-    child.stderr.on('data', chunk => { stderr += chunk; });
-    child.on('error', reject);
-    child.on('close', code => {
-      if (code !== 0) {
-        reject(new Error(`playwright --list (CELLUCID_BROWSER_SET=${set}) exited ${code}: ${stderr}${stdout.slice(-4000)}`));
-        return;
-      }
-      const tests = [];
-      const walk = (suite, file) => {
-        for (const spec of suite.specs ?? []) {
-          for (const run of spec.tests) tests.push({ project: run.projectName, file, title: spec.title, tags: spec.tags.map(tag => `@${tag}`) });
-        }
-        for (const child of suite.suites ?? []) walk(child, file);
-      };
-      for (const suite of JSON.parse(stdout).suites) walk(suite, suite.file);
-      resolve(tests);
-    });
-  });
-}
 
 const isAlone = run => run.tags.includes(BROWSER_ALONE_TAG);
 const named = run => `${run.project} ${run.file} › ${run.title}`;
@@ -90,7 +52,7 @@ test('every smoke spec exists, and an engine runs none twice', () => {
 
 // Three listings of every spec, each a Playwright process: seconds each, more on a machine at work.
 test('each engine is a project; a plain run holds no test tagged alone, the smoke set an engine\'s smoke specs, and the alone set only those tests, in every engine', { timeout: 300_000 }, async () => {
-  const [every, smoke, alone] = await Promise.all(['', 'smoke', 'alone'].map(listed));
+  const [every, smoke, alone] = await Promise.all(['', 'smoke', 'alone'].map(set => listedBrowserTests(set)));
 
   // A plain run, as every CI job but the smoke job's makes one (the browser shards, the control walk's shares and
   // the viewer job's named files are each a part of it): every engine, and no test that compares a time.

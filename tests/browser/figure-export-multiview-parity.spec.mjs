@@ -114,8 +114,9 @@ test('grid PNG and Hybrid SVG own per-pane scientific adornments, and both draw 
         pointCount: 1,
         positions: new Float32Array(dimension),
         transparency: Uint8Array.from([transparency]),
-        // No vector field drawn over the cells.
+        // No vector field or PAGA graph drawn over the cells.
         vectorField: null,
+        paga: null,
       },
       id,
       label,
@@ -181,6 +182,7 @@ test('grid PNG and Hybrid SVG own per-pane scientific adornments, and both draw 
             label: view.label,
             name: view.name,
             vectorField: view.data.vectorField,
+            paga: view.data.paga,
           })),
         },
         options: {

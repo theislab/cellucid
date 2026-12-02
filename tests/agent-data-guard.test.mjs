@@ -44,17 +44,18 @@ import { parameterFacts } from '../assets/js/app/history/exports/step-text.js';
 import { METHODS, recipeOutcome } from '../assets/js/app/compute/methods/index.js';
 
 /**
- * Keys named like a statistic that are not of cells: a setting's bounds,
+ * Keys named like a statistic that are not of cells: a setting's or an option's bounds,
  * and a computation's options and the values its recipe records as its
  * step answers them (`resolved`: gene selection's least mean is a cut-off
  * asked, not a cell's value).
  */
 const NOT_CELL_STATISTICS = Object.freeze({
   'settings.list': ['min', 'max'],
+  'compute.options': ['min', 'max'],
   ...Object.fromEntries(METHODS.map(method => [method.action, [...method.options.keys, ...Object.keys(method.recorded)].filter(key => SINGLE_CELL_COLUMN.test(key))])
     .filter(([, keys]) => keys.length > 0)),
 });
-import { parameterGrid, resolvedParams, withheldParams } from '../assets/js/app/compute/methods/define-method.js';
+import { INPUT_KINDS, parameterGrid, resolvedParams, withheldParams } from '../assets/js/app/compute/methods/define-method.js';
 import { createExpressionDomain, transformOutcome } from '../assets/js/app/state/domains/expression.js';
 import { FIXED_TARGET, RAW_VALUES, describeValues, transformKey, transformKeyWords } from '../assets/js/data/expression-transform.js';
 
@@ -214,9 +215,10 @@ test('names and summaries only: a computed result\'s medians, their deviations a
   assert.deepEqual(json.tables[1], answer.tables[1]);
   assert.deepEqual(json.summary, { cells: 5, outliers: 1, no_deviation: 1, median_total: null, median_genes: null });
   assert.deepEqual(leftOut.sort(), ['lower', 'mad', 'median', 'median_total', 'upper']);
-  // Of every method's numbers, those declared one cell's value are withheld: QC metrics' two medians and the 1st
-  // percentile of neighbors' recall; a count (metrics with no deviation) and a mean are not.
-  assert.deepEqual(SINGLE_CELL_STATISTICS['compute.result'].keys, ['median_total', 'median_genes', 'recall_p01']);
+  // Of every method's numbers, those declared one cell's value are withheld: QC metrics' two medians, the 1st
+  // percentile of neighbors' recall, the cell a pseudotime found as its root (the extreme of a component) and the
+  // cell Palantir's starts at (the edge of the space nearest it); a count (metrics with no deviation) and a mean are not.
+  assert.deepEqual(SINGLE_CELL_STATISTICS['compute.result'].keys, ['median_total', 'median_genes', 'recall_p01', 'root_cell', 'start_cell']);
   // QC metrics' step says its medians in its outcome: left out there too.
   assert.deepEqual(withoutSingleCellStatistics('compute.qc-metrics', { cells: 5, median_total: 2400, median_genes: 900 }).json, { cells: 5, median_total: null, median_genes: null });
   // A note said from a withheld number (neighbors' recall under its bar) is said again by its method without it.
@@ -257,7 +259,7 @@ test('names and summaries only: a number the guard withholds reaches an agent by
   // Every recipe of every method on counts normalized to the median target, as a run resolves one.
   const shape = {
     cells: 800, width: 20, entriesMost: 32_000, genesSelected: 200, target_sum: MEDIAN_TARGET.sum, totals: { source: 'summed' },
-    labeling: { categories: 3 }, expression: { genes: 200, selected: 200, entries: 16_000, orientation: 'genes', holdsCounts: true, varAxis: 'var' },
+    labeling: { key: 'clusters', categories: 3 }, distances: true, expression: { genes: 200, selected: 200, entries: 16_000, orientation: 'genes', holdsCounts: true, varAxis: 'var' },
   };
   for (const [method, asked] of METHODS.flatMap(each => parameterGrid(each).map(point => [each, point]))) {
     const definition = catalog.get(method.action);
@@ -354,7 +356,7 @@ async function historyPage() {
   });
   const shape = {
     cells: 800, width: 20, entriesMost: 32_000, genesSelected: 200, target_sum: MEDIAN_TARGET.sum, totals: { source: 'summed' },
-    labeling: { categories: 3 }, expression: { genes: 200, selected: 200, entries: 16_000, orientation: 'genes', holdsCounts: true, varAxis: 'var' },
+    labeling: { key: 'clusters', categories: 3 }, distances: true, expression: { genes: 200, selected: 200, entries: 16_000, orientation: 'genes', holdsCounts: true, varAxis: 'var' },
   };
   let made = 0;
   for (const method of METHODS.filter(each => ['qc-metrics', 'highly-variable-genes'].includes(each.id))) {
@@ -549,6 +551,20 @@ test('a value summary over groups an agent shaped by naming cells is refused und
   assert.equal(shapedRefusal(flags, { groupby: null }, scope), null);
   assert.match(shapedRefusal(flags, { groupby: null }, scope, [], { labelings: ['pushed'] }), /the field <cellucid-data>"pushed"<\/cellucid-data>/);
   assert.equal(shapedRefusal(flags, { groupby: null }, scope, [], { labelings: ['cell_type'] }), null);
+  // A labeling, a root and terminal states name categories of a field, which a computation's tables summarize by
+  // (each input kind says so, INPUT_KINDS groups): every method that takes one is refused on a field an agent shaped,
+  // and runs on the dataset's own; an input of a kind that groups no cells is never refused for the field it names.
+  const named = METHODS.flatMap(method => method.inputs.filter(input => input.option !== null).map(input => ({ method, input })));
+  assert.ok(named.some(({ input }) => INPUT_KINDS[input.kind].groups), 'some method takes an input that groups the cells');
+  for (const { method, input } of named) {
+    const { groups, key } = INPUT_KINDS[input.kind];
+    const naming = field => ({ [input.option]: key === undefined ? field : { [key]: field } });
+    const what = `${method.id} ${input.option} (${input.kind})`;
+    if (groups) assert.match(shapedRefusal(catalog.get(method.action), naming('renamed'), scope) ?? '', /the field <cellucid-data>"renamed"<\/cellucid-data>/, what);
+    else assert.equal(shapedRefusal(catalog.get(method.action), naming('renamed'), scope), null, what);
+    assert.equal(shapedRefusal(catalog.get(method.action), naming('cell_type'), scope), null, what);
+    assert.equal(shapedRefusal(catalog.get(method.action), { [input.option]: null }, scope), null, `${what}: none chosen names no field`);
+  }
 });
 
 test('a change that answers with data is classified like a read: unclassified, it is refused under the switch', () => {

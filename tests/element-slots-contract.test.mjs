@@ -3,17 +3,24 @@
  * the structure table that names those slots (`app/compute/structures.js`,
  * the shared `computed-structures.json`):
  *
- * - each slot's path, form and axis, and whether a modality holds its own;
- *   an element's path in a result and an AnnData, a modality's and raw's;
+ * - each slot's path, forms and axis, and whether a modality holds its own;
+ *   the form an element takes (its slot's first unless its structure names
+ *   another of the slot's); an element's path in a result and an AnnData, a
+ *   modality's and raw's;
  * - a slot on the genes and its gene axis say each other, for every slot:
  *   the axis a slot is on, the slot a structure's slot is written in on an
  *   axis, and the gene-column slot of a matrix;
  * - an expression matrix's three spellings (an option's value, a recipe's
  *   reference, a store path) name the same matrix, both ways;
+ * - a modality's per-cell element as the cells present it
+ *   (`obs['rna:cell_type']`) and as it is (the modality's `cell_type`) say
+ *   each other, both ways;
  * - every structure keeps the rules of the table (a value a cell says what a
  *   cell outside the scope holds, only a gene-axis element says what an
- *   unused gene holds, `with` names a latent of the cells), and the document
- *   the packages read writes each structure's form and axis as its slot's.
+ *   unused gene holds, `with` names an array of the cells, a form is written
+ *   in its own encodings, only an `uns` element follows a labeling), every
+ *   form a slot takes is some structure's, and the document the packages
+ *   read (schema 3) writes each structure's form and its slot's axis.
  *
  * Without it the store, the mount, the copy and the two packages would each
  * keep a slot list of their own, and a slot added in one would be written
@@ -23,8 +30,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
-  ELEMENT_SLOTS, ELEMENT_SLOT_NAMES, elementGroupPath, elementPath, geneAxisOfSlot, geneSlotOfMatrix, isGeneColumnSlot, matrixPath, matrixRef, matrixValue,
-  perCell, slotOf, slotOnGeneAxis, varAxisOf,
+  ELEMENT_FORMS, ELEMENT_SLOTS, ELEMENT_SLOT_NAMES, elementGroupPath, elementPath, formOf, geneAxisOfSlot, geneSlotOfMatrix, isGeneColumnSlot, matrixPath, matrixRef,
+  matrixValue, ownRef, perCell, presentedRef, slotOf, slotOnGeneAxis, varAxisOf,
 } from '../assets/js/data/anndata/element-slots.js';
 import { STRUCTURES, STRUCTURE_SLOTS, checkStructure, structuresDocument, structuresJson } from '../assets/js/app/compute/structures.js';
 
@@ -42,9 +49,41 @@ test('each slot says where its elements are, the form they take, the axis of the
     uns: ['value', null, true],
   });
   assert.deepEqual(ELEMENT_SLOT_NAMES.filter(perCell), ['obs', 'obsm', 'obsp']);
-  assert.ok(Object.isFrozen(ELEMENT_SLOTS) && ELEMENT_SLOT_NAMES.every(slot => Object.isFrozen(ELEMENT_SLOTS[slot])));
+  assert.ok(Object.isFrozen(ELEMENT_SLOTS) && ELEMENT_SLOT_NAMES.every(slot => Object.isFrozen(ELEMENT_SLOTS[slot]) && Object.isFrozen(ELEMENT_SLOTS[slot].forms)));
   for (const slot of ['layers', 'X', 'raw', 'obs/', '', null, 'toString']) assert.throws(() => slotOf(slot), TypeError, String(slot));
   assert.throws(() => perCell('layers'), TypeError);
+});
+
+test('a slot takes its forms, its first the form of an element whose structure names none; a form it does not take is refused', () => {
+  const forms = Object.fromEntries(ELEMENT_SLOT_NAMES.map(slot => [slot, [...slotOf(slot).forms]]));
+  assert.deepEqual(forms, {
+    obs: ['column'],
+    var: ['column'],
+    'raw.var': ['column'],
+    obsm: ['array', 'frame'],
+    varm: ['array', 'frame'],
+    'raw.varm': ['array', 'frame'],
+    obsp: ['sparse'],
+    uns: ['value', 'cell', 'cells'],
+  });
+  assert.deepEqual(Object.keys(ELEMENT_FORMS), ['column', 'array', 'frame', 'sparse', 'value', 'cell', 'cells']);
+  for (const slot of ELEMENT_SLOT_NAMES) {
+    const { form, forms: taken } = slotOf(slot);
+    assert.equal(taken[0], form, slot);
+    assert.equal(formOf(slot), form, slot);
+    assert.equal(formOf({ slot }), form, slot);
+    assert.equal(formOf({ slot, form: null }), form, slot);
+    for (const each of taken) {
+      assert.ok(Object.hasOwn(ELEMENT_FORMS, each), `${slot}: ${each}`);
+      assert.equal(formOf({ slot, form: each }), each, `${slot}: ${each}`);
+    }
+    for (const other of Object.keys(ELEMENT_FORMS).filter(each => !taken.includes(each))) assert.throws(() => formOf({ slot, form: other }), TypeError, `${slot}: ${other}`);
+    // A form never moves an element: its path is its slot's.
+    assert.equal(elementPath({ slot, key: 'k' }), `${slotOf(slot).path}/k`);
+  }
+  // Raw's gene axis takes the forms of the slot it stands for.
+  for (const structureSlot of ['var', 'varm']) assert.deepEqual(slotOf(slotOnGeneAxis(structureSlot, 'raw')).forms, slotOf(structureSlot).forms);
+  for (const bad of ['layers', null, undefined, { slot: 'layers' }, { form: 'array' }]) assert.throws(() => formOf(/** @type {any} */ (bad)), TypeError, String(bad));
 });
 
 test('an element\'s path is its slot\'s, below its modality when it is one\'s own; a gene-axis structure on raw.X is on raw\'s genes', () => {
@@ -128,23 +167,58 @@ test('an expression matrix is one matrix in its three spellings, of the dataset 
   }
 });
 
+test('a modality\'s per-cell element and the name the cells present it by say each other, both ways; any other element is where it is', () => {
+  const modalities = ['rna', 'rna:x', 'adt'];
+  for (const element of [
+    { slot: 'obs', key: 'cell_type', modality: 'rna' }, { slot: 'obsm', key: 'X_pca', modality: 'adt' }, { slot: 'obsp', key: 'connectivities', modality: 'rna' },
+    { slot: 'obs', key: 'y', modality: 'rna:x' }, { slot: 'obs', key: 'leiden', modality: null },
+  ]) {
+    assert.deepEqual(ownRef(presentedRef(element), modalities), element, JSON.stringify(element));
+  }
+  // An element of no axis of the cells keeps its modality; a name of no modality is the dataset's.
+  assert.deepEqual(ownRef({ slot: 'uns', key: 'paga', modality: 'rna' }, modalities), { slot: 'uns', key: 'paga', modality: 'rna' });
+  assert.deepEqual(ownRef({ slot: 'uns', key: 'rna:paga' }, modalities), { slot: 'uns', key: 'rna:paga', modality: null });
+  assert.deepEqual(ownRef({ slot: 'obs', key: 'prot:cd3' }, modalities), { slot: 'obs', key: 'prot:cd3', modality: null });
+  assert.deepEqual(ownRef({ slot: 'obs', key: 'rna:' }, modalities), { slot: 'obs', key: 'rna:', modality: null });
+  assert.deepEqual(ownRef({ slot: 'obs', key: 'rna:cell_type' }, null), { slot: 'obs', key: 'rna:cell_type', modality: null }, 'one feature space has no modality');
+});
+
 test('every structure keeps the table\'s rules, and a structure that breaks one is refused with its reason', () => {
   assert.deepEqual(STRUCTURE_SLOTS, ['obs', 'var', 'obsm', 'varm', 'obsp', 'uns']);
+  // The encodings each form is written in: one rule the table's rows are checked by.
+  const encodingsOf = { column: ['categorical', 'array'], array: ['array'], frame: ['dataframe'], sparse: ['csr_matrix'], value: ['dict', 'array'], cell: ['numeric-scalar'], cells: ['string-array'] };
+  assert.deepEqual(Object.keys(encodingsOf), Object.keys(ELEMENT_FORMS));
   for (const [id, structure] of Object.entries(STRUCTURES)) {
-    const { axis, form } = ELEMENT_SLOTS[structure.slot];
+    const { axis, forms } = ELEMENT_SLOTS[structure.slot];
     assert.equal(axis === 'cells', structure.outside !== null, `${id}: a value a cell, and only it, says what a cell outside holds`);
     if (structure.unused !== null) assert.equal(axis, 'genes', id);
-    if (structure.with !== null) assert.deepEqual([ELEMENT_SLOTS[STRUCTURES[structure.with].slot].axis, ELEMENT_SLOTS[STRUCTURES[structure.with].slot].form], ['cells', 'array'], id);
-    assert.ok(form !== undefined && Object.isFrozen(structure), id);
+    if (structure.with !== null) assert.deepEqual([ELEMENT_SLOTS[STRUCTURES[structure.with].slot].axis, STRUCTURES[structure.with].form], ['cells', 'array'], id);
+    if (structure.follows !== null) assert.equal(structure.slot, 'uns', id);
+    assert.ok(forms.includes(structure.form), id);
+    assert.ok(encodingsOf[structure.form].includes(structure.encoding), `${id}: a ${structure.form} written as ${structure.encoding}`);
+    assert.ok(Object.isFrozen(structure), id);
+  }
+  // Every form a slot takes is some structure's, so each writer of a form runs on a structure's values.
+  for (const slot of STRUCTURE_SLOTS) {
+    for (const form of ELEMENT_SLOTS[slot].forms) assert.ok(Object.values(STRUCTURES).some(structure => structure.slot === slot && structure.form === form), `${slot}: ${form}`);
   }
   const base = { slot: 'var', encoding: 'array', outside: null, unused: null, lands: null };
-  // A latent of the cells, and a column of them: what a gene-axis structure may and may not be written with.
+  // A latent of the cells, a column of them, and a frame of them: what a gene-axis structure may and may not be written with.
   const table = {
     'obsm.latent': { slot: 'obsm', encoding: 'array', outside: 'nan', unused: null, lands: 'latent' },
     'obs.numbers': { slot: 'obs', encoding: 'array', outside: 'nan', unused: null, lands: 'color' },
+    'obsm.table': { slot: 'obsm', form: 'frame', encoding: 'dataframe', outside: 'nan', unused: null, lands: null },
   };
   assert.equal(checkStructure('varm.loadings', { ...base, slot: 'varm', unused: 'zero', with: 'obsm.latent' }, table).with, 'obsm.latent');
   assert.equal(checkStructure('var.means', base, table).with, null);
+  // A form is the slot's first unless the structure names another; with and follows are null unless said.
+  assert.deepEqual({ ...checkStructure('var.means', base, table) }, { ...base, form: 'column', with: null, follows: null });
+  assert.deepEqual({ ...checkStructure('var.means', { ...base, form: null, with: null, follows: null }, table) }, { ...base, form: 'column', with: null, follows: null });
+  const uns = { slot: 'uns', outside: null, unused: null, lands: null };
+  assert.equal(checkStructure('uns.cell', { ...uns, form: 'cell', encoding: 'numeric-scalar' }, table).form, 'cell');
+  assert.equal(checkStructure('uns.sizes', { ...uns, encoding: 'array', follows: 'labeling' }, table).follows, 'labeling');
+  assert.equal(checkStructure('varm.table', { ...base, slot: 'varm', form: 'frame', encoding: 'dataframe', unused: 'nan' }, table).form, 'frame');
+  assert.equal(checkStructure('uns.values', { ...uns, encoding: 'array', with: 'obsm.latent' }, table).with, 'obsm.latent');
   const refused = [
     ['var.means', { ...base, outside: 'nan' }, /a cell outside the scope holds exactly when it holds a value a cell/],
     ['obs.means', { ...base, slot: 'obs', outside: 'nan', unused: 'nan' }, /says what an unused gene holds, and is not on the genes/],
@@ -154,23 +228,45 @@ test('every structure keeps the table\'s rules, and a structure that breaks one 
     ['var.means', { ...base, encoding: 'nullable-integer' }, /has the encoding 'nullable-integer'/],
     ['var.means', { ...base, unused: 'one' }, /unknown rule 'one' for a gene the method did not use/],
     ['var.means', { ...base, lands: 'view' }, /lands as the unknown 'view'/],
-    ['varm.loadings', { ...base, slot: 'varm', with: 'obs.numbers' }, /not a latent of the cells/],
+    ['varm.loadings', { ...base, slot: 'varm', with: 'obs.numbers' }, /not an array of the cells/],
+    ['varm.loadings', { ...base, slot: 'varm', with: 'obsm.table' }, /not an array of the cells/],
     ['varm.loadings', { ...base, slot: 'varm', with: 'obsm.none' }, /not another structure/],
+    // A form the slot does not take, and a slot's first form said aloud, which has one spelling: unsaid.
+    ['var.means', { ...base, form: 'frame' }, /takes the form 'frame'; var takes column/],
+    ['obsm.means', { ...base, slot: 'obsm', outside: 'nan', form: 'array' }, /takes the form 'array'; obsm takes array or frame/],
+    ['uns.cell', { ...uns, form: 'cells ', encoding: 'string-array' }, /takes the form 'cells '/],
+    // Each form is written in its own encodings.
+    ['obsm.table', { ...base, slot: 'obsm', outside: 'nan', form: 'frame', encoding: 'array' }, /is of the form 'frame', which is written as dataframe, not 'array'/],
+    ['obsm.means', { ...base, slot: 'obsm', outside: 'nan', encoding: 'dataframe' }, /is of the form 'array', which is written as array, not 'dataframe'/],
+    ['uns.cell', { ...uns, form: 'cell', encoding: 'array' }, /form 'cell', which is written as numeric-scalar, not 'array'/],
+    ['uns.cells', { ...uns, form: 'cells', encoding: 'dict' }, /form 'cells', which is written as string-array, not 'dict'/],
+    ['uns.record', { ...uns, encoding: 'string-array' }, /form 'value', which is written as dict or array, not 'string-array'/],
+    ['obs.labels', { ...base, slot: 'obs', outside: 'missing', encoding: 'csr_matrix' }, /form 'column', which is written as categorical or array, not 'csr_matrix'/],
+    ['var.means', { ...base, encoding: 'numeric-scalar' }, /form 'column', which is written as categorical or array, not 'numeric-scalar'/],
+    // Only an uns value follows a labeling, and only a rule the table has.
+    ['obs.sizes', { ...base, slot: 'obs', outside: 'nan', follows: 'labeling' }, /follows the labeling of its result, and is not in uns/],
+    ['var.sizes', { ...base, follows: 'labeling' }, /is not in uns/],
+    ['uns.sizes', { ...uns, encoding: 'array', follows: 'groups' }, /follows the unknown 'groups'/],
   ];
   for (const [id, structure, pattern] of refused) assert.throws(() => checkStructure(id, structure, table), pattern, id);
 });
 
-test('the document the packages read writes each structure\'s slot with its form and axis, and every rule\'s words', () => {
+test('the document the packages read (schema 3) writes each structure with its form and its slot\'s axis, and every rule\'s words', () => {
   const document = structuresDocument();
-  assert.equal(document.schema, 2);
+  assert.equal(document.schema, 3);
   assert.deepEqual(JSON.parse(structuresJson()), JSON.parse(JSON.stringify(document)));
   assert.deepEqual(Object.keys(document.structures), Object.keys(STRUCTURES));
+  assert.deepEqual(document.forms, ELEMENT_FORMS);
   for (const [id, entry] of Object.entries(document.structures)) {
     const structure = STRUCTURES[id];
-    assert.deepEqual(entry, { ...structure, form: ELEMENT_SLOTS[structure.slot].form, axis: ELEMENT_SLOTS[structure.slot].axis }, id);
+    assert.deepEqual(entry, { ...structure, axis: ELEMENT_SLOTS[structure.slot].axis }, id);
+    // A writer keys by (form, axis): the form is the structure's own, which a slot of several forms does not say.
+    assert.equal(entry.form, formOf(structure), id);
+    assert.ok(Object.hasOwn(document.forms, entry.form), id);
     if (entry.outside !== null) assert.ok(Object.hasOwn(document.outside, entry.outside), id);
     if (entry.unused !== null) assert.ok(Object.hasOwn(document.unused, entry.unused), id);
     if (entry.lands !== null) assert.ok(Object.hasOwn(document.lands, entry.lands), id);
+    if (entry.follows !== null) assert.ok(Object.hasOwn(document.follows, entry.follows), id);
     assert.ok(Object.hasOwn(document.encodings, entry.encoding), id);
   }
 });

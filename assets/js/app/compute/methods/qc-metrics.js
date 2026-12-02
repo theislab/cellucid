@@ -11,14 +11,15 @@ import { PLACES } from '../../../words/place-names.js';
 import { GENE_FAMILIES, QC_FAMILY_KEYS } from '../../analysis/shared/gene-sets.js';
 import { formatCountOf, formatSignificant } from '../../../utils/format-units.js';
 import { PERCENT_TOPS, QC_FAMILIES, QC_METRICS_KERNEL } from '../kernels/qc-metrics.js';
-import { cellsCode, cellsWords, defineMethod, layerArgument, pythonLiteral } from './define-method.js';
+import { cellsWords, defineMethod, pythonLiteral } from './define-method.js';
+import { matrixCode } from './lines.js';
 import { MATRIX_OPTION, nonFiniteSentence } from './shared.js';
 
 /** A family's name in a sentence ("mitochondrial"), by scanpy's key. */
 const familyWords = family => GENE_FAMILIES[QC_FAMILY_KEYS[family]].label.toLowerCase();
 
-/** scanpy's line of the var column a family is: the gene names matched against Cellucid's pattern. */
-const familyLine = family => `adata.var[${pythonLiteral(family)}] = adata.var_names.str.contains(r"${GENE_FAMILIES[QC_FAMILY_KEYS[family]].pattern.source}")`;
+/** scanpy's line of the var column a family is: the gene names (of the column `names`, or var_names) matched against Cellucid's pattern. */
+const familyLine = (family, data, names) => `${data}.var[${pythonLiteral(family)}] = ${names === null ? `${data}.var_names` : `${data}.var[${pythonLiteral(names)}].astype(str)`}.str.contains(r"${GENE_FAMILIES[QC_FAMILY_KEYS[family]].pattern.source}")`;
 
 export const QC_METRICS_METHOD = defineMethod({
   id: 'qc-metrics',
@@ -119,11 +120,11 @@ export const QC_METRICS_METHOD = defineMethod({
     const made = typeof outcome?.cells === 'number' ? `: ${formatCountOf(outcome.cells, 'cell')}${median}` : '';
     return `Computed QC metrics${cellsWords(params.cells, quote)}${made}`;
   },
-  code: params => {
-    const args = [cellsCode(params.cells), `qc_vars=${JSON.stringify(params.qc_vars)}`, `percent_top=[${params.percent_top.join(', ')}]`, 'log1p=True', 'inplace=True'];
-    if (params.matrix === 'raw') args.push('use_raw=True');
-    else args.push(...layerArgument(params.matrix));
-    return [...params.qc_vars.map(familyLine), `sc.pp.calculate_qc_metrics(${args.join(', ')})`].join('\n');
+  code: (params, read = {}) => {
+    const { before, data, layer } = matrixCode(params, read);
+    const names = read.families?.key ?? null;
+    const args = [data, `qc_vars=${JSON.stringify(params.qc_vars)}`, `percent_top=[${params.percent_top.join(', ')}]`, 'log1p=True', 'inplace=True', ...layer];
+    return [...before, ...params.qc_vars.map(family => familyLine(family, data, names)), `sc.pp.calculate_qc_metrics(${args.join(', ')})`].join('\n');
   },
   cite: [
     { text: 'McCarthy, D. J., Campbell, K. R., Lun, A. T. L. & Wills, Q. F. Scater: pre-processing, quality control, normalization and visualization of single-cell RNA-seq data in R. Bioinformatics 33, 1179-1186 (2017).', doi: '10.1093/bioinformatics/btw777' },

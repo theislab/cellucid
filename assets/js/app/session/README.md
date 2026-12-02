@@ -5,7 +5,7 @@ one back into the history, and putting a dataset's published starting view back
 (`session-serializer.js` holds the `SessionSerializer` class, `index.js` its factory `createSessionSerializer`); the format itself (`history-file.js`:
 manifest, chunks, verification), its framing (`bundle/`) and codecs (`codecs/`: gzip, cell sets,
 varints); starting views (`published-default.js`, `catalog-default-session.js`); what a session
-says about its dataset (`session-context.js`: the dataset fingerprint, the fields its state uses),
+says about its dataset (`session-context.js`: the dataset fingerprint, the fields its state uses, less what the session carries: `collectRequiredFields(state, computed)` leaves out a column a computation made and a column of an `obsm` element a computation made),
 where the dataset opens from (`dataset-source-record.js`), the cells and genes it was saved on
 (`cell-subset-record.js`), what wrote the file (`app-stamp.js`: the Cellucid version, the catalog's
 digest, each action's parameter shape), the closed-schema assertions every owner validates with

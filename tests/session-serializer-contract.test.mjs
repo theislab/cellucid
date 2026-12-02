@@ -183,7 +183,7 @@ test('a session carries the page chrome outside its history (the selection tool)
   assert.equal(loading.history.active.steps.size, 1);
 });
 
-test('trackers loaded beside the person\'s are offered back with one Undo, which removes them to Recently deleted (review S5)', async () => {
+test('trackers loaded beside the person\'s are offered back with one Undo, which removes them to Recently deleted', async () => {
   const source = makeSerializer(makeDatasetState({ cellOrder: IDENTITY_ORDER, pages: emptyPages() }));
   await source.history.startTracker();
   const blob = await source.createSessionBundle();

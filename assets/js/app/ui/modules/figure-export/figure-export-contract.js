@@ -14,6 +14,7 @@ import { isBackdropLook } from '../../../../rendering/backdrops/backdrop-looks.j
 import { requireExactKeys, requirePlainRecord } from '../../../../utils/exact-record.js';
 import { abortReason, onAbort, requireSignal } from '../../../../utils/abort.js';
 import { isHexColor } from '../../../../utils/hex-color.js';
+import { assertFigurePagaGraph, pagaProvenance } from './components/paga-figure.js';
 
 const FORMATS = new Set(['png', 'svg']);
 const STRATEGIES = new Set(['full-vector', 'optimized-vector', 'hybrid']);
@@ -89,6 +90,7 @@ const VIEW_DATA_KEYS = Object.freeze([
   'centroidLabelTexts',
   'centroidPositions',
   'colors',
+  'paga',
   'pointCount',
   'positions',
   'transparency',
@@ -123,6 +125,7 @@ const META_VIEW_KEYS = Object.freeze([
   'id',
   'label',
   'name',
+  'paga',
   'vectorField',
 ]);
 const NORM_TRANSFORM_KEYS = Object.freeze(['center', 'scale']);
@@ -719,6 +722,9 @@ function assertViewData(data, dimensionLevel, context) {
       }
     }
   }
+  // The PAGA graph the view draws, as the screen draws it
+  // (`components/paga-figure.js`), or null.
+  assertFigurePagaGraph(data.paga, dimensionLevel, `${context}.paga`);
 }
 
 function assertSelectionSnapshot(selection, pointCount, context) {
@@ -867,6 +873,13 @@ function assertScientificState(scientificState, data, context) {
  * @param {any} meta
  * @param {ReadonlyArray<any>} views
  */
+/** Whether a provenance record of a PAGA graph says what `expected` says (`pagaProvenance`). */
+function samePagaRecord(record, expected) {
+  if (record === null || typeof record !== 'object') return false;
+  const keys = Object.keys(expected);
+  return Object.keys(record).length === keys.length && keys.every(key => record[key] === expected[key]);
+}
+
 function assertMetaProvenance(meta, views) {
   requirePlainRecord(meta, 'Figure export payload.meta');
   if (
@@ -897,6 +910,10 @@ function assertMetaProvenance(meta, views) {
     }
     if (record.vectorField !== (view.data.vectorField === null ? null : view.data.vectorField.label)) {
       throw new Error(`${context} must name the vector field its view draws.`);
+    }
+    const paga = view.data.paga === null ? null : pagaProvenance(view.data.paga);
+    if (paga === null ? record.paga !== null : !samePagaRecord(record.paga, paga)) {
+      throw new Error(`${context} must describe the PAGA graph its view draws.`);
     }
     if (
       !Array.isArray(record.filters) ||

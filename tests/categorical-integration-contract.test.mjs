@@ -222,6 +222,7 @@ test('a string column is read only when it is loaded: its categories are found t
       // A text column: its categories are the labels its open cells hold.
       discovered: true,
       outlierQuantilesPath: null,
+      obsm: null,
     }],
     'its categories and code width are found when it is loaded'
   );
@@ -448,7 +449,7 @@ function categoricalFieldList(field) {
     outlier_min_points: 10,
     stored_outlier_latent_key: null,
     latent_key: null,
-    fields: [{ key: 'label', kind: 'category', fieldIndex: 0, categoryCount: field.categories?.length ?? null, palette: null, discovered: false, outlierQuantilesPath: null, ...field }],
+    fields: [{ key: 'label', kind: 'category', fieldIndex: 0, categoryCount: field.categories?.length ?? null, palette: null, discovered: false, outlierQuantilesPath: null, obsm: null, ...field }],
   };
 }
 

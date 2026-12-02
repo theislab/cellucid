@@ -200,7 +200,7 @@ const REPLAY_REPORT = Object.freeze({
   type: 'array',
   description: 'Every step replayed and what became of it.',
   items: {
-    type: 'object', additionalProperties: false, required: ['source', 'label', 'outcome', 'step', 'reason', 'missing'],
+    type: 'object', additionalProperties: false, required: ['source', 'label', 'outcome', 'step', 'reason', 'missing', 'note'],
     properties: {
       source: { type: 'string', description: 'The step replayed.' },
       label: { type: 'string' },
@@ -221,6 +221,7 @@ const REPLAY_REPORT = Object.freeze({
         ],
         description: 'The name it gave that resolves to nothing here (a field, a category or a gene): replay again with a mapping that uses another.',
       },
+      note: { type: ['string', 'null'], description: 'What it was applied with here that it was not recorded with (a cell of the recorded dataset, left out on another).' },
     },
   },
 });

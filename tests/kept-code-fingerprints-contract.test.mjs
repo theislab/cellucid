@@ -52,7 +52,7 @@ import {
 } from '../scripts/kept-code-fingerprints.mjs';
 import { KEPT_CODE_FINGERPRINTS } from '../assets/js/data/anndata/transcode/kept-code-fingerprints.js';
 import { METHODS } from '../assets/js/app/compute/methods/index.js';
-import { KernelRefusal } from '../assets/js/app/compute/kernels/refusal.js';
+import { KernelRefusal } from '../assets/js/numerics/refusal.js';
 import { refusalSentence } from '../assets/js/app/compute/methods/define-method.js';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));

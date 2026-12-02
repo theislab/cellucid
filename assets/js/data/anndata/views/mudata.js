@@ -17,7 +17,7 @@
  * | global `obs` | `obs` |
  * | each modality's `obs` columns not already global | `obs['<name>:<column>']`, missing where not measured |
  * | global `obsm`, minus the per-modality boolean masks | `obsm` |
- * | each modality's `obsm` | `obsm['<name>:<key>']`, NaN rows where not measured |
+ * | each modality's `obsm` | `obsm['<name>:<key>']`, NaN rows where not measured (a data frame: its columns as `obs` columns of the modality are placed, indexed by the cells' names) |
  * | global `obsp`; each modality's `obsp` | `obsp`; `obsp['<name>:<key>']` |
  * | the default modality's `X`, `var`, `layers`, `raw` | at the root too, when it measured every cell |
  *
@@ -30,19 +30,19 @@
 
 import { isArrayNode, isGroup } from '../../../formats/store.js';
 import { defaultModality } from '../../data-mapping.js';
-import { annDataOpeningPaths, attributeValue, encodingType } from '../elements.js';
+import { annDataOpeningPaths, attributeValue, encodingType, frameRows } from '../elements.js';
 import { currentLayoutView, isOlderAnnDataLayout } from '../older-layouts.js';
 import { loadFrameStructure } from '../dataframe.js';
 import { LayoutRefusal } from './refusal.js';
 import {
   cellMapOf,
-  frameRows,
   modalityList,
+  placedFrame,
   placedGraph,
   placedNumbers,
   placedObsColumn,
 } from './modalities.js';
-import { encodingAttrs, extendedFrame, joinPath, viewGroup } from './view-nodes.js';
+import { encodingAttrs, extendedFrame, frameIndex, joinPath, viewGroup } from './view-nodes.js';
 import { modalityKey } from '../element-slots.js';
 
 /** How the AnnData reader names a MuData store in messages. */
@@ -109,8 +109,9 @@ export async function muDataView(root, { name, signal = null, activity = null })
     const group = mod.get(item);
     return [item, isOlderAnnDataLayout(group) ? await currentLayoutView(group, { signal, activity }) : group];
   })));
-  // Each obs frame's index (its rows) and nested column names.
-  await Promise.all([root.get('obs'), ...[...groups.values()].map(group => group.get('obs'))]
+  // Each obs frame's index (its rows) and nested column names, and the index of each data frame of a modality's rows.
+  const framesOf = obsm => (isGroup(obsm) ? obsm.keys().map(key => obsm.get(key)).filter(node => encodingType(node) === 'dataframe') : []);
+  await Promise.all([root.get('obs'), ...[...groups.values()].flatMap(group => [group.get('obs'), ...framesOf(group.get('obsm'))])]
     .map(frame => loadFrameStructure(frame, { signal, activity })));
   const obsmaps = root.get('obsmap');
   const modalities = modalityList(names.map(item => ({
@@ -145,6 +146,11 @@ export async function muDataView(root, { name, signal = null, activity = null })
     const obsm = group.get('obsm');
     for (const key of isGroup(obsm) ? obsm.keys() : []) {
       const array = obsm.get(key);
+      if (encodingType(array) === 'dataframe' && frameRows(array) === modality.nCells) {
+        const placed = modalityKey(modality.name, key);
+        obsmAdded.set(placed, () => placedFrame(array, map, nObs, joinPath('/obsm', placed), frameIndex(globalObs)));
+        continue;
+      }
       if (!isArrayNode(array) || array.shape.length < 1 || array.shape.length > 2 || array.shape[0] !== modality.nCells) continue;
       if (!['int', 'uint', 'float'].includes(array.dtype.kind)) continue;
       const placed = modalityKey(modality.name, key);

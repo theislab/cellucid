@@ -92,7 +92,7 @@ import { waitForDatasetReady, waitForPageAtRest } from './dataset-ready.mjs';
 import { takeSteps, waitForHistory } from './state-history.mjs';
 import { chooseFiles } from './file-input.mjs';
 import {
-  COUNTS, GRAPH_AND_VECTORS, LEFT_OUT, OUTSIDE_SECTIONS, PARTS, PART_TESTS, SECTIONS, WALK_TESTS, readWalkWeights, recordWalkWeight,
+  COUNTS, GRAPH_AND_VECTORS, LEFT_OUT, OUTSIDE_SECTIONS, PARTS, PART_TESTS, SECTIONS, TRAJECTORY, WALK_TESTS, readWalkWeights, recordWalkWeight,
   recordsWalkWeights, walkShares,
 } from './control-walk-parts.mjs';
 
@@ -1661,10 +1661,55 @@ function declareCountsTest(test) {
   });
 }
 
-/** Declare the test `name` of the walk (`WALK_TESTS`): a part or a piece of one, the graph and vectors, or the counts. */
+/**
+ * A trajectory's controls on the file the graph and vectors test opens: the
+ * Trajectory row (its Method select and each method's form), and the PAGA
+ * graph's block once two PAGA results are computed (of its batches, then of
+ * its cell types, shown), each of its settings met.
+ */
+function declareTrajectoryTest(test) {
+  test('the Trajectory row\'s and the PAGA graph\'s controls make one undoable step each', async ({ page }, testInfo) => {
+    keepPartAlive(testInfo);
+    await openFixture(page);
+    await chooseFiles(page.locator('#user-data-file-input'), GRAPH_AND_VECTORS_FILE);
+    await waitForDatasetReady(page, 300);
+    await waitForHistory(page);
+    await waitForPageAtRest(page);
+    // Two PAGA results, so the PAGA result select is shown too.
+    await takeSteps(page, [
+      ['compute.paga', { groups: 'batch', graph: 'connectivities' }],
+      ['compute.paga', { groups: 'cell_type', graph: 'connectivities', if_exists: 'keep', show: true }],
+      ['layout.section.open', { section: 'visualization-section', open: true }],
+      ['layout.section.open', { section: 'page-analysis-section', open: true }],
+      ['analysis.open', { analysis: 'trajectory' }],
+    ]);
+    await page.evaluate(() => window._cellucidCompute.queue.whenIdle());
+    await waitForPageAtRest(page);
+    await installWalker(page);
+    const walk = createWalk(page);
+    try {
+      await walk.walkScene('trajectory, PAGA graph', 'visualization-section', { within: ['#paga-overlay-controls'] });
+      await walk.walkScene('trajectory, row', 'page-analysis-section', { within: ['#analysis-panel-trajectory'] });
+    } finally {
+      console.log(await timeReport(page, walk.report));
+      await testInfo.attach('control-walk-trajectory.json', { body: JSON.stringify(walk.report, null, 1), contentType: 'application/json' });
+      PROGRESS.onProgress = null;
+    }
+    const settings = (await page.evaluate(() => window.__walk.settings())).filter(setting => setting.id.startsWith('paga-overlay-'));
+    expect(settings.length, 'the PAGA graph\'s settings are in the inventory').toBeGreaterThan(5);
+    const unmet = settings.filter(setting => !walk.met(setting));
+    expect(unmet.map(setting => setting.id), 'PAGA graph settings the walk never met').toEqual([]);
+    const failed = walk.report.filter(entry => entry.outcome === 'failed');
+    expect(failed.map(line), 'every control either changes nothing or makes one undoable step').toEqual([]);
+    if (recordsWalkWeights()) recordWalkWeight(TRAJECTORY, walk.report);
+  });
+}
+
+/** Declare the test `name` of the walk (`WALK_TESTS`): a part or a piece of one, the graph and vectors, the counts, or the trajectory. */
 function declareWalkTest(test, name) {
   if (name === GRAPH_AND_VECTORS) declareGraphAndVectorsTest(test);
   else if (name === COUNTS) declareCountsTest(test);
+  else if (name === TRAJECTORY) declareTrajectoryTest(test);
   else declarePartTest(test, PART_TESTS.find(item => item.name === name));
 }
 

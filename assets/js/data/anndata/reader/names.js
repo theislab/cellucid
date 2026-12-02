@@ -1,6 +1,7 @@
 /**
  * The reader's names: the obs names of the open cells (all, a range, or
- * listed cells, each read by its own rows), the cell-order digest over them,
+ * listed cells, each read by its own rows), the open cells a name names,
+ * the cell-order digest over them,
  * the gene names of each var axis, and a var column's flags or values. Opening checks
  * the indexes and reads no name; these read them when asked. A modality's
  * gene positions are split by `_splitModality`, which stays with the reader
@@ -15,7 +16,7 @@
  */
 
 import { isGroup } from '../../../formats/store.js';
-import { attributeValue, child, encodingType, shapeFromAttribute, shapeOf, validateDataFrame, validateOneDimensional, valueKind } from '../elements.js';
+import { attributeValue, child, encodingType, shapeFromAttribute, shapeOf, textArrayOf, validateDataFrame, validateOneDimensional, valueKind } from '../elements.js';
 import { nullableContract, readBooleanColumn, readBooleanMask, readDataFrameIndex, readGeneNameColumn } from '../dataframe.js';
 import { readNumbers, readStored } from '../values.js';
 import { gatheredArray, runsOfPositions } from '../views/cell-subset.js';
@@ -194,6 +195,45 @@ export class AnnDataReaderNameMethods {
   }
 
   /**
+   * The open cells each of `names` names, by original position, ascending:
+   * one list a name, empty for a name no open cell has. Obs names are not
+   * made unique, so a name may name several cells. One pass over the whole
+   * obs index, read once and kept (`readObsNames`): the names stay in the
+   * reader, and a lookup is a scan of them, which costs less than a table of
+   * them would to build and hold for the few names a person looks up.
+   *
+   * @this {import('../reader.js').AnnDataReader}
+   * @param {string[]} names
+   * @returns {Promise<number[][]>}
+   */
+  async findObsNames(names) {
+    this._ensureOpen();
+    if (!Array.isArray(names) || names.some(name => typeof name !== 'string')) throw new TypeError('Obs names are looked up as a list of names');
+    const generation = this._generation;
+    const index = await this.readObsNames();
+    this._assertGeneration(generation, 'looking up obs names');
+    /** @type {Map<string, number[]>} */
+    const found = new Map(names.map(name => [name, []]));
+    const originals = this._openOriginals();
+    for (let row = 0; row < index.length; row++) {
+      const cells = found.get(index[row]);
+      if (cells !== undefined) cells.push(originals === null ? row : originals[row]);
+    }
+    return names.map(name => [...found.get(name)].sort((a, b) => a - b));
+  }
+
+  /**
+   * The original position of each open cell (`cell-identity.js`
+   * `originalAt`), or null when the open cells are the file's in its order.
+   * @this {import('../reader.js').AnnDataReader}
+   * @private
+   * @returns {ArrayLike<number>|null}
+   */
+  _openOriginals() {
+    return this._cellSubset?.openOrder ?? this._cellSubset?.kept ?? null;
+  }
+
+  /**
    * The stored values of the obs index, checked as a whole read checks it
    * (encoding, length, no missing name) without reading them.
    * @this {import('../reader.js').AnnDataReader}
@@ -204,7 +244,7 @@ export class AnnDataReaderNameMethods {
     const { indexKey } = validateDataFrame(obs, this._format, `${this._format.file} obs`);
     const node = obs.get(indexKey);
     await readDataFrameIndex(node, this._format, 'Observation index', this._nObs, false, readOptions);
-    return isGroup(node) ? node.get('values') : node;
+    return textArrayOf(node);
   }
 
   /**
@@ -229,8 +269,7 @@ export class AnnDataReaderNameMethods {
     return this._track('names', 'the cell-order digest of the obs names', async readOptions => {
       const generation = this._generation;
       const cells = this._nObs;
-      // The original position of each open cell (`cell-identity.js` `originalAt`).
-      const originals = this._cellSubset?.openOrder ?? this._cellSubset?.kept ?? null;
+      const originals = this._openOriginals();
       const sums = { low: 0, high: 0 };
       const held = this._cache.get('obs_names');
       if (held !== undefined) {

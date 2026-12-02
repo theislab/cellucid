@@ -685,7 +685,7 @@
           "type": "string"
         },
         "literals": {
-          "description": "What it is beside its arrays: its form (column, array, sparse or value) and what that form names (a column's kind, categories and order; an array's shape; a sparse matrix's format and shape; an uns record's JSON, an array inside it named {$part, shape} and a sparse matrix {$sparse, format, shape}). Null when the file does not carry its values.",
+          "description": "What it is beside its arrays: its form (column, array, frame, sparse, value, cell or cells) and what that form names (a column's kind, categories and order; an array's shape; a frame's shape and its column names; a sparse matrix's format and shape; an uns record's JSON, an array inside it named {$part, shape} and a sparse matrix {$sparse, format, shape}, and the labeling its entries are by ({key, categories}) when they are by the categories of one; a cell's original position; cells' original positions are its array). Null when the file does not carry its values.",
           "type": [
             "object",
             "null"
@@ -1758,6 +1758,14 @@
           ],
           "description": "The name it gave that resolves to nothing here (a field, a category or a gene), so another can be used instead; null otherwise."
         },
+        "note": {
+          "description": "What it was applied with here that it was not recorded with: a cell of the recorded dataset named by its position, left out on another dataset; null otherwise.",
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "outcome": {
           "description": "What became of it.",
           "enum": [
@@ -1798,7 +1806,8 @@
         "outcome",
         "step",
         "reason",
-        "missing"
+        "missing",
+        "note"
       ],
       "type": "object"
     },

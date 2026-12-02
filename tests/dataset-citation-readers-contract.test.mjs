@@ -53,7 +53,7 @@ test('a figure\'s provenance names the citation beside the source, not inside it
   const json = JSON.parse(buildProvenanceJson({
     datasetName: 'Pancreas', datasetSourceName: 'scVelo', datasetSourceUrl: 'https://scvelo.org',
     datasetCitation: `${TEXT} ${URL_}`,
-    views: [{ id: 'live', label: 'Live', name: null, fieldKey: null, fieldKind: null, filters: [], vectorField: null }],
+    views: [{ id: 'live', label: 'Live', name: null, fieldKey: null, fieldKind: null, filters: [], vectorField: null, paga: null }],
   }, { options: {} }, 'png'));
   assert.deepEqual(json.dataset.source, { name: 'scVelo', url: 'https://scvelo.org' });
   assert.equal(json.dataset.citation, `${TEXT} ${URL_}`);

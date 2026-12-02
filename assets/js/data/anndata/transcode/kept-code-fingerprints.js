@@ -11,27 +11,39 @@
  */
 export const KEPT_CODE_FINGERPRINTS = Object.freeze({
   /** Converted stores. */
-  store: '3d9a7d886d4fb713',
+  store: 'c8ebb67fba2932a7',
   /** Gene indexes. */
-  index: '8ba0b946dc4ba163',
+  index: '5ad147c5a4b24df6',
   /** Files downloaded whole. */
   download: '9d2d71d628635067',
   /** The downloaded parts of files. */
   parts: '11520c53b4e28609',
   /** Computed results, as they are laid out. */
-  computed: '12a63be12d85dcad',
+  computed: '3eb5bf4dffce6bb1',
+  /** What the method diffmap computes. */
+  'compute:diffmap': 'cd69dae6080a3189',
+  /** What the method dpt computes. */
+  'compute:dpt': '3f626056e08c9301',
+  /** What the method gene-trends computes. */
+  'compute:gene-trends': 'cf24bab0bfa01dfa',
   /** What the method highly-variable-genes computes. */
-  'compute:highly-variable-genes': 'e8204703c879c02d',
+  'compute:highly-variable-genes': 'ecc7e24cee5a7664',
   /** What the method leiden computes. */
-  'compute:leiden': 'ca901517f6fd262e',
+  'compute:leiden': '1167da5d3884096d',
   /** What the method neighbors computes. */
-  'compute:neighbors': '842112a828aa6a4b',
+  'compute:neighbors': '93b7036ae56ab5d8',
+  /** What the method paga computes. */
+  'compute:paga': 'feb8a14779967a49',
+  /** What the method palantir computes. */
+  'compute:palantir': 'e02f8bea30f8d0c4',
+  /** What the method palantir-diffmap computes. */
+  'compute:palantir-diffmap': '6ead0600707068fe',
   /** What the method pca computes. */
-  'compute:pca': '0a665688bbcc5438',
+  'compute:pca': '3edbee02c26b80fe',
   /** What the method qc-flags computes. */
   'compute:qc-flags': '64b3617f2f0f80a7',
   /** What the method qc-metrics computes. */
   'compute:qc-metrics': '9ec40a3bec5a496d',
   /** What the method umap computes. */
-  'compute:umap': 'f3794b321e738603',
+  'compute:umap': 'dfb09ba7b83067bc',
 });

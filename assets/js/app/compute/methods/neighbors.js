@@ -10,7 +10,8 @@ import { PLAIN_QUOTE } from '../../actions/targets/names.js';
 import { RECALL_BAR } from '../../../numerics/programs/neighbor-search.js';
 import { formatCountOf, formatPercent, formatSignificant } from '../../../utils/format-units.js';
 import { NEIGHBORS_KERNEL } from '../kernels/neighbors.js';
-import { cellsCode, cellsWords, defineMethod, pythonLiteral } from './define-method.js';
+import { cellsWords, defineMethod, pythonLiteral } from './define-method.js';
+import { cellsCode } from './lines.js';
 import { SEED_OPTION } from './shared.js';
 
 /** The name of a result, and of its `uns` record, when none is given: scanpy's. */
@@ -97,13 +98,15 @@ export const NEIGHBORS = defineMethod({
     const made = typeof outcome?.cells === 'number' ? `: ${formatCountOf(outcome.cells, 'cell')}, recall ${formatSignificant(outcome.recall_mean)}` : '';
     return `Computed neighbors${of} (${formatCountOf(params.n_neighbors ?? USUAL_NEIGHBORS, 'neighbor')})${cellsWords(params.cells, quote)}${made}`;
   },
-  code: params => {
-    const args = [cellsCode(params.cells), `n_neighbors=${params.n_neighbors}`];
+  code: (params, read = {}) => {
+    const { before, data } = cellsCode(params.cells);
+    const args = [data, `n_neighbors=${params.n_neighbors}`];
     if (params.n_pcs !== null) args.push(`n_pcs=${params.n_pcs}`);
-    if (params.use_rep !== null) args.push(`use_rep=${pythonLiteral(params.use_rep)}`);
+    const rep = read.rep?.key ?? params.use_rep;
+    if (rep !== null) args.push(`use_rep=${pythonLiteral(rep)}`);
     args.push(`random_state=${params.random_state}`);
     if (params.key_added !== null) args.push(`key_added=${pythonLiteral(params.key_added)}`);
-    return `sc.pp.neighbors(${args.join(', ')})`;
+    return [...before, `sc.pp.neighbors(${args.join(', ')})`].join('\n');
   },
   cite: [
     { text: 'McInnes, L., Healy, J. & Melville, J. UMAP: Uniform Manifold Approximation and Projection for Dimension Reduction. Preprint at arXiv (2018).', doi: '10.48550/arXiv.1802.03426' },

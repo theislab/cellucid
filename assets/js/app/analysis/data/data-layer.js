@@ -606,6 +606,10 @@ export function computeCategoryGroupingDigest(codes) {
  * @property {number} [max] - Maximum value for continuous variables
  * @property {number} [mean] - Mean value for continuous variables
  * @property {boolean} loaded - Whether data is fully loaded
+ * @property {{key: string, column: number|string}|null} [obsm] - An obs
+ *   variable's `obsm` column (`X_pca[3]`), null for a column of `obs`: a
+ *   default an analysis chooses by itself takes `obs` columns alone, as a
+ *   dataset's launch defaults name them; an obsm column is chosen by hand
  * @property {number} [_fieldIndex] - Internal field index
  * @property {boolean} [_isGene] - Whether this is a gene expression variable
  */
@@ -709,6 +713,7 @@ function categoricalVariableInfo(field, index) {
     // it is first read (a direct AnnData string or boolean column).
     categories: field.categories ?? null,
     categoryCount: field.categories === null ? null : (field.categories || []).length,
+    obsm: field.obsm ?? null,
     loaded: field.loaded || false,
     _fieldIndex: index
   };
@@ -723,6 +728,7 @@ function continuousVariableInfo(field, index) {
     min: stats.min ?? null,
     max: stats.max ?? null,
     mean: stats.mean ?? null,
+    obsm: field.obsm ?? null,
     loaded: field.loaded || false,
     _fieldIndex: index
   };

@@ -8,7 +8,11 @@
  *   is read again by a later visit, value for value, with the same
  *   digests;
  * - two tabs asked for one result make it once, and both read it while the
- *   first still holds it.
+ *   first still holds it;
+ * - a run's array kept aside (its scratch: a spilled output stream) is
+ *   written in a worker as it comes over a port, read back value for value,
+ *   and removed when the run lets it go; the scratch of a tab that closed
+ *   while its run held it goes when a dataset is next opened.
  *
  * Each tab's store runs in a worker of its own, as the app's does in its
  * reader worker.
@@ -86,6 +90,31 @@ async function startStore(page) {
           };
         },
         close: () => store.close(),
+        // A run's scratch: rows of 1,000 float32 elements, handed over a port in pieces as a gang hands them on.
+        async spill(rows) {
+          const values = Float32Array.from({ length: rows * 1000 }, (_, i) => Math.cos(i));
+          const { port1, port2 } = new MessageChannel();
+          const sent = sendArray(port1, values, { row: 1000 });
+          const kept = await store.spill({ type: 'f32', length: values.length, row: 1000, port: port2 });
+          await sent;
+          // Read back as a stream reads it, 700 rows a block, twice, every block in a slot of its own.
+          const blockRows = 700;
+          const blocks = Math.ceil(rows / blockRows);
+          const cut = { integers: { blocks, rows, row: 1000, blockRows }, plan: {} };
+          const wire = {
+            id: 'spec', name: 'R', slots: 2 * blocks, blocks: 2 * blocks, head: 'RHead', to: 1, shares: null, form: null,
+            parts: { RHead: { type: 'i32', length: 4 }, RRows: { type: 'f32', length: blockRows * 1000 } },
+          };
+          const read = [new Float32Array(values.length), new Float32Array(values.length)];
+          await store.streamSpill(kept.spill, {
+            cut, wire,
+            post: message => {
+              if (message.whole !== true) read[Math.floor(message.block / blocks)].set(message.values, (message.block % blocks) * blockRows * 1000 + message.offset);
+            },
+          });
+          return { spill: kept.spill, bytes: kept.bytes, same: read.every(traversal => same(traversal, values)) };
+        },
+        dropSpill: id => store.dropSpill(id),
       };
       onmessage = async ({ data: { id, run, arg } }) => {
         try {
@@ -132,6 +161,19 @@ async function computedFiles(page) {
       for await (const [, folder] of parent.entries()) for await (const [name] of folder.entries()) names.push(name);
     } catch {
       // No result was ever a file here.
+    }
+    return names.sort();
+  });
+}
+
+/** The files of the runs' scratch folder, by name. */
+async function scratchFiles(page) {
+  return page.evaluate(async () => {
+    const names = [];
+    try {
+      for await (const [name] of (await (await navigator.storage.getDirectory()).getDirectoryHandle('cellucid-run-scratch')).entries()) names.push(name);
+    } catch {
+      // No run ever kept scratch here.
     }
     return names.sort();
   });
@@ -212,6 +254,38 @@ test.describe('in a window whose storage lasts', () => {
     await other.evaluate(() => window.computed('close'));
     await page.evaluate(() => window.computed('close'));
     await closePageWithApplicationRetirement(other);
+    expect(errors).toEqual([]);
+  });
+
+  test('a run\'s array kept aside is written in a worker as it comes, read back value for value, and goes when the run lets it go; a closed tab\'s goes when a dataset is next opened', async ({ page, context }) => {
+    const errors = collectBrowserErrors(page);
+    await openApp(page);
+    test.skip(!(await workersKeepFiles(page)), 'this window gives a worker no storage that lasts');
+    await startStore(page);
+    const kept = await page.evaluate(() => window.computed('spill', 3000));
+    expect(kept).toMatchObject({ bytes: 3000 * 1000 * 4, same: true });
+    expect(await scratchFiles(page)).toEqual([`${kept.spill}.bin`]);
+    expect(await computedFiles(page)).toEqual([]);
+    await page.evaluate(id => window.computed('dropSpill', id), kept.spill);
+    expect(await scratchFiles(page)).toEqual([]);
+
+    // A tab closes while its run holds a spill: nothing ran to remove it, and its lock went with the tab.
+    const other = await context.newPage();
+    errors.push(...collectBrowserErrors(other));
+    await other.goto(START_URL, { waitUntil: 'domcontentloaded' });
+    await expect(other.locator('#dataset-name')).toHaveText('Current UI fixture');
+    await startStore(other);
+    const left = await other.evaluate(() => window.computed('spill', 200));
+    await closePageWithApplicationRetirement(other);
+    expect(await scratchFiles(page)).toEqual([`${left.spill}.bin`]);
+    // A dataset opened next here: its store's first spill removes what nobody holds before it writes its own.
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
+    await startStore(page);
+    const mine = await page.evaluate(() => window.computed('spill', 10));
+    expect(await scratchFiles(page)).toEqual([`${mine.spill}.bin`]);
+    await page.evaluate(() => window.computed('close'));
+    expect(await scratchFiles(page)).toEqual([]);
     expect(errors).toEqual([]);
   });
 });

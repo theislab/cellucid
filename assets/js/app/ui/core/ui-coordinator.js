@@ -244,6 +244,8 @@ function publishDataSourceReadiness(documentOwner) {
  * @param {{capture: Function, restore: Function}|null} [options.viewCarry] What a
  *   re-read of the open cells keeps (`app/session/view-carry.js`)
  * @param {any|null} [options.viewerHostSource]
+ * @param {{planFor: Function}} options.pagaOverlay The PAGA graph's controls
+ *   (`ui/modules/paga-overlay-controls.js`), whose plans a figure draws
  */
 export function initUI({
   state,
@@ -257,7 +259,8 @@ export function initUI({
   sessionSerializer = null,
   datasetHistories = null,
   viewCarry = null,
-  viewerHostSource = null
+  viewerHostSource = null,
+  pagaOverlay
 }) {
   debug.log('[UI] initUI');
 
@@ -882,6 +885,8 @@ export function initUI({
     state,
     viewer,
     dom: dom.figureExport,
+    // A figure draws the PAGA graph the screen draws (`planFor`).
+    pagaOverlay,
     dataSourceManager
   });
 

@@ -2,8 +2,9 @@
  * @fileoverview The options of the Composition analysis.
  *
  * Context (`ui/analysis-types/composition-ui.js`):
- *   categoricalFields  [{key, name, categoryCount}] (categoryCount null
- *                      until the field is read)
+ *   categoricalFields  [{key, name, categoryCount, obsm}] (categoryCount
+ *                      null until the field is read; obsm null for a
+ *                      column of `obs`)
  *   colorField         the key of the categorical field the cells are
  *                      colored by, or null
  *   pages              [{id, name}] the highlight pages
@@ -14,6 +15,15 @@
 
 import { CELL_SCOPE_MEANS, defineOptions } from './option-schema.js';
 import { identityField, sampleField, sampleFieldRank } from '../../utils/field-roles.js';
+
+/**
+ * The categorical fields a default may take: the columns of `obs`, as a
+ * dataset's launch defaults name them. A column of an `obsm` frame is
+ * offered, and taken when chosen by hand.
+ */
+export function defaultableFields(context) {
+  return (context?.categoricalFields ?? []).filter(field => (field.obsm ?? null) === null);
+}
 
 function fieldChoices(context) {
   return (context?.categoricalFields ?? []).map(field => ({ value: field.key, label: field.name }));
@@ -29,10 +39,10 @@ function noneOrFieldExcept(...taken) {
 
 /**
  * The field of cell types: the coloring field when it is categorical and not
- * named like a sample; else the best-ranked identity name (cell type,
- * annotation, lineage, cluster: `utils/field-roles.js`); else the first not
- * named like a sample, an id or a quality flag; with two or more categories
- * where there is one.
+ * named like a sample; else, among the columns of `obs` ({@link defaultableFields}),
+ * the best-ranked identity name (cell type, annotation, lineage, cluster:
+ * `utils/field-roles.js`); else the first not named like a sample, an id or
+ * a quality flag; with two or more categories where there is one.
  */
 export function defaultCellTypeField(context) {
   const fields = context?.categoricalFields ?? [];
@@ -45,7 +55,7 @@ export function defaultCellTypeField(context) {
   ) {
     return context.colorField;
   }
-  return identityField(fields);
+  return identityField(defaultableFields(context));
 }
 
 /**
@@ -54,7 +64,7 @@ export function defaultCellTypeField(context) {
  * types' field; else none.
  */
 export function defaultSampleField(context) {
-  return sampleField(context?.categoricalFields ?? [], defaultCellTypeField(context));
+  return sampleField(defaultableFields(context), defaultCellTypeField(context));
 }
 
 function cellChoices(context) {

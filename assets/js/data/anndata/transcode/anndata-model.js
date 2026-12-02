@@ -5,7 +5,8 @@
  * ```
  * {
  *   obs: {names: string[], columns: [{name, node} | {name, column}]},
- *   obsm: [{name, rows, columns, node?: R matrix (column-major), values?: Float64Array (column-major)}],
+ *   obsm: [{name, rows, columns, node?: R matrix (column-major), values?: Float64Array (column-major),
+ *           names?: string[]}],                  // names: a table's columns, written as a data frame
  *   obsp: [{name, matrix}],                       // a cells × cells AnnData matrix
  *   modalities: [{name, features: string[], var: frame|null, variable: Set<string>,
  *                 cells: string[]|null,           // null: obs's cells, in obs's order
@@ -166,10 +167,25 @@ async function writeModality(writer, path, modality, context, notes, rows) {
   return wroteX;
 }
 
-/** Write the shared `obsm`, every array's rows in priority order (as it is when `priority` is null). */
-async function writeObsm(writer, model, context, priority) {
+/**
+ * Write the shared `obsm`, every array's rows in priority order (as it is
+ * when `priority` is null). An entry whose columns carry a table's names (a
+ * fate table an apply wrote into an R object) is written as a data frame of
+ * those columns, indexed by the cells, as anndata keeps one.
+ */
+async function writeObsm(writer, model, context, priority, notes) {
   writer.dict('obsm');
   for (const entry of model.obsm) {
+    if (entry.names !== undefined) {
+      const values = entry.values ?? await vectorValues(entry.node, context);
+      if (values === null) continue;
+      const columns = entry.names.map((name, at) => ({
+        name,
+        column: { kind: 'numbers', values: Float64Array.from(values.subarray(at * entry.rows, (at + 1) * entry.rows)) },
+      }));
+      await writeFrame(writer, `obsm/${entry.name}`, model.obs.names, columns, context, notes, `obsm['${entry.name}']`, priority?.order ?? null);
+      continue;
+    }
     let part = entry.values ? { values: entry.values } : null;
     if (part === null && entry.node) {
       part = writable(entry.node);
@@ -212,7 +228,7 @@ export async function writeModel(model, space, context) {
     obsColumns.push({ name: PRIORITY_ORIGINAL_COLUMN, column: { kind: 'numbers', values: positions } });
   }
   await writeFrame(writer, 'obs', model.obs.names, obsColumns, context, notes, 'obs', priority?.order ?? null);
-  await writeObsm(writer, model, context, priority);
+  await writeObsm(writer, model, context, priority, notes);
   writer.dict('obsp');
   const graphContext = { space, readRegion: context.readRegion, signal: context.signal ?? null };
   for (const { name, matrix } of model.obsp) await writeMatrix(writer, `obsp/${name}`, await graphInOrder(matrix, priority, graphContext));

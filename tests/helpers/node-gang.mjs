@@ -7,8 +7,8 @@
  *
  * `runOnGang` does around `runGang` what the page will do, on both
  * transports: it sends each input in pieces over a port and assembles each
- * output from the pieces member 0 sends (`handoff.js`); the gang makes its
- * arena. A stream is filled beside the gang from its block source
+ * output, and each output stream's rows, from the pieces member 0 sends
+ * (`handoff.js`); the gang makes its arena. A stream is filled beside the gang from its block source
  * (`fillStream`), stopped once the run is over, and waited for.
  *
  * `installToyPoolWorkers` gives the page's worker pool threads that run the
@@ -20,11 +20,11 @@
 import { Worker } from 'node:worker_threads';
 
 import { runGang } from '../../assets/js/numerics/engine/gang.js';
-import { fillStream, openSender, receiveArray, sendArray, streamWireOf } from '../../assets/js/numerics/engine/handoff.js';
+import { fillStream, openSender, placePiece, receiveArray, sendArray, streamWireOf } from '../../assets/js/numerics/engine/handoff.js';
 import { STREAM_SLOTS, inputLengthsOf, splitInputs } from '../../assets/js/numerics/engine/inline.js';
 import { layoutOf } from '../../assets/js/numerics/engine/layout.js';
 import { scratchSlotsOf } from '../../assets/js/numerics/engine/scratch.js';
-import { buffersOf, shapeOf } from '../../assets/js/numerics/program.js';
+import { buffersOf, isResident, outputStreamsOf, shapeOf } from '../../assets/js/numerics/program.js';
 import { abortReason, cancelled, isCancellation, onAbort } from '../../assets/js/utils/abort.js';
 import { fromWire } from '../../assets/js/utils/error-wire.js';
 import { installPoolWorkers } from './node-pool-workers.mjs';
@@ -232,18 +232,19 @@ async function sendRowsBackwards(port, view, row, rowsAPiece) {
 export async function runOnGang(gang, program, {
   params, inputs, members, transport, module = null, wide = false, scattered = false, slots = STREAM_SLOTS, fill = fillStream, signal = null, onProgress = null,
 }) {
-  const { arrays, sources, streams } = splitInputs(program, inputs);
+  const { arrays, sources, streams } = splitInputs(program, inputs, params);
   const streamSlots = Object.fromEntries(Object.keys(streams).map(name => [name, slots]));
   const S = shapeOf(program, params, inputLengthsOf(arrays), streams, streamSlots);
   const specs = buffersOf(program, S);
   const ends = gang.ends.slice(0, members);
   const kind = { memory: program.wasm || wide, wide };
   const shared = transport === 'shared';
-  const layout = layoutOf(specs, scratchSlotsOf(program, S, specs, shared ? members : 1), streamSlots, shared);
+  const written = outputStreamsOf(program, specs, streams);
+  const layout = layoutOf(specs, scratchSlotsOf(program, S, specs, shared ? members : 1), streamSlots, shared, Object.fromEntries(Object.keys(written).map(name => [name, isResident(streams[name], slots)])));
   // As the page does: a stream's fill stops the run when it fails, and is stopped, and waited for, once the run is over.
   const stop = new AbortController();
   const unlink = onAbort(signal, () => stop.abort(abortReason(signal)));
-  const targets = Object.fromEntries(Object.keys(streams).map(name => [name, {
+  const targets = Object.fromEntries(Object.keys(sources).map(name => [name, {
     stream: true,
     wire: streamWireOf({ id: `node:${name}`, program, S, params, specs, streams, name, layout, transport, members }),
   }]));
@@ -290,11 +291,21 @@ export async function runOnGang(gang, program, {
     } else {
       drains[spec.name] = channel.port2;
       const whole = new spec.Type(spec.length);
-      received.push(receiveArray(channel.port1, ({ offset, values }) => whole.set(values, offset)).then(length => [spec.name, whole.slice(0, length)]));
+      received.push(receiveArray(channel.port1, piece => placePiece(whole, piece, spec.row)).then(length => [spec.name, whole.slice(0, length)]));
     }
   }
+  // Each output stream's rows, held or spilled, come over a port of their own as member 0 hands each block on.
+  const spills = {};
+  for (const [name, part] of Object.entries(written)) {
+    const channel = new MessageChannel();
+    held.push(channel.port1);
+    spills[name] = channel.port2;
+    const { rows, row } = streams[name].integers;
+    const whole = new part.Type(rows * row);
+    received.push(receiveArray(channel.port1, piece => placePiece(whole, piece, row), stop.signal).then(length => [name, whole.slice(0, length)]));
+  }
   try {
-    const { summary, held } = await settle(runGang(program, { params, S, layout, ends, transport, module, kind, feeds, drains, restart: gang.restart, streams, targets, signal: stop.signal, onProgress }));
+    const { summary, held } = await settle(runGang(program, { params, S, layout, ends, transport, module, kind, feeds, drains, spills, restart: gang.restart, streams, targets, signal: stop.signal, onProgress }));
     return { summary, held, outputs: Object.fromEntries(await Promise.all(received)) };
   } finally {
     for (const port of held) port.close();

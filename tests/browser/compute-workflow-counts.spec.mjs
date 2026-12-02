@@ -72,9 +72,9 @@ import { chooseFiles } from './helpers/file-input.mjs';
 import { openCollapsedPanels, openSessionSectionsOnLoad } from './helpers/panels.mjs';
 import { waitForPageAtRest, whenActionsDone } from './helpers/dataset-ready.mjs';
 import { act, look } from './helpers/compute-rows.mjs';
+import { expectWithinPrice, loadNow, resultsOf, runFromRow, saveSession, valuesByCell } from './helpers/compute-workflow.mjs';
 import { waitForHistory } from './helpers/state-history.mjs';
 import { copyElements, saveAnnDataCopy } from './helpers/anndata-copy-file.mjs';
-import { outsideChangeSteps } from './helpers/session-files.mjs';
 import { DATASETS, serveDatasets } from './helpers/datasets-host.mjs';
 import { viewerInterpreter } from './helpers/viewer-interpreters.mjs';
 import { adjustedRand } from '../helpers/cluster-quality.mjs';
@@ -100,11 +100,6 @@ const FLAGGED_JACCARD = 0.95;
 const GENES_SHARED = 0.99;
 const SUBSPACE = 0.9999;
 const MARKER_TOP = 20;
-/** A step's time and its price are within this factor of each other (the gate's rule for a price). */
-const PRICE_FACTOR = 2;
-
-/** The machine's load averages over 1, 5 and 15 minutes, said beside a time. */
-const loadNow = () => os.loadavg().map(load => Number(load.toFixed(1)));
 
 /** Original positions as a set. */
 const setOf = positions => new Set(positions);
@@ -212,57 +207,6 @@ const STEP = {
 
 /** The QC flags' two columns. */
 const FLAG_KEYS = ['outlier', 'mt_outlier'];
-
-const idle = page => page.evaluate(() => window._cellucidCompute.queue.whenIdle());
-
-/** The results the page computed, by name, with their states. */
-const resultsOf = page => page.evaluate(() => Object.fromEntries(window._cellucidCompute.results().map(row => [row.result, row.state])));
-
-/**
- * Run a method from its family's row as a person does: the row opened, the method and the cells chosen, the
- * price of that run taken (what its status line says), Run, and the wait until `lands` is a ready result. It
- * answers the price and the time from the press of Run to the landing, both read in the page (a frame apart at
- * most).
- */
-async function runFromRow(page, testInfo, { family, method = null, cells = 'all', type, lands, picture }) {
-  const panel = page.locator('#page-analysis-section');
-  const header = panel.locator(`#analysis-header-${family}`);
-  await header.scrollIntoViewIfNeeded();
-  if (await header.getAttribute('aria-expanded') !== 'true') await header.click();
-  const region = panel.locator(`#analysis-panel-${family}`);
-  if (method !== null) await region.getByRole('combobox', { name: 'Method' }).selectOption(method);
-  await region.getByRole('combobox', { name: 'Cells', exact: true }).selectOption(cells);
-  const run = region.locator('.compute-run');
-  await expect(run).toBeEnabled();
-  await expect(region.locator('.compute-status')).toHaveText(/(about|time)/);
-  await look(page, testInfo, `${picture}-priced`, family);
-  const price = await page.evaluate(([actionType, params]) => window._cellucidCompute.priceRun(actionType, params), [type, { cells }]);
-  await run.evaluate((button, result) => {
-    const timed = { pressed: null, landed: null };
-    window.__workflowRun = timed;
-    button.addEventListener('click', () => {
-      timed.pressed = performance.now();
-      const watch = () => {
-        if (window._cellucidCompute.results().some(row => row.result === result && row.state === 'ready')) timed.landed = performance.now();
-        else requestAnimationFrame(watch);
-      };
-      requestAnimationFrame(watch);
-    }, { once: true, capture: true });
-  }, lands);
-  await run.click();
-  await page.waitForFunction(() => window.__workflowRun.landed !== null, null, { timeout: 600_000, polling: 250 });
-  const ms = await page.evaluate(() => window.__workflowRun.landed - window.__workflowRun.pressed);
-  await idle(page);
-  await whenActionsDone(page);
-  return { step: picture, priceMs: price.ms, ms: Math.round(ms) };
-}
-
-/** Each open cell's value of each field, by original position: `cells.values`, every cell of the file asked. */
-async function valuesByCell(page, cells, keys) {
-  const read = await act(page, 'cells.values', { cells: Array.from({ length: cells }, (_, at) => at), fields: keys.map(key => ({ source: 'obs', key })) });
-  expect(read.not_open, 'every cell of the file is open').toEqual([]);
-  return Object.fromEntries(read.columns.map(column => [column.field.key, new Map(read.cells.map((cell, at) => [cell, column.values[at]]))]));
-}
 
 /** The category of a flag column's flagged cells, as its legend and `cells.values` name a boolean. */
 const FLAGGED = 'true';
@@ -438,19 +382,7 @@ for (const workflow of WORKFLOWS) {
       console.log(`[compute-workflow-counts] ${workflow.id} ${browserName} measured: ${JSON.stringify(measured)}`);
 
       // 8. The session (every value, intermediates included) and the AnnData copy, saved.
-      await page.locator('#state-section').evaluate(section => { section.open = true; });
-      const share = page.locator('#history-share-btn');
-      await expect(share).toBeEnabled();
-      const download = page.waitForEvent('download');
-      await share.click();
-      await expect(page.locator('#history-share-dialog')).toBeVisible();
-      await page.locator('[data-share-choice="intermediates"]').getByRole('button', { name: 'Include' }).click();
-      await page.locator('#history-share-save').click();
-      const sessionPath = testInfo.outputPath(`${workflow.id}.cellucid-session`);
-      const sessionBytes = await readFile(await (await download).path());
-      await writeFile(sessionPath, sessionBytes);
-      // The walk changed nothing behind the history's back: every step it saved is one an action made.
-      expect(await outsideChangeSteps(sessionBytes), 'the saved history holds no change made outside it').toEqual([]);
+      const { path: sessionPath } = await saveSession(page, testInfo, `${workflow.id}.cellucid-session`);
       const copy = await saveAnnDataCopy(page, browserName);
       const ELEMENTS = [
         ...['total_counts', 'n_genes_by_counts', 'pct_counts_mt', 'pct_counts_in_top_20_genes', 'outlier', 'mt_outlier', 'leiden'].map(key => ({ slot: 'obs', key })),
@@ -507,15 +439,7 @@ test.describe('the walk against its price', () => {
         const steps = [await runFromRow(page, testInfo, STEP.qcMetrics), await runFromRow(page, testInfo, STEP.qcFlags)];
         await hideFlagged(page);
         for (const step of [STEP.geneSelection, STEP.pca, STEP.umap, STEP.leiden]) steps.push(await runFromRow(page, testInfo, step));
-        const timed = `${steps.map(step => `${step.step} priced ${step.priceMs.toFixed(0)} ms, took ${step.ms} ms`).join('; ')}; `
-          + `load ${loadBefore.join(' ')} before, ${loadNow().join(' ')} after, on ${os.cpus().length} cores`;
-        testInfo.annotations.push({ type: 'steps', description: timed });
-        console.log(`[compute-workflow-counts] ${workflow.id} ${browserName}: ${timed}`);
-        // Each step is held, so one mispriced step does not hide another.
-        for (const step of steps) {
-          expect.soft(step.ms / step.priceMs, `${step.step}: took ${step.ms} ms, priced ${step.priceMs.toFixed(0)} ms`).toBeLessThanOrEqual(PRICE_FACTOR);
-          expect.soft(step.priceMs / step.ms, `${step.step}: priced ${step.priceMs.toFixed(0)} ms, took ${step.ms} ms`).toBeLessThanOrEqual(PRICE_FACTOR);
-        }
+        expectWithinPrice(testInfo, `compute-workflow-counts ${workflow.id} ${browserName}`, steps, loadBefore);
       } finally {
         await opened.close();
       }

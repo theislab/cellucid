@@ -55,6 +55,7 @@ import { persistsAcrossVisits } from '../assets/js/formats/io/identity.js';
 import { CHECK_PAGE_BYTES, KeptCopyDamage, pageChecksumsOf } from '../assets/js/formats/io/page-checks.js';
 import { READ_IN_PARTS_INSTEAD, wholeDownloadNote, wholeReadNote } from '../assets/js/data/whole-read-notice.js';
 import { summarizeKeptStores } from '../assets/js/app/ui/modules/kept-stores-line.js';
+import { formatBytes } from '../assets/js/utils/format-units.js';
 import { createByteReader } from '../assets/js/formats/io/byte-reader.js';
 import { blobByteSource, bytesByteSource } from '../assets/js/formats/io/byte-source.js';
 import { openZipArchive } from '../assets/js/formats/zip/index.js';
@@ -435,18 +436,20 @@ test('the kept items are listed by name, size, last use and use, and removed as 
   const disk = opfsOnDisk();
   t.after(disk.cleanup);
   const held = await keptStore(disk, identityOf('a.rds'), 1000);
-  await keptStore(disk, identityOf('b.rds'), 3000);
-  await keptStore(disk, identityOf('c.rds'), 500);
+  const b = await keptStore(disk, identityOf('b.rds'), 3000);
+  const c = await keptStore(disk, identityOf('c.rds'), 500);
   newVisit(disk);
   await holdAsAnotherTab(disk, held);
   const items = await listKeptStores(disk.environment);
+  // Each is listed at what its directory takes: every file of it (its blob, the blob's page checksums, its manifest).
+  const takes = directory => usage(path.join(disk.root, TRANSCODED_DIRECTORY, directory));
   assert.deepEqual(items.map(item => [item.name, item.kind, item.bytes, item.host, item.held]).sort(), [
-    ['a.rds', 'converted', 1000, null, 'other-tab'],
-    ['b.rds', 'converted', 3000, null, 'none'],
-    ['c.rds', 'converted', 500, null, 'none'],
+    ['a.rds', 'converted', takes(held), null, 'other-tab'],
+    ['b.rds', 'converted', takes(b), null, 'none'],
+    ['c.rds', 'converted', takes(c), null, 'none'],
   ]);
   assert.ok(items.every(item => item.used > 0 && /^converted:[0-9a-f]{64}$/.test(item.id)), 'an id is a kind and a digest, never a name');
-  assert.equal(summarizeKeptStores(items).text, '3 datasets · 4.4 KB kept');
+  assert.equal(summarizeKeptStores(items).text, `3 datasets · ${formatBytes(takes(held) + takes(b) + takes(c))} kept`);
   assert.equal(summarizeKeptStores([]).text, '', 'hidden while nothing is kept');
   // Listings at once (the Stored row and its dialog) never take each other's lock probes for a tab's use.
   // A lock is let go some time after its holder is done (as the browser's

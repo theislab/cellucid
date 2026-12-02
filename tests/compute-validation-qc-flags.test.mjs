@@ -273,13 +273,13 @@ test('qc-flags: its recipe and keys; per sample as the run takes it; no mitochon
   const defaults = FLAGS.options.defaults();
   const resolved = FLAGS.kernel.resolve(defaults, { cells: 10, labeling: { categories: 3 } });
   assert.deepEqual(resolved.params, { nmads: 5, mt_nmads: 3, per_sample: true, mt_percent: 8 });
-  assert.match(FLAGS.code(resolvedParams(FLAGS, defaults, resolved.params)), /# per sample, each group on its own/);
+  assert.match(FLAGS.code(resolvedParams(FLAGS, { ...defaults, groupby: 'donor' }, resolved.params)), /groupby\(adata\.obs\["donor"\], observed=True\)/);
   // Asked per sample on cells no sample field groups, the thresholds are every cell's together: its recipe and its
   // scanpy line are those of per sample off, so the two are one result.
   const together = FLAGS.kernel.resolve(defaults, { cells: 10, labeling: null });
   assert.deepEqual(together.params, FLAGS.kernel.resolve({ ...defaults, per_sample: false }, { cells: 10, labeling: null }).params);
   assert.equal(together.params.per_sample, false);
-  assert.doesNotMatch(FLAGS.code(resolvedParams(FLAGS, defaults, together.params)), /per sample/);
+  assert.doesNotMatch(FLAGS.code(resolvedParams(FLAGS, defaults, together.params)), /groupby/);
   assert.deepEqual(keysAt(FLAGS, { params: { ...defaults, ...resolved.params } }).written, { outlier: 'outlier', mt_outlier: 'mt_outlier', thresholds: 'outlier_thresholds' });
   assert.deepEqual(Object.values(keysAt(FLAGS, { params: { ...defaults, ...resolved.params }, number: 2 }).written), ['outlier_2', 'mt_outlier_2', 'outlier_thresholds_2']);
   const without = FLAGS.kernel.resolve({ ...defaults, mt_nmads: null }, { cells: 10, labeling: { categories: 3 } });

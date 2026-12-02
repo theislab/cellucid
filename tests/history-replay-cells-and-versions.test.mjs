@@ -7,6 +7,11 @@
  *   applied again only on the dataset it was recorded on. Another dataset
  *   lists its cells in its own order, so a position there is another cell,
  *   even when both have as many cells.
+ * - A step whose parameters name one cell beside its category (an `x-cell`
+ *   value: a root) stays portable: on another dataset it is applied with the
+ *   cell left out (null: the earliest cell of the category, mapped as any
+ *   category), and its report entry's note says so; on its own dataset the
+ *   cell is kept.
  * - A step recorded with an earlier version of an action whose parameters
  *   hold nothing the version now can be made from (`valuesOnlyUpgrade`,
  *   `field.consensus` version 1) is put back by its values on the dataset it
@@ -21,7 +26,15 @@ import { createDomainRegistry } from '../assets/js/app/actions/domains.js';
 import { getActionCatalog } from '../assets/js/app/actions/index.js';
 import { historyActions } from '../assets/js/app/actions/definitions/history.js';
 import { createHistory } from '../assets/js/app/history/history.js';
-import { namesCells, replayPlanOf } from '../assets/js/app/history/replay.js';
+import { namesCells, replayPlanOf, withoutCellsElsewhere } from '../assets/js/app/history/replay.js';
+import { assertActionSchema } from '../assets/js/app/actions/schema.js';
+import { CATEGORY_LABEL, OBS_FIELD_KEY } from '../assets/js/app/actions/definitions/params.js';
+
+/** A root as an option of kind `cell` is a parameter (`definitions/analysis.js`): a field, a category, one cell. */
+const ROOT = {
+  type: ['object', 'null'], additionalProperties: false, required: ['field', 'category'],
+  properties: { field: OBS_FIELD_KEY, category: CATEGORY_LABEL, cell: { type: ['integer', 'null'], minimum: 0, 'x-cell': true } },
+};
 
 const VALUES_ONLY = 'It was built as one value per cell, so it is not applied again by name.';
 
@@ -38,6 +51,16 @@ const DEFINITIONS = [
     type: 'color.by', title: 'Color by', summary: 'Color by a field.', group: 'Colors',
     params: { type: 'object', additionalProperties: false, required: ['field'], properties: { field: { type: 'string' } } },
     touches: ['colors'], reads: [], effect: 'view', describe: p => `Colored by ${p.field}`, code: () => 'color_by()',
+  }),
+  defineAction({
+    type: 'order.from', title: 'Order from a root', summary: 'Order the cells from a root.', group: 'Cells',
+    params: {
+      type: 'object', additionalProperties: false, required: ['root'],
+      properties: { root: ROOT, also: { type: 'array', items: ROOT } },
+    },
+    touches: ['highlights'], reads: [], effect: 'state',
+    describe: p => `Ordered from ${p.root.cell === null ? `the earliest cell of ${p.root.category}` : `cell ${p.root.cell}`} (${p.root.field})`,
+    code: () => 'order()',
   }),
   defineAction({
     type: 'column.build', title: 'Build a column', summary: 'A column from the outcome of each category.', group: 'Fields',
@@ -62,6 +85,7 @@ function page({ id, name = id }, { withHistoryActions = false } = {}) {
   const calls = [];
   dispatcher.provide('cells.mark', ({ cells }) => { calls.push('cells.mark'); state.highlights = { cells: [...cells] }; return null; });
   dispatcher.provide('color.by', ({ field }) => { calls.push('color.by'); state.colors = { by: field }; return null; });
+  dispatcher.provide('order.from', params => { calls.push(['order.from', structuredClone(params)]); state.highlights = { cells: [params.root.cell ?? -1] }; return null; });
   dispatcher.provide('column.build', ({ mapping }) => { calls.push('column.build'); state.overlays = { column: mapping.join(',') }; return null; });
   let t = 1000;
   const history = createHistory({
@@ -153,4 +177,72 @@ test('parameters of a values-only earlier version: put back by their values wher
   assert.deepEqual(other.report.map(entry => [entry.outcome, entry.reason]), [['unmatched', VALUES_ONLY], ['applied', null]]);
   assert.deepEqual(b.state.overlays, { column: null });
   assert.deepEqual(b.calls, ['color.by']);
+});
+
+test('x-cell annotates one integer from 0, or null: a cell by its original position, never a list or beside x-cells', () => {
+  assert.doesNotThrow(() => assertActionSchema(ROOT.properties.cell));
+  assert.doesNotThrow(() => assertActionSchema({ type: 'integer', minimum: 0, 'x-cell': true }));
+  for (const schema of [
+    { type: 'string', 'x-cell': true },
+    { type: ['integer', 'string'], minimum: 0, 'x-cell': true },
+    { type: 'integer', 'x-cell': true },
+    { type: 'integer', minimum: 1, 'x-cell': true },
+    { type: 'array', items: { type: 'integer', minimum: 0 }, 'x-cell': true },
+    { type: 'integer', minimum: 0, 'x-cell': true, 'x-values': true },
+    { type: 'integer', minimum: 0, 'x-cell': false },
+  ]) {
+    assert.throws(() => assertActionSchema(schema), /x-cell/, JSON.stringify(schema));
+  }
+});
+
+test('one cell beside its category: the step is portable, and only the cell is left out elsewhere', () => {
+  const definition = createActionCatalog(DEFINITIONS).get('order.from');
+  assert.equal(namesCells(definition), false, 'a root is no list of cells: the step replays anywhere');
+  const params = {
+    root: { field: 'clusters', category: 'Ductal', cell: 1834 },
+    also: [{ field: 'clusters', category: 'Alpha', cell: null }, { field: 'clusters', category: 'Beta', cell: 0 }],
+  };
+  const { params: elsewhere, cleared } = withoutCellsElsewhere(definition, params);
+  assert.deepEqual(elsewhere, {
+    root: { field: 'clusters', category: 'Ductal', cell: null },
+    also: [{ field: 'clusters', category: 'Alpha', cell: null }, { field: 'clusters', category: 'Beta', cell: null }],
+  });
+  assert.deepEqual(cleared, ['root.cell', 'also[1].cell'], 'a cell already left to its category is no cell named');
+  assert.deepEqual(params.root.cell, 1834, 'the recorded parameters are not changed');
+  // Nothing named: the same parameters, nothing cleared.
+  const earliest = { root: { field: 'clusters', category: 'Ductal', cell: null } };
+  assert.deepEqual(withoutCellsElsewhere(definition, earliest), { params: earliest, cleared: [] });
+  const plain = createActionCatalog(DEFINITIONS).get('color.by');
+  const color = { field: 'leiden' };
+  assert.equal(withoutCellsElsewhere(plain, color).params, color);
+});
+
+test('a root replays on another dataset from the earliest cell of its category, mapped, with a note; on its own it keeps its cell', async () => {
+  const a = page({ id: 'dataset-a', name: 'Dataset A' });
+  await a.history.startTracker({ name: 'Rooted' });
+  await a.dispatcher.dispatch('order.from', { root: { field: 'clusters', category: 'Ductal', cell: 3 } });
+  const plan = replayPlanOf(a.history.snapshot());
+
+  // Another dataset: applied, the cell left out, the field and its category put as the mapping names them.
+  const b = page({ id: 'dataset-b', name: 'Dataset B' });
+  await b.history.startTracker({ name: 'Mine' });
+  const mapping = { fields: [{ from: 'clusters', to: 'leiden' }], categories: [{ field: 'clusters', from: 'Ductal', to: '3' }], genes: [] };
+  const other = await b.history.replay({ ...plan, mapping });
+  assert.deepEqual(other.report.map(entry => [entry.outcome, entry.reason]), [['applied', null]]);
+  assert.deepEqual(b.calls, [['order.from', { root: { field: 'leiden', category: '3', cell: null } }]]);
+  assert.equal(typeof other.report[0].note, 'string');
+  assert.ok(other.report[0].note.includes('root.cell') && other.report[0].note.includes('Dataset A'), other.report[0].note);
+  const made = b.history.active.steps.get(other.report[0].step);
+  assert.deepEqual(made.params.root, { field: 'leiden', category: '3', cell: null });
+  assert.equal(made.label, 'Ordered from the earliest cell of 3 (leiden)');
+  // The note is part of the tracker's record, as a saved history holds it.
+  assert.equal(replayPlanOf(b.history.snapshot()).steps.length, 1);
+  assert.equal(b.history.snapshot().trackers.find(tracker => tracker.id === other.tracker).start.report[0].note, other.report[0].note);
+
+  // The same dataset in another page: the cell is kept, and nothing is noted.
+  const a2 = page({ id: 'dataset-a', name: 'Dataset A' });
+  await a2.history.startTracker({ name: 'Again' });
+  const same = await a2.history.replay(plan);
+  assert.deepEqual(same.report.map(entry => [entry.outcome, entry.note]), [['applied', null]]);
+  assert.deepEqual(a2.calls, [['order.from', { root: { field: 'clusters', category: 'Ductal', cell: 3 } }]]);
 });

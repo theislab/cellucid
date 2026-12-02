@@ -24,11 +24,14 @@ test('browser CI shards every engine with bounded process generations', async ()
   // macOS; the nightly schedule and manual dispatch shard every engine on
   // every operating system.
   assert.match(workflow, /schedule:\n\s+- cron: "[^"]+"\n\s+workflow_dispatch:/);
-  assert.match(
-    workflow,
-    /os: \$\{\{ fromJSON\(\(github\.event_name == 'schedule' \|\| github\.event_name == 'workflow_dispatch'\) && '\["ubuntu-latest", "macos-latest", "windows-latest"\]' \|\| '\["ubuntu-latest"\]'\) \}\}\n\s+browser: \[chromium, firefox, webkit\]\n\s+shard: \["1\/9", "2\/9", "3\/9", "4\/9", "5\/9", "6\/9", "7\/9", "8\/9", "9\/9"\]/,
-  );
-  for (const shard of ['1/9', '2/9', '3/9', '4/9', '5/9', '6/9', '7/9', '8/9', '9/9']) {
+  // The shards are the matrix's own list, every share of one count: how many is the shard-capacity contract's
+  // to hold (`browser-shard-capacity-contract`), and everything else here follows the list.
+  const matrix = /os: \$\{\{ fromJSON\(\(github\.event_name == 'schedule' \|\| github\.event_name == 'workflow_dispatch'\) && '\["ubuntu-latest", "macos-latest", "windows-latest"\]' \|\| '\["ubuntu-latest"\]'\) \}\}\n\s+browser: \[chromium, firefox, webkit\]\n\s+shard: (\[[^\]\n]+\])/.exec(workflow);
+  assert.ok(matrix, 'the browser job\'s matrix lists its operating systems, engines and shards');
+  const shards = JSON.parse(matrix[1]);
+  assert.deepEqual(shards, Array.from({ length: shards.length }, (_, at) => `${at + 1}/${shards.length}`), 'the shards are every share of one count');
+  const [firstShard] = shards;
+  for (const shard of shards) {
     assert.ok(
       workflow.includes(
         `- os: macos-latest\n            browser: webkit\n            shard: "${shard}"`,
@@ -82,11 +85,11 @@ test('browser CI shards every engine with bounded process generations', async ()
   // implementation the cell ran on), not once per shard.
   assert.match(
     workflow,
-    /if: matrix\.browser == 'firefox' && runner\.os == 'Linux' && matrix\.shard == '1\/9'\n\s+run: >-\n\s+xvfb-run --auto-servernum --\n\s+npm run test:browser --\n\s+--project=firefox\n\s+--headed\n\s+tests\/browser\/webgl2-runtime\.spec\.mjs/,
+    new RegExp(`if: matrix\\.browser == 'firefox' && runner\\.os == 'Linux' && matrix\\.shard == '${firstShard}'\\n\\s+run: >-\\n\\s+xvfb-run --auto-servernum --\\n\\s+npm run test:browser --\\n\\s+--project=firefox\\n\\s+--headed\\n\\s+tests/browser/webgl2-runtime\\.spec\\.mjs`),
   );
   assert.match(
     workflow,
-    /if: \(matrix\.browser != 'firefox' \|\| runner\.os != 'Linux'\) && matrix\.shard == '1\/9'\n\s+run: >-\n\s+npm run test:browser --\n\s+--project=\$\{\{ matrix\.browser \}\}\n\s+tests\/browser\/webgl2-runtime\.spec\.mjs/,
+    new RegExp(`if: \\(matrix\\.browser != 'firefox' \\|\\| runner\\.os != 'Linux'\\) && matrix\\.shard == '${firstShard}'\\n\\s+run: >-\\n\\s+npm run test:browser --\\n\\s+--project=\\$\\{\\{ matrix\\.browser \\}\\}\\n\\s+tests/browser/webgl2-runtime\\.spec\\.mjs`),
   );
   // A red job keeps the host's picture beside Playwright's: the kernel log
   // on Linux, sockets and memory on Windows, memory and graphics on macOS.

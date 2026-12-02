@@ -23,6 +23,51 @@ import { describeValues, transformWords } from '../../data/expression-transform.
 import { NO_DATASET_OPEN } from '../../words/no-dataset.js';
 import { mappingReport } from '../../data/data-mapping.js';
 
+/** Whether a field is a column of an `obsm` element (`X_pca[3]`), listed by its element. */
+const isObsmColumn = field => field.obsm !== null && field.obsm !== undefined;
+
+/**
+ * Whole numbers in ascending order as runs, `0-49` or `0-2, 5, 7-9`: the
+ * columns of an array named in a few characters however many they are.
+ *
+ * @param {ReadonlyArray<number>} numbers
+ * @returns {string}
+ */
+function runsText(numbers) {
+  const runs = [];
+  for (let i = 0; i < numbers.length; i++) {
+    let j = i;
+    while (j + 1 < numbers.length && numbers[j + 1] === numbers[j] + 1) j++;
+    runs.push(i === j ? String(numbers[i]) : `${numbers[i]}-${numbers[j]}`);
+    i = j;
+  }
+  return runs.join(', ');
+}
+
+/**
+ * The obsm column fields among `fields`, each element (and kind) once:
+ * how many of its columns are fields, and which, an array's as runs of
+ * numbers (`X_pca[0]` … as `0-49`), a frame's by name. Fifty components or
+ * two thousand are one entry an element, never a list of keys.
+ *
+ * @param {ReadonlyArray<{key: string, kind: string, obsm: {key: string, column: number|string}}>} fields
+ * @returns {Array<{obsm: string, kind: string, count: number, columns: string|string[]}>}
+ */
+function obsmColumnGroups(fields) {
+  const groups = new Map();
+  for (const field of fields) {
+    const kind = kindWord(field.kind);
+    const id = `${field.obsm.key}\u0000${kind}`;
+    let group = groups.get(id);
+    if (group === undefined) groups.set(id, group = { obsm: field.obsm.key, kind, columns: [] });
+    group.columns.push(field.obsm.column);
+  }
+  return [...groups.values()].map(({ obsm, kind, columns }) => ({
+    obsm, kind, count: columns.length,
+    columns: typeof columns[0] === 'number' ? runsText(/** @type {number[]} */ (columns)) : /** @type {string[]} */ (columns),
+  }));
+}
+
 /** A category's color as `#rrggbb`, without making the field's color state. */
 function categoryHex(field, index) {
   const colors = field._categoryColors;
@@ -176,9 +221,10 @@ export function createDatasetReads({ state, viewer, dataSourceManager }) {
       // told of no such field would say a scVelo sample has no velocity.
       vector_fields: (state.getAvailableVectorFields?.() ?? []).map(field => field.label),
       fields: {
-        categorical: obs.filter(field => field.kind === FieldKind.CATEGORY).length,
-        continuous: obs.filter(field => field.kind === FieldKind.CONTINUOUS).length,
+        categorical: obs.filter(field => field.kind === FieldKind.CATEGORY && !isObsmColumn(field)).length,
+        continuous: obs.filter(field => field.kind === FieldKind.CONTINUOUS && !isObsmColumn(field)).length,
         user_defined: obs.filter(field => field._isUserDefined === true).length,
+        obsm_columns: obs.filter(isObsmColumn).length,
       },
     };
   }
@@ -187,11 +233,16 @@ export function createDatasetReads({ state, viewer, dataSourceManager }) {
     requireCells();
     const wanted = query?.toLowerCase() ?? null;
     const fields = [];
+    const obsmColumns = [];
     for (const field of state.obsData?.fields ?? []) {
       if (!field || field._isDeleted === true) continue;
       const fieldKind = kindWord(field.kind);
       if (kind !== undefined && fieldKind !== kind) continue;
       if (wanted !== null && !field.key.toLowerCase().includes(wanted)) continue;
+      if (isObsmColumn(field)) {
+        obsmColumns.push(field);
+        continue;
+      }
       const entry = { key: field.key, kind: fieldKind, user_defined: field._isUserDefined === true };
       // How many categories: counted once the field is read, and before that the number its source says it has.
       if (fieldKind === 'categorical') {
@@ -200,7 +251,7 @@ export function createDatasetReads({ state, viewer, dataSourceManager }) {
       }
       fields.push(entry);
     }
-    return { fields };
+    return { fields, obsm_columns: obsmColumnGroups(obsmColumns) };
   }
 
   async function categories({ field: ref }, { signal }) {

@@ -1,0 +1,468 @@
+{
+ "about": "The references of Compute's diffusion map, DPT, root rule and UMAP spectral start (scripts/generate-trajectory-reference.py): scanpy and umap-learn on Pancreas' stored graph and on the PBMC's scanpy chain. Cells are original positions; every array is little-endian, row-major, one row a cell in original order.",
+ "environment": {
+  "python": "3.12.13",
+  "packages": {
+   "anndata": "0.12.19",
+   "numpy": "2.5.5",
+   "scanpy": "1.11.5",
+   "scikit-learn": "1.9.0",
+   "scipy": "1.16.3",
+   "umap-learn": "0.6.0"
+  }
+ },
+ "velocityCheck": {
+  "neighbors": 15,
+  "order": [
+   "Ductal",
+   "Ngn3 low EP",
+   "Ngn3 high EP",
+   "Pre-endocrine"
+  ],
+  "endocrine": [
+   "Alpha",
+   "Beta",
+   "Delta",
+   "Epsilon"
+  ]
+ },
+ "datasets": {
+  "pancreas": {
+   "source": "cellucid-datasets/anndata/pancreas.zarr",
+   "cells": 3696,
+   "graph": {
+    "key": "connectivities",
+    "entries": 66952,
+    "components": 3,
+    "componentSizes": [
+     3694,
+     1,
+     1
+    ]
+   },
+   "groups": {
+    "key": "clusters",
+    "categories": [
+     "Ductal",
+     "Ngn3 low EP",
+     "Ngn3 high EP",
+     "Pre-endocrine",
+     "Beta",
+     "Alpha",
+     "Delta",
+     "Epsilon"
+    ],
+    "sizes": [
+     916,
+     262,
+     642,
+     592,
+     591,
+     481,
+     70,
+     142
+    ]
+   },
+   "diffmap": {
+    "components": 15,
+    "randomState": 0,
+    "evals": [
+     1.0,
+     0.9992871284484863,
+     0.9953255653381348,
+     0.9894750118255615,
+     0.9887776970863342,
+     0.986609935760498,
+     0.9850947856903076,
+     0.980922520160675,
+     0.9778541326522827,
+     0.9735267162322998,
+     0.9657741189002991,
+     0.9626582264900208,
+     0.9592426419258118,
+     0.9565145373344421,
+     0.9514579176902771
+    ],
+    "X_diffmap": {
+     "file": "pancreas.diffmap.f32",
+     "type": "f32",
+     "shape": [
+      3696,
+      15
+     ]
+    }
+   },
+   "root": {
+    "cell": 561,
+    "field": "clusters",
+    "category": "Ductal",
+    "component": 1,
+    "rule": "earliest"
+   },
+   "dpt": {
+    "nDcs": 10,
+    "pseudotime": {
+     "file": "pancreas.dpt.f32",
+     "type": "f32",
+     "shape": [
+      3696
+     ]
+    },
+    "runs": [
+     {
+      "run": 0,
+      "diffmapRandomState": 0,
+      "root": 561,
+      "rule": "earliest",
+      "unreached": 2,
+      "medians": {
+       "Ductal": 0.2280482053756714,
+       "Ngn3 low EP": 0.24171574413776398,
+       "Ngn3 high EP": 0.522710382938385,
+       "Pre-endocrine": 0.7258118987083435,
+       "Beta": 0.7695162892341614,
+       "Alpha": 0.7733145654201508,
+       "Delta": 0.7633783221244812,
+       "Epsilon": 0.7676570117473602
+      },
+      "orderHolds": true,
+      "sharePositive": 0.6372308530934859,
+      "meanCosine": 0.22915219771762954,
+      "cells": 3669,
+      "spearmanToRun0": 0.9999999999999998
+     },
+     {
+      "run": 1,
+      "diffmapRandomState": 1,
+      "root": 2587,
+      "rule": "drawn",
+      "unreached": 2,
+      "medians": {
+       "Ductal": 0.0422036349773407,
+       "Ngn3 low EP": 0.04322190023958683,
+       "Ngn3 high EP": 0.38811397552490234,
+       "Pre-endocrine": 0.64293372631073,
+       "Beta": 0.7013981938362122,
+       "Alpha": 0.7054367065429688,
+       "Delta": 0.6929089426994324,
+       "Epsilon": 0.6979922652244568
+      },
+      "orderHolds": true,
+      "sharePositive": 0.6227855001362769,
+      "meanCosine": 0.20108982213559987,
+      "cells": 3669,
+      "spearmanToRun0": 0.9511292087935769
+     },
+     {
+      "run": 2,
+      "diffmapRandomState": 2,
+      "root": 416,
+      "rule": "drawn",
+      "unreached": 2,
+      "medians": {
+       "Ductal": 0.04575161635875702,
+       "Ngn3 low EP": 0.03978281468153,
+       "Ngn3 high EP": 0.380609467625618,
+       "Pre-endocrine": 0.63812655210495,
+       "Beta": 0.6974450349807739,
+       "Alpha": 0.7014865577220917,
+       "Delta": 0.6888193488121033,
+       "Epsilon": 0.6939469575881958
+      },
+      "orderHolds": false,
+      "sharePositive": 0.6203325156718452,
+      "meanCosine": 0.18996204447704615,
+      "cells": 3669,
+      "spearmanToRun0": 0.9420745885027766
+     },
+     {
+      "run": 3,
+      "diffmapRandomState": 3,
+      "root": 449,
+      "rule": "drawn",
+      "unreached": 2,
+      "medians": {
+       "Ductal": 0.04883197695016861,
+       "Ngn3 low EP": 0.054468728601932526,
+       "Ngn3 high EP": 0.40324415266513824,
+       "Pre-endocrine": 0.6519069969654083,
+       "Beta": 0.7086765766143799,
+       "Alpha": 0.7127337157726288,
+       "Delta": 0.7004566788673401,
+       "Epsilon": 0.7054944932460785
+      },
+      "orderHolds": true,
+      "sharePositive": 0.6320523303352412,
+      "meanCosine": 0.21139946916225244,
+      "cells": 3669,
+      "spearmanToRun0": 0.9734374818415199
+     },
+     {
+      "run": 4,
+      "diffmapRandomState": 4,
+      "root": 3306,
+      "rule": "drawn",
+      "unreached": 2,
+      "medians": {
+       "Ductal": 0.04189296439290047,
+       "Ngn3 low EP": 0.04193297401070595,
+       "Ngn3 high EP": 0.38492120802402496,
+       "Pre-endocrine": 0.640867292881012,
+       "Beta": 0.6996626257896423,
+       "Alpha": 0.7037141621112823,
+       "Delta": 0.6911353766918182,
+       "Epsilon": 0.6962413191795349
+      },
+      "orderHolds": true,
+      "sharePositive": 0.6222403924775143,
+      "meanCosine": 0.1974446231250276,
+      "cells": 3669,
+      "spearmanToRun0": 0.9472088318187617
+     }
+    ],
+    "sharePositive": {
+     "mean": 0.6269283183428727,
+     "sd": 0.007332153941248458,
+     "min": 0.6203325156718452,
+     "max": 0.6372308530934859
+    }
+   },
+   "knn15": {
+    "neighbors": 15,
+    "transformer": "sklearn",
+    "latent": "X_pca",
+    "distances": {
+     "cells": 3696,
+     "entries": 51744,
+     "indptr": {
+      "file": "pancreas.knn15.distances.indptr.i32",
+      "type": "i32",
+      "shape": [
+       3697
+      ]
+     },
+     "indices": {
+      "file": "pancreas.knn15.distances.indices.u16",
+      "type": "u16",
+      "shape": [
+       51744
+      ]
+     },
+     "data": {
+      "file": "pancreas.knn15.distances.data.f32",
+      "type": "f32",
+      "shape": [
+       51744
+      ]
+     }
+    }
+   },
+   "spectral": {
+    "cells": 3694,
+    "leftOut": [
+     1606,
+     2618
+    ],
+    "dim2": {
+     "file": "pancreas.spectral2.f32",
+     "type": "f32",
+     "shape": [
+      3694,
+      2
+     ]
+    },
+    "dim3": {
+     "file": "pancreas.spectral3.f32",
+     "type": "f32",
+     "shape": [
+      3694,
+      3
+     ]
+    }
+   },
+   "umap": {
+    "dim": 2,
+    "minDist": 0.5,
+    "spread": 1.0,
+    "epochs": 300,
+    "seeds": [
+     0,
+     1,
+     2
+    ],
+    "trustworthinessAt": 15,
+    "trustworthiness": [
+     0.9745195282528525,
+     0.9765581410149883,
+     0.9765145474817405
+    ],
+    "trustworthinessSpread": {
+     "mean": 0.9758640722498605,
+     "sd": 0.0011646132486593174,
+     "min": 0.9745195282528525,
+     "max": 0.9765581410149883
+    }
+   }
+  },
+  "pbmc": {
+   "source": "cellucid-datasets/anndata/pbmc10k_v3_filtered_feature_bc_matrix.h5",
+   "cells": 11769,
+   "chain": {
+    "minCells": 3,
+    "targetSum": 10000.0,
+    "highlyVariable": 2000,
+    "flavor": "seurat",
+    "pcaComponents": 50,
+    "neighbors": 15,
+    "transformer": "sklearn"
+   },
+   "graph": {
+    "key": "connectivities",
+    "components": 1,
+    "componentSizes": [
+     11769
+    ],
+    "connectivities": {
+     "cells": 11769,
+     "entries": 266580,
+     "indptr": {
+      "file": "pbmc.connectivities.indptr.i32",
+      "type": "i32",
+      "shape": [
+       11770
+      ]
+     },
+     "indices": {
+      "file": "pbmc.connectivities.indices.u16",
+      "type": "u16",
+      "shape": [
+       266580
+      ]
+     },
+     "data": {
+      "file": "pbmc.connectivities.data.f32",
+      "type": "f32",
+      "shape": [
+       266580
+      ]
+     }
+    }
+   },
+   "X_pca": {
+    "file": "pbmc.pca.f32",
+    "type": "f32",
+    "shape": [
+     11769,
+     50
+    ]
+   },
+   "diffmap": {
+    "components": 15,
+    "randomState": 0,
+    "evals": [
+     1.0,
+     0.9994087219238281,
+     0.9985613226890564,
+     0.995351254940033,
+     0.9952338933944702,
+     0.9935933947563171,
+     0.9921788573265076,
+     0.9889187812805176,
+     0.9841065406799316,
+     0.9815048575401306,
+     0.9789936542510986,
+     0.9738461375236511,
+     0.9726252555847168,
+     0.9718842506408691,
+     0.9706888794898987
+    ],
+    "X_diffmap": {
+     "file": "pbmc.diffmap.f32",
+     "type": "f32",
+     "shape": [
+      11769,
+      15
+     ]
+    }
+   },
+   "root": {
+    "cell": 9442,
+    "field": null,
+    "category": null,
+    "component": 1,
+    "rule": "earliest"
+   },
+   "dpt": {
+    "nDcs": 10,
+    "unreached": 0,
+    "pseudotime": {
+     "file": "pbmc.dpt.f32",
+     "type": "f32",
+     "shape": [
+      11769
+     ]
+    }
+   },
+   "spectral": {
+    "cells": 11769,
+    "leftOut": [],
+    "dim2": {
+     "file": "pbmc.spectral2.f32",
+     "type": "f32",
+     "shape": [
+      11769,
+      2
+     ]
+    },
+    "dim3": {
+     "file": "pbmc.spectral3.f32",
+     "type": "f32",
+     "shape": [
+      11769,
+      3
+     ]
+    }
+   },
+   "umap": {
+    "dim": 2,
+    "minDist": 0.5,
+    "spread": 1.0,
+    "epochs": 300,
+    "seeds": [
+     0,
+     1,
+     2
+    ],
+    "trustworthinessAt": 15,
+    "trustworthiness": [
+     0.9590617268218299,
+     0.9592047104464172,
+     0.9583194227301881
+    ],
+    "trustworthinessSpread": {
+     "mean": 0.9588619533328117,
+     "sd": 0.00047525326964934595,
+     "min": 0.9583194227301881,
+     "max": 0.9592047104464172
+    }
+   }
+  }
+ },
+ "files": [
+  "pancreas.diffmap.f32",
+  "pancreas.dpt.f32",
+  "pancreas.knn15.distances.data.f32",
+  "pancreas.knn15.distances.indices.u16",
+  "pancreas.knn15.distances.indptr.i32",
+  "pancreas.spectral2.f32",
+  "pancreas.spectral3.f32",
+  "pbmc.connectivities.data.f32",
+  "pbmc.connectivities.indices.u16",
+  "pbmc.connectivities.indptr.i32",
+  "pbmc.diffmap.f32",
+  "pbmc.dpt.f32",
+  "pbmc.pca.f32",
+  "pbmc.spectral2.f32",
+  "pbmc.spectral3.f32"
+ ]
+}

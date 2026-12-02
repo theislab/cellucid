@@ -25,6 +25,12 @@
  *   fill that fails (its error is the run's) and a plan that ends early, on
  *   both transports; owned state rewritten after its share shows on
  *   handed-over buffers only;
+ * - an output stream: a malformed one refused by name (a traversal count, a
+ *   second part, a phase that reads, overwrites, owns or folds it, a plan
+ *   that leaves a block unwritten, units that leave a row's element
+ *   undeclared, a spill in one slot); its rows, held and spilled, and a
+ *   stream that reads them in place or filled, give the bytes of one thread
+ *   on gangs of 1, 3 and 8 over both transports;
  * - a JavaScript program's arena past the buffer the engine grants;
  * - the assignment of units and the random numbers.
  */
@@ -34,25 +40,25 @@ import test, { after, before } from 'node:test';
 import { STREAM_SLOTS, inputLengthsOf, runInline, splitInputs } from '../assets/js/numerics/engine/inline.js';
 import { runGang } from '../assets/js/numerics/engine/gang.js';
 import {
-  HANDOFF_WINDOW, PASSED_PIECE_BYTES, fillHandoff, fillStream, openSender, openStreamWriter, placeRows, readHandoff, receiveArray, sendArray,
+  HANDOFF_WINDOW, PASSED_PIECE_BYTES, fillHandoff, fillStream, openSender, openStreamWriter, placePiece, readHandoff, receiveArray, rowsInput, sendArray,
 } from '../assets/js/numerics/engine/handoff.js';
 import { assignedRuns, chainLayout, layoutOf, makeArena } from '../assets/js/numerics/engine/layout.js';
 import { scratchHeldBytes, scratchSlotsOf } from '../assets/js/numerics/engine/scratch.js';
 import {
-  AGAIN, ELEMENTS, FoldTile, UnitRead, buffersOf, checkedStreams, defineProgram, exchangesOf, filledBlocksOf, foldTileOf, heldBlockOf, isResident, shapeOf, startPlan,
+  AGAIN, ELEMENTS, FoldTile, UnitRead, buffersOf, checkedStreams, defineProgram, exchangesOf, filledBlocksOf, foldTileOf, heldBlockOf, isResident, outputRows, shapeOf, startPlan,
   unitReadOf, workOf,
 } from '../assets/js/numerics/program.js';
 import { planChain } from '../assets/js/numerics/engine/chain.js';
 import { below, draw, fmix32, key3, makeStream, unit } from '../assets/js/numerics/rng.js';
-import { isCancellation } from '../assets/js/utils/abort.js';
+import { cancellationKind, cancelled, isCancellation } from '../assets/js/utils/abort.js';
 import { promiseWithResolvers } from '../assets/js/utils/promise-resolvers.js';
 import { assertSameRun, compareProgram } from './helpers/compare-program.mjs';
 import { promiseJobsRun, stallingFill } from './helpers/engine-events.mjs';
 import { runOnGang, startNodeGang } from './helpers/node-gang.mjs';
 import {
   TOY_CHUNKS, TOY_DOUBLING, TOY_FLOAT_COUNTER, TOY_FOLD, TOY_KEEPS_ANSWER, TOY_KERNELS, TOY_KERNELS_WASM, TOY_OWNED_LATE, TOY_PASS, TOY_RANKS, TOY_READS,
-  TOY_ROUNDS, TOY_SHORT_SENDS, TOY_TRAVERSALS, TOY_TWO_CALLS, TOY_WIDTHS,
-  toyDoubling, toyKernelsTwin, toyMatrix, valueBlocks,
+  TOY_ROUNDS, TOY_ROWS_IN, TOY_ROWS_OUT, TOY_SHORT_SENDS, TOY_TRAVERSALS, TOY_TWO_CALLS, TOY_WIDTHS,
+  toyDoubling, toyRowsCut, toyKernelsTwin, toyMatrix, valueBlocks,
 } from './helpers/toy-programs.mjs';
 
 let gang;
@@ -724,6 +730,31 @@ test('a handoff is filled and read whole over its port, each piece given back on
   giveUp.abort();
   await assert.rejects(never, isCancellation);
   gone.port1.close();
+  // A sender stopped before the end says why: its receiver fails at once with those words, a read begun before or
+  // after it stopped, and a cancellation stays one of its kind.
+  for (const [reason, failed] of [[new Error('held no longer'), /held no longer/], [cancelled('released', 'Ended to give its memory back.'), error => cancellationKind(error) === 'released']]) {
+    const told = new MessageChannel();
+    const stop = new AbortController();
+    const before = readHandoff({ type: 'i32', length: 2 ** 22, row: 1, port: told.port2 });
+    const sending = sendArray(told.port1, new Int32Array(2 ** 22), { signal: stop.signal });
+    stop.abort(reason);
+    await assert.rejects(sending, error => error === reason);
+    await assert.rejects(before, failed);
+    const late = new MessageChannel();
+    const lateStop = new AbortController();
+    lateStop.abort(reason);
+    await assert.rejects(sendArray(late.port1, Int32Array.of(1, 2), { signal: lateStop.signal }));
+    await assert.rejects(readHandoff({ type: 'i32', length: 2, row: 1, port: late.port2 }), failed);
+  }
+  // A sender failed with credit in hand sends no piece more: what it would send from is another's by then.
+  const posted = [];
+  const creditPort = { onmessage: null, postMessage: data => posted.push(data), close() {} };
+  const dropped = openSender(creditPort);
+  const cut = sendArray(creditPort, new Int32Array(8), { sender: dropped });
+  creditPort.onmessage({ data: { credit: HANDOFF_WINDOW } });
+  dropped.fail(new Error('held no longer'));
+  await assert.rejects(cut, /held no longer/);
+  assert.deepEqual(posted, [{ gone: 'held no longer', kind: null }]);
   // A receiver that fails on a piece rejects.
   const failing = new MessageChannel();
   const failed = receiveArray(failing.port2, () => {
@@ -744,10 +775,28 @@ test('rows of an input that arrive out of order land in their places', async () 
     const rows = Uint32Array.of(4, 0, 6, 2);
     const values = Float64Array.from({ length: rows.length * row }, (_, i) => i + 1);
     const target = new Float64Array(8 * row);
-    placeRows(target, values, rows, row);
+    placePiece(target, { offset: 0, values, rows }, row);
     const expected = new Float64Array(8 * row);
     rows.forEach((at, i) => expected.set(values.subarray(i * row, (i + 1) * row), at * row));
     assert.deepEqual(target, expected, `rows of ${row}`);
+  }
+  // Read whole on this thread (a priority-ordered file's rows, as the reader hands them), each row lands at its place,
+  // as a run's first member places them.
+  for (const row of [1, 3]) {
+    const rows = [Uint32Array.of(5, 1), Uint32Array.of(3, 0, 4), Uint32Array.of(2)];
+    const expected = Int32Array.from({ length: 6 * row }, (_, i) => i * 7 - 11);
+    const { port1, port2 } = new MessageChannel();
+    const sender = openSender(port1);
+    const sending = (async () => {
+      for (const named of rows) {
+        const values = new Int32Array(named.length * row);
+        named.forEach((at, i) => values.set(expected.subarray(at * row, (at + 1) * row), i * row));
+        await sender.send(0, values, named);
+      }
+      await sender.end(expected.length);
+    })();
+    const [read] = await Promise.all([readHandoff({ type: 'i32', length: expected.length, row, port: port2 }), sending]);
+    assert.deepEqual(read, expected, `read whole, rows of ${row}`);
   }
 });
 
@@ -841,7 +890,8 @@ test('a malformed stream or owned buffer is refused, naming the program and the 
   refusedNaming(() => checkedStreams(streamProbe(), { X: { integers: { blocks: 1.5 }, plan: {} } }), "'blocks'");
   refusedNaming(() => checkedStreams(streamProbe(), { X: { integers: { blocks: 1 }, plan: { cuts: [0, 1] } } }), "'cuts'");
   // What a unit reads of its block: said by a phase that reads a stream, by every such phase of the stream or by none;
-  // a block delivered by share is sparse; a WebAssembly program reads no stream.
+  // a block delivered by share is sparse; a WebAssembly program reads no stream, and may write one (an output stream
+  // lies in the arena its kernels point into, on both transports).
   const bare = { units: () => 1, scratch: [], writes: () => {}, sends: () => 0, run() {} };
   refusedNaming(() => streamProbe({ phases: { read: { ...bare, reads: () => {} } } }), "'read'");
   refusedNaming(() => streamProbe({ phases: {
@@ -849,6 +899,7 @@ test('a malformed stream or owned buffer is refused, naming the program and the 
     again: { ...bare, stream: 'X' },
   } }), "'again'");
   refusedNaming(() => streamProbe({ wasm: true }), 'WebAssembly');
+  assert.doesNotThrow(() => streamProbe({ wasm: true, streams: { X: { output: { rows: () => 2, row: () => 3, type: 'f32' } } } }));
   refusedNaming(buffersOfProbe(streamProbe({}, { reads: () => {} })), "'ptr'");
   const sparse = { ptr: { type: 'i32', length: 3, role: 'stream', stream: 'X' }, minor: { type: 'i32', length: 2, role: 'stream', stream: 'X' } };
   assert.doesNotThrow(buffersOfProbe(streamProbe({}, { reads: () => {} }, sparse)));
@@ -1383,4 +1434,101 @@ test('a fold says its tiles and nothing a unit writes, weighs, merges or overwri
 
 test('a call\'s answer is the plan\'s until its next call: a plan that reads it after is refused by the comparison', async () => {
   await assert.rejects(compareProgram(TOY_KEEPS_ANSWER, gang), error => error.message.includes(`'${TOY_KEEPS_ANSWER.id}'`));
+});
+
+/** `toy-rows-out` with `change` made to its definition, to see what of an output stream is refused. */
+const rowsOutWith = change => {
+  // Its definition as written: each phase without what defining it added.
+  const phases = Object.fromEntries(Object.entries(TOY_ROWS_OUT.phases).map(([name, { merged: _merged, ...phase }]) => [name, phase]));
+  const written = { ...TOY_ROWS_OUT, streams: { D: { output: TOY_ROWS_OUT.streams.D.extent } }, phases, examples: [] };
+  return defineProgram({ ...written, ...change(written) });
+};
+
+test('an output stream is written once, in rows a block\'s units declare, and is refused by name where it is not', () => {
+  const x = Float32Array.of(1, 2, 3, 4, 5);
+  const cut = toyRowsCut({ rows: 7, row: 5, blockRows: 3 });
+  const params = { rows: 7 };
+  const refused = (run, words) => assert.throws(run, error => error.message.includes(words), `refused: ${words}`);
+  refused(() => rowsOutWith(({ streams }) => ({ streams: { D: { ...streams.D, traversals: () => 1 } } })), 'is written by the run (output)');
+  refused(() => rowsOutWith(() => ({ streams: { D: { output: { rows: () => 7, type: 'f32' } } } })), 'output says what the run writes, { rows, row, type }');
+  refused(() => rowsOutWith(({ phases }) => ({ phases: { ...phases, rows: { ...phases.rows, reads: () => {} } } })), 'reads nothing of it');
+  refused(() => rowsOutWith(({ phases }) => ({ phases: { ...phases, rows: { ...phases.rows, overwrites: ['values'] } } })), "overwrites");
+  const twoParts = rowsOutWith(({ buffers }) => ({ buffers: S => ({ ...buffers(S), more: { type: 'f32', length: 1, role: 'stream', stream: 'D' } }) }));
+  refused(() => runInline(twoParts, { params, inputs: { x, D: cut } }), 'one part, the rows of a block');
+  refused(() => runInline(TOY_ROWS_OUT, { params, inputs: { x, D: toyRowsCut({ rows: 7, row: 4, blockRows: 3 }) } }), 'is 7 rows of 5 elements here, and is cut as 7 of 4');
+  refused(() => runInline(TOY_ROWS_OUT, { params, inputs: { x, D: { integers: { blocks: 2, rows: 7, row: 5, blockRows: 3 }, plan: {} } } }), 'are 3 blocks, not 2');
+  const f64 = rowsOutWith(({ streams }) => ({ streams: { D: { output: { ...streams.D.output, type: 'f64' } } } }));
+  refused(() => runInline(f64, { params, inputs: { x } }), "writes f64 rows, and its part 'values' is f32");
+  // A plan that leaves a block unwritten, and units that leave an element of a block's rows undeclared.
+  const short = rowsOutWith(({ plan }) => ({ *plan(S, params, P) {
+    for (let b = 0; b < S.blocks - 1; b++) yield ['rows', b];
+    return { summary: {} };
+  } }));
+  refused(() => runInline(short, { params, inputs: { x, D: cut } }), 'a run writes every block of an output stream');
+  // Unit 1 writes its row but its last element, and says so.
+  const gap = rowsOutWith(({ phases }) => ({ phases: { ...phases, rows: { ...phases.rows, writes(S, a, u, P, into) {
+    const r = a[0] * S.blockRows + u;
+    if (r < S.rows) into.write('values', u * S.n, (u + 1) * S.n - (u === 1 ? 1 : 0));
+    if (r < S.rows) into.write('rowSum', r, r + 1);
+  }, run(c, u, a) {
+    const r = a[0] * c.S.blockRows + u;
+    if (r >= c.S.rows) return;
+    for (let j = 0; j < c.S.n - (u === 1 ? 1 : 0); j++) c.v.values[u * c.S.n + j] = r + j;
+    c.v.rowSum[r] = r;
+    c.part[0] = c.S.n;
+  } } } }));
+  refused(() => runInline(gap, { params, inputs: { x, D: cut }, guard: true }), 'the units that write a block write every element of its rows');
+  // Spilled, a block is handed on while the next is written: two slots at least.
+  refused(() => planChain([{ program: TOY_ROWS_OUT, params, inputLengths: { x: 5 }, streams: { D: { blockRows: 3, slots: 1 } } }], { transport: 'shared', workers: 2 }), 'spilled in one slot');
+  // Not given, its cut is the program's rows, the default block a block: here every row in one block.
+  assert.deepEqual(planChain([{ program: TOY_ROWS_OUT, params, inputLengths: { x: 5 } }], { transport: 'shared', workers: 2 }).steps[0].streams.D.integers, { blocks: 1, rows: 7, row: 5, blockRows: 7 });
+  // Where the default block holds fewer rows than there are (16 rows of 4 MiB), its rows are a multiple of the workers
+  // that write it, never fewer than they are; a step on fewer members than the chain's workers is cut for its members.
+  const alone = rowsOutWith(() => ({ workers: () => 1 }));
+  const wide = { x: 2 ** 20 };
+  const cutFor = (program, transport, workers, rows = 40) => planChain([{ program, params: { rows }, inputLengths: wide }], { transport, workers }).steps[0].streams.D.integers.blockRows;
+  for (const transport of ['shared', 'handed']) {
+    assert.deepEqual([1, 3, 5, 8, 16, 24].map(workers => cutFor(TOY_ROWS_OUT, transport, workers)), [16, 15, 15, 16, 16, 24], transport);
+    assert.equal(cutFor(alone, transport, 3), 16, `${transport}: one member`);
+    assert.equal(cutFor(TOY_ROWS_OUT, transport, 3, 16), 16, `${transport}: every row in one block, whatever the workers`);
+  }
+  // Handed over, a step reads a held output stream in place on no more members than wrote it (their arenas hold it).
+  const readers = planChain([
+    { program: alone, params, inputLengths: { x: 5 } },
+    { program: TOY_ROWS_IN, params: { traversals: 1 }, inputLengths: { w: 7 }, streams: { R: { from: { step: 0, stream: 'D' } } } },
+  ], { transport: 'handed', workers: 3 });
+  assert.deepEqual(readers.steps.map(step => [step.members, step.layout.streams[step.program === alone ? 'D' : 'R'].source]), [[1, 'output'], [1, 'linked']]);
+  // A stream read of an output stream no earlier step writes, or one that is no output stream's reader.
+  refused(() => planChain([{ program: TOY_ROWS_IN, params: { traversals: 1 }, inputLengths: { w: 7 }, streams: { R: { from: { step: 0, stream: 'D' } } } }], { transport: 'shared', workers: 2 }), 'which no earlier step writes');
+});
+
+test('an output stream\'s rows are the same held and spilled, and so is a stream that reads them in place or filled, in one thread and on gangs of 1, 3 and 8 over both transports', async () => {
+  const wide = startNodeGang(8);
+  try {
+    const rng = makeStream(5);
+    const x = Float32Array.from({ length: 13 }, () => unit(rng.u32()));
+    const w = Float32Array.from({ length: 41 }, () => unit(rng.u32()));
+    const output = outputRows(TOY_ROWS_OUT, 'D', { rows: 41 }, { x: 13 }, 5);
+    const params = { rows: 41 };
+    const one = runInline(TOY_ROWS_OUT, { params, inputs: { x, D: output }, guard: true });
+    assert.equal(one.outputs.D.length, 41 * 13);
+    const read = runInline(TOY_ROWS_IN, { params: { traversals: 3 }, inputs: { w, R: rowsInput(one.outputs.D, { rows: 41, row: 13, blockRows: 5 }, { head: 'RHead', rows: 'RRows' }) }, guard: true });
+    // Held (its slots hold every block) and spilled (two and three slots), under three cuts.
+    for (const blockRows of [1, 5, 41]) {
+      const cut = output.cut({ slotEntries: blockRows * 13 });
+      const reader = rowsInput(one.outputs.D, { rows: 41, row: 13, blockRows }, { head: 'RHead', rows: 'RRows' });
+      for (const slots of [2, 3, cut.integers.blocks]) {
+        const what = `${blockRows} rows a block, ${slots} slots`;
+        assertSameRun(one, runInline(TOY_ROWS_OUT, { params, inputs: { x, D: cut }, guard: true, slots }), `${what}, one thread`);
+        for (const transport of ['shared', 'handed']) {
+          for (const members of [1, 3, 8]) {
+            assertSameRun(one, await runOnGang(wide, TOY_ROWS_OUT, { params, inputs: { x, D: cut }, members, transport, slots }), `${what}, ${members} workers ${transport}`);
+            assertSameRun(read, await runOnGang(wide, TOY_ROWS_IN, { params: { traversals: 3 }, inputs: { w, R: reader }, members, transport, slots }), `${what}, read, ${members} workers ${transport}`);
+          }
+        }
+      }
+    }
+  } finally {
+    await wide.close();
+  }
 });

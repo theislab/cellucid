@@ -33,6 +33,7 @@ import { defineAction } from '../assets/js/app/actions/catalog.js';
 import { mappingActions } from '../assets/js/app/actions/definitions/mapping.js';
 import { ActionRefused } from '../assets/js/app/actions/dispatcher.js';
 import { indexOf } from '../assets/js/app/compute/computed-value.js';
+import { dispatchShowAction } from '../assets/js/app/compute/landing.js';
 import { createResolver } from '../assets/js/app/compute/resolve.js';
 import { replayPlanOf } from '../assets/js/app/history/replay.js';
 import { keptCatalog } from '../assets/js/data/kept/catalog.js';
@@ -57,7 +58,8 @@ test('replayed on another dataset, a step computes there under the names free th
   const umap = page.compute.results()[2];
   assert.equal(umap.asked.params.graph, 'neighbors_2_connectivities', 'the graph the source named is the one this replay made, never the file\'s of that name');
   const recipe = indexOf(page.computed.value()).byId.get(umap.id).recipe;
-  assert.deepEqual(recipe.inputs.map(input => [input.key, Object.keys(input.from)[0]]), [['neighbors_2_connectivities', 'result'], [LATENT.key, 'file']]);
+  // Its PAGA, read only for a PAGA start, is none.
+  assert.deepEqual(recipe.inputs.map(input => [input.key, Object.keys(input.from)[0]]), [['neighbors_2_connectivities', 'result'], [LATENT.key, 'file'], [null, 'file']]);
   // Clusters left to the mapped graph read this dataset's own.
   const leiden = indexOf(page.computed.value()).byKey.get('obs/leiden_2').result;
   assert.deepEqual(leiden.recipe.inputs.map(input => [input.key, Object.keys(input.from)[0]]), [['connectivities', 'file']]);
@@ -258,6 +260,18 @@ test('Show when done shows a result to someone still where they asked: a step re
   await dispatcher.idle();
   assert.equal(mapped(), 'few_connectivities', 'Show does what the row\'s button does');
 
+  // A show that needs another action first records both, as one group of the history named by the show (a free
+  // name); a show of one step makes no group, and a refused action stops the rest.
+  const twoSteps = { label: 'Show', name: 'probe', type: 'a.set', params: { v: 7 }, before: [{ type: 'b.inc', params: {} }] };
+  assert.equal(await dispatchShowAction(twoSteps, dispatcher.dispatch, page.history), true);
+  assert.equal(await dispatchShowAction({ ...twoSteps, params: { v: 8 } }, dispatcher.dispatch, page.history), true);
+  assert.equal(await dispatchShowAction({ ...twoSteps, params: { v: 9 }, before: [] }, dispatcher.dispatch, page.history), true);
+  assert.deepEqual(stepsOf(page.history).slice(-5).map(([, group]) => group), ['Show probe', 'Show probe', 'Show probe (again)', 'Show probe (again)', null]);
+  const before = stepsOf(page.history).length;
+  const refusing = (type, params) => (type === 'b.inc' ? Promise.resolve(null) : dispatcher.dispatch(type, params));
+  assert.equal(await dispatchShowAction(twoSteps, refusing, page.history), false);
+  assert.equal(stepsOf(page.history).length, before, 'nothing after the refused action is dispatched');
+
   // A step that changes nothing a landing can change (a theme, a row of the panel opened) is someone waiting.
   held = hold();
   running = page.act('compute.neighbors', { n_neighbors: 4, key_added: 'four', show: true });
@@ -357,6 +371,29 @@ test('Show when done shows a result to someone still where they asked: a step re
   await compute.queue.whenIdle();
   assert.deepEqual(offers, []);
   assert.equal(historyProblem(page.history), null);
+});
+
+test('Show when done asked while the dataset opens: its history beginning meanwhile is no one doing something else, a step or another tracker after it is', async t => {
+  // The dataset's first tracker starts once its starting view is applied (`dataset-history.js` `begin`), which at a
+  // large file ends after a person can ask: a run asked before it lands after it.
+  for (const [between, shown] of [[async () => {}, true], [page => page.act('a.set', { v: 1 }), false], [page => page.history.startTracker({ name: 'Another' }), false]]) {
+    const page = await openShowPage(t, { started: false });
+    // The graph a result shown would replace, mapped as the dataset opens (no step: nothing records yet).
+    await page.act('compute.neighbors', {});
+    assert.deepEqual([page.history.active, page.mapped()], [null, 'connectivities']);
+    const held = page.hold();
+    const running = page.act('compute.neighbors', { n_neighbors: 10, key_added: 'near', show: true });
+    await held.reached;
+    await page.history.startTracker();
+    await between(page);
+    held.release();
+    assert.equal((await running).shown, shown);
+    await page.compute.queue.whenIdle();
+    assert.equal(page.mapped() === 'near_connectivities', shown);
+    assert.deepEqual(page.offers.map(offer => offer.label), shown ? [] : ['Show']);
+    assert.equal(stepsOf(page.history).at(-1)[0].split(' ')[0], 'Computed', 'the run is a step of the history it landed in');
+    assert.equal(historyProblem(page.history), null);
+  }
 });
 
 test('a run\'s own steps are no one doing something else, and a recorded step applied or replayed again shows what its record says it showed', async t => {

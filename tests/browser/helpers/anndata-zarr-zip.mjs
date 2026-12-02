@@ -79,6 +79,13 @@ class StoreWriter {
     }
   }
 
+  /** One byte a value, 1 where it is not 0. */
+  booleans(path, values, shape) {
+    this.json(`${path}/.zarray`, arrayMeta(shape, '|b1', { fill: false }));
+    this.json(`${path}/.zattrs`, ARRAY_ATTRS);
+    this.files.set(`${path}/${shape.map(() => 0).join('.')}`, Buffer.from(Uint8Array.from(values, value => (value === 0 ? 0 : 1))));
+  }
+
   strings(path, values) {
     this.json(`${path}/.zarray`, arrayMeta([values.length], '|O', { filters: [{ id: 'vlen-utf8' }] }));
     this.json(`${path}/.zattrs`, STRING_ARRAY_ATTRS);
@@ -193,57 +200,110 @@ function storedZip(files) {
 /**
  * @typedef {{categories: string[], codes: Int8Array|Int16Array|Int32Array|Uint32Array, ordered?: boolean}} Categorical
  *
- * @param {Object} dataset
- * @param {number} dataset.cells
- * @param {string[]} [dataset.genes] - Variable names; no genes writes no X
- * @param {Float32Array|{data: Float32Array, indices: Int32Array, indptr: Int32Array}} [dataset.X] - Dense
+ * @typedef {Object} SyntheticAnnData
+ * @property {number} cells
+ * @property {string[]} [names] - The cells' names (`cell-<row>` when omitted)
+ * @property {string[]} [genes] - Variable names; no genes writes no X
+ * @property {Float32Array|{data: Float32Array, indices: Int32Array, indptr: Int32Array}} [X] - Dense
  *   cells x genes, row-major (zeros when omitted), or a CSR matrix's arrays (written as `csr_matrix`)
- * @param {Object<string, Categorical|Float32Array|string[]>} [dataset.obs]
- * @param {Object<string, {data: Float32Array, columns: number}>} [dataset.obsm]
- * @param {Object} [dataset.uns] - Plain values: text, numbers, lists, mappings
- * @param {Object<string, Float32Array>} [dataset.layers] - Dense cells x genes, row-major
- * @param {{genes: string[], X: Float32Array}|null} [dataset.raw] - `raw`: its own genes (`raw.var`) and dense X
- * @param {Object<string, {data: Float32Array, indices: Int32Array, indptr: Int32Array}>} [dataset.obsp] - Cells x
+ * @property {Object<string, Categorical|Float32Array|string[]>} [obs]
+ * @property {Object<string, {data: Float32Array, columns: number}>} [obsm]
+ * @property {Object} [uns] - Plain values: text, numbers, lists, mappings
+ * @property {Object<string, Float32Array>} [layers] - Dense cells x genes, row-major
+ * @property {{genes: string[], X: Float32Array}|null} [raw] - `raw`: its own genes (`raw.var`) and dense X
+ * @property {Object<string, {data: Float32Array, indices: Int32Array, indptr: Int32Array}>} [obsp] - Cells x
  *   cells graphs, each a CSR matrix's arrays (written as `csr_matrix`)
+ */
+
+/** One AnnData written at `at` (the root's '', or a modality's folder with its trailing slash). */
+function writeAnnData(store, at, { cells, names = Array.from({ length: cells }, (_, index) => `cell-${index}`), genes = [], X = null, obs = {}, obsm = {}, uns = {}, layers = {}, raw = null, obsp = {} }) {
+  store.group(at, { 'encoding-type': 'anndata', 'encoding-version': '0.1.0' });
+  store.dataframe(`${at}obs`, names, obs);
+  store.dataframe(`${at}var`, genes, {});
+  if (genes.length > 0 && X !== null && !ArrayBuffer.isView(X)) {
+    store.group(`${at}X/`, { 'encoding-type': 'csr_matrix', 'encoding-version': '0.1.0', shape: [cells, genes.length] });
+    store.typed(`${at}X/data`, X.data, [X.data.length]);
+    store.typed(`${at}X/indices`, X.indices, [X.indices.length]);
+    store.typed(`${at}X/indptr`, X.indptr, [X.indptr.length]);
+  } else if (genes.length > 0) {
+    store.typed(`${at}X`, X ?? new Float32Array(cells * genes.length), [cells, genes.length]);
+  }
+  store.group(`${at}obsm/`, DICT_ATTRS);
+  for (const [key, { data, columns }] of Object.entries(obsm)) {
+    store.typed(`${at}obsm/${key}`, data, [cells, columns]);
+  }
+  store.group(`${at}layers/`, DICT_ATTRS);
+  for (const [key, data] of Object.entries(layers)) store.typed(`${at}layers/${key}`, data, [cells, genes.length]);
+  if (raw !== null) {
+    store.group(`${at}raw/`, { 'encoding-type': 'raw', 'encoding-version': '0.1.0' });
+    store.dataframe(`${at}raw/var`, raw.genes, {});
+    store.typed(`${at}raw/X`, raw.X, [cells, raw.genes.length]);
+  }
+  store.group(`${at}obsp/`, DICT_ATTRS);
+  for (const [key, graph] of Object.entries(obsp)) {
+    store.group(`${at}obsp/${key}/`, { 'encoding-type': 'csr_matrix', 'encoding-version': '0.1.0', shape: [cells, cells] });
+    store.typed(`${at}obsp/${key}/data`, graph.data, [graph.data.length]);
+    store.typed(`${at}obsp/${key}/indices`, graph.indices, [graph.indices.length]);
+    store.typed(`${at}obsp/${key}/indptr`, graph.indptr, [graph.indptr.length]);
+  }
+  for (const empty of ['varm', 'varp']) store.group(`${at}${empty}/`, DICT_ATTRS);
+  store.group(`${at}uns/`, DICT_ATTRS);
+  for (const [key, value] of Object.entries(uns)) store.value(`${at}uns/${key}`, value);
+}
+
+/** A store's `.zarr.zip` bytes, its metadata consolidated in name order, as zarr writes it (zarr reads a MuData's maps only so). */
+function zippedStore(store) {
+  const sorted = new Map([...store.files].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+  sorted.set('.zmetadata', Buffer.from(JSON.stringify({ metadata: Object.fromEntries(Object.entries(store.metadata).sort(([a], [b]) => (a < b ? -1 : 1))), zarr_consolidated_format: 1 })));
+  return storedZip(sorted);
+}
+
+/**
+ * @param {SyntheticAnnData} dataset
  * @returns {Buffer} The `.zarr.zip` bytes
  */
-export function anndataZarrZip({ cells, genes = [], X = null, obs = {}, obsm = {}, uns = {}, layers = {}, raw = null, obsp = {} }) {
+export function anndataZarrZip(dataset) {
   const store = new StoreWriter();
-  store.group('', { 'encoding-type': 'anndata', 'encoding-version': '0.1.0' });
-  store.dataframe('obs', Array.from({ length: cells }, (_, index) => `cell-${index}`), obs);
+  writeAnnData(store, '', dataset);
+  return zippedStore(store);
+}
+
+/**
+ * A MuData of one axis (cells) as mudata writes it: each modality an AnnData
+ * of some of the cells, in an order of its own.
+ *
+ * @param {Object} dataset
+ * @param {string[]} dataset.names - The cells' names
+ * @param {Object<string, SyntheticAnnData & {rows: number[]}>} dataset.modalities - By name, in order; `rows`: the
+ *   cells it measured, as places among `names`, in its own rows' order
+ * @returns {Buffer} The `.zarr.zip` bytes
+ */
+export function mudataZarrZip({ names, modalities }) {
+  const store = new StoreWriter();
+  store.group('', { 'encoding-type': 'MuData', 'encoding-version': '0.1.0', axis: 0 });
+  const genes = Object.values(modalities).flatMap(modality => modality.genes);
+  store.dataframe('obs', names, {});
   store.dataframe('var', genes, {});
-  if (genes.length > 0 && X !== null && !ArrayBuffer.isView(X)) {
-    store.group('X/', { 'encoding-type': 'csr_matrix', 'encoding-version': '0.1.0', shape: [cells, genes.length] });
-    store.typed('X/data', X.data, [X.data.length]);
-    store.typed('X/indices', X.indices, [X.indices.length]);
-    store.typed('X/indptr', X.indptr, [X.indptr.length]);
-  } else if (genes.length > 0) {
-    store.typed('X', X ?? new Float32Array(cells * genes.length), [cells, genes.length]);
+  for (const group of ['obsm', 'varm', 'obsmap', 'varmap']) store.group(`${group}/`, DICT_ATTRS);
+  let before = 0;
+  for (const [name, modality] of Object.entries(modalities)) {
+    // A map's value is a row of the modality counted from 1, 0 where it has none; beside it, which it has.
+    const cellMap = new Uint32Array(names.length);
+    modality.rows.forEach((row, at) => { cellMap[row] = at + 1; });
+    const geneMap = new Uint32Array(genes.length);
+    modality.genes.forEach((_, at) => { geneMap[before + at] = at + 1; });
+    for (const [axis, map] of [['obs', cellMap], ['var', geneMap]]) {
+      store.typed(`${axis}map/${name}`, map, [map.length]);
+      store.booleans(`${axis}m/${name}`, map, [map.length]);
+    }
+    before += modality.genes.length;
   }
-  store.group('obsm/', DICT_ATTRS);
-  for (const [key, { data, columns }] of Object.entries(obsm)) {
-    store.typed(`obsm/${key}`, data, [cells, columns]);
+  for (const group of ['obsp', 'varp', 'uns']) store.group(`${group}/`, DICT_ATTRS);
+  store.group('mod/', { 'mod-order': Object.keys(modalities) });
+  for (const [name, { rows, ...modality }] of Object.entries(modalities)) {
+    writeAnnData(store, `mod/${name}/`, { ...modality, cells: rows.length, names: rows.map(row => names[row]) });
   }
-  store.group('layers/', DICT_ATTRS);
-  for (const [key, data] of Object.entries(layers)) store.typed(`layers/${key}`, data, [cells, genes.length]);
-  if (raw !== null) {
-    store.group('raw/', { 'encoding-type': 'raw', 'encoding-version': '0.1.0' });
-    store.dataframe('raw/var', raw.genes, {});
-    store.typed('raw/X', raw.X, [cells, raw.genes.length]);
-  }
-  store.group('obsp/', DICT_ATTRS);
-  for (const [key, graph] of Object.entries(obsp)) {
-    store.group(`obsp/${key}/`, { 'encoding-type': 'csr_matrix', 'encoding-version': '0.1.0', shape: [cells, cells] });
-    store.typed(`obsp/${key}/data`, graph.data, [graph.data.length]);
-    store.typed(`obsp/${key}/indices`, graph.indices, [graph.indices.length]);
-    store.typed(`obsp/${key}/indptr`, graph.indptr, [graph.indptr.length]);
-  }
-  for (const empty of ['varm', 'varp']) store.group(`${empty}/`, DICT_ATTRS);
-  store.group('uns/', DICT_ATTRS);
-  for (const [key, value] of Object.entries(uns)) store.value(`uns/${key}`, value);
-  const sorted = new Map([...store.files].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
-  sorted.set('.zmetadata', Buffer.from(JSON.stringify({ metadata: store.metadata, zarr_consolidated_format: 1 })));
-  return storedZip(sorted);
+  return zippedStore(store);
 }
 
 /**

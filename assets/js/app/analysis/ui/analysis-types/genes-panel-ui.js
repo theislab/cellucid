@@ -182,7 +182,7 @@ export class GenesPanelUI extends FormBasedAnalysisUI {
   _getOptionsContext() {
     const categoricalFields = this.dataLayer.getAvailableVariables('categorical_obs')
       .filter(variable => (variable.categoryCount ?? variable.categories?.length ?? 2) >= 2)
-      .map(variable => ({ key: variable.key, categoryCount: variable.categoryCount ?? variable.categories?.length ?? null }));
+      .map(variable => ({ key: variable.key, categoryCount: variable.categoryCount ?? variable.categories?.length ?? null, obsm: variable.obsm ?? null }));
     const genes = this.dataLayer.getAvailableVariables('gene_expression');
     if (this._familyCounts?.of !== genes) {
       this._familyCounts = { of: genes, counts: countGeneFamilies(genes.map(gene => gene.key)) };

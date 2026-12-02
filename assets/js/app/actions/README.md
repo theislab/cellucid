@@ -54,7 +54,7 @@ work") and 33.
 
 **Names → current objects** (`targets/`, every action and read resolves through these, never a copy
 of its own): `fields.js` (a field or gene by `{source, key}`, a category by its label, a deleted
-field, a new field name), `pages.js` (a highlight page by its name, a group by its label),
+field, a new field name; the refusal of an edit to an obsm column field, `obsmColumnRefusal`), `pages.js` (a highlight page by its name, a group by its label),
 `views.js`, the one owner of view names (a view is `"View N"` as the Compare views list numbers its
 rows, the live view View 1 while it is shown, in params, step labels, refusals, comparison lines,
 reads and the views list alike), `datasets.js` (a dataset to open: a sample by its id or name, a
@@ -70,7 +70,7 @@ cells, a view, an embedding, a highlight page, the cells an opening reads); `his
 `highlights.js`; `views.js` (kept views, layout, selected view, linked cameras, embeddings, cell
 visibility); `camera.js` (cameras, navigation mode, resets, camera path); `settings.js`; `layout.js`;
 `analysis.js`; `compute.js` (the computations: one action a method Compute offers, derived from
-`app/compute/methods/`, with removing a result, the reads of what was computed and what a
+`app/compute/methods/`, each at its version (`methodAction`) and touching the domains its landings act on (`LANDING_DOMAINS`), with removing a result, the reads of what was computed and what a
 computation would cost, and the stop of one under way); `reads.js` (what an agent reads); `datasets.js` (`datasets.list`, and `dataset.open`:
 effect `dataset`, it replaces the open dataset and records no step, with the cells to open `cells.open` takes; a whole-file download is
 asked about by its implementation, `confirmAt: 'handler'`, once the link says how big it is;
@@ -121,6 +121,13 @@ each category's outcome): its steps are put back by their values on the dataset 
 on and flagged with `reason` on another. A step whose params name cells by original position
 (`x-cells`, `x-values`: `field.push`, a selection) is applied again only on the dataset it was
 recorded on (`history/replay.js` `namesCells`): a cell count equal elsewhere says nothing of the order.
+One cell named beside its category (`x-cell`: a root's `cell`) does not keep its step to its
+dataset: on another, the replay sets it to null and the step starts from the earliest cell of the
+category, which it maps as any category (`withoutCellsElsewhere`), and the report's entry says so
+(`note`).
+A parameter with a default may say `x-tool: false` (a computation's tuning): the agents' tool
+leaves it out (`agent/bridge/mcp-tools.js`), a call that names it still runs, and like `x-doc` it
+is a word of the schema, not of its shape (`catalog.js` `SCHEMA_WORDS`), so no version moves.
 Every version keeps its shape and examples (`tests/fixtures/action-versions/<type>@<version>.json`:
 `actionParamsShape` of its params schema, and `examplesOf` it: every property, every `oneOf`
 branch), written once by `scripts/generate-action-versions.mjs`;
@@ -144,7 +151,9 @@ parameters, and on a file whose bytes are not the pinned ones.
   key's repeats are no shortcut (`ui/onboarding/keyboard-shortcuts.js`). A change that set off more work
   (an analysis's redraw, its run after a delay) passes it as `after`: it is under way from the
   change (`history.idle` waits for it) and recorded once that work settles, one step holding
-  all of it.
+  all of it. An action on its domains, or one that reads them, waits for it before it changes
+  anything, and a move waits for it (`history.js` `observedRecorded`); the recorder is given the
+  dispatch's signal, so a Stop ends that wait.
 - Actions name their targets (fields, categories, genes, views) by name, never by position, so a
   step replays on another dataset.
 - An action's implementation is provided by the module that owns the state (`provide`); the

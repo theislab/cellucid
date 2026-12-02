@@ -20,10 +20,12 @@ import {
   attributeValue,
   child,
   encodingType,
+  frameRows,
   numpyDtypeName,
   requireExactStringAttribute,
   shapeFromAttribute,
   shapeOf,
+  textArrayOf,
   validateDataFrame,
   valueKind,
 } from './elements.js';
@@ -31,6 +33,7 @@ import { loadFrameStructure } from './dataframe.js';
 import { sparseContract } from './sparse.js';
 import { readStored } from './values.js';
 import { currentLayoutView, isOlderAnnDataLayout } from './older-layouts.js';
+import { columnsArray } from './views/view-nodes.js';
 import { readUnsCellucid, readUnsTitle } from './uns.js';
 import { expm1, log } from '../../numerics/det-math.js';
 
@@ -59,7 +62,7 @@ export async function describeAnnDataStore(store, { format }, readOptions = {}) 
   await Promise.all([child(root, 'obs'), child(root, 'var')].map(frame => loadFrameStructure(frame, readOptions)));
   const extentOf = (frame, label) => {
     const { indexKey } = validateDataFrame(frame, format, label);
-    return shapeOf(frame.get(indexKey), `${label} index`, 1)[0];
+    return shapeOf(textArrayOf(frame.get(indexKey)) ?? frame.get(indexKey), `${label} index`, 1)[0];
   };
   let nObs;
   let nVars;
@@ -271,15 +274,20 @@ export function probeElement(key, node) {
       };
     }
     if (declared === 'dataframe') {
-      const indexKey = attributeValue(node, '_index');
       const columnOrder = attributeValue(node, 'column-order');
-      const index = typeof indexKey === 'string' ? child(node, indexKey) : null;
-      const rows = index?.kind === 'array' ? shapeOf(index, key)[0] : null;
-      const columns = Array.isArray(columnOrder) ? columnOrder.length : null;
+      const rows = frameRows(node);
+      const names = Array.isArray(columnOrder) ? columnOrder.map(String) : null;
+      // A frame whose every column holds numbers is read as the array of its columns (`views/view-nodes.js`
+      // `columnsArray`): numeric, of their type.
+      const numeric = names !== null && names.length > 0 && names.every(name => {
+        const column = child(node, name);
+        return column?.kind === 'array' && column.shape.length === 1 && isAnnDataNumericValueKind(valueKind(column));
+      });
       return {
         ...other,
         storage: 'dataframe',
-        shape: rows === null || rows === undefined || columns === null ? null : [rows, columns],
+        shape: rows === null || names === null ? null : [rows, names.length],
+        ...(numeric ? { dtype: numpyDtypeName(columnsArray(node, names)), numeric: true } : {}),
       };
     }
   } catch (error) {

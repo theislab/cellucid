@@ -2,7 +2,10 @@
  * The reader's obs fields: a field's kind and information, its values or
  * codes (of the open cells or a range), the categories found among the
  * open cells (`present-categories.js`), 64-bit identifiers kept exact, and
- * how a subsample represents a categorical field against every cell.
+ * how a subsample represents a categorical field against every cell. An obs
+ * field is a column of `obs`, or a column of an `obsm` element offered as
+ * one (`obsm-fields.js`: `X_pca[3]`), read here exactly as an `obs` column
+ * of its kind (`_obsFrame` presents it in a frame of its own).
  *
  * A method group of `AnnDataReader` (`reader.js`), mixed onto its
  * prototype: `this` is the reader. It writes `_categoryCodings` (which
@@ -85,13 +88,13 @@ export class AnnDataReaderFieldMethods {
     this._ensureOpen();
     const subset = this._cellSubset;
     if (subset === null || subset.kept === null) return null;
-    const column = child(child(this._fullRoot, 'obs'), key);
-    if (!isGroup(column) || encodingType(column) !== 'categorical') {
-      throw new Error(`obs['${key}'] is not a categorical field`);
-    }
     const memo = `obs_representation:${key}`;
     if (this._cache.has(memo)) return this._cache.get(memo);
     const result = this._track('field', `the representation of obs['${key}'] in the subsample`, async readOptions => {
+      const column = child(await this._obsFrame(key, readOptions, this._fullRoot), key);
+      if (!isGroup(column) || encodingType(column) !== 'categorical') {
+        throw new Error(`obs['${key}'] is not a categorical field`);
+      }
       await column.load([''], readOptions);
       // Every cell's counts are the store's, whatever cells are open: read
       // once (`obs_counts`, carried to a later opening of the same store),
@@ -118,7 +121,7 @@ export class AnnDataReaderFieldMethods {
         this._cache.set(countsKey, Object.freeze({ names, all }));
       } else {
         ({ names, all } = known);
-        const openCodes = child(child(this._root, 'obs'), key).get('codes');
+        const openCodes = child(await this._obsFrame(key, readOptions), key).get('codes');
         const codes = await readStored(openCodes, 0, openCodes.shape[0], `obs['${key}'] codes`, readOptions);
         kept = allocateTypedArray(Float64Array, names.length + 1, `obs['${key}'] category sizes`);
         const slot = slotIn(names.length);
@@ -176,7 +179,7 @@ export class AnnDataReaderFieldMethods {
    */
   _holdsIdentifiers(key, readOptions) {
     return this._identifierColumns.run(key, async own => {
-      const obs = (this._fullRoot ?? this._root).get('obs');
+      const obs = await this._obsFrame(key, own, this._fullRoot ?? this._root);
       await obs.load([key], own);
       const item = obs.get(key);
       let values = item;
@@ -193,11 +196,18 @@ export class AnnDataReaderFieldMethods {
     }, { signal: readOptions.signal ?? null, activity: readOptions.activity ?? null });
   }
 
-  /** The obs frame, checked to hold the column `key`. @this {import('../reader.js').AnnDataReader} @private */
-  _obsColumn(key) {
-    const obs = this._root.get('obs');
-    if (!isGroup(obs) || !obs.has(key)) throw new Error(`Obs field '${key}' not found`);
-    return obs;
+  /**
+   * Forget what was read of the obs field `key` (another column, or none,
+   * is under its key now): its values, type, categories and counts, how it
+   * is coded, and whether it holds identifiers.
+   *
+   * @this {import('../reader.js').AnnDataReader}
+   * @param {string} key
+   */
+  _forgetObsField(key) {
+    for (const prefix of ['obs', 'obs_info', 'obs_type', 'obs_categories', 'obs_counts', 'obs_representation']) this._cache.delete(`${prefix}:${key}`);
+    this._categoryCodings.delete(key);
+    this._identifierColumns.delete(key);
   }
 
   /**
@@ -231,7 +241,7 @@ export class AnnDataReaderFieldMethods {
   async _readFieldInfo(key, cacheKey, withCategories, readOptions) {
     const generation = this._generation;
     const format = this._format;
-    const obs = this._obsColumn(key);
+    const obs = await this._obsFrame(key, readOptions);
     const item = obs.get(key);
     const declared = validateColumnEncoding(item, format, `Observation field '${key}'`);
     if (!withCategories && isGroup(item)) {
@@ -380,7 +390,7 @@ export class AnnDataReaderFieldMethods {
   async _readObsField(key, cacheKey, readOptions, range = null, integers = 'decide') {
     const generation = this._generation;
     const format = this._format;
-    const obs = this._obsColumn(key);
+    const obs = await this._obsFrame(key, readOptions);
     await obs.load([key], readOptions);
     this._assertGeneration(generation, `loading observation field '${key}'`);
     const item = obs.get(key);

@@ -35,7 +35,7 @@ import {
   EXACT_BELOW_CELLS, NEIGHBOR_SEARCH, RECALL_BAR, RECALL_SAMPLE, neighborProgramFor, neighborSearchParams,
 } from '../assets/js/numerics/programs/neighbor-search.js';
 import { makeStream } from '../assets/js/numerics/rng.js';
-import { twin } from './helpers/neighbors-twin.mjs';
+import { twin } from './helpers/numerics-twin.mjs';
 import { numericsWasm, numericsWasm64 } from '../assets/workers/scripts.js';
 import { WORKER_ASSETS } from '../scripts/build-worker-bundles.mjs';
 import { MODULES, memory64Compiles, sectionsOf, shippedModule } from '../scripts/build-wasm-numerics.mjs';

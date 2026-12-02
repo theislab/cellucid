@@ -5,6 +5,7 @@
  * ```
  * recipe = { method, params,          // every value the numbers depend on, the ones a rule derived included (the kernel's `resolve`)
  *            inputs: [{ role, slot, key, modality, from: { file } | { result }, columns: [from, to] | null,
+ *                       directed?: true,                      // a graph read as the directed graph it is (a neighbors result's distances)
  *                       keys?: { [role]: key },               // a result read: every element of it read, by its method's role
  *                       patterns?: [{ family, source, flags }] }],   // gene families: the name patterns, in the option's order
  *            scope: { cells: digest | null, n },   // null: every cell of the file
@@ -53,12 +54,12 @@ function requireFiniteJson(value, where) {
  * @param {Object} run.method - A method of `defineMethod`
  * @param {{params: Object, seed: number|null, columns: Record<string, [number, number]>}} run.resolved - The kernel's `resolve`
  * @param {Record<string, {slot?: string, key: string|null, modality?: string|null, from: {file: string}|{result: string},
- *   columns?: [number, number]|null, keys?: Record<string, string>, patterns?: Array<Object>}>} run.inputs -
+ *   columns?: [number, number]|null, directed?: boolean, keys?: Record<string, string>, patterns?: Array<Object>}>} run.inputs -
  *   By input role: the array read, and where it is from (the file, by what its results are filed under, or a
  *   computed result, by its id). `slot`: where it is, when its kind does not fix it (a matrix's `X`, `raw` or
  *   `layers`; a gene column of `raw.var`; a result's naming element). `columns`: the columns of it read where the
- *   input follows another that says them; the kernel's own (`resolved.columns`) come first. `keys`: of a result
- *   read; `patterns`: of the gene families read
+ *   input follows another that says them; the kernel's own (`resolved.columns`) come first. `directed`: a graph
+ *   read as a directed one; `keys`: of a result read; `patterns`: of the gene families read
  * @param {{cells: string|null, n: number}} run.scope - The digest of the cells computed on (null: every cell of
  *   the file) and how many they are
  * @param {Record<string, string>} run.keys - `keys.js` `decideKeys`
@@ -79,6 +80,7 @@ export function recipeOf({ method, resolved, inputs, scope, keys }) {
       const extra = {};
       if (kind === 'result') extra.keys = { ...input.keys };
       if (kind === 'families') extra.patterns = input.patterns.map(pattern => ({ ...pattern }));
+      if (kind === 'graph' && input.directed === true) extra.directed = true;
       return { role, slot: at, key: input.key, modality: input.modality ?? null, from, columns: resolved.columns[role] ?? input.columns ?? null, ...extra };
     }),
     scope: { cells: scope.cells, n: scope.n },

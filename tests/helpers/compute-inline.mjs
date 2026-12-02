@@ -10,7 +10,12 @@
  * each method, what the page would hand the computed store (`elementsOf`)
  * and the summary (`summaryOf`), with `about` as the store would say it of
  * a categorical; or, where its kernel ends it (`ended`), what it read that
- * it cannot compute from, and nothing else.
+ * it cannot compute from, and nothing else. An output stream a step writes
+ * comes back as its rows (`runInline`), and a later step that reads it is
+ * given them as blocks cut as the writer's (`rowsSource`). A method in two
+ * parts (`chain.js` `partSteps`) runs here as one: each step is handed the
+ * arrays an earlier one made at the length it made them, as the page hands
+ * its second part over.
  */
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -23,7 +28,8 @@ import { STREAM_SLOTS, runInline } from '../../assets/js/numerics/engine/inline.
 import { blocksOf } from '../../assets/js/numerics/pass/blocks.js';
 import { BY_CELLS, passPlan } from '../../assets/js/numerics/pass/cuts.js';
 import { grainsOf } from '../../assets/js/numerics/pass/grain.js';
-import { ELEMENTS, buffersOf, checkedStreams, shapeOf } from '../../assets/js/numerics/program.js';
+import { heldRows, rowsSource } from '../../assets/js/numerics/engine/handoff.js';
+import { ELEMENTS, buffersOf, checkedStreams, outputCutOf, shapeOf, streamHeadOf } from '../../assets/js/numerics/program.js';
 import { MODULES } from '../../scripts/build-wasm-numerics.mjs';
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url));
@@ -73,8 +79,9 @@ function inlinePasses(entry) {
 /**
  * @param {Array<{method: Object, resolved: Object, shape: Object, feeds?: Object, keys: Record<string, string>, reuse?: boolean,
  *   inputs: Record<string, {key: string|null, columns: [number, number]|null}>, arrays?: Record<string, Record<string, any>>,
- *   answers?: Record<string, Record<string, any>>}>} run - `answers`: by input role and part, what the page's fill of it
- *   answers beside the array (a labeling's `{categories}`); `arrays`: by input role, the parts handed over (`values`; `indptr`, `indices`, `data`, `diagonal`; a gene
+ *   answers?: Record<string, Record<string, any>>, modality?: string|null}>} run - `answers`: by input role and part, what
+ *   the page's fill of it answers beside the array (a labeling's `{categories}`); `modality`: the modality the run is of,
+ *   as a page's plan says it (`resolve.js` `planModality`; none unless said); `arrays`: by input role, the parts handed over (`values`; `indptr`, `indices`, `data`, `diagonal`; a gene
  *   selection's `positions`; the matrix's `matrix`, its `orientation` (`BY_CELLS` when not given) and the cells'
  *   stored `totals`)
  * @param {{order?: 'forward'|'reverse', slotEntries?: number}} [how] - Each engine step's units in this order, and the
@@ -117,9 +124,10 @@ export function computeInline(run, { order = 'forward', slotEntries = SLOT_ENTRI
         const answer = entry.answers?.[fill.role]?.[fill.part];
         if (answer !== undefined) filled[fill.role] = { ...filled[fill.role], [fill.part]: answer };
       }
+      for (const read of steps.streamReads.filter(candidate => candidate.step === at)) inputs[read.input] = streamOfRows(plan.steps, made, step, read, inputs);
       const empties = steps.empties.filter(candidate => candidate.step === at);
       if (empties.length > 0) {
-        const streams = Object.keys(step.streams ?? {});
+        const streams = Object.keys(step.streams ?? {}).filter(name => inputs[name] !== undefined);
         const lengths = Object.fromEntries(Object.entries(inputs).filter(([name]) => !streams.includes(name)).map(([name, array]) => [name, array.length]));
         for (const empty of empties) lengths[empty.input] = 0;
         const cuts = Object.fromEntries(streams.map(name => [name, { integers: inputs[name].integers, plan: inputs[name].plan }]));
@@ -132,7 +140,7 @@ export function computeInline(run, { order = 'forward', slotEntries = SLOT_ENTRI
     }
     const summaries = steps.steps.map(at => made[at].summary);
     const read = Object.fromEntries(Object.entries(steps.reads).map(([name, { step, output }]) => [name, outputsOf(step)[output]]));
-    const context = { resolved: entry.resolved, shape: entry.shape, keys: entry.keys, inputs: entry.inputs, arrays: arraysOf(steps, outputsOf), summaries, read, filled };
+    const context = { resolved: entry.resolved, shape: entry.shape, keys: entry.keys, inputs: entry.inputs, arrays: arraysOf(steps, outputsOf), summaries, read, filled, modality: entry.modality ?? null };
     const ended = entry.method.kernel.ended?.(context) ?? null;
     if (ended !== null) return { summaries, chain: steps, read, ended };
     const elements = elementsOf(entry.method, context);
@@ -140,4 +148,27 @@ export function computeInline(run, { order = 'forward', slotEntries = SLOT_ENTRI
     const about = Object.fromEntries(recipeOutputs(entry.method, entry.resolved.params).map((output, at) => [output.role, aboutOf(elements[at])]));
     return { elements, summary: summaryOf(entry.method, { ...context, about }), summaries, chain: steps, read, ended };
   });
+}
+
+/**
+ * The rows an earlier step wrote as an output stream, as the blocks a
+ * later step reads them in: cut as the writer cut them (its default cut,
+ * which `runInline` writes by), under the reading stream's part names.
+ *
+ * @param {ReadonlyArray<Object>} chainSteps - The run's chain (`runChain`'s `steps`)
+ * @param {Array<{outputs: Record<string, any>}>} made - Each step's run so far
+ * @param {Object} step - The reading step
+ * @param {{input: string, from: {step: number, stream: string}}} read
+ * @param {Record<string, any>} inputs - The reading step's other inputs, as given
+ */
+function streamOfRows(chainSteps, made, step, read, inputs) {
+  const writer = chainSteps[read.from.step];
+  const writerLengths = { ...writer.inputLengths };
+  for (const [input, link] of Object.entries(writer.links)) writerLengths[input] = made[link.step].outputs[link.output].length;
+  const cut = outputCutOf(writer.program, read.from.stream, writer.params, writerLengths);
+  const lengths = Object.fromEntries(Object.entries(inputs).filter(([name]) => !Object.hasOwn(step.program.streams, name)).map(([name, array]) => [name, array.length]));
+  const specs = buffersOf(step.program, shapeOf(step.program, step.params, lengths, checkedStreams(step.program, { [read.input]: cut }), { [read.input]: STREAM_SLOTS }));
+  const head = streamHeadOf(specs, read.input);
+  const rows = Object.values(specs).find(spec => spec.stream === read.input && spec.name !== head).name;
+  return rowsSource(heldRows(made[read.from.step].outputs[read.from.stream], cut.integers.row), cut, { head, rows });
 }

@@ -414,9 +414,10 @@ export function defineAction(definition) {
 /**
  * Words of a schema that are not its shape: changing them changes no
  * parameter. `x-array` is one: it says which array a string names and
- * changes no value the parameter accepts (`schema.js`).
+ * changes no value the parameter accepts (`schema.js`); `x-tool` another:
+ * it says only whether an agent's tool lists the parameter.
  */
-const SCHEMA_WORDS = new Set(['description', 'title', 'examples', 'x-array', 'x-doc']);
+const SCHEMA_WORDS = new Set(['description', 'title', 'examples', 'x-array', 'x-doc', 'x-tool']);
 
 /**
  * A params schema without its words (`description`, `title`, `examples`,

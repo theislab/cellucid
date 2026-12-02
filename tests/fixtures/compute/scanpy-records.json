@@ -1,18 +1,6 @@
 {
   "about": "What scanpy records of pp.neighbors and tl.umap, and what it reads of the records Compute writes. Written by scripts/generate-compute-fixtures.py.",
   "read": {
-    "graphOfItsOwn": {
-      "readBy": {
-        "tl.umap": true
-      },
-      "record": {
-        "connectivities_key": "mine",
-        "distances_key": "mine",
-        "params": {
-          "method": "umap"
-        }
-      }
-    },
     "neighbors": [
       {
         "readBy": {

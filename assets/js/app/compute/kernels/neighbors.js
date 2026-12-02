@@ -32,25 +32,41 @@
  * @module app/compute/kernels/neighbors
  */
 
-import { KernelRefusal } from './refusal.js';
+import { KernelRefusal } from '../../../numerics/refusal.js';
 import { shapeOf } from '../../../numerics/program.js';
-import { FUZZY_GRAPH } from '../../../numerics/programs/fuzzy-graph.js';
 import { LATENT_COLUMNS } from '../../../numerics/programs/latent-columns.js';
 import { NEIGHBOR_EXACT, exampleLatent } from '../../../numerics/programs/neighbor-exact.js';
 import { EXACT_BELOW_CELLS, NEIGHBOR_SEARCH, RECALL_BAR, neighborProgramFor, neighborSearchParams } from '../../../numerics/programs/neighbor-search.js';
+import { NEIGHBOR_WEIGHTS } from '../../../numerics/programs/neighbor-weights.js';
 
 /** The distance cells are compared by, and how the lists are weighed: the one choice of each this method has. */
 const METRIC = 'euclidean';
 const WEIGHTS = 'umap';
 
 /**
- * The search's own parameters from a recipe's (`resolve`).
+ * The search a recipe of `cells` cells records: whether it is exact (under
+ * `EXACT_BELOW_CELLS`), and where it is not the parameters the rule gives
+ * the approximate search (`neighborSearchParams`). Every kernel that
+ * searches a latent space records its search so (`searchOf` reads it back).
+ *
+ * @param {{cells: number, dimensions: number, k: number}} shape - `k`: the other cells a list holds
+ * @returns {{exact: boolean, trees?: number, columns_searched?: number, leaf_size?: number, rounds?: number, delta?: number}}
+ */
+export function searchRecipe({ cells, dimensions, k }) {
+  if (neighborProgramFor(cells) === NEIGHBOR_EXACT) return { exact: true };
+  const rule = neighborSearchParams({ cells, dimensions, k });
+  return { exact: false, trees: rule.trees, columns_searched: rule.kappa, leaf_size: rule.leafSize, rounds: rule.rounds, delta: rule.delta };
+}
+
+/**
+ * The search's program and its own parameters from a recipe's
+ * (`searchRecipe`, beside the latent's `dimensions`).
  *
  * @param {Object} params - A resolved recipe's `params`
+ * @param {number} k - The other cells a list holds
  * @param {number|null} seed
  */
-function searchOf(params, seed) {
-  const k = params.n_neighbors - 1;
+export function searchOf(params, k, seed) {
   if (params.exact) return { program: NEIGHBOR_EXACT, params: { d: params.dimensions, k } };
   return {
     program: NEIGHBOR_SEARCH,
@@ -62,7 +78,7 @@ function searchOf(params, seed) {
 }
 
 export const NEIGHBORS_KERNEL = Object.freeze({
-  programs: Object.freeze([NEIGHBOR_SEARCH, NEIGHBOR_EXACT, FUZZY_GRAPH, LATENT_COLUMNS]),
+  programs: Object.freeze([NEIGHBOR_SEARCH, NEIGHBOR_EXACT, NEIGHBOR_WEIGHTS, LATENT_COLUMNS]),
 
   /**
    * @param {{n_neighbors: number, n_pcs: number|null, random_state: number}} params - The method's options
@@ -74,25 +90,19 @@ export const NEIGHBORS_KERNEL = Object.freeze({
     const { n_neighbors, n_pcs = null, random_state } = params;
     if (n_pcs !== null && n_pcs > shape.width) throw new KernelRefusal('too-few-columns', { columns: shape.width, asked: n_pcs });
     const dimensions = n_pcs ?? shape.width;
-    const exact = neighborProgramFor(shape.cells) === NEIGHBOR_EXACT;
     const columns = dimensions < shape.width ? { rep: /** @type {[number, number]} */ ([0, dimensions]) } : {};
-    const said = { n_neighbors, dimensions, metric: METRIC, method: WEIGHTS, exact };
+    const search = searchRecipe({ cells: shape.cells, dimensions, k: n_neighbors - 1 });
     // An exact search draws nothing: its result is the same under every seed, and is one result.
-    const resolved = exact
-      ? { params: said, seed: null, columns }
-      : (() => {
-        const rule = neighborSearchParams({ cells: shape.cells, dimensions, k: n_neighbors - 1 });
-        return {
-          params: { ...said, trees: rule.trees, columns_searched: rule.kappa, leaf_size: rule.leafSize, rounds: rule.rounds, delta: rule.delta },
-          seed: random_state,
-          columns,
-        };
-      })();
+    const resolved = {
+      params: { n_neighbors, dimensions, metric: METRIC, method: WEIGHTS, ...search },
+      seed: search.exact ? null : random_state,
+      columns,
+    };
     // The programs' own check of their parameters and of a run of this size, before anything is read.
-    const search = searchOf(resolved.params, resolved.seed);
+    const { program, params: searched } = searchOf(resolved.params, n_neighbors - 1, resolved.seed);
     const listed = shape.cells * (n_neighbors - 1);
-    shapeOf(search.program, search.params, { latent: shape.cells * dimensions });
-    shapeOf(FUZZY_GRAPH, { nNeighbors: n_neighbors }, { knnIndices: listed, knnDistances: listed });
+    shapeOf(program, searched, { latent: shape.cells * dimensions });
+    shapeOf(NEIGHBOR_WEIGHTS, { nNeighbors: n_neighbors, kernel: WEIGHTS }, { knnIndices: listed, knnDistances: listed });
     return resolved;
   },
 
@@ -102,7 +112,7 @@ export const NEIGHBORS_KERNEL = Object.freeze({
    * @param {{rep?: {width: number|null}}} [fed] - The latent space a step of the run makes, with its columns
    */
   chain(resolved, shape, fed = {}) {
-    const search = searchOf(resolved.params, resolved.seed);
+    const search = searchOf(resolved.params, resolved.params.n_neighbors - 1, resolved.seed);
     const d = resolved.params.dimensions;
     const copied = fed.rep !== undefined;
     /** @type {Array<{program: Object, params: Object, inputLengths: Record<string, number>, links: Record<string, {step: number, output: string}>}>} */
@@ -115,8 +125,8 @@ export const NEIGHBORS_KERNEL = Object.freeze({
     steps.push(
       { program: search.program, params: search.params, inputLengths: copied ? {} : { latent: shape.cells * d }, links: copied ? { latent: { step: 0, output: 'latent' } } : {} },
       {
-        program: FUZZY_GRAPH,
-        params: { nNeighbors: resolved.params.n_neighbors },
+        program: NEIGHBOR_WEIGHTS,
+        params: { nNeighbors: resolved.params.n_neighbors, kernel: WEIGHTS },
         inputLengths: {},
         links: { knnIndices: { step: at, output: 'knnIndices' }, knnDistances: { step: at, output: 'knnDistances' } },
       },

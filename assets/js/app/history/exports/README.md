@@ -26,13 +26,18 @@ and a dataset column recolored in the view in focus with the colors it is
 shown in, a `column-colors` row each: `planColumnColors`, `openingPalette`),
 `history_applied` with `package: 'web'`; and the computed results the state
 mounts, one `computed` row an element before every other row
-(`planComputed`): written when this browser holds its values and the dataset
+(`decideComputed`, `followLabelings`, `computedRows`): written when this browser holds its values and the dataset
 has no such key of its own, `unchanged` when the file records the same
 result under it (`uns['cellucid']['computed']`, `computedApplied`), replaced
 only with `overwrite` when an earlier apply wrote another result's, and
 `not-applied` with how to get its values when only its recipe is here, when
-the file holds the key in another letter case (`heldKey`), or when it is
-written with a latent that is not applied (the structures' `with` rule). A row
+the file holds the key in another letter case (`heldKey`), when it is
+written with a latent that is not applied (the structures' `with` rule), or
+when it is by the categories of a labeling (a graph of groups, each group's
+size: the structures' `follows` rule) whose column, as the labels plan leaves
+the object, does not hold them in order, a renamed category counting as
+itself (`paga-record.js` `pagaAligned`, the rule the overlay draws by); a data
+frame's columns are held to the frame rules first. A row
 is named by `elementKey` and planned against what the file holds in that slot
 of that modality (`CopyTarget.keysOf({slot, modality})`); an element on the
 cells or the genes counts the cells its result was computed on. The

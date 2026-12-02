@@ -17,11 +17,15 @@
  * fixed number of linear passes. The order it produces is exactly the native
  * numeric sort's: ascending, -0 before +0 (their keys are adjacent and
  * distinct), and NaN last (every NaN is given the canonical quiet-NaN key,
- * the largest). Integer keys of cells are ordered by `utils/radix-order.js`,
- * and the kernels' sorts in place are `order-stats.js`'s.
+ * the largest). The 32-bit keys of float32 values are sorted by the app's one
+ * radix sort of 32-bit keys (`utils/radix-order.js`, which orders the
+ * integer keys of cells too); the 64-bit keys of other values by
+ * `radixSort64`, here. The kernels' sorts in place are `order-stats.js`'s.
  *
  * @module numerics/numeric-order
  */
+
+import { orderByKeyCarried, sortUint32 } from '../utils/radix-order.js';
 
 /**
  * Below this many values an index permutation is ordered through a comparator
@@ -120,59 +124,6 @@ function float64Keys(values) {
 }
 
 /**
- * Stable least-significant-digit radix sort of 32-bit keys, carrying an
- * optional payload. Digits every key shares are skipped.
- *
- * @param {Uint32Array} keys - Reordered or replaced; use the returned arrays
- * @param {Uint32Array|null} payload
- * @param {Uint32Array|null} [scratch] - Key-sized space the sort may use
- * @returns {{keys: Uint32Array, payload: Uint32Array|null}} `keys` is either
- *   the given keys array or the scratch array
- */
-function radixSort32(keys, payload, scratch = null) {
-  const n = keys.length;
-  let fromKeys = keys;
-  /** @type {Uint32Array} */
-  let toKeys = scratch ?? new Uint32Array(n);
-  let fromPayload = payload;
-  /** @type {Uint32Array|null} */
-  let toPayload = payload === null ? null : new Uint32Array(n);
-  const counts = new Uint32Array(2048);
-  for (let shift = 0; shift < 32; shift += 11) {
-    const mask = shift === 22 ? 0x3ff : 0x7ff;
-    counts.fill(0);
-    for (let i = 0; i < n; i++) counts[(fromKeys[i] >>> shift) & mask]++;
-    if (counts[(fromKeys[0] >>> shift) & mask] === n) continue;
-    let total = 0;
-    for (let digit = 0; digit <= mask; digit++) {
-      const count = counts[digit];
-      counts[digit] = total;
-      total += count;
-    }
-    if (fromPayload === null) {
-      for (let i = 0; i < n; i++) {
-        const key = fromKeys[i];
-        toKeys[counts[(key >>> shift) & mask]++] = key;
-      }
-    } else {
-      for (let i = 0; i < n; i++) {
-        const key = fromKeys[i];
-        const at = counts[(key >>> shift) & mask]++;
-        toKeys[at] = key;
-        toPayload[at] = fromPayload[i];
-      }
-      const swapPayload = fromPayload;
-      fromPayload = toPayload;
-      toPayload = swapPayload;
-    }
-    const swapKeys = fromKeys;
-    fromKeys = toKeys;
-    toKeys = swapKeys;
-  }
-  return { keys: fromKeys, payload: fromPayload };
-}
-
-/**
  * Stable least-significant-digit radix sort of 64-bit keys (16-bit digits),
  * carrying an optional payload. Digits every key shares are skipped. The keys
  * are unsigned: `hi` is the more significant word.
@@ -250,7 +201,7 @@ export function sortedAscending(values) {
     // keys end there, they are decoded in place from the last to the first:
     // value i overwrites key slots 2i and 2i+1, which are read already.
     const scratch = new Uint32Array(sorted.buffer, 0, n);
-    const keys = radixSort32(float32Keys(values), null, scratch).keys;
+    const keys = sortUint32(float32Keys(values), scratch);
     const bits = new Uint32Array(1);
     const float = new Float32Array(bits.buffer);
     if (keys === scratch) {
@@ -296,6 +247,7 @@ export function sortedAscending(values) {
  */
 export function ascendingOrder(values) {
   const n = values.length;
+  if (LITTLE_ENDIAN && n >= RADIX_MIN_LENGTH && holdsFloat32Values(values)) return orderByKeyCarried(float32Keys(values));
   const indices = new Uint32Array(n);
   for (let i = 0; i < n; i++) indices[i] = i;
   if (n < RADIX_MIN_LENGTH || !LITTLE_ENDIAN) {
@@ -312,9 +264,6 @@ export function ascendingOrder(values) {
       }
       return a - b;
     });
-  }
-  if (holdsFloat32Values(values)) {
-    return radixSort32(float32Keys(values), indices).payload;
   }
   const { lo, hi } = float64Keys(values);
   return radixSort64(lo, hi, indices).payload;

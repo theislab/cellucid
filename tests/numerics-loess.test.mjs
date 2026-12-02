@@ -4,7 +4,11 @@
  *
  * - scikit-misc's direct fits (netlib's dloess), within 1e-9 relative at every
  *   point, on the synthetic Cell Ranger file's genes and on cases of ties,
- *   degree 1 and degree 0 (`scripts/generate-loess-reference.py`);
+ *   degree 1 and degree 0, with prior weights and without
+ *   (`scripts/generate-loess-reference.py`);
+ * - prior weights: a point of weight 0 counts among the neighbours and
+ *   carries nothing, a window with no weight has no fit, weights of 1 are
+ *   the unweighted fit;
  * - cases whose answer the definition gives: points on a quadratic, a window
  *   whose points all lie at x0, a window narrower than the polynomial, a
  *   design of less than full rank;
@@ -27,10 +31,10 @@ function scratchOf(count, { span, degree }) {
   return [new Float64Array(window * (degree + 1)), new Float64Array(window), new Float64Array(loessWorkLengthOf(window, degree))];
 }
 
-function fit(x, y, options, from, to) {
+function fit(x, y, options, from, to, weights = null) {
   const count = x.length;
   const out = new Float64Array(count).fill(NaN);
-  loessFit(Float64Array.from(x), Float64Array.from(y), out, 0, count, options.span, options.degree, ...scratchOf(count, options), from, to);
+  loessFit(Float64Array.from(x), Float64Array.from(y), out, 0, count, options.span, options.degree, ...scratchOf(count, options), from, to, weights === null ? null : Float64Array.from(weights));
   return out;
 }
 
@@ -49,12 +53,48 @@ const within = (actual, expected, relative, what) => {
   assert.ok(Math.abs(actual - expected) <= relative * Math.abs(expected), `${what}: ${actual} is not ${expected}`);
 };
 
-test('scikit-misc\'s direct fits, within 1e-9 relative at every point', () => {
-  assert.deepEqual(REFERENCE.cases.map(c => c.name), ['seurat-v3', 'ties', 'constant', 'small']);
-  for (const { name, span, degree, x, y, fitted } of REFERENCE.cases) {
-    const out = fit(x, y, { span, degree });
+test('scikit-misc\'s direct fits, within 1e-9 relative at every point, with prior weights and without', () => {
+  assert.deepEqual(REFERENCE.cases.map(c => c.name), ['seurat-v3', 'ties', 'constant', 'small', 'weighted', 'weighted-ties']);
+  for (const { name, span, degree, x, y, weights, fitted } of REFERENCE.cases) {
+    const out = fit(x, y, { span, degree }, undefined, undefined, weights ?? null);
     for (let i = 0; i < x.length; i++) within(out[i], fitted[i], 1e-9, `${name}, point ${i}`);
   }
+});
+
+test('prior weights: a weight of 0 counts among the neighbours and carries nothing; weights of 1 are the unweighted fit', () => {
+  const { span, degree, x, y, weights } = REFERENCE.cases.find(c => c.name === 'weighted');
+  const weighted = fit(x, y, { span, degree }, undefined, undefined, weights);
+  // A point of weight 0 holds any y: the fit is the same bits.
+  const moved = y.map((value, i) => (weights[i] === 0 ? 1e6 : value));
+  const again = fit(x, moved, { span, degree }, undefined, undefined, weights);
+  for (let i = 0; i < x.length; i++) assert.ok(Object.is(again[i], weighted[i]), `point ${i}`);
+  // Dropping those points instead changes the neighbours, so the fit: they count.
+  const kept = x.map((_, i) => i).filter(i => weights[i] > 0);
+  const dropped = fit(kept.map(i => x[i]), kept.map(i => y[i]), { span, degree }, undefined, undefined, kept.map(i => weights[i]));
+  assert.ok(kept.some((i, k) => Math.abs(dropped[k] - weighted[i]) > 1e-9), 'the points of weight 0 widen no window');
+  // Weights of 1 multiply nothing away: the unweighted fit, within rounding.
+  const ones = fit(x, y, { span, degree }, undefined, undefined, x.map(() => 1));
+  const plain = fit(x, y, { span, degree });
+  for (let i = 0; i < x.length; i++) within(ones[i], plain[i], 1e-12, `weights of 1, point ${i}`);
+  // Scaling every weight changes nothing but rounding.
+  const scaled = fit(x, y, { span, degree }, undefined, undefined, weights.map(w => 7 * w));
+  for (let i = 0; i < x.length; i++) within(scaled[i], weighted[i], 1e-12, `weights scaled, point ${i}`);
+});
+
+test('prior weights: a window in which no point carries weight has no fit, and one point at x0 its weighted mean', () => {
+  const x = Array.from({ length: 40 }, (_, i) => i);
+  const y = x.map(v => 2 + 0.25 * v);
+  const weights = x.map(v => (v >= 12 && v < 28 ? 0 : 1));
+  // Eight points a window: the middle of the run of zeros has none carrying weight.
+  const out = fit(x, y, { span: 0.2, degree: 1 }, undefined, undefined, weights);
+  assert.ok(Number.isNaN(out[20]), `the middle of the run: ${out[20]}`);
+  // Where weight reaches, a line is a local line's fit.
+  for (const i of [0, 5, 10, 13, 26, 30, 39]) within(out[i], y[i], 1e-12, `point ${i}`);
+  // A window whose points all lie at x0: their weighted mean, none when they weigh nothing.
+  const ties = fit([0, 0, 0, 1, 2], [1, 2, 6, 0, 0], { span: 0.4, degree: 1 }, undefined, undefined, [1, 3, 0, 1, 1]);
+  assert.equal(ties[0], (1 * 1 + 3 * 2 + 0 * 6) / 4);
+  const none = fit([0, 0, 0, 1, 2], [1, 2, 6, 0, 0], { span: 0.4, degree: 1 }, undefined, undefined, [0, 0, 0, 1, 1]);
+  assert.ok(Number.isNaN(none[0]));
 });
 
 test('points on a quadratic are fitted exactly by a local quadratic', () => {
@@ -163,4 +203,7 @@ test('what a local regression refuses, by name', () => {
   assert.throws(() => loessFit(new Float64Array(0), new Float64Array(0), new Float64Array(0), 0, 0, 0.5, 2, ...scratchOf(1, options)), /1 point or more/);
   assert.throws(() => loessFit(new Float64Array(9), new Float64Array(9), new Float64Array(9), 0, 9, 0.5, 2, ...scratchOf(2, options)), /works in a design/);
   assert.throws(() => loessFit(new Float64Array(9), new Float64Array(9), new Float64Array(9), 3, 7, 0.5, 2, ...scratchOf(7, options)), /1 point or more of the x and y given, not 7 from 3/);
+  assert.throws(() => fit([0, 1], [1, 1], options, undefined, undefined, [1, -1]), /prior weights are finite and 0 or more; point 1/);
+  assert.throws(() => fit([0, 1], [1, 1], options, undefined, undefined, [NaN, 1]), /prior weights are finite and 0 or more; point 0/);
+  assert.throws(() => fit([0, 1], [1, 1], options, undefined, undefined, [1]), /prior weights cover 1 point/);
 });

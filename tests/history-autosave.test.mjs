@@ -386,7 +386,7 @@ async function autosaveOver(store) {
   return { history, autosave, writes };
 }
 
-test('a value collected by a removal elsewhere, then shown again, is written again: the saved state still opens (review B1)', async () => {
+test('a value collected by a removal elsewhere, then shown again, is written again: the saved state still opens', async () => {
   const store = createHistoryStore(memoryDatabase());
   const { history, autosave, writes } = await autosaveOver(store);
   await writes.run();

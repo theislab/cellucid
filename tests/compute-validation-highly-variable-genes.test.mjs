@@ -30,7 +30,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import { HIGHLY_VARIABLE_GENES_KERNEL } from '../assets/js/app/compute/kernels/highly-variable-genes.js';
-import { KernelRefusal } from '../assets/js/app/compute/kernels/refusal.js';
+import { KernelRefusal } from '../assets/js/numerics/refusal.js';
 import { keysAt, outputsOf } from '../assets/js/app/compute/methods/define-method.js';
 import { methodOf } from '../assets/js/app/compute/methods/index.js';
 import { nonFiniteSentence } from '../assets/js/app/compute/methods/shared.js';

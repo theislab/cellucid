@@ -127,6 +127,7 @@ function makeView({ id, legendModel = null, transparency = [1, 1], dimension = 2
       centroidColors: null,
       centroidFlags: { labels: false, points: false },
       vectorField: null,
+      paga: null,
       centroidLabelTexts: [],
       centroidPositions: null,
       colors: Uint8Array.from([255, 0, 0, 255, 0, 255, 0, 255]),
@@ -189,7 +190,7 @@ function payload(views, { highlighted = true, includeLegend = true, legendPositi
     meta: {
       views: views.map(view => ({
         fieldKey: view.scientificState.fieldKey, fieldKind: view.scientificState.fieldKind,
-        filters: [], id: view.id, label: view.label, name: view.name, vectorField: null,
+        filters: [], id: view.id, label: view.label, name: view.name, vectorField: null, paga: null,
       })),
     },
     options: {

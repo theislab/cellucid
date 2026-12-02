@@ -12,8 +12,9 @@
 
 import { setOwnDataProperty } from '../../utils/exact-record.js';
 import { isGroup } from '../../formats/store.js';
-import { child, encodingType, valueKind } from './elements.js';
-import { readStored } from './values.js';
+import { child, encodingType, textArrayOf, valueKind } from './elements.js';
+import { ownRef } from './element-slots.js';
+import { readText } from './dataframe.js';
 
 /**
  * Children of `uns['cellucid']` the tree read leaves out: `history_applied`,
@@ -221,18 +222,18 @@ export async function readObsFieldColors(root, key, readOptions, at = null) {
   // A modality's column pulled to the cells (`<modality>:<column>`,
   // `views/mudata.js`) keeps its colors in that modality's own `uns`, where
   // Scanpy run on the modality writes them.
-  const colon = key.indexOf(':');
-  const modality = colon > 0 ? child(child(root, 'mod'), key.slice(0, colon)) : null;
-  const node = modality !== null
-    ? child(child(modality, 'uns'), `${key.slice(colon + 1)}_colors`) ?? child(child(root, 'uns'), `${key}_colors`)
+  const mod = child(root, 'mod');
+  const own = ownRef({ slot: 'obs', key }, isGroup(mod) ? mod.keys().map(String) : null);
+  const node = own.modality !== null
+    ? child(child(child(mod, own.modality), 'uns'), `${own.key}_colors`) ?? child(child(root, 'uns'), `${key}_colors`)
     : child(child(root, 'uns'), `${key}_colors`);
-  if (node?.kind !== 'array' || valueKind(node) !== 'string' || node.shape.length !== 1) return null;
-  if (at !== null && node.shape[0] < at.count) return null;
   try {
-    const values = at === null
-      ? await node.read(undefined, readOptions)
-      : await readStored(at.gather(node, at.positions), 0, at.positions.length, `uns['${key}_colors']`, readOptions);
-    return Array.from(values, value => String(value));
+    // A nullable one is a group, its arrays known once it is loaded.
+    if (encodingType(node) === 'nullable-string-array') await node.load([''], readOptions);
+    const stored = textArrayOf(node);
+    if (stored === null || (at !== null && stored.shape[0] < at.count)) return null;
+    const colors = await readText(node, `uns['${key}_colors']`, readOptions, at === null ? undefined : array => at.gather(array, at.positions));
+    return colors.map(color => color ?? '');
   } catch (error) {
     if (readOptions.signal?.aborted) throw error;
     console.warn(`[AnnDataReader] uns['${key}_colors'] could not be read; '${key}' is shown in Cellucid's colors (${error?.message ?? error})`);

@@ -1,8 +1,100 @@
 {
   "schema": 1,
   "names": {
+    "X_diffmap": "DiffusionMap",
     "X_pca": "PCA",
     "X_tsne": "TSNE",
     "X_umap": "UMAP"
-  }
+  },
+  "positional": [
+    {
+      "columns": null,
+      "positional": true
+    },
+    {
+      "columns": [
+        "PC1",
+        "PC2",
+        "PC3"
+      ],
+      "positional": true
+    },
+    {
+      "columns": [
+        "UMAP_1",
+        "UMAP_2"
+      ],
+      "positional": true
+    },
+    {
+      "columns": [
+        "tSNE1",
+        "tSNE2"
+      ],
+      "positional": true
+    },
+    {
+      "columns": [
+        "DC0",
+        "DC1",
+        "DC2"
+      ],
+      "positional": true
+    },
+    {
+      "columns": [
+        "1",
+        "2"
+      ],
+      "positional": true
+    },
+    {
+      "columns": [
+        "V1"
+      ],
+      "positional": true
+    },
+    {
+      "columns": [
+        "Alpha",
+        "Beta"
+      ],
+      "positional": false
+    },
+    {
+      "columns": [
+        "Beta"
+      ],
+      "positional": false
+    },
+    {
+      "columns": [
+        "PC1",
+        "PC3"
+      ],
+      "positional": false
+    },
+    {
+      "columns": [
+        "PC2",
+        "PC3"
+      ],
+      "positional": false
+    },
+    {
+      "columns": [
+        "PC1",
+        "UMAP2"
+      ],
+      "positional": false
+    },
+    {
+      "columns": [
+        "0.0",
+        "0.5",
+        "1.0"
+      ],
+      "positional": false
+    }
+  ]
 }

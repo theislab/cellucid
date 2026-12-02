@@ -128,6 +128,19 @@
  * later traversal reads the block its first left in the slot, and nothing is
  * freed.
  *
+ * **An output stream** (`../program.js` `isOutputStream`) lies in the arena
+ * on both transports, and no member waits for its blocks: its units write
+ * their rows of a block in the block's slot, and every member writes the
+ * block's head (member 0 alone on shared memory). Held (its slots hold every
+ * block), what its units write goes round the gang as state does, so every
+ * member's arena holds every block for the steps that read it in place;
+ * spilled, it goes to member 0 alone, as an output does, and member 0 hands
+ * each block on over the stream's port (`start.spills`) once the plan names
+ * a later block, before the block's slot takes another: on shared memory
+ * while the other members run that call's units, handed over before its
+ * own. A stream an earlier step wrote and holds (`linked`) is read in place
+ * from the arena, every block whole from the start.
+ *
  * **Scratch.** A member makes a scratch buffer only once it runs a unit of
  * a phase that names it, and hands a unit the scratch its phase names and
  * no other (`scratch.js` `ScratchHeld`); what it made it gives back when the
@@ -149,15 +162,14 @@
  * @module numerics/engine/member
  */
 
-import { isCancellation } from '../../utils/abort.js';
 import { promiseWithResolvers } from '../../utils/promise-resolvers.js';
 import { yieldToMacrotask } from '../../utils/yield-macrotask.js';
 import {
   FoldTile, READ_AXES, SCATTERED, UnitRead, buffersOf, bytesOfBuffers, callWidthsOf, checkedStreams, foldTileOf, heldBlockOf, isResident, mergeParts, outputLengths,
-  requireCounters, requireSent, sendsOf, startPlan, streamHeadOf, streamPlansOf, tilesOf, unitReadOf, unitStep, unitsOf,
+  outputStreamsOf, requireCounters, requireSent, rowsHead, sendsOf, startPlan, streamHeadOf, streamPlansOf, tilesOf, unitReadOf, unitStep, unitsOf,
 } from '../program.js';
 import { Control } from './control.js';
-import { PASSED_PIECE_BYTES, pieceLength, placeRows, receiveArray, sendArray } from './handoff.js';
+import { PASSED_PIECE_BYTES, openSender, pieceLength, placePiece, receiveArray, sendArray } from './handoff.js';
 import { CallBuffers, callViewsOf, nameHeldTraversal } from './inline.js';
 import { FoldTiles, RangeList, WrittenRanges, makeArena, ownedBytes, releasePiece, slotViewsOf, unitWritesInto, viewsOf } from './layout.js';
 import { ScratchHeld } from './scratch.js';
@@ -181,7 +193,7 @@ const ZERO_UNIT_BYTES = 2 ** 25;
  * What this worker keeps for each chain of runs: its arena (on shared
  * memory the gang's one), and on member 0 the outputs it is still handing
  * out. Kept until the worker is ended: that is what gives the arena back.
- * @type {Map<string, {arena: import('./layout.js').Arena, drains: Map<string, AbortController>}>}
+ * @type {Map<string, {arena: import('./layout.js').Arena, drains: Map<string, ReturnType<typeof openSender>>}>}
  */
 const held = new Map();
 
@@ -321,8 +333,8 @@ async function lentThenStep(program, call, c, u, checkpoint, t) {
 }
 
 /**
- * The slots of each stream of a member on handed-over buffers, which holds
- * its share of each block outside its arena: by stream, one a slot, each
+ * The slots of each stream a member on handed-over buffers is filled, which
+ * holds its share of each block outside its arena: by stream, one a slot, each
  * part a typed array the size of the share it holds (`Intake` makes them as
  * a block's pieces come, and the head with the slot's first block: a slot
  * no block reaches holds nothing), and the block it holds.
@@ -332,7 +344,7 @@ async function lentThenStep(program, call, c, u, checkpoint, t) {
  * @returns {Record<string, Array<{v: Record<string, any>, block: number}>>}
  */
 function heldSlotsOf(specs, layout) {
-  return Object.fromEntries(Object.entries(layout.streams).map(([stream, { slots }]) => [stream, Array.from({ length: slots }, () => ({
+  return Object.fromEntries(Object.entries(layout.streams).filter(([, { source }]) => source === 'filled').map(([stream, { slots }]) => [stream, Array.from({ length: slots }, () => ({
     v: Object.fromEntries(Object.values(specs).filter(spec => spec.stream === stream).map(spec => [spec.name, new spec.Type(0)])),
     block: -1,
   }))]));
@@ -554,12 +566,7 @@ class Intake {
     const spec = this.specs[name];
     if (spec?.role !== 'input' || !(values instanceof spec.Type)) throw new TypeError(`A piece of '${String(name)}' is not a piece of one of the run's inputs.`);
     this.fedMost = Math.max(this.fedMost, values.byteLength + (rows?.byteLength ?? 0));
-    const target = this.v[name];
-    if (rows === undefined) {
-      target.set(values, offset);
-    } else {
-      placeRows(target, values, rows, spec.row);
-    }
+    placePiece(this.v[name], { offset, values, rows }, spec.row);
     if (this.onward === null) {
       // The last member it reaches gives its buffers back at once.
       releasePiece(values, rows);
@@ -1140,7 +1147,8 @@ async function gather(mesh, call, specs, layout, seq, runs) {
  *   transport, module, streams, memory, wide, chain }`; on shared memory
  *   `{ control }`, and `{ arenaFrom }` (a member the gang's arena is posted
  *   to) or for member 0 `{ arenaTo }` (the ports it posts the arena on); for
- *   member 0 `{ feeds, links, drains, keep }`
+ *   member 0 `{ feeds, links, drains, keep, spills }` (`spills`: by output stream it hands on, the port its rows go
+ *   to as each block is whole)
  * @param {Object} env
  * @param {(id: string) => Promise<Readonly<import('../program.js').Program>>} env.load - The program of an id, loaded: a
  *   worker loads the programs it runs and no other (`../programs/index.js` `loadProgram`)
@@ -1172,12 +1180,14 @@ export async function runMember(start, { load, post }) {
 /**
  * What this worker keeps for `start`'s chain: kept from an earlier run of
  * it, or made now (on shared memory by member 0, and posted to every member
- * that does not hold it yet; any other member is posted it). An output a
- * later run does not read may be overwritten by this one: it is handed out
- * no longer.
+ * that does not hold it yet; any other member is posted it). An earlier
+ * output the arena no longer holds as its step left it once this run
+ * starts (it is not among `keep`: `chain.js` `heldOutputsAt`) is handed out
+ * no longer, and whoever reads it is told so (`handoff.js`): its read fails
+ * at once, naming the output and the step that took its place.
  *
  * @param {Object} start
- * @returns {Promise<{arena: import('./layout.js').Arena, drains: Map<string, AbortController>}>}
+ * @returns {Promise<{arena: import('./layout.js').Arena, drains: Map<string, ReturnType<typeof openSender>>}>}
  */
 async function homeOf(start) {
   const shared = start.transport === 'shared';
@@ -1192,7 +1202,8 @@ async function homeOf(start) {
   for (const port of start.arenaTo ?? []) postArena(port, home.arena);
   for (const [key, drain] of home.drains) {
     if (!(start.keep ?? []).includes(key)) {
-      drain.abort();
+      const colon = key.indexOf(':');
+      drain.fail(new Error(`The output '${key.slice(colon + 1)}' of step ${key.slice(0, colon)} of this computation is held no longer: step ${start.step ?? 0} ('${start.program}') started, and the memory it lay in is that step's now. An output is read before a step that does not keep it starts.`));
       home.drains.delete(key);
     }
   }
@@ -1223,14 +1234,23 @@ async function runStarted(start, { load, post }) {
   const { v, at, scratch: scratchInArena } = viewsOf(specs, layout, arena, slot);
   const scratch = new ScratchHeld(program, specs, scratchInArena.v, scratchInArena.at);
   const bytesOf = bytesOfBuffers(specs);
-  // On shared memory a stream's slots are in the one arena; handed over, each member holds its own share of a block.
-  const arenaSlots = shared ? slotViewsOf(specs, layout, arena) : null;
-  const slotViews = arenaSlots ?? heldSlotsOf(specs, layout);
-  const callViews = arenaSlots === null ? null : callViewsOf(v, at, arenaSlots);
+  // On shared memory a stream's slots are in the one arena; handed over, each member holds its own share of a block it
+  // is filled, and an output stream, or one an earlier step wrote and holds, lies in its arena.
+  const filled = Object.keys(streams).filter(name => layout.streams[name].source === 'filled');
+  const inArena = Object.keys(streams).filter(name => shared || layout.streams[name].source !== 'filled');
+  const arenaSlots = slotViewsOf(specs, layout, arena);
+  const ownSlots = shared ? {} : heldSlotsOf(specs, layout);
+  /** By stream it is filled: its slots, in the arena or held by this member (`Intake`). */
+  const filledSlots = Object.fromEntries(filled.map(name => [name, shared ? arenaSlots[name] : ownSlots[name]]));
+  const callViews = callViewsOf(v, at, Object.fromEntries(inArena.map(name => [name, arenaSlots[name]])));
   const plain = { v, at };
-  /** Handed over: by stream, what each member is delivered of each block (`share.js`). */
-  const shares = shared ? null : Object.fromEntries(Object.keys(streams).map(name => [name, streamSharesOf(program, S, streams, name, members)]));
+  /** Handed over: by stream it is filled, what each member is delivered of each block (`share.js`). */
+  const shares = shared ? null : Object.fromEntries(filled.map(name => [name, streamSharesOf(program, S, streams, name, members)]));
   const resident = new Set(Object.keys(streams).filter(name => isResident(streams[name], layout.streams[name].slots)));
+  /** Its output streams, by name, with the part that holds a block's rows. */
+  const outputs = outputStreamsOf(program, specs, streams);
+  /** Member 0, by output stream it hands on: what sends its rows over its port, and the blocks it handed on. */
+  const handing = member === 0 ? Object.fromEntries(Object.entries(start.spills ?? {}).map(([name, port]) => [name, { sender: openSender(port), sent: 0 }])) : {};
   // A module instantiates to an instance (bytes would give a module and an instance).
   const instance = program.wasm
     ? /** @type {WebAssembly.Instance} */ (/** @type {unknown} */ (await WebAssembly.instantiate(start.module, { env: { memory: arena.memory } })))
@@ -1272,13 +1292,13 @@ async function runStarted(start, { load, post }) {
     }
     const toPeer = (to, message, transfer) => post({ to, message, transfer }, transfer);
     const landed = (stream, block) => post({ stream, landed: block });
-    const mesh = shared ? null : new Mesh(start, program, specs, v, bytes, toPeer, /** @type {Record<string, Array<{v: Record<string, any>, block: number}>>} */ (slotViews), resident, landed, callWidthsOf(program, S).parts);
+    const mesh = shared ? null : new Mesh(start, program, specs, v, bytes, toPeer, /** @type {Record<string, Array<{v: Record<string, any>, block: number}>>} */ (filledSlots), resident, landed, callWidthsOf(program, S).parts);
     if (mesh !== null) {
       partials.push(...mesh.partials);
       folding.push(mesh.tiles, mesh.ahead);
     }
     /** What this member is fed: on shared memory member 0's alone, which says each stream's block is ready to the others. */
-    const intake = mesh?.intake ?? (member === 0 ? new Intake(start, specs, v, slotViews, false, resident, null, (stream, block) => control.readyBlock(stream, block), landed) : null);
+    const intake = mesh?.intake ?? (member === 0 ? new Intake(start, specs, v, filledSlots, false, resident, null, (stream, block) => control.readyBlock(stream, block), landed) : null);
     if (intake !== null) {
       // What came before this member was ready, in the order it came.
       const receiver = mesh ?? { receive: (_from, message) => intake.receive(message) };
@@ -1318,6 +1338,30 @@ async function runStarted(start, { load, post }) {
     const sharedLends = () => control.lendAsked() || (intake !== null && lendDue());
     const sharedCheckpoint = () => (control.failed() ? LEAVE : sharedLends() ? LEND : GO_ON);
     const handedCheckpoint = () => (lendDue() ? LEND : GO_ON);
+    /**
+     * Member 0: hand on every block of output stream `name` before `upTo` it has not handed on yet, each block's rows
+     * from its slot, in pieces of whole rows over the stream's port as its receiver grants credit for them (a piece is
+     * made only once it can go). A block is whole here: on shared memory every member is past the barrier of every
+     * call naming it, handed over member 0 has collected what every member wrote of it.
+     */
+    const handOn = async (name, upTo) => {
+      const out = handing[name];
+      if (out === undefined) return;
+      const { integers } = streams[name];
+      const part = outputs[name];
+      const step = pieceLength(part.Type, integers.row);
+      for (; out.sent < upTo; out.sent++) {
+        const first = Math.min(integers.rows, out.sent * integers.blockRows);
+        const elements = (Math.min(integers.rows, first + integers.blockRows) - first) * integers.row;
+        const rows = arenaSlots[name][out.sent % layout.streams[name].slots].v[part.name];
+        for (let from = 0; from < elements; from += step) {
+          await out.sender.ready();
+          await out.sender.send(first * integers.row + from, rows.slice(from, Math.min(elements, from + step)));
+        }
+      }
+    };
+    /** The head of a fresh block of an output stream, written into its slot of this member's arena. */
+    const writeHead = (name, block) => rowsHead(streams[name].integers, block, 0, arenaSlots[name][block % layout.streams[name].slots].v[streamHeadOf(specs, name)]);
     const steps = startPlan(program, S, params, streams);
     let step = steps.next();
     /**
@@ -1375,17 +1419,25 @@ async function runStarted(start, { load, post }) {
       /** The block whose filling holds what the call reads (a resident stream's of its first traversal), or -1. */
       let held = -1;
       // A phase's scratch is made only where a unit of it runs (`scratch.js`); the views are made once a phase and base.
+      /** Where the stream the call names comes from (`layout.js` `StreamSource`), or null. */
+      let source = null;
       if (call.stream !== undefined) {
         const { slots } = layout.streams[call.stream];
+        source = layout.streams[call.stream].source;
         held = heldBlockOf(streams[call.stream], slots, call.block);
-        if (callViews !== null) {
+        if (shared || source !== 'filled') {
           const base = callViews[call.stream][held % slots];
           ({ v: c.v, at: c.at } = end > first ? scratch.with(base, call.phase) : base);
         }
         // The blocks before a fresh one are free once every member is through every call naming them: member 0 knows it
         // as it starts the call, having every peer's part of the call before; where the call flows on from a fold whose
         // finished tiles have not come round, the last member, which finished that fold after every other member.
-        if (member === (flowsOn ? members - 1 : 0) && call.fresh && call.block > 0 && !resident.has(call.stream)) post({ stream: call.stream, at: call.block });
+        if (source === 'filled' && member === (flowsOn ? members - 1 : 0) && call.fresh && call.block > 0 && !resident.has(call.stream)) post({ stream: call.stream, at: call.block });
+        if (source === 'output' && call.fresh) {
+          // Every block before it is whole: member 0 hands them on (the call's units write another slot meanwhile).
+          if (member === 0) await handOn(call.stream, call.block);
+          if (member === 0 || !shared) writeHead(call.stream, call.block);
+        }
       } else {
         ({ v: c.v, at: c.at } = end > first ? scratch.with(plain, call.phase) : plain);
       }
@@ -1401,7 +1453,8 @@ async function runStarted(start, { load, post }) {
         // A member that sees a failure while it waits for the block takes no unit and arrives with the others. Member 0
         // waits for the block's last piece; the others for its word.
         let ready = true;
-        if (call.stream !== undefined) {
+        // A block of an output stream is written by the call, and one an earlier step holds is whole from the start.
+        if (source === 'filled') {
           if (intake === null) {
             const whole = control.awaitBlock(call.stream, held);
             ready = typeof whole === 'boolean' ? whole : await whole;
@@ -1451,19 +1504,19 @@ async function runStarted(start, { load, post }) {
       } else {
         /** By share: the block of its traversal the call reads, whose share this member holds; else -1. */
         let shareOf = -1;
-        if (call.stream !== undefined) {
+        if (source === 'filled') {
           const coming = intake.blockWhole(call.stream, held);
           if (coming !== null) await coming;
           workFrom = performance.now();
           waitMs[call.stream] += workFrom - startedAt;
           // The slot's parts are made as its block's pieces come: its views are taken once the block is whole here.
-          const slotOf = slotViews[call.stream][held % layout.streams[call.stream].slots];
+          const slotOf = ownSlots[call.stream][held % layout.streams[call.stream].slots];
           const own = end > first ? scratch.of(call.phase) : null;
           c.v = own === null ? { ...v, ...slotOf.v } : { ...v, ...slotOf.v, ...own.v };
           c.at = own === null ? at : { ...at, ...own.at };
-          if (held !== call.block && call.fresh) nameHeldTraversal(c.v, streamHeadOf(specs, call.stream), call.block, streams[call.stream].integers.blocks);
           if (shares[call.stream].byShare) shareOf = call.block % streams[call.stream].integers.blocks;
         }
+        if (source !== null && held !== call.block && call.fresh) nameHeldTraversal(c.v, streamHeadOf(specs, call.stream), call.block, streams[call.stream].integers.blocks);
         for (let u = first; u < end && shareOf >= 0; u++) {
           if (unitReadOf(program, call.name, S, call.a, u, P, read) && !holdsRead(shares[call.stream], shareOf, member, read)) {
             throw new TypeError(`Program '${program.id}', phase '${call.name}': the read of unit ${u}, ${READ_AXES[read.axis]} [${read.from}, ${read.to}) of block ${call.block} of stream '${call.stream}', was not delivered to its worker: what a unit reads, and its weight, follow from the block alone.`);
@@ -1508,7 +1561,7 @@ async function runStarted(start, { load, post }) {
             if (typeof ran !== 'boolean') await ran;
             requireCounters(program, call, c.part);
             callParts.set(c.part, u * width);
-            if (!scattered) unitWritesInto(program, specs, layout, call, S, u, P, -1, gathered);
+            if (!scattered) unitWritesInto(program, specs, layout, call, S, u, P, source === 'output' ? held % layout.streams[call.stream].slots : -1, gathered);
             if (handedCheckpoint() === LEND) await yieldToMacrotask();
           }
           const state = /** @type {RangeList} */ (gathered.state);
@@ -1549,15 +1602,20 @@ async function runStarted(start, { load, post }) {
 
     // What this member held of its streams' blocks is given back now, not when its worker next collects.
     intake?.release();
+    // Member 0 hands on what is left of each output stream it hands on (held, all of it), and says it is whole.
+    for (const name of Object.keys(handing)) {
+      await handOn(name, streams[name].integers.blocks);
+      await handing[name].sender.end(streams[name].integers.rows * streams[name].integers.row);
+    }
     const lengths = outputLengths(program, specs, step.done.lengths);
     if (member === 0) {
       // Each output goes out over its port as its receiver asks, for as long as this arena holds it.
       for (const [name, port] of Object.entries(start.drains ?? {})) {
-        const drain = new AbortController();
-        home.drains.set(`${start.step ?? 0}:${name}`, drain);
-        sendArray(port, v[name].subarray(0, lengths[name]), { row: specs[name].row, signal: drain.signal }).catch(error => {
-          if (!isCancellation(error)) post({ failure: String(error?.message ?? error) });
-        });
+        const sender = openSender(port);
+        home.drains.set(`${start.step ?? 0}:${name}`, sender);
+        // A send that stops before the end tells its receiver why (`handoff.js`), whose read fails there: this run has
+        // answered, and nobody here waits for it.
+        sendArray(port, v[name].subarray(0, lengths[name]), { row: specs[name].row, sender }).catch(() => {});
       }
     }
     // What it held for its calls: their partials and answers, its peers' partials, its unit runs, what its units wrote
@@ -1568,6 +1626,8 @@ async function runStarted(start, { load, post }) {
     for (const share of Object.values(shares ?? {})) forCalls += share.at.byteLength + share.rects.byteLength;
     return { summary: step.done.summary, lengths, phaseMs, waitMs, exchanges, held: { arena: makes ? arena.buffer.byteLength : 0, scratch: scratch.madeBytes, streams: intake?.heldMost ?? 0, calls: forCalls, feeds: intake?.fedMost ?? 0 } };
   } finally {
+    // An output stream's port is closed however the run ended: its receiver, stopped with the run, waits no longer.
+    for (const { sender } of Object.values(handing)) sender.close();
     // What this member made for the run (its scratch, and the arrays its calls' partials, answers and unit runs are
     // held in) is given back now, not when its worker next collects.
     scratch.release();

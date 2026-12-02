@@ -20,6 +20,7 @@ import {
   categoricalStorageForDtype,
 } from './categorical-storage-contract.js';
 import { validateFieldKey } from './field-key.js';
+import { obsmColumnKey } from './obsm-column-fields.js';
 import { requireCategoryCodesInInventory } from './category-codes.js';
 import {
   validateConnectivityEdgeData,
@@ -515,12 +516,41 @@ function requireCategoryCount(categoryCount, categories, key) {
 }
 
 /**
+ * What an obs field says of the `obsm` column it is: null for a column of
+ * `obs`; else `{key, column}`, the element as the dataset presents it and
+ * an array's column from 0 or a frame's column name, which name the field
+ * by the rule (`obsmColumnKey`).
+ *
+ * @param {unknown} obsm
+ * @param {string} key - The field's key
+ * @returns {{key: string, column: number|string}|null}
+ */
+function requireObsmColumn(obsm, key) {
+  if (obsm === null) return null;
+  // The usual record answers at once: a list holds one of these a column, tens of thousands for a wide element.
+  const plain = isObjectRecord(obsm) && Object.keys(obsm).length === 2 && Object.hasOwn(obsm, 'key') && Object.hasOwn(obsm, 'column');
+  if (!plain) requireExactObjectKeys(obsm, ['key', 'column'], `obs field "${key}" obsm column`);
+  const { key: element, column } = /** @type {{key: unknown, column: unknown}} */ (obsm);
+  const columnOk = typeof column === 'string' || (Number.isSafeInteger(column) && /** @type {number} */ (column) >= 0);
+  if (typeof element !== 'string' || element === '' || !columnOk || obsmColumnKey(element, /** @type {number|string} */ (column)) !== key) {
+    throw new Error(`Invalid obs field "${key}": obsm must be null or the obsm element and column the key names`);
+  }
+  return { key: element, column: /** @type {number|string} */ (column) };
+}
+
+/** Whether two fields are the same obsm column, or both a column of obs. */
+const sameObsmColumn = (a, b) => (a === null || b === null ? a === b : a.key === b.key && a.column === b.column);
+
+/**
  * Check the obs field list the adapter answers
  * (`BaseAnnDataAdapter.getObsFields`). A continuous field is `{key, kind:
- * 'continuous', fieldIndex, outlierQuantilesPath: null}`; a categorical
- * field is `{key, kind: 'category', fieldIndex, categories, categoryCount,
- * codesDtype, codesMissingValue, palette, discovered,
- * outlierQuantilesPath}`, its categories (and code width) null when they
+ * 'continuous', fieldIndex, outlierQuantilesPath: null, obsm}`; a
+ * categorical field is `{key, kind: 'category', fieldIndex, categories,
+ * categoryCount, codesDtype, codesMissingValue, palette, discovered,
+ * outlierQuantilesPath, obsm}`. `obsm` is null for a column of `obs`, and
+ * `{key, column}` for a column of an `obsm` element offered as a field
+ * (`obsm-column-fields.js`), whose key it is by the name rule. A
+ * categorical field's categories (and code width) are null when they
  * are found on first load, `categoryCount` how many categories it has as
  * far as its metadata says before anything read it (the count of the
  * categories listed; else the size of a stored dictionary, or null when
@@ -562,14 +592,14 @@ export function checkObsFields(list) {
   const fieldIndices = [];
   for (const field of list.fields) {
     if (isObjectRecord(field) && field.kind === 'continuous') {
-      requireExactObjectKeys(field, ['key', 'kind', 'fieldIndex', 'outlierQuantilesPath'], 'continuous obs field');
+      requireExactObjectKeys(field, ['key', 'kind', 'fieldIndex', 'outlierQuantilesPath', 'obsm'], 'continuous obs field');
       const key = validateFieldName(field.key, { names, label: 'obs field list' });
       const fieldIndex = requireFieldIndex(field.fieldIndex, `obs field "${key}"`);
       if (field.outlierQuantilesPath !== null) {
         throw new Error(`Invalid obs field "${key}": a continuous field has no outlier quantiles`);
       }
       fieldIndices.push(fieldIndex);
-      fields.push({ key, kind: 'continuous', fieldIndex, outlierQuantilesPath: null });
+      fields.push({ key, kind: 'continuous', fieldIndex, outlierQuantilesPath: null, obsm: requireObsmColumn(field.obsm, key) });
       continue;
     }
     requireExactObjectKeys(field, [
@@ -583,6 +613,7 @@ export function checkObsFields(list) {
       'palette',
       'discovered',
       'outlierQuantilesPath',
+      'obsm',
     ], 'categorical obs field');
     if (field.kind !== 'category') {
       throw new Error('Invalid obs field list: kind must be "continuous" or "category"');
@@ -617,6 +648,7 @@ export function checkObsFields(list) {
       palette,
       discovered,
       outlierQuantilesPath,
+      obsm: requireObsmColumn(field.obsm, key),
     });
   }
 
@@ -647,9 +679,11 @@ function textColumnDescriptor(descriptor, field) {
     'palette',
     'discovered',
     'outlierQuantilesPath',
+    'obsm',
   ], 'text obs field');
   if (
     descriptor.kind !== 'category' || descriptor.key !== field.key || descriptor.fieldIndex !== field.fieldIndex ||
+    !sameObsmColumn(requireObsmColumn(descriptor.obsm, descriptor.key), field.obsm ?? null) ||
     descriptor.discovered !== true || descriptor.categories !== null || descriptor.categoryCount !== null || descriptor.palette !== null
   ) {
     throw new Error(`Invalid field "${field.key}": a column read as text is listed as a text column of the same place`);

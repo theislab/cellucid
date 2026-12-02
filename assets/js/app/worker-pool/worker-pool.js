@@ -69,9 +69,18 @@ import { formatCountOf } from '../../utils/format-units.js';
 import { fromWire } from '../../utils/error-wire.js';
 import { InternalError } from '../../utils/errors.js';
 import { yieldToFrame } from '../../utils/next-frame.js';
+import { untilPageStays } from '../../utils/page-leave.js';
 import { promiseWithResolvers } from '../../utils/promise-resolvers.js';
 import { storeLent } from '../../numerics/engine/control.js';
+import { KernelRefusal } from '../../numerics/refusal.js';
 import { KERNEL_PASS, KERNEL_RUN } from './task-types.js';
+
+/**
+ * The classes of the pool's own a worker's failure is rebuilt as: a kernel's
+ * or a program's refusal of what it was handed stays one, so the run says it
+ * in its method's words (`numerics/refusal.js`).
+ */
+const POOL_ERRORS = Object.freeze({ KernelRefusal: record => new KernelRefusal(String(record.code), record.facts ?? {}) });
 
 const POOL_OPTION_KEYS = new Set(['poolSize']);
 
@@ -279,7 +288,7 @@ export class WorkerPool {
      * under way (its control block on shared memory, and which member it
      * is), whether its workers are being ended (no task is sent to them
      * then), and what waits for their tasks under way.
-     * @type {{slots: number[], runs: Map<number, {control: SharedArrayBuffer|null, member: number}>, closing: boolean, laneFree: (() => void)|null, restarting: Promise<void>|null}|null}
+     * @type {{slots: number[], runs: Map<number, {control: SharedArrayBuffer|null, member: number}>, closing: boolean, laneFree: (() => void)|null, restarting: Promise<void>|null, lost: {promise: Promise<Error>, resolve: (error: Error) => void}}|null}
      */
     this._gang = null;
 
@@ -400,22 +409,41 @@ export class WorkerPool {
     return acknowledgement;
   }
 
+  /**
+   * Start the workers of `slots` with `start(slot)`, one a frame: each module
+   * worker's start runs on the page's thread (and, under a test driver, the
+   * driver's hook for it), so workers started in one loop, or one macrotask
+   * apart, hold one frame for the sum of them (`yieldToFrame`). A page being
+   * left starts none of them meanwhile (`untilPageStays`: they are the pool's
+   * own schedule, not something asked now). Resolves once every start has;
+   * throws the pool's error once `wanted()` no longer holds, and the first
+   * start's failure. Each start's answer is taken as it comes: one that
+   * fails while the next waits for its frame (a worker whose script did not
+   * load, which fails the pool) is heard then, never left unhandled until
+   * the last has started.
+   *
+   * @param {number[]} slots
+   * @param {(slot: number) => Promise<unknown>} start
+   * @param {() => boolean} wanted
+   * @private
+   */
+  async _startOneAFrame(slots, start, wanted) {
+    const started = [];
+    for (const slot of slots) {
+      if (started.length > 0) await yieldToFrame();
+      await untilPageStays();
+      if (!wanted()) throw this._terminalError;
+      started.push(start(slot).then(() => null, error => error));
+    }
+    for (const failure of await Promise.all(started)) if (failure !== null) throw failure;
+  }
+
   async _initializeWorkers() {
-    const acknowledgements = [];
     const startedAt = performance.now();
     this._startingSince = startedAt;
     try {
-      for (let index = 0; index < this.poolSize; index++) {
-        // One worker a frame: each module worker's start runs on the page's
-        // thread (and, under a test driver, the driver's hook for it), so a
-        // pool started in one loop, or one macrotask apart, holds one frame
-        // for the sum of them (`yieldToFrame`).
-        if (index > 0) await yieldToFrame();
-        if (this._lifecycle !== 'initializing') throw this._terminalError;
-        acknowledgements.push(this._spawnWorker(index));
-      }
-
-      await Promise.all(acknowledgements);
+      const slots = Array.from({ length: this.poolSize }, (_, index) => index);
+      await this._startOneAFrame(slots, index => this._spawnWorker(index), () => this._lifecycle === 'initializing');
       if (this._lifecycle !== 'initializing') {
         throw this._terminalError;
       }
@@ -561,7 +589,7 @@ export class WorkerPool {
       this.pendingRequests.delete(data.requestId);
       pending.gang.runs.delete(workerIndex);
       if (data.success) pending.task.resolve(data.result);
-      else pending.task.reject(fromWire(data.error));
+      else pending.task.reject(fromWire(data.error, POOL_ERRORS));
       return;
     }
 
@@ -578,7 +606,7 @@ export class WorkerPool {
       } else {
         // Its class, kind and words as the worker raised it: a refused
         // allocation stays a RangeError (`utils/error-wire.js`).
-        pending.task.reject(fromWire(data.error));
+        pending.task.reject(fromWire(data.error, POOL_ERRORS));
       }
     }
     this._processQueue(workerIndex);
@@ -664,7 +692,12 @@ export class WorkerPool {
     }
     this.pendingRequests.clear();
     this._retainedStates.clear();
+    // Its workers are gone: a restart that waits for a task of theirs to answer waits no longer, and whoever holds it
+    // is told.
+    const gang = this._gang;
     this._gang = null;
+    gang?.laneFree?.();
+    gang?.lost.resolve(terminalError);
 
     for (const queue of this.taskQueues) {
       for (const task of queue) {
@@ -966,7 +999,9 @@ export class WorkerPool {
    * @param {Object} pending - The abandoned request
    * @private
    */
-  _replaceWorker(pending) {
+  async _replaceWorker(pending) {
+    // A replacement is the pool's own schedule: a page being left starts none (`untilPageStays`).
+    await untilPageStays();
     if (
       this._lifecycle !== 'ready'
       || this.pendingRequests.get(pending.task.requestId) !== pending
@@ -1192,7 +1227,8 @@ export class WorkerPool {
    * (module overview). One gang is held at a time.
    *
    * @param {number} members
-   * @returns {Promise<{ends: Array<{run: (start: Object, transfer: Transferable[], onEvent: (event: Object) => void) => Promise<Object>, pass: (message: Object, transfer: Transferable[]) => void}>, restart: (reason: unknown, onEnded?: (() => void)|null) => Promise<void>, release: () => void}>}
+   * @returns {Promise<{ends: Array<{run: (start: Object, transfer: Transferable[], onEvent: (event: Object) => void) => Promise<Object>, pass: (message: Object, transfer: Transferable[]) => void}>, restart: (reason: unknown, onEnded?: (() => void)|null) => Promise<void>, release: () => void, lost: Promise<Error>}>}
+   *   `lost`: resolves, with why, if the pool fails or is ended while the gang is held (its workers are gone);
    *   `ends`: one a member (`numerics/engine/gang.js` `runGang`'s), each
    *   posting a member's start to its worker and settling with its answer,
    *   and passing a peer's message on to that worker (dropped, with its
@@ -1214,6 +1250,7 @@ export class WorkerPool {
       closing: false,
       laneFree: null,
       restarting: null,
+      lost: /** @type {{promise: Promise<Error>, resolve: (error: Error) => void}} */ (promiseWithResolvers()),
     };
     this._gang = gang;
     const held = () => {
@@ -1248,6 +1285,7 @@ export class WorkerPool {
         this._gang = null;
         if (this._isIdle()) this._idleWorkers.idle();
       },
+      lost: gang.lost.promise,
     };
   }
 
@@ -1300,15 +1338,8 @@ export class WorkerPool {
       onEnded?.();
       const startedAt = performance.now();
       this._startingSince = startedAt;
-      const started = [];
-      for (const slot of gang.slots) {
-        // One worker a frame, as when the pool starts: each start runs on the page's thread, in the frames the run
-        // that closed the gang is landing in.
-        if (started.length > 0) await yieldToFrame();
-        if (this._gang !== gang) throw this._terminalError;
-        started.push(this._respawn(slot));
-      }
-      await Promise.all(started);
+      // As when the pool starts; these starts fall in the frames the run that closed the gang is landing in.
+      await this._startOneAFrame(gang.slots, slot => this._respawn(slot), () => this._gang === gang);
       this._gangStartMs = performance.now() - startedAt;
     } finally {
       this._startingSince = null;

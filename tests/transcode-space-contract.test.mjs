@@ -9,6 +9,9 @@
  *   streamed and not used is deleted), and the manifest is written last;
  * - the same file opened again finds the complete directory and reads none
  *   of the file;
+ * - what each kept directory's record says it takes is every file the
+ *   directory holds: its blobs, their page checksums, a journal's records
+ *   and data, and its manifest;
  * - a refused file, a stopped pass and a full browser storage leave no
  *   directory behind; what a closed tab left (an intent in the catalog of
  *   kept data whose lock nobody holds) is removed when the page idles, and
@@ -16,12 +19,14 @@
  *   else removed.
  */
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 
 import { TRANSCODERS } from '../assets/js/data/anndata/transcode/index.js';
-import { TRANSCODED_DIRECTORY, findKeptStore, holdTranscodedStore, listKeptStores, openTranscodeSpace } from '../assets/js/data/anndata/transcode/space.js';
+import {
+  TRANSCODED_DIRECTORY, findKeptStore, findKeptStores, holdTranscodedStore, keepDownload, listKeptStores, openKeptJournal, openTranscodeSpace,
+} from '../assets/js/data/anndata/transcode/space.js';
 import { keptCatalog } from '../assets/js/data/kept/catalog.js';
 import { collectKept, reconcileNames, sweepPending } from '../assets/js/data/kept/room.js';
 import { createByteReader } from '../assets/js/formats/io/byte-reader.js';
@@ -80,6 +85,72 @@ test('one pass writes one kept directory whose store reads as the store kept in 
   assert.deepEqual(Object.keys(manifest.checks.files).sort(), blobs.sort(), 'every kept file is checked');
   assert.deepEqual(files, [...blobs, ...blobs.map(name => `${name}.sums`), 'manifest.json'].sort(), 'only what the store refers to is kept');
   assert.deepEqual(await allKeys(kept.store), await allKeys(memory.store));
+});
+
+/** What each record of the catalog of kept data counts beside what its directory holds on disk: `{id, counted, stored}`. */
+async function countedAndStored(disk) {
+  return (await keptCatalog(disk.environment).list()).map(record => {
+    const folder = path.join(disk.root, TRANSCODED_DIRECTORY, record.id);
+    const stored = readdirSync(folder).reduce((sum, name) => sum + statSync(path.join(folder, name)).size, 0);
+    return { id: record.id, counted: record.bytes, stored };
+  }).sort((a, b) => (a.id < b.id ? -1 : 1));
+}
+
+/** Every record counts what its directory holds: `[]`, else each that does not. */
+const miscounted = async disk => (await countedAndStored(disk)).filter(({ counted, stored }) => counted !== stored);
+
+test('a kept directory takes every file it holds, as its record says: blobs, page checksums, a journal\'s two files and its manifest', async t => {
+  const disk = opfsOnDisk();
+  t.after(disk.cleanup);
+  const { byteReaderOf } = counted();
+  // A converted store: payloads and derived arrays, each with its table of page checksums.
+  await TRANSCODERS.rds.transcode({ file: new File([await (await fileOf('seurat5_gzip.rds')).arrayBuffer()], 'kept.rds', { lastModified: 5 }) }, { byteReaderOf, environment: disk.environment });
+  // A store whose documents are all its manifest's entries (a MatrixMarket folder's map): no blob at all.
+  const map = await openTranscodeSpace({ kind: 'file', name: 'map', size: 1, lastModified: 1 }, { environment: disk.environment });
+  await map.finish({ entries: { '.zattrs': { bytes: Array.from({ length: 4000 }, (_, i) => i % 251) } } }, new Set());
+  // A gene index's run of rows, whose pieces are checked by the index itself (no tables).
+  const index = await openTranscodeSpace({ kind: 'file', name: 'index', size: 2, lastModified: 1 }, { environment: disk.environment, optional: true });
+  const run = await index.put(new Uint8Array(70_000).fill(3));
+  await index.finish({ kind: 'column-index', fileKey: 'file-index' }, new Set([run.store]));
+  index.release();
+  // A file downloaded whole.
+  const identity = Object.freeze({ kind: 'remote', key: 'url:whole', version: 'v1' });
+  await keepDownload(identity, (async function* pieces() {
+    yield new Uint8Array(40_000).fill(1);
+    yield new Uint8Array(1234).fill(2);
+  })(), { name: 'whole.h5ad', url: 'https://host.test/whole.h5ad', environment: disk.environment });
+  assert.deepEqual(await miscounted(disk), []);
+
+  // A journal: its manifest from its first byte, then each piece and record as they are written.
+  const filed = { parts: Object.freeze({ kind: 'remote', key: 'url:parts', version: 'v1' }), size: 1 << 20 };
+  const journal = await openKeptJournal(filed, { environment: disk.environment, tab: 'tab', manifest: { kind: 'parts', size: 1 << 20 } });
+  assert.deepEqual(await miscounted(disk), [], 'a journal just opened takes its manifest');
+  for (let at = 0; at < 5; at++) await journal.appendRange('', at * 4096, new Uint8Array(3000).fill(at));
+  await journal.appendConfirmed();
+  await journal.close();
+  journal.release();
+  assert.deepEqual(await miscounted(disk), [], 'a closed journal takes its manifest, records and data');
+  // A record its writer's tab died before updating is told what the journal takes by whoever finds it.
+  const path_ = `${TRANSCODED_DIRECTORY}/${journal.directory}`;
+  await keptCatalog(disk.environment).update(path_, record => ({ ...record, bytes: 1 }));
+  const found = await findKeptStores(filed, disk.environment, { tab: 'tab' });
+  assert.equal(found.length, 1);
+  found[0].release();
+  assert.deepEqual(await miscounted(disk), []);
+
+  // The catalog lost, every directory adopted from its files says the same.
+  const before = await countedAndStored(disk);
+  const catalog = keptCatalog(disk.environment);
+  const paths = (await catalog.list()).map(record => record.path);
+  await catalog.remove(paths);
+  await catalog.settled(paths);
+  disk.environment.navigator.locks.held.clear();
+  await reconcileNames(disk.environment);
+  // Kept for later visits: what a tab kept for itself alone (the map, the index) is not adopted.
+  const adopted = await countedAndStored(disk);
+  assert.ok(adopted.length >= 3, JSON.stringify(adopted));
+  assert.deepEqual(adopted, before.filter(record => adopted.some(kept => kept.id === record.id)));
+  assert.deepEqual(await miscounted(disk), []);
 });
 
 test('the same file opened again reads its kept store, not the file', async t => {

@@ -47,6 +47,11 @@ import { OrbitAnchorRenderer } from './orbit-anchor.js';
 import { createProjectileSystem } from './projectiles.js';
 import { OverlayManager } from './overlays/overlay-manager.js';
 import { buildOverlayContext } from './overlays/overlay-context.js';
+import { CELL_MARKER_OVERLAY_ID, CellMarkerOverlay } from './overlays/cell-marker/cell-marker-overlay.js';
+import { PAGA_OVERLAY_ID, PagaOverlay } from './overlays/paga/paga-overlay.js';
+import { isPagaPlan, pagaInk } from './overlays/paga/paga-plan.js';
+import { createCellPickGesture } from './cell-pick-gesture.js';
+import { highlightRingColorFor } from './shaders/high-perf-shaders.js';
 import {
   DEFAULT_VELOCITY_PARTICLE_CAPACITY,
   VelocityOverlay,
@@ -229,13 +234,20 @@ function isFrameReaderMethodName(methodName) {
  * every refresh of the interface (a session loaded, a gene list replaced:
  * a computed `var` column mounted publishes the gene list again), almost
  * always the layout it already shows.
+ *
+ * The PAGA graph's controls set their plans after every change they hear
+ * (each computed result that lands, a view's embedding, the visibility),
+ * almost always none after none or the plans the views already draw, and a
+ * form's cell marker is set again with the cell it marks.
  */
 const SELF_INVALIDATING_VIEWER_METHODS = new Set([
   'clearEdgesV2',
   'clearKnnEdges',
   'measureFullDetailFrameCost',
   'onPresentedViewStateChanged',
+  'setCellMarker',
   'setLiveViewLabel',
+  'setPagaOverlay',
   'setShowConnectivity',
   'setViewLayout',
   'updateHighlight',
@@ -824,6 +836,155 @@ export function createViewer({
     }
     vectorFieldOverlay = candidate;
     return candidate;
+  }
+
+  // === THE CELL MARKER AND THE CELL PICK ===
+  // The cells the page marks, by who marks them (`setCellMarker`): open
+  // positions, each drawn as one ring in every view that places it
+  // (`overlays/cell-marker/`). The marker overlay is made with the first mark
+  // and kept; on a lost context it goes with the overlay manager and is made
+  // again on the restored one from these marks.
+  const cellMarkers = new Map();
+  let cellMarkerOverlay = null;
+
+  /**
+   * The marker's ink: black or white, whichever contrasts more with the
+   * background (the rule of the highlight ring, `highlightRingColorFor`),
+   * and its halo in the other.
+   */
+  function cellMarkerInk() {
+    const ink = highlightRingColorFor(bgColor).map(channel => Math.round(channel * 255));
+    return { ink, halo: ink.map(channel => 255 - channel) };
+  }
+
+  function reportCellMarkerFailure(error) {
+    try {
+      console.error('[Viewer] The cell marker could not be drawn; it is off until a cell is marked again.', error);
+    } catch {
+      // Diagnostics are observational.
+    }
+  }
+
+  function ensureCellMarkerOverlay() {
+    if (cellMarkerOverlay !== null) return cellMarkerOverlay;
+    overlayManager?.retryRetirement(CELL_MARKER_OVERLAY_ID);
+    const candidate = new CellMarkerOverlay(gl, { onFailure: reportCellMarkerFailure });
+    const { ink, halo } = cellMarkerInk();
+    candidate.setInk(ink, halo);
+    ensureOverlayManager().register(candidate);
+    cellMarkerOverlay = candidate;
+    return candidate;
+  }
+
+  /** Show the marks on the overlay (none: it is off). Drawn with the next frame. */
+  function publishCellMarkers() {
+    if (webglContextLost) return;
+    const cells = [...new Set(cellMarkers.values())];
+    if (cells.length === 0 && cellMarkerOverlay === null) return;
+    ensureCellMarkerOverlay().setCells(cells);
+    invalidateFrame();
+  }
+
+  // === THE PAGA GRAPH ===
+  // The plan of each view that draws the graph, by view id
+  // (`overlays/paga/paga-plan.js`), as the page set them
+  // (`setPagaOverlay`). The overlay is made with the first plans and kept;
+  // on a lost context it goes with the overlay manager and is made again on
+  // the restored one from these plans. Another dataset drops them, and a
+  // kept view that goes takes its own.
+  const pagaPlans = new Map();
+  let pagaOverlay = null;
+  // Who hears that the graph could not be drawn (`setPagaOverlayFailureHandler`):
+  // the page's controls, which turn their switch off and say why.
+  let pagaOverlayFailureHandler = null;
+
+  function reportPagaOverlayFailure(value) {
+    const exactError = value instanceof Error
+      ? value
+      : new Error('The PAGA graph failed with a non-Error value.');
+    if (pagaOverlayFailureHandler === null) {
+      queueMicrotask(() => {
+        throw exactError;
+      });
+      return;
+    }
+    try {
+      pagaOverlayFailureHandler(exactError);
+    } catch (observerError) {
+      queueMicrotask(() => {
+        throw observerError;
+      });
+    }
+  }
+
+  function ensurePagaOverlay() {
+    if (pagaOverlay !== null) return pagaOverlay;
+    overlayManager?.retryRetirement(PAGA_OVERLAY_ID);
+    const candidate = new PagaOverlay(gl, { onFailure: reportPagaOverlayFailure });
+    candidate.setInk(pagaInk(bgColor));
+    ensureOverlayManager().register(candidate);
+    pagaOverlay = candidate;
+    return candidate;
+  }
+
+  /** Show the plans on the overlay (none: it is off). Drawn with the next frame. */
+  function publishPagaPlans() {
+    if (webglContextLost) return;
+    if (pagaPlans.size === 0 && pagaOverlay === null) return;
+    ensurePagaOverlay().setPlans(pagaPlans);
+    invalidateFrame();
+  }
+
+  /** A kept view that goes takes its plan. */
+  function forgetPagaPlan(viewId) {
+    if (!pagaPlans.delete(viewId)) return;
+    publishPagaPlans();
+  }
+
+  // One pick armed at a time (`cell-pick-gesture.js`): the canvas shows it
+  // with a crosshair (the `picking-cell` class wins over the cursor the
+  // camera and the selection tools set).
+  const cellPick = createCellPickGesture({
+    onArmedChange: armed => {
+      if (armed) canvas.classList.add('picking-cell');
+      else canvas.classList.remove('picking-cell');
+    },
+  });
+
+  /**
+   * Under a pointer lock the pointer does not move: a click picks where the
+   * crosshair is, at the centre of the focused pane as it is drawn (its
+   * projection's centre, past the sidebar's share).
+   */
+  function lockedPickPoint() {
+    const layout = getPresentedLayout();
+    const pane = layout?.panes.find(candidate => candidate.viewId === focusedViewId) ?? null;
+    if (pane === null) return null;
+    const rect = canvas.getBoundingClientRect();
+    return {
+      x: rect.left + pane.cssLeft + ((pane.projectionCenterNdcX + 1) / 2) * pane.cssWidth,
+      y: rect.top + pane.cssTop + pane.cssHeight / 2,
+    };
+  }
+
+  /** A click of the armed pick at (x, y): the cell drawn there, or a miss. */
+  function takeCellPickAt(x, y) {
+    cellPick.take(webglContextLost ? null : pickCellRecordAtScreen(x, y));
+  }
+
+  /**
+   * The person switched select mode or a selection tool: another use of the
+   * plot, which ends an armed pick. `change` sets it; a call that changes
+   * nothing (the same tool chosen again) leaves the pick armed.
+   */
+  function changeSelectionTool(change) {
+    const toolState = () => {
+      const mode = highlightTools.getSelectMode();
+      return `${mode.enabled}:${highlightTools.getLassoEnabled()}:${highlightTools.getProximityEnabled()}:${highlightTools.getKnnEnabled()}`;
+    };
+    const before = toolState();
+    change();
+    if (toolState() !== before) cellPick.end('tool');
   }
 
   // === BUFFERS ===
@@ -2596,6 +2757,7 @@ export function createViewer({
     snapshotViews.length = 0;
     snapshotViewsById.clear();
     pendingSnapshotCleanupIds.clear();
+    pagaPlans.clear();
     positionsArray = null;
     colorsArray = null;
     transparencyArray = null;
@@ -2610,6 +2772,7 @@ export function createViewer({
     smokeRenderFailureHandler = null;
     smokeSourceChangeHandler = null;
     velocityRenderFailureHandler = null;
+    pagaOverlayFailureHandler = null;
     if (labelLayer) labelLayer.style.display = 'none';
     if (viewTitleLayerEl) viewTitleLayerEl.style.display = 'none';
   }
@@ -2736,6 +2899,10 @@ export function createViewer({
           overlayManager = null;
         }
         vectorFieldOverlay = null;
+        // The marks and the plans are kept: the marker and the graph are
+        // made again on the restored context.
+        cellMarkerOverlay = null;
+        pagaOverlay = null;
       });
       attemptContextLossStep(
         () => retirePointerLockLifecycle(null)
@@ -2895,6 +3062,18 @@ export function createViewer({
       // again, since the render controls turn their own choice off for it
       // through the viewer (`armFullDetailFrameCost`).
       armFullDetailFrameCost();
+      // The marks and the plans were kept through the loss: the marker and
+      // the graph are made again.
+      try {
+        publishCellMarkers();
+      } catch (error) {
+        reportCellMarkerFailure(error);
+      }
+      try {
+        publishPagaPlans();
+      } catch (error) {
+        reportPagaOverlayFailure(error);
+      }
       publishGraphicsReset('restored');
       if (frameLoopStarted && !renderPaused) {
         invalidateFrame();
@@ -3121,7 +3300,17 @@ export function createViewer({
   }
 
   addEventListenerWithCleanup(canvas, 'mousedown', (e) => {
-    if (highlightTools && highlightTools.handlePointerDown(e)) {
+    // While a cell pick is armed a press is a camera press, never a
+    // selection gesture, and its primary button may be the click that picks
+    // (`cell-pick-gesture.js`).
+    const picking = cellPick.isArmed();
+    if (picking) {
+      if (e.button === 0) {
+        cellPick.press({
+          pointerId: lastMousePointerId ?? -1, pointerType: 'mouse', x: e.clientX, y: e.clientY, locked: pointerLockActive,
+        });
+      }
+    } else if (highlightTools && highlightTools.handlePointerDown(e)) {
       return;
     }
     captureCameraPointer();
@@ -3129,9 +3318,11 @@ export function createViewer({
     focusViewAtScreenPosition(e.clientX, e.clientY);
 
     if (navigationMode === 'free') {
-      const wantsShot = e.button === 0;
+      // A press of an armed pick neither charges a shot nor asks for the
+      // pointer lock: it looks around, and a click picks.
+      const wantsShot = e.button === 0 && !picking;
       // Only request pointer lock if user has enabled it via checkbox
-      if (pointerLockEnabled && !pointerLockActive) {
+      if (pointerLockEnabled && !pointerLockActive && !picking) {
         // Pointer lock enabled but not yet active - request it and queue the shot
         // Capture viewport info NOW (before pointer lock changes cursor behavior)
         if (wantsShot) {
@@ -3177,6 +3368,14 @@ export function createViewer({
   const handleMouseUp = (e) => {
     // The press that focused a pane has ended: the sidebar follows now.
     if (sidebarFocusPending && !commitAtWheelRest.pending) commitSidebarFocus();
+    // A click of an armed pick takes the cell under the release (under a
+    // pointer lock, under the crosshair) against the camera as it is now,
+    // before the release hands the camera any inertia.
+    if (e.button === 0 && cellPick.release(lastMousePointerId ?? -1, e.clientX, e.clientY)) {
+      const point = pointerLockActive ? lockedPickPoint() : { x: e.clientX, y: e.clientY };
+      if (point === null) cellPick.take(null);
+      else takeCellPickAt(point.x, point.y);
+    }
     if (highlightTools && highlightTools.handlePointerUp(e.target)) {
       invalidateFrame();
       return;
@@ -3230,6 +3429,7 @@ export function createViewer({
       cursorX = e.clientX;
       cursorY = e.clientY;
     }
+    cellPick.move(lastMousePointerId ?? -1, e.clientX, e.clientY, e.movementX ?? 0, e.movementY ?? 0);
 
     if (highlightTools && highlightTools.handlePointerMove(e)) {
       invalidateFrame();
@@ -3662,7 +3862,10 @@ export function createViewer({
   }
 
   function beginOnePointerGesture(e) {
-    if (highlightTools && highlightTools.handlePointerDown(e)) {
+    if (cellPick.isArmed()) {
+      // A finger or pen of an armed pick: a camera gesture, whose tap picks.
+      cellPick.press({ pointerId: e.pointerId, pointerType: e.pointerType, x: e.clientX, y: e.clientY, locked: false });
+    } else if (highlightTools && highlightTools.handlePointerDown(e)) {
       touchGesture = 'select';
       selectPointerId = e.pointerId;
       return;
@@ -3682,6 +3885,8 @@ export function createViewer({
   }
 
   function beginTwoPointerGesture() {
+    // A second pointer makes a pinch of the press: nothing is picked from it.
+    cellPick.abandonPress();
     if (touchGesture === 'select') {
       highlightTools.interruptPointerGesture();
       selectPointerId = null;
@@ -3715,6 +3920,7 @@ export function createViewer({
     if (pointer === undefined) return;
     pointer.x = e.clientX;
     pointer.y = e.clientY;
+    cellPick.move(e.pointerId, e.clientX, e.clientY, 0, 0);
     if (touchGesture === 'select') {
       invalidateFrame();
       if (e.pointerId === selectPointerId) highlightTools.handlePointerMove(e);
@@ -3743,6 +3949,9 @@ export function createViewer({
     if (!touchPointers.has(e.pointerId)) return;
     invalidateFrame();
     touchPointers.delete(e.pointerId);
+    // A tap of an armed pick takes the cell under where it was let go.
+    if (e.type === 'pointercancel') cellPick.abandonPress();
+    else if (cellPick.release(e.pointerId, e.clientX, e.clientY)) takeCellPickAt(e.clientX, e.clientY);
     if (touchGesture === 'select' && e.pointerId === selectPointerId) {
       selectPointerId = null;
       if (e.type === 'pointercancel') {
@@ -7286,6 +7495,11 @@ export function createViewer({
     // read are made from this background (`rendering/read-cell-layer.js`),
     // and the page's legends show them in the same colors (CSS variables).
     hpRenderer.setLayerBackground(bgColor);
+    if (cellMarkerOverlay !== null) {
+      const { ink, halo } = cellMarkerInk();
+      cellMarkerOverlay.setInk(ink, halo);
+    }
+    pagaOverlay?.setInk(pagaInk(bgColor));
     const layerColors = cellLayerColors(bgColor);
     const pageRoot = canvas.ownerDocument?.documentElement ?? null;
     StyleManager.setVariable(pageRoot, '--cell-zero-color', `rgb(${layerColors.zero.join(', ')})`);
@@ -8011,6 +8225,26 @@ export function createViewer({
     );
     projectileSystem.setEnabled(false);
     pointCount = nextPointCount;
+    // A cell pick and the marks name cells of the dataset shown: another
+    // dataset ends the pick and drops the marks. Cells added or removed in
+    // place keep the open positions of the cells kept: only the marks of the
+    // cells cut go.
+    // The marks follow the cells; shown again only when some went.
+    const markedBefore = cellMarkers.size;
+    if (!keepView) {
+      cellPick.end('dataset');
+      cellMarkers.clear();
+    } else {
+      for (const [key, cell] of cellMarkers) if (cell >= nextPointCount) cellMarkers.delete(key);
+    }
+    if (cellMarkers.size !== markedBefore) publishCellMarkers();
+    // A graph's plans place its groups among the cells of the dataset shown:
+    // another dataset drops them. Cells added or removed in place keep them
+    // until the page plans the graph again over the cells it now has.
+    if (!keepView && pagaPlans.size > 0) {
+      pagaPlans.clear();
+      publishPagaPlans();
+    }
     positionsArray = positions;
     colorsArray = colors;
     transparencyArray = new Uint8Array(transparency);
@@ -8716,6 +8950,53 @@ export function createViewer({
     },
 
     /**
+     * Arm the pick of one cell on the plot: the next click on a cell in any
+     * view offers it to `onPick` (`cell-pick-gesture.js`). While armed, a
+     * press is a camera press and starts no selection gesture, a drag turns
+     * the view and picks nothing, and a click on no cell is `onMiss`. One
+     * pick is armed at a time: another ends this one (`onEnd('replaced')`);
+     * so do another dataset (`'dataset'`), the person switching select mode
+     * or a selection tool (`'tool'`) and the viewer's disposal (`'disposed'`).
+     *
+     * @param {import('./cell-pick-gesture.js').CellPickCallbacks} callbacks
+     * @returns {{ disarm(): void }}
+     */
+    armCellPick(callbacks) {
+      return cellPick.arm(callbacks);
+    },
+
+    /** Whether a cell pick is armed. */
+    isCellPickArmed() {
+      return cellPick.isArmed();
+    },
+
+    /**
+     * Mark one cell (an open position) for `key`, its owner, or take that
+     * owner's mark away (null). Every cell marked is drawn as one ring, in
+     * every view whose layout places it, over the points and the overlays.
+     * Chrome: never recorded, never drawn in a figure. Another dataset drops
+     * every mark.
+     *
+     * @param {string} key
+     * @param {number|null} cell
+     */
+    setCellMarker(key, cell) {
+      if (typeof key !== 'string' || key.length === 0) {
+        throw new TypeError('A cell marker is named by its owner: a non-empty string.');
+      }
+      if (cell === null) {
+        if (!cellMarkers.delete(key)) return;
+      } else {
+        if (!Number.isSafeInteger(cell) || cell < 0 || cell >= pointCount) {
+          throw new RangeError(`Cell ${cell} is not one of the ${pointCount} open cells.`);
+        }
+        if (cellMarkers.get(key) === cell) return;
+        cellMarkers.set(key, cell);
+      }
+      publishCellMarkers();
+    },
+
+    /**
      * Like pickCellRecordAtScreen, but never scans a large pane without its
      * tree: it asks the worker for the tree and answers
      * `{viewId, preparing}`, `preparing` settling once the tree is
@@ -8954,7 +9235,7 @@ export function createViewer({
     // Select mode: the on-screen stand-in for a held Alt key, so a finger (or
     // a plain click) runs the active highlight tool. See rendering/select-mode.js.
     setSelectMode(selectMode) {
-      highlightTools.setSelectMode(selectMode);
+      changeSelectionTool(() => highlightTools.setSelectMode(selectMode));
     },
 
     getSelectMode() {
@@ -8963,7 +9244,7 @@ export function createViewer({
 
     // Lasso selection API
     setLassoEnabled(enabled) {
-      highlightTools.setLassoEnabled(enabled);
+      changeSelectionTool(() => highlightTools.setLassoEnabled(enabled));
       // An armed tool's first press finds its index built off the main thread.
       if (enabled) void prepareSpatialQueryIndices();
     },
@@ -9008,7 +9289,7 @@ export function createViewer({
 
     // Proximity drag selection API
     setProximityEnabled(enabled) {
-      highlightTools.setProximityEnabled(enabled);
+      changeSelectionTool(() => highlightTools.setProximityEnabled(enabled));
       if (enabled === true) void prepareSpatialQueryIndices();
     },
 
@@ -9047,7 +9328,7 @@ export function createViewer({
 
     // KNN drag selection API
     setKnnEnabled(enabled) {
-      highlightTools.setKnnEnabled(enabled);
+      changeSelectionTool(() => highlightTools.setKnnEnabled(enabled));
       if (enabled === true) void prepareSpatialQueryIndices();
     },
 
@@ -9341,6 +9622,18 @@ export function createViewer({
       velocityRenderFailureHandler = assertExactFunction(
         fn,
         'Velocity render failure handler'
+      );
+    },
+    /**
+     * Hear a draw of the PAGA graph that failed: the graph is then off until
+     * it is set again (`setPagaOverlay`).
+     *
+     * @param {(error: Error) => void} fn
+     */
+    setPagaOverlayFailureHandler(fn) {
+      pagaOverlayFailureHandler = assertExactFunction(
+        fn,
+        'PAGA graph failure handler'
       );
     },
     setNavigationMode(mode) {
@@ -10385,6 +10678,7 @@ export function createViewer({
         retry(() => edgeLayer.deleteView(exactId));
         retry(() => orbitAnchorRenderer?.deleteViewState?.(exactId));
         retry(() => vectorFieldOverlay?.disposeView?.(exactId));
+        retry(() => forgetPagaPlan(exactId));
         if (viewCentroidLabels.has(exactId)) {
           retry(() => removeLabelsForView(exactId));
         }
@@ -10433,6 +10727,7 @@ export function createViewer({
         viewDataGenerations.delete(exactId);
         publishedLodCertificates.delete(exactId);
         cleanup(() => vectorFieldOverlay?.disposeView?.(exactId));
+        cleanup(() => forgetPagaPlan(exactId));
         cleanup(() => navigationModeOwnership.deleteView(exactId));
         const key = exactId;
         if (key !== LIVE_VIEW_ID) {
@@ -10524,6 +10819,7 @@ export function createViewer({
         viewDataGenerations.delete(viewId);
         publishedLodCertificates.delete(viewId);
         cleanup(() => vectorFieldOverlay?.disposeView?.(viewId));
+        cleanup(() => forgetPagaPlan(viewId));
         cleanup(() => navigationModeOwnership.deleteView(viewId));
       }
       for (const key of Array.from(viewCentroidLabels.keys())) {
@@ -10841,6 +11137,39 @@ export function createViewer({
       }
       vectorFieldOverlay = null;
       overlayManager.unregister(retiringOverlay.id);
+    },
+
+    // ---------------------------------------------------------------------
+    // PAGA graph overlay
+    // ---------------------------------------------------------------------
+
+    /**
+     * Draw the PAGA graph in the views named, each from its own plan
+     * (`overlays/paga/paga-plan.js` `planPagaGraph`), in place of what was
+     * drawn before; null, or no plan, draws it nowhere. A view draws its
+     * plan while it shows the plan's layout in the plan's dimension. A draw
+     * that fails turns the graph off until it is set again, and is
+     * reported to the failure handler (`setPagaOverlayFailureHandler`).
+     * The same plans set again change nothing and ask for no frame: a frame
+     * redraws every cell, and the page sets the plans (often none) after
+     * every change it hears.
+     *
+     * @param {ReadonlyMap<string, import('./overlays/paga/paga-plan.js').PagaPlan>|null} plans
+     */
+    setPagaOverlay(plans) {
+      if (plans !== null && !(plans instanceof Map)) {
+        throw new TypeError('The PAGA graph\'s plans are a map of view ids to plans, or null.');
+      }
+      const next = new Map();
+      for (const [viewId, plan] of plans ?? []) {
+        const exactViewId = assertViewId(viewId);
+        if (!isPagaPlan(plan)) throw new TypeError(`The PAGA graph's plan of view "${exactViewId}" is not one planPagaGraph made.`);
+        next.set(exactViewId, plan);
+      }
+      if (next.size === pagaPlans.size && [...next].every(([viewId, plan]) => pagaPlans.get(viewId) === plan)) return;
+      pagaPlans.clear();
+      for (const [viewId, plan] of next) pagaPlans.set(viewId, plan);
+      publishPagaPlans();
     },
 
     getRenderState() {
@@ -11479,6 +11808,10 @@ export function createViewer({
 	          'Projectile preparation was canceled because the viewer was disposed.'
 	        );
 	      });
+	      attempt('cell pick retirement', () => {
+	        cellMarkers.clear();
+	        cellPick.end('disposed');
+	      });
 	      attempt('pointer-lock retirement', () => {
 	        retirePointerLockLifecycle(null);
 	      });
@@ -11505,6 +11838,8 @@ export function createViewer({
 	          overlayManager.dispose();
 	          overlayManager = null;
 	        }
+	        cellMarkerOverlay = null;
+	        pagaOverlay = null;
 	      });
 
 	      attempt('projectile resource retirement', () => {

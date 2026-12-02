@@ -7,7 +7,7 @@ import {
 } from '../assets/js/app/registries/user-defined-fields/centroids.js';
 import { DataStateColorMethods } from '../assets/js/app/state/managers/color-manager.js';
 import { DataStateFilterMethods } from '../assets/js/app/state/managers/filter-manager.js';
-import { FieldSummaryMethods, prepareCategoryTotals } from '../assets/js/app/state/managers/field/summary.js';
+import { FieldSummaryMethods, prepareCategoryTotals, tallyByCodeInSlices } from '../assets/js/app/state/managers/field/summary.js';
 import {
   createShownCellVisibilityMask,
   writableCellVisibilityMask,
@@ -74,6 +74,31 @@ test('a sliced centroid pass refuses what the single pass refuses, with its mess
   const many = new Uint8Array(600_000);
   await assert.rejects(
     computeCentroidsForDimensionInSlices(many, categories, new Float32Array(600_000), 1, { ...options, signal: aborted }),
+    /stopped/
+  );
+});
+
+test('a tally by category made in slices is the single pass, weighted or not; a cell of no category counts for none', async () => {
+  // More cells than one look at the clock covers, so the tally yields.
+  const n = 1_100_000;
+  for (const [Codes, missing] of [[Uint8Array, 0xff], [Uint16Array, 0xffff], [Uint32Array, 0xffffffff]]) {
+    const { codes, categories, random } = dataset(n, 13, Codes, missing, 5 + Codes.BYTES_PER_ELEMENT);
+    const weights = Uint8Array.from({ length: n }, () => (random() < 0.6 ? 1 : 0));
+    const expected = tally(codes, weights, categories.length);
+    let yields = 0;
+    const options = { sliceMs: 0, yieldToMacrotask: () => { yields++; return immediately(); } };
+    assert.deepEqual([...await tallyByCodeInSlices(codes, weights, categories.length, options)], expected.visible, `${Codes.name} weighted`);
+    assert.deepEqual([...await tallyByCodeInSlices(codes, null, categories.length, options)], expected.total, `${Codes.name} counted`);
+    assert.ok(yields > 0, 'the tally yielded');
+  }
+  const options = { sliceMs: 0, yieldToMacrotask: immediately };
+  assert.deepEqual([...await tallyByCodeInSlices(Uint8Array.from([]), Uint8Array.from([]), 2, options)], [0, 0]);
+  const codes = Uint16Array.from([0, 1, 1, 2, 65535, 0, 2]);
+  assert.deepEqual([...await tallyByCodeInSlices(codes, Uint8Array.from([1, 1, 0, 0, 1, 1, 0]), 3, options)], [2, 1, 0]);
+  await assert.rejects(tallyByCodeInSlices(codes, new Uint8Array(6), 3, options), RangeError);
+  await assert.rejects(tallyByCodeInSlices([0, 1], null, 2, options), TypeError);
+  await assert.rejects(
+    tallyByCodeInSlices(new Uint8Array(4), null, 2, { ...options, signal: AbortSignal.abort(new Error('stopped')) }),
     /stopped/
   );
 });

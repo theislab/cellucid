@@ -33,6 +33,8 @@ export function focusComputeMethod(methodId) {
 /**
  * @param {object} options
  * @param {any} options.comparisonModule - The Analysis panel's module (`analysis/comparison-module.js`)
+ * @param {any} options.viewer - The plot: a form's cell is picked on it and marked, and a result's root marked
+ * @param {() => any} options.getAdapter - The adapter of the dataset shown
  * @param {any} options.compute - Compute's handle (`../actions.js` `installCompute`)
  * @param {{subscribe: Function, value: Function}} options.computed - The computed data
  * @param {any} options.state
@@ -40,9 +42,9 @@ export function focusComputeMethod(methodId) {
  * @param {() => (any|null)} options.getHistory
  * @returns {() => void} Takes the rows' renderers away
  */
-export function installComputeRows({ comparisonModule, compute, computed, state, actions, getHistory }) {
+export function installComputeRows({ comparisonModule, compute, computed, state, actions, getHistory, viewer, getAdapter }) {
   const removers = familiesWithMethods().map(family => {
-    const row = createFamilyRow({ family, compute, actions, state, computed, getDataLayer: () => comparisonModule.dataLayer, getHistory });
+    const row = createFamilyRow({ family, compute, actions, state, computed, getDataLayer: () => comparisonModule.dataLayer, getHistory, viewer, getAdapter });
     familyRows.set(family.id, { family, row });
     const unregister = comparisonModule.registerRowRenderer(family.id, row);
     return () => {
@@ -50,7 +52,7 @@ export function installComputeRows({ comparisonModule, compute, computed, state,
       familyRows.delete(family.id);
     };
   });
-  removers.push(comparisonModule.registerRowRenderer(COMPUTED_ROW, createComputedList({ compute, actions, computed, getHistory })));
+  removers.push(comparisonModule.registerRowRenderer(COMPUTED_ROW, createComputedList({ compute, actions, computed, getHistory, viewer, state })));
   // The header counts the results whether the row is open or not; it says no number while there is none.
   const count = () => {
     const results = compute.results().length;

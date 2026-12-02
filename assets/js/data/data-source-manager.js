@@ -1019,6 +1019,26 @@ export class DataSourceManager {
   }
 
   /**
+   * The AnnData source of the dataset shown (every dataset is read as
+   * AnnData), or null while none is.
+   * @returns {Object|null}
+   */
+  getCurrentAnnDataSource() {
+    const sourceType = this.getCurrentSourceType();
+    const datasetId = this.getCurrentDatasetId();
+    if (sourceType === null || datasetId === null) return null;
+    return this.getSource(sourceType)?.getAnnDataSource?.(datasetId) ?? null;
+  }
+
+  /**
+   * The adapter of the dataset shown, or null while none is.
+   * @returns {Object|null}
+   */
+  getCurrentAdapter() {
+    return this.getCurrentAnnDataSource()?.getAdapter?.() ?? null;
+  }
+
+  /**
    * Count of committed dataset selections in this page. Every load, including
    * a reload of the same dataset id, publishes a new revision, so a value
    * derived from the loaded data can be keyed to the load that produced it.

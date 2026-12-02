@@ -53,7 +53,7 @@
 import { quoteName } from '../../actions/targets/names.js';
 import { ANALYSIS_MODES } from '../../analysis/options/analysis-modes.js';
 import { METHODS, resultMethodOf } from '../../compute/methods/index.js';
-import { TARGET_SUM, medianTargetSum } from '../../compute/methods/define-method.js';
+import { TARGET_SUM, groupingField, medianTargetSum } from '../../compute/methods/define-method.js';
 import { isSteplessEffect } from '../../actions/catalog.js';
 import { SUMMARIES_ONLY_LABEL, SUMMARIES_ONLY_PLACE } from '../data-scope.js';
 import { setOwnDataProperty } from '../../../utils/exact-record.js';
@@ -78,8 +78,8 @@ export const SUMMARY_READS = Object.freeze(new Set([
   'stored.list', 'annotation.suggestions',
   // Where each category's arrows lead: means and shares over its cells.
   'vector-field.summary',
-  // What was computed (methods, keys, cell counts, cluster sizes, qualities) and what a computation would cost.
-  'compute.list', 'compute.result', 'compute.price',
+  // What was computed (methods, keys, cell counts, cluster sizes, qualities), a method's options, and what a computation would cost.
+  'compute.list', 'compute.result', 'compute.options', 'compute.price',
 ]));
 
 /**
@@ -366,15 +366,17 @@ const cellsPage = params => (typeof params.cells === 'string' && params.cells.st
  * before it runs, and from its outcome once it ran (null before);
  * `inputs`: reads whose results name them (made by the tool call, as the
  * same agent), checked with the result. A computation summarizes the cells
- * it is computed on, and the labeling it reads: one named, before it runs;
- * one left to Automatic, once it ran, as its outcome says it resolved
+ * it is computed on, and the fields its inputs group cells by (each input
+ * kind says whether it does, `INPUT_KINDS` `groups`: a labeling, a root's
+ * field, terminal states' field): one named, before it runs; a labeling
+ * left to Automatic, once it ran, as its outcome says it resolved
  * (`labelings`).
  */
 export const SHAPED_INPUTS = Object.freeze({
   ...Object.fromEntries(METHODS.map(method => [method.action, Object.freeze({
     fields: (params, outcome) => [
       ...cellsField(params),
-      ...method.inputs.filter(input => input.kind === 'labeling' && input.option !== null).map(input => params[input.option]).filter(key => typeof key === 'string'),
+      ...method.inputs.filter(input => input.option !== null).map(input => groupingField(input.kind, params[input.option])).filter(key => key !== null),
       ...(Array.isArray(outcome?.labelings) ? outcome.labelings : []),
     ],
     pages: cellsPage,

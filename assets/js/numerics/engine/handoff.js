@@ -26,6 +26,21 @@
  * other end not yet joined to it: a channel just made, a port just
  * transferred) loses that message in some engines.
  *
+ * **A sender that stops before the end** (`sendArray` stopped by its signal
+ * or failing, `openSender`'s `fail`) says so, `{ gone, kind }`: why, in
+ * words, and the cancellation's kind where it was one (else null). Its
+ * receiver answers `{ done: true }` and fails at once with those words (a
+ * cancellation of that kind, else an `Error`): a read whose array will
+ * never be whole does not wait for it. That is how a read of an output the
+ * engine no longer holds fails (`member.js`).
+ *
+ * **A sender whose worker is ended** says nothing: no engine tells a port
+ * that the other end's worker is gone. Whoever ends the worker knows, so it
+ * gives the receiving port the sender's life (`holdSender`: a signal, aborted
+ * with why), and a read of the port in this thread fails with it. A port
+ * passed on to another thread is read under a signal joined with it
+ * (`senderOf`).
+ *
  * **A stream** (a program's input read in blocks while it runs,
  * `../program.js`) is filled through its wire (`StreamWire`), which the run
  * makes and whoever fills it is posted, and a writer of it
@@ -54,10 +69,10 @@
  * @module numerics/engine/handoff
  */
 
-import { abortReason, onAbort, throwIfAborted } from '../../utils/abort.js';
+import { abortReason, cancellationKind, cancelled, onAbort, throwIfAborted } from '../../utils/abort.js';
 import { formatCountOf } from '../../utils/format-units.js';
 import { promiseWithResolvers } from '../../utils/promise-resolvers.js';
-import { ELEMENTS, STREAM_HEAD_LENGTH, filledBlocksOf, streamFormOf, streamHeadOf } from '../program.js';
+import { ELEMENTS, STREAM_HEAD_LENGTH, filledBlocksOf, rowsCut, rowsHead, streamFormOf, streamHeadOf } from '../program.js';
 import { releasePiece } from './layout.js';
 import { copyRanges, cutShare, shareRects, streamSharesOf } from './share.js';
 
@@ -88,6 +103,28 @@ export const HANDOFF_PIECE_BYTES = 2 ** 24;
  */
 const crossing = new Set();
 
+/** By receiving port of this thread: the life of its sender (module overview). @type {WeakMap<MessagePort, AbortSignal>} */
+const senders = new WeakMap();
+
+/**
+ * Give a receiving port the life of its sender: `life` aborts, with why,
+ * once the sender's worker is gone.
+ *
+ * @param {MessagePort} port
+ * @param {AbortSignal} life
+ */
+export function holdSender(port, life) {
+  senders.set(port, life);
+}
+
+/**
+ * The life of a receiving port's sender, where it was given one.
+ *
+ * @param {MessagePort} port
+ * @returns {AbortSignal|null}
+ */
+export const senderOf = port => senders.get(port) ?? null;
+
 /** The typed array constructor of a handoff's elements. */
 export function handoffType(handoff) {
   const element = Object.hasOwn(ELEMENTS, handoff?.type) ? ELEMENTS[handoff.type] : undefined;
@@ -109,17 +146,45 @@ export function pieceLength(Type, row, bytes = HANDOFF_PIECE_BYTES) {
 }
 
 /**
+ * What a receiver is told of a sender that stops before the end (module
+ * overview): why, and the cancellation's kind where it was one.
+ *
+ * @param {unknown} reason
+ * @returns {{gone: string, kind: string|null}}
+ */
+function goneOf(reason) {
+  const words = /** @type {{message?: unknown}} */ (reason)?.message;
+  return { gone: typeof words === 'string' && words.length > 0 ? words : String(reason), kind: cancellationKind(reason) };
+}
+
+/**
+ * What a receiver fails with when its sender stopped before the end: a
+ * cancellation of the kind it was, else an `Error` in its words.
+ *
+ * @param {{gone: string, kind: string|null}} said
+ */
+function goneError({ gone, kind }) {
+  return kind === null ? new Error(gone) : cancelled(/** @type {any} */ (kind), gone);
+}
+
+/**
  * The sending end of a port: `send` posts one piece once the receiver has
  * credit for it, `end` says the array is whole and waits for the receiver to
- * say it has it.
+ * say it has it, `fail(reason)` says it never will be (module overview) and
+ * closes the port once the receiver has answered, `close` closes it and
+ * says nothing more.
  *
  * @param {MessagePort} port
  * @param {AbortSignal|null} [signal] - Stops a `send` or an `end` that waits
- * @returns {{ready: () => Promise<void>, send: (offset: number, values: ArrayBufferView, rows?: Uint32Array) => Promise<void>, end: (length: number) => Promise<void>, close: () => void}}
+ * @returns {{ready: () => Promise<void>, send: (offset: number, values: ArrayBufferView, rows?: Uint32Array) => Promise<void>, end: (length: number) => Promise<void>, fail: (reason: unknown) => void, close: () => void}}
  */
 export function openSender(port, signal = null) {
   let credit = 0;
   let done = false;
+  /** The last word the receiver was told of the array: its end, or that it will not be whole. @type {'end'|'gone'|null} */
+  let told = null;
+  /** Why the array will not be whole, once `fail` said so. @type {{reason: unknown}|null} */
+  let failed = null;
   /** What a `send` (for credit) or an `end` (for the receiver's answer) waits on. @type {{resolve: () => void, reject: (reason: unknown) => void}|null} */
   let waiting = null;
   let closed = false;
@@ -157,34 +222,63 @@ export function openSender(port, signal = null) {
     /** Once the receiver has credit for a piece: the piece may then be made, and is sent at once. */
     async ready() {
       while (credit === 0) await wait();
+      if (failed !== null) throw failed.reason;
     },
     async send(offset, values, rows) {
       while (credit === 0) await wait();
+      if (failed !== null) throw failed.reason;
       credit--;
       const piece = rows === undefined ? { offset, values } : { offset, values, rows };
       port.postMessage(piece, rows === undefined ? [values.buffer] : [values.buffer, rows.buffer]);
     },
     async end(length) {
+      if (failed !== null) throw failed.reason;
+      told = 'end';
       port.postMessage({ end: true, length });
       while (!done) await wait();
       close();
+    },
+    fail(reason) {
+      if (closed || told === 'gone') return;
+      if (told === 'end') {
+        close();
+        return;
+      }
+      told = 'gone';
+      failed = { reason };
+      port.postMessage(goneOf(reason));
+      settle('reject', reason);
+      // Closed once the receiver has the word (a port closed with it still on its way may lose it); until then it is
+      // nobody's to keep: a receiver that never reads lets both ends be collected.
+      stopWaiting();
+      crossing.delete(port);
+      port.onmessage = event => {
+        if (event.data?.done === true) close();
+      };
     },
     close,
   };
 }
 
 /**
- * Place a piece whose rows arrive out of order into the array it fills:
- * row `i` of `values` (`row` elements each) is row `rows[i]` of `target`,
- * a value at a time. A view and a copy a row cost more than a row of a
- * column or a latent space holds (measured: 40_decisions_compute.md).
+ * Place a piece into the array it fills, the one rule for every receiver
+ * that assembles an array (a run's first member, a thread reading a
+ * handoff whole): at its offset, or, where its rows arrive out of order
+ * (it carries `rows`), row `i` of `values` (`row` elements each) as row
+ * `rows[i]` of `target`, a value at a time. A view and a copy a row cost
+ * more than a row of a column or a latent space holds (measured:
+ * 40_decisions_compute.md).
  *
  * @param {any} target - A typed array
- * @param {any} values - Of the target's type, `rows.length · row` elements
- * @param {Uint32Array} rows
+ * @param {{offset: number, values: any, rows?: Uint32Array}} piece - `values` of the target's type; with `rows`,
+ *   `rows.length · row` elements
  * @param {number} row
  */
-export function placeRows(target, values, rows, row) {
+export function placePiece(target, { offset, values, rows }, row) {
+  if (rows === undefined) {
+    target.set(values, offset);
+    return;
+  }
   for (let i = 0; i < rows.length; i++) {
     const from = i * row;
     const at = rows[i] * row;
@@ -199,11 +293,11 @@ export function placeRows(target, values, rows, row) {
  *
  * @param {MessagePort} port
  * @param {ArrayBufferView & {length: number, slice: (from: number, to: number) => any}} view
- * @param {{row?: number, signal?: AbortSignal|null}} [options]
+ * @param {{row?: number, signal?: AbortSignal|null, sender?: ReturnType<typeof openSender>}} [options] - `sender`: the
+ *   port's, where whoever asks for the send may have to say it ends before the array is whole (`fail`)
  * @returns {Promise<void>} Once the receiver has said it has the array whole; the port is then closed
  */
-export async function sendArray(port, view, { row = 1, signal = null } = {}) {
-  const sender = openSender(port, signal);
+export async function sendArray(port, view, { row = 1, signal = null, sender = openSender(port, signal) } = {}) {
   try {
     const step = pieceLength(view.constructor, row);
     for (let offset = 0; offset < view.length; offset += step) {
@@ -212,8 +306,10 @@ export async function sendArray(port, view, { row = 1, signal = null } = {}) {
       await sender.send(offset, view.slice(offset, Math.min(view.length, offset + step)));
     }
     await sender.end(view.length);
-  } finally {
-    sender.close();
+  } catch (error) {
+    // Its receiver is told, and fails at once rather than waiting for an array that will not come.
+    sender.fail(error);
+    throw error;
   }
 }
 
@@ -227,7 +323,8 @@ export async function sendArray(port, view, { row = 1, signal = null } = {}) {
  * @param {MessagePort} port
  * @param {(piece: {offset: number, values: any, rows?: Uint32Array}) => (void|Promise<void>)} onPiece
  * @param {AbortSignal|null} [signal] - Stops the wait (the sender is gone): the promise rejects with why
- * @returns {Promise<number>} The array's length; the port is then closed
+ * @returns {Promise<number>} The array's length; the port is then closed. It rejects at once where the sender says
+ *   it stopped before the end (module overview)
  */
 export function receiveArray(port, onPiece, signal = null) {
   const { promise, resolve, reject } = /** @type {{promise: Promise<number>, resolve: (length: number) => void, reject: (reason: unknown) => void}} */ (promiseWithResolvers());
@@ -239,20 +336,33 @@ export function receiveArray(port, onPiece, signal = null) {
     port.onmessage = null;
     port.close();
   };
-  let stopWaiting = () => {};
+  /** @type {Array<() => void>} */
+  let waits = [];
+  const stopWaiting = () => {
+    for (const end of waits) end();
+    waits = [];
+  };
   crossing.add(port);
-  stopWaiting = onAbort(signal, () => {
-    close();
-    reject(abortReason(signal));
-  });
-  if (signal?.aborted) return promise;
+  // Ended by its reader's signal, or by its sender's worker being gone.
+  for (const ends of [signal, senderOf(port)]) {
+    if (ends === null) continue;
+    waits.push(onAbort(ends, () => {
+      close();
+      reject(abortReason(ends));
+    }));
+    if (ends.aborted) {
+      stopWaiting();
+      return promise;
+    }
+  }
   port.onmessage = event => {
     const piece = event.data;
     handled = handled.then(async () => {
-      if (piece.end === true) {
+      if (piece.end === true || typeof piece.gone === 'string') {
         port.postMessage({ done: true });
         close();
-        resolve(piece.length);
+        if (piece.end === true) resolve(piece.length);
+        else reject(goneError(piece));
         return;
       }
       await onPiece(piece);
@@ -285,7 +395,8 @@ export async function fillHandoff(target, view, signal = null) {
 
 /**
  * The array a handoff names, whole, as an array of this thread's own,
- * assembled from its port's pieces.
+ * assembled from its port's pieces, each at its place (`placePiece`: a
+ * priority-ordered file's rows come in its stored order, each named).
  *
  * @param {ArrayHandoff} handoff
  * @param {AbortSignal|null} [signal]
@@ -293,7 +404,7 @@ export async function fillHandoff(target, view, signal = null) {
  */
 export async function readHandoff(handoff, signal = null) {
   const whole = new (handoffType(handoff))(handoff.length);
-  const length = await receiveArray(handoff.port, ({ offset, values }) => whole.set(values, offset), signal);
+  const length = await receiveArray(handoff.port, piece => placePiece(whole, piece, handoff.row), signal);
   return length === whole.length ? whole : whole.slice(0, length);
 }
 
@@ -545,6 +656,61 @@ export function openStreamWriter(wire, { post, signal = null, onFlight = null })
  * @property {number} decodedBytes - Bytes decoded for them
  * @property {number} rounded - Values that changed when stored as a part's type
  */
+
+/**
+ * The blocks of a matrix of whole rows, cut in rows (`../program.js`
+ * `outputCutOf`): a block source of a stream that reads an output stream,
+ * block `b` its head and its rows (`[b · blockRows, …)`, as `read` answers
+ * them: a view of an array this thread holds, or what a store reads of a
+ * file), under the part names the reading program gives them.
+ *
+ * @param {(first: number, end: number) => (Float32Array|Float64Array|Int32Array|Uint32Array|Uint8Array)} read - Rows `[first, end)`, `(end − first) × row` elements
+ * @param {Readonly<import('../program.js').StreamRun>} cut - The output stream's (`outputCutOf`)
+ * @param {{head?: string, rows: string}} parts - The reading stream's part names: its head (`head` unless said) and its rows
+ * @returns {BlockSource}
+ */
+export function rowsSource(read, cut, { head = 'head', rows }) {
+  const { integers } = cut;
+  return {
+    stream: true,
+    integers: cut.integers,
+    plan: cut.plan,
+    block(b) {
+      const into = new Int32Array(STREAM_HEAD_LENGTH);
+      rowsHead(integers, b, 0, into);
+      const values = read(into[0], into[1]);
+      if (values.length !== into[2] * integers.row) throw new RangeError(`Rows ${into[0]} to ${into[1]} of ${formatCountOf(integers.row, 'element')} each are ${formatCountOf(into[2] * integers.row, 'element')}, not ${values.length}.`);
+      return { [head]: into, [rows]: values };
+    },
+  };
+}
+
+/**
+ * Rows `[first, end)` of `values`, rows of `row` elements: what
+ * `rowsSource` reads of an array this thread holds.
+ *
+ * @param {any} values
+ * @param {number} row
+ * @returns {(first: number, end: number) => any}
+ */
+export const heldRows = (values, row) => (first, end) => values.subarray(first * row, end * row);
+
+/**
+ * A matrix of rows this thread holds as a stream that reads one is given
+ * it (an output stream's rows, read again): its blocks (`rowsSource`, cut
+ * `blockRows` a block), and any other cut a comparison asks for
+ * (`cut({ slotEntries })`, as `../program.js` `outputRows` cuts).
+ *
+ * @param {any} values
+ * @param {{rows: number, row: number, blockRows: number}} matrix
+ * @param {{head?: string, rows: string}} parts
+ */
+export function rowsInput(values, { rows, row, blockRows }, parts) {
+  const sourceOf = rowsABlock => rowsSource(heldRows(values, row), rowsCut({ rows, row, blockRows: rowsABlock }), parts);
+  /** @param {{slotEntries?: number}} [asked] */
+  const cut = ({ slotEntries } = {}) => sourceOf(slotEntries === undefined ? blockRows : Math.max(1, Math.floor(slotEntries / row)));
+  return { ...sourceOf(blockRows), orientations: [0], cut };
+}
 
 /**
  * Fill a run's stream from blocks this thread holds: every block its wire

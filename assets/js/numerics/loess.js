@@ -34,13 +34,23 @@
  * 30 sweeps, a pair rotated while `|γ| > 2⁻⁵²·√(αβ)`; the singular values
  * descending, ties by the smaller column. No other module needs it.
  *
+ * **Prior weights** (dloess's `weights`, scikit-misc's `loess(…, weights=)`),
+ * when given, multiply the tricube weights: `wᵢ = √(πᵢ·(1 − rᵢ³)³)` for the
+ * prior weight `πᵢ ≥ 0`. A point of prior weight 0 still counts among the
+ * `q` neighbours (dloess counts it), and carries nothing. Without them the
+ * arithmetic is the unweighted fit's, operation for operation: the weighted
+ * fit is a branch of its own, chosen by the argument.
+ *
  * Where dloess stops, the fit is still made: a window of fewer than `p + 1`
  * points (dloess's "span too small") is widened to `min(n, p + 1)` points,
  * the pseudo-inverse giving the minimum-norm fit when fewer points than
  * columns carry weight; a window whose points all lie at `x0` (dloess's
  * "zero-width neighborhood", `ρ = 0`) fits the mean of `y` over every point
- * at `x0`, summed in ascending order. A fitted value depends only on `x0`,
- * so each distinct x is fitted once.
+ * at `x0`, summed in ascending order (with prior weights, their weighted
+ * mean). A window in which no point carries prior weight (dloess's "all
+ * data on boundary of neighborhood") has no fit: NaN, as a local
+ * regression with no data defines none. A fitted value depends only on
+ * `x0`, so each distinct x is fitted once.
  *
  * Only `+ − × ÷`, `Math.sqrt`, `Math.abs` and comparisons: the same bits in
  * every engine, on any split of the points into ranges.
@@ -125,7 +135,7 @@ export function loessWorkLengthOf(window, degree) {
  * @param {number} from
  * @param {number} to
  */
-function checkInputs(x, y, at, count, span, degree, from, to) {
+function checkInputs(x, y, at, count, span, degree, from, to, weights) {
   if (!Number.isSafeInteger(count) || count < 1 || !Number.isSafeInteger(at) || at < 0 || at + count > x.length || at + count > y.length) {
     throw new RangeError(`A local regression fits 1 point or more of the x and y given, not ${String(count)} from ${String(at)}.`);
   }
@@ -134,9 +144,11 @@ function checkInputs(x, y, at, count, span, degree, from, to) {
   if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from < 0 || to > count || from > to) {
     throw new RangeError(`A local regression's range of points lies within 0 and ${count}, not ${String(from)} to ${String(to)}.`);
   }
+  if (weights !== null && at + count > weights.length) throw new RangeError(`A local regression's prior weights cover ${formatCountOf(weights.length, 'point')}; points ${at} to ${at + count - 1} are fitted.`);
   for (let i = 0; i < count; i++) {
     if (!Number.isFinite(x[at + i]) || !Number.isFinite(y[at + i])) throw new RangeError(`A local regression fits finite points; point ${i} is (${x[at + i]}, ${y[at + i]}).`);
     if (i > 0 && x[at + i] < x[at + i - 1]) throw new RangeError(`A local regression takes x ascending; point ${i} is below point ${i - 1}.`);
+    if (weights !== null && !(weights[at + i] >= 0 && weights[at + i] < Infinity)) throw new RangeError(`A local regression's prior weights are finite and 0 or more; point ${i}'s is ${weights[at + i]}.`);
   }
 }
 
@@ -219,7 +231,8 @@ function jacobiRotate(w, a, p, v) {
 /**
  * The fitted value at `x0` from the rows `[first, last)` of the window, all
  * with `dᵢ < ρ`, worked in `design`, `eta` and `work` (`loessWorkLengthOf`
- * of a window of `window` points).
+ * of a window of `window` points); with prior weights (`weights` not null),
+ * NaN when none of the rows carries any.
  *
  * @param {ArrayLike<number>} x
  * @param {ArrayLike<number>} y
@@ -233,9 +246,10 @@ function jacobiRotate(w, a, p, v) {
  * @param {Float64Array} design
  * @param {Float64Array} eta
  * @param {Float64Array} work
+ * @param {ArrayLike<number>|null} weights - The prior weights, at the points' places, or null
  * @returns {number}
  */
-function localFit(x, y, at, first, last, x0, rho, p, window, design, eta, work) {
+function localFit(x, y, at, first, last, x0, rho, p, window, design, eta, work, weights) {
   const rows = last - first;
   // Where the solve's parts lie in the work, after the QR's (`loessWorkLengthOf`).
   const c = householderQrWorkLength(window, p);
@@ -243,18 +257,21 @@ function localFit(x, y, at, first, last, x0, rho, p, window, design, eta, work) 
   const sigma = v + p * p;
   const norms = sigma + p;
   const order = norms + p;
+  let carried = false;
   for (let r = 0; r < rows; r++) {
     const i = at + first + r;
     const u = x[i] - x0;
     const ratio = Math.sqrt((u * u) / rho);
     const tail = 1 - ratio * ratio * ratio;
-    const w = Math.sqrt(tail * tail * tail);
+    const w = weights === null ? Math.sqrt(tail * tail * tail) : Math.sqrt(weights[i] * (tail * tail * tail));
+    if (w > 0) carried = true;
     const row = r * p;
     design[row] = w;
     if (p >= 2) design[row + 1] = w * u;
     if (p >= 3) design[row + 2] = w * (u * u);
     eta[r] = w * y[i];
   }
+  if (weights !== null && !carried) return NaN;
   for (let j = 0; j < p; j++) {
     let squares = 0;
     for (let r = 0; r < rows; r++) squares += design[r * p + j] * design[r * p + j];
@@ -326,9 +343,11 @@ function localFit(x, y, at, first, last, x0, rho, p, window, design, eta, work) 
  * @param {Float64Array} work - At least `loessWorkLengthOf(loessWindowOf(count, …), degree)` values
  * @param {number} [from]
  * @param {number} [to]
+ * @param {ArrayLike<number>|null} [weights] - Each point's prior weight (finite, 0 or more), at `at` as x is; null
+ *   or left out for none
  */
-export function loessFit(x, y, out, at, count, span, degree, design, eta, work, from = 0, to = count) {
-  checkInputs(x, y, at, count, span, degree, from, to);
+export function loessFit(x, y, out, at, count, span, degree, design, eta, work, from = 0, to = count, weights = null) {
+  checkInputs(x, y, at, count, span, degree, from, to, weights);
   const p = columnsOf(degree);
   const q = loessWindowOf(count, span, degree);
   if (design.length < q * p || eta.length < q || work.length < loessWorkLengthOf(q, degree)) {
@@ -345,21 +364,30 @@ export function loessFit(x, y, out, at, count, span, degree, design, eta, work, 
     const rho = Math.max(left * left, right * right);
     let fitted;
     if (rho === 0) {
-      // Every point of the window lies at x0: the mean of y over all of them.
+      // Every point of the window lies at x0: the mean of y over all of them (weighted by the prior weights).
       let first = lo;
       while (first > 0 && x[at + first - 1] === x0) first--;
       let last = lo + q;
       while (last < count && x[at + last] === x0) last++;
       let sum = 0;
-      for (let k = first; k < last; k++) sum += y[at + k];
-      fitted = sum / (last - first);
+      if (weights === null) {
+        for (let k = first; k < last; k++) sum += y[at + k];
+        fitted = sum / (last - first);
+      } else {
+        let weight = 0;
+        for (let k = first; k < last; k++) {
+          sum += weights[at + k] * y[at + k];
+          weight += weights[at + k];
+        }
+        fitted = weight > 0 ? sum / weight : NaN;
+      }
     } else {
       // The rows that carry weight, dᵢ < ρ: a run of the window around x0.
       let first = lo;
       while ((x[at + first] - x0) * (x[at + first] - x0) >= rho) first++;
       let last = lo + q;
       while ((x[at + last - 1] - x0) * (x[at + last - 1] - x0) >= rho) last--;
-      fitted = localFit(x, y, at, first, last, x0, rho, p, q, design, eta, work);
+      fitted = localFit(x, y, at, first, last, x0, rho, p, q, design, eta, work, weights);
     }
     for (let k = i; k < end; k++) out[at + k] = fitted;
     i = end;

@@ -23,7 +23,9 @@
  *   arguments then have those `null`s taken out again (`argsFromStrict`)
  *   before the dispatcher checks them against the action's own schema. A
  *   tool with an optional property that itself may be `null` cannot be said
- *   that way (a `null` would mean both), so it is sent as it is, not strict.
+ *   that way (a `null` would mean both), nor can one that takes parameters
+ *   it does not list (strict mode lets a call name no other): each is sent
+ *   as it is, not strict.
  * - **Failures** map by status and OpenAI's error code (`invalid_api_key`,
  *   `insufficient_quota`, `rate_limit_exceeded`, `model_not_found`,
  *   `context_length_exceeded`), also when they arrive inside the stream.
@@ -136,6 +138,7 @@ class NotStrict extends Error {}
 
 function strictOf(schema) {
   if (schema === null || typeof schema !== 'object') return schema;
+  if (typesOf(schema)?.includes('object') && schema.additionalProperties !== false) throw new NotStrict('additionalProperties');
   const out = {};
   for (const [key, value] of Object.entries(schema)) {
     if (key === 'oneOf') out.anyOf = value.map(strictOf);

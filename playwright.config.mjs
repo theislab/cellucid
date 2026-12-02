@@ -103,9 +103,9 @@ export default defineConfig({
   // renderer defect and the published site, and a failure it absorbed is a
   // failure nobody read.
   //
-  // The cost is real and worth naming: a push runs this suite in 45 jobs —
-  // nine shards of every engine on Linux and of WebKit on macOS, the
-  // control walk's six shares, and the smoke specs served the other way in
+  // The cost is real and worth naming: a push runs this suite in many jobs —
+  // the browser job's shards of every engine on Linux and of WebKit on
+  // macOS, the control walk's six shares, and the smoke specs served the other way in
   // each engine — and a single stall on a shared runner marks the whole gate
   // red. When that happens the failure is a
   // timeout in a spec unrelated to the change, on a different engine and shard

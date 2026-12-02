@@ -272,7 +272,7 @@ test('with a UMAP of Suo under way the page answers, a second method waits and i
     // A second method waits behind the first and says its place; cancelled, it leaves the queue and the first goes on.
     await doing('queueing a second method');
     await clustering.locator('.compute-run').click();
-    await cancelNamed('clustering', 'Cancel Leiden clusters');
+    await cancelNamed('clustering', 'Cancel Leiden');
     expect(await queueNow(page)).toEqual([['umap', 'running', 1], ['leiden', 'queued', 2]]);
     await pictured('suo-queued', 'clustering');
     await doing('cancelling the waiting one');

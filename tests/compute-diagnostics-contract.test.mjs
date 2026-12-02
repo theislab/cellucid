@@ -38,6 +38,8 @@ import { METHODS, methodOf } from '../assets/js/app/compute/methods/index.js';
 import { STRUCTURES } from '../assets/js/app/compute/structures.js';
 import { HVG_FLAVORS, HVG_FLAVOR_IDS } from '../assets/js/numerics/programs/hvg-flavors.js';
 import { QC_FLAG_METRICS, QC_THRESHOLD_PARTS } from '../assets/js/numerics/programs/qc-flags.js';
+import { exampleCounted } from '../assets/js/numerics/programs/paga.js';
+import { makeStream } from '../assets/js/numerics/rng.js';
 import { computeInline } from './helpers/compute-inline.mjs';
 
 const REFERENCE = JSON.parse(readFileSync(new URL('./fixtures/compute/prepare-reference.json', import.meta.url), 'utf8')).qc;
@@ -47,9 +49,12 @@ const SAMPLES = ['s0', 's1', 's2'];
 const column = (key, Type = Float32Array) => Type.from(REFERENCE.obs[key].values, value => (value === null ? NaN : value));
 
 /** A result of `method` with these params as the page holds one: its id, recipe and summary. */
+/** Two values of each list a method writes an output for each value of (a fates frame's lineages), as a recipe holds them. */
+const listsOf = method => Object.fromEntries(method.outputs.filter(output => output.each?.list !== undefined).map(output => [output.each.list, ['first', 'second']]));
+
 function resultOf(method, params, { summary = null, keys = null, inputs = [], id = `${method}-1` } = {}) {
   const of = methodOf(method);
-  const asked = { ...of.options.defaults(), ...params };
+  const asked = { ...of.options.defaults(), ...listsOf(of), ...params };
   return { id, method, summary, recipe: { method, params: asked, keys: keys ?? keysAt(of, { params: asked }).written, inputs, scope: { cells: null, n: 0 } } };
 }
 
@@ -63,8 +68,9 @@ function readsOf(method, diagnostic, elements, { inputs = {}, names = null, made
   // With `ranked`, the recipe's selection and the statistics it ranks by are declared too.
   const ranks = diagnostic.reads.ranked && params !== null ? methodOf(method).ranked(params) : null;
   const elementRoles = [...diagnostic.reads.elements, ...(ranks === null ? [] : [ranks.flag, ...ranks.by])];
+  // An instance of a family over a list (`trends.0`) is declared by its family's role.
   const declared = (list, what, name) => {
-    if (!list.includes(name)) throw new assert.AssertionError({ message: `${method} ${diagnostic.id} reads the ${what} '${name}', which it does not declare` });
+    if (!list.includes(name) && !list.includes(name.split('.')[0])) throw new assert.AssertionError({ message: `${method} ${diagnostic.id} reads the ${what} '${name}', which it does not declare` });
   };
   return {
     asked,
@@ -73,7 +79,7 @@ function readsOf(method, diagnostic, elements, { inputs = {}, names = null, made
       read: async role => {
         declared(elementRoles, 'element', role);
         asked.push(role);
-        return elements[role] ?? null;
+        return elements[role] ?? elements[role.split('.')[0]] ?? null;
       },
       readInput: async role => {
         declared(diagnostic.reads.inputs, 'input', role);
@@ -114,7 +120,8 @@ const GENES = 12;
  * missing; a record as its method's kernel writes one.
  */
 function madeUpElement(method, role, params, random) {
-  const output = method.superset.find(each => each.role === role);
+  // An output, or a family over a list, each of whose instances is made up alike.
+  const output = method.superset.find(each => each.role === role) ?? method.outputs.find(each => each.role === role);
   const { slot } = STRUCTURES[output.structure];
   const length = slot === 'obs' ? CELLS : GENES;
   switch (output.structure) {
@@ -133,9 +140,41 @@ function madeUpElement(method, role, params, random) {
     }
     case 'uns.decomposition':
       return { value: { params: {}, variance: { $array: Float32Array.of(4, 2, 1), shape: [3] }, variance_ratio: { $array: Float32Array.of(0.5, 0.25, 0.125), shape: [3] } } };
+    case 'varm.table':
+      // A gene's row of a frame: gene trends, a bin a column.
+      return { frame: { values: Float32Array.from({ length: GENES * 4 }, () => random()), shape: [GENES, 4], columns: ['0', '0.33', '0.67', '1'] } };
+    case 'uns.eigenvalues':
+      // As the store hands back the array the kernel writes.
+      return { value: { $array: Float64Array.of(1, 0.9, 0.5, 0.4, NaN), shape: [5] } };
+    case 'obsm.table':
+      // Palantir's fates: a row a cell, a column a fate, each row's fates summing to 1 (a cell of none: NaN).
+      return { frame: { values: Float32Array.from({ length: CELLS * 3 }, (_, at) => (Math.floor(at / 3) % 11 === 5 ? NaN : [0.6, 0.3, 0.1][at % 3])), shape: [CELLS, 3], columns: ['Alpha', 'Beta', 'Beta_2'] } };
+    case 'uns.abstraction':
+      return { value: abstraction(['s0', 's1', 's2'], [[0, 1, 0.5], [1, 2, 0.25]], [[0, 1, 0.5], [1, 2, 0.25]]), labeling: { key: 'sample', categories: ['s0', 's1', 's2'] } };
+    case 'uns.sizes':
+      return { value: { $array: Int32Array.of(10, 20, 10), shape: [3] }, labeling: { key: 'sample', categories: ['s0', 's1', 's2'] } };
     default:
       throw new TypeError(`A diagnostic reads an element of structure ${output.structure}, which this test makes nothing of: add it here.`);
   }
+}
+
+/**
+ * A graph of groups as PAGA writes it (`uns['paga']`): its connectivities a
+ * symmetric sparse matrix with no diagonal, its tree each edge once in the
+ * row of its smaller group. `pairs` and `tree` are `[a, b, value]`, a < b.
+ */
+function abstraction(groups, pairs, tree) {
+  const csr = (entries, both) => {
+    const rows = groups.map(() => []);
+    for (const [a, b, value] of entries) {
+      rows[a].push([b, value]);
+      if (both) rows[b].push([a, value]);
+    }
+    for (const row of rows) row.sort((x, y) => x[0] - y[0]);
+    const indptr = Int32Array.from([0, ...rows.map((_, at) => rows.slice(0, at + 1).reduce((sum, row) => sum + row.length, 0))]);
+    return { $sparse: { format: 'csr', shape: [groups.length, groups.length], indptr, indices: Int32Array.from(rows.flat().map(entry => entry[0])), data: Float64Array.from(rows.flat().map(entry => entry[1])) } };
+  };
+  return { connectivities: csr(pairs, true), connectivities_tree: csr(tree, false), groups: 'sample', pos: { $array: new Float64Array(groups.length * 2), shape: [groups.length, 2] } };
 }
 
 /** The inputs a diagnostic reads, made up from each one's kind. */
@@ -143,7 +182,8 @@ function madeUpInputs(method, diagnostic, random) {
   const inputs = {};
   for (const role of diagnostic.reads.inputs) {
     const kind = method.inputs.find(input => input.role === role).kind;
-    if (kind === 'labeling') inputs[role] = { codes: Int32Array.from({ length: CELLS }, (_, at) => (at % 5) - 1), categories: ['s0', 's1', 's2'] };
+    // A root's field is read as a labeling is: the codes and categories of the field it names.
+    if (kind === 'labeling' || kind === 'cell') inputs[role] = { codes: Int32Array.from({ length: CELLS }, (_, at) => (at % 5) - 1), categories: ['s0', 's1', 's2'] };
     else if (kind === 'result') inputs[role] = Object.fromEntries(Object.values(THRESHOLD_ROLES).map(of => [of, Float32Array.from({ length: CELLS }, () => random() * 10)]));
     else throw new TypeError(`A diagnostic reads an input of kind ${kind}, which this test makes nothing of: add it here.`);
   }
@@ -152,7 +192,8 @@ function madeUpInputs(method, diagnostic, random) {
 
 /** The recipes a diagnostic is drawn for: each method's grid, and for gene selection each flavour, batched or not, by a number or by cut-offs. */
 function recipesOf(method) {
-  if (method.id !== 'highly-variable-genes') return parameterGrid(method);
+  // A list an output is written for each value of is the recipe's (a fates frame's lineages): two values of it here.
+  if (method.id !== 'highly-variable-genes') return parameterGrid(method).map(asked => ({ ...asked, ...listsOf(method) }));
   return HVG_FLAVOR_IDS.flatMap(flavor => [null, 'batch'].flatMap(batch => [5, ...(HVG_FLAVORS[flavor].cutoffs ? [null] : [])].map(nTop => ({
     ...method.options.defaults(), flavor, batch_key: batch, n_top_genes: nTop,
   }))));
@@ -169,7 +210,8 @@ test('every diagnostic of every recipe and flavour reads only what it declares a
   const drawn = new Set();
   for (const method of METHODS) {
     for (const params of recipesOf(method)) {
-      const written = new Set(outputsOf(method, params).map(output => output.role));
+      // Each output written, and each family over a list by its role: a diagnostic reads one whole.
+      const written = new Set(outputsOf(method, params).flatMap(output => [output.role, output.family]));
       for (const diagnostic of diagnosticsOf(method, params)) {
         const random = drawer(drawn.size + 7);
         // What the recipe writes of what the diagnostic declares (with the genes it ranks, `ranked`); a role it does not write reads as null.
@@ -439,6 +481,239 @@ test('PCA: the variance table is its record\'s variance ratio, the elbow and the
   // With no elbow in its summary (a file's own uns['pca']), none is marked.
   const stored = await diagnosticOf(resultOf('pca', { n_comps: 4 }, { id: 'pca-1' }), diagnostic, readsOf('pca', diagnostic, { record }).reads);
   assert.deepEqual(stored.plot.options.markers, []);
+});
+
+/** numpy's quantile (linear) of the finite values, by sorting: the reference the worker's order statistics must equal. */
+function quantile(values, p) {
+  const sorted = [...values].filter(Number.isFinite).sort((a, b) => a - b);
+  if (sorted.length === 0) return null;
+  const h = (sorted.length - 1) * p;
+  const i = Math.floor(h);
+  return i + 1 >= sorted.length ? sorted[i] : sorted[i] + (h - i) * (sorted[i + 1] - sorted[i]);
+}
+
+test('diffusion map: one bar an eigenvalue, the largest gap marked and the connected parts\' stationary ones said, the table its record\'s', async () => {
+  const DIFFMAP = methodOf('diffmap');
+  const evals = Float64Array.of(1, 1, 0.96, 0.9, 0.5, 0.45, NaN);
+  const result = resultOf('diffmap', { n_comps: 7 }, { summary: { segments: 2, gap: 4 } });
+  const [diagnostic] = diagnosticsOf(DIFFMAP, result.recipe.params);
+  assert.equal(diagnostic.id, 'eigenvalues');
+  const record = { value: { $array: evals, shape: [7] } };
+  const drawn = await diagnosticOf(result, diagnostic, readsOf('diffmap', diagnostic, { evals: record }).reads);
+  assert.deepEqual(drawn.table.columns, ['component', 'eigenvalue', 'gap_after']);
+  assert.deepEqual(drawn.table.rows.map(row => row[1]), [1, 1, 0.96, 0.9, 0.5, 0.45, null], 'its record\'s, a component the graph holds none of blank');
+  assert.deepEqual(drawn.table.rows.map(row => row[2]), [0, 1 - 0.96, 0.96 - 0.9, 0.9 - 0.5, 0.5 - 0.45, null, null]);
+  assert.deepEqual(drawn.plot.pageData[0].categories, ['DC0', 'DC1', 'DC2', 'DC3', 'DC4', 'DC5', 'DC6']);
+  assert.deepEqual(drawn.plot.options.markers, [{ category: 'DC3', label: 'largest gap' }]);
+  assert.deepEqual(drawn.notes, ['DC0 to DC1 are the stationary components of the graph\'s 2 connected parts.']);
+  // One connected part: its one stationary component needs no word.
+  const one = await diagnosticOf(resultOf('diffmap', { n_comps: 7 }, { summary: { segments: 1, gap: 3 } }), diagnostic, readsOf('diffmap', diagnostic, { evals: record }).reads);
+  assert.deepEqual([one.plot.options.markers, one.notes], [[{ category: 'DC2', label: 'largest gap' }], []]);
+});
+
+test('DPT: the pseudotime by the root\'s field, the root\'s group first and outlined, the others by their median; the table its quartiles and the cells not reached', async () => {
+  const DPT_METHOD = methodOf('dpt');
+  const categories = ['Ductal', 'Alpha', 'Beta', 'Gone'];
+  const random = drawer(11);
+  // 300 cells: Ductal early, Beta late, Alpha between; a few cells unreached and a few in no category.
+  const codes = Int32Array.from({ length: 300 }, (_, cell) => (cell % 29 === 5 ? -1 : cell % 3));
+  const pseudotime = Float32Array.from(codes, (code, cell) => (cell % 17 === 2 ? NaN : [0.1, 0.5, 0.9][Math.max(code, 0)] + random() * 0.2));
+  const root = { field: 'clusters', category: 'Ductal', cell: null };
+  const result = resultOf('dpt', { root }, { summary: { cells: 300, root_cell: 3, reached: 280, unreached: 20 } });
+  const [diagnostic] = diagnosticsOf(DPT_METHOD, result.recipe.params);
+  assert.equal(diagnostic.id, 'by-group');
+  const read = readsOf('dpt', diagnostic, { pseudotime: columnRead(pseudotime) }, { inputs: { root: { codes, categories } } });
+  const drawn = await diagnosticOf(result, diagnostic, read.reads);
+  assert.deepEqual(read.asked.sort(), ['input:root', 'pseudotime']);
+  assert.deepEqual(drawn.table.columns, ['group', 'cells', 'mean', 'median', 'q25', 'q75', 'unreached']);
+  // The root's group first, then by median; a category with no cell is no row; the cells in none last.
+  assert.deepEqual(drawn.table.rows.map(row => row[0]), ['Ductal', 'Alpha', 'Beta', '(no group)']);
+  for (const row of drawn.table.rows) {
+    const slot = row[0] === '(no group)' ? -1 : categories.indexOf(row[0]);
+    const cells = [...codes.keys()].filter(cell => codes[cell] === slot);
+    const values = cells.map(cell => pseudotime[cell]);
+    const finite = values.filter(Number.isFinite);
+    assert.equal(row[1], cells.length, `${row[0]}: its cells`);
+    assert.ok(Math.abs(row[2] - finite.reduce((sum, value) => sum + value, 0) / finite.length) < 1e-12, `${row[0]}: its mean`);
+    assert.deepEqual(row.slice(3, 6), [0.5, 0.25, 0.75].map(p => quantile(values, p)), `${row[0]}: its quartiles, numpy's`);
+    assert.equal(row[6], values.length - finite.length, `${row[0]}: its cells not reached`);
+  }
+  // The plot: a box a group with a value, as the table orders them, the root's outlined.
+  assert.equal(drawn.plot.plotType, 'boxplot');
+  assert.deepEqual(drawn.plot.pageData.map(page => page.pageName), ['Ductal', 'Alpha', 'Beta', '(no group)']);
+  assert.deepEqual(drawn.plot.options.emphasis, ['Ductal']);
+  assert.ok(drawn.plot.pageData.every(page => page.values.every(Number.isFinite)), 'a box holds the values reached');
+  // A root picked in a group no longer in the field: none outlined, every group by its median.
+  const elsewhere = resultOf('dpt', { root: { field: 'clusters', category: 'Renamed', cell: 4 } });
+  const moved = await diagnosticOf(elsewhere, diagnostic, readsOf('dpt', diagnostic, { pseudotime: columnRead(pseudotime) }, { inputs: { root: { codes, categories } } }).reads);
+  assert.deepEqual(moved.plot.options.emphasis, []);
+  assert.deepEqual(moved.table.rows.map(row => row[0]), ['Ductal', 'Alpha', 'Beta', '(no group)']);
+  // The root's field gone from the dataset: every cell together, said so.
+  const gone = await diagnosticOf(result, diagnostic, readsOf('dpt', diagnostic, { pseudotime: columnRead(pseudotime) }, { inputs: { root: { gone: true } } }).reads);
+  assert.deepEqual(gone.table.rows.map(row => [row[0], row[1]]), [['every cell', 300]]);
+  assert.match(gone.notes.join(' '), /clusters is no longer in the dataset/);
+});
+
+test('PAGA: the connectivities of its record by the groups it ran on, the tree dotted, the groups by a walk of the tree from the largest', async () => {
+  const PAGA = methodOf('paga');
+  const counted = exampleCounted(makeStream(5), { n: 400, groups: 6, neighbors: 7, ungrouped: 9, spare: 2 });
+  const categories = ['g0', 'g1', 'g2', 'g3', 'g4', 'g5', 'none'];
+  const params = { ...PAGA.options.defaults(), groups: 'clusters' };
+  const shape = { cells: counted.codes.length, entriesMost: counted.indices.length, labeling: { key: 'clusters', categories: categories.length }, distances: true };
+  const resolved = PAGA.kernel.resolve(params, shape);
+  const [made] = computeInline([{
+    method: PAGA, params, resolved, shape, keys: keysAt(PAGA, { params: { ...params, ...resolved.params } }).written,
+    inputs: { groups: { key: 'clusters', columns: null }, graph: { key: 'distances', columns: null } },
+    arrays: { groups: { codes: counted.codes }, graph: { indptr: counted.indptr, indices: counted.indices, data: counted.data } },
+    answers: { groups: { codes: { categories } } },
+  }]);
+  const keys = keysAt(PAGA, { params: { ...params, ...resolved.params } }).written;
+  const record = made.elements.find(element => element.key === keys.paga);
+  const sizesElement = made.elements.find(element => element.key === keys.sizes);
+  const result = resultOf('paga', resolved.params, { summary: made.summary, keys });
+  const [diagnostic] = diagnosticsOf(PAGA, result.recipe.params);
+  const drawn = await diagnosticOf(result, diagnostic, readsOf('paga', diagnostic, { paga: record, sizes: sizesElement }).reads);
+
+  // The table: every pair joined at all, by falling connectivity, its number the record's.
+  const { connectivities, connectivities_tree: tree } = record.value;
+  const pairs = [];
+  const { indptr, indices, data } = connectivities.$sparse;
+  for (let row = 0; row < categories.length; row++) for (let at = indptr[row]; at < indptr[row + 1]; at++) if (row < indices[at]) pairs.push([row, indices[at], data[at]]);
+  const treeEdges = new Set();
+  for (let row = 0; row < categories.length; row++) for (let at = tree.$sparse.indptr[row]; at < tree.$sparse.indptr[row + 1]; at++) treeEdges.add(`${row}-${tree.$sparse.indices[at]}`);
+  assert.deepEqual(drawn.table.columns, ['group_a', 'group_b', 'connectivity', 'tree']);
+  assert.equal(drawn.table.rows.length, pairs.length);
+  assert.deepEqual(new Set(drawn.table.rows.map(row => `${row[0]}-${row[1]}:${row[2]}:${row[3]}`)),
+    new Set(pairs.map(([a, b, value]) => `${categories[a]}-${categories[b]}:${value}:${treeEdges.has(`${a}-${b}`)}`)));
+  assert.ok(drawn.table.rows.every((row, at) => at === 0 || drawn.table.rows[at - 1][2] >= row[2]), 'by falling connectivity');
+  assert.equal(drawn.table.rows.filter(row => row[3] === 'true').length, treeEdges.size);
+
+  // The plot: a group of no cell is not drawn (said); the first is the largest group, each next one joined to one before by the tree.
+  const sizes = [...sizesElement.value.$array];
+  const { matrix } = drawn.plot.pageData;
+  const order = matrix.genes.map(name => categories.indexOf(name));
+  assert.deepEqual(matrix.groupNames, matrix.genes);
+  assert.ok(!order.includes(6), 'the category of no cell is not drawn');
+  assert.match(drawn.notes.join(' '), /1 group with no cell is not drawn/);
+  assert.equal(sizes[order[0]], Math.max(...sizes));
+  const joined = (a, b) => treeEdges.has(`${Math.min(a, b)}-${Math.max(a, b)}`);
+  assert.ok(order.slice(1).every((group, at) => order.slice(0, at + 1).some(before => joined(before, group))), 'a walk of the tree');
+  // Each place is the record's connectivity of its two groups; the tree's edges are dotted both ways.
+  const n = order.length;
+  const strength = (a, b) => pairs.find(pair => pair[0] === Math.min(a, b) && pair[1] === Math.max(a, b))?.[2] ?? 0;
+  for (let x = 0; x < n; x++) for (let y = 0; y < n; y++) {
+    if (x === y) assert.ok(Number.isNaN(matrix.values[x * n + y]));
+    else assert.equal(matrix.values[x * n + y], Math.fround(strength(order[x], order[y])));
+  }
+  assert.equal(drawn.plot.options.marks.length, treeEdges.size * 2);
+  assert.ok(drawn.plot.options.marks.every(mark => joined(order[mark.row], order[mark.column])));
+});
+
+/**
+ * The declarations of a method with fates (Palantir's) and of gene trends,
+ * as their methods declare them: the builders are
+ * drawn here before those methods are in the registry.
+ */
+const FATES_METHOD = Object.freeze({
+  id: 'palantir',
+  superset: [{ role: 'pseudotime', structure: 'obs.numbers' }, { role: 'entropy', structure: 'obs.numbers' }, { role: 'fates', structure: 'obsm.table' }],
+  outputs: [],
+  inputs: [{ role: 'root', kind: 'cell', option: 'root' }],
+});
+const declaredAs = (id, reads) => ({ id, title: id, plot: '', when: null, axes: null, reads: { summary: [], elements: [], inputs: [], ranked: false, dependants: false, ...reads } });
+
+test('a pseudotime with fates: by group with its entropy chosen above the plot; the mean fate of each group, by mean pseudotime', async () => {
+  const codes = Int32Array.from({ length: 60 }, (_, cell) => cell % 3);
+  const pseudotime = Float32Array.from(codes, (code, cell) => [0.2, 0.8, 0.5][code] + (cell % 5) / 100);
+  const entropy = Float32Array.from(codes, code => [1, 0.1, 0.5][code]);
+  const states = ['Alpha', 'Beta'];
+  const probabilities = Float32Array.from({ length: 120 }, (_, at) => (at % 2 === 0 ? [0.5, 0.9, 0.2][codes[at >> 1]] : [0.5, 0.1, 0.8][codes[at >> 1]]));
+  const result = { id: 'p-1', method: 'palantir', summary: null, recipe: { params: { root: { field: 'clusters', category: 'Ductal', cell: null } }, keys: { pseudotime: 'palantir_pseudotime', entropy: 'palantir_entropy', fates: 'palantir_fate_probabilities' }, inputs: [] } };
+  const elements = { pseudotime: columnRead(pseudotime), entropy: columnRead(entropy), fates: { frame: { values: probabilities, shape: [60, 2], columns: states } } };
+  const inputs = { root: { codes, categories: ['Ductal', 'Alpha', 'Beta'] } };
+  const readsFor = (diagnostic, choice = {}) => ({ made: true, method: FATES_METHOD, choice, signal: null, read: async role => elements[role], readInput: async role => inputs[role] });
+
+  const byGroup = declaredAs('by-group', { elements: ['pseudotime', 'entropy'], inputs: ['root'] });
+  const pseudotimes = await diagnosticOf(result, byGroup, readsFor(byGroup));
+  assert.deepEqual(pseudotimes.table.columns, ['group', 'cells', 'mean', 'median', 'q25', 'q75', 'unreached', 'palantir_entropy_mean']);
+  assert.deepEqual(pseudotimes.table.rows.map(row => [row[0], row[7]]), [['Ductal', 1], ['Beta', 0.5], ['Alpha', Math.fround(0.1)]]);
+  assert.deepEqual(pseudotimes.picks, [{ key: 'values', label: 'Values', options: [{ value: 'palantir_pseudotime', label: 'palantir_pseudotime' }, { value: 'palantir_entropy', label: 'palantir_entropy' }], value: 'palantir_pseudotime' }]);
+  const entropies = await diagnosticOf(result, byGroup, readsFor(byGroup, { values: 'palantir_entropy' }));
+  assert.equal(entropies.plot.valueLabel, 'palantir_entropy');
+  assert.deepEqual([...entropies.plot.pageData[0].values], new Array(20).fill(1));
+  assert.deepEqual(entropies.table, pseudotimes.table, 'the table is the pseudotime\'s whatever is drawn');
+
+  const fates = declaredAs('fates', { elements: ['fates', 'pseudotime'], inputs: ['root'] });
+  const drawn = await diagnosticOf(result, fates, readsFor(fates));
+  assert.deepEqual(drawn.table.columns, ['group', 'cells', 'fate_Alpha', 'fate_Beta']);
+  assert.deepEqual(drawn.table.rows.map(row => row[0]), ['Ductal', 'Beta', 'Alpha'], 'by mean pseudotime');
+  assert.deepEqual(drawn.table.rows.map(row => row.slice(2)), [[0.5, 0.5], [0.2, 0.8], [0.9, 0.1]].map(pair => pair.map(Math.fround)));
+  const { matrix } = drawn.plot.pageData;
+  assert.deepEqual([matrix.genes, matrix.groupNames, matrix.nRows, matrix.nCols], [states, ['Ductal', 'Beta', 'Alpha'], 2, 3]);
+  assert.deepEqual([...matrix.values], [0.5, 0.2, 0.9, 0.5, 0.8, 0.1].map(Math.fround), 'a fate a row of the matrix, a group a column');
+  // No fate found (fewer than two terminal states): an empty frame says so.
+  const none = await diagnosticOf(result, fates, { ...readsFor(fates), read: async role => (role === 'fates' ? { frame: { values: new Float32Array(0), shape: [60, 0], columns: [] } } : elements[role]) });
+  assert.equal(none.plot.pageData.matrix, null);
+  assert.deepEqual(none.table.columns, ['group', 'cells']);
+});
+
+const TRENDS_METHOD = Object.freeze({
+  id: 'gene-trends',
+  superset: [],
+  outputs: ['trends', 'strength', 'peak'].map(role => ({ role, slot: role === 'trends' ? 'varm' : 'var', structure: role === 'trends' ? 'varm.table' : 'var.numbers', final: true, when: null, each: { list: 'lineages' } })),
+  inputs: [],
+});
+
+test('gene trends: every gene of the chosen lineage, the strongest first or by its peak, each scaled to its range, in a heatmap that scrolls them; the table every gene by strength', async () => {
+  const genes = 60;
+  const bins = 4;
+  const names = Array.from({ length: genes }, (_, gene) => `G${gene}`);
+  const lineageOf = shift => ({
+    trends: { frame: { values: Float32Array.from({ length: genes * bins }, (_, at) => Math.sin(at + shift)), shape: [genes, bins], columns: ['0.0', '0.33', '0.67', '1.0'] } },
+    strength: columnRead(Float32Array.from({ length: genes }, (_, gene) => (gene === 7 ? NaN : (gene * 37 + shift) % 61))),
+    peak: columnRead(Float32Array.from({ length: genes }, (_, gene) => (gene === 11 ? NaN : ((gene * 13 + shift) % 10) / 10))),
+  });
+  const lineages = [lineageOf(0), lineageOf(5)];
+  const result = { id: 't-1', method: 'gene-trends', summary: null, recipe: { params: { lineages: ['Alpha', 'Beta'] }, keys: {}, inputs: [] } };
+  const asked = [];
+  const reads = choice => ({
+    made: true, method: TRENDS_METHOD, choice, signal: null,
+    read: async role => { asked.push(role); const [family, at] = role.split('.'); return lineages[Number(at)][family]; },
+    geneNames: async () => names,
+  });
+  const diagnostic = declaredAs('trends', { elements: ['trends', 'strength', 'peak'] });
+  const alpha = await diagnosticOf(result, diagnostic, reads({}));
+  assert.deepEqual(asked.sort(), ['peak.0', 'strength.0', 'trends.0'], 'one lineage read: its instance of each family');
+  assert.deepEqual(alpha.picks.map(pick => [pick.key, pick.options.map(option => option.value), pick.value]), [['lineage', ['Alpha', 'Beta'], 'Alpha'], ['order', ['strength', 'peak'], 'strength']]);
+  assert.deepEqual(alpha.table.page, { key: 'lineage', value: 'Alpha', values: ['Alpha', 'Beta'] }, 'a table a lineage, the pick choosing it');
+  const strength = lineages[0].strength.column.values;
+  const byStrength = [...names.keys()].filter(gene => Number.isFinite(strength[gene])).sort((a, b) => strength[b] - strength[a] || a - b);
+  assert.deepEqual(alpha.table.rows.map(row => row[0]), byStrength.map(gene => names[gene]), 'every gene with a strength, by it');
+  assert.deepEqual(alpha.table.rows[0], [names[byStrength[0]], 'Alpha', strength[byStrength[0]], lineages[0].peak.column.values[byStrength[0]], 1]);
+  // Every gene with a trend is drawn, the strongest first: the trends as read (a gene a row, a bin a column), not a copy.
+  const { matrix } = alpha.plot.pageData;
+  assert.equal(matrix.values, lineages[0].trends.frame.values, 'the trends as read');
+  assert.deepEqual([matrix.nRows, matrix.nCols, matrix.genes, matrix.groupNames], [genes, bins, names, ['0.0', '0.33', '0.67', '1.0']]);
+  assert.deepEqual([...matrix.order], byStrength, 'every gene with a strength, the strongest first');
+  assert.equal(alpha.plot.pageData.rowOrderLabel, 'by strength');
+  assert.deepEqual([alpha.plot.options.scale, alpha.plot.options.scrollRows], ['row-range', true]);
+  assert.deepEqual(alpha.notes, [], 'nothing left undrawn to say');
+  // By peak: the pseudotime of each gene's peak, a gene with none last, ties by strength.
+  const byPeak = await diagnosticOf(result, diagnostic, reads({ order: 'peak' }));
+  const peak = lineages[0].peak.column.values;
+  const rank = gene => byStrength.indexOf(gene);
+  assert.deepEqual([...byPeak.plot.pageData.matrix.order], [...byStrength].sort((a, b) => (Number.isNaN(peak[a]) - Number.isNaN(peak[b])) || (Number.isNaN(peak[a]) ? 0 : peak[a] - peak[b]) || rank(a) - rank(b)));
+  assert.equal(byPeak.plot.pageData.matrix.order.at(-1), 11, 'the gene with no peak last');
+  assert.equal(byPeak.plot.pageData.rowOrderLabel, 'by peak');
+  assert.deepEqual(byPeak.table, alpha.table, 'the table is by strength whatever is drawn');
+  asked.length = 0;
+  const beta = await diagnosticOf(result, diagnostic, reads({ lineage: 'Beta' }));
+  assert.deepEqual(asked.sort(), ['peak.1', 'strength.1', 'trends.1']);
+  assert.equal(beta.table.rows[0][1], 'Beta');
+  assert.equal(beta.table.page.value, 'Beta');
+  assert.equal(beta.plot.pageData.matrix.values, lineages[1].trends.frame.values);
+  // A family it does not declare is not read.
+  await assert.rejects(diagnosticOf(result, declaredAs('trends', { elements: ['trends', 'strength'] }), reads({})), /reads two families of structure 'var.numbers'/);
 });
 
 test('a table\'s CSV is the app\'s one CSV rule: a header, a line a row, each cell as every CSV the app writes says it', () => {

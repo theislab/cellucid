@@ -9,10 +9,36 @@
 import { PLAIN_QUOTE } from '../../actions/targets/names.js';
 import { countNoun, formatCountOf } from '../../../utils/format-units.js';
 import { QC_FLAGS_KERNEL, flagsMitochondria, metricsRead } from '../kernels/qc-flags.js';
-import { cellsCode, cellsWords, defineMethod, pythonLiteral } from './define-method.js';
+import { cellsWords, defineMethod, pythonLiteral } from './define-method.js';
+import { cellsCode, firstCode } from './lines.js';
 
 /** Best Practices' rule, said as the paper's code says it. */
 const REFERENCE = Object.freeze({ paper: '10.1038/s41576-023-00586-w', words: 'Single-cell best practices, quality control', call: 'is_outlier' });
+
+/** scanpy's keys of the metrics a run reads, by the role of a QC metrics result. */
+const METRIC_KEYS = Object.freeze({
+  total_counts: 'total_counts', log1p_total_counts: 'log1p_total_counts', log1p_n_genes_by_counts: 'log1p_n_genes_by_counts',
+  'pct_counts_in_top.20': 'pct_counts_in_top_20_genes', 'total_counts_qc.mt': 'total_counts_mt', 'pct_counts_qc.mt': 'pct_counts_mt',
+});
+
+/**
+ * Best Practices' rule as a function of one metric: outside a number of
+ * median absolute deviations of the median, of every cell or of the groups
+ * of a field each on its own. A metric with no deviation flags no cell.
+ *
+ * @param {string} data
+ * @param {string|null} groups - The obs key of the groups, or null
+ */
+function outlierCode(data, groups) {
+  const by = groups === null ? '' : `.groupby(${data}.obs[${pythonLiteral(groups)}], observed=True)`;
+  const median = groups === null ? '.median()' : `${by}.transform("median")`;
+  return [
+    'def is_outlier(x, nmads, below=True):',
+    `    middle = x${median}`,
+    `    spread = (x - middle).abs()${median}`,
+    '    return (spread > 0) & ((x > middle + nmads * spread) | (below & (x < middle - nmads * spread)))',
+  ];
+}
 
 export const QC_FLAGS_METHOD = defineMethod({
   id: 'qc-flags',
@@ -91,14 +117,23 @@ export const QC_FLAGS_METHOD = defineMethod({
       : '';
     return `Flagged QC outliers${cellsWords(params.cells, quote)}${made}`;
   },
-  code: params => {
-    const cells = cellsCode(params.cells);
-    const per = params.per_sample ? `  # per ${params.groupby === null || params.groupby === undefined ? 'sample' : pythonLiteral(params.groupby)}, each group on its own` : '';
+  code: (params, read = {}) => {
+    const { before, data } = cellsCode(params.cells);
+    const keys = { ...METRIC_KEYS, ...read.metrics?.keys };
+    const metric = role => `${data}.obs[${pythonLiteral(keys[role])}]`;
+    const groups = params.per_sample ? read.groups?.key ?? params.groupby ?? 'sample' : null;
     const lines = [
-      `${cells}.obs["outlier"] = (is_outlier(${cells}, "log1p_total_counts", ${params.nmads}) | is_outlier(${cells}, "log1p_n_genes_by_counts", ${params.nmads}) | is_outlier(${cells}, "pct_counts_in_top_20_genes", ${params.nmads}))${per}`,
+      ...firstCode('sc.pp.calculate_qc_metrics', `obs[${pythonLiteral(keys.log1p_total_counts)}]`, read.metrics),
+      ...before,
+      ...(groups === null ? [] : [`# per ${pythonLiteral(groups)}, each group on its own`]),
+      ...outlierCode(data, groups),
+      `${data}.obs["outlier"] = ${['log1p_total_counts', 'log1p_n_genes_by_counts', 'pct_counts_in_top.20'].map(role => `is_outlier(${metric(role)}, ${params.nmads})`).join(' | ')}`,
     ];
     if (flagsMitochondria(params)) {
-      lines.push(`${cells}.obs["mt_outlier"] = is_outlier(${cells}, "logit_mt_fraction", ${params.mt_nmads}, side="upper") & (${cells}.obs["pct_counts_mt"] > ${params.mt_percent})`);
+      lines.push(
+        `fraction = (${metric('total_counts_qc.mt')} + 1) / (${metric('total_counts')} + 2)`,
+        `${data}.obs["mt_outlier"] = is_outlier(np.log(fraction) - np.log1p(-fraction), ${params.mt_nmads}, below=False) & (${metric('pct_counts_qc.mt')} > ${params.mt_percent})`,
+      );
     }
     return lines.join('\n');
   },

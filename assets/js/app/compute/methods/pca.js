@@ -9,7 +9,8 @@
 import { PLAIN_QUOTE } from '../../actions/targets/names.js';
 import { formatCountOf, formatPercent } from '../../../utils/format-units.js';
 import { PCA_KERNEL } from '../kernels/pca.js';
-import { cellsCode, cellsWords, defineMethod, layerArgument, normalizedWords, pythonLiteral, targetSumArgument } from './define-method.js';
+import { cellsWords, defineMethod, normalizedWords, pythonLiteral, targetSumArgument } from './define-method.js';
+import { firstCode, matrixCode } from './lines.js';
 import { MATRIX_OPTION, SEED_OPTION, ruledOutWithoutCounts } from './shared.js';
 
 /** The name of a result when none is given, and the keys scanpy writes under it. */
@@ -141,29 +142,30 @@ export const PCA = defineMethod({
       : '';
     return `Computed PCA${VALUES_SAID[params.values]?.(params) ?? ''}${cellsWords(params.cells, quote)}${made}`;
   },
-  code: params => {
-    const cells = cellsCode(params.cells);
-    const layer = layerArgument(params.matrix);
-    const args = [cells, `n_comps=${params.n_comps}`];
-    const mask = `mask_var=${params.use_mask ? pythonLiteral(params.mask_var ?? 'highly_variable') : 'None'}`;
+  code: (params, read = {}) => {
+    const { before, data, layer, layerName } = matrixCode(params, read);
+    const args = [data, `n_comps=${params.n_comps}`];
+    // The genes the run read; none marked is every gene.
+    const genes = params.use_mask ? (read.mask === undefined ? params.mask_var ?? 'highly_variable' : read.mask.key) : null;
+    const mask = `mask_var=${pythonLiteral(genes)}`;
+    const lines = [...(genes === null ? [] : firstCode('sc.pp.highly_variable_genes', `var[${pythonLiteral(genes)}]`, read.mask)), ...before];
     if (pearson(params)) {
       // scanpy's Pearson recipe reads X and writes X_pca; what it hands on to pp.pca is kwargs_pca.
       args.push(`theta=${params.theta}`);
       if (params.clip !== null && params.clip !== undefined) args.push(`clip=${params.clip}`);
       args.push(mask, `random_state=${params.random_state}`);
       if (params.zero_center === false) args.push('kwargs_pca={"zero_center": False}');
-      const call = `sc.experimental.pp.normalize_pearson_residuals_pca(${args.join(', ')})`;
-      // It takes no layer: a layer read is said where its call reads X.
-      return layer.length === 0 ? call : [`# scanpy's Pearson recipe reads X: run it with X set to the ${params.matrix.slice('layer:'.length)} layer`, call].join('\n');
+      // It takes no layer: a layer read is put where its call reads it.
+      if (layerName !== null) lines.push(`${data}.X = ${data}.layers[${pythonLiteral(layerName)}].copy()`);
+      return [...lines, `sc.experimental.pp.normalize_pearson_residuals_pca(${args.join(', ')})`].join('\n');
     }
     args.push(mask);
     if (params.zero_center === false) args.push('zero_center=False');
     args.push(...layer, `random_state=${params.random_state}`);
     if (params.key_added !== null && params.key_added !== undefined) args.push(`key_added=${pythonLiteral(params.key_added)}`);
-    const lines = [];
     // A recipe names the values it resolved (never Automatic): log-normalised counts are normalised first, of the matrix read.
-    if (params.values === 'log1p') lines.push(`sc.pp.normalize_total(${[cells, ...targetSumArgument(params.target_sum), ...layer].join(', ')})`, `sc.pp.log1p(${[cells, ...layer].join(', ')})`);
-    if (params.scale === true) lines.push(`sc.pp.scale(${[cells, ...layer].join(', ')})`);
+    if (params.values === 'log1p') lines.push(`sc.pp.normalize_total(${[data, ...targetSumArgument(params.target_sum), ...layer].join(', ')})`, `sc.pp.log1p(${[data, ...layer].join(', ')})`);
+    if (params.scale === true) lines.push(`sc.pp.scale(${[data, ...layer].join(', ')})`);
     lines.push(`sc.pp.pca(${args.join(', ')})`);
     return lines.join('\n');
   },

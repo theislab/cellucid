@@ -8,13 +8,13 @@
  * | SingleCellExperiment | AnnData |
  * | --- | --- |
  * | `colnames` / `colData` | `obs` index / `obs` columns (`Rle` columns expanded) |
- * | `int_colData$reducedDims` | `obsm`: scater's `PCA`, `UMAP`, `TSNE` as `X_pca`, `X_umap`, `X_tsne`; any other `<name>` as `X_<name>` |
+ * | `int_colData$reducedDims` | `obsm`: scater's `PCA`, `UMAP`, `TSNE`, `DiffusionMap` as `X_pca`, `X_umap`, `X_tsne`, `X_diffmap`; one an apply wrote under its key; any other `<name>` as `X_<name>`; a frame when its colnames are a table's |
  * | `int_colData$sizeFactor` (or `colData$sizeFactor`) | `obs['size_factor']` |
  * | `assays`: `logcounts`, else `counts`, else the first | `X`; the others `layers` |
  * | row names, `rowData` (`rowRanges` mcols for ranged objects) | `var` |
  * | `int_colData$altExps` | modalities (the main experiment first) |
  * | `int_colData$colPairs` | `obsp` |
- * | `metadata$cellucid` | `uns['cellucid']` |
+ * | `metadata$cellucid` | `uns['cellucid']` (cellucid-r's records of applies and computed results as JSON text, `annDataCellucidRecord`) |
  *
  * Assays backed by files outside the `.rds` (HDF5Array, DelayedArray) are
  * refused with the R line that brings them in.
@@ -23,7 +23,18 @@
  * cellucid-r reads both ways as the shared `reduced-dim-names.json`: its
  * `cellucid_prepare(data = )` and `cellucid_view()` read an object's
  * reducedDims by it, and its session apply writes `X_pca` as `PCA`, so an
- * object written and read again shows the session's keys.
+ * object written and read again shows the session's keys. A key without
+ * `X_` (Palantir's `DM_EigenVectors`) would come back as `X_<name>`: a
+ * reduction the object's record says an apply wrote (`computed`, each
+ * result's keys `obsm/<key>`) is read under that key first
+ * (`recordedReductionKeys`, cellucid-r's `.recorded_reduction_keys`).
+ *
+ * A reducedDim whose colnames are a table's (`Alpha`, `Beta`: a fate table
+ * an apply wrote), not only each column's place (`PC1`…, `UMAP_1`…,
+ * `positionalColumnNames`), is read as an `obsm` data frame of those
+ * columns; the shared file's `positional` cases hold the rule in both
+ * languages. Seurat keeps the names in the reduction's `misc$columns`
+ * (`seurat.js`).
  *
  * @module data/anndata/transcode/sce
  */
@@ -48,21 +59,116 @@ import { allocateTypedArray, copyTypedArray } from '../../../utils/large-arrays.
 
 /**
  * The reducedDim name scater gives each obsm key it names its own way
- * (`runPCA()`, `runUMAP()`, `runTSNE()`); every other reducedDim `<name>`
- * is `X_<name>`, its case kept.
+ * (`runPCA()`, `runUMAP()`, `runTSNE()`, and `plotDiffusionMap()`'s
+ * `dimred`, the name its defunct `runDiffusionMap()` wrote); every other
+ * reducedDim `<name>` is `X_<name>`, its case kept.
  */
-const SCATER_REDUCED_DIMS = Object.freeze({ X_pca: 'PCA', X_tsne: 'TSNE', X_umap: 'UMAP' });
+const SCATER_REDUCED_DIMS = Object.freeze({ X_diffmap: 'DiffusionMap', X_pca: 'PCA', X_tsne: 'TSNE', X_umap: 'UMAP' });
 
 const SCATER_KEYS = new Map(Object.entries(SCATER_REDUCED_DIMS).map(([key, name]) => [name, key]));
 
-/** The obsm key a reducedDim is read as: scanpy's for scater's names, else `X_<name>`. */
-function reducedDimKey(name) {
-  return SCATER_KEYS.get(name) ?? `X_${name}`;
+/**
+ * Column names that say only each column's place, and names that are a
+ * table's: the cases `positionalColumnNames` and cellucid-r's
+ * `.positional_column_names` both run (the shared file holds them).
+ */
+const POSITIONAL_CASES = Object.freeze([
+  { columns: null, positional: true },
+  { columns: ['PC1', 'PC2', 'PC3'], positional: true },
+  { columns: ['UMAP_1', 'UMAP_2'], positional: true },
+  { columns: ['tSNE1', 'tSNE2'], positional: true },
+  { columns: ['DC0', 'DC1', 'DC2'], positional: true },
+  { columns: ['1', '2'], positional: true },
+  { columns: ['V1'], positional: true },
+  { columns: ['Alpha', 'Beta'], positional: false },
+  { columns: ['Beta'], positional: false },
+  { columns: ['PC1', 'PC3'], positional: false },
+  { columns: ['PC2', 'PC3'], positional: false },
+  { columns: ['PC1', 'UMAP2'], positional: false },
+  { columns: ['0.0', '0.5', '1.0'], positional: false },
+]);
+
+/**
+ * Whether a reducedDim's column names say only each column's place: none,
+ * or one text followed by 1..k or 0..k-1 (`PC1`, `UMAP_1`, `tSNE1`, `DC1`,
+ * `V1`). Other names are a table's, and the reducedDim is read as a frame.
+ *
+ * @param {ReadonlyArray<string>|null} names
+ * @returns {boolean}
+ */
+export function positionalColumnNames(names) {
+  if (names === null || names.length === 0) return true;
+  const prefix = String(names[0]).replace(/[0-9]+$/, '');
+  return [1, 0].some(first => names.every((name, at) => name === `${prefix}${at + first}`));
 }
 
-/** `SCATER_REDUCED_DIMS` as the exact bytes of the shared `reduced-dim-names.json`. */
+/** The obsm key a reducedDim is read as: the key an apply wrote it from, scanpy's for scater's names, else `X_<name>`. */
+function reducedDimKey(name, recorded) {
+  return recorded.get(name) ?? SCATER_KEYS.get(name) ?? `X_${name}`;
+}
+
+/**
+ * The obsm key of each reduction an apply wrote, by the name it wrote it
+ * under: the object's record (`uns['cellucid']`, read from `metadata$cellucid`
+ * or Seurat's `misc$cellucid`) lists each computed result's keys as
+ * `obsm/<key>`, a modality's as `<modality>:obsm/<key>`. The dataset's own
+ * and the default modality's are written under the key's reduction name
+ * (scater's for a SingleCellExperiment, the key without `X_` otherwise) and
+ * read back as the key; another modality's is written as `<name>_<modality>`
+ * and read by the prefix rule.
+ *
+ * @param {unknown} cellucid - The record, as `plainValue` reads it
+ * @param {'sce'|'seurat'} kind
+ * @param {string|null} defaultModality
+ * @returns {Map<string, string>} Key by reduction name
+ */
+export function recordedReductionKeys(cellucid, kind, defaultModality) {
+  const out = new Map();
+  const computed = cellucid !== null && typeof cellucid === 'object' ? /** @type {any} */ (cellucid).computed : null;
+  const results = Array.isArray(computed) ? computed : computed !== null && typeof computed === 'object' ? [computed] : [];
+  for (const result of results) {
+    const keys = result?.keys;
+    for (const name of typeof keys === 'string' ? [keys] : Array.isArray(keys) ? keys : []) {
+      const match = typeof name === 'string' ? /^(?:(.*):)?obsm\/(.+)$/.exec(name) : null;
+      if (match === null || (match[1] !== undefined && match[1] !== defaultModality)) continue;
+      const key = match[2];
+      out.set(kind === 'sce' && Object.hasOwn(SCATER_REDUCED_DIMS, key) ? SCATER_REDUCED_DIMS[key] : key.replace(/^X_/, ''), key);
+    }
+  }
+  return out;
+}
+
+/** The records an R package keeps in an object's cellucid record as lists, which an AnnData keeps as JSON text. */
+const JSON_TEXT_RECORDS = Object.freeze(['history_applied', 'computed', 'analyses']);
+
+/**
+ * An R object's cellucid record (`metadata$cellucid`, Seurat's
+ * `misc$cellucid`, as `plainValue` reads it) as `uns['cellucid']` holds it
+ * in an AnnData: the lists cellucid-r's apply keeps there (each applied
+ * history, each computed result and its keys, each analysis written) as the
+ * JSON text of a list, as cellucid-python's apply and the web app's copy
+ * write them (`anndata-cellucid-metadata.js`); a computed result's keys a
+ * list even when R held one. The rest as it is.
+ *
+ * @param {unknown} record
+ * @returns {unknown}
+ */
+export function annDataCellucidRecord(record) {
+  if (record === null || typeof record !== 'object' || Array.isArray(record)) return record;
+  const out = { ...record };
+  for (const key of JSON_TEXT_RECORDS) {
+    if (!Object.hasOwn(out, key) || typeof out[key] === 'string') continue;
+    const entries = Array.isArray(out[key]) ? out[key] : [out[key]];
+    out[key] = JSON.stringify(key !== 'computed' ? entries : entries.map(entry => (
+      entry !== null && typeof entry === 'object' && typeof entry.keys === 'string' ? { ...entry, keys: [entry.keys] } : entry
+    )));
+  }
+  return out;
+}
+
+/** `SCATER_REDUCED_DIMS` and the positional cases as the exact bytes of the shared `reduced-dim-names.json`. */
 export function reducedDimNamesJson() {
-  return `${JSON.stringify({ schema: 1, names: SCATER_REDUCED_DIMS }, null, 2)}\n`;
+  return `${JSON.stringify({ schema: 1, names: SCATER_REDUCED_DIMS, positional: POSITIONAL_CASES }, null, 2)}\n`;
 }
 
 /** Whether a parsed object is a SummarizedExperiment (or a class extending it). */
@@ -213,6 +319,12 @@ export async function sceModel(root, context) {
   if (main.layers.length === 0 && nCells > 0) notes.push('The main experiment has no assay Cellucid reads.');
   const mainName = scalarString(item(attribute(root, 'int_metadata'), 'mainExpName')) ?? 'main';
 
+  const uns = {};
+  const cellucid = item(attribute(root, 'metadata'), 'cellucid');
+  const record = !isNull(cellucid) && cellucid !== null ? await plainValue(cellucid, context) : null;
+  if (record !== null) uns.cellucid = annDataCellucidRecord(record);
+  const recorded = recordedReductionKeys(record, 'sce', mainName);
+
   const obsm = [];
   const reduced = await dataFrameOf(internalItem('reducedDims'), context);
   // Two reducedDims read as one key (scater's `UMAP` beside a `umap`): the
@@ -224,13 +336,14 @@ export async function sceModel(root, context) {
       notes.push(`reducedDims$${name} is not a ${nCells}-row numeric matrix and was not read.`);
       continue;
     }
-    const key = reducedDimKey(name);
+    const key = reducedDimKey(name, recorded);
     if (readAs.has(key)) {
       notes.push(`reducedDims$${name} is read as obsm['${key}'], as reducedDims$${readAs.get(key)} is, and was not read.`);
       continue;
     }
     readAs.set(key, name);
-    obsm.push({ name: key, rows: nCells, columns: matrix.ncol, node: matrix.values });
+    const names = positionalColumnNames(matrix.colnames) ? null : matrix.colnames;
+    obsm.push({ name: key, rows: nCells, columns: matrix.ncol, node: matrix.values, ...(names === null ? {} : { names }) });
   }
 
   const obsp = [];
@@ -257,9 +370,6 @@ export async function sceModel(root, context) {
   }
   if (modalities.length === 0) throw new RObjectRefusal(`This ${kind} has no assay Cellucid reads in the file.`, { slot: 'assays' });
 
-  const uns = {};
-  const cellucid = item(attribute(root, 'metadata'), 'cellucid');
-  if (!isNull(cellucid) && cellucid !== null) uns.cellucid = await plainValue(cellucid, context);
 
   return {
     kind,

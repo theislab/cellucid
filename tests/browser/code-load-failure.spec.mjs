@@ -217,3 +217,92 @@ test('a page reloaded while a plot\'s worker loads its code says nothing of the 
   expect(pageErrors).toEqual([]);
   expect(errors.filter(text => text.includes('point-raster-worker'))).toEqual([]);
 });
+
+// The worker pool starts its workers on its own schedule, one a frame (`app/worker-pool/worker-pool.js`): after a
+// kernel's run, its closed gang's workers are started again over the frames that follow. A page being left starts
+// none of them (`utils/page-leave.js` `untilPageStays`): its leaving would only stop each load, and WebKit reports a
+// worker's script refused meanwhile (a host that answers the next page under other isolation headers) as an error of
+// the page itself. A navigation that does not happen begins as one that does (`beforeunload`), so the case asks the
+// page to leave at once after a run, as a person who reloads as soon as the result is in, and then stays.
+test.describe('the pool of a page asked to leave', () => {
+  test.use({ device: { hardwareConcurrency: 10 } });
+
+  test('starts none of its workers again until the page shows it stays, then every one', async ({ page }) => {
+    const pageErrors = [];
+    page.on('pageerror', error => pageErrors.push(error.message));
+    await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
+    await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
+    const seen = await page.evaluate(async () => {
+      const Started = globalThis.Worker;
+      let started = 0;
+      globalThis.Worker = class extends Started {
+        constructor(script, options) {
+          if (String(script).includes('pool-worker')) started++;
+          super(script, options);
+        }
+      };
+      const frames = count => new Promise(resolve => {
+        const next = () => (count-- === 0 ? resolve() : requestAnimationFrame(next));
+        requestAnimationFrame(next);
+      });
+      const { runKernel } = await import('/assets/js/app/worker-pool/kernel-run.js');
+      const { makeStream } = await import('/assets/js/numerics/rng.js');
+      const { heldMachine, holdMachine } = await import('/assets/js/utils/machine.js');
+      holdMachine({ ...heldMachine(), gangWorkers: null });
+      // The first example that runs on several workers: a gang whose workers are started again over several frames.
+      for (const program of await (await import('/assets/js/numerics/programs/index.js')).loadPrograms()) {
+        for (const example of program.examples) {
+          const { made } = await runKernel(program, { params: example.params, inputs: example.inputs(makeStream(1)) });
+          if (made.workers < 2) continue;
+          const atLeave = started;
+          dispatchEvent(new Event('beforeunload'));
+          await frames(made.workers + 3);
+          const whileLeaving = started - atLeave;
+          // The page stays: a key pressed on it.
+          dispatchEvent(new KeyboardEvent('keydown', { key: 'Shift' }));
+          await frames(2 * made.workers + 3);
+          return { members: made.workers, whileLeaving, startedOnStay: started - atLeave, beforeLeave: atLeave };
+        }
+      }
+      return null;
+    });
+    expect(seen).not.toBeNull();
+    expect(seen.whileLeaving, JSON.stringify(seen)).toBe(0);
+    // Every worker of the gang that had not started when the page was asked to leave starts once it stays.
+    expect(seen.startedOnStay, JSON.stringify(seen)).toBeGreaterThan(0);
+    expect(pageErrors).toEqual([]);
+  });
+
+  // A worker that cannot load on a page that stays (a host that no longer has its script) is the pool's failure,
+  // said as it is, with nothing left unhandled, and the app goes on: the next computation starts a new pool.
+  test('says why its worker could not load, leaves nothing unhandled, and the next run starts again', async ({ page }) => {
+    const pageErrors = [];
+    page.on('pageerror', error => pageErrors.push(error.message));
+    await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
+    await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
+    // The pool's workers end once idle, and the next run starts them again: from now on, from a script the host lost.
+    await page.route(/\/pool-worker\.js/, route => route.fulfill({ status: 404, contentType: 'text/plain', body: 'Not found' }));
+    const run = () => page.evaluate(async () => {
+      const { getWorkerPool } = await import('/assets/js/app/worker-pool/worker-pool.js');
+      const { runKernel } = await import('/assets/js/app/worker-pool/kernel-run.js');
+      const { makeStream } = await import('/assets/js/numerics/rng.js');
+      getWorkerPool().terminate();
+      const program = (await (await import('/assets/js/numerics/programs/index.js')).loadPrograms()).find(each => each.id === 'matrix-totals');
+      const [example] = program.examples;
+      try {
+        const { made } = await runKernel(program, { params: example.params, inputs: example.inputs(makeStream(1)) });
+        return { workers: made.workers };
+      } catch (error) {
+        return { failed: String(error?.message ?? error) };
+      }
+    });
+    const failed = await run();
+    expect(failed.failed, JSON.stringify(failed)).toMatch(/could not be loaded: the server answered 404 for \/assets\/js\/app\/worker-pool\/pool-worker\.js/);
+    // A task's turn after the failure, then another: anything left unhandled would be said by now.
+    await page.evaluate(() => new Promise(resolve => setTimeout(() => setTimeout(resolve, 0), 0)));
+    expect(pageErrors).toEqual([]);
+    await page.unroute(/\/pool-worker\.js/);
+    expect((await run()).workers).toBeGreaterThan(0);
+    expect(pageErrors).toEqual([]);
+  });
+});

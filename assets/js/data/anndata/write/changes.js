@@ -38,8 +38,7 @@
  */
 
 import { isGroup } from '../../../formats/store.js';
-import { attributeValue } from '../elements.js';
-import { frameRows } from '../views/modalities.js';
+import { attributeValue, frameRows } from '../elements.js';
 import { CELLUCID_UNS_KEYS, CELLUCID_UNS_SCHEMA, isPortableDatasetId, proseText, requireCellucidFileMetadata, withProseTrimmed } from '../../anndata-cellucid-metadata.js';
 import { folderKey, requireDistinctElementKeys, requireElementKey } from './names.js';
 import { isLeaf } from './element-writer.js';

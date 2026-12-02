@@ -17,7 +17,8 @@
  */
 
 import { panelLetter } from './panel-label.js';
-import { formatCount } from '../../../../../utils/format-units.js';
+import { formatCount, formatCountOf } from '../../../../../utils/format-units.js';
+import { pagaEdgesText } from '../../../../exports/figure/overlay-fidelity.js';
 
 /**
  * @typedef {object} ProvenanceView
@@ -28,6 +29,8 @@ import { formatCount } from '../../../../../utils/format-units.js';
  * @property {string|null} fieldKind
  * @property {string[]} filters
  * @property {string|null} vectorField - the vector field the panel draws as arrows, or null
+ * @property {{name: string, groups: string, edges: string, threshold: number, nodes: number, drawnEdges: number}|null} paga -
+ *   the PAGA graph the panel draws (`components/paga-figure.js` `pagaProvenance`), or null
  */
 
 /**
@@ -77,6 +80,7 @@ export function readProvenanceViews(meta) {
       !Array.isArray(view.filters) ||
       view.filters.some((line) => typeof line !== 'string') ||
       (view.vectorField !== null && (typeof view.vectorField !== 'string' || view.vectorField.length === 0))
+      || (view.paga !== null && !isPagaRecord(view.paga))
     ) {
       throw new TypeError(`${context} is incomplete.`);
     }
@@ -88,8 +92,20 @@ export function readProvenanceViews(meta) {
       fieldKind: view.fieldKind,
       filters: [...view.filters],
       vectorField: view.vectorField,
+      paga: view.paga === null ? null : { ...view.paga },
     };
   });
+}
+
+/** Whether `record` describes a PAGA graph as `pagaProvenance` does. */
+function isPagaRecord(record) {
+  return typeof record === 'object'
+    && typeof record.name === 'string' && record.name.length > 0
+    && typeof record.groups === 'string' && record.groups.length > 0
+    && typeof record.edges === 'string'
+    && Number.isFinite(record.threshold)
+    && Number.isSafeInteger(record.nodes) && record.nodes >= 0
+    && Number.isSafeInteger(record.drawnEdges) && record.drawnEdges >= 0;
 }
 
 /**
@@ -167,7 +183,11 @@ export function buildProvenanceDescription(meta) {
     const vectors = view.vectorField === null
       ? ''
       : `; Vector field: ${view.vectorField} (arrows: Gaussian-weighted mean of nearby cells' vectors on a grid, as scVelo's velocity_embedding_grid)`;
-    return `${name} (Field: ${field}${vectors}; Filters: ${filterText})`;
+    // The PAGA graph it draws (`components/paga-figure.js`).
+    const paga = view.paga === null
+      ? ''
+      : `; PAGA graph: ${view.paga.name} of ${view.paga.groups} (${formatCountOf(view.paga.nodes, 'group')}, ${pagaEdgesText(view.paga, view.paga.drawnEdges)})`;
+    return `${name} (Field: ${field}${vectors}${paga}; Filters: ${filterText})`;
   });
 
   const parts = [`Views: ${clauses.join(' | ')}`];
@@ -229,6 +249,8 @@ export function buildProvenanceJson(meta, payload, format) {
         vectorField: view.vectorField === null
           ? null
           : { name: view.vectorField, drawn: 'arrows on a grid: Gaussian-weighted mean of nearby cells\' vectors (scVelo velocity_embedding_grid)' },
+        // The PAGA graph the panel draws; present only where a panel draws one.
+        ...(view.paga === null ? {} : { paga: { ...view.paga } }),
       })),
       export: {
         format,

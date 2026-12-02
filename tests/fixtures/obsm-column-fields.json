@@ -1,0 +1,603 @@
+{
+  "schema": 1,
+  "cases": [
+    {
+      "name": "an array's columns from 0, and a frame's by name, a name with a space among them",
+      "entries": [
+        {
+          "key": "X_pca",
+          "kind": "array",
+          "width": 3
+        },
+        {
+          "key": "palantir_fate_probabilities",
+          "kind": "frame",
+          "columns": [
+            "Alpha",
+            "Beta cells"
+          ]
+        }
+      ],
+      "obsKeys": [
+        "leiden"
+      ],
+      "fields": [
+        {
+          "key": "X_pca[0]",
+          "obsm": "X_pca",
+          "column": 0
+        },
+        {
+          "key": "X_pca[1]",
+          "obsm": "X_pca",
+          "column": 1
+        },
+        {
+          "key": "X_pca[2]",
+          "obsm": "X_pca",
+          "column": 2
+        },
+        {
+          "key": "palantir_fate_probabilities[Alpha]",
+          "obsm": "palantir_fate_probabilities",
+          "column": "Alpha"
+        },
+        {
+          "key": "palantir_fate_probabilities[Beta cells]",
+          "obsm": "palantir_fate_probabilities",
+          "column": "Beta cells"
+        }
+      ],
+      "unlisted": [],
+      "parse": [
+        {
+          "key": "X_pca[0]",
+          "names": {
+            "key": "X_pca",
+            "column": 0
+          }
+        },
+        {
+          "key": "X_pca[2]",
+          "names": {
+            "key": "X_pca",
+            "column": 2
+          }
+        },
+        {
+          "key": "palantir_fate_probabilities[Beta cells]",
+          "names": {
+            "key": "palantir_fate_probabilities",
+            "column": "Beta cells"
+          }
+        },
+        {
+          "key": "palantir_fate_probabilities[Gamma]",
+          "names": null
+        },
+        {
+          "key": "leiden",
+          "names": null
+        }
+      ]
+    },
+    {
+      "name": "a one-dimensional array is one column",
+      "entries": [
+        {
+          "key": "velocity_length",
+          "kind": "array",
+          "width": 1
+        }
+      ],
+      "obsKeys": [],
+      "fields": [
+        {
+          "key": "velocity_length[0]",
+          "obsm": "velocity_length",
+          "column": 0
+        }
+      ],
+      "unlisted": [],
+      "parse": [
+        {
+          "key": "velocity_length[0]",
+          "names": {
+            "key": "velocity_length",
+            "column": 0
+          }
+        },
+        {
+          "key": "velocity_length[1]",
+          "names": null
+        },
+        {
+          "key": "velocity_length",
+          "names": null
+        }
+      ]
+    },
+    {
+      "name": "a column past the width, with leading zeros, negative or not a number names nothing",
+      "entries": [
+        {
+          "key": "X_pca",
+          "kind": "array",
+          "width": 12
+        }
+      ],
+      "obsKeys": [],
+      "fields": [
+        {
+          "key": "X_pca[0]",
+          "obsm": "X_pca",
+          "column": 0
+        },
+        {
+          "key": "X_pca[1]",
+          "obsm": "X_pca",
+          "column": 1
+        },
+        {
+          "key": "X_pca[2]",
+          "obsm": "X_pca",
+          "column": 2
+        },
+        {
+          "key": "X_pca[3]",
+          "obsm": "X_pca",
+          "column": 3
+        },
+        {
+          "key": "X_pca[4]",
+          "obsm": "X_pca",
+          "column": 4
+        },
+        {
+          "key": "X_pca[5]",
+          "obsm": "X_pca",
+          "column": 5
+        },
+        {
+          "key": "X_pca[6]",
+          "obsm": "X_pca",
+          "column": 6
+        },
+        {
+          "key": "X_pca[7]",
+          "obsm": "X_pca",
+          "column": 7
+        },
+        {
+          "key": "X_pca[8]",
+          "obsm": "X_pca",
+          "column": 8
+        },
+        {
+          "key": "X_pca[9]",
+          "obsm": "X_pca",
+          "column": 9
+        },
+        {
+          "key": "X_pca[10]",
+          "obsm": "X_pca",
+          "column": 10
+        },
+        {
+          "key": "X_pca[11]",
+          "obsm": "X_pca",
+          "column": 11
+        }
+      ],
+      "unlisted": [],
+      "parse": [
+        {
+          "key": "X_pca[11]",
+          "names": {
+            "key": "X_pca",
+            "column": 11
+          }
+        },
+        {
+          "key": "X_pca[12]",
+          "names": null
+        },
+        {
+          "key": "X_pca[03]",
+          "names": null
+        },
+        {
+          "key": "X_pca[00]",
+          "names": null
+        },
+        {
+          "key": "X_pca[-1]",
+          "names": null
+        },
+        {
+          "key": "X_pca[1.0]",
+          "names": null
+        },
+        {
+          "key": "X_pca[ 1]",
+          "names": null
+        },
+        {
+          "key": "X_pca[]",
+          "names": null
+        },
+        {
+          "key": "X_pca",
+          "names": null
+        },
+        {
+          "key": "X_pca[1",
+          "names": null
+        },
+        {
+          "key": "[1]",
+          "names": null
+        }
+      ]
+    },
+    {
+      "name": "a modality's element by the name the cells are shown it under",
+      "entries": [
+        {
+          "key": "rna:X_pca",
+          "kind": "array",
+          "width": 2
+        },
+        {
+          "key": "X_umap",
+          "kind": "array",
+          "width": 2
+        }
+      ],
+      "obsKeys": [
+        "rna:leiden"
+      ],
+      "fields": [
+        {
+          "key": "rna:X_pca[0]",
+          "obsm": "rna:X_pca",
+          "column": 0
+        },
+        {
+          "key": "rna:X_pca[1]",
+          "obsm": "rna:X_pca",
+          "column": 1
+        },
+        {
+          "key": "X_umap[0]",
+          "obsm": "X_umap",
+          "column": 0
+        },
+        {
+          "key": "X_umap[1]",
+          "obsm": "X_umap",
+          "column": 1
+        }
+      ],
+      "unlisted": [],
+      "parse": [
+        {
+          "key": "rna:X_pca[1]",
+          "names": {
+            "key": "rna:X_pca",
+            "column": 1
+          }
+        },
+        {
+          "key": "X_pca[1]",
+          "names": null
+        },
+        {
+          "key": "X_umap[0]",
+          "names": {
+            "key": "X_umap",
+            "column": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "an obs column of the same name wins",
+      "entries": [
+        {
+          "key": "X_pca",
+          "kind": "array",
+          "width": 3
+        },
+        {
+          "key": "fates",
+          "kind": "frame",
+          "columns": [
+            "A",
+            "B"
+          ]
+        }
+      ],
+      "obsKeys": [
+        "X_pca[0]",
+        "fates[B]"
+      ],
+      "fields": [
+        {
+          "key": "X_pca[1]",
+          "obsm": "X_pca",
+          "column": 1
+        },
+        {
+          "key": "X_pca[2]",
+          "obsm": "X_pca",
+          "column": 2
+        },
+        {
+          "key": "fates[A]",
+          "obsm": "fates",
+          "column": "A"
+        }
+      ],
+      "unlisted": [
+        {
+          "key": "X_pca[0]",
+          "obsm": "X_pca",
+          "column": 0,
+          "reason": "obs"
+        },
+        {
+          "key": "fates[B]",
+          "obsm": "fates",
+          "column": "B",
+          "reason": "obs"
+        }
+      ],
+      "parse": [
+        {
+          "key": "X_pca[0]",
+          "names": {
+            "key": "X_pca",
+            "column": 0
+          }
+        },
+        {
+          "key": "X_pca[1]",
+          "names": {
+            "key": "X_pca",
+            "column": 1
+          }
+        },
+        {
+          "key": "fates[B]",
+          "names": {
+            "key": "fates",
+            "column": "B"
+          }
+        }
+      ]
+    },
+    {
+      "name": "an obsm key that ends in brackets makes a name two columns share",
+      "entries": [
+        {
+          "key": "a[0]",
+          "kind": "array",
+          "width": 2
+        },
+        {
+          "key": "a",
+          "kind": "frame",
+          "columns": [
+            "0][1",
+            "z"
+          ]
+        }
+      ],
+      "obsKeys": [],
+      "fields": [
+        {
+          "key": "a[0][0]",
+          "obsm": "a[0]",
+          "column": 0
+        },
+        {
+          "key": "a[z]",
+          "obsm": "a",
+          "column": "z"
+        }
+      ],
+      "unlisted": [
+        {
+          "key": "a[0][1]",
+          "obsm": "a[0]",
+          "column": 1,
+          "reason": "ambiguous"
+        },
+        {
+          "key": "a[0][1]",
+          "obsm": "a",
+          "column": "0][1",
+          "reason": "ambiguous"
+        }
+      ],
+      "parse": [
+        {
+          "key": "a[0][1]",
+          "names": null
+        },
+        {
+          "key": "a[0][0]",
+          "names": {
+            "key": "a[0]",
+            "column": 0
+          }
+        },
+        {
+          "key": "a[z]",
+          "names": {
+            "key": "a",
+            "column": "z"
+          }
+        },
+        {
+          "key": "a[0]",
+          "names": null
+        }
+      ]
+    },
+    {
+      "name": "a frame column that holds a bracket makes a name two columns share",
+      "entries": [
+        {
+          "key": "t",
+          "kind": "frame",
+          "columns": [
+            "x[1",
+            "y]"
+          ]
+        },
+        {
+          "key": "t[x",
+          "kind": "array",
+          "width": 2
+        }
+      ],
+      "obsKeys": [],
+      "fields": [
+        {
+          "key": "t[y]]",
+          "obsm": "t",
+          "column": "y]"
+        },
+        {
+          "key": "t[x[0]",
+          "obsm": "t[x",
+          "column": 0
+        }
+      ],
+      "unlisted": [
+        {
+          "key": "t[x[1]",
+          "obsm": "t",
+          "column": "x[1",
+          "reason": "ambiguous"
+        },
+        {
+          "key": "t[x[1]",
+          "obsm": "t[x",
+          "column": 1,
+          "reason": "ambiguous"
+        }
+      ],
+      "parse": [
+        {
+          "key": "t[x[1]",
+          "names": null
+        },
+        {
+          "key": "t[x[0]",
+          "names": {
+            "key": "t[x",
+            "column": 0
+          }
+        },
+        {
+          "key": "t[y]]",
+          "names": {
+            "key": "t",
+            "column": "y]"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a frame column that is a number is a name, not a position",
+      "entries": [
+        {
+          "key": "grid",
+          "kind": "frame",
+          "columns": [
+            "0.5",
+            "1",
+            "01"
+          ]
+        }
+      ],
+      "obsKeys": [],
+      "fields": [
+        {
+          "key": "grid[0.5]",
+          "obsm": "grid",
+          "column": "0.5"
+        },
+        {
+          "key": "grid[1]",
+          "obsm": "grid",
+          "column": "1"
+        },
+        {
+          "key": "grid[01]",
+          "obsm": "grid",
+          "column": "01"
+        }
+      ],
+      "unlisted": [],
+      "parse": [
+        {
+          "key": "grid[1]",
+          "names": {
+            "key": "grid",
+            "column": "1"
+          }
+        },
+        {
+          "key": "grid[01]",
+          "names": {
+            "key": "grid",
+            "column": "01"
+          }
+        },
+        {
+          "key": "grid[0.5]",
+          "names": {
+            "key": "grid",
+            "column": "0.5"
+          }
+        },
+        {
+          "key": "grid[0]",
+          "names": null
+        }
+      ]
+    },
+    {
+      "name": "an element of no columns offers none",
+      "entries": [
+        {
+          "key": "X_empty",
+          "kind": "array",
+          "width": 0
+        },
+        {
+          "key": "nothing",
+          "kind": "frame",
+          "columns": []
+        }
+      ],
+      "obsKeys": [],
+      "fields": [],
+      "unlisted": [],
+      "parse": [
+        {
+          "key": "X_empty[0]",
+          "names": null
+        },
+        {
+          "key": "nothing[]",
+          "names": null
+        }
+      ]
+    }
+  ]
+}

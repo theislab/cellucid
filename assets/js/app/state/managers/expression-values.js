@@ -252,7 +252,9 @@ export class DataStateExpressionMethods {
    * The obs fields that may hold the cells' totals of a matrix: the
    * continuous fields of the file, by the key the file gives them, to their
    * position (`positions`), and those named like a total, best first
-   * (`candidates`, `field-roles.js` `librarySizeFields`). Neither a field
+   * (`candidates`, `field-roles.js` `librarySizeFields`). A column of an
+   * `obsm` element is none (`n[counts]` reads as `n_counts`): the totals
+   * are a column of `obs`, as the file names them. Neither a field
    * of a person's own nor a computed column is one: a computed
    * `total_counts` (QC metrics) taken as the totals the transform divides
    * by would feed what normalizes back into what it is normalized by. The
@@ -266,7 +268,7 @@ export class DataStateExpressionMethods {
   libraryTotalCandidates() {
     const positions = new Map();
     (this.obsData?.fields ?? []).forEach((field, index) => {
-      if (field?.kind !== 'continuous' || field._isUserDefined === true) return;
+      if (field?.kind !== 'continuous' || field._isUserDefined === true || (field.obsm ?? null) !== null) return;
       const key = field._originalKey ?? field.key;
       if (this.isComputedArray?.('obs', key) !== true) positions.set(key, index);
     });

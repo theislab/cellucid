@@ -34,8 +34,9 @@
  */
 
 import { escapeXml } from '../../../../utils/dom-utils.js';
-import { createPlotPlacement, projectIntoSource } from '../utils/plot-fit.js';
+import { createPlotPlacement, projectIntoSource, projectOntoSource } from '../utils/plot-fit.js';
 import { getColormap } from '../../../../../data/palettes.js';
+import { wrapWords } from '../utils/text-measure.js';
 
 /** Grid nodes along the plot's longer side (scVelo's default grid is 50 × 50 at density 1). */
 export const GRID_ACROSS = 40;
@@ -121,7 +122,7 @@ export function planVectorFieldFigure({ vectorField, positions, dimension, trans
     if (along > 0 && length2 > 0) {
       // The end may leave the source: the step is what matters, so project
       // without the bounds test.
-      if (!projectUnbounded(mvp, source, x + vx * along, y + vy * along, z + vz * along, ahead)) continue;
+      if (!projectOntoSource(mvp, source, x + vx * along, y + vy * along, z + vz * along, ahead)) continue;
       dx = (ahead[0] - here[0]) * scale / along;
       dy = (ahead[1] - here[1]) * scale / along;
     }
@@ -191,14 +192,6 @@ export function planVectorFieldFigure({ vectorField, positions, dimension, trans
 
 function strokeWidthOf(step) {
   return Math.max(0.6, step * 0.07);
-}
-
-function projectUnbounded(mvp, source, x, y, z, out) {
-  const clipW = mvp[3] * x + mvp[7] * y + mvp[11] * z + mvp[15];
-  if (!(clipW > 0) || clipW === Infinity) return false;
-  out[0] = ((mvp[0] * x + mvp[4] * y + mvp[8] * z + mvp[12]) / clipW * 0.5 + 0.5) * source.viewportWidth - source.x;
-  out[1] = (0.5 - (mvp[1] * x + mvp[5] * y + mvp[9] * z + mvp[13]) / clipW * 0.5) * source.viewportHeight - source.y;
-  return true;
 }
 
 /** An arrow's head: its tip and the two corners behind it. */
@@ -282,17 +275,6 @@ export function renderSvgVectorField(plan, { plotRect, ink, fontFamily, fontSize
   parts.push('</g>');
   if (inPlotKey) parts.push(renderSvgKey(plan, { plotRect, ink, fontFamily, fontSizePx }));
   return parts.join('');
-}
-
-/** Words of `text` in lines no wider than `room` (a word wider than it stands alone). */
-function wrapWords(text, room, size, measure) {
-  const lines = [];
-  for (const word of text.split(' ')) {
-    const last = lines.length - 1;
-    if (last >= 0 && measure(`${lines[last]} ${word}`, size) <= room) lines[last] = `${lines[last]} ${word}`;
-    else lines.push(word);
-  }
-  return lines;
 }
 
 /**

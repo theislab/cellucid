@@ -4,7 +4,8 @@
  * arena's buffer, 0 for none) and the same bytes written.
  *
  * It is the oracle the binary is compared with, bit for bit, by
- * `tests/numerics-programs.test.mjs`; it is never a run-time path. It is
+ * `tests/numerics-programs.test.mjs` (as part of the module's twin,
+ * `numerics-twin.mjs`); it is never a run-time path. It is
  * written to be read beside the C, function for function: float32
  * arithmetic is `Math.fround` after every operation (exact, because a
  * float64 holds the sum, the difference and the product of two float32
@@ -30,7 +31,7 @@ const HEAD = 8;
  * @param {ArrayBuffer|SharedArrayBuffer} buffer
  * @returns {Record<string, Function>} The exports of `neighbors.c`
  */
-export function twin(buffer) {
+export function neighborsTwin(buffer) {
   const f32 = new Float32Array(buffer, 0, buffer.byteLength >>> 2);
   const i32 = new Int32Array(buffer, 0, buffer.byteLength >>> 2);
   const f64 = new Float64Array(buffer, 0, buffer.byteLength >>> 3);

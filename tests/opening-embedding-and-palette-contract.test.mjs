@@ -136,6 +136,7 @@ function fieldList(field) {
       palette: null,
       discovered: false,
       outlierQuantilesPath: null,
+      obsm: null,
       ...field,
     }],
   };

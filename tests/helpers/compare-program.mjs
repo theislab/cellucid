@@ -10,8 +10,12 @@
  * is compared with a stored value.
  *
  * A program that reads a stream is given, by its example, a matrix it can
- * be cut from (`{ stream: true, orientations, cut(options) }`), and each of
- * those runs is made under every cut of it: read by rows and by genes where
+ * be cut from (`{ stream: true, orientations, cut(options) }`), and one that
+ * writes an output stream its rows' cut (`{ output: true, cut(options) }`,
+ * `program.js` `outputRows`: as many rows a block as a slot's entries
+ * hold), and each of those runs is made under every cut of it, the output
+ * stream spilled where its slots hold fewer blocks than it has and held
+ * where they hold all, its rows among the outputs compared: read by rows and by genes where
  * the example reads both, its own slot size, one major a block and every
  * major of a traversal in one block, row units of 64, the rule's and 4,096
  * by genes, slots of 2 and 3 blocks in turn; and one major a block held
@@ -33,14 +37,14 @@ import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 import { STREAM_SLOTS, runInline } from '../../assets/js/numerics/engine/inline.js';
-import { unitsOf, workOf } from '../../assets/js/numerics/program.js';
+import { isOutputStream, unitsOf, workOf } from '../../assets/js/numerics/program.js';
 import { wideMemoryAvailable } from '../../assets/js/utils/large-arrays.js';
 import { makeStream } from '../../assets/js/numerics/rng.js';
 import { runOnGang } from './node-gang.mjs';
 import { TOY_KERNELS, TOY_KERNELS_WASM, toyKernelsTwin } from './toy-programs.mjs';
 
 /** Where the app's WebAssembly kernels and their JavaScript twin are. */
-const APP_TWIN = new URL('./neighbors-twin.mjs', import.meta.url);
+const APP_TWIN = new URL('./numerics-twin.mjs', import.meta.url);
 const APP_BINARY = new URL('../../assets/wasm/numerics.wasm', import.meta.url);
 const APP_BINARY_WIDE = new URL('../../assets/wasm/numerics64.wasm', import.meta.url);
 
@@ -95,9 +99,14 @@ export function cutsOf(program, inputs) {
   const streams = Object.keys(program.streams);
   if (streams.length === 0) return [{ what: '', inputs, slots: STREAM_SLOTS, first: true, held: false }];
   for (const name of streams) {
-    assert.ok(inputs[name]?.stream === true && typeof inputs[name].cut === 'function', `Program '${program.id}': an example gives stream '${name}' as a matrix it can be cut from ({ stream: true, orientations, cut }).`);
+    if (isOutputStream(program, name)) {
+      assert.ok(inputs[name]?.output === true && typeof inputs[name].cut === 'function', `Program '${program.id}': an example gives its output stream '${name}' as rows it can be cut in ({ output: true, cut }: program.js outputRows).`);
+    } else {
+      assert.ok(inputs[name]?.stream === true && typeof inputs[name].cut === 'function', `Program '${program.id}': an example gives stream '${name}' as a matrix it can be cut from ({ stream: true, orientations, cut }).`);
+    }
   }
-  const orientations = inputs[streams[0]].orientations ?? [0];
+  const read = streams.find(name => !isOutputStream(program, name));
+  const orientations = read === undefined ? [0] : inputs[read].orientations ?? [0];
   const cuts = [];
   // A cut that gives the blocks of an earlier one in as many slots is the same run, and is left out: on a small
   // example, one major a block by rows is a grain a block as the example's own slots are, and the rule's row unit is

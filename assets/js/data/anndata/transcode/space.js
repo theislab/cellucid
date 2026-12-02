@@ -235,15 +235,27 @@ function quotaError(error, written, { freed = null } = {}) {
   return full;
 }
 
-/** A directory's manifest, or null when it has none that reads (an incomplete pass). */
+/**
+ * A directory's manifest and the bytes its file takes (`size`), or null
+ * when it has none that reads (an incomplete pass).
+ *
+ * @returns {Promise<{manifest: Object, size: number}|null>}
+ */
 async function manifestOf(folder) {
   try {
     const file = await (await folder.getFileHandle(MANIFEST)).getFile();
     const manifest = JSON.parse(await file.text());
-    return manifest !== null && typeof manifest === 'object' ? manifest : null;
+    return manifest !== null && typeof manifest === 'object' ? { manifest, size: file.size } : null;
   } catch {
     return null;
   }
+}
+
+/** Write a directory's manifest (`MANIFEST`); the bytes its file takes. */
+async function writeManifest(folder, manifest) {
+  const bytes = new TextEncoder().encode(JSON.stringify(manifest));
+  await writeSmallFile(folder, MANIFEST, bytes);
+  return bytes.length;
 }
 
 /**
@@ -395,8 +407,32 @@ function savesOf(manifest) {
  */
 const itemIdOf = manifest => `${itemKind(manifest)}:${manifest.key}`;
 
-/** The bytes every file a manifest lists takes. */
-const manifestBytes = manifest => Object.values(manifest.blobs ?? {}).reduce((sum, size) => sum + (Number(size) || 0), 0);
+/**
+ * What a kept directory takes: every file it holds, as its catalog record
+ * counts it (`KeptRecord.bytes`, what `makeRoom` frees, the Stored dialog
+ * lists and the room estimate holds). Those its manifest lists (`blobs`, at
+ * their sizes), the table of page checksums of each one it records a table
+ * of (`checks`: `kept-format.js` `checkTables` writes one CRC-32 a page, and
+ * a table of any other length is refused when read, `page-checks.js`
+ * `checksumsFit`), a journal's records and data (`journalBytes`: the sizes
+ * of its two files; its manifest lists none), and the manifest itself
+ * (`manifestSize`: its file's bytes, which for a store whose documents and
+ * small arrays are all entries is everything it holds).
+ *
+ * @param {Object} manifest
+ * @param {number} manifestSize
+ * @param {number} [journalBytes]
+ * @returns {number}
+ */
+function keptBytesOf(manifest, manifestSize, journalBytes = 0) {
+  let bytes = manifestSize + journalBytes;
+  for (const [name, size] of Object.entries(manifest.blobs ?? {})) {
+    const blob = Number(size) || 0;
+    bytes += blob;
+    if (checkTableFile(manifest.checks, name) !== null) bytes += Math.ceil(blob / manifest.checks.pageBytes) * Uint32Array.BYTES_PER_ELEMENT;
+  }
+  return bytes;
+}
 
 /** The code fingerprint a record of `kind` is stamped with by this code (`codeFingerprintOf`, by what the catalog calls the kind). */
 function fingerprintOfKind(kind) {
@@ -453,10 +489,13 @@ async function adoptDirectory(environment, path) {
     const root = await storageRoot(environment);
     const folder = await (await root.getDirectoryHandle(TRANSCODED_DIRECTORY)).getDirectoryHandle(name);
     // Read under the directory's lock: whoever adopts holds it alone (`room.js`).
-    const manifest = await manifestOf(folder);
+    const read = await manifestOf(folder);
+    const manifest = read?.manifest ?? null;
     // Whole, this code's, kept for later visits, and saying what it is filed under.
     if (!keptForLater(manifest) || typeof manifest.key !== 'string' || typeof manifest.fileKey !== 'string') return null;
-    const sizes = isJournal(manifest) ? await journalSizes(folder, manifest) : { bytes: manifestBytes(manifest), saves: savesOf(manifest) };
+    const sizes = isJournal(manifest)
+      ? await journalSizes(folder, manifest, read.size)
+      : { bytes: keptBytesOf(manifest, read.size), saves: savesOf(manifest) };
     return recordOf(name, manifest, { ...sizes, now: manifest.createdAt });
   } catch {
     return null;
@@ -944,11 +983,12 @@ export async function findKeptStores(identity, environment = globalThis, { tab =
     try {
       const folder = await parent.getDirectoryHandle(name);
       // Read under the hold just taken: nothing of the directory is removed meanwhile (`locks.js`).
-      manifest = await manifestOf(folder);
+      const read = await manifestOf(folder);
+      manifest = read?.manifest ?? null;
       if (!isJournal(manifest)) {
         blobs = manifest === null ? null : await checkedBlobs(folder, manifest, digest, tab, environment, name);
       } else {
-        const checked = await checkedJournal(folder, manifest, digest, tab, environment, name);
+        const checked = await checkedJournal(folder, read, digest, tab, environment, name);
         blobs = checked?.blobs ?? checked;
         journal = checked?.journal ?? null;
       }
@@ -1164,9 +1204,9 @@ export async function keepDownload(identity, pieces, { name, url = null, size = 
       blobs: { [DOWNLOADED]: written },
       checks,
     });
-    await writeSmallFile(folder, MANIFEST, new TextEncoder().encode(JSON.stringify(manifest)));
+    const manifestSize = await writeManifest(folder, manifest);
     // Its record, with what downloading it took: what downloading it again costs.
-    await catalog.complete(recordOf(directory, manifest, { bytes: manifestBytes(manifest), costMs: Date.now() - began }));
+    await catalog.complete(recordOf(directory, manifest, { bytes: keptBytesOf(manifest, manifestSize), costMs: Date.now() - began }));
     keptDownloads.set(await identityDigest(identity), directory);
     return {
       file: new File([stored], name, { lastModified: stored.lastModified }),
@@ -1541,13 +1581,12 @@ async function opfsSpace(parent, identity, environment, onDirectory, tab, upTo) 
         blobs: sizes,
         checks,
       });
-      const bytes = new TextEncoder().encode(JSON.stringify(whole));
       try {
-        await writeSmallFile(folder, MANIFEST, bytes);
+        const manifestSize = await writeManifest(folder, whole);
         // With what the pass took from its first byte: what making it again costs.
-        await catalog.complete(recordOf(directory, whole, { bytes: manifestBytes(whole), costMs: Date.now() - began }));
+        await catalog.complete(recordOf(directory, whole, { bytes: keptBytesOf(whole, manifestSize), costMs: Date.now() - began }));
       } catch (error) {
-        throw quotaError(error, written + bytes.length);
+        throw quotaError(error, written);
       }
       return readers;
     },
@@ -1581,7 +1620,7 @@ async function opfsSpace(parent, identity, environment, onDirectory, tab, upTo) 
  * or null when it is not what its manifest says; `'other-tab'` for another
  * tab's, `'writing'` while its writer writes it (its records still grow).
  */
-async function checkedJournal(folder, manifest, digest, tab, environment, name) {
+async function checkedJournal(folder, { manifest, size }, digest, tab, environment, name) {
   if (manifest.codeFingerprint !== codeFingerprintOf(manifest) || manifest.key !== digest) return null;
   if (manifest.persist !== true && manifest.tab !== tab) return 'other-tab';
   // Its writer holds its writing lock (exclusive) for as long as it writes: its records still grow.
@@ -1607,12 +1646,12 @@ async function checkedJournal(folder, manifest, digest, tab, environment, name) 
   }));
   return {
     blobs: new Map([[DERIVED, raw]]),
-    journal: { ranges, objects: journal.objects, absent: journal.absent, confirmed: journal.confirmed, ...journalSizesOf(manifest, journal, records.length + data.size) },
+    journal: { ranges, objects: journal.objects, absent: journal.absent, confirmed: journal.confirmed, ...journalSizesOf(manifest, journal, keptBytesOf(manifest, size, records.length + data.size)) },
   };
 }
 
 /**
- * What a journal takes (`bytes`: its files' sizes) and what it spares the
+ * What a journal takes (`bytes`: `keptBytesOf`) and what it spares the
  * next opening (`saves`: every byte its ranges hold, those confirmed only
  * when its source needs confirming).
  */
@@ -1621,14 +1660,19 @@ function journalSizesOf(manifest, journal, bytes) {
   return { bytes, saves: ranges.reduce((sum, range) => sum + range.length, 0) };
 }
 
-/** A kept journal's sizes (`journalSizesOf`) read from its files: what a journal the catalog does not know is adopted with. Zeros when they cannot be read. */
-async function journalSizes(folder, manifest) {
+/**
+ * A kept journal's sizes (`journalSizesOf`) read from its files: what a
+ * journal the catalog does not know is adopted with (`manifestSize`: its
+ * manifest's file). Its manifest alone when its records cannot be read.
+ */
+async function journalSizes(folder, manifest, manifestSize) {
   try {
     const records = await (await folder.getFileHandle(JOURNAL)).getFile();
     const data = await (await folder.getFileHandle(DERIVED)).getFile();
-    return journalSizesOf(manifest, parseKeptJournal(new Uint8Array(await records.arrayBuffer()), data.size), records.size + data.size);
+    const journal = parseKeptJournal(new Uint8Array(await records.arrayBuffer()), data.size);
+    return journalSizesOf(manifest, journal, keptBytesOf(manifest, manifestSize, records.size + data.size));
   } catch {
-    return { bytes: 0, saves: 0 };
+    return { bytes: keptBytesOf(manifest, manifestSize), saves: 0 };
   }
 }
 
@@ -1696,6 +1740,8 @@ export async function openKeptJournal(identity, { environment = globalThis, tab 
   let records = null;
   let dataHandle = null;
   let whole = null;
+  /** The bytes its manifest's file takes. */
+  let manifestSize = 0;
   /** What the bytes copied into it took to fetch, where their journals' records say. */
   let mergedMs = null;
   const persistent = persistsAcrossVisits(identity);
@@ -1720,8 +1766,8 @@ export async function openKeptJournal(identity, { environment = globalThis, tab 
       persistent,
       tab,
     });
-    await writeSmallFile(folder, MANIFEST, new TextEncoder().encode(JSON.stringify(whole)));
-    await catalog.complete(recordOf(directory, whole, { bytes: 0, saves: 0 }));
+    manifestSize = await writeManifest(folder, whole);
+    await catalog.complete(recordOf(directory, whole, { bytes: keptBytesOf(whole, manifestSize), saves: 0 }));
   } catch {
     for (const handle of [data, records]) {
       try {
@@ -1778,7 +1824,7 @@ export async function openKeptJournal(identity, { environment = globalThis, tab 
   };
   /** Its record says what it holds now. Never throws. */
   const recordSizes = () => {
-    const bytes = dataEnd + recordEnd;
+    const bytes = keptBytesOf(whole, manifestSize, dataEnd + recordEnd);
     const saves = whole.confirms === true ? confirmedBytes : rangeBytes;
     // What its bytes took to arrive: the span of its own writes, or of the journals merged into it.
     const ms = merges.length > 0 ? mergedMs : firstAt === null ? null : lastAt - firstAt;

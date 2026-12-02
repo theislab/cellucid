@@ -13,13 +13,21 @@
 
 import { upperFirst } from '../../../utils/text-case.js';
 import { isObjectRecord } from '../../../utils/exact-record.js';
+import { optionValuesWords } from '../../analysis/options/option-schema.js';
 import { STRUCTURES, namingElement } from '../structures.js';
 import {
-  COMPUTED_HELP, COMPUTED_TIP, INPUT_KINDS, METHODS_GUIDE_PAGE, METHOD_FAMILIES, SHARED_OPTIONS, STATUS_HELP, STATUS_TIP, citesOf, methodTipKey, parameterGrid, referenceOf, resolvedParams,
+  COMPUTED_HELP, COMPUTED_TIP, INPUT_KINDS, METHODS_GUIDE_PAGE, METHOD_FAMILIES, SHARED_OPTIONS, STATUS_HELP, STATUS_TIP, citesOf, isSharedOption, isToolOption, methodTipKey, parameterGrid, referenceCall,
+  referenceOf, resolvedParams,
 } from './define-method.js';
+import { DIFFMAP } from './diffmap.js';
+import { DPT } from './dpt.js';
+import { GENE_TRENDS } from './gene-trends.js';
 import { HIGHLY_VARIABLE_GENES } from './highly-variable-genes.js';
 import { LEIDEN } from './leiden.js';
 import { NEIGHBORS } from './neighbors.js';
+import { PAGA_METHOD } from './paga.js';
+import { PALANTIR_DIFFMAP } from './palantir-diffmap.js';
+import { PALANTIR } from './palantir.js';
 import { PCA } from './pca.js';
 import { QC_FLAGS_METHOD } from './qc-flags.js';
 import { QC_METRICS_METHOD } from './qc-metrics.js';
@@ -28,7 +36,7 @@ import { UMAP } from './umap.js';
 export { METHOD_FAMILIES };
 
 /** Every method, in the order its family's row offers it. */
-export const METHODS = Object.freeze([QC_METRICS_METHOD, QC_FLAGS_METHOD, HIGHLY_VARIABLE_GENES, PCA, NEIGHBORS, UMAP, LEIDEN]);
+export const METHODS = Object.freeze([QC_METRICS_METHOD, QC_FLAGS_METHOD, HIGHLY_VARIABLE_GENES, PCA, NEIGHBORS, UMAP, DIFFMAP, PALANTIR_DIFFMAP, LEIDEN, DPT, PAGA_METHOD, PALANTIR, GENE_TRENDS]);
 
 const BY_ID = new Map(METHODS.map(method => [method.id, method]));
 if (BY_ID.size !== METHODS.length) throw new TypeError('Two methods of METHODS have one id.');
@@ -154,7 +162,8 @@ export function requiresSentence(method) {
 /**
  * What a method stands for at a recipe's params, as code names it:
  * `sc.pp.neighbors`, `sc.experimental.pp.highly_variable_genes`,
- * `scry::devianceFeatureSelection`, or a paper's words; null for one that
+ * `scry::devianceFeatureSelection`, `palantir.utils.run_diffusion_maps`
+ * (`referenceCall`), or a paper's words; null for one that
  * stands for nothing (a pushed array).
  *
  * @param {Object} method
@@ -164,8 +173,7 @@ export function requiresSentence(method) {
 export function referenceWords(method, params) {
   const reference = referenceOf(method, params);
   if (reference === null) return null;
-  if (Object.hasOwn(reference, 'paper')) return reference.words;
-  return reference.package === 'scanpy' ? `sc.${reference.function}` : `${reference.package}::${reference.function}`;
+  return Object.hasOwn(reference, 'paper') ? reference.words : referenceCall(reference);
 }
 
 /**
@@ -225,6 +233,37 @@ export function methodSentence(method) {
   const standsFor = method.scanpy === null ? referenceWords(method, method.options.defaults()) : `sc.${method.scanpy}`;
   return `${upperFirst(method.does)} (${standsFor}): ${method.writes}.${needs === '' ? '' : ` ${needs}`}`;
 }
+
+/**
+ * One option of a method as `compute.options` answers it: its label, its
+ * kind, the values it takes (in words, and where only some are taken, those;
+ * a number's bounds), its default with what that stands for where it
+ * follows the data, its (i) help, and whether the method's tool takes it.
+ *
+ * @param {Object} method - A method of `METHODS`
+ * @param {Object} entry - One of its options
+ */
+function optionAnswer(method, entry) {
+  const only = entry.values ?? entry.choices?.map(choice => choice.value);
+  return {
+    key: entry.key,
+    label: entry.label,
+    kind: entry.kind,
+    takes: optionValuesWords(entry, { none: 'null' }),
+    ...(only === undefined ? {} : { values: [...only] }),
+    ...(entry.min === undefined ? {} : { min: entry.min }),
+    ...(entry.above === undefined ? {} : { above: entry.above }),
+    ...(entry.max === undefined ? {} : { max: entry.max }),
+    default: entry.default,
+    ...(entry.defaultText === undefined ? {} : { default_text: method.options.describeDefault(entry.key) }),
+    help: entry.help,
+    in_tool: isToolOption(entry),
+    shared: isSharedOption(entry),
+  };
+}
+
+/** Every option of `method`, in the form's order, as `compute.options` answers them. */
+export const optionAnswers = method => method.options.entries.map(entry => optionAnswer(method, entry));
 
 /** The heading the options every method has stand under in the guide. */
 export const SHARED_OPTIONS_HEADING = 'Options every method has';

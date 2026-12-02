@@ -3,19 +3,18 @@
  * writes, the fixture it runs on, the stored element of it the computed
  * one is held against (its twin),
  * the computation that makes one, and the walks that must show the same
- * thing on both. `tests/browser/compute-first-class.spec.mjs` runs the walks;
+ * thing on both. `helpers/compute-first-class-walks.mjs` runs the walks, in the specs `compute-first-class*.spec.mjs`;
  * `tests/compute-methods-contract.test.mjs` reads the rows, so a structure a
  * method adds has a row here or that contract fails.
  *
  * Every walk runs and must pass: a walk the app cannot do yet is a defect
  * of the app, never a walk marked as owed (a mark would hide any other
  * failure the walk meets behind the one it names). The walks
- * called `undo` are held once for all structures (the spec takes every
- * computed step back and brings it again before its other walks), and so
- * are those called `reread` (the spec reads a share of the cells and then
- * every cell while a view is colored by the computed column, shows the
- * computed embedding and maps the computed graph, and asks each row's walk
- * again after each reading).
+ * called `undo` are held once for all structures of a fixture (its spec takes
+ * every computed step back and brings it again), and so are those called
+ * `reread` (a share of the cells is read and then every cell while a view
+ * wears the computed elements, and each row's walk is asked again after each
+ * reading), and those called `session` and `anndata`.
  */
 
 /**
@@ -73,22 +72,101 @@ export const RAW_RUNS = Object.freeze([
   { type: 'compute.highly-variable-genes', params: { flavor: 'seurat', n_top_genes: 100 } },
 ]);
 
-/** Each fixture of the matrix, the cells it opens with and the computations that make its computed twins. */
-export const FIRST_CLASS_FIXTURES = Object.freeze({
-  [FIRST_CLASS_FIXTURE]: Object.freeze({ cells: FIRST_CLASS_CELLS, runs: FIRST_CLASS_RUNS }),
-  [PREPARE_FIXTURE]: Object.freeze({ cells: PREPARE_CELLS, runs: PREPARE_RUNS }),
-  [RAW_FIXTURE]: Object.freeze({ cells: RAW_CELLS, runs: RAW_RUNS }),
-});
+/**
+ * The fixture of the trajectory's rows: 400 cells of a planted branching
+ * path (a stem, then the arms Alpha and Beta), its rows stored in priority
+ * order, with scanpy's stored twin of every structure the diffusion map,
+ * DPT and PAGA write, and Palantir's outputs in the shape Palantir writes
+ * them (`scripts/generate-trajectory-fixtures.py`): `X_diffmap`,
+ * `diffmap_evals`, `dpt_pseudotime`, `iroot` (the root's row in this file),
+ * `paga` with `pos`, `leiden_sizes`, `DM_EigenVectors`, `DM_EigenValues`,
+ * `DM_EigenVectors_multiscaled`, `palantir_pseudotime`, `palantir_entropy`,
+ * `palantir_fate_probabilities` (a data frame), `palantir_waypoints` (names)
+ * and `gene_trends_Alpha`, `gene_trends_Beta` (data frames of the genes).
+ */
+export const TRAJECTORY_FIXTURE = 'compute-trajectory-first-class.h5ad';
+export const TRAJECTORY_CELLS = 400;
 
 /**
- * @type {ReadonlyArray<{fixture: string, structure: string, stored: {slot: string, key: string}, computed: {slot: string, key: string},
- *   walks: ReadonlyArray<{id: string, says: string, refused?: boolean}>}>} `fixture`: the file the row
- *   runs on (a key of `FIRST_CLASS_FIXTURES`); `stored`: the file's own element; `refused`: what the walk asks for is
- *   refused, of both twins alike
+ * The same object, its text in pandas' own string type
+ * (`nullable-string-array`), as anndata writes every index with pandas 3:
+ * what Compute does of the one it does of the other.
+ */
+export const TRAJECTORY_NULLABLE_TEXT_FIXTURE = 'compute-trajectory-nullable-text.h5ad';
+
+/**
+ * The computations of the trajectory's rows on their fixture, in order:
+ * the root is the stem's first cell, named outright with its category; the
+ * fates are named by the arms. The file stores a twin of each set of keys,
+ * so each set is numbered as one (`X_diffmap_2` with `diffmap_evals_2`,
+ * `paga_2` with `leiden_sizes_2`, …); Palantir reads the diffusion maps made
+ * before it, and gene trends follow the newest pseudotime (Palantir's, a
+ * lineage a fate) over every gene.
+ */
+export const TRAJECTORY_RUNS = Object.freeze([
+  { type: 'compute.diffmap', params: {} },
+  { type: 'compute.dpt', params: { root: { field: 'cell_type', category: 'Stem', cell: 0 } } },
+  { type: 'compute.paga', params: { groups: 'leiden' } },
+  { type: 'compute.palantir-diffmap', params: {} },
+  { type: 'compute.palantir', params: { root: { field: 'cell_type', category: 'Stem', cell: 0 }, terminal_states: { field: 'cell_type', categories: ['Alpha', 'Beta'] }, num_waypoints: 100 } },
+  { type: 'compute.gene-trends', params: { use_mask: false } },
+]);
+
+/**
+ * Each fixture of the matrix: the cells it opens with, the computations that
+ * make its computed twins, the categorical field its walks group by, and
+ * whether a session of it is applied in R too (`r`; workflow 1's spec
+ * applies the other fixtures' structures there).
+ */
+export const FIRST_CLASS_FIXTURES = Object.freeze({
+  [FIRST_CLASS_FIXTURE]: Object.freeze({ cells: FIRST_CLASS_CELLS, runs: FIRST_CLASS_RUNS, groups: 'cell_type', r: false }),
+  [PREPARE_FIXTURE]: Object.freeze({ cells: PREPARE_CELLS, runs: PREPARE_RUNS, groups: 'sample', r: false }),
+  [RAW_FIXTURE]: Object.freeze({ cells: RAW_CELLS, runs: RAW_RUNS, groups: 'sample', r: false }),
+  [TRAJECTORY_FIXTURE]: Object.freeze({ cells: TRAJECTORY_CELLS, runs: TRAJECTORY_RUNS, groups: 'cell_type', r: true }),
+});
+
+/** The walks of a column of an `obsm` element: a field of the cells. */
+const COLUMN_WALKS = Object.freeze([
+  { id: 'column-listed', says: 'each of its columns is a continuous field of the dataset, named by its key and the column' },
+  { id: 'color-continuous', says: 'the view is colored by a column of it, every cell given a value, with its legend' },
+  { id: 'range-filter', says: 'a visible range of a column shows only the cells whose value lies in it, as many as a summary within the range counts, and its reset shows every cell again' },
+  { id: 'summarized', says: 'a column is summarized by the categories of another field, every cell counted once' },
+  { id: 'highlight-range', says: 'a highlight page made from a range of a column holds the cells of the range' },
+  { id: 'quick', says: 'Quick shows a column\'s statistics' },
+  { id: 'read-only', says: 'a column is renamed and deleted nowhere, and a copy of it is a field of a person\'s own' },
+]);
+
+/** The walks of every element of the trajectory: its step taken back and brought again, its cells read again, and where it is written. */
+const KEPT_WALKS = Object.freeze([
+  { id: 'undo', says: 'Undo across the step that made it takes it out of every list, and Redo brings it back' },
+  { id: 'reread', says: 'after the cells are read again it is what it was' },
+  { id: 'session', says: 'a saved session reopens it, with its values and from its recipe alone' },
+  { id: 'anndata', says: 'Save AnnData writes it, anndata reads it, cellucid-python and cellucid-r write the same onto the dataset, and each opens again' },
+]);
+
+const NUMBERS_WALKS = Object.freeze([
+  { id: 'listed-continuous', says: 'it is a continuous field of the dataset' },
+  { id: 'color-continuous', says: 'the view is colored by it, every cell given a value, with its legend' },
+  { id: 'range-filter', says: 'a visible range of it shows only the cells whose value lies in the range, as many as a summary within the range counts, and its reset shows every cell again' },
+  { id: 'summarized', says: 'it is summarized by the categories of another field, every cell counted once' },
+  { id: 'highlight-range', says: 'a highlight page made from a range of it holds the cells of the range' },
+  { id: 'quick', says: 'Quick shows its statistics' },
+]);
+
+/**
+ * @type {ReadonlyArray<{fixture: string, structure: string, run: string, stored: {slot: string, key: string}, computed: {slot: string, key: string},
+ *   own?: number, floats?: 'own'|null, reopened?: string, walks: ReadonlyArray<{id: string, says: string, refused?: boolean, diagnostic?: string}>}>} `fixture`:
+ *   the file the row runs on (a key of `FIRST_CLASS_FIXTURES`); `run`: the computation of the fixture's runs that
+ *   makes the computed twin, by its action (the rows of one are a test); `stored`: the file's own element, with the `column` of
+ *   an `obsm` element that is walked as a field, the `columns` of its layout, the `graph` a sizes element is of;
+ *   `own`: the extents, from the last, its method chooses for itself (a stored and a computed one differ in them);
+ *   `floats`: 'own' where the file's floats are of another width;
+ *   `reopened`: the walk a reopened file asks of it, where it is not its structure's own; `refused`: what the walk asks for is refused, of both twins alike; `diagnostic`: the one the walk draws
  */
 export const FIRST_CLASS_MATRIX = Object.freeze([
   {
     structure: 'obs.labels',
+    run: 'compute.leiden',
     stored: { slot: 'obs', key: 'cell_type' },
     computed: { slot: 'obs', key: 'leiden' },
     walks: [
@@ -119,6 +197,7 @@ export const FIRST_CLASS_MATRIX = Object.freeze([
   },
   {
     structure: 'obsm.embedding',
+    run: 'compute.umap',
     stored: { slot: 'obsm', key: 'X_umap' },
     computed: { slot: 'obsm', key: 'X_umap_2' },
     walks: [
@@ -133,6 +212,7 @@ export const FIRST_CLASS_MATRIX = Object.freeze([
   },
   {
     structure: 'obsp.connectivities',
+    run: 'compute.neighbors',
     stored: { slot: 'obsp', key: 'connectivities' },
     computed: { slot: 'obsp', key: 'neighbors_2_connectivities' },
     walks: [
@@ -146,6 +226,7 @@ export const FIRST_CLASS_MATRIX = Object.freeze([
   },
   {
     structure: 'obsp.distances',
+    run: 'compute.neighbors',
     stored: { slot: 'obsp', key: 'distances' },
     computed: { slot: 'obsp', key: 'neighbors_2_distances' },
     walks: [
@@ -157,6 +238,7 @@ export const FIRST_CLASS_MATRIX = Object.freeze([
   },
   {
     structure: 'uns.record',
+    run: 'compute.neighbors',
     stored: { slot: 'uns', key: 'scvi' },
     computed: { slot: 'uns', key: 'neighbors_2' },
     walks: [
@@ -170,6 +252,7 @@ export const FIRST_CLASS_MATRIX = Object.freeze([
   {
     fixture: PREPARE_FIXTURE,
     structure: 'obs.numbers',
+    run: 'compute.qc-metrics',
     stored: { slot: 'obs', key: 'total_counts' },
     computed: { slot: 'obs', key: 'total_counts_2' },
     walks: [
@@ -184,6 +267,7 @@ export const FIRST_CLASS_MATRIX = Object.freeze([
   {
     fixture: PREPARE_FIXTURE,
     structure: 'obs.counts',
+    run: 'compute.qc-metrics',
     stored: { slot: 'obs', key: 'n_genes_by_counts' },
     computed: { slot: 'obs', key: 'n_genes_by_counts_2' },
     walks: [
@@ -196,6 +280,7 @@ export const FIRST_CLASS_MATRIX = Object.freeze([
   {
     fixture: PREPARE_FIXTURE,
     structure: 'obs.flags',
+    run: 'compute.qc-flags',
     stored: { slot: 'obs', key: 'outlier' },
     computed: { slot: 'obs', key: 'outlier_2' },
     walks: [
@@ -210,6 +295,7 @@ export const FIRST_CLASS_MATRIX = Object.freeze([
   {
     fixture: PREPARE_FIXTURE,
     structure: 'var.numbers',
+    run: 'compute.highly-variable-genes',
     stored: { slot: 'var', key: 'means' },
     computed: { slot: 'var', key: 'means_2' },
     walks: [
@@ -222,6 +308,7 @@ export const FIRST_CLASS_MATRIX = Object.freeze([
   {
     fixture: PREPARE_FIXTURE,
     structure: 'var.selection',
+    run: 'compute.highly-variable-genes',
     stored: { slot: 'var', key: 'highly_variable' },
     computed: { slot: 'var', key: 'highly_variable_2' },
     walks: [
@@ -236,6 +323,7 @@ export const FIRST_CLASS_MATRIX = Object.freeze([
   {
     fixture: RAW_FIXTURE,
     structure: 'var.selection',
+    run: 'compute.highly-variable-genes',
     stored: { slot: 'raw.var', key: 'highly_variable' },
     computed: { slot: 'raw.var', key: 'highly_variable_2' },
     walks: [
@@ -247,6 +335,7 @@ export const FIRST_CLASS_MATRIX = Object.freeze([
   {
     fixture: PREPARE_FIXTURE,
     structure: 'var.flags',
+    run: 'compute.highly-variable-genes',
     stored: { slot: 'var', key: 'highly_variable_intersection' },
     computed: { slot: 'var', key: 'highly_variable_intersection_2' },
     walks: [
@@ -258,9 +347,11 @@ export const FIRST_CLASS_MATRIX = Object.freeze([
   {
     fixture: PREPARE_FIXTURE,
     structure: 'obsm.latent',
-    stored: { slot: 'obsm', key: 'X_pca' },
-    computed: { slot: 'obsm', key: 'pca_2' },
+    run: 'compute.pca',
+    stored: { slot: 'obsm', key: 'X_pca', column: 3 },
+    computed: { slot: 'obsm', key: 'pca_2', column: 3 },
     walks: [
+      ...COLUMN_WALKS,
       { id: 'mapped-latent', says: 'it is mapped as the latent space' },
       { id: 'latent-outliers', says: 'mapped as the latent space, the outlier filter of a field hides the cells of each category furthest from it there, as many of each, and its threshold of 1 shows them again' },
       { id: 'neighbors', says: 'a method reads it: neighbors are computed in it' },
@@ -272,6 +363,7 @@ export const FIRST_CLASS_MATRIX = Object.freeze([
   {
     fixture: PREPARE_FIXTURE,
     structure: 'varm.loadings',
+    run: 'compute.pca',
     stored: { slot: 'varm', key: 'PCs' },
     computed: { slot: 'varm', key: 'pca_2' },
     walks: [
@@ -283,6 +375,7 @@ export const FIRST_CLASS_MATRIX = Object.freeze([
   {
     fixture: PREPARE_FIXTURE,
     structure: 'uns.decomposition',
+    run: 'compute.pca',
     stored: { slot: 'uns', key: 'pca' },
     computed: { slot: 'uns', key: 'pca_2' },
     walks: [
@@ -290,6 +383,144 @@ export const FIRST_CLASS_MATRIX = Object.freeze([
       { id: 'diagnostic', says: 'the variance plot draws from it: a bar a component, its share, the cumulative share, and a table row a component (for the computed twin, what its Computed details draw)' },
       { id: 'result', says: 'the result that holds it lists it among its elements' },
       { id: 'anndata', says: 'Save AnnData writes it and anndata reads it' },
+    ],
+  },
+  // The trajectory's rows, on the planted branching path.
+  ...[
+    ['dpt_pseudotime', 'dpt_pseudotime_2', 'compute.dpt'],
+    ['palantir_pseudotime', 'palantir_pseudotime_2', 'compute.palantir'],
+    ['palantir_entropy', 'palantir_entropy_2', 'compute.palantir'],
+  ].map(([stored, computed, run]) => ({
+    fixture: TRAJECTORY_FIXTURE,
+    structure: 'obs.numbers',
+    run,
+    stored: { slot: 'obs', key: stored },
+    computed: { slot: 'obs', key: computed },
+    // Palantir writes float64, Cellucid float32 (as scanpy's pseudotime is).
+    floats: run === 'compute.palantir' ? 'own' : null,
+    walks: [...NUMBERS_WALKS, { id: 'drawn', diagnostic: 'by-group', says: 'its Computed details draw it by group, the numbers in a table' }, ...KEPT_WALKS],
+  })),
+  ...[['X_diffmap', 'X_diffmap_2', 'compute.diffmap'], ['DM_EigenVectors', 'DM_EigenVectors_2', 'compute.palantir-diffmap']].map(([stored, computed, run]) => ({
+    fixture: TRAJECTORY_FIXTURE,
+    structure: 'obsm.components',
+    run,
+    stored: { slot: 'obsm', key: stored, column: 1, columns: [1, 2] },
+    computed: { slot: 'obsm', key: computed, column: 1, columns: [1, 2] },
+    walks: [
+      ...COLUMN_WALKS,
+      { id: 'layout', says: 'its components from the second on are a layout Data mapping offers, and once enabled a view shows them, every cell placed' },
+      { id: 'figure', says: 'the figure Export would download draws them' },
+      ...KEPT_WALKS,
+    ],
+  })),
+  {
+    fixture: TRAJECTORY_FIXTURE,
+    structure: 'obsm.space',
+    run: 'compute.palantir-diffmap',
+    stored: { slot: 'obsm', key: 'DM_EigenVectors_multiscaled', column: 0 },
+    computed: { slot: 'obsm', key: 'DM_EigenVectors_multiscaled_2', column: 0 },
+    // As many columns as the eigengap keeps.
+    own: 1,
+    walks: [...COLUMN_WALKS, { id: 'layout', says: 'its first two columns are a layout Data mapping offers, and once enabled a view shows them, every cell placed' }, ...KEPT_WALKS],
+  },
+  {
+    fixture: TRAJECTORY_FIXTURE,
+    structure: 'obsm.table',
+    run: 'compute.palantir',
+    stored: { slot: 'obsm', key: 'palantir_fate_probabilities', column: 'Beta' },
+    computed: { slot: 'obsm', key: 'palantir_fate_probabilities_2', column: 'Beta' },
+    walks: [
+      ...COLUMN_WALKS,
+      { id: 'layout', says: 'its first two columns are a layout Data mapping offers, and once enabled a view shows them, every cell placed' },
+      { id: 'drawn', diagnostic: 'fates', says: 'its Computed details draw each fate by group, the numbers in a table' },
+      ...KEPT_WALKS,
+    ],
+  },
+  {
+    fixture: TRAJECTORY_FIXTURE,
+    structure: 'varm.table',
+    run: 'compute.gene-trends',
+    stored: { slot: 'varm', key: 'gene_trends_Beta' },
+    computed: { slot: 'varm', key: 'gene_trends_Beta_2' },
+    // As many columns as the run has bins.
+    own: 1,
+    walks: [
+      { id: 'result', says: 'the result that holds it lists it among its elements' },
+      { id: 'drawn', diagnostic: 'trends', says: 'its Computed details draw every gene\'s trend, and an agent reads those genes' },
+      ...KEPT_WALKS,
+    ],
+  },
+  {
+    fixture: TRAJECTORY_FIXTURE,
+    structure: 'uns.eigenvalues',
+    run: 'compute.diffmap',
+    stored: { slot: 'uns', key: 'diffmap_evals' },
+    computed: { slot: 'uns', key: 'diffmap_evals_2' },
+    walks: [
+      { id: 'diagnostic', says: 'the eigenvalue plot draws from it: a bar a component, from the stationary one down, and a table row a component (for the computed twin, what its Computed details draw)' },
+      { id: 'result', says: 'the result that holds it lists it among its elements' },
+      ...KEPT_WALKS,
+    ],
+  },
+  {
+    fixture: TRAJECTORY_FIXTURE,
+    structure: 'uns.eigenvalues',
+    run: 'compute.palantir-diffmap',
+    stored: { slot: 'uns', key: 'DM_EigenValues' },
+    computed: { slot: 'uns', key: 'DM_EigenValues_2' },
+    // No plot of Palantir's maps draws them: the dataset reopened is saved again, and its copy holds them.
+    reopened: 'saved',
+    walks: [{ id: 'result', says: 'the result that holds it lists it among its elements' }, ...KEPT_WALKS.filter(walk => walk.id !== 'reread')],
+  },
+  {
+    fixture: TRAJECTORY_FIXTURE,
+    structure: 'uns.cell',
+    run: 'compute.dpt',
+    stored: { slot: 'uns', key: 'iroot' },
+    computed: { slot: 'uns', key: 'iroot_2' },
+    walks: [
+      { id: 'root', says: 'it is read as the cell it names, and a pseudotime is computed from it' },
+      { id: 'result', says: 'the result that holds it lists it among its elements' },
+      ...KEPT_WALKS,
+    ],
+  },
+  {
+    fixture: TRAJECTORY_FIXTURE,
+    structure: 'uns.cells',
+    run: 'compute.palantir',
+    stored: { slot: 'uns', key: 'palantir_waypoints' },
+    computed: { slot: 'uns', key: 'palantir_waypoints_2' },
+    // As many as the search finds.
+    own: 1,
+    walks: [
+      { id: 'cells', says: 'each cell it names is a cell of the dataset, and none is named twice' },
+      { id: 'result', says: 'the result that holds it lists it among its elements' },
+      ...KEPT_WALKS,
+    ],
+  },
+  {
+    fixture: TRAJECTORY_FIXTURE,
+    structure: 'uns.abstraction',
+    run: 'compute.paga',
+    stored: { slot: 'uns', key: 'paga' },
+    computed: { slot: 'uns', key: 'paga_2' },
+    walks: [
+      { id: 'overlay', says: 'it is offered as the PAGA overlay, drawn in the view and in the figure Export would download, a node a group' },
+      { id: 'result', says: 'the result that holds it lists it among its elements' },
+      { id: 'drawn', diagnostic: 'connectivity', says: 'its Computed details draw its connectivities, the pairs in a table' },
+      ...KEPT_WALKS,
+    ],
+  },
+  {
+    fixture: TRAJECTORY_FIXTURE,
+    structure: 'uns.sizes',
+    run: 'compute.paga',
+    stored: { slot: 'uns', key: 'leiden_sizes', graph: 'paga' },
+    computed: { slot: 'uns', key: 'leiden_sizes_2', graph: 'paga_2' },
+    walks: [
+      { id: 'sizes', says: 'its graph of groups reads it as each group\'s cells, every cell counted once' },
+      { id: 'result', says: 'the result that holds it lists it among its elements' },
+      ...KEPT_WALKS,
     ],
   },
 ].map(row => Object.freeze({ fixture: FIRST_CLASS_FIXTURE, ...row, walks: Object.freeze(row.walks.map(walk => Object.freeze(walk))) })));

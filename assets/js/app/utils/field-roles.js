@@ -32,7 +32,8 @@
  * before PCA, PCA before LSI, never an array named as an embedding. One that
  * needs counts and is not told which matrix to read takes the matrix of
  * counts ({@link countsMatrix}): a layer named as counts, then `raw`, then
- * `X`.
+ * `X`. One that reads a pseudotime and is told none takes the best named
+ * one ({@link pseudotimeFields}).
  *
  * @module app/utils/field-roles
  */
@@ -292,6 +293,40 @@ const LIBRARY_SIZE_FIELD_TIERS = Object.freeze([
 export function librarySizeFields(fields) {
   return fields
     .map((field, order) => ({ key: field.key, order, rank: LIBRARY_SIZE_FIELD_TIERS.findIndex(pattern => pattern.test(normalizedFieldName(field.key))) }))
+    .filter(entry => entry.rank !== -1)
+    .sort((a, b) => a.rank - b.rank || a.order - b.order)
+    .map(entry => entry.key);
+}
+
+/**
+ * Names of a continuous field holding each cell's place along a trajectory,
+ * best first: the Palantir-style pseudotime (`palantir_pseudotime`), scanpy's
+ * diffusion pseudotime (`dpt_pseudotime`), scVelo's latent time
+ * (`latent_time`) and velocity pseudotime (`velocity_pseudotime`), a plain
+ * `pseudotime` (Monocle, Slingshot, a person's own), then any name holding
+ * the word (`PseudoTime` is one spelling of it).
+ */
+const PSEUDOTIME_FIELD_TIERS = Object.freeze([
+  /^palantir_pseudo_?time$/,
+  /^dpt_pseudo_?time$/,
+  /^latent_time$/,
+  /^velocity_pseudo_?time$/,
+  /^pseudo_?time$/,
+  /pseudo_?time/,
+]);
+
+/**
+ * The continuous fields named like a pseudotime
+ * ({@link PSEUDOTIME_FIELD_TIERS}), best first; among equals, in the order
+ * given. What a computation that reads a pseudotime and is told none takes
+ * when no computation made one.
+ *
+ * @param {Array<{key: string}>} fields
+ * @returns {string[]}
+ */
+export function pseudotimeFields(fields) {
+  return fields
+    .map((field, order) => ({ key: field.key, order, rank: PSEUDOTIME_FIELD_TIERS.findIndex(pattern => pattern.test(normalizedFieldName(field.key))) }))
     .filter(entry => entry.rank !== -1)
     .sort((a, b) => a.rank - b.rank || a.order - b.order)
     .map(entry => entry.key);

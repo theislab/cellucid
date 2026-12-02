@@ -142,6 +142,7 @@ export function gridPayload({ referenceGrid, strategy = 'full-vector', backgroun
       centroidColors: null,
       centroidFlags: { labels: false, points: false },
       vectorField: null,
+      paga: null,
       centroidLabelTexts: [],
       centroidPositions: null,
       colors: Uint8Array.from([220, 30, 30, 255, 30, 30, 220, 255]),
@@ -186,6 +187,7 @@ export function gridPayload({ referenceGrid, strategy = 'full-vector', backgroun
         label: 'Live',
         name: null,
         vectorField: null,
+        paga: null,
       }],
     },
     options: {

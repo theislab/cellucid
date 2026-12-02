@@ -75,25 +75,81 @@ export function requireElementKey(key, what) {
  * `MAX_ELEMENT_NAME_BYTES` at a character boundary, and, when the result is
  * taken, `_2`, `_3`, … after it. The caller says which names it changed.
  *
+ * `suffix` is kept whole after it (the number or the name a computed key
+ * takes: `app/compute/methods/define-method.js` `keysAt`), the name cut to
+ * leave it room and `_2`, … placed before it; it is not made portable, so a
+ * suffix a person gave is refused by the caller's `requireElementKey`, never
+ * renamed.
+ *
  * @param {string} name
  * @param {Set<string>} taken - `folderKey`s of the names already in the group
+ * @param {string} [suffix]
  * @returns {string}
  */
-export function portableElementName(name, taken) {
+export function portableElementName(name, taken, suffix = '') {
   let base = String(name).replace(new RegExp(FORBIDDEN.source, 'g'), '_').replace(/[ .]+$/, ends => '_'.repeat(ends.length));
   if (base === '' || base === '.' || base === '..' || ZARR_METADATA_NAMES.includes(base) || DEVICE_NAMES.has(base.split('.', 1)[0].toUpperCase())) {
     base = `_${base}`;
   }
-  const fitted = (stem, suffix) => {
+  const fitted = (stem, tail) => {
     let text = stem;
-    while (encoder.encode(text + suffix).length > MAX_ELEMENT_NAME_BYTES) text = Array.from(text).slice(0, -1).join('');
+    while (text !== '' && encoder.encode(text + tail).length > MAX_ELEMENT_NAME_BYTES) text = Array.from(text).slice(0, -1).join('');
     // A cut may leave a trailing space or dot again.
-    return `${text.replace(/[ .]+$/, ends => '_'.repeat(ends.length))}${suffix}`;
+    return `${text.replace(/[ .]+$/, ends => '_'.repeat(ends.length))}${tail}`;
   };
-  let candidate = fitted(base, '');
-  for (let n = 2; taken.has(folderKey(candidate)); n++) candidate = fitted(base, `_${n}`);
+  let candidate = fitted(base, suffix);
+  for (let n = 2; taken.has(folderKey(candidate)); n++) candidate = fitted(base, `_${n}${suffix}`);
   taken.add(folderKey(candidate));
   return candidate;
+}
+
+/**
+ * Names the data gave, side by side in one group, each a name a store holds
+ * once (`folderKey`s joining `taken`), `suffix` after each: a name that
+ * already is one, and is no other's, stays as it is wherever it stands; the
+ * others take their `portableElementName` around those, in order (`NK/T`
+ * beside `NK_T` is `NK_T_2`, and `NK_T` keeps its name).
+ *
+ * @param {Iterable<string>} names
+ * @param {Set<string>} taken - `folderKey`s of the names already in the group
+ * @param {string} [suffix] - As `portableElementName` keeps it
+ * @returns {string[]}
+ */
+export function portableNames(names, taken, suffix = '') {
+  const given = Array.from(names, String);
+  const kept = given.map(name => {
+    const whole = `${name}${suffix}`;
+    if (taken.has(folderKey(whole)) || !isElementKey(whole)) return null;
+    taken.add(folderKey(whole));
+    return whole;
+  });
+  return given.map((name, at) => kept[at] ?? portableElementName(name, taken, suffix));
+}
+
+/** Whether `name` is a name `requireElementKey` takes. */
+function isElementKey(name) {
+  try {
+    requireElementKey(name, 'A name');
+    return true;
+  } catch (error) {
+    if (error instanceof TypeError) return false;
+    throw error;
+  }
+}
+
+/**
+ * The columns of a data frame a computation names from the data (the
+ * categories its fates are of, the numbers of a grid as text), in order,
+ * each a name a store holds once beside the others and the frame's index
+ * (`portableNames`), so a store's check of a frame
+ * (`data/kept/computed-format.js` `requireFrameColumns`) always takes them.
+ *
+ * @param {Iterable<string>} names
+ * @param {{frameIndex?: string}} [frame] - The name of the frame's index; anndata's `_index` when it has none of its own
+ * @returns {string[]}
+ */
+export function portableColumnNames(names, { frameIndex = DEFAULT_FRAME_INDEX } = {}) {
+  return portableNames(names, new Set([folderKey(frameIndex)]));
 }
 
 /** The form two names that are one folder share: Unicode composed (NFC), letter case folded. */

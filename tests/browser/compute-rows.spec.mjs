@@ -49,6 +49,24 @@
  *   download as PNG, SVG and CSV, the CSV's rows what `compute.result`
  *   answers; PCA's numbers open a table of its list; a result not made says
  *   so where its plot would be.
+ * - Trajectory results on a file with a stored graph: DPT from the root the
+ *   file stores (offered as the root, its category taken with it; its
+ *   diffusion map made first), and PAGA by the batches, which the graph
+ *   joins.
+ *   The diffusion map's eigenvalues, DPT's pseudotime by group and PAGA's
+ *   connectivity each draw, expand and download as PNG, SVG and CSV, the
+ *   CSV's rows what `compute.result` answers; DPT's root is marked on the
+ *   plot while its details are open; Show puts the diffusion map's
+ *   components in the view, and a PAGA result's Show draws its graph on the
+ *   plot in the steps it takes: none when the overlay draws it already, the
+ *   switch when it is off, the result first when it was set to another.
+ * - Gene trends along a pseudotime draw every gene, the strongest first: the
+ *   heatmap opens on the first genes, each named, and says which it shows;
+ *   the keyboard, the wheel (not the page's) and a drag over rows move and
+ *   zoom it, zoomed out a band is the mean of a run of genes; Order draws
+ *   them by their peak and its axis says so; expanded it shows more, and its
+ *   images say which genes and in what order, its CSV every gene as
+ *   `compute.result` answers it.
  * - The empty view's Compute one opens UMAP, priced with the chain it needs;
  *   that chain runs as one run of the Neighbors row, its steps listed
  *   there, nothing of it in the Prepare row, and one Cancel stops it.
@@ -100,7 +118,7 @@ test('a family row prices a run and says its steps, runs it, and the Computed ro
   await expect(status).toHaveAttribute('role', 'status');
   await expect(status).toContainText('neighbors');
   const run = clustering.locator('.compute-run');
-  await expect(run).toHaveAccessibleName('Run Leiden clusters');
+  await expect(run).toHaveAccessibleName('Run Leiden');
   await expect(run).toBeEnabled();
   await look(page, testInfo, 'clustering-priced', 'clustering');
 
@@ -316,7 +334,7 @@ test('with Show when done on, a result lands without changing the view of someon
     .toBeLessThan(landed.legend - atRun.legend);
   await header('computed').click();
   expect((await shownNow()).field).toBe(clusters);
-  await expect(page.locator('.notification', { hasText: 'Leiden clusters computed' }).getByRole('button', { name: 'Show' })).toHaveCount(0);
+  await expect(page.locator('.notification', { hasText: 'Leiden computed' }).getByRole('button', { name: 'Show' })).toHaveCount(0);
   // Other clusters computed under the column the view is colored by, not asked to be shown: the view is colored by
   // the new column, and its legend and menu say so as the run is done.
   const finer = await act(page, 'compute.leiden', { key_added: clusters, resolution: 2, show: false });
@@ -637,7 +655,7 @@ test('a run under way, one waiting behind it, a cancellation and a failure are e
   const clustering = region('clustering');
   await expect(clustering.locator('.compute-run')).toBeEnabled();
   await clustering.locator('.compute-run').click();
-  await expect(clustering.locator('.compute-cancel')).toHaveAccessibleName('Cancel Leiden clusters');
+  await expect(clustering.locator('.compute-cancel')).toHaveAccessibleName('Cancel Leiden');
   const places = await page.evaluate(() => window._cellucidCompute.queue.state().runs.map(each => [each.method, each.state, each.place]));
   expect(places).toEqual([['umap', 'running', 1], ['leiden', 'queued', 2]]);
   await expect(clustering.locator('.compute-status')).toContainText('2');
@@ -653,7 +671,7 @@ test('a run under way, one waiting behind it, a cancellation and a failure are e
   await look(page, testInfo, 'computed-queue', 'computed');
 
   // The waiting one is cancelled from the list: the other goes on, and nothing of the cancelled one is kept.
-  await queue.getByRole('button', { name: 'Cancel Leiden clusters' }).click();
+  await queue.getByRole('button', { name: 'Cancel Leiden' }).click();
   await expect(queue.getByRole('listitem')).toHaveCount(1);
   expect(await page.evaluate(() => window._cellucidCompute.queue.state().runs.map(each => each.method))).toEqual(['umap']);
   await header('clustering').click();
@@ -769,7 +787,7 @@ test('the keyboard alone runs a method, cancels one and removes a result', async
   expect(await focusIs('#analysis-header-computed')).toBe(true);
 });
 
-test('an agent prices a method, runs it with nothing mapped, lists and reads the result, sees it and removes it, through its tools', async ({ page }) => {
+test('an agent prices a method, reads its options, runs it with nothing mapped and an option its tool does not list, lists and reads the result, sees it and removes it, through its tools', async ({ page }) => {
   await openRows(page, 'compute-rows-agent');
   await act(page, 'mapping.set', { knn: null });
   const walked = await page.evaluate(async () => {
@@ -789,7 +807,9 @@ test('an agent prices a method, runs it with nothing mapped, lists and reads the
     const out = {};
     out.price = await call('compute.price', { method: 'leiden' });
     out.before = await call('view.picture', { width: 320, height: 240, legend: false });
-    out.run = await call('compute.leiden', { show: true });
+    out.options = await call('compute.options', { method: 'leiden' });
+    const hidden = out.options.data?.options?.find(option => !option.in_tool && option.key === 'n_iterations');
+    out.run = await call('compute.leiden', { show: true, [hidden?.key]: 3 });
     out.list = await call('compute.list', {});
     out.result = await call('compute.result', { result: 'obs/leiden' });
     out.categories = await call('field.categories', { field: { source: 'obs', key: 'leiden' } });
@@ -808,6 +828,10 @@ test('an agent prices a method, runs it with nothing mapped, lists and reads the
   expect(ran.clusters).toBeGreaterThan(1);
   expect(walked.list.data.results.map(result => [result.result, result.state])).toEqual([['obsp/neighbors_2_connectivities', 'ready'], ['obs/leiden', 'ready']]);
   expect(walked.result.data.summary.clusters, walked.result.text).toBe(ran.clusters);
+  // The option its tool leaves out, as the options' read names it, was taken.
+  const hidden = walked.options.data.options.find(option => option.key === 'n_iterations');
+  expect(hidden).toMatchObject({ in_tool: false, default: 2 });
+  expect(walked.result.data.recipe.find(row => row.name === hidden.label)?.value, walked.result.text).toBe('3');
   expect(walked.categories.data.categories.length).toBe(ran.clusters);
   expect(walked.categories.data.categories.reduce((sum, category) => sum + category.cells, walked.categories.data.missing)).toBe(300);
   // It sees the result: the view, colored by the clusters, is another picture than before, in as many colors and more.
@@ -1486,4 +1510,419 @@ test('the empty view\'s Compute one opens UMAP priced with its chain, which runs
   await cancel.click();
   await idle(page);
   expect((await stateOf(page)).map(([name]) => name)).not.toContain('obsm/X_umap');
+});
+
+test('trajectory results draw their diagnostics, expand and download them with the numbers compute.result answers; a root is marked while its details are open; Show puts them on the plot', async ({ page }, testInfo) => {
+  test.setTimeout(300_000);
+  const { header, region } = await openRows(page, 'compute-trajectory-results');
+  // Every cell the page marks, by who marks it.
+  await page.evaluate(() => {
+    const viewer = window._cellucidViewer;
+    window.__marks = [];
+    const set = viewer.setCellMarker.bind(viewer);
+    viewer.setCellMarker = (key, cell) => {
+      window.__marks.push([key, cell]);
+      return set(key, cell);
+    };
+  });
+  // The file stores a root (scanpy's uns['iroot']): the reader's answer stands in for one, at cell 7.
+  await exposeAdapter(page);
+  await page.evaluate(() => { window.__adapter.storedRoot = async () => ({ key: 'iroot', row: 7, position: 7, name: 'cell7' }); });
+  const category = await page.evaluate(() => {
+    const state = window._cellucidState;
+    const field = state.obsData.fields.find(each => each.key === 'cell_type');
+    return String(field.categories[field.codes[state.cellIdentity.openPositionsOf([7])[0]]]);
+  });
+
+  // The Trajectory row: DPT first; its root offers the file's own, which takes that cell with its category.
+  await header('trajectory').click();
+  const trajectory = region('trajectory');
+  const root = trajectory.locator('[data-option="root"]');
+  await expect(trajectory.locator('.compute-status')).toHaveText('Needs a root');
+  const categories = root.getByRole('combobox', { name: 'Root: category' });
+  await expect(categories.locator('optgroup[label="This file"] option')).toHaveText(['The file\'s root']);
+  await categories.selectOption({ label: 'The file\'s root' });
+  await expect(root.locator('.options-cell-state')).toHaveText('File\'s root');
+  await expect(categories).toHaveValue(category);
+  await expect(root.locator('.options-cell-now')).toHaveText(`Root: cell 7 (cell7), of ${category} (cell_type), the root the file stores (uns['iroot']).`);
+  await expect(trajectory.locator('.compute-status')).toHaveText(/^Needs diffusion map · about /);
+  await look(page, testInfo, 'trajectory-file-root', 'trajectory');
+  const names = async () => (await stateOf(page)).map(([name]) => name);
+  // A click's run joins the queue in its own time: its result is waited for, then the queue.
+  await trajectory.locator('.compute-run').click();
+  await expect.poll(names).toContain('obs/dpt_pseudotime');
+  await idle(page);
+  // PAGA: its groups say they are computed where the file has no clustering; here the cell types are read.
+  await trajectory.getByRole('combobox', { name: 'Method' }).selectOption({ label: 'PAGA' });
+  const groups = trajectory.getByRole('combobox', { name: 'Groups' });
+  await expect(groups.locator('option').first()).toHaveText('Automatic: cell_type');
+  // The graph joins no two cell types (each is a part of its own); the batches mix across it, so their PAGA joins them.
+  await groups.selectOption('batch');
+  await look(page, testInfo, 'trajectory-paga', 'trajectory');
+  await trajectory.locator('.compute-run').click();
+  await expect.poll(names).toContain('uns/paga');
+  await idle(page);
+  expect(await names()).toEqual(['obsm/X_diffmap', 'obs/dpt_pseudotime', 'uns/paga']);
+  await header('computed').click();
+  const computed = region('computed');
+
+  /** A result's diagnostic: its title, a plot drawn, then expanded, its PNG, SVG and CSV, the CSV what `compute.result` answers. */
+  const drawsAndDownloads = async (name, id, title, picture) => {
+    const item = computed.locator('.compute-result', { hasText: name });
+    await item.locator('.compute-result-header').click();
+    await expect(item.locator('.compute-diagnostic-title > span').first()).toHaveText(title);
+    await expect(item.locator('.compute-diagnostic .js-plotly-plot')).toHaveCount(1);
+    await look(page, testInfo, picture, 'computed', { at: `.compute-result[data-result="${name}"]` });
+    await item.getByRole('button', { name: /expand/i }).click();
+    const modal = page.locator('.analysis-modal');
+    await expect(modal.locator('.js-plotly-plot')).toHaveCount(1);
+    await expect(modal.locator('.compute-table tbody tr')).not.toHaveCount(0);
+    await expect.poll(() => emptyAreas(modal)).toEqual([]);
+    await look(page, testInfo, `${picture}-expanded`, 'computed', { with: '.analysis-modal' });
+    const file = `${name.replace(/[^A-Za-z0-9._-]+/g, '_')}_${id}`;
+    const downloaded = async format => {
+      const [download] = await Promise.all([page.waitForEvent('download'), modal.getByRole('button', { name: format }).click()]);
+      expect(download.suggestedFilename()).toBe(`${file}.${format.toLowerCase()}`);
+      return download;
+    };
+    for (const format of ['PNG', 'SVG']) await downloaded(format);
+    const text = await (await import('node:fs/promises')).readFile(await (await downloaded('CSV')).path(), 'utf8');
+    const answered = await act(page, 'compute.result', { result: name, top: 1000 });
+    const table = answered.tables.find(each => each.id === id);
+    expect(text.trim().split('\n')).toEqual([table.columns.join(','), ...table.rows.map(row => row.map(cell => (cell === null ? '' : cell)).join(','))]);
+    await page.keyboard.press('Escape');
+    await expect(modal).toBeHidden();
+    return item;
+  };
+
+  // The diffusion map: its eigenvalues.
+  const diffmap = await drawsAndDownloads('obsm/X_diffmap', 'eigenvalues', 'Eigenvalues by component', 'diffmap-details');
+  await diffmap.locator('.compute-result-header').click();
+
+  // DPT: its pseudotime by the cell types, the root's first; its root marked while its details are open, and no more after.
+  const dpt = await drawsAndDownloads('obs/dpt_pseudotime', 'by-group', 'Pseudotime by group', 'dpt-details');
+  const rootCell = await page.evaluate(() => window._cellucidComputed.value().results.find(result => result.method === 'dpt').summary.root_cell);
+  expect(await page.evaluate(() => window.__marks.filter(([key]) => key === 'computed-details').at(-1))).toEqual(['computed-details', await page.evaluate(original => window._cellucidState.cellIdentity.openPositionsOf([original])[0], rootCell)]);
+  const answered = await act(page, 'compute.result', { result: 'obs/dpt_pseudotime', top: 1000 });
+  expect(rootCell).toBe(7);
+  expect(answered.tables.find(each => each.id === 'by-group').rows[0][0]).toBe(category);
+  // Its lines as they are drawn, and so as a person copies them, are the lines it answers, break for break.
+  expect(answered.scanpy.split('\n').length).toBeGreaterThan(3);
+  expect(await dpt.locator('.compute-scanpy').innerText()).toBe(answered.scanpy);
+  await dpt.locator('.compute-result-header').click();
+  expect(await page.evaluate(() => window.__marks.at(-1))).toEqual(['computed-details', null]);
+
+  // PAGA: its connectivity; Show draws it on the plot, switching the overlay on with it; asked again, nothing changes.
+  const paga = await drawsAndDownloads('uns/paga', 'connectivity', 'Connectivity of the groups', 'paga-details');
+  // The steps recorded since `from` (step ids), each as its action and the setting it set.
+  const ids = () => page.evaluate(() => [...window._cellucidHistories.current().active.steps.keys()]);
+  const recordedSince = from => page.evaluate(known => [...window._cellucidHistories.current().active.steps.values()]
+    .filter(step => !known.includes(step.id)).map(step => [step.type, step.params?.setting ?? step.params?.domains ?? null, step.params?.value ?? (step.kind === 'outside' ? Object.fromEntries((step.params.domains ?? []).map(id => [id, [step.before?.[id], step.after?.[id]]])) : null)]), from);
+  // The groups of the history the steps recorded since `from` are in, by name.
+  const groupsSince = from => page.evaluate(known => {
+    const tracker = window._cellucidHistories.current().active;
+    return [...tracker.steps.values()].filter(step => !known.includes(step.id)).map(step => tracker.groups.get(step.group)?.name ?? null);
+  }, from);
+  const show = paga.getByRole('button', { name: 'Show: uns/paga' });
+  // Run with Show when done, PAGA drew itself: Show changes nothing and records nothing.
+  await expect(page.locator('#paga-overlay-enabled')).toBeChecked();
+  let from = await ids();
+  await show.click();
+  await whenActionsDone(page);
+  expect(await recordedSince(from), 'shown already: no step').toEqual([]);
+  // The overlay switched off by hand: Show is one step, the switch. (Another setting between, as a person's next
+  // change would be: two changes of one setting in a row are one step.)
+  await act(page, 'setting.set', { setting: 'paga-overlay-enabled', value: false });
+  await act(page, 'setting.set', { setting: 'paga-overlay-threshold', value: 0.05 });
+  from = await ids();
+  await show.click();
+  await expect(page.locator('#paga-overlay-enabled')).toBeChecked();
+  await whenActionsDone(page);
+  expect(await recordedSince(from)).toEqual([['setting.set', 'paga-overlay-enabled', true]]);
+  // Off and set to Automatic: the result first, then the switch, each a step.
+  await act(page, 'setting.set', { setting: 'paga-overlay-enabled', value: false });
+  await act(page, 'setting.set', { setting: 'paga-overlay-result', value: '' });
+  await act(page, 'setting.set', { setting: 'paga-overlay-threshold', value: 0.1 });
+  from = await ids();
+  await show.click();
+  await expect(page.locator('#paga-overlay-enabled')).toBeChecked();
+  await expect(page.locator('#paga-overlay-result')).toHaveValue('uns/paga');
+  await whenActionsDone(page);
+  expect(await recordedSince(from)).toEqual([['setting.set', 'paga-overlay-result', 'uns/paga'], ['setting.set', 'paga-overlay-enabled', true]]);
+  // A Show of two steps is one group of the history, named by the show.
+  expect(await groupsSince(from)).toEqual(['Show paga', 'Show paga']);
+  await look(page, testInfo, 'paga-shown', 'computed', { at: '.compute-result[data-result="uns/paga"]' });
+  await paga.locator('.compute-result-header').click();
+
+  // The diffusion map's Show puts its components in the view in focus, enabled first: two steps.
+  await diffmap.locator('.compute-result-header').click();
+  from = await ids();
+  await diffmap.getByRole('button', { name: 'Show: obsm/X_diffmap' }).click();
+  await expect.poll(() => page.evaluate(() => {
+    const state = window._cellucidState;
+    return state.dimensionManager.getLayout(state.getViewLayoutKey(state.getActiveViewId()))?.provenance ?? null;
+  })).toEqual({ key: 'X_diffmap', columns: [1, 2] });
+  await whenActionsDone(page);
+  expect((await recordedSince(from)).map(([type]) => type)).toEqual(['mapping.set', 'view.embedding.set']);
+  expect(await groupsSince(from)).toEqual(['Show X_diffmap', 'Show X_diffmap']);
+});
+
+test('gene trends draw every gene, the strongest first: the heatmap scrolls and zooms by the keyboard, the wheel and a drag, draws a band a pixel row zoomed out, and its views, images and table say which genes they show', async ({ page }, testInfo) => {
+  test.setTimeout(300_000);
+  const { header, region } = await openRows(page, 'compute-rows-gene-trends', { file: PREPARE_FIXTURE, cells: PREPARE_CELLS });
+  // Clusters, a pseudotime from one of them, and every gene's trend along it.
+  expect(await act(page, 'compute.leiden', { show: false })).not.toHaveProperty('refused');
+  expect(await act(page, 'compute.dpt', { root: { field: 'leiden', category: '0' }, show: false })).not.toHaveProperty('refused');
+  expect(await act(page, 'compute.gene-trends', { pseudotime: 'dpt_pseudotime', use_mask: false, show: false })).not.toHaveProperty('refused');
+  await idle(page);
+  const name = 'varm/gene_trends_all';
+  const answered = await act(page, 'compute.result', { result: name, top: 1000 });
+  const [table] = answered.tables.filter(each => each.id === 'trends');
+  // Every gene with a trend is in the table, a page a lineage, and so many genes are drawn.
+  expect(table.page).toBe('all');
+  expect(table.rows.length).toBe(table.of);
+  const genes = table.of;
+  expect(genes).toBeGreaterThan(200);
+
+  await header('computed').click();
+  const item = region('computed').locator('.compute-result', { hasText: name });
+  await item.locator('.compute-result-header').click();
+  await expect(item.locator('.compute-diagnostic-title > span').first()).toHaveText('Gene trends');
+  const plot = item.locator('.compute-diagnostic .js-plotly-plot');
+  await expect(plot).toHaveCount(1);
+  // What the plot says it shows: the line above it, the row axis's title, the window's bar.
+  const shown = view => view.locator('.annotation-text').first().textContent();
+  const range = async view => {
+    const words = await shown(view);
+    const found = /^Genes ([\d,]+)–([\d,]+) of ([\d,]+)(?: · ([\d,]+) a row)?$/.exec(words ?? '');
+    expect(found, words).not.toBeNull();
+    const number = text => (text === undefined ? 1 : Number(text.replaceAll(',', '')));
+    return { first: number(found[1]), last: number(found[2]), of: number(found[3]), per: number(found[4]) };
+  };
+  const opened = await range(plot);
+  expect(opened).toMatchObject({ first: 1, of: genes, per: 1 });
+  expect(opened.last).toBeGreaterThan(5);
+  // The top of the list first: the genes named on the row axis are the table's first, in its order.
+  const named = await plot.locator('.yaxislayer-above .ytick text').allTextContents();
+  expect(named.slice(0, 3)).toEqual(table.rows.slice(0, 3).map(row => String(row[0])));
+  await expect(plot.locator('.ytitle')).toHaveText('by strength');
+  expect(await plot.getAttribute('aria-label')).toContain(`of ${genes.toLocaleString('en-US')}`);
+  await look(page, testInfo, 'gene-trends-opened', 'computed', { at: `.compute-result[data-result="${name}"]` });
+
+  // The keyboard: a page down, the end, the start; plus and minus zoom; each window drawn again at its resolution.
+  await plot.focus();
+  const span = opened.last - opened.first + 1;
+  await page.keyboard.press('PageDown');
+  await expect.poll(async () => (await range(plot)).first).toBe(span);
+  await page.keyboard.press('ArrowDown');
+  await expect.poll(async () => (await range(plot)).first).toBe(span + 1);
+  await page.keyboard.press('End');
+  await expect.poll(async () => (await range(plot)).last).toBe(genes);
+  const lastNamed = await plot.locator('.yaxislayer-above .ytick text').allTextContents();
+  expect(lastNamed.at(-1)).toBe(String(table.rows.at(-1)[0]));
+  await page.keyboard.press('Home');
+  await expect.poll(async () => (await range(plot)).first).toBe(1);
+
+  // The wheel scrolls the heatmap, not the page.
+  const box = await plot.boundingBox();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  const sidebar = () => page.evaluate(() => document.querySelector('#sidebar').scrollTop);
+  const before = await sidebar();
+  await page.mouse.wheel(0, 240);
+  await expect.poll(async () => (await range(plot)).first).toBeGreaterThan(1);
+  expect(await sidebar()).toBe(before);
+  await page.keyboard.press('Home');
+  await expect.poll(async () => (await range(plot)).first).toBe(1);
+
+  for (let step = 0; step < 6; step++) await page.keyboard.press('-');
+  // Zoomed out over every gene: more genes than the plot's pixel rows, a band the mean of a run of them.
+  await expect.poll(async () => (await range(plot)).last).toBe(genes);
+  const whole = await range(plot);
+  expect(whole.first).toBe(1);
+  expect(whole.per).toBeGreaterThan(1);
+  await look(page, testInfo, 'gene-trends-every-gene', 'computed', { at: `.compute-result[data-result="${name}"]` });
+  await page.keyboard.press('+');
+  await expect.poll(async () => (await range(plot)).per).toBeLessThan(whole.per);
+
+  // Ordered by where each gene peaks: the row axis says so, the table stays by strength.
+  await item.getByRole('combobox', { name: 'Order' }).selectOption('peak');
+  await expect(item.locator('.compute-diagnostic .js-plotly-plot .ytitle')).toHaveText('by peak');
+  await expect.poll(async () => (await range(item.locator('.compute-diagnostic .js-plotly-plot'))).first).toBe(1);
+
+  // Expanded: opened on the first genes again, as many as its plot has room for, a band a gene; a drag over rows
+  // zooms to them.
+  await item.getByRole('button', { name: /expand/i }).click();
+  const modal = page.locator('.analysis-modal');
+  const big = modal.locator('.js-plotly-plot');
+  await expect(big).toHaveCount(1);
+  await expect(modal.locator('.compute-table tbody tr')).not.toHaveCount(0);
+  const expanded = await range(big);
+  expect(expanded).toMatchObject({ first: 1, per: 1 });
+  expect(await big.locator('.yaxislayer-above .ytick text').count(), 'every gene in view named').toBe(expanded.last);
+  await expect(big.locator('.ytitle')).toHaveText('by peak');
+  const drag = await big.locator('.nsewdrag').boundingBox();
+  await page.mouse.move(drag.x + drag.width / 2, drag.y + 10);
+  await page.mouse.down();
+  await page.mouse.move(drag.x + drag.width / 2, drag.y + drag.height * 0.3, { steps: 6 });
+  await page.mouse.up();
+  await expect.poll(async () => { const now = await range(big); return now.last - now.first; }).toBeLessThan(expanded.last - expanded.first);
+  await look(page, testInfo, 'gene-trends-expanded', 'computed', { with: '.analysis-modal' });
+
+  // Its images say which genes they show and in what order; its CSV is every gene, as compute.result answers it.
+  const file = `${name.replace(/[^A-Za-z0-9._-]+/g, '_')}_trends`;
+  const downloaded = async format => {
+    const [download] = await Promise.all([page.waitForEvent('download'), modal.getByRole('button', { name: format }).click()]);
+    expect(download.suggestedFilename()).toBe(`${file}.${format.toLowerCase()}`);
+    return (await import('node:fs/promises')).readFile(await download.path());
+  };
+  await downloaded('PNG');
+  const svg = (await downloaded('SVG')).toString('utf8');
+  expect(svg).toContain(await shown(big));
+  expect(svg).toContain('by peak');
+  const csv = (await downloaded('CSV')).toString('utf8');
+  expect(csv.trim().split('\n')).toEqual([table.columns.join(','), ...table.rows.map(row => row.map(cell => (cell === null ? '' : cell)).join(','))]);
+  await page.keyboard.press('Escape');
+  await expect(modal).toBeHidden();
+});
+
+test('an agent computes a pseudotime from a category and a PAGA through its tools and reads them by group; set to names and summaries only, the medians and the root found are left out and named', async ({ page }) => {
+  test.setTimeout(240_000);
+  await openRows(page, 'compute-rows-agent-trajectory');
+  const walked = await page.evaluate(async () => {
+    const { getActions, getActionCatalog } = await import('/assets/js/app/actions/index.js');
+    const { runToolCall } = await import('/assets/js/app/agent/bridge/tool-call.js');
+    const { toolIndexOf, mcpToolsOf } = await import('/assets/js/app/agent/bridge/mcp-tools.js');
+    const { catalogDocument } = await import('/assets/js/app/actions/catalog.js');
+    const { resultDataOf } = await import('/assets/js/app/agent/bridge/mcp-content.js');
+    const { RESULT_DATA_TAGS } = await import('/assets/js/app/agent/bridge/relay-protocol.js');
+    const actions = getActions();
+    const tools = toolIndexOf(getActionCatalog());
+    const call = async (name, args) => {
+      const { result } = await runToolCall({ actions, tools, name, args, agent: 'Claude', turn: 'turn-trajectory', connection: { id: 'trajectory', kind: 'chat' }, signal: null });
+      const text = result.content.find(item => item.type === 'text')?.text ?? '';
+      const data = resultDataOf(text);
+      const after = data === null ? '' : text.slice(text.indexOf(RESULT_DATA_TAGS.close) + RESULT_DATA_TAGS.close.length);
+      return { isError: result.isError, text, data: data === null ? null : JSON.parse(data), after };
+    };
+    const summariesOnly = on => window._cellucidUi.agents.dataStore.setSummariesOnly(window._cellucidHistories.current().dataset.id, on);
+    // The category the agent names: the first of the cell types, as the reads list them.
+    const field = window._cellucidState.obsData.fields.find(each => each.key === 'cell_type');
+    const category = String(field.categories[0]);
+    const out = { category };
+    // What the agent is sent of the tools: DPT's root as {field, category}, a cell beside it.
+    out.dptTool = mcpToolsOf(catalogDocument(getActionCatalog())).find(tool => tool.name === 'compute_dpt').inputSchema.properties.root;
+    out.dpt = await call('compute_dpt', { root: { field: 'cell_type', category } });
+    out.read = await call('compute_result', { result: 'obs/dpt_pseudotime' });
+    out.paga = await call('compute_paga', { groups: 'batch' });
+    out.pagaRead = await call('compute_result', { result: 'uns/paga' });
+    summariesOnly(true);
+    out.readGuarded = await call('compute_result', { result: 'obs/dpt_pseudotime' });
+    out.pagaGuarded = await call('compute_result', { result: 'uns/paga' });
+    out.picture = await call('view_picture', {});
+    summariesOnly(false);
+    return out;
+  });
+  for (const step of ['dpt', 'read', 'paga', 'pagaRead', 'readGuarded', 'pagaGuarded']) expect(walked[step].isError, `${step}: ${walked[step].text.slice(0, 400)}`).toBe(false);
+  expect(Object.keys(walked.dptTool.properties).sort()).toEqual(['category', 'cell', 'field']);
+  expect(walked.dptTool.required).toEqual(['field', 'category']);
+
+  // The pseudotime starts at the earliest cell of the category named: its summary says which, and its table orders
+  // the cell types with the root's first.
+  const rootCell = walked.dpt.data.result.root_cell;
+  expect(Number.isInteger(rootCell), walked.dpt.text).toBe(true);
+  expect(walked.read.data.summary.root_cell).toBe(rootCell);
+  const byGroup = walked.read.data.tables.find(table => table.id === 'by-group');
+  expect(byGroup.page).toBeNull();
+  expect(byGroup.columns.slice(0, 6)).toEqual(['group', 'cells', 'mean', 'median', 'q25', 'q75']);
+  expect(byGroup.rows[0][0]).toBe(walked.category);
+  // PAGA by the batches: its connectivity table, the strongest pair first; no element of it counts cells.
+  const connectivity = walked.pagaRead.data.tables.find(table => table.id === 'connectivity');
+  expect(connectivity.rows.length).toBeGreaterThan(0);
+  expect(walked.pagaRead.data.elements.filter(element => element.categories !== undefined)).toEqual([]);
+
+  // Names and summaries only: the medians and quantiles by group and the root it found are left out and named; the
+  // groups, counts and means stay, as PAGA's connectivities do; a picture of the plot is refused.
+  const guarded = walked.readGuarded.data.tables.find(table => table.id === 'by-group');
+  expect(guarded.columns.slice(0, 3)).toEqual(['group', 'cells', 'mean']);
+  expect(guarded.columns).not.toContain('median');
+  expect(guarded.rows.map(row => row.slice(0, 3))).toEqual(byGroup.rows.map(row => row.slice(0, 3)));
+  expect(walked.readGuarded.data.summary.root_cell).toBeNull();
+  for (const name of ['root_cell', 'median', 'q25', 'q75']) expect(walked.readGuarded.after).toContain(name);
+  expect(walked.pagaGuarded.data.tables).toEqual(walked.pagaRead.data.tables);
+  expect(walked.picture.isError).toBe(true);
+});
+
+test('an agent reads every trajectory result as numbers and sees it in a picture through its tools: the diffusion map, pseudotimes by group, fates, PAGA drawn on the plot, and each lineage\'s strongest genes', async ({ page }) => {
+  test.setTimeout(300_000);
+  await openRows(page, 'compute-rows-agent-trajectories', { file: PREPARE_FIXTURE, cells: PREPARE_CELLS });
+  const walked = await page.evaluate(async () => {
+    const { getActions, getActionCatalog } = await import('/assets/js/app/actions/index.js');
+    const { runToolCall } = await import('/assets/js/app/agent/bridge/tool-call.js');
+    const { toolIndexOf } = await import('/assets/js/app/agent/bridge/mcp-tools.js');
+    const { resultDataOf } = await import('/assets/js/app/agent/bridge/mcp-content.js');
+    const actions = getActions();
+    const tools = toolIndexOf(getActionCatalog());
+    const out = {};
+    const call = async (step, name, args = {}) => {
+      const { result } = await runToolCall({ actions, tools, name, args, agent: 'Claude', turn: 'turn-trajectories', connection: { id: 'trajectories', kind: 'chat' }, signal: null });
+      const text = result.content.find(item => item.type === 'text')?.text ?? '';
+      const data = resultDataOf(text);
+      out[step] = { isError: result.isError, text: text.slice(0, 600), data: data === null ? null : JSON.parse(data), images: result.content.filter(item => item.type === 'image').map(item => item.data) };
+      return out[step];
+    };
+    const picture = step => call(step, 'view_picture', { width: 320, height: 240, legend: false });
+    await call('umap', 'compute_umap', { show: true });
+    await call('leiden', 'compute_leiden');
+    await picture('plain');
+    await call('diffmap', 'compute_diffmap', { show: true });
+    await call('diffmapRead', 'compute_result', { result: 'obsm/X_diffmap' });
+    await picture('diffmapSeen');
+    await call('dpt', 'compute_dpt', { root: { field: 'leiden', category: '0' }, show: true });
+    await call('dptRead', 'compute_result', { result: 'obs/dpt_pseudotime' });
+    await picture('dptSeen');
+    await call('paga', 'compute_paga', { groups: 'leiden', show: true });
+    await call('pagaRead', 'compute_result', { result: 'uns/paga', top: 1000 });
+    await call('categories', 'field_categories', { field: { source: 'obs', key: 'leiden' } });
+    const ends = out.categories.data.categories.map(each => each.name ?? each.label ?? each.category).filter(name => name !== '0').slice(0, 2);
+    out.ends = ends;
+    await call('palantir', 'compute_palantir', { root: { field: 'leiden', category: '0' }, terminal_states: { field: 'leiden', categories: ends } });
+    await call('palantirRead', 'compute_result', { result: 'obs/palantir_pseudotime' });
+    await call('fate', 'color_by', { field: { source: 'obs', key: `palantir_fate_probabilities[${ends[0]}]` } });
+    await picture('fateSeen');
+    await call('trends', 'compute_gene_trends', { pseudotime: 'palantir_pseudotime' });
+    await call('trendsRead', 'compute_result', { result: `varm/gene_trends_${ends[0]}`, top: 5 });
+    await call('overlayOff', 'setting_set', { setting: 'paga-overlay-enabled', value: false });
+    await picture('noGraph');
+    await call('overlayOn', 'setting_set', { setting: 'paga-overlay-enabled', value: true });
+    await picture('graph');
+    return out;
+  });
+  for (const [step, answer] of Object.entries(walked)) if (step !== 'ends') expect(answer.isError, `${step}: ${answer.text}`).toBe(false);
+  const table = (step, id) => walked[step].data.tables.filter(each => each.id === id);
+
+  expect(table('diffmapRead', 'eigenvalues')[0].rows.length).toBeGreaterThan(1);
+  const groups = walked.categories.data.categories.length;
+  // A pseudotime's median by group, the root's group first.
+  for (const step of ['dptRead', 'palantirRead']) {
+    const [byGroup] = table(step, 'by-group');
+    expect(byGroup.rows[0][0], step).toBe('0');
+    expect(byGroup.rows.length).toBeLessThanOrEqual(groups);
+    expect(typeof byGroup.rows[0][byGroup.columns.indexOf('median')], step).toBe('number');
+  }
+  const [connectivity] = table('pagaRead', 'connectivity');
+  expect(connectivity.rows.every(row => row[2] >= 0 && row[2] <= 1)).toBe(true);
+  const [fates] = table('palantirRead', 'fates');
+  expect(fates.columns).toEqual(['group', 'cells', ...walked.ends.map(end => `fate_${end}`)]);
+  // Gene trends: a table a lineage, in the lineages' order, each its own genes by strength.
+  const trends = table('trendsRead', 'trends');
+  expect(trends.map(each => each.page)).toEqual(walked.ends);
+  for (const each of trends) {
+    expect(each.rows.length).toBe(Math.min(5, each.of));
+    expect(new Set(each.rows.map(row => row[each.columns.indexOf('lineage')]))).toEqual(new Set([each.page]));
+  }
+
+  // Each is seen: the plot colored by it, or drawn in it or with its graph, is another picture than before.
+  const seen = ['plain', 'diffmapSeen', 'dptSeen', 'fateSeen'].map(step => walked[step].images[0]);
+  expect(new Set(seen).size).toBe(seen.length);
+  expect(walked.graph.images[0]).not.toBe(walked.noGraph.images[0]);
 });

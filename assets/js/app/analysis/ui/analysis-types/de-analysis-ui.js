@@ -193,7 +193,7 @@ export class DEAnalysisUI extends FormBasedAnalysisUI {
       pages: this._pageChoices(),
       categoricalFields: this.dataLayer.getAvailableVariables('categorical_obs')
         .filter(variable => (variable.categoryCount ?? variable.categories?.length ?? 2) >= 2)
-        .map(variable => ({ key: variable.key, categoryCount: variable.categoryCount ?? variable.categories?.length ?? null })),
+        .map(variable => ({ key: variable.key, categoryCount: variable.categoryCount ?? variable.categories?.length ?? null, obsm: variable.obsm ?? null })),
       colorField: this.dataLayer.getColoringCategoricalField(),
       groupsFor: (entry, record) => this._groupsOfField(entry.key === 'withinCategories' ? record.withinField : record.field)
         .map(group => ({ id: group.optionId, name: String(group.groupName), count: group.count, color: group.color })),

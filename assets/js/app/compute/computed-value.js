@@ -28,6 +28,7 @@
  */
 
 import { presentedRef } from '../../data/anndata/element-slots.js';
+import { STRUCTURES } from './structures.js';
 
 /**
  * @typedef {object} MountedElement
@@ -210,15 +211,23 @@ export function dependantsOf(value, ids) {
 
 /**
  * What the reader presents of `value` (`AnnDataReaderClient.mount`): each
- * result with its scope and the elements it presents.
+ * result with its scope and the elements it presents, each with the form
+ * its structure is written in (the reader imports nothing of `app/`, so the
+ * request says it).
  * @param {ComputedValue} value
  */
 export function mountRequestsOf(value) {
   return value.results.map(result => ({
     id: result.id,
     scope: { digest: result.recipe?.scope?.cells ?? null },
-    elements: result.elements.map(({ slot, key, modality, about }) => ({ slot, key, modality: modality ?? null, about })),
+    elements: result.elements.map(({ slot, key, modality, structure, about }) => ({ slot, key, modality: modality ?? null, form: formOfStructure(structure), about })),
   }));
+}
+
+/** The form an element of a structure is written in; a structure the table does not have is refused by name. */
+function formOfStructure(structure) {
+  if (typeof structure !== 'string' || !Object.hasOwn(STRUCTURES, structure)) throw new TypeError(`A computed element is of a structure the table holds, not '${String(structure)}'.`);
+  return STRUCTURES[structure].form;
 }
 
 /**

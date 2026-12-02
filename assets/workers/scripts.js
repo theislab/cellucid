@@ -5,15 +5,15 @@
 import { workerScript } from '../js/workers/worker-script.js';
 
 /** @returns {URL} assets/js/data/anndata-reader-worker.js */
-export const annDataReaderWorkerScript = () => workerScript(import.meta.url, '../js/data/anndata-reader-worker.js', './anndata-reader-worker.3f43c035a602.js');
+export const annDataReaderWorkerScript = () => workerScript(import.meta.url, '../js/data/anndata-reader-worker.js', './anndata-reader-worker.70433def8411.js');
 /** @returns {URL} assets/js/app/ui/modules/benchmark/generation-worker.js */
-export const benchmarkGenerationWorkerScript = () => workerScript(import.meta.url, '../js/app/ui/modules/benchmark/generation-worker.js', './generation-worker.cd51ba399235.js');
+export const benchmarkGenerationWorkerScript = () => workerScript(import.meta.url, '../js/app/ui/modules/benchmark/generation-worker.js', './generation-worker.761c69b97041.js');
 /** @returns {URL} assets/js/app/worker-pool/pool-worker.js */
-export const poolWorkerScript = () => workerScript(import.meta.url, '../js/app/worker-pool/pool-worker.js', './pool-worker.13e89c76901f.js');
+export const poolWorkerScript = () => workerScript(import.meta.url, '../js/app/worker-pool/pool-worker.js', './pool-worker.6cc9842bb77f.js');
 /** @returns {URL} assets/js/formats/io/decode-worker.js */
-export const decodeWorkerScript = () => workerScript(import.meta.url, '../js/formats/io/decode-worker.js', './decode-worker.e4da710dc244.js');
+export const decodeWorkerScript = () => workerScript(import.meta.url, '../js/formats/io/decode-worker.js', './decode-worker.a35d59151dac.js');
 /** @returns {URL} assets/js/app/ui/modules/figure-export/utils/figure-export-worker.js */
-export const figureExportWorkerScript = () => workerScript(import.meta.url, '../js/app/ui/modules/figure-export/utils/figure-export-worker.js', './figure-export-worker.957b8678447c.js');
+export const figureExportWorkerScript = () => workerScript(import.meta.url, '../js/app/ui/modules/figure-export/utils/figure-export-worker.js', './figure-export-worker.04803cccf8c8.js');
 /** @returns {URL} assets/js/formats/rds/gunzip-worker.js */
 export const gunzipWorkerScript = () => workerScript(import.meta.url, '../js/formats/rds/gunzip-worker.js', './gunzip-worker.70ea28391739.js');
 /** @returns {URL} assets/js/formats/text/matrix-market-entries.js */
@@ -21,14 +21,14 @@ export const matrixMarketEntriesScript = () => workerScript(import.meta.url, '..
 /** @returns {URL} assets/js/app/analysis/plots/point-raster-worker.js */
 export const pointRasterWorkerScript = () => workerScript(import.meta.url, '../js/app/analysis/plots/point-raster-worker.js', './point-raster-worker.b65a779d574b.js');
 /** @returns {URL} assets/js/rendering/high-perf/spatial-tree-worker.js */
-export const spatialTreeWorkerScript = () => workerScript(import.meta.url, '../js/rendering/high-perf/spatial-tree-worker.js', './spatial-tree-worker.2e2ea4a2b50c.js');
+export const spatialTreeWorkerScript = () => workerScript(import.meta.url, '../js/rendering/high-perf/spatial-tree-worker.js', './spatial-tree-worker.355b075ea405.js');
 /** @returns {URL} assets/js/data/anndata/subset-entries.js */
-export const subsetEntriesScript = () => workerScript(import.meta.url, '../js/data/anndata/subset-entries.js', './subset-entries.e64d01f6a994.js');
+export const subsetEntriesScript = () => workerScript(import.meta.url, '../js/data/anndata/subset-entries.js', './subset-entries.8a972e98554a.js');
 /** @returns {URL} assets/js/formats/zarr/encode-task.js */
-export const zarrEncodeTaskScript = () => workerScript(import.meta.url, '../js/formats/zarr/encode-task.js', './encode-task.2f963cd95daa.js');
+export const zarrEncodeTaskScript = () => workerScript(import.meta.url, '../js/formats/zarr/encode-task.js', './encode-task.9d622b000e57.js');
 /** @returns {URL} assets/wasm/codecs.wasm */
 export const codecsWasm = () => new URL('../wasm/codecs.wasm?v=86e4d83f8d06', import.meta.url);
 /** @returns {URL} assets/wasm/numerics.wasm */
-export const numericsWasm = () => new URL('../wasm/numerics.wasm?v=5b53853a324f', import.meta.url);
+export const numericsWasm = () => new URL('../wasm/numerics.wasm?v=5a19ce47cdf8', import.meta.url);
 /** @returns {URL} assets/wasm/numerics64.wasm */
-export const numericsWasm64 = () => new URL('../wasm/numerics64.wasm?v=95ba437a3a54', import.meta.url);
+export const numericsWasm64 = () => new URL('../wasm/numerics64.wasm?v=0d34b77ca19f', import.meta.url);

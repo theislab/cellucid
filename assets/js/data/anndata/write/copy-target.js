@@ -10,7 +10,7 @@
  * Columns come in the form `element-writer.js` `column()` writes them, so a
  * column a copy wrote reads back as the column it was given: a categorical
  * `{kind: 'categorical', codes, categories, ordered}` (categories as the file
- * stores them: text, or numbers), text `{kind: 'strings', values}`,
+ * stores them: text, or numbers), text, nullable or not, `{kind: 'strings', values}` (null where missing),
  * numbers `{kind: 'numbers', values}` (a typed array of the stored type),
  * `{kind: 'booleans', values: Uint8Array}`, a nullable integer or boolean
  * `{kind, values, mask}`. A column of another encoding is `{kind: 'other'}`.
@@ -24,10 +24,10 @@
  */
 
 import { isArrayNode, isGroup } from '../../../formats/store.js';
-import { attributeValue, encodingType, valueKind } from '../elements.js';
+import { attributeValue, encodingType, frameIndexNode, frameRows, textArrayOf, valueKind } from '../elements.js';
+import { readText } from '../dataframe.js';
 import { ELEMENT_SLOTS, ELEMENT_SLOT_NAMES } from '../element-slots.js';
 import { currentLayoutView, isOlderAnnDataLayout } from '../older-layouts.js';
-import { frameRows } from '../views/modalities.js';
 import { readPriorityLayout } from '../priority-layout.js';
 import { readUnsCellucid, readUnsCellucidRecords } from '../uns.js';
 import { zarrV2Dtype } from '../../../formats/zarr/format-v2.js';
@@ -51,7 +51,7 @@ async function readColumn(node, order, label, readOptions) {
     const type = encodingType(node);
     if (type === 'categorical') {
       const [categories, codes] = await Promise.all([
-        node.get('categories').read(undefined, readOptions),
+        (textArrayOf(node.get('categories')) ?? node.get('categories')).read(undefined, readOptions),
         node.get('codes').read(undefined, readOptions),
       ]);
       return {
@@ -72,6 +72,7 @@ async function readColumn(node, order, label, readOptions) {
         mask: inOriginalOrder(asFlags(mask), order, label),
       };
     }
+    if (textArrayOf(node) !== null) return { kind: 'strings', values: inOriginalOrder(await readText(node, label, readOptions), order, label) };
     return { kind: 'other' };
   }
   if (!isArrayNode(node) || node.shape.length !== 1) return { kind: 'other' };
@@ -90,8 +91,9 @@ async function readColumn(node, order, label, readOptions) {
  */
 async function readTextColors(unsNode, name, readOptions) {
   const node = isGroup(unsNode) && unsNode.has(`${name}_colors`) ? unsNode.get(`${name}_colors`) : null;
-  if (!isArrayNode(node) || node.shape?.length !== 1 || valueKind(node) !== 'string') return null;
-  return Array.from(await node.read(undefined, readOptions), String);
+  if (textArrayOf(node) === null) return null;
+  const colors = await readText(node, `uns['${name}_colors']`, readOptions);
+  return colors.includes(null) ? null : colors;
 }
 
 /**
@@ -106,18 +108,21 @@ async function storedUnsValue(node, readOptions) {
   if (isGroup(node)) {
     const type = encodingType(node);
     if (type === 'dataframe') {
-      const declared = attributeValue(node, '_index');
-      const indexName = typeof declared === 'string' ? declared : '_index';
       const order = attributeValue(node, 'column-order');
-      const indexNode = node.get(indexName);
-      if (!isArrayNode(indexNode) || !Array.isArray(order)) return null;
+      const indexNode = frameIndexNode(node);
+      if (textArrayOf(indexNode) === null || !Array.isArray(order)) return null;
       const columns = [];
       for (const name of order.map(String)) {
         const column = node.get(name);
         if (!isArrayNode(column) || column.shape.length !== 1 || valueKind(column) === 'string') return null;
         columns.push({ name, values: await column.read(undefined, readOptions) });
       }
-      return { $frame: { index: Array.from(await indexNode.read(undefined, readOptions), String), columns } };
+      const index = await readText(indexNode, `${node.path} index`, readOptions);
+      return index.includes(null) ? null : { $frame: { index, columns } };
+    }
+    if (textArrayOf(node) !== null) {
+      const text = await readText(node, node.path, readOptions);
+      return text.includes(null) ? null : text;
     }
     if (type !== '' && type !== 'dict') return null;
     const out = {};
@@ -169,7 +174,8 @@ function slotKeys(root, slot, prefix, placed, modalities) {
 /**
  * The obs columns of the store at `source` (a MuData's global obs: the
  * columns placed from its modalities, `<modality>:<key>`, apart), the
- * values of the columns `names` lists that it has, its root `uns` keys, the
+ * values of the columns `names` lists that it has (a placed column too, on
+ * the cells as the view places it), its root `uns` keys, the
  * keys of the elements of every slot of `ELEMENT_SLOTS` (`elements`, by slot
  * and modality: what a computed element would be written over, and the
  * columns of the frame a copy's var changes go to, `var` or `raw.var` of
@@ -207,7 +213,8 @@ export async function readCopyTarget(source, names, readOptions = {}, { colors: 
   const cellucid = isGroup(cellucidNode)
     ? { ...await readUnsCellucid(cellucidNode, readOptions), ...await readUnsCellucidRecords(cellucidNode, readOptions) }
     : null;
-  const wanted = [...new Set(names)].filter(name => obsColumns.includes(name));
+  // A modality's column too, as the view places it on the cells: what a graph of groups of the modality is held to.
+  const wanted = [...new Set(names)].filter(name => stored.includes(name));
   const columns = {};
   if (wanted.length > 0) {
     const { layout } = await readPriorityLayout(root, nObs, readOptions);

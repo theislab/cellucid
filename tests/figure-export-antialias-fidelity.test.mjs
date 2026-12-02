@@ -184,6 +184,7 @@ test('an exported view must publish the antialiasing it was drawn with', () => {
       centroidColors: null,
       centroidFlags: { labels: false, points: false },
       vectorField: null,
+      paga: null,
       centroidLabelTexts: [],
       centroidPositions: null,
       colors: Uint8Array.from([255, 255, 255, 255]),
@@ -224,6 +225,7 @@ test('an exported view must publish the antialiasing it was drawn with', () => {
         label: 'Live',
         name: null,
         vectorField: null,
+        paga: null,
       }],
     },
     options: {
@@ -316,6 +318,7 @@ test('every export blocker names a control the shipped page carries', async () =
       warnings: buildOverlayFidelityWarnings({
         documentRef: documentWith({
           'velocity-overlay-enabled': { checked: false },
+          'paga-overlay-enabled': { checked: false },
         }),
         connectivityVisible: true,
       }),
@@ -354,7 +357,8 @@ test('a blocker that cannot read its control says so instead of advising a toggl
       connectivityVisible: false,
     }),
   ];
-  assert.equal(unreadable.length, 3);
+  // The render mode, the background, and the velocity and PAGA switches.
+  assert.equal(unreadable.length, 4);
   for (const warning of unreadable) {
     assert.match(warning.detail, UNREADABLE_CONTROL);
     assert.match(warning.title, /unavailable/);
@@ -440,15 +444,15 @@ test('both renderers resolve every raster point size through that one helper', a
 test('an export blocked only by layers a switch turns off names the switch, so the dialog unblocks it in one step', () => {
   const documentWith = controls => ({ getElementById: id => controls[id] ?? null });
   const edges = buildOverlayFidelityWarnings({
-    documentRef: documentWith({ 'velocity-overlay-enabled': { checked: true } }),
+    documentRef: documentWith({ 'velocity-overlay-enabled': { checked: true }, 'paga-overlay-enabled': { checked: true } }),
     connectivityVisible: true,
   });
-  // The vector field is drawn (arrows on a grid): only the edges block.
+  // The vector field (arrows on a grid) and the PAGA graph are drawn: only the edges block.
   assert.deepEqual(edges.map(warning => warning.fix), [
     { label: 'edges', controlId: 'toggle-connectivity' },
   ]);
   // A cause no switch turns off (an unreadable control) carries no fix: the dialog offers only Back.
   const unknown = buildOverlayFidelityWarnings({ documentRef: null, connectivityVisible: false });
-  assert.equal(unknown.length, 1);
-  assert.equal(unknown[0].fix, undefined);
+  assert.deepEqual(unknown.map(warning => warning.title), ['Velocity overlay state unavailable', 'PAGA overlay state unavailable']);
+  assert.deepEqual(unknown.map(warning => warning.fix), [undefined, undefined]);
 });

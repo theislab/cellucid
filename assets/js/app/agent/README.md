@@ -1,7 +1,8 @@
 # `app/agent/`: agents operate Cellucid
 
 **Owns:** what Claude, ChatGPT and Cellucid's own chat bar are told about Cellucid
-(`instructions.js`: one text, `instructionsFor('connector' | 'chat')`), the bridge to the
+(`instructions.js`: one text, `instructionsFor('connector' | 'chat')`; the compute methods it names come from the method
+registry), the bridge to the
 Cellucid relay that lets Claude and ChatGPT reach this tab (`bridge/`), the Connect panel over it
 (`connect/`: Agents › Claude and ChatGPT, its approval dialog and Manage…), the agent presence and
 the person's permissions every agent acting here goes through (`presence/`), the chat bar
@@ -82,6 +83,11 @@ and removes connections, forgets the browser).
   escaped (`bridge/mcp-content.js` `refusalText`).
 - **The tool lists.** One list for every way in, the same whatever the person's settings
   (`mcp-tools.js`); the settings and the dataset's switch are told apart (`settings-told.js`).
+  A Compute tool is lean: it takes the form's essentials, the four options every method has and
+  the options with `means`; the rest are marked `x-tool: false` in the action
+  (`actions/definitions/compute.js` `paramsOf`, `compute/methods/define-method.js` `isToolOption`)
+  and left out of the tool, which then does not say it takes no others. A call takes their
+  defaults or names one; the read `compute.options` lists every option of a method.
   The chat's list adds one tool of its own, a question with choices (`chat/ask.js`), which a
   connector does not list: there the instructions say to ask in plain words with numbered choices.
 

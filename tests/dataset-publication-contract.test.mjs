@@ -44,6 +44,7 @@ async function publicationInNode(t) {
     getDatasetHistories: () => recorded('history'),
     getViewerHostResults: () => null,
     getComparisonModule: () => recorded('analyses'),
+    initializePagaOverlayControls: () => recorded('paga'),
     refreshEmptyViewer: () => asked.push(['empty viewer', keptViews()]),
   });
   asked.length = 0;
@@ -63,6 +64,7 @@ test('publishing the empty runtime retires what acts on the cells shown first: t
     ['history.retire', 1],
     ['interface.prepareDatasetReplacement', 0],
     ['edges.prepareDatasetReplacement', 0],
+    ['paga.publishDataset', 0],
     ['interface.publishCellPresence', 0],
     ['empty viewer', 0],
   ]);

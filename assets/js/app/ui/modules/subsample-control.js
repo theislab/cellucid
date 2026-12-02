@@ -540,7 +540,8 @@ export function initSubsampleControl({ dom, state, getCellSubset, reopen, notify
   /**
    * The field a subsample is judged by: its stratifying field, else the
    * categorical obs field shown now, else the field of the cells' identity
-   * (`utils/field-roles.js` `identityField`: a cell type name first).
+   * among the columns of `obs` (`utils/field-roles.js` `identityField`: a
+   * cell type name first; a column of an `obsm` frame is no default).
    */
   function judgedField(subset) {
     if (subset?.spec?.field) return subset.spec.field;
@@ -548,7 +549,7 @@ export function initSubsampleControl({ dom, state, getCellSubset, reopen, notify
     const shown = state.activeFieldSource === 'obs' ? fields[state.activeFieldIndex] : null;
     const usable = field => field?.kind === 'category' && field._isUserDefined !== true;
     if (usable(shown)) return shown.key;
-    const candidates = fields.filter(usable).map(field => ({
+    const candidates = fields.filter(field => usable(field) && (field.obsm ?? null) === null).map(field => ({
       key: field.key,
       categoryCount: Array.isArray(field.categories) ? field.categories.length : (field.categoryCount ?? null),
     }));

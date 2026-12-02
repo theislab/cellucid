@@ -121,11 +121,12 @@ test('AnnData categorical columns resolve only in the current AnnData layout', a
   );
 });
 
-/** The obs field list the AnnData adapter builds (`getObsFields`). */
+/** The obs field list the AnnData adapter builds (`getObsFields`); `obsm`: the obsm column fields that follow, `[key, element, column]`. */
 function currentObsFields({
   outlierQuantilesPath = 'outliers/0/1',
   continuous = ['score'],
   categorical = [{ key: 'cluster', categories: ['A', 'B'], codesDtype: 'uint8', codesMissingValue: 255 }],
+  obsm = [],
 } = {}) {
   return {
     n_points: 2,
@@ -133,7 +134,7 @@ function currentObsFields({
     stored_outlier_latent_key: null,
     latent_key: 'latent_space',
     fields: [
-      ...continuous.map((key, fieldIndex) => ({ key, kind: 'continuous', fieldIndex, outlierQuantilesPath: null })),
+      ...continuous.map((key, fieldIndex) => ({ key, kind: 'continuous', fieldIndex, outlierQuantilesPath: null, obsm: null })),
       ...categorical.map((field, position) => ({
         kind: 'category',
         fieldIndex: continuous.length + position,
@@ -141,7 +142,11 @@ function currentObsFields({
         palette: null,
         discovered: false,
         outlierQuantilesPath,
+        obsm: null,
         ...field,
+      })),
+      ...obsm.map(([key, element, column], position) => ({
+        key, kind: 'continuous', fieldIndex: continuous.length + categorical.length + position, outlierQuantilesPath: null, obsm: { key: element, column },
       })),
     ],
   };
@@ -164,6 +169,7 @@ test('the adapter\'s field lists check into one descriptor per field', () => {
       kind: 'continuous',
       fieldIndex: 0,
       outlierQuantilesPath: null,
+      obsm: null,
     },
     {
       key: 'cluster',
@@ -176,8 +182,12 @@ test('the adapter\'s field lists check into one descriptor per field', () => {
       palette: null,
       discovered: false,
       outlierQuantilesPath: 'outliers/0/1',
+      obsm: null,
     },
   ]);
+  // A column of an obsm element says which: an array's by its number, a frame's by its name.
+  const withObsm = checkObsFields(currentObsFields({ obsm: [['X_pca[3]', 'X_pca', 3], ['fates[Beta cells]', 'fates', 'Beta cells']] }));
+  assert.deepEqual(withObsm.fields.slice(2).map(field => field.obsm), [{ key: 'X_pca', column: 3 }, { key: 'fates', column: 'Beta cells' }]);
   const genes = checkGeneList(currentGeneList());
   assert.deepEqual(genes.fields, [
     { key: 'Gene A', kind: 'continuous', path: 'var/0' },
@@ -190,6 +200,16 @@ test('field lists in any other form are refused: extra members, centroids, mis-i
   const centroids = currentObsFields();
   centroids.fields[1] = { ...centroids.fields[1], centroids: { X_umap: [] } };
   assert.throws(() => checkObsFields(centroids), /categorical obs field must contain exactly: .*\(unexpected: centroids\)/);
+  // An obsm column is the one its key names, and says nothing else.
+  for (const [key, element, column] of [['X_pca[3]', 'X_pca', 2], ['X_pca[3]', 'X_umap', 3], ['X_pca[3]', 'X_pca', -3], ['X_pca[3]', '', 3]]) {
+    assert.throws(() => checkObsFields(currentObsFields({ obsm: [[key, element, column]] })), /obsm must be null or the obsm element and column the key names/, `${element} ${column}`);
+  }
+  const extra = currentObsFields({ obsm: [['X_pca[3]', 'X_pca', 3]] });
+  extra.fields[2] = { ...extra.fields[2], obsm: { key: 'X_pca', column: 3, width: 50 } };
+  assert.throws(() => checkObsFields(extra), /obsm column must contain exactly: column, key \(unexpected: width\)/);
+  const unsaid = currentObsFields();
+  delete unsaid.fields[0].obsm;
+  assert.throws(() => checkObsFields(unsaid), /continuous obs field must contain exactly: .*\(missing: obsm\)/);
   const misIndexed = currentObsFields();
   misIndexed.fields[0] = { ...misIndexed.fields[0], fieldIndex: 2 };
   assert.throws(() => checkObsFields(misIndexed), /field indices must be exactly 0\.\.1/);
@@ -280,8 +300,8 @@ test('direct AnnData field lists use the exact explicit-absence outlier state', 
     var: { n_vars: 1, columns: [] },
   };
   adapter._obsFieldsMetadata = [
-    { key: 'score', kind: 'continuous' },
-    { key: 'cluster', kind: 'category', categories: ['A', 'B'], palette: null },
+    { key: 'score', kind: 'continuous', obsm: null },
+    { key: 'cluster', kind: 'category', categories: ['A', 'B'], palette: null, obsm: null },
   ];
 
   const rawObs = adapter.getObsFields();
@@ -291,7 +311,7 @@ test('direct AnnData field lists use the exact explicit-absence outlier state', 
     stored_outlier_latent_key: null,
     latent_key: null,
     fields: [
-      { key: 'score', kind: 'continuous', fieldIndex: 0, outlierQuantilesPath: null },
+      { key: 'score', kind: 'continuous', fieldIndex: 0, outlierQuantilesPath: null, obsm: null },
       {
         key: 'cluster',
         kind: 'category',
@@ -303,6 +323,7 @@ test('direct AnnData field lists use the exact explicit-absence outlier state', 
         palette: null,
         discovered: false,
         outlierQuantilesPath: null,
+        obsm: null,
       },
     ],
   });

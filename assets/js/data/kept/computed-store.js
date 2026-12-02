@@ -72,19 +72,38 @@
  * names. Whatever ends one of these settles the scope (`settleScope`):
  * written to the catalog when a holder names it, and let go here.
  *
+ * **A run's scratch** (`spill`, `streamSpill`, `dropSpill`). A run that
+ * cannot hold an array a later step of it reads (Palantir's waypoint × cell
+ * distances, `app/worker-pool/kernel-run.js`, an output stream spilled)
+ * hands it here as it is written, and reads it back, rows at a time, as
+ * often as the later step reads it. It is no element of any result: one
+ * file of the origin-private file system in a folder of its own
+ * (`RUN_SCRATCH_DIRECTORY`), apart from every kept thing, so nothing lists,
+ * copies, saves or collects it; this store holds its lock while the run
+ * holds it, and removes it when the run lets it go (`dropSpill`, at its
+ * end, a stop or a failure), when the dataset closes, and, for one a tab
+ * left behind when it died, when a dataset is next opened here (the first
+ * spill of a store removes every scratch file whose lock nobody holds).
+ * Room is made for it as for a result, from what nothing needs; where the
+ * browser keeps no files for this page, or refuses the room, the spill is
+ * refused (`SPILL_REFUSED`), its bytes removed: it is never kept in memory,
+ * which is what it was to spare.
+ *
  * @module data/kept/computed-store
  */
 
 import { blobReader, mappedStore, openZarr } from '../../formats/zarr/index.js';
 import { KeptCopyDamage, PageChecksums, checkedRead, pageChecksumsOf } from '../../formats/io/page-checks.js';
-import { requireHeld, writeAt } from '../../formats/io/sync-access.js';
-import { HANDOFF_PIECE_BYTES } from '../../numerics/engine/handoff.js';
+import { readWhole, requireHeld, writeAt } from '../../formats/io/sync-access.js';
+import { HANDOFF_PIECE_BYTES, fillStream, handoffType, rowsSource } from '../../numerics/engine/handoff.js';
 import { cancel, isCancellation, throwIfAborted } from '../../utils/abort.js';
-import { formatCountOf } from '../../utils/format-units.js';
+import { formatBytes, formatCountOf } from '../../utils/format-units.js';
+import { allocateTypedArray } from '../../utils/large-arrays.js';
+import { createOpaqueId } from '../../utils/opaque-id.js';
 import { yieldToMacrotask } from '../../utils/yield-macrotask.js';
 import { booleanFlags } from '../anndata-value-kinds.js';
 import { attributeValue, encodingType } from '../anndata/elements.js';
-import { elementPath, slotOf } from '../anndata/element-slots.js';
+import { elementPath } from '../anndata/element-slots.js';
 import { keptAbout } from '../anndata/transcode/kept-format.js';
 import { AnnDataStoreWriter } from '../anndata/transcode/zarr-writer.js';
 import { encodingAttributes as encoding } from '../anndata/write/element-writer.js';
@@ -119,6 +138,20 @@ const SCOPES_PART = 'computed scopes';
 
 /** What a kept result is called in a message about its bytes. */
 const LABEL = 'A computed result';
+
+/**
+ * The folder of the origin-private file system a run's scratch lies in (the
+ * module's note): apart from the kept folders, so no listing, copy, save or
+ * collection of kept things ever meets a file of it.
+ */
+export const RUN_SCRATCH_DIRECTORY = 'cellucid-run-scratch';
+
+/**
+ * The `code` of the error a spill is refused with (`spill`): this browser
+ * keeps no files for the page, or gave no room for its bytes. The run that
+ * spilled ends; its caller says why in words a person can act on.
+ */
+export const SPILL_REFUSED = 'spill-refused';
 
 /**
  * A result's blob while it is written: bytes appended in order, each array
@@ -282,6 +315,26 @@ const entriesRecord = entries => Object.fromEntries(entries);
 const entriesMap = record => new Map(Object.entries(record));
 
 /**
+ * Cells' original positions as they pass, each checked (a whole number from
+ * 0), as the unsigned 32-bit integers every original position is
+ * (`../cell-identity.js`), whatever integers they were handed as: one
+ * element has one digest however its kernel typed it.
+ *
+ * @param {ArrayLike<number>} values
+ * @param {string} what - The element, for a refusal
+ * @returns {Uint32Array}
+ */
+function originalPositions(values, what) {
+  const out = values instanceof Uint32Array ? values : allocateTypedArray(Uint32Array, values.length, 'Computed cells');
+  for (let i = 0; i < values.length; i++) {
+    const value = values[i];
+    if (!(value >= 0 && value <= 0xffffffff)) throw new RangeError(`${what} names a cell by ${value}, which is no original position.`);
+    out[i] = value;
+  }
+  return out;
+}
+
+/**
  * The computed store of one open dataset.
  *
  * @param {{identity: Object|null, opening: string, about?: {name: string|null, host: string|null}|null, environment?: Object,
@@ -315,6 +368,16 @@ export function createComputedStore({ identity, opening, about = null, environme
   let closed = false;
   /** Ends with this store: an array awaited over a port is awaited no longer than the dataset is open. */
   const life = new AbortController();
+  /**
+   * The runs' scratch this store holds (the module's note), by id: its file's access, how to remove it and let its
+   * lock go, and its elements' type and count.
+   * @type {Map<string, {access: any, remove: () => Promise<void>, release: () => Promise<void>, Type: any, length: number}>}
+   */
+  const spills = new Map();
+  /** The removal of the scratch a dead tab left, made once a store, before its first spill. @type {Promise<void>|null} */
+  let swept = null;
+  /** The streams filled from scratch now, by their wire's id: what hears the gang's release and landings. @type {Map<string, {free?: (upTo: number) => void, landed?: (upTo: number) => void}>} */
+  const spillStreams = new Map();
 
   const countMemory = () => {
     let bytes = 0;
@@ -608,7 +671,7 @@ export function createComputedStore({ identity, opening, about = null, environme
    * @param {number} token - `claim`'s `write`
    * @param {import('./computed-format.js').ElementSpec} raw
    * @param {{signal?: AbortSignal|null}} [options]
-   * @returns {Promise<{slot: string, key: string, modality: string|null, role: string, digest: string, bytes: number, about: Object}>}
+   * @returns {Promise<import('./computed-format.js').ResultElement>}
    */
   async function put(token, raw, { signal = null } = {}) {
     requireOpen();
@@ -631,7 +694,7 @@ export function createComputedStore({ identity, opening, about = null, environme
           if (isSource(value)) sources.push(value);
           else for (const item of Object.values(value)) collect(item);
         };
-        collect(spec.column ?? spec.array ?? spec.sparse ?? spec.value);
+        collect(spec[spec.form]);
         const needed = sources.reduce((sum, source) => sum + sourceLength(source) * sourceType(source).BYTES_PER_ELEMENT, 0);
         const left = needed > 0 ? await storageLeft(environment) : null;
         if (left !== null && left < needed) await makeRoomByEstimate(environment, needed - left);
@@ -669,26 +732,45 @@ export function createComputedStore({ identity, opening, about = null, environme
           bytes = values.bytes + (mask?.bytes ?? 0);
           about = { encoding: nullable ? column.kind : 'array', dtype: values.dtype, shape: [values.length] };
         }
-      } else if (spec.form === 'array') {
-        const { shape } = spec.array;
-        const values = await storeArray(write, spec.array.values, { row: Math.max(1, shape[1]), signal });
+      } else if (spec.form === 'array' || spec.form === 'frame') {
+        // A frame is its rows as one array, its column names an attribute of it: its index is the object's names,
+        // which whoever writes the object writes (the mounted view presents it as a data frame of the base's).
+        const { shape } = spec[spec.form];
+        const columns = spec.form === 'frame' ? spec.frame.columns : null;
+        const values = await storeArray(write, spec[spec.form].values, { row: Math.max(1, shape[1]), signal });
         if (values.length !== shape[0] * shape[1]) throw new RangeError(`${what} has ${formatCountOf(values.length, 'value')} for a shape of ${shape.join(' × ')}.`);
-        await write.writer.array(spec.path, { ...partOf(values), dtype: values.dtype, shape, attrs: encoding('array', '0.2.0') });
-        said = { encoding: 'array', values: await arrayDigest({ dtype: values.dtype, shape, sums: values.sums }) };
+        await write.writer.array(spec.path, { ...partOf(values), dtype: values.dtype, shape, attrs: { ...encoding('array', '0.2.0'), ...(columns === null ? {} : { columns }) } });
+        const digest = await arrayDigest({ dtype: values.dtype, shape, sums: values.sums });
+        said = columns === null ? { encoding: 'array', values: digest } : { encoding: 'dataframe', columns, values: digest };
         bytes = values.bytes;
-        about = { encoding: 'array', dtype: values.dtype, shape };
+        about = columns === null ? { encoding: 'array', dtype: values.dtype, shape } : { encoding: 'dataframe', dtype: values.dtype, shape, columns };
+      } else if (spec.form === 'cell') {
+        // An original position is JSON alone: its record says it whole, so it is placed while its result is not here.
+        await write.writer.unsValue(spec.path, spec.cell);
+        said = { encoding: 'cell', position: spec.cell };
+        bytes = 0;
+        about = { encoding: 'numeric-scalar', value: spec.cell };
+      } else if (spec.form === 'cells') {
+        const positions = await storeArray(write, spec.cells, { convert: piece => originalPositions(piece, what), signal });
+        await write.writer.array(spec.path, { ...partOf(positions), dtype: positions.dtype, shape: [positions.length], attrs: encoding('array', '0.2.0') });
+        said = { encoding: 'cells', values: await arrayDigest({ dtype: positions.dtype, shape: [positions.length], sums: positions.sums }) };
+        bytes = positions.bytes;
+        about = { encoding: 'string-array', shape: [positions.length] };
       } else if (spec.form === 'sparse') {
         const stored = await storeSparse(write, spec.sparse, signal);
         await write.writer.sparse(spec.path, stored.written);
         ({ said, bytes, about } = stored);
       } else {
         const stored = await storeUns(write, spec.path, spec.value, signal);
-        said = stored.said;
         bytes = stored.bytes;
         // A value that is JSON alone is all there is of it: a list says it whole, bytes or none.
         about = stored.json ? { encoding: stored.said.encoding === 'dict' ? 'dict' : 'value', value: spec.value } : { encoding: stored.said.encoding === 'dict' ? 'dict' : stored.said.encoding };
+        // The categories a value's entries are by are part of what it is: the same numbers by other groups are another value.
+        const { labeling } = spec;
+        said = labeling === undefined ? stored.said : { ...stored.said, labeling };
+        if (labeling !== undefined) about = { ...about, groups: labeling.key, categories: labeling.categories };
       }
-      const element = { slot: spec.slot, key: spec.key, modality: spec.modality, role: spec.role, digest: await elementDigest(said), bytes, about };
+      const element = { slot: spec.slot, key: spec.key, modality: spec.modality, role: spec.role, form: spec.form, digest: await elementDigest(said), bytes, about };
       write.elements.push(element);
       write.broken = false;
       return element;
@@ -728,7 +810,9 @@ export function createComputedStore({ identity, opening, about = null, environme
       const now = Date.now();
       const { remakeMs, ...took } = made;
       const ms = Number.isFinite(took.ms) ? took.ms : null;
-      let heldBytes = 0;
+      // What it takes: its blob (a file, or kept with its entries), every document and small array its entries hold,
+      // and its blob's table of page checksums, kept beside them.
+      let heldBytes = sums.byteLength;
       for (const entry of entries.values()) if (entry.bytes !== undefined) heldBytes += entry.bytes.length;
       const kept = mode !== 'memory' && write.path !== null;
       /** @type {import('./computed-format.js').ResultRecord} */
@@ -913,9 +997,9 @@ export function createComputedStore({ identity, opening, about = null, environme
       const listed = opened.record.elements.find(item => sameElement(item, element));
       if (listed === undefined) throw new Error(`This result has no ${element.slot}['${element.key}'].`);
       // Where `put` wrote it (`elementPath`, as `requireElementSpec` gives it: `raw/var/<key>` for raw's genes), read
-      // by the form its slot takes, as it was written.
+      // by the form it was given as.
       const path = elementPath(listed).split('/');
-      const { form } = slotOf(listed.slot);
+      const { form } = listed;
       let node = opened.root;
       for (const name of path) node = isGroup(node) ? node.get(name) : null;
       if (node === null || node === undefined) throw new Error(`${element.slot}['${element.key}'] is missing from its result.`);
@@ -960,14 +1044,206 @@ export function createComputedStore({ identity, opening, about = null, environme
         return { parts, literals: { form: 'column', kind: node.dtype.kind === 'bool' ? 'booleans' : 'numbers' } };
       }
       if (form === 'sparse') return { parts, literals: { form: 'sparse', ...await sparseOf(node, '') } };
-      if (form === 'value') return { parts, literals: { form: 'value', value: await unsOf(node, '') } };
+      if (form === 'value') {
+        const value = await unsOf(node, '');
+        // The labeling it is by is kept in its record, beside its bytes (`put`).
+        const { groups, categories } = listed.about;
+        return { parts, literals: typeof groups === 'string' ? { form: 'value', value, labeling: { key: groups, categories: [...categories] } } : { form: 'value', value } };
+      }
       if (!isArrayNode(node)) throw new Error(`${element.slot}['${element.key}'] is not the array its result says.`);
+      if (form === 'cell') {
+        const value = await node.read(undefined, options);
+        return { parts, literals: { form: 'cell', cell: Number(ArrayBuffer.isView(value) ? value[0] : value) } };
+      }
       parts.values = await whole(node);
+      if (form === 'cells') return { parts, literals: { form: 'cells' } };
+      if (form === 'frame') return { parts, literals: { form: 'frame', shape: [...node.shape], columns: Array.from(attributeValue(node, 'columns'), String) } };
       return { parts, literals: { form: 'array', shape: [...node.shape] } };
     } finally {
       opened.root.close?.();
       if (!wasHeld) await release(id);
     }
+  }
+
+  /** The folder of the runs' scratch, made where missing; null where this realm keeps no files. */
+  async function scratchFolder() {
+    const root = await storageRoot(environment);
+    if (root === null) return null;
+    try {
+      return await root.getDirectoryHandle(RUN_SCRATCH_DIRECTORY, { create: true });
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Every scratch file whose lock nobody holds, removed: what a tab left that
+   * died while a run of it held a spill (the module's note). A file is
+   * locked from before it is made to after it is removed, so one a run
+   * holds is never met unlocked. Never throws.
+   */
+  async function sweepScratch() {
+    try {
+      const folder = await scratchFolder();
+      if (folder === null) return;
+      const names = [];
+      for await (const [name] of folder.entries()) names.push(name);
+      for (const name of names) await whileUnheld(locks, `${RUN_SCRATCH_DIRECTORY}/${name}`, () => folder.removeEntry(name).catch(() => {}));
+    } catch {
+      // Left for the next open.
+    }
+  }
+
+  /** A spill refused (`SPILL_REFUSED`), saying why. */
+  const spillRefused = (words, cause = undefined) => Object.assign(new Error(words, cause === undefined ? undefined : { cause }), { code: SPILL_REFUSED });
+
+  /**
+   * Keep a run's array aside while the run goes on (the module's note): its
+   * elements, as they come over `handoff`'s port, written in order to a
+   * scratch file of their own. Answers once the array is whole there.
+   * Stopped (`signal`, or the dataset closed) or failed, its file is
+   * removed before it rejects; refused room, it rejects with
+   * `SPILL_REFUSED`.
+   *
+   * @param {import('../../numerics/engine/handoff.js').ArrayHandoff} handoff - What the run hands over
+   * @param {{signal?: AbortSignal|null}} [options]
+   * @returns {Promise<{spill: string, bytes: number, writeMs: number}>} `spill`: its id, what `streamSpill` and
+   *   `dropSpill` take; `writeMs`: what writing its pieces took this thread
+   */
+  async function spill(handoff, { signal = null } = {}) {
+    requireOpen();
+    signal = signal === null ? life.signal : AbortSignal.any([signal, life.signal]);
+    const Type = handoffType(handoff);
+    const bytes = handoff.length * Type.BYTES_PER_ELEMENT;
+    swept ??= sweepScratch();
+    await swept;
+    const folder = await scratchFolder();
+    if (folder === null) throw spillRefused(`This browser keeps no files for this page, so the ${formatBytes(bytes)} this computation keeps aside while it runs cannot be kept.`);
+    const name = `${createOpaqueId()}.bin`;
+    const path = `${RUN_SCRATCH_DIRECTORY}/${name}`;
+    // Locked before it is made: no sweep of another store meets it unlocked.
+    const release = await holdShared(locks, path);
+    /** @type {any} */
+    let access = null;
+    const remove = () => folder.removeEntry(name).catch(() => {});
+    try {
+      const handle = await folder.getFileHandle(name, { create: true });
+      if (typeof handle.createSyncAccessHandle !== 'function') throw spillRefused(`This browser writes no file of this page from here, so the ${formatBytes(bytes)} this computation keeps aside while it runs cannot be kept.`);
+      access = await handle.createSyncAccessHandle();
+      // Room as the browser's estimate says it, from what nothing needs; the write itself is the limit.
+      const left = await storageLeft(environment);
+      if (left !== null && left < bytes) await makeRoomByEstimate(environment, bytes - left);
+      let writeMs = 0;
+      const length = await readSource(handoff, async (values, offset) => {
+        const from = performance.now();
+        const at = offset * Type.BYTES_PER_ELEMENT;
+        const piece = new Uint8Array(values.buffer, values.byteOffset, values.byteLength);
+        try {
+          writeAt(access, piece, at);
+        } catch (error) {
+          if (error?.name !== 'QuotaExceededError') throw error;
+          // The browser's real bound: what nobody holds makes room, and the write is made once more.
+          await makeRoom(environment, bytes - at);
+          try {
+            writeAt(access, piece, at);
+          } catch (again) {
+            if (again?.name !== 'QuotaExceededError') throw again;
+            throw spillRefused(`This browser gave no room in its storage for the ${formatBytes(bytes)} this computation keeps aside while it runs.`, again);
+          }
+        }
+        writeMs += performance.now() - from;
+      }, { signal, row: handoff.row });
+      if (length !== handoff.length) throw new RangeError(`A run kept ${formatCountOf(length, 'element')} aside where it said ${handoff.length}.`);
+      requireHeld(access, bytes);
+      access.flush();
+      const id = name.slice(0, -'.bin'.length);
+      spills.set(id, { access, remove, release, Type, length });
+      return { spill: id, bytes, writeMs };
+    } catch (error) {
+      try {
+        access?.close();
+      } catch {
+        // Closed already.
+      }
+      await remove();
+      await release();
+      throw error;
+    }
+  }
+
+  /**
+   * Elements `[from, to)` of the scratch `id` keeps (`spill`), read now: an
+   * array of their type of its own (what `streamSpill` posts).
+   *
+   * @param {string} id
+   * @param {number} from
+   * @param {number} to
+   * @returns {Float32Array|Float64Array|Int32Array|Uint32Array|Uint8Array}
+   */
+  function readSpill(id, from, to) {
+    requireOpen();
+    const kept = spills.get(id);
+    if (kept === undefined) throw new Error('This computation\'s scratch is no longer kept (its run ended, or its dataset closed).');
+    if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from < 0 || to < from || to > kept.length) throw new RangeError(`The scratch holds ${formatCountOf(kept.length, 'element')}, not [${from}, ${to}).`);
+    const out = new kept.Type(to - from);
+    readWhole(kept.access, new Uint8Array(out.buffer), from * kept.Type.BYTES_PER_ELEMENT);
+    return out;
+  }
+
+  /**
+   * Fill a run's stream from the scratch `id` keeps (`spill`): every block
+   * its wire says (traversal after traversal, or a resident stream's first),
+   * each block's rows read from the file as it is written, cut as `cut`
+   * says (the output stream's, `numerics/program.js` `outputCutOf`), each
+   * piece posted (`post`) to whoever passes it on to the gang. The gang's
+   * release and landings reach it through `spillStreamFree` and
+   * `spillStreamLanded`, by the wire's id. `signal` stops it.
+   *
+   * @param {string} id
+   * @param {{cut: import('../../numerics/program.js').StreamRun, wire: import('../../numerics/engine/handoff.js').StreamWire,
+   *   post: (message: Object, transfer: Transferable[]) => void, signal?: AbortSignal|null}} options
+   * @returns {Promise<import('../../numerics/engine/handoff.js').StreamFill>} With `readMs`: what reading its rows took
+   */
+  async function streamSpill(id, { cut, wire, post, signal = null }) {
+    requireOpen();
+    if (!spills.has(id)) throw new Error('This computation\'s scratch is no longer kept (its run ended, or its dataset closed).');
+    const { row } = cut.integers;
+    const rows = Object.keys(wire.parts).find(part => part !== wire.head);
+    let readMs = 0;
+    const read = (first, end) => {
+      const from = performance.now();
+      const values = readSpill(id, first * row, end * row);
+      readMs += performance.now() - from;
+      return values;
+    };
+    /** @type {{wire: Object, deliver: Function, free?: (upTo: number) => void, landed?: (upTo: number) => void}} */
+    const target = { wire, deliver: post };
+    spillStreams.set(wire.id, target);
+    try {
+      const fill = await fillStream(/** @type {any} */ (target), rowsSource(read, cut, { head: wire.head, rows: /** @type {string} */ (rows) }), signal);
+      return { ...fill, readMs };
+    } finally {
+      spillStreams.delete(wire.id);
+    }
+  }
+
+  /**
+   * Let the scratch `id` go: its file removed and its lock released. A
+   * scratch no longer kept is let go already. Never throws.
+   *
+   * @param {string} id
+   */
+  async function dropSpill(id) {
+    const kept = spills.get(id);
+    if (kept === undefined) return;
+    spills.delete(id);
+    try {
+      kept.access.close();
+    } catch {
+      // Closed already.
+    }
+    await kept.remove();
+    await kept.release();
   }
 
   return Object.freeze({
@@ -978,6 +1254,13 @@ export function createComputedStore({ identity, opening, about = null, environme
     open,
     read,
     release,
+    spill,
+    streamSpill,
+    /** The gang freed every block up to `upTo` of the stream filled from scratch with the wire `wireId` (`streamSpill`). */
+    spillStreamFree: (wireId, upTo) => spillStreams.get(wireId)?.free?.(upTo),
+    /** Every block up to `upTo` of that stream is in every member it was posted to. */
+    spillStreamLanded: (wireId, upTo) => spillStreams.get(wireId)?.landed?.(upTo),
+    dropSpill,
     /** The record of a kept result, or null: one read of the catalog, and no hold of the result (`recordOf`). */
     record: recordOf,
     /** Whether the result `id` is kept here by other code (another layout, another kernel of its method): never read, made again. */
@@ -1070,14 +1353,16 @@ export function createComputedStore({ identity, opening, about = null, environme
     },
     /**
      * The dataset is no longer open here: writes under way stop, every
-     * hold goes, what was kept in memory goes, and the results of a
-     * dataset without a version are removed with it. Never throws.
+     * hold goes, what was kept in memory goes, every run's scratch goes, and
+     * the results of a dataset without a version are removed with it.
+     * Never throws.
      */
     async close() {
       if (closed) return;
       closed = true;
       cancel(life, 'closed', 'The dataset these results are of is no longer open.');
       for (const token of [...writes.keys()]) await abort(token).catch(() => {});
+      for (const id of [...spills.keys()]) await dropSpill(id);
       await Promise.all([...held.keys()].map(release));
       memory.clear();
       countMemory();

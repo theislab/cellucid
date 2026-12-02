@@ -1,0 +1,73 @@
+{
+  "about": "A cell and cells a computed result names, and what each writer writes of them (scripts/generate-history-golden.mjs).",
+  "n": 12,
+  "seed": 11,
+  "obs_names": [
+    "cell-0",
+    "cell-1",
+    "cell-2",
+    "cell-3",
+    "cell-4",
+    "cell-5",
+    "cell-6",
+    "cell-7",
+    "cell-8",
+    "cell-9",
+    "cell-10",
+    "cell-11"
+  ],
+  "elements": [
+    {
+      "slot": "uns",
+      "key": "iroot",
+      "structure": "uns.cell",
+      "position": 7
+    },
+    {
+      "slot": "uns",
+      "key": "palantir_waypoints",
+      "structure": "uns.cells",
+      "positions": [
+        9,
+        2,
+        11,
+        0,
+        5
+      ]
+    }
+  ],
+  "original": {
+    "iroot": 7,
+    "palantir_waypoints": [
+      "cell-9",
+      "cell-2",
+      "cell-11",
+      "cell-0",
+      "cell-5"
+    ]
+  },
+  "priority": {
+    "rows": [
+      3,
+      11,
+      5,
+      2,
+      6,
+      0,
+      7,
+      9,
+      10,
+      8,
+      4,
+      1
+    ],
+    "iroot": 6,
+    "palantir_waypoints": [
+      "cell-9",
+      "cell-2",
+      "cell-11",
+      "cell-0",
+      "cell-5"
+    ]
+  }
+}

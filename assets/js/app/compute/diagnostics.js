@@ -17,7 +17,9 @@
  *   reaches an element, an input, a gene axis or a summary number only by
  *   the role or key its declaration names (`reads`; its points by `axes`;
  *   with `ranked`, the selection and the statistics its recipe ranks genes
- *   by, `method.ranked`; with `dependants`, the results computed from it),
+ *   by, `method.ranked`; with `dependants`, the results computed from it; a
+ *   family written once a value of a list, by its role, each instance its
+ *   recipe writes: `instances`),
  *   and any other is refused, so a declaration that falls behind its
  *   builder fails at once, by name. Which of them is the record, the flags
  *   or the grouping follows from what each is (its structure, its input's
@@ -41,8 +43,10 @@ import { toCSVCell } from '../analysis/operations/csv-export.js';
 import { getComputeManager } from '../analysis/operations/compute-manager.js';
 import { OperationType } from '../analysis/operations/operations.js';
 import { flavorRow } from '../../numerics/programs/hvg-flavors.js';
+import { quantileLinear } from '../../numerics/order-stats.js';
 import { formatCountOf } from '../../utils/format-units.js';
 import { THRESHOLD_ROLES } from './kernels/qc-flags.js';
+import { outputsOf } from './methods/define-method.js';
 import { resultMethodOf } from './methods/index.js';
 
 /** The bins of a diagnostic's histogram: enough to show a distribution's shape at the preview's width. */
@@ -71,8 +75,10 @@ const EVERY_CELL = 'every cell';
 
 /**
  * @typedef {Object} Diagnostic
- * @property {{plotType: string, pageData: Object[], options: Object, valueLabel?: string}} plot
- * @property {{columns: string[], rows: Array<Array<string|number|null>>}|null} table
+ * @property {{plotType: string, pageData: Object[]|Object, options: Object, valueLabel?: string}} plot - `pageData`: its type's pages, or a heatmap's one page of its matrix
+ * @property {{columns: string[], rows: Array<Array<string|number|null>>, page?: {key: string, value: string, values: string[]}}|null} table -
+ *   `page`: a table of several pages (one a lineage) says the pick that chooses its page (`key`), the page it is of
+ *   and every page in order; drawn with another of them chosen, the table is that page's
  * @property {Array<{key: string, label: string, options: Array<{value: string, label: string}>, value: string}>} picks
  * @property {string[]} notes
  */
@@ -92,6 +98,8 @@ const EVERY_CELL = 'every cell';
  * @property {(role: string) => Promise<any>} input - null where the caller reads no inputs
  * @property {(role: string) => Promise<string[]|null>} geneNames - null where the caller names no genes
  * @property {(key: string) => unknown} summary
+ * @property {(family: string) => Array<{role: string, value: string}>} instances - The instances the recipe writes of
+ *   a family over a list the diagnostic declares (`each: {list}`: one a lineage), each with its role and its value
  * @property {() => ReadonlyArray<any>} dependants - The mounted results computed from this one
  * @property {Record<string, string>} choice
  * @property {Object} method
@@ -171,12 +179,48 @@ async function medianAndMad(finite, signal) {
   return { median, mad: await medianOf(deviations, signal) };
 }
 
+/** The quartiles a by-group table gives: the first, the median and the third. */
+const QUARTILES = Object.freeze([0.25, 0.5, 0.75]);
+
+/**
+ * Quantiles of finite values by numpy's linear rule (`order-stats.js`
+ * `quantileLinear`, the one rule), their two order statistics each selected
+ * on an analysis worker. `values` is given away: it is moved to the worker.
+ *
+ * @param {Float64Array} values
+ * @param {ReadonlyArray<number>} probabilities - Each in [0, 1]
+ * @param {AbortSignal|null} signal
+ * @returns {Promise<number[]>} NaN each for no values
+ */
+async function quantilesOf(values, probabilities, signal) {
+  const count = values.length;
+  if (count === 0) return probabilities.map(() => NaN);
+  // The two neighbours of each quantile's place in the order, asked once each.
+  const wanted = new Set();
+  for (const p of probabilities) {
+    const at = Math.floor((count - 1) * p);
+    wanted.add(at);
+    if (at + 1 < count) wanted.add(at + 1);
+  }
+  const positions = [...wanted].sort((a, b) => a - b);
+  const { selected } = await getComputeManager().execute(OperationType.COMPUTE_ORDER_STATISTICS, { values, positions }, { transfer: true, signal });
+  // The order statistics stand at their places: the rule reads only the two it interpolates between.
+  const sorted = Object.fromEntries(positions.map((position, at) => [position, selected[at]]));
+  return probabilities.map(p => quantileLinear(/** @type {ArrayLike<number>} */ (/** @type {unknown} */ ({ ...sorted, length: count })), count, p));
+}
+
 /** The key a recipe wrote an output role under. */
 const keyOf = (result, role) => String(result.recipe.keys[role] ?? role);
 
+/** The structure of an output role a method declares: an output's, or a family's over a list (its instances' structure). */
+const structureOfRole = (method, role) => (method.superset.find(output => output.role === role) ?? method.outputs.find(output => output.role === role))?.structure;
+
+/** The elements a diagnostic reads whose structure is `structure`, in its declaration's order. */
+const rolesOfStructure = (diagnostic, method, structure) => diagnostic.reads.elements.filter(role => structureOfRole(method, role) === structure);
+
 /** The one element a diagnostic reads whose structure is `structure` (`structures.js`). */
 function roleOfStructure(diagnostic, method, structure) {
-  const roles = diagnostic.reads.elements.filter(role => method.superset.find(output => output.role === role)?.structure === structure);
+  const roles = rolesOfStructure(diagnostic, method, structure);
   if (roles.length !== 1) throw new TypeError(`The diagnostic '${diagnostic.id}' of ${method.id} reads one element of structure '${structure}', not ${roles.length}.`);
   return roles[0];
 }
@@ -186,6 +230,87 @@ function inputOfKind(diagnostic, method, kind) {
   const roles = diagnostic.reads.inputs.filter(role => method.inputs.find(input => input.role === role)?.kind === kind);
   if (roles.length !== 1) throw new TypeError(`The diagnostic '${diagnostic.id}' of ${method.id} reads one input of kind '${kind}', not ${roles.length}.`);
   return roles[0];
+}
+
+/**
+ * The groups a diagnostic draws by: the cells of each category of the field
+ * its recipe's root names (the input of kind `cell`), as the dataset holds
+ * that field now, with the root's category; one group of every cell where
+ * the field is gone (said in `notes`).
+ *
+ * @returns {Promise<{names: string[], slotOf: (cell: number) => number, root: string|null, none: number|null, notes: string[]}>} -
+ *   `slotOf`: a cell's group, its index in `names`; a cell in no category is in the last group, `(no group)`, whose
+ *   index is `none` (null where every cell is drawn together)
+ */
+async function rootGroups(result, diagnostic, use) {
+  const role = inputOfKind(diagnostic, use.method, 'cell');
+  const option = use.method.inputs.find(input => input.role === role).option;
+  const root = result.recipe.params[option] ?? null;
+  const groups = await use.input(role);
+  if (groups === null || groups?.gone === true) {
+    // Read where the root's field is no longer in the dataset (a caller that reads no inputs answers null).
+    const notes = groups === null ? [] : [`The root's field ${root.field} is no longer in the dataset: every cell is drawn together.`];
+    return { names: [EVERY_CELL], slotOf: () => 0, root: null, none: null, notes };
+  }
+  const names = [...groups.categories.map(String), NO_GROUP];
+  const none = names.length - 1;
+  const { codes } = groups;
+  return { names, slotOf: cell => (codes[cell] < 0 ? none : codes[cell]), root: root === null ? null : String(root.category), none, notes: [] };
+}
+
+/**
+ * The groups of `rootGroups` that hold a cell, in the order a by-group
+ * diagnostic draws them: the root's first, then by `key` (a group with no
+ * value of it after those with one), the cells in no category last; ties in
+ * the field's order.
+ */
+function groupOrder(groups, cells, key) {
+  const held = [];
+  for (let slot = 0; slot < groups.names.length; slot++) if (cells[slot] > 0) held.push(slot);
+  const rank = slot => (groups.names[slot] === groups.root ? 0 : slot === groups.none ? 2 : 1);
+  return held.sort((a, b) => {
+    if (rank(a) !== rank(b)) return rank(a) - rank(b);
+    const [ka, kb] = [key(a), key(b)];
+    if (Number.isNaN(ka) !== Number.isNaN(kb)) return Number.isNaN(ka) ? 1 : -1;
+    return (Number.isNaN(ka) ? 0 : ka - kb) || a - b;
+  });
+}
+
+/** The finite values of `values` in each group, and the cells of each group, in one pass over the cells. */
+function valuesByGroup(values, groupCount, slotOf) {
+  const cells = new Float64Array(groupCount);
+  const finite = new Float64Array(groupCount);
+  for (let cell = 0; cell < values.length; cell++) {
+    const slot = slotOf(cell);
+    cells[slot] += 1;
+    if (Number.isFinite(values[cell])) finite[slot] += 1;
+  }
+  const out = Array.from({ length: groupCount }, (_, slot) => new Float64Array(finite[slot]));
+  const filled = new Float64Array(groupCount);
+  for (let cell = 0; cell < values.length; cell++) {
+    if (!Number.isFinite(values[cell])) continue;
+    const slot = slotOf(cell);
+    out[slot][filled[slot]++] = values[cell];
+  }
+  return { cells, values: out };
+}
+
+/** The mean of finite values; NaN for none. */
+function meanOf(values) {
+  let sum = 0;
+  for (let i = 0; i < values.length; i++) sum += values[i];
+  return values.length === 0 ? NaN : sum / values.length;
+}
+
+/** A number as a table holds it: null where it is none. */
+const tableNumber = value => (Number.isFinite(value) ? Number(value) : null);
+
+/** The entries of a CSR matrix, row by row: `visit(row, column, value)`. */
+function eachEntry(sparse, visit) {
+  const { indptr, indices, data } = sparse;
+  for (let row = 0; row + 1 < indptr.length; row++) {
+    for (let at = Number(indptr[row]); at < Number(indptr[row + 1]); at++) visit(row, Number(indices[at]), Number(data[at]));
+  }
 }
 
 /**
@@ -450,6 +575,290 @@ async function variance(result, diagnostic, use) {
   };
 }
 
+/** A diffusion map's components as the barplot names them: DC0 (the stationary one), DC1, … as scanpy's plots count them. */
+const componentName = at => `DC${at}`;
+
+/**
+ * A diffusion map's eigenvalues: one bar a component, the largest gap
+ * marked on the last component before it (its summary's `gap`); the
+ * connected parts' stationary components (the first `segments`, each of
+ * eigenvalue 1) said in a note where there are several. The table is each
+ * eigenvalue with the fall to the next. A component the graph does not hold
+ * (NaN) has no bar.
+ */
+async function eigenvalues(result, diagnostic, use) {
+  const read = await use.element(roleOfStructure(diagnostic, use.method, 'uns.eigenvalues'));
+  const values = Array.from(revive(read.value), Number);
+  const categories = values.map((_, at) => componentName(at));
+  const segments = Number(use.summary('segments'));
+  const gap = Number(use.summary('gap'));
+  // One marker: two labels above neighbouring bars run into each other at the sidebar's width.
+  const markers = Number.isInteger(gap) && gap >= 1 && gap <= values.length ? [{ category: categories[gap - 1], label: 'largest gap' }] : [];
+  const notes = Number.isInteger(segments) && segments > 1 && segments <= values.length
+    ? [`${categories[0]} to ${categories[segments - 1]} are the stationary components of the graph's ${segments} connected parts.`]
+    : [];
+  return {
+    plot: {
+      plotType: 'barplot',
+      pageData: [{ pageName: 'Components', categories, heights: values, heightsLabel: 'eigenvalue', variableInfo: { name: 'eigenvalue' } }],
+      options: { sortBy: 'none', showLegend: false, markers },
+    },
+    table: {
+      columns: ['component', 'eigenvalue', 'gap_after'],
+      rows: values.map((value, at) => [at, tableNumber(value), at + 1 < values.length ? tableNumber(value - values[at + 1]) : null]),
+    },
+    picks: [],
+    notes,
+  };
+}
+
+/**
+ * A pseudotime by group: the values of each category of the root's field
+ * (`rootGroups`), the root's category first and outlined, the others by
+ * their median. Where the result writes several numbers a cell (a
+ * pseudotime and its entropy), one is drawn, chosen above the plot, and the
+ * table gives the mean of each other. The first is the pseudotime: a cell
+ * with none of it is not reached from the root.
+ */
+async function byGroup(result, diagnostic, use) {
+  const roles = rolesOfStructure(diagnostic, use.method, 'obs.numbers');
+  const [columns, groups] = await Promise.all([
+    Promise.all(roles.map(async role => ({ key: keyOf(result, role), values: columnValues(await use.element(role)) }))),
+    rootGroups(result, diagnostic, use),
+  ]);
+  const drawn = columns.find(column => column.key === use.choice.values) ?? columns[0];
+  const groupCount = groups.names.length;
+  const byColumn = columns.map(column => valuesByGroup(column.values, groupCount, groups.slotOf));
+  const main = byColumn[0];
+  const shown = byColumn[columns.indexOf(drawn)];
+  const quartiles = await Promise.all(main.values.map(values => quantilesOf(Float64Array.from(values), QUARTILES, use.signal)));
+  const order = groupOrder(groups, main.cells, slot => quartiles[slot][1]);
+  const rows = order.map(slot => {
+    const [q25, median, q75] = quartiles[slot].map(tableNumber);
+    return [
+      groups.names[slot], main.cells[slot], tableNumber(meanOf(main.values[slot])), median, q25, q75, main.cells[slot] - main.values[slot].length,
+      ...byColumn.slice(1).map(other => tableNumber(meanOf(other.values[slot]))),
+    ];
+  });
+  const emphasis = groups.root !== null && order.some(slot => groups.names[slot] === groups.root) ? [groups.root] : [];
+  return {
+    plot: {
+      plotType: 'boxplot',
+      // A group with no value is no box; the table still counts it.
+      pageData: order.filter(slot => shown.values[slot].length > 0).map(slot => ({ pageName: groups.names[slot], values: shown.values[slot], variableInfo: { name: drawn.key } })),
+      options: { showPoints: 'none', emphasis },
+      valueLabel: drawn.key,
+    },
+    table: {
+      columns: ['group', 'cells', 'mean', 'median', 'q25', 'q75', 'unreached', ...columns.slice(1).map(column => `${column.key}_mean`)],
+      rows,
+    },
+    picks: columns.length === 1 ? [] : [{ key: 'values', label: 'Values', options: columns.map(column => ({ value: column.key, label: column.key })), value: drawn.key }],
+    notes: groups.notes,
+  };
+}
+
+/**
+ * A graph of groups (PAGA): its connectivities as a groups × groups matrix,
+ * the tree's edges marked with a dot, the groups ordered by a walk of the
+ * tree from the largest group (each group's neighbours by falling
+ * connectivity; another part of a forest from its own largest group). A
+ * group of no cell is not drawn. The table is every pair joined at all, by
+ * falling connectivity.
+ */
+async function connectivity(result, diagnostic, use) {
+  // Plotly's Blues runs from its darkest at 0: reversed, no connectivity is the light end (so in `fatesByGroup`).
+  const { method } = use;
+  const [recordRead, sizesRead] = await Promise.all([
+    use.element(roleOfStructure(diagnostic, method, 'uns.abstraction')),
+    use.element(roleOfStructure(diagnostic, method, 'uns.sizes')),
+  ]);
+  const record = revive(recordRead.value);
+  const names = recordRead.labeling.categories.map(String);
+  const sizes = revive(sizesRead.value);
+  const count = names.length;
+  const strength = new Map();
+  const pairKey = (a, b) => (a < b ? a * count + b : b * count + a);
+  eachEntry(record.connectivities.$sparse, (row, column, value) => { if (row !== column && value > 0) strength.set(pairKey(row, column), value); });
+  const tree = new Set();
+  const treeNeighbours = Array.from({ length: count }, () => []);
+  eachEntry(record.connectivities_tree.$sparse, (row, column, value) => {
+    if (row === column || !(value > 0) || tree.has(pairKey(row, column))) return;
+    tree.add(pairKey(row, column));
+    treeNeighbours[row].push(column);
+    treeNeighbours[column].push(row);
+  });
+  const weight = (a, b) => strength.get(pairKey(a, b)) ?? 0;
+  // The walk: from the largest group not yet placed, depth first, the stronger neighbour first.
+  const placed = new Uint8Array(count);
+  const order = [];
+  const bySize = Array.from({ length: count }, (_, group) => group).filter(group => sizes[group] > 0).sort((a, b) => sizes[b] - sizes[a] || a - b);
+  for (const start of bySize) {
+    if (placed[start]) continue;
+    const stack = [start];
+    while (stack.length > 0) {
+      const group = stack.pop();
+      if (placed[group]) continue;
+      placed[group] = 1;
+      order.push(group);
+      // Pushed weakest first, so the strongest is walked next.
+      const next = treeNeighbours[group].filter(other => !placed[other] && sizes[other] > 0).sort((a, b) => weight(group, a) - weight(group, b) || b - a);
+      stack.push(...next);
+    }
+  }
+  const drawnNames = order.map(group => names[group]);
+  const n = order.length;
+  // The heatmap's matrix: its rows (`genes`, the x axis) and its columns (`groupNames`, the y axis) both the groups.
+  const values = new Float32Array(n * n);
+  const marks = [];
+  for (let x = 0; x < n; x++) {
+    for (let y = 0; y < n; y++) {
+      values[x * n + y] = x === y ? NaN : weight(order[x], order[y]);
+      if (x !== y && tree.has(pairKey(order[x], order[y]))) marks.push({ row: y, column: x });
+    }
+  }
+  const pairs = [...strength.entries()].map(([key, value]) => [Math.floor(key / count), key % count, value])
+    .sort((a, b) => b[2] - a[2] || a[0] - b[0] || a[1] - b[1]);
+  const empty = count - n;
+  return {
+    plot: {
+      plotType: 'gene-heatmap',
+      pageData: n === 0
+        ? { matrix: null, emptyText: 'No group has a cell.' }
+        : { matrix: { values, genes: drawnNames, groupNames: drawnNames, nRows: n, nCols: n, transform: 'none' }, valueLabel: 'connectivity' },
+      options: { colorscale: 'Blues', reverseColorscale: true, rangeMode: 'fixed', zmin: 0, zmax: 1, marks },
+      valueLabel: 'connectivity',
+    },
+    table: {
+      columns: ['group_a', 'group_b', 'connectivity', 'tree'],
+      rows: pairs.map(([a, b, value]) => [names[a], names[b], value, tree.has(pairKey(a, b)) ? 'true' : 'false']),
+    },
+    picks: [],
+    notes: empty > 0 ? [`${formatCountOf(empty, 'group')} with no cell ${empty === 1 ? 'is' : 'are'} not drawn.`] : [],
+  };
+}
+
+/**
+ * Fates by group (a pseudotime with fates): for each category of the root's
+ * field, the mean probability of each fate over its cells, the groups by
+ * their mean pseudotime. Drawn as given, every probability on one scale.
+ */
+async function fatesByGroup(result, diagnostic, use) {
+  const { method } = use;
+  const [fatesRead, pseudotimeRead, groups] = await Promise.all([
+    use.element(roleOfStructure(diagnostic, method, 'obsm.table')),
+    use.element(roleOfStructure(diagnostic, method, 'obs.numbers')),
+    rootGroups(result, diagnostic, use),
+  ]);
+  const { values: probabilities, shape: [cells, fates], columns: states } = fatesRead.frame;
+  const pseudotime = columnValues(pseudotimeRead);
+  const groupCount = groups.names.length;
+  const counted = new Float64Array(groupCount);
+  const sums = new Float64Array(groupCount * fates);
+  const reached = new Float64Array(groupCount);
+  const timeSums = new Float64Array(groupCount);
+  for (let cell = 0; cell < cells; cell++) {
+    const slot = groups.slotOf(cell);
+    counted[slot] += 1;
+    if (Number.isFinite(pseudotime[cell])) {
+      reached[slot] += 1;
+      timeSums[slot] += pseudotime[cell];
+    }
+    for (let fate = 0; fate < fates; fate++) {
+      const value = probabilities[cell * fates + fate];
+      if (Number.isFinite(value)) sums[slot * fates + fate] += value;
+    }
+  }
+  // By mean pseudotime: the root's group, which starts it, first by the same rule as the pseudotime's boxes.
+  const order = groupOrder(groups, counted, slot => (reached[slot] === 0 ? NaN : timeSums[slot] / reached[slot]));
+  const meanAt = (slot, fate) => sums[slot * fates + fate] / counted[slot];
+  // The heatmap's rows (`genes`, its x axis) are the fates; its columns (`groupNames`, its y axis) the groups.
+  const values = new Float32Array(fates * order.length);
+  for (let fate = 0; fate < fates; fate++) order.forEach((slot, at) => { values[fate * order.length + at] = meanAt(slot, fate); });
+  return {
+    plot: {
+      plotType: 'gene-heatmap',
+      pageData: fates === 0 || order.length === 0
+        ? { matrix: null, emptyText: 'No fate was found.' }
+        : { matrix: { values, genes: states.map(String), groupNames: order.map(slot => groups.names[slot]), nRows: fates, nCols: order.length, transform: 'none' }, valueLabel: 'fate probability' },
+      options: { colorscale: 'Blues', reverseColorscale: true, rangeMode: 'fixed', zmin: 0, zmax: 1 },
+      valueLabel: 'fate probability',
+    },
+    table: {
+      columns: ['group', 'cells', ...states.map(state => `fate_${state}`)],
+      rows: order.map(slot => [groups.names[slot], counted[slot], ...states.map((_, fate) => tableNumber(meanAt(slot, fate)))]),
+    },
+    picks: [],
+    notes: groups.notes,
+  };
+}
+
+/** The orders gene trends are drawn in, chosen above the plot: by strength (the table's), or by where each peaks. */
+const TREND_ORDERS = Object.freeze([
+  { value: 'strength', label: 'By strength', axis: 'by strength' },
+  { value: 'peak', label: 'By peak', axis: 'by peak' },
+]);
+
+/**
+ * Gene trends along a pseudotime: for the lineage chosen above the plot (one
+ * instance a lineage of each family the diagnostic reads), every gene's
+ * trend over the pseudotime's bins, each gene scaled to its own range, drawn
+ * as a heatmap that scrolls its genes (`gene-heatmap.js` `scrollRows`): the
+ * strongest first, or (Order) by the pseudotime of their peak, a gene with
+ * none last. The heatmap reads the lineage's trends as they were read, in
+ * the order given; nothing is copied. The table is every gene of the
+ * lineage, by its strength.
+ */
+async function trends(result, diagnostic, use) {
+  const { method } = use;
+  const trendFamily = roleOfStructure(diagnostic, method, 'varm.table');
+  const geneFamilies = rolesOfStructure(diagnostic, method, 'var.numbers');
+  if (geneFamilies.length !== 2) throw new TypeError(`The diagnostic '${diagnostic.id}' of ${method.id} reads two families of structure 'var.numbers' (each gene's strength, then its peak), not ${geneFamilies.length}.`);
+  const [strengthFamily, peakFamily] = geneFamilies;
+  const lineages = use.instances(trendFamily);
+  const lineage = lineages.find(each => each.value === use.choice.lineage) ?? lineages[0];
+  const instanceOf = family => use.instances(family).find(each => each.value === lineage.value).role;
+  const [trendRead, strengthRead, peakRead, names] = await Promise.all([
+    use.element(lineage.role), use.element(instanceOf(strengthFamily)), use.element(instanceOf(peakFamily)), use.geneNames(lineage.role),
+  ]);
+  const { values: curves, shape: [genes, bins], columns: binNames } = trendRead.frame;
+  const strength = columnValues(strengthRead);
+  const peak = columnValues(peakRead);
+  const ranked = rankedGenes(Uint8Array.from({ length: genes }, (_, gene) => (Number.isFinite(strength[gene]) ? 1 : 0)), [strength], ['descending']);
+  const rankOf = new Int32Array(genes);
+  ranked.forEach((gene, at) => { rankOf[gene] = at + 1; });
+  const order = TREND_ORDERS.find(each => each.value === use.choice.order) ?? TREND_ORDERS[0];
+  const drawn = Int32Array.from(ranked);
+  // By the pseudotime of the peak, a gene with none last, ties by strength.
+  if (order.value === 'peak') drawn.sort((a, b) => (Number(Number.isNaN(peak[a])) - Number(Number.isNaN(peak[b]))) || (Number.isNaN(peak[a]) ? 0 : peak[a] - peak[b]) || rankOf[a] - rankOf[b]);
+  const geneName = gene => names?.[gene] ?? String(gene);
+  return {
+    plot: {
+      plotType: 'gene-heatmap',
+      pageData: ranked.length === 0 || bins === 0
+        ? { matrix: null, emptyText: 'No gene has a trend.' }
+        : {
+          // The matrix's rows are the genes (the trends as read, a gene a row), its columns the bins.
+          matrix: { values: curves, genes: Array.from({ length: genes }, (_, gene) => geneName(gene)), groupNames: binNames.map(String), nRows: genes, nCols: bins, transform: 'none', order: drawn },
+          valueLabel: 'trend, scaled to each gene',
+          rowOrderLabel: order.axis,
+        },
+      options: { colorscale: 'Viridis', reverseColorscale: false, rangeMode: 'fixed', zmin: 0, zmax: 1, scale: 'row-range', scrollRows: true },
+      valueLabel: 'trend',
+    },
+    table: {
+      columns: ['gene', 'lineage', 'strength', 'peak_pseudotime', 'rank'],
+      rows: ranked.map(gene => [geneName(gene), lineage.value, tableNumber(strength[gene]), tableNumber(peak[gene]), rankOf[gene]]),
+      page: { key: 'lineage', value: lineage.value, values: lineages.map(each => each.value) },
+    },
+    picks: [
+      ...(lineages.length === 1 ? [] : [{ key: 'lineage', label: 'Lineage', options: lineages.map(each => ({ value: each.value, label: each.value })), value: lineage.value }]),
+      { key: 'order', label: 'Order', options: TREND_ORDERS.map(each => ({ value: each.value, label: each.label })), value: order.value },
+    ],
+    notes: [],
+  };
+}
+
 /** Each diagnostic's builder, by its id: a diagnostic a method declares that is not here fails the drift test. */
 export const DIAGNOSTIC_BUILDERS = Object.freeze({
   distributions,
@@ -461,6 +870,11 @@ export const DIAGNOSTIC_BUILDERS = Object.freeze({
   residuals: genePlot,
   deviance: genePlot,
   variance,
+  eigenvalues,
+  'by-group': byGroup,
+  connectivity,
+  fates: fatesByGroup,
+  trends,
 });
 
 /**
@@ -478,7 +892,15 @@ function declaredReads(result, diagnostic, { read, readInput, geneNames, results
   };
   // A diagnostic that reads the genes its method ranks reads this recipe's selection and the statistics it ranks them by.
   const ranks = diagnostic.reads.ranked ? method.ranked(result.recipe.params) : null;
-  const isElement = declared([...diagnostic.reads.elements, ...(ranks === null ? [] : [ranks.flag, ...ranks.by])], 'element');
+  // A family written once a value of a list (a recipe's lineages) is declared by its role: each of its instances is read.
+  const families = new Set(diagnostic.reads.elements.filter(role => method.outputs.some(output => output.role === role && output.each !== null && typeof output.each === 'object')));
+  const written = families.size === 0 ? [] : outputsOf(method, result.recipe.params);
+  const instancesOf = family => written.filter(output => output.family === family && output.role !== family).map(output => ({ role: output.role, value: String(output.value) }));
+  const isDeclaredElement = declared([...diagnostic.reads.elements, ...(ranks === null ? [] : [ranks.flag, ...ranks.by])], 'element');
+  const isElement = role => {
+    if (written.some(output => output.role === role && families.has(output.family))) return;
+    isDeclaredElement(role);
+  };
   const isInput = declared(diagnostic.reads.inputs, 'input');
   const isSummary = declared(diagnostic.reads.summary, 'summary number');
   return {
@@ -486,6 +908,10 @@ function declaredReads(result, diagnostic, { read, readInput, geneNames, results
     input: async role => { isInput(role); return readInput === undefined ? null : readInput(role); },
     geneNames: async role => { isElement(role); return geneNames === undefined ? null : geneNames(role); },
     summary: key => { isSummary(key); return result.summary?.[key]; },
+    instances: family => {
+      if (!families.has(family)) throw new RangeError(`The diagnostic '${diagnostic.id}' of ${result.method} reads the instances of '${family}', which is no family over a list it declares.`);
+      return instancesOf(family);
+    },
     dependants: () => {
       if (!diagnostic.reads.dependants) throw new RangeError(`The diagnostic '${diagnostic.id}' of ${result.method} reads the results computed from it, which it does not declare.`);
       return results.filter(other => other.recipe?.inputs?.some(input => input.from?.result === result.id));

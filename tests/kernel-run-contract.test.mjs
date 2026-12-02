@@ -5,7 +5,10 @@
  * handed-over buffers:
  *
  * - a run gives the bytes one thread gives, on both transports;
- * - a chain's later step reads an earlier step's output in place; its arena
+ * - a chain's later step reads an earlier step's output in place, which is
+ *   held through the steps between up to its last reader and no further (a
+ *   read past that, or past a step that overwrites it, fails at once and
+ *   says which output and which step); its arena
  *   is made and held by the gang's workers alone (no message the page posts
  *   or is posted holds it), on both transports, and is given back by ending
  *   them when the chain closes: its memory is counted until they are ended
@@ -33,6 +36,12 @@
  *   with the gang's workers on any path, and a room a byte too small for every copy of
  *   it (once on shared memory, once a worker handed over) reads it on every
  *   traversal at the same workers, as its price says;
+ * - an output stream a later step reads is held where the room holds all of
+ *   it, read in place; a room a byte smaller spills it at the same workers,
+ *   its blocks taken as they are written and the later step filled from
+ *   them, with the bytes of one thread either way and a price that says
+ *   which and counts the spill; a run whose taker fails, or that is stopped
+ *   while it spills, settles the taker and the next chain runs as new;
  * - the engines' records of the browser spec are compared run by run.
  */
 import assert from 'node:assert/strict';
@@ -47,23 +56,25 @@ import { KERNEL_RUN } from '../assets/js/app/worker-pool/task-types.js';
 import { getWorkerPool, poolWorkerCount } from '../assets/js/app/worker-pool/worker-pool.js';
 import { memoryAllowanceBytes, memoryReport, resetMemoryModel, setWorkingSet } from '../assets/js/data/memory-budget.js';
 import { planChain } from '../assets/js/numerics/engine/chain.js';
-import { fillHandoff, fillStream, readHandoff } from '../assets/js/numerics/engine/handoff.js';
+import { fillHandoff, fillStream, heldRows, readHandoff, rowsSource } from '../assets/js/numerics/engine/handoff.js';
 import { ARENA_PAGE_BYTES, ARENA_REFUSED } from '../assets/js/numerics/engine/layout.js';
 import { STREAM_SLOTS, runInline } from '../assets/js/numerics/engine/inline.js';
 import { defineProgram } from '../assets/js/numerics/program.js';
 import { NEIGHBOR_EXACT, exampleLatent } from '../assets/js/numerics/programs/neighbor-exact.js';
 import { NEIGHBOR_SEARCH } from '../assets/js/numerics/programs/neighbor-search.js';
+import { SHORTEST_PATHS } from '../assets/js/numerics/programs/shortest-paths.js';
 import { makeStream } from '../assets/js/numerics/rng.js';
-import { twin } from './helpers/neighbors-twin.mjs';
-import { isCancellation, onAbort } from '../assets/js/utils/abort.js';
+import { twin } from './helpers/numerics-twin.mjs';
+import { cancel, cancellationKind, isCancellation, onAbort } from '../assets/js/utils/abort.js';
 import { holdMachine } from '../assets/js/utils/machine.js';
+import { watchPageLeave } from '../assets/js/utils/page-leave.js';
 import { determinismDifferences } from '../scripts/compare-determinism.mjs';
 import { assertSameRun } from './helpers/compare-program.mjs';
 import { closesSettled, promiseJobsRun, stallingFill } from './helpers/engine-events.mjs';
 import { installToyPoolWorkers } from './helpers/node-gang.mjs';
 import { installPoolWorkers } from './helpers/node-pool-workers.mjs';
 import { standStillClock } from './helpers/page-clock.mjs';
-import { TOY_CHUNKS, TOY_MADE, TOY_PASS } from './helpers/toy-programs.mjs';
+import { TOY_CHUNKS, TOY_MADE, TOY_PASS, TOY_ROWS_IN, TOY_ROWS_OUT, toyRowsCut } from './helpers/toy-programs.mjs';
 import { until } from './helpers/until.mjs';
 
 /**
@@ -155,7 +166,20 @@ for (const [transport, isolated] of TRANSPORTS) {
     assert.equal(memoryReport().workingSet[COMPUTE_PART], undefined, 'nothing is counted once the chain is closed');
   });
 
-  test(`${transport}: a later step reads an earlier step's output in place; the arena is the gang's alone, counted until its workers are ended and given back with them`, async t => {
+  test(`${transport}: an output stream comes back among the outputs as one thread's run answers it, held or spilled`, async t => {
+    page(t, isolated);
+    // Shortest paths (a WebAssembly program: the page's gang runs the binary, one thread here the twin): the rows `D`
+    // its eight sources make, three a block.
+    const example = SHORTEST_PATHS.examples[0];
+    const inputs = example.inputs(makeStream(1));
+    const first = runInline(SHORTEST_PATHS, { params: example.params, inputs, kernels: twin });
+    // Its three blocks held (the room holds them), then spilled through slots of two, as said.
+    assertSameRun(first, await runKernel(SHORTEST_PATHS, { params: example.params, inputs }), `${transport}, held`);
+    assertSameRun(first, await runKernel(SHORTEST_PATHS, { params: example.params, inputs, slots: { D: 2 } }), `${transport}, spilled`);
+    assert.equal(memoryReport().workingSet[COMPUTE_PART], undefined, 'nothing is counted once the chain is closed');
+  });
+
+  test(`${transport}: a later step reads an earlier step's output in place, held through the steps between and no further, a read past that failing at once; the arena is the gang's alone, counted until its workers are ended and given back with them`, async t => {
     /** Every arena a message between this thread and a worker held: a shared buffer of an arena's size at least. */
     const arenas = [];
     /** What the memory model counted of the chain when each worker was ended. */
@@ -175,27 +199,44 @@ for (const [transport, isolated] of TRANSPORTS) {
     };
     const { ended } = page(t, isolated, {}, { watch: { seen, ended: () => countedAtEnd.push(memoryReport().workingSet[COMPUTE_PART]) } });
     const latent = exampleLatent(makeStream(4), 500, 9);
-    // The distances of one search are the latent of the next: 500 rows of 6.
+    const between = exampleLatent(makeStream(6), 300, 9);
+    // The distances of the first search are the latent of the last (500 rows of 6), which overwrites it; a search of
+    // its own runs between them.
     const steps = [
       { program: NEIGHBOR_EXACT, params: { d: 9, k: 6 }, inputLengths: { latent: latent.length } },
+      { program: NEIGHBOR_EXACT, params: { d: 9, k: 6 }, inputLengths: { latent: between.length } },
       { program: NEIGHBOR_SEARCH, params: { ...NEIGHBOR_SEARCH.examples[0].params, d: 6, k: 4 }, links: { latent: { step: 0, output: 'knnDistances' } } },
     ];
     const one = runInline(NEIGHBOR_EXACT, { params: steps[0].params, inputs: { latent }, kernels: twin });
-    const two = runInline(NEIGHBOR_SEARCH, { params: steps[1].params, inputs: { latent: one.outputs.knnDistances }, kernels: twin });
+    const two = runInline(NEIGHBOR_SEARCH, { params: steps[2].params, inputs: { latent: one.outputs.knnDistances }, kernels: twin });
+    const read = async outputs => Object.fromEntries(await Promise.all(Object.entries(outputs).map(async ([name, handoff]) => [name, await readHandoff(handoff)])));
+    /** A read of an output the chain holds no longer fails at once, naming it and the step that took its place. */
+    const gone = (output, step) => new RegExp(`output '${output}' of step 0 of this computation is held no longer: step ${step} \\('${steps[step].program.id}'\\) started`);
 
     for (const round of [1, 2]) {
       const price = priceChain(steps);
       const chain = await openChain(steps);
       assert.equal(chain.price.peakBytes, price.peakBytes);
       assert.equal(memoryReport().workingSet[COMPUTE_PART], price.peakBytes, 'counted while open');
+      // Held through its last reader, the step between included; not past the step before one that overwrites it.
+      assert.deepEqual([chain.heldUntil(0, 'knnIndices'), chain.heldUntil(0, 'knnDistances'), chain.heldUntil(1, 'knnDistances'), chain.heldUntil(2, 'knnIndices')], [0, 1, 1, 2]);
       const first = await chain.run(0, { inputs: { latent: filling(latent) } });
-      // The store reads a step's output before a step that does not read it starts: here, at once.
-      const indices = await readHandoff(first.outputs.knnIndices);
-      const second = await chain.run(1);
-      const read = async outputs => Object.fromEntries(await Promise.all(Object.entries(outputs).map(async ([name, handoff]) => [name, await readHandoff(handoff)])));
+      let indices = null;
+      // The store reads a step's output before a step that does not keep it starts: here, at once, in the second round.
+      if (round === 2) indices = await readHandoff(first.outputs.knnIndices);
+      await chain.run(1, { inputs: { latent: filling(between) } });
+      if (round === 1) {
+        // The distances the last step reads are held through the step between, and are read whole after it.
+        assert.deepEqual(await readHandoff(first.outputs.knnDistances), one.outputs.knnDistances);
+        // The indices no later step reads went with the step between: their read fails at once, and says why.
+        await assert.rejects(readHandoff(first.outputs.knnIndices), gone('knnIndices', 1));
+      }
+      const second = await chain.run(2);
+      // The last step overwrote the distances: a read of them now fails at once.
+      if (round === 2) await assert.rejects(readHandoff(first.outputs.knnDistances), gone('knnDistances', 2));
       // Each round's steps start from zero in an arena of their own.
-      assertSameRun(two, { summary: second.summary, outputs: await read(second.outputs) }, `the second step, ${transport}, round ${round}`);
-      assert.deepEqual(indices, one.outputs.knnIndices);
+      assertSameRun(two, { summary: second.summary, outputs: await read(second.outputs) }, `the last step, ${transport}, round ${round}`);
+      if (round === 2) assert.deepEqual(indices, one.outputs.knnIndices);
       assert.deepEqual(first.summary, one.summary);
       await assert.rejects(chain.run(1), /one after the other/);
       const workers = getWorkerPool().workers.slice(0, chain.price.workers);
@@ -209,6 +250,75 @@ for (const [transport, isolated] of TRANSPORTS) {
       assert.equal(memoryReport().shares.analysis.heldBytes, 0, `round ${round}: nothing kept beside the chain`);
     }
     assert.deepEqual(arenas, [], 'no arena crossed between this thread and a worker');
+  });
+
+  test(`${transport}: a read of an output whose workers are ended fails at once, however they ended: the chain closed, its run stopped, the pool gone`, async t => {
+    page(t, isolated);
+    const latent = exampleLatent(makeStream(4), 500, 9);
+    // A second step that would take minutes, to be stopped.
+    const long = exampleLatent(makeStream(2), 150_000, 8);
+    const steps = [
+      { program: NEIGHBOR_EXACT, params: { d: 9, k: 6 }, inputLengths: { latent: latent.length } },
+      { program: NEIGHBOR_EXACT, params: { d: 8, k: 5 }, inputLengths: { latent: long.length } },
+      { program: NEIGHBOR_SEARCH, params: { ...NEIGHBOR_SEARCH.examples[0].params, d: 6, k: 4 }, links: { latent: { step: 0, output: 'knnDistances' } } },
+    ];
+    const opened = async () => {
+      const chain = await openChain(steps);
+      const { outputs } = await chain.run(0, { inputs: { latent: filling(latent) } });
+      return { chain, outputs };
+    };
+    const held = why => error => error.message.startsWith("The output 'knnDistances' of step 0 of this computation is held no longer: ") && why.test(error.message);
+
+    // Closed: a read begun after it, and one begun before that no piece of has come to.
+    const closed = await opened();
+    const pending = readHandoff(closed.outputs.knnIndices);
+    const ending = assert.rejects(pending, /output 'knnIndices' of step 0 .* held no longer: the computation closed/);
+    await closed.chain.close();
+    await ending;
+    await assert.rejects(readHandoff(closed.outputs.knnDistances), held(/the computation closed/));
+
+    // Stopped in a later step that keeps it: the read is canceled as the run was.
+    const stopped = await opened();
+    const stopper = new AbortController();
+    const run = stopped.chain.run(1, { inputs: { latent: filling(long) }, signal: stopper.signal });
+    cancel(stopper, 'user', 'Stopped.');
+    await assert.rejects(run, isCancellation);
+    await assert.rejects(readHandoff(stopped.outputs.knnDistances), error => cancellationKind(error) === 'user');
+    await stopped.chain.close();
+
+    // The pool ended between two steps.
+    const lost = await opened();
+    getWorkerPool().terminate();
+    await promiseJobsRun();
+    await assert.rejects(readHandoff(lost.outputs.knnDistances), held(/./));
+    await lost.chain.close().catch(() => {});
+  });
+
+  test(`${transport}: a stop that waits for a task of the gang's workers ends when the pool does`, async t => {
+    // The answer of one task is kept from the page, so its worker stays busy and the stop waits for it.
+    let holding = false;
+    let heldBack = 0;
+    page(t, isolated, {}, { watch: { hold: message => {
+      if (!holding || message?.result?.count === undefined) return null;
+      heldBack++;
+      return new Promise(() => {});
+    } } });
+    const pool = getWorkerPool();
+    const latent = exampleLatent(makeStream(2), 150_000, 8);
+    const stopper = new AbortController();
+    const chain = await openChain([{ program: NEIGHBOR_EXACT, params: { d: 8, k: 5 }, inputLengths: { latent: latent.length } }]);
+    const run = chain.run(0, { inputs: { latent: filling(latent) }, signal: stopper.signal });
+    run.catch(() => {});
+    holding = true;
+    const task = pool.executeOnWorker(0, OperationType.COMPUTE_SUMMARY_STATISTICS, { values: Float32Array.of(1, 2, 3) });
+    task.catch(() => {});
+    await until(() => heldBack > 0, 'the task was answered, and its answer kept back');
+    stopper.abort();
+    await promiseJobsRun();
+    pool.terminate();
+    await assert.rejects(run);
+    await assert.rejects(task);
+    await chain.close().catch(() => {});
   });
 
   test(`${transport}: an arena the workers' engine refuses fails its run with the refusal, and the page lowers what it may use`, async t => {
@@ -596,6 +706,111 @@ test('a pool starts its workers one a frame: at its start, and when a closed gan
   started = 0;
   await oneAFrame(gang.restart(new Error('ended')), 'the gang\'s workers started again');
   gang.release();
+});
+
+test('a page being left starts no worker of its pool: the starts wait until it shows it stays, and none comes once it is left', async t => {
+  page(t, false);
+  const frames = [];
+  const draw = () => frames.splice(0).forEach(callback => callback());
+  const before = { requestAnimationFrame: globalThis.requestAnimationFrame, document: globalThis.document, Worker: globalThis.Worker };
+  globalThis.requestAnimationFrame = callback => frames.push(callback);
+  globalThis.document = Object.assign(new EventTarget(), { visibilityState: 'visible' });
+  let started = 0;
+  globalThis.Worker = class extends before.Worker {
+    constructor(...args) {
+      super(...args);
+      started++;
+    }
+  };
+  t.after(() => {
+    for (const [name, value] of Object.entries(before)) {
+      if (value === undefined) delete globalThis[name];
+      else globalThis[name] = value;
+    }
+  });
+  // The page's window, as its start watches it (`utils/page-leave.js`); the next case's page is one not being left.
+  const windowOf = new EventTarget();
+  watchPageLeave(windowOf);
+  t.after(() => watchPageLeave(new EventTarget()));
+  /** No worker starts however many frames are drawn and continuations run: `started` stays `count`. */
+  const noMoreThan = async (count, what) => {
+    for (let frame = 0; frame < 3; frame++) {
+      draw();
+      for (let task = 0; task < 3; task++) await promiseJobsRun();
+    }
+    assert.equal(started, count, what);
+  };
+  const pool = getWorkerPool();
+  const workers = pool.poolSize;
+  // Asked to leave as the pool starts: nothing starts until the page stays (a key pressed), then one a frame.
+  windowOf.dispatchEvent(new Event('beforeunload'));
+  const starting = pool.init();
+  await noMoreThan(0, 'the pool\'s start waits while the page is being left');
+  windowOf.dispatchEvent(new Event('keydown'));
+  for (let count = 1; count <= workers; count++) {
+    await until(() => started === count, `worker ${count} started once the page stayed`);
+    draw();
+  }
+  await starting;
+  // Left while a closed gang's workers are started again: the one under way started, and no other ever.
+  const gang = await pool.holdGang(workers);
+  started = 0;
+  void gang.restart(new Error('ended'));
+  await until(() => started === 1, 'the first worker of the restart');
+  windowOf.dispatchEvent(new Event('beforeunload'));
+  windowOf.dispatchEvent(Object.assign(new Event('pagehide'), { persisted: false }));
+  await noMoreThan(1, 'a page that is left starts no worker');
+});
+
+test('a pool worker that cannot load fails the pool\'s start, saying why, with nothing left unhandled; the next pool starts', async t => {
+  page(t, false);
+  const frames = [];
+  const draw = () => frames.splice(0).forEach(callback => callback());
+  const before = { requestAnimationFrame: globalThis.requestAnimationFrame, document: globalThis.document, Worker: globalThis.Worker };
+  globalThis.requestAnimationFrame = callback => frames.push(callback);
+  globalThis.document = Object.assign(new EventTarget(), { visibilityState: 'visible' });
+  let started = 0;
+  let failing = true;
+  globalThis.Worker = class extends before.Worker {
+    constructor(...args) {
+      super(...args);
+      // The first worker's script does not load: the engine says so a task later, with no message.
+      if (failing && started++ === 0) setTimeout(() => this.onerror?.({}), 0);
+    }
+  };
+  const unhandled = [];
+  const hear = reason => unhandled.push(reason);
+  process.on('unhandledRejection', hear);
+  t.after(() => {
+    process.off('unhandledRejection', hear);
+    for (const [name, value] of Object.entries(before)) {
+      if (value === undefined) delete globalThis[name];
+      else globalThis[name] = value;
+    }
+  });
+  const pool = getWorkerPool();
+  const starting = pool.init();
+  const outcome = starting.then(() => null, error => error);
+  // The failure arrives while the pool waits for a frame to start its next worker.
+  await until(() => pool.getStats().state === 'failed', 'the pool failed');
+  draw();
+  const failure = await outcome;
+  assert.match(String(failure?.message), /worker 0 failed: its code could not be loaded/);
+  // Every task of the macrotask after the failure has run: an unhandled rejection would be said by now.
+  await new Promise(resolve => setTimeout(resolve, 0));
+  draw();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.deepEqual(unhandled.map(String), [], 'nothing is left unhandled');
+  // The app goes on: the next pool asked for is a new one, and it starts.
+  failing = false;
+  const next = getWorkerPool();
+  assert.notEqual(next, pool);
+  const ready = next.init();
+  for (let count = 0; count < next.poolSize; count++) {
+    await promiseJobsRun();
+    draw();
+  }
+  assert.equal(await ready, true);
 });
 
 test('the pool holds one gang at a time, sends tasks outside it first, and keeps held workers', async t => {
@@ -1218,5 +1433,128 @@ for (const [transport, isolated] of TRANSPORTS) {
     const holders = isolated ? 1 : linked.workers;
     assert.equal(linked.peakBytes, linkedPlan.heldBytes);
     assert.ok(linked.peakBytes >= holders * Math.ceil(linkedPlan.arenaBytes / ARENA_PAGE_BYTES) * ARENA_PAGE_BYTES, 'each holder\'s arena counted whole');
+  });
+}
+
+/**
+ * A chain of two steps: `toy-rows-out` writes an output stream of 40 rows of 50 (8 blocks), `toy-rows-in` reads it in
+ * three traversals; `slots`: the blocks the output stream's slots hold, as the caller says (none: as the plan holds it).
+ */
+function rowsChain(slots) {
+  const rng = makeStream(9);
+  const x = Float32Array.from({ length: 50 }, () => rng.unit());
+  const w = Float32Array.from({ length: 40 }, () => rng.unit());
+  const cut = toyRowsCut({ rows: 40, row: 50, blockRows: 5 });
+  const steps = [
+    { program: TOY_ROWS_OUT, params: { rows: 40 }, inputLengths: { x: x.length }, streams: { D: { blockRows: 5, ...(slots === undefined ? {} : { slots }) } } },
+    { program: TOY_ROWS_IN, params: { traversals: 3 }, inputLengths: { w: w.length }, streams: { R: { from: { step: 0, stream: 'D' } } } },
+  ];
+  const written = runInline(TOY_ROWS_OUT, { params: { rows: 40 }, inputs: { x, D: cut } });
+  const read = runInline(TOY_ROWS_IN, { params: { traversals: 3 }, inputs: { w, R: rowsSource(heldRows(written.outputs.D, 50), cut, { head: 'RHead', rows: 'RRows' }) } });
+  return { x, w, cut, steps, written, read };
+}
+
+/** Run `rowsChain`'s two steps on `chain`: the output stream, where spilled, taken into this thread and filled back. */
+async function runRows(chain, { x, w, cut }, { take = null } = {}) {
+  let taken = null;
+  const first = await chain.run(0, {
+    inputs: {
+      x: (target, signal) => fillHandoff(target, x, signal),
+      D: take ?? (async (handoff, signal) => {
+        taken = await readHandoff(handoff, signal);
+        return { bytes: taken.byteLength, writeMs: 0 };
+      }),
+    },
+  });
+  const total = await readHandoff(first.outputs.total);
+  const second = await chain.run(1, {
+    inputs: {
+      w: (target, signal) => fillHandoff(target, w, signal),
+      R: (target, signal) => {
+        // A stream read of a spill is handed the writer's cut with its target.
+        assert.deepEqual(target.cut.integers, cut.integers);
+        return fillStream(target, rowsSource(heldRows(taken, 50), target.cut, { head: 'RHead', rows: 'RRows' }), signal);
+      },
+    },
+  });
+  return { first, total, second, out: await readHandoff(second.outputs.out), taken };
+}
+
+for (const [transport, isolated] of TRANSPORTS) {
+  test(`${transport}: an output stream a later step reads is held where the room holds all of it and read in place; a room a byte smaller spills it at the same workers, its blocks taken as they are written and the later step filled from them; the bytes of one thread either way, as the price says`, async t => {
+    page(t, isolated, {}, { toys: true });
+    const run = rowsChain();
+    const held = priceChain(run.steps);
+    const spilled = priceChain(rowsChain(2).steps);
+    const bytes = 40 * 50 * 4;
+    assert.deepEqual(held.outputStreams, [{ step: 0, stream: 'D', bytes, held: true }], 'held where the room holds it');
+    assert.equal(held.spilledBytes, 0);
+    assert.deepEqual(spilled.outputStreams, [{ step: 0, stream: 'D', bytes, held: false }]);
+    assert.equal(spilled.spilledBytes, bytes);
+    assert.equal(spilled.workers, held.workers, 'holding it takes no worker from the run');
+    // Held, the later step reads it from nobody; spilled, it reads it back on each traversal, or once where the room
+    // holds every block in its own slots (a stream read on more than one traversal held resident).
+    assert.deepEqual(held.steps.map(step => [step.traversals, step.reads]), [[0, 0], [3, 0]]);
+    assert.deepEqual(spilled.steps.map(step => [step.traversals, step.reads]), [[0, 0], [3, spilled.residentBytes > 0 ? 1 : 3]]);
+    assert.deepEqual(priceChain([rowsChain(2).steps[0], { ...run.steps[1], streams: { R: { from: { step: 0, stream: 'D' }, slots: 2 } } }]).steps.map(step => step.reads), [0, 3], 'read back on each traversal in two slots');
+    // A reader whose slots the caller said reads it filled: the stream stays spilled, whatever the room.
+    assert.equal(priceChain([run.steps[0], { ...run.steps[1], streams: { R: { from: { step: 0, stream: 'D' }, slots: 2 } } }]).outputStreams[0].held, false);
+    t.after(() => setWorkingSet('elsewhere', 0));
+    const priceIn = room => {
+      setWorkingSet('elsewhere', memoryAllowanceBytes() - room);
+      return priceChain(run.steps);
+    };
+    // The least room that holds it is the run that holds it; a byte less spills it, at the same workers.
+    assert.deepEqual(priceIn(held.peakBytes).outputStreams[0].held, true);
+    const tight = priceIn(held.peakBytes - 1);
+    assert.deepEqual([tight.outputStreams[0].held, tight.workers, tight.limit], [false, held.workers, null], 'a byte less: spilled');
+    assert.ok(tight.peakBytes <= held.peakBytes - 1 && tight.spilledBytes === bytes, 'what it holds spilled fits the room');
+    // The run follows its price: held, nothing is taken; spilled, every row is, and the bytes are one thread's.
+    for (const [what, room] of [['held', held.peakBytes], ['spilled', held.peakBytes - 1]]) {
+      setWorkingSet('elsewhere', memoryAllowanceBytes() - room);
+      const chain = await openChain(run.steps);
+      assert.equal(chain.price.outputStreams[0].held, what === 'held', what);
+      const ran = await runRows(chain, run, { take: what === 'held' ? () => Promise.reject(new Error('A held stream is taken by nobody.')) : null });
+      await chain.close();
+      assert.equal(ran.taken === null, what === 'held', `${what}: taken where spilled only`);
+      if (ran.taken !== null) assert.deepEqual(ran.taken, run.written.outputs.D, `${what}: its rows, taken whole`);
+      assert.deepEqual(ran.first.summary, run.written.summary, what);
+      assert.deepEqual(ran.total, run.written.outputs.total, what);
+      assertSameRun(run.read, { summary: ran.second.summary, outputs: { out: ran.out } }, `${transport}, ${what}`);
+      assert.equal(memoryReport().workingSet[COMPUTE_PART], undefined, `${what}: nothing counted once the chain is closed`);
+    }
+  });
+
+  test(`${transport}: a run that spills, its taker failing or the run stopped while its blocks are taken, ends with its taker settled and nothing kept, and the next chain gives the bytes of one thread`, async t => {
+    page(t, isolated, {}, { toys: true });
+    const run = rowsChain(2);
+    // A taker that fails is what the run throws.
+    const failing = await openChain(run.steps);
+    const failure = new Error('No room for the scratch.');
+    await assert.rejects(failing.run(0, { inputs: { x: (target, signal) => fillHandoff(target, run.x, signal), D: async () => { throw failure; } } }), error => error === failure);
+    await failing.close();
+    // Stopped once the first piece came: the taker hears the stop, and the run answers once it has settled.
+    const stopping = await openChain(run.steps);
+    const stopper = new AbortController();
+    let settled = false;
+    const stopped = stopping.run(0, {
+      signal: stopper.signal,
+      inputs: {
+        x: (target, signal) => fillHandoff(target, run.x, signal),
+        D: (handoff, signal) => readHandoff(handoff, signal).finally(() => {
+          settled = true;
+        }).then(() => new Promise((resolve, reject) => onAbort(signal, () => reject(signal.reason)))),
+      },
+    });
+    stopper.abort();
+    await assert.rejects(stopped, isCancellation);
+    assert.equal(settled, true, 'the run answered once its taker had settled');
+    await stopping.close();
+    assert.equal(memoryReport().workingSet[COMPUTE_PART], undefined);
+    assert.equal(memoryReport().shares.analysis.heldBytes, 0, 'nothing of the stopped run is kept');
+    const again = await openChain(run.steps);
+    const ran = await runRows(again, run);
+    await again.close();
+    assertSameRun(run.read, { summary: ran.second.summary, outputs: { out: ran.out } }, `${transport}, after a failure and a stop`);
   });
 }

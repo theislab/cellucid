@@ -43,18 +43,33 @@ import { formatCountOf, countNoun } from '../../utils/format-units.js';
  * The dataset fields a session uses: every observation field and gene that a
  * view shows or filters on, or that a highlight group is bound to, by the key
  * the dataset gives it (a field renamed in the session is listed by its
- * original key). Fields the session creates itself are not listed. Recorded as
- * the manifest's `requires`, so a dataset missing any of them is refused before
- * anything is applied, naming every missing key at once.
+ * original key). Fields the session creates or carries itself are not
+ * listed: a person's own field, a column a computation made, and a column of
+ * an `obsm` element a computation made (`X_diffmap[1]`), all of the session's
+ * `computed` value (its elements by the name the page gives them,
+ * `pageKey`). A column of a stored `obsm` element (`X_pca[3]`) is listed as
+ * any column of the dataset is: a dataset holds it when it lists it, by the
+ * name rule (`data/obsm-column-fields.js`). Recorded as the manifest's
+ * `requires`, so a dataset missing any of them is refused before anything is
+ * applied, naming every missing key at once.
  *
  * @param {object} state
+ * @param {{results: ReadonlyArray<{elements: ReadonlyArray<{slot: string, key: string, modality?: string|null}>}>}|null} [computed] -
+ *   The `computed` value the session carries
  * @returns {{obs: string[], var: string[]}}
  */
-export function collectRequiredFields(state) {
+export function collectRequiredFields(state, computed = null) {
   const required = { obs: new Set(), var: new Set() };
+  const carried = new Set((computed?.results ?? []).flatMap(result => result.elements.map(pageKey)));
+  const obsmOf = new Map();
+  for (const field of state.obsData?.fields ?? []) if (field?.obsm != null) obsmOf.set(field._originalKey ?? field.key, field.obsm.key);
+  /** Whether the session carries the obs field `key`: a computed column, or a column of a computed obsm element. */
+  const carries = key => carried.has(pageKey({ slot: 'obs', key })) || (obsmOf.has(key) && carried.has(pageKey({ slot: 'obsm', key: obsmOf.get(key) })));
   // A user field (`{source, user}`) is made by the session itself.
   const add = ref => {
-    if (ref !== null && ref.key !== undefined) required[ref.source].add(ref.key);
+    if (ref === null || ref.key === undefined) return;
+    if (ref.source === 'obs' && carries(ref.key)) return;
+    required[ref.source].add(ref.key);
   };
   // The focused view's state is the top level; every other view's is parked
   // in its context. Each names its fields as its domain values do.

@@ -13,11 +13,29 @@
  * - The QR decomposition: `Q·R = A`, orthonormal columns of `Q`, an upper
  *   triangular `R`, a zero column and a rank-deficient matrix, a matrix
  *   wider than tall, and the same bits on a copy.
+ * - The LU decomposition with partial pivoting (`lu.js`): `A·X = B` on
+ *   random systems and on a matrix that needs every row swapped, ties to
+ *   the smaller row, the same bits made in any ranges of columns, a column
+ *   with no pivot counted, the gambler's ruin's absorption probabilities
+ *   (`i/N`, and the biased walk's closed form), nothing made.
+ * - The block pieces a PCA's Krylov iteration and a graph's subspace
+ *   iteration share (`block.js`): projections and products over runs of
+ *   rows folded in run order, the same bits as the sums written out in that
+ *   order; the rotation that orthonormalises a block from its Gram matrix
+ *   (`BᵀB = I`, a rank-deficient block, a zero column); deflation against
+ *   locked columns; the Rayleigh–Ritz step on a Krylov basis's blocks and on
+ *   a subspace; the sign rule's parts, ties to the smaller key. None makes
+ *   an array.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import {
+  DEAD_BELOW, addRows, foldParts, largestKeyOf, largestOfRows, projectRows, rayleighRitz, ritzRank, ritzVectors, subtractRows, sumOfParts, svqbRotation,
+  svqbWorkLength,
+} from '../assets/js/numerics/linalg/block.js';
 import { householderQr, householderQrQAt, householderQrRAt, householderQrWorkLength, hypot } from '../assets/js/numerics/linalg/householder-qr.js';
+import { luFactor, luSolve, luWorkLength, luWorkOf } from '../assets/js/numerics/linalg/lu.js';
 import { symmetricEigen, symmetricEigenValuesAt, symmetricEigenWorkLength } from '../assets/js/numerics/linalg/sym-eigen.js';
 import { makeStream } from '../assets/js/numerics/rng.js';
 import { arraysMade } from './helpers/arrays-made.mjs';
@@ -312,4 +330,418 @@ test('a zero column, a rank-deficient matrix and a matrix wider than tall', () =
 
   assert.deepEqual(qrOf([], 0, 0), { Q: new Float64Array(0), R: new Float64Array(0) });
   assert.throws(() => qrOf([1, 2, 3], 2, 2), RangeError);
+});
+
+// ---------------------------------------------------------------------------
+// The block pieces
+// ---------------------------------------------------------------------------
+
+/** The runs of rows a program's units cover: `size` rows a run, the last shorter. */
+const runsOf = (rows, size) => Array.from({ length: Math.ceil(rows / size) }, (_, g) => [g * size, Math.min(rows, (g + 1) * size)]);
+
+/** `rows × width` uniform values in [−1, 1), each column scaled by `scales[j]` where given. */
+function randomBlock(rng, rows, width, scales = null) {
+  return Float64Array.from({ length: rows * width }, (_, x) => (rng.unit() * 2 - 1) * (scales === null ? 1 : scales[x % width]));
+}
+
+/** `Aᵀ·M` folded over `runs` as a program folds it: each run's parts, then the runs in order (`projectRows`, `foldParts`). */
+function foldedProjection(A, p, M, q, runs) {
+  const parts = new Float64Array(runs.length * p * q);
+  runs.forEach(([from, to], g) => projectRows(A, 0, p, M, 0, q, from, to, parts, g * p * q));
+  const out = new Float64Array(p * q);
+  foldParts(parts, runs.length, p * q, 0, p * q, out);
+  return out;
+}
+
+/** The largest |entry| of `XᵀX − I` over its first `live` columns, and of the columns after them. */
+function orthonormalityOf(X, rows, width, live) {
+  let off = 0;
+  let after = 0;
+  for (let a = 0; a < width; a++) {
+    for (let b = 0; b < width; b++) {
+      let dot = 0;
+      for (let r = 0; r < rows; r++) dot += X[r * width + a] * X[r * width + b];
+      if (a < live && b < live) off = Math.max(off, Math.abs(dot - (a === b ? 1 : 0)));
+      else after = Math.max(after, Math.abs(dot));
+    }
+  }
+  return { off, after };
+}
+
+/** One SVQB of `B` over runs of 256 rows: its Gram folded, the rotation, `B·S`. Answers the rotated block and the live count. */
+function svqbOnce(B, rows, width) {
+  const G = foldedProjection(B, width, B, width, runsOf(rows, 256));
+  const S = new Float64Array(width * width);
+  const live = svqbRotation(G, width, new Float64Array(svqbWorkLength(width)), S);
+  const out = new Float64Array(rows * width);
+  for (const [from, to] of runsOf(rows, 256)) addRows(out, 0, width, B, 0, width, S, 0, from, to);
+  return { out, live };
+}
+
+test('block pieces: projections and products over runs of rows are the sums written out in that order, and a zero adds nothing', () => {
+  const rng = makeStream(41);
+  const rows = 700;
+  const p = 5;
+  const q = 4;
+  const A = randomBlock(rng, rows, p);
+  const M = randomBlock(rng, rows, q);
+  // Row 3 of A is zero (a dead column of a basis is zero in every row) and row 3 of M is not finite: the zeros add no
+  // term, so nothing turns NaN.
+  A.fill(0, 3 * p, 4 * p);
+  M.fill(NaN, 3 * q, 4 * q);
+  const runs = runsOf(rows, 256);
+  const folded = foldedProjection(A, p, M, q, runs);
+  // The definition, its order written out: each run's rows ascending from 0, then the runs' sums in order from 0.
+  const expected = new Float64Array(p * q);
+  for (let i = 0; i < p; i++) {
+    for (let j = 0; j < q; j++) {
+      let total = 0;
+      for (const [from, to] of runs) {
+        let part = 0;
+        for (let r = from; r < to; r++) if (A[r * p + i] !== 0) part += A[r * p + i] * M[r * q + j];
+        total += part;
+      }
+      expected[i * q + j] = total;
+    }
+  }
+  assert.ok(bytesOf(folded).equals(bytesOf(expected)), 'Aᵀ·M folded is the written-out sum, bit for bit');
+  assert.equal(folded.filter(Number.isNaN).length, 0);
+  // At an offset of larger arrays, within one run of rows and its part.
+  const wideA = new Float64Array(3 + rows * p).fill(7);
+  wideA.set(A, 3);
+  const into = new Float64Array(11 + p * q).fill(5);
+  projectRows(wideA, 3, p, M, 0, q, 256, 512, into, 11);
+  const alone = new Float64Array(p * q);
+  projectRows(A, 0, p, M, 0, q, 256, 512, alone, 0);
+  assert.ok(bytesOf(into.subarray(11)).equals(bytesOf(alone)) && into.subarray(0, 11).every(value => value === 5));
+
+  // M −= A·C and Y += A·C: each element's terms one at a time, in ascending column of A.
+  const C = randomBlock(rng, p, q);
+  const subtracted = Float64Array.from(M);
+  const added = Float64Array.from(M);
+  for (const [from, to] of runs) {
+    subtractRows(subtracted, 0, q, A, 0, p, C, 0, from, to);
+    addRows(added, 0, q, A, 0, p, C, 0, from, to);
+  }
+  for (let r = 0; r < rows; r++) {
+    for (let j = 0; j < q; j++) {
+      let less = M[r * q + j];
+      let more = M[r * q + j];
+      for (let i = 0; i < p; i++) {
+        if (A[r * p + i] === 0) continue;
+        less -= A[r * p + i] * C[i * q + j];
+        more += A[r * p + i] * C[i * q + j];
+      }
+      assert.ok(Object.is(subtracted[r * q + j], less) && Object.is(added[r * q + j], more), `row ${r}, column ${j}`);
+    }
+  }
+  assert.equal(sumOfParts(Float64Array.of(1, 9, 2, 9, 3), 3, 2, 0), 6);
+  assert.equal(sumOfParts(new Float64Array(0), 0, 4, 2), 0);
+
+  const out = new Float64Array(p * q);
+  const nothing = arraysMade(() => 'the block pieces', () => {
+    projectRows(A, 0, p, M, 0, q, 0, rows, out, 0);
+    subtractRows(subtracted, 0, q, A, 0, p, C, 0, 0, rows);
+    addRows(added, 0, q, A, 0, p, C, 0, 0, rows);
+    foldParts(out, 1, p * q, 0, p * q, out);
+  });
+  assert.deepEqual(nothing, {});
+});
+
+test('block pieces: SVQB orthonormalises a block from its Gram matrix, twice to the roundoff; a rank-deficient block and a zero column die', () => {
+  const rng = makeStream(43);
+  const rows = 3000;
+  const width = 24;
+  // Columns of sizes from 1e-3 to 1e3: the scaling of the Gram takes their sizes out before its eigen problem.
+  const scales = Float64Array.from({ length: width }, (_, j) => 10 ** (-3 + (6 * j) / (width - 1)));
+  const B = randomBlock(rng, rows, width, scales);
+  const once = svqbOnce(B, rows, width);
+  assert.equal(once.live, width);
+  const twice = svqbOnce(once.out, rows, width);
+  assert.equal(twice.live, width);
+  const { off } = orthonormalityOf(twice.out, rows, width, width);
+  assert.ok(off <= 1e-14, `BᵀB − I is ${off} after two rotations`);
+  // The rotated block spans B's columns: B less its projection on the rotated block is at the roundoff of B.
+  const coefficients = foldedProjection(twice.out, width, B, width, runsOf(rows, 256));
+  const rest = Float64Array.from(B);
+  for (const [from, to] of runsOf(rows, 256)) subtractRows(rest, 0, width, twice.out, 0, width, coefficients, 0, from, to);
+  for (let j = 0; j < width; j++) {
+    let size = 0;
+    for (let r = 0; r < rows; r++) size = Math.max(size, Math.abs(rest[r * width + j]));
+    assert.ok(size <= 1e-12 * scales[j], `column ${j} lies in the span: ${size} left`);
+  }
+
+  // Columns 5 to 7 are sums of columns 0 to 4, and column 9 is zero: four directions are dead, the rest orthonormal,
+  // and the dead columns of B·S are zero.
+  const deficient = randomBlock(rng, rows, 12);
+  for (let r = 0; r < rows; r++) {
+    for (const [j, mix] of [[5, [1, 2, 0, 0, 1]], [6, [0, -1, 3, 0, 0]], [7, [2, 0, 0, 1, -1]]]) {
+      deficient[r * 12 + j] = mix.reduce((sum, weight, i) => sum + weight * deficient[r * 12 + i], 0);
+    }
+    deficient[r * 12 + 9] = 0;
+  }
+  const first = svqbOnce(deficient, rows, 12);
+  assert.equal(first.live, 8);
+  const second = svqbOnce(first.out, rows, 12);
+  assert.equal(second.live, 8);
+  const { off: deficientOff, after } = orthonormalityOf(second.out, rows, 12, 8);
+  assert.ok(deficientOff <= 1e-14, `the live columns: BᵀB − I is ${deficientOff}`);
+  assert.equal(after, 0, 'the dead columns are zero');
+
+  // A block of zeros has no live direction and a rotation of zeros; a block of one column is its column normalised.
+  const S = new Float64Array(9).fill(4);
+  assert.equal(svqbRotation(new Float64Array(9), 3, new Float64Array(svqbWorkLength(3)), S), 0);
+  assert.deepEqual([...S], new Array(9).fill(0));
+  const one = new Float64Array(1);
+  assert.equal(svqbRotation(Float64Array.of(25), 1, new Float64Array(svqbWorkLength(1)), one), 1);
+  assert.equal(one[0], 0.2);
+  assert.throws(() => svqbRotation(new Float64Array(9), 3, new Float64Array(svqbWorkLength(3) - 1), S), RangeError);
+  assert.throws(() => svqbRotation(new Float64Array(8), 3, new Float64Array(svqbWorkLength(3)), S), RangeError);
+  // In a work another rotation left behind, larger: the same bits, and nothing made.
+  const G = foldedProjection(B, width, B, width, runsOf(rows, 256));
+  const fresh = new Float64Array(width * width);
+  svqbRotation(G, width, new Float64Array(svqbWorkLength(width)), fresh);
+  const work = new Float64Array(svqbWorkLength(width + 5)).fill(3);
+  const reused = new Float64Array(width * width);
+  assert.deepEqual(arraysMade(() => 'the rotation', () => svqbRotation(G, width, work, reused)), {});
+  assert.ok(bytesOf(reused).equals(bytesOf(fresh)));
+});
+
+test('block pieces: deflation against locked columns, done twice, leaves no part of them and the rest as it was', () => {
+  const rng = makeStream(47);
+  const rows = 2000;
+  const locked = 3;
+  const width = 6;
+  const U = svqbOnce(svqbOnce(randomBlock(rng, rows, locked), rows, locked).out, rows, locked).out;
+  const M = randomBlock(rng, rows, width);
+  // M with each of U's directions added in: deflation takes back what was added.
+  const mixed = Float64Array.from(M);
+  const mixing = randomBlock(rng, locked, width);
+  for (const [from, to] of runsOf(rows, 256)) addRows(mixed, 0, width, U, 0, locked, mixing, 0, from, to);
+  const inner = foldedProjection(U, locked, M, width, runsOf(rows, 256));
+  for (let pass = 0; pass < 2; pass++) {
+    const C = foldedProjection(U, locked, mixed, width, runsOf(rows, 256));
+    for (const [from, to] of runsOf(rows, 256)) subtractRows(mixed, 0, width, U, 0, locked, C, 0, from, to);
+  }
+  const left = foldedProjection(U, locked, mixed, width, runsOf(rows, 256));
+  assert.ok(left.every(value => Math.abs(value) <= 1e-13), `Uᵀ·M after deflation: ${Math.max(...left.map(Math.abs))}`);
+  // What is left is M less its own part on U.
+  const expected = Float64Array.from(M);
+  for (const [from, to] of runsOf(rows, 256)) subtractRows(expected, 0, width, U, 0, locked, inner, 0, from, to);
+  let difference = 0;
+  for (let x = 0; x < rows * width; x++) difference = Math.max(difference, Math.abs(mixed[x] - expected[x]));
+  assert.ok(difference <= 1e-13, `the rest of M moved by ${difference}`);
+});
+
+test('block pieces: Rayleigh–Ritz on a Krylov basis\'s blocks and on a subspace, the rank of what holds a direction, the vectors on the basis', () => {
+  // A Krylov basis's projection: two blocks of two columns, column 2 dead. Within a block T meets its transpose's average;
+  // across blocks the upper triangle is read, and the lower one (never computed) is not.
+  const m = 4;
+  const T = Float64Array.of(
+    4, 1.5, 0.5, 0.25,
+    0.5, 3, 9, 0.75,
+    -7, -7, 99, 0.5,
+    -7, -7, 0.25, 2,
+  );
+  const live = Uint8Array.of(1, 1, 0, 1);
+  const columns = new Int32Array(m);
+  const work = new Float64Array(symmetricEigenWorkLength(m));
+  const size = rayleighRitz(T, m, 2, live, columns, work);
+  assert.equal(size, 3);
+  assert.deepEqual([...columns.subarray(0, 3)], [0, 1, 3]);
+  // The matrix it solved: (0,1) averaged within block 0; (0,3) and (1,3) from the upper triangle.
+  const expected = eigenOf([4, 1, 0.25, 1, 3, 0.75, 0.25, 0.75, 2], 3);
+  const at = symmetricEigenValuesAt(3);
+  assert.ok(bytesOf(work.subarray(at, at + 3)).equals(bytesOf(expected.values)));
+  assert.ok(bytesOf(work.subarray(0, 9)).equals(bytesOf(expected.vectors)));
+  // The vectors on the basis: a row a basis column, two components; the dead column's row is left as it was.
+  const W = new Float64Array(m * 2).fill(-1);
+  ritzVectors(work, size, columns, 2, W, 2);
+  for (let c = 0; c < 2; c++) for (let x = 0; x < 3; x++) assert.equal(W[columns[x] * 2 + c], expected.vectors[c * 3 + x]);
+  assert.deepEqual([W[4], W[5]], [-1, -1]);
+  assert.equal(ritzRank(work, size, 2), 2);
+  assert.equal(ritzRank(work, size, 9), 3);
+
+  // The rank: what falls below 2^−30 of the first holds no direction, nor does anything when the first is not above 0.
+  const ranked = new Float64Array(symmetricEigenWorkLength(3));
+  const rankOf = values => {
+    ranked.set(values, symmetricEigenValuesAt(3));
+    return ritzRank(ranked, 3, 3);
+  };
+  assert.equal(rankOf([5, 1, 5 * DEAD_BELOW]), 2);
+  assert.equal(rankOf([5, 1, 6 * DEAD_BELOW]), 3);
+  assert.equal(rankOf([0, 0, 0]), 0);
+  assert.equal(rankOf([-1, -2, -3]), 0);
+
+  // A subspace iteration's step: X spans an invariant subspace of a symmetric A; the step on Xᵀ·(A·X), one block of
+  // all its columns, gives A's eigenvalues there, and X·S its eigenvectors.
+  const rng = makeStream(53);
+  const n = 40;
+  const lambda = Float64Array.from({ length: n }, (_, i) => 1 / (1 + i));
+  const q = orthogonal(rng, n);
+  const A = new Float64Array(n * n);
+  for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) for (let k = 0; k < n; k++) A[i * n + j] += q[i * n + k] * lambda[k] * q[j * n + k];
+  const l = 5;
+  // X: the span of eigenvectors 0 … 4, rotated by a random orthogonal 5 × 5.
+  const turn = orthogonal(rng, l);
+  const X = new Float64Array(n * l);
+  for (let r = 0; r < n; r++) for (let j = 0; j < l; j++) for (let k = 0; k < l; k++) X[r * l + j] += q[r * n + k] * turn[k * l + j];
+  const AX = new Float64Array(n * l);
+  for (let r = 0; r < n; r++) for (let j = 0; j < l; j++) for (let k = 0; k < n; k++) AX[r * l + j] += A[r * n + k] * X[k * l + j];
+  const H = foldedProjection(X, l, AX, l, runsOf(n, 16));
+  const steps = new Float64Array(symmetricEigenWorkLength(l));
+  const all = new Int32Array(l);
+  assert.equal(rayleighRitz(H, l, l, new Uint8Array(l).fill(1), all, steps), l);
+  for (let c = 0; c < l; c++) close(steps[symmetricEigenValuesAt(l) + c], lambda[c], 1e-14, `value ${c}`);
+  const rotation = new Float64Array(l * l);
+  ritzVectors(steps, l, all, l, rotation, l);
+  const ritz = new Float64Array(n * l);
+  addRows(ritz, 0, l, X, 0, l, rotation, 0, 0, n);
+  for (let c = 0; c < l; c++) {
+    let dot = 0;
+    for (let r = 0; r < n; r++) dot += ritz[r * l + c] * q[r * n + c];
+    assert.ok(1 - Math.abs(dot) <= 1e-13, `Ritz vector ${c} is eigenvector ${c}: |cos| ${Math.abs(dot)}`);
+  }
+  const ones = Uint8Array.of(1, 1, 1, 1, 1);
+  assert.deepEqual(arraysMade(() => 'the step', () => {
+    rayleighRitz(H, l, l, ones, all, steps);
+    ritzRank(steps, l, l);
+    ritzVectors(steps, l, all, l, rotation, l);
+  }), {});
+});
+
+test('block pieces: the sign rule\'s parts take the largest |value| of each column, ties to the smaller key, the same over any runs', () => {
+  const width = 3;
+  // Rows reordered as a graph's segments order them: their keys are original positions, not the rows.
+  const M = Float64Array.of(
+    1, -4, NaN,
+    -3, 2, NaN,
+    3, 4, NaN,
+    2, -4, NaN,
+  );
+  const keys = Int32Array.of(30, 20, 10, 5);
+  const runs = [[[0, 4]], [[0, 1], [1, 4]], [[0, 2], [2, 3], [3, 4]]];
+  for (const cut of runs) {
+    const best = new Float64Array(cut.length * 2 * width);
+    cut.forEach(([from, to], g) => largestOfRows(M, 0, width, from, to, keys, best, g * 2 * width));
+    // Column 0: 3 at keys 20 and 10, the smaller taken. Column 1: 4 at keys 30, 10 and 5. Column 2: no number.
+    assert.deepEqual([0, 1, 2].map(j => largestKeyOf(best, cut.length, width, j)), [10, 5, -1], JSON.stringify(cut));
+  }
+  // Without keys a row is its own key: the first of ties.
+  const best = new Float64Array(2 * width);
+  largestOfRows(M, 0, width, 0, 4, null, best, 0);
+  assert.deepEqual([0, 1, 2].map(j => largestKeyOf(best, 1, width, j)), [1, 0, -1]);
+  assert.deepEqual([...best.subarray(0, width)], [3, 4, -1]);
+  assert.equal(largestKeyOf(best, 0, width, 0), -1, 'no part');
+});
+
+/** `A` (row-major, n × n) factored and `B` (n × columns) solved in works of their own: the work and the solution. */
+function luSolved(A, n, B, columns, ranges = [[0, n]]) {
+  const work = new Float64Array(luWorkLength(n));
+  work.set(A);
+  let singular = 0;
+  for (const [from, to] of ranges) singular += luFactor(work, n, from, to);
+  const X = Float64Array.from(B);
+  luSolve(work, n, X, columns);
+  return { work, X, singular };
+}
+
+/** The largest entry of `A·X − B`. */
+function solveResidual(A, n, X, B, columns) {
+  let most = 0;
+  for (let i = 0; i < n; i++) {
+    for (let c = 0; c < columns; c++) {
+      let sum = 0;
+      for (let k = 0; k < n; k++) sum += A[i * n + k] * X[k * columns + c];
+      most = Math.max(most, Math.abs(sum - B[i * columns + c]));
+    }
+  }
+  return most;
+}
+
+test('LU: A·X = B on random systems up to a waypoint chain\'s size, and on a matrix whose every column needs a row swapped', () => {
+  const rng = makeStream(31);
+  for (const [n, columns] of [[1, 1], [2, 3], [7, 2], [60, 4], [300, 5]]) {
+    // Diagonally weighted, so well conditioned: the residual is the solve's rounding alone.
+    const A = Float64Array.from({ length: n * n }, (_, i) => rng.unit() * 2 - 1 + (i % (n + 1) === 0 ? n / 4 : 0));
+    const B = Float64Array.from({ length: n * columns }, () => rng.unit() * 2 - 1);
+    const { X, singular } = luSolved(A, n, B, columns);
+    assert.equal(singular, 0);
+    assert.ok(solveResidual(A, n, X, B, columns) < 1e-12 * n, `${n}: A·X = B`);
+  }
+  // A permutation's matrix: zero on the diagonal, each column's pivot a row below. X is Pᵀ·B exactly.
+  const n = 6;
+  const A = new Float64Array(n * n);
+  for (let i = 0; i < n; i++) A[i * n + ((i + 2) % n)] = 1;
+  const B = Float64Array.from({ length: n }, (_, i) => i + 1);
+  const { X } = luSolved(A, n, B, 1);
+  for (let i = 0; i < n; i++) assert.equal(X[(i + 2) % n], B[i]);
+});
+
+test('LU: the pivot is the largest entry on or below the diagonal, the smaller row of equal ones; any ranges of columns the same bits', () => {
+  // Column 0 holds −3 and 3 at rows 1 and 3: the smaller row is swapped in. The pivots lie after the matrix.
+  const A = Float64Array.of(1, 2, 0, 1, -3, 1, 1, 0, 2, 0, 1, 1, 3, 1, 0, 2);
+  const work = new Float64Array(luWorkLength(4));
+  work.set(A);
+  luFactor(work, 4);
+  assert.equal(work[16], 1, 'step 0 swaps row 1 in');
+  assert.equal(work[0], -3);
+  const rng = makeStream(5);
+  const n = 40;
+  const M = Float64Array.from({ length: n * n }, () => rng.below(5) - 2);
+  const B = Float64Array.from({ length: n * 2 }, () => rng.unit());
+  const whole = luSolved(M, n, B, 2);
+  for (const ranges of [[[0, 13], [13, 14], [14, n]], Array.from({ length: n }, (_, k) => [k, k + 1])]) {
+    const cut = luSolved(M, n, B, 2, ranges);
+    assert.ok(bytesOf(cut.work).equals(bytesOf(whole.work)) && bytesOf(cut.X).equals(bytesOf(whole.X)), 'the same bits in ranges');
+  }
+  // The work a range eliminates: Σ (n − k − 1)², added over ranges.
+  assert.equal(luWorkOf(n, 0, n), luWorkOf(n, 0, 13) + luWorkOf(n, 13, n));
+  assert.equal(luWorkOf(3, 0, 3), 4 + 1 + 0);
+});
+
+test('LU: a column with no pivot is counted and left as it is; what is refused', () => {
+  const A = Float64Array.of(1, 0, 2, 3, 0, 1, 4, 0, 5);
+  const { singular } = luSolved(A, 3, Float64Array.of(1, 1, 1), 1);
+  assert.equal(singular, 1);
+  assert.throws(() => luFactor(new Float64Array(5), 2), /LU decomposition of order 2 takes 6 values/);
+  assert.throws(() => luFactor(new Float64Array(6), 2, 1, 3), /Columns 1 to 3 are no range of a matrix of order 2/);
+  assert.throws(() => luSolve(new Float64Array(6), 2, new Float64Array(3), 2), /right-hand sides of order 2 hold 4 values/);
+});
+
+test('LU: the gambler\'s ruin, its absorption probabilities i/N and the biased walk\'s closed form', () => {
+  // States 0 … N, 0 and N absorbing; a step up with probability p. (I − Q)·B = R over the transient states 1 … N − 1.
+  for (const [N, p] of [[10, 0.5], [50, 0.5], [40, 0.6], [25, 0.3]]) {
+    const m = N - 1;
+    const A = new Float64Array(m * m);
+    const R = new Float64Array(m * 2);
+    for (let r = 0; r < m; r++) {
+      A[r * m + r] = 1;
+      if (r + 1 < m) A[r * m + r + 1] -= p;
+      else R[r * 2 + 1] += p;
+      if (r > 0) A[r * m + r - 1] -= 1 - p;
+      else R[r * 2] += 1 - p;
+    }
+    const { X } = luSolved(A, m, R, 2);
+    const ratio = (1 - p) / p;
+    for (let i = 1; i < N; i++) {
+      const up = p === 0.5 ? i / N : (1 - ratio ** i) / (1 - ratio ** N);
+      close(X[(i - 1) * 2 + 1], up, 1e-13, `N ${N}, p ${p}: from ${i} to N`);
+      close(X[(i - 1) * 2] + X[(i - 1) * 2 + 1], 1, 1e-13, `N ${N}, p ${p}: from ${i}, absorbed`);
+    }
+  }
+});
+
+test('LU: a decomposition and a solve in their works make nothing', () => {
+  const rng = makeStream(9);
+  const n = 50;
+  const work = new Float64Array(luWorkLength(n));
+  for (let i = 0; i < n * n; i++) work[i] = rng.unit() + (i % (n + 1) === 0 ? n : 0);
+  const B = Float64Array.from({ length: n * 3 }, () => rng.unit());
+  const made = arraysMade(() => 'the decomposition', () => {
+    luFactor(work, n, 0, 20);
+    luFactor(work, n, 20, n);
+    luSolve(work, n, B, 3);
+  });
+  assert.deepEqual(made, {});
 });

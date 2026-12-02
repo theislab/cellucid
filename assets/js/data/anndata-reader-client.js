@@ -56,6 +56,7 @@ import { columnFormOf, noteColumnForm } from './column-forms.js';
 import { fromWire } from '../utils/error-wire.js';
 import { onNextMacrotask } from '../utils/yield-macrotask.js';
 import { createListenerSet } from '../utils/listener-set.js';
+import { senderOf } from '../numerics/engine/handoff.js';
 import { isHandoff } from './kept/computed-format.js';
 import { holdTab, noteHeldHere, tabLock } from './kept/locks.js';
 import { notMadeOf } from './kept/not-made.js';
@@ -255,6 +256,15 @@ export function setAnnDataReaderWorkerFactory(factory) {
 }
 
 /** A gene column's array of its own for one more caller of the gene. */
+/** The listing of obsm column fields before a dataset is open: none. */
+const NO_OBSM_FIELDS = Object.freeze({ fields: Object.freeze([]), unlisted: Object.freeze([]) });
+
+/** A listing of obsm column fields (`reader/obsm-fields.js` `ObsmFieldListing`) as this client holds it: frozen. */
+function frozenListing(listing) {
+  if (listing == null) return NO_OBSM_FIELDS;
+  return Object.freeze({ fields: Object.freeze(listing.fields.map(Object.freeze)), unlisted: Object.freeze(listing.unlisted.map(Object.freeze)) });
+}
+
 const copiedColumn = column => copyTypedArray(column.constructor, column, 'Gene column');
 
 /** A dense gene column the worker answered (`{column, form}`), its sparse form noted beside it. */
@@ -911,6 +921,7 @@ export class AnnDataReaderClient {
     this._snapshot = Object.freeze({
       ...snapshot,
       obsKeys: Object.freeze([...snapshot.obsKeys]),
+      obsmFields: frozenListing(snapshot.obsmFields),
     });
   }
 
@@ -1015,6 +1026,53 @@ export class AnnDataReaderClient {
 
   get obsKeys() {
     return [...(this._snapshot?.obsKeys ?? [])];
+  }
+
+  /**
+   * The columns of `obsm` offered as fields of the cells
+   * (`reader/obsm-fields.js` `ObsmFieldListing`): `{fields: [{key, obsm,
+   * column}], unlisted: [{key, obsm, column, why}]}`, each field read by its
+   * key through the obs field calls; empty before a dataset is open.
+   *
+   * @returns {Readonly<{fields: ReadonlyArray<{key: string, obsm: string, column: number|string}>,
+   *   unlisted: ReadonlyArray<{key: string|null, obsm: string, column: number|string|null, why: string}>}>}
+   */
+  get obsmFields() {
+    return this._snapshot?.obsmFields ?? NO_OBSM_FIELDS;
+  }
+
+  /**
+   * Tell the reader the keys of the person's own fields
+   * (`AnnDataReader.setOwnFieldKeys`): an obsm column one of them names is
+   * not offered. Answers the listing as it is then (`obsmFields`), and
+   * forgets what this client mirrors of a key that changed hands.
+   *
+   * @param {ReadonlyArray<string>} keys
+   */
+  async setOwnFieldKeys(keys) {
+    this._requireOpen();
+    const listing = await this._call('setOwnFieldKeys', [...keys]);
+    if (this._snapshot !== null) this._adoptObsmFields(listing, null);
+    return this.obsmFields;
+  }
+
+  /**
+   * Take a listing of the obsm column fields: what this client mirrors of a
+   * field that joined, left, or whose element changed (`changed`, the
+   * `obsm` keys; null: none) is forgotten. @private
+   */
+  _adoptObsmFields(listing, changed) {
+    const before = this.obsmFields;
+    const now = frozenListing(listing);
+    const listed = new Set(before.fields.map(field => field.key));
+    const kept = new Set(now.fields.map(field => field.key));
+    for (const field of [...before.fields, ...now.fields]) {
+      if (listed.has(field.key) !== kept.has(field.key) || changed?.has(field.obsm)) {
+        this._obsFields.delete(field.key);
+        this._obsInfo.delete(field.key);
+      }
+    }
+    this._snapshot = Object.freeze({ ...this._snapshot, obsmFields: now });
   }
 
   get hasExpressionMatrix() {
@@ -1211,6 +1269,18 @@ export class AnnDataReaderClient {
     if (cells === null) return this._call('readObsNames', rows);
     const positions = Uint32Array.from(cells);
     return this._callWith({ transfer: [positions.buffer] }, 'readObsNames', null, positions);
+  }
+
+  /**
+   * The open cells each of `names` names, by original position, ascending
+   * (`AnnDataReader.findObsNames`): the names stay in the worker.
+   * @param {string[]} names
+   * @param {{signal?: AbortSignal|null}} [options]
+   * @returns {Promise<number[][]>}
+   */
+  findObsNames(names, { signal = null } = {}) {
+    this._requireOpen();
+    return this._callWith({ signal }, 'findObsNames', [...names]);
   }
 
   async readVarNames(axis, column) {
@@ -1942,7 +2012,11 @@ export class AnnDataReaderClient {
    */
   computedPut(write, spec, { signal = null, give = false } = {}) {
     this._requireOpen();
-    return this._callWith({ signal, transfer: specTransfer(spec, give) }, 'computedPut', write, spec);
+    const transfer = specTransfer(spec, give);
+    // A run's output is read there for as long as the run's workers hold it.
+    const lives = transfer.map(each => (each instanceof MessagePort ? senderOf(each) : null)).filter(life => life !== null);
+    const ends = signal === null ? lives : [signal, ...lives];
+    return this._callWith({ signal: lives.length === 0 ? signal : AbortSignal.any(ends), transfer }, 'computedPut', write, spec);
   }
 
   /**
@@ -1963,6 +2037,54 @@ export class AnnDataReaderClient {
   computedAbort(write) {
     if (this._closed || this._worker === null) return Promise.resolve();
     return this._call('computedAbort', write);
+  }
+
+  /**
+   * Keep a run's array aside while the run goes on (`computed-store.js`
+   * `spill`, a spilled output stream): `handoff` is what the run hands it
+   * over (its port goes to the reader). Answers once it is whole there.
+   *
+   * @param {import('../numerics/engine/handoff.js').ArrayHandoff} handoff
+   * @param {{signal?: AbortSignal|null}} [options]
+   * @returns {Promise<{spill: string, bytes: number, writeMs: number}>}
+   */
+  computedSpill(handoff, { signal = null } = {}) {
+    this._requireOpen();
+    return this._callWith({ signal, transfer: [handoff.port] }, 'computedSpill', handoff);
+  }
+
+  /**
+   * Fill a run's stream from the scratch `spill` keeps (`computed-store.js`
+   * `streamSpill`), as `streamMatrix` fills one from the matrix: the
+   * target's wire goes to the reader, each piece it posts is passed to the
+   * gang (`target.deliver`), and the gang's release and landings go back to
+   * it (`target.free`, `target.landed`, set here). `signal` stops the fill.
+   *
+   * @param {string} spill
+   * @param {{cut: import('../numerics/program.js').StreamRun, target: {wire: Object, free?: Function, landed?: Function, deliver?: Function},
+   *   signal?: AbortSignal|null}} options
+   * @returns {Promise<import('../numerics/engine/handoff.js').StreamFill>}
+   */
+  computedStreamSpill(spill, { cut, target, signal = null }) {
+    this._requireOpen();
+    const { wire } = target;
+    if (typeof target.deliver !== 'function') throw new TypeError(`Stream '${wire.name}': the run passes each piece to its gang (deliver).`);
+    target.free = upTo => {
+      this._call('streamFree', wire.id, upTo).catch(() => {});
+    };
+    target.landed = upTo => {
+      this._call('streamLanded', wire.id, upTo).catch(() => {});
+    };
+    const onPartial = ({ event: _event, id: _id, ...piece }) => {
+      target.deliver(piece, ArrayBuffer.isView(piece.values) ? [piece.values.buffer] : []);
+    };
+    return this._callWith({ signal, onPartial }, 'computedStreamSpill', spill, { cut, target: wire });
+  }
+
+  /** Let a run's scratch go (`computed-store.js` `dropSpill`); a reader that is closed holds none. */
+  computedDropSpill(spill) {
+    if (this._closed || this._worker === null) return Promise.resolve();
+    return this._call('computedDropSpill', spill);
   }
 
   /**
@@ -2264,6 +2386,60 @@ export class AnnDataReaderClient {
   }
 
   /**
+   * The graphs of groups `uns` holds, stored and computed, each by its key,
+   * from their metadata (`compute-reads.js` `listAbstractions`).
+   *
+   * @param {{signal?: AbortSignal|null}} [options]
+   * @returns {Promise<Array<{key: string, modality: string|null, groups: string|null, n: number|null, tree: boolean|null,
+   *   pos: boolean|null, transitions: boolean|null, computed: boolean, made: boolean, problem: string|null}>>}
+   */
+  listAbstractions({ signal = null } = {}) {
+    this._requireOpen();
+    return this._callWith({ signal }, 'listAbstractions');
+  }
+
+  /**
+   * One graph of groups of `uns`, read whole as edges, with the categories
+   * of its column now and why it is not drawn (`compute-reads.js`
+   * `readPaga`); null when `uns` holds nothing at `key`.
+   *
+   * @param {string} key
+   * @param {{modality?: string|null, sizes?: string|null, signal?: AbortSignal|null}} [options]
+   * @returns {Promise<Object|null>}
+   */
+  readPaga(key, { signal = null, ...options } = {}) {
+    this._requireOpen();
+    return this._callWith({ signal }, 'readPaga', key, options);
+  }
+
+  /**
+   * The root a file stores for a pseudotime (scanpy's `uns['iroot']`) as a
+   * cell: its row, its original position and its name (`compute-reads.js`
+   * `storedRoot`); null when there is none.
+   *
+   * @param {{key?: string, modality?: string|null, signal?: AbortSignal|null}} [options]
+   * @returns {Promise<{key: string, row: number, position: number, name: string}|{key: string, problem: string}|null>}
+   */
+  storedRoot({ signal = null, ...options } = {}) {
+    this._requireOpen();
+    return this._callWith({ signal }, 'storedRoot', options);
+  }
+
+  /**
+   * Whether an element the file stores is the shape a structure of a result
+   * is (`compute-reads.js` `storedElementFits`).
+   *
+   * @param {{slot: string, key: string, modality?: string|null}} ref
+   * @param {{form: string, encoding: string, lands?: string|null, follows?: string|null}} structure
+   * @param {{signal?: AbortSignal|null}} [options]
+   * @returns {Promise<{fits: boolean, why: string|null}>}
+   */
+  storedElementFits(ref, structure, { signal = null } = {}) {
+    this._requireOpen();
+    return this._callWith({ signal }, 'storedElementFits', ref, structure);
+  }
+
+  /**
    * Name who has a computed result made when a read finds its values not
    * in this browser (`kept/not-made.js`): a call the reader refuses with
    * that code awaits `handler({id, slot, key}, {signal})` and is sent once
@@ -2322,6 +2498,8 @@ export class AnnDataReaderClient {
   _adoptMount(snapshot) {
     if (this._snapshot !== null) {
       this._snapshot = Object.freeze({ ...this._snapshot, obsKeys: Object.freeze([...snapshot.obsKeys]), notes: [...snapshot.notes] });
+      const changed = [...snapshot.added, ...snapshot.removed, ...snapshot.replaced].filter(ref => ref.slot === 'obsm').map(ref => ref.key);
+      this._adoptObsmFields(snapshot.obsmFields, new Set(changed));
     }
     for (const { slot, key } of [...snapshot.added, ...snapshot.removed, ...snapshot.replaced]) {
       if (slot === 'obs') {

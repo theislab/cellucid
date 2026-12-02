@@ -13,8 +13,7 @@ tests of Compute's methods (``tests/compute-validation-*.test.mjs``):
 ``read``
     Records in the forms Compute's neighbors writes (an exact search records
     no seed), each with the scanpy functions that were run on a dataset
-    holding only that record and its two matrices, and ran. And the record
-    Compute's scanpy line of a UMAP gives a graph that has none.
+    holding only that record and its two matrices, and ran.
 
 scanpy's Leiden is not run: it needs igraph or leidenalg, which are GPL and
 not in the environment. Its record (``uns[key]['params']`` with
@@ -123,12 +122,7 @@ def read():
                 "tl.diffmap": ran(lambda: sc.tl.diffmap(adata, neighbors_key="graph")),
             },
         })
-    # A graph with no record of its own, as the scanpy line of a UMAP names one.
-    adata = dataset()
-    adata.obsp["mine"] = source.obsp["connectivities"].copy()
-    line = {"connectivities_key": "mine", "distances_key": "mine", "params": {"method": "umap"}}
-    adata.uns["mine"] = json.loads(json.dumps(line))
-    return {"neighbors": records, "graphOfItsOwn": {"record": line, "readBy": {"tl.umap": ran(lambda: sc.tl.umap(adata, neighbors_key="mine", maxiter=5))}}}
+    return {"neighbors": records}
 
 
 def main():

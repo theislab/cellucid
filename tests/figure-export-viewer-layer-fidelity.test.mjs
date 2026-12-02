@@ -42,6 +42,7 @@ import {
 } from '../assets/js/app/exports/figure/viewer-background.js';
 import {
   buildOverlayFidelityWarnings,
+  readPagaOverlayEnabled,
   readVelocityOverlayEnabled,
 } from '../assets/js/app/exports/figure/overlay-fidelity.js';
 import {
@@ -756,17 +757,23 @@ test('the velocity overlay state is read from the control that owns it', () => {
   );
   assert.equal(readVelocityOverlayEnabled(documentWith({})), null);
   assert.equal(readVelocityOverlayEnabled(null), null);
+  // The PAGA graph's switch likewise.
+  assert.equal(readPagaOverlayEnabled(documentWith({ 'paga-overlay-enabled': { checked: true } })), true);
+  assert.equal(readPagaOverlayEnabled(documentWith({ 'paga-overlay-enabled': { checked: false } })), false);
+  assert.equal(readPagaOverlayEnabled(documentWith({})), null);
+  assert.equal(readPagaOverlayEnabled(null), null);
 });
 
-test('a shown vector field is drawn, not blocked; the edges still block', () => {
-  const off = documentWith({ 'velocity-overlay-enabled': { checked: false } });
-  const on = documentWith({ 'velocity-overlay-enabled': { checked: true } });
+test('a shown vector field and PAGA graph are drawn, not blocked; the edges still block', () => {
+  const off = documentWith({ 'velocity-overlay-enabled': { checked: false }, 'paga-overlay-enabled': { checked: false } });
+  const on = documentWith({ 'velocity-overlay-enabled': { checked: true }, 'paga-overlay-enabled': { checked: true } });
 
   assert.deepEqual(
     buildOverlayFidelityWarnings({ documentRef: off, connectivityVisible: false }),
     []
   );
-  // The figure draws it as arrows on a grid (components/vector-field-figure.js).
+  // The figure draws them: arrows on a grid (components/vector-field-figure.js), the graph as on screen
+  // (components/paga-figure.js).
   assert.deepEqual(
     buildOverlayFidelityWarnings({ documentRef: on, connectivityVisible: false }),
     []
@@ -783,8 +790,7 @@ test('a shown vector field is drawn, not blocked; the edges still block', () => 
     documentRef: documentWith({}),
     connectivityVisible: false,
   });
-  assert.equal(unreadable.length, 1);
-  assert.match(unreadable[0].title, /Velocity overlay state unavailable/);
+  assert.deepEqual(unreadable.map(warning => warning.title), ['Velocity overlay state unavailable', 'PAGA overlay state unavailable']);
 
   assert.throws(
     () => buildOverlayFidelityWarnings({ documentRef: off, connectivityVisible: null }),

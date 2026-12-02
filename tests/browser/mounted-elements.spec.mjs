@@ -192,12 +192,15 @@ test.describe('in a window whose storage lasts', () => {
     const read = () => page.evaluate(async () => {
       const { adapter, cluster } = window.computedSpec;
       const state = window._cellucidState;
-      const listed = adapter.getObsFields().fields.map(field => [field.key, field.kind]);
+      // A column of obs joins at the end of the columns of obs; the columns of obsm, the result's own last, follow them.
+      const listed = adapter.getObsFields().fields;
+      const obs = listed.filter(field => field.obsm === null);
       const field = await adapter.getObsFieldData('spec_leiden');
       const codes = new ({ uint8: Uint8Array, uint16: Uint16Array, uint32: Uint32Array })[field.dtype](field.data);
       const names = ['zero', 'one', 'two', 'three', 'four'];
       return {
-        last: listed[listed.length - 1],
+        last: [obs.at(-1).key, obs.at(-1).kind],
+        after: listed.slice(obs.length).every(field => field.obsm !== null) && listed.slice(-2).map(field => field.key),
         kind: field.kind,
         categories: [...field.categories].sort(),
         cells: codes.length === state.pointCount && Array.from(codes).every((code, cell) => field.categories[code] === names[cluster(state.cellIdentity.originalAt(cell))]),
@@ -206,7 +209,7 @@ test.describe('in a window whose storage lasts', () => {
     const request = await page.evaluate(() => window.computedSpec.make());
     await page.evaluate(requested => window.computedSpec.mount([requested]), request);
     const stored = await read();
-    expect(stored).toEqual({ last: ['spec_leiden', 'category'], kind: 'category', categories: ['four', 'one', 'three', 'two', 'zero'], cells: true });
+    expect(stored).toEqual({ last: ['spec_leiden', 'category'], after: ['X_spec[0]', 'X_spec[1]'], kind: 'category', categories: ['four', 'one', 'three', 'two', 'zero'], cells: true });
 
     // Removed from this browser while it is not shown, then asked for again: it stands in.
     await page.evaluate(() => window.computedSpec.mount([]));

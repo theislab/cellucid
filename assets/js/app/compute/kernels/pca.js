@@ -34,7 +34,7 @@ import { exampleCounts } from '../../../numerics/pass/blocks.js';
 import { MATRIX_TOTALS } from '../../../numerics/programs/matrix-totals.js';
 import { PCA_KRYLOV, krylovSizes } from '../../../numerics/programs/pca-krylov.js';
 import { notCountsOf } from './counts.js';
-import { KernelRefusal } from './refusal.js';
+import { KernelRefusal } from '../../../numerics/refusal.js';
 
 /** The values PCA computes from, by the choice a recipe records. */
 const LOG1P = 'log1p';

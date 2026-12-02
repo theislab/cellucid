@@ -44,7 +44,7 @@ import { HVG_PASS } from '../../../numerics/programs/hvg-pass.js';
 import { HVG_SELECT, SELECT_COLUMNS } from '../../../numerics/programs/hvg-select.js';
 import { CUTOFF_OPTIONS, USUAL_GENES, flavorOf, flavorRow } from '../../../numerics/programs/hvg-flavors.js';
 import { notCountsOf } from './counts.js';
-import { KernelRefusal } from './refusal.js';
+import { KernelRefusal } from '../../../numerics/refusal.js';
 
 /** The batches a recipe reads: its batch field's categories (the plan reads them before it sizes a run), else one. */
 const batchesOf = (resolved, shape) => (resolved.params.batch_key === null ? 1 : Math.max(1, shape.labeling.categories));

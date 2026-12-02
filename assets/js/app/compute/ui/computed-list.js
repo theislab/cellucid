@@ -35,7 +35,14 @@
  *   asked by; for a result whose values are not here yet, Make, which
  *   computes those values and records nothing), Remove (which asks first
  *   when other results were computed from it, naming them). A refusal is said
- *   as any control's is.
+ *   as any control's is. A show-action that needs the page in another state
+ *   first (`landing.js` `showActions` `before`) dispatches those actions
+ *   first, in order, each its own step, and the steps of one show are one
+ *   group of the history (`dispatchShowAction`); one refused stops the rest.
+ * - **A result with a root** (an element of one cell, `uns['iroot']`)
+ *   marks its cell on the plot while its details are open
+ *   (`ui/modules/cell-pick.js` `markCell`): the details opened last that
+ *   have one say which. Page chrome: nothing is recorded.
  *
  * The list follows `compute.results()` and the queue's state whenever the
  * computed data, the history or the queue says something changed; reading
@@ -63,7 +70,10 @@ import { setWorkingSet, typedArrayBytes } from '../../../data/memory-budget.js';
 import { cancel, isCancellation } from '../../../utils/abort.js';
 import { countNoun, formatCount, formatCountOf, formatSignificant } from '../../../utils/format-units.js';
 import { upperFirst } from '../../../utils/text-case.js';
+import { markCell } from '../../ui/modules/cell-pick.js';
 import { tableCsv } from '../diagnostics.js';
+import { STRUCTURES } from '../structures.js';
+import { dispatchShowAction } from '../landing.js';
 import { queueLine } from './family-row.js';
 
 /**
@@ -71,6 +81,15 @@ import { queueLine } from './family-row.js';
  * and each plot keeps room for the axes it draws (a second value axis too) within it.
  */
 const DIAGNOSTIC_HEIGHT = 180;
+
+/**
+ * A heatmap diagnostic's preview height: the heatmap keeps its axes' names and its color bar under the cells
+ * (`gene-heatmap.js` `buildLayout`, about 140 px of margins), and the cells need room of their own above them.
+ */
+const HEATMAP_DIAGNOSTIC_HEIGHT = 320;
+
+/** A diagnostic's preview height, by the plot type it is drawn as. */
+const previewHeight = plotType => (plotType === 'gene-heatmap' ? HEATMAP_DIAGNOSTIC_HEIGHT : DIAGNOSTIC_HEIGHT);
 
 /** The rows of a long table drawn at a time, so a table of every gene does not hold the page. */
 const TABLE_CHUNK_ROWS = 250;
@@ -94,6 +113,16 @@ const PUSHED_KINDS = Object.freeze({ embedding: 'Embedding', graph: 'Neighbor gr
  */
 const LONG_VALUE = 16;
 
+/**
+ * From this many characters of a label and its value together a row of a details table stands its value under its
+ * label: the narrowest sidebar's row beside a long label ("Components the graph does not hold") leaves the value a
+ * column too narrow for a number, which would break between its digits.
+ */
+const LONG_ROW = 30;
+
+/** A row of a details table, its value under its label where the two are long together (`LONG_VALUE`, `LONG_ROW`). */
+const factRow = (label, value) => (value.length > LONG_VALUE || label.length + value.length > LONG_ROW ? { label, lines: [value] } : { label, value });
+
 /** A summary number as text: a count whole, a measure to four figures, a truth as yes or no, a list by its length. */
 function numberWords(value) {
   if (typeof value === 'boolean') return value ? 'yes' : 'no';
@@ -106,6 +135,23 @@ function cellWords(value) {
   if (value === null || value === undefined) return '';
   if (typeof value === 'number') return Number.isInteger(value) ? formatCount(value) : formatSignificant(value, 4);
   return String(value);
+}
+
+/** Who marks a cell on the plot for the Computed row (`cell-pick.js` `markCell`): a result's root while its details are open. */
+const ROOT_MARKER = 'computed-details';
+
+/**
+ * The cell a mounted result names as one cell (an element whose structure
+ * is one cell, `uns['iroot']`): its original position, as the store said it
+ * of the element; null where it names none.
+ *
+ * @param {{elements: ReadonlyArray<{structure: string, about?: {value?: unknown}}>}|undefined} result
+ * @returns {number|null}
+ */
+export function rootCellOf(result) {
+  const element = result?.elements.find(each => STRUCTURES[each.structure]?.form === 'cell');
+  const cell = element?.about?.value;
+  return Number.isSafeInteger(cell) && /** @type {number} */ (cell) >= 0 ? /** @type {number} */ (cell) : null;
 }
 
 /** The file name of a result's diagnostic: the result's name and the diagnostic's id, safe as a file name. */
@@ -217,11 +263,13 @@ export function rowDrawnFrom(row) {
  * @param {{queue: any, results: Function, result: Function, diagnostic: (name: string, id: string, options: {choice: Record<string, string>, signal: AbortSignal}) => Promise<any>,
  *   showActions: Function, make: Function}} options.compute
  * @param {{dispatch: Function}} options.actions
- * @param {{subscribe: Function}} options.computed
- * @param {() => ({subscribe: Function, active?: {steps: Map<string, any>}}|null)} options.getHistory - The open dataset's history, whose steps and moves change what is out of date and whose steps say who added an array
+ * @param {{subscribe: Function, value: Function}} options.computed - The computed data: its value names each result's root
+ * @param {() => ({subscribe: Function, active?: {steps: Map<string, any>, groups: Map<string, {name: string}>}}|null)} options.getHistory - The open dataset's history, whose steps and moves change what is out of date and whose steps say who added an array
+ * @param {{setCellMarker: (key: string, cell: number|null) => void}} options.viewer - The plot, where a result's root is marked
+ * @param {{cellIdentity: any}} options.state - The open cells, which a marked cell is found among
  * @returns {{mount: (container: HTMLElement) => void, shown: (inSight: boolean) => void, unmount: () => void}}
  */
-export function createComputedList({ compute, actions, computed, getHistory }) {
+export function createComputedList({ compute, actions, computed, getHistory, viewer, state }) {
   /**
    * The results whose details are open, by id: kept while the page lives, also while a move or a load leaves a
    * result out for a moment (it opens as it was when it is back).
@@ -252,6 +300,32 @@ export function createComputedList({ compute, actions, computed, getHistory }) {
     /** Dispatch one action from a button, as every control does: a refusal is said once, in the app's own place. */
     const act = (type, params) => { void dispatchFromControl(type, params, { category: 'analysis' }); };
 
+    /** Dispatch a show-action (`landing.js` `dispatchShowAction`); one refused is said once and stops the rest. */
+    const actShows = shows => {
+      void dispatchShowAction(shows, (type, params) => dispatchFromControl(type, params, { category: 'analysis' }), getHistory());
+    };
+
+    /** The roots of the results whose details are open, by id, the one opened last last: it is the one marked. */
+    const roots = new Map();
+    const markRoot = () => {
+      const shown = [...roots.values()].at(-1) ?? null;
+      markCell({ viewer, state }, ROOT_MARKER, shown);
+    };
+    /** Mark the root of `row` while its details are drawn, if it names one. */
+    function rootPart(row) {
+      const cell = rootCellOf(computed.value().results.find(result => result.id === row.id));
+      if (cell === null) return;
+      roots.delete(row.id);
+      roots.set(row.id, cell);
+      markRoot();
+      holdFor(row.id, function release() {
+        letGo(row.id, release);
+        if (roots.get(row.id) !== cell) return;
+        roots.delete(row.id);
+        markRoot();
+      });
+    }
+
     /** Remove a result, asking first when others were computed from it as the list stands now. */
     function remove(drawnRow) {
       const row = compute.results().find(each => each.id === drawnRow.id) ?? drawnRow;
@@ -281,7 +355,7 @@ export function createComputedList({ compute, actions, computed, getHistory }) {
       const step = steps === undefined ? undefined : [...steps.values()].find(each => each.outcome?.result === row.id);
       if (step !== undefined) rows.push({ label: 'Pushed by', value: authorOf(step.by, step.type).name });
       rows.push({ label: 'Written as', value: `${element.slot}['${element.key}']` });
-      return rows.map(entry => (entry.value.length > LONG_VALUE ? { label: entry.label, lines: [entry.value] } : entry));
+      return rows.map(entry => factRow(entry.label, entry.value));
     }
 
     /**
@@ -430,8 +504,11 @@ export function createComputedList({ compute, actions, computed, getHistory }) {
         notes.hidden = shown.notes.length === 0;
       }
 
-      /** The memory a drawn diagnostic holds: the arrays of its pages. */
-      const bytesOf = plot => plot.pageData.reduce((sum, page) => sum + Object.values(page).reduce((part, value) => part + (ArrayBuffer.isView(value) ? typedArrayBytes(value) : 0), 0), 0);
+      /** The memory a drawn diagnostic holds: the arrays of its pages, or of its one page's matrix (a heatmap's). */
+      const bytesOf = plot => {
+        const pages = Array.isArray(plot.pageData) ? plot.pageData : [plot.pageData, plot.pageData.matrix ?? {}];
+        return pages.reduce((sum, page) => sum + Object.values(page).reduce((part, value) => part + (ArrayBuffer.isView(value) ? typedArrayBytes(value) : 0), 0), 0);
+      };
 
       async function redraw() {
         const at = ++asked;
@@ -450,7 +527,7 @@ export function createComputedList({ compute, actions, computed, getHistory }) {
           shownDiagnostics.set(row.id, { chosen: chosen.id, choice, picks: next.picks, notes: next.notes });
           showControls(next);
           setWorkingSet(memoryPart, bytesOf(next.plot));
-          await panel.render({ host, height: DIAGNOSTIC_HEIGHT, isCurrent: () => at === asked && alive });
+          await panel.render({ host, height: previewHeight(next.plot.plotType), isCurrent: () => at === asked && alive });
           if (panel.modal !== null) await panel.redrawExpanded();
         } catch (error) {
           if (!alive || isCancellation(error)) return;
@@ -482,7 +559,7 @@ export function createComputedList({ compute, actions, computed, getHistory }) {
 
     /** A result's numbers: each in the table, and a list of numbers also as a table of its own, opened by a click. */
     function numbersPart(row, details, body, table) {
-      table('Numbers', details.summaryRows.map(entry => ({ label: entry.label, value: entry.unit === null ? numberWords(entry.value) : `${numberWords(entry.value)} ${entry.unit}` })));
+      table('Numbers', details.summaryRows.map(entry => factRow(entry.label, entry.unit === null ? numberWords(entry.value) : `${numberWords(entry.value)} ${entry.unit}`)));
       for (const entry of details.summaryRows.filter(each => Array.isArray(each.value))) {
         const list = createDisclosure({ title: entry.label, description: numberWords(entry.value), className: 'disclosure-inline compute-numbers-list' });
         let stop = () => {};
@@ -529,6 +606,7 @@ export function createComputedList({ compute, actions, computed, getHistory }) {
         body.append(heading, items);
       };
       sentences('Before relying on it', [...details.staleReasons, ...details.notes]);
+      rootPart(row);
       diagnosticsPart(row, details, body);
       numbersPart(row, details, body, table);
       if (row.asked === null) {
@@ -541,7 +619,7 @@ export function createComputedList({ compute, actions, computed, getHistory }) {
         table('Written as', [{ label: formatCountOf(details.elementsAbout.length, 'element'), lines: details.elementsAbout.map(about => `${about.modality === null ? '' : `${about.modality}:`}${about.slot}['${about.key}']`) }]);
         // A long value (the keys a result was written as) takes the table's whole width under its label; beside
         // it, it would stand in a column a few letters wide in the narrowest sidebar.
-        table('Computed from', details.recipe.map(entry => (entry.value.length > LONG_VALUE ? { label: entry.name, lines: [entry.value] } : { label: entry.name, value: entry.value })));
+        table('Computed from', details.recipe.map(entry => factRow(entry.name, entry.value)));
       }
       // A pushed array stands for no scanpy call: it has no line.
       if (details.scanpy !== '') {
@@ -602,7 +680,7 @@ export function createComputedList({ compute, actions, computed, getHistory }) {
         // buttons at the narrowest sidebar whatever the method writes.
         if (offered.length === 1 && offered[0].type !== 'mapping.set') {
           const [shows] = offered;
-          buttons.append(createButton({ label: shows.label, variant: 'quiet-primary', ariaLabel: `${shows.label}: ${row.result}`, onClick: () => act(now(shows, 0).type, now(shows, 0).params) }));
+          buttons.append(createButton({ label: shows.label, variant: 'quiet-primary', ariaLabel: `${shows.label}: ${row.result}`, onClick: () => actShows(now(shows, 0)) }));
         } else if (offered.length > 0) {
           const use = createButton({ label: 'Use ▾', variant: 'quiet-primary', ariaLabel: `Use ${row.result}` });
           use.setAttribute('aria-haspopup', 'menu');
@@ -611,7 +689,7 @@ export function createComputedList({ compute, actions, computed, getHistory }) {
             openMenu({
               anchor: use,
               label: `Use ${row.result}`,
-              items: compute.showActions(row).map(shows => ({ label: `${shows.label} ${shows.name}`, run: () => act(shows.type, shows.params) })),
+              items: compute.showActions(row).map(shows => ({ label: `${shows.label} ${shows.name}`, run: () => actShows(shows) })),
             });
           }, { signal: abort.signal });
           buttons.append(use);

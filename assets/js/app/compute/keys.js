@@ -13,6 +13,12 @@
  *   method can write (its superset), so the keys of one result move
  *   together (`leiden_2` in obs and uns; `total_counts_2`,
  *   `n_genes_by_counts_2`, … together) whichever options a run has.
+ * - **A key is a path of the store.** A given name that is no portable
+ *   element name (`write/names.js` `requireElementKey`) refuses the run with
+ *   the reason: the person chose it. A key made of the data (a field's
+ *   name, a lineage) is written under the name a store can hold
+ *   (`keysAt`: `rna:cell_type` gives `rna_cell_type_sizes`), and the run
+ *   says which (`renamed`).
  * - **A key the dataset holds is never replaced.** The usual name takes the
  *   first number at which no key is one the file stores, one a computed
  *   element holds under another spelling, or one Cellucid or anndata keeps
@@ -43,7 +49,7 @@
 
 import { ELEMENT_SLOTS, modalityKey, perCell, slotOnGeneAxis } from '../../data/anndata/element-slots.js';
 import { computedKeyRefusal, folderKey, requireElementKey } from '../../data/anndata/write/names.js';
-import { keysAt, outputsOf } from './methods/define-method.js';
+import { keysAt, outputsOf, supersetOf } from './methods/define-method.js';
 
 /** An element as a refusal names it: `obs['leiden']`, a modality's `mod['rna'].obs['total_counts']`. */
 const elementWords = ({ slot, key, modality }) => (modality === null ? `${slot}['${key}']` : `mod['${modality}'].${slot}['${key}']`);
@@ -118,40 +124,45 @@ export function takenKeys({ stored, computed }) {
  *   its gene-axis elements are in `raw.var` and `raw.varm` for `raw.X`
  * @param {TakenKeys} run.taken
  * @returns {{refusal: null, name: string|null, keys: Record<string, string>,
- *   replaces: Array<{slot: string, key: string, modality: string|null, result: string}>} | {refusal: string}}
+ *   replaces: Array<{slot: string, key: string, modality: string|null, result: string}>,
+ *   renamed: Array<{slot: string, key: string, modality: string|null, from: string}>} | {refusal: string}}
  *   `name`: a `named` result's (`leiden_2`), null for a set of fixed keys; `keys`: by output role, of the
  *   outputs this run writes; `replaces`: the mounted elements this run takes the place of (every element, under
- *   a key of the set, of a result holding a key it writes), in the outputs' order; `refusal`: one sentence, when the given name cannot be written
+ *   a key of the set, of a result holding a key it writes), in the outputs' order; `renamed`: each element this
+ *   run writes under another key than its data made (`from`), in the outputs' order; `refusal`: one sentence,
+ *   when the given name cannot be written
  */
 export function decideKeys({ method, params, modality = null, varAxis = 'var', taken }) {
   const given = typeof params.key_added === 'string' ? params.key_added : null;
   const written = new Set(outputsOf(method, params, { varAxis }).map(output => output.role));
-  const slots = method.superset.map(output => {
+  const slots = supersetOf(method, params).map(output => {
     const slot = slotOnGeneAxis(output.slot, varAxis);
     return { role: output.role, slot, modality: ELEMENT_SLOTS[slot].modality ? modality : null };
   });
-  /** @type {Map<number, {name: string|null, keys: Record<string, string>, any: Array<{role: string, slot: string, key: string, modality: string|null}>}>} */
+  /** @typedef {{name: string|null, keys: Record<string, string>, renamed: Record<string, string>, any: Array<{role: string, slot: string, key: string, modality: string|null}>}} AtNumber */
+  /** @type {Map<number, AtNumber>} */
   const numbered = new Map();
   // Every key the method can write at a number, as the elements they name.
   const at = number => {
     if (!numbered.has(number)) {
-      const { name, superset, written: keys } = keysAt(method, { params, number });
-      numbered.set(number, { name, keys, any: slots.map(element => ({ ...element, key: superset[element.role] })) });
+      const { name, superset, written: keys, renamed } = keysAt(method, { params, number });
+      numbered.set(number, { name, keys, renamed, any: slots.map(element => ({ ...element, key: superset[element.role] })) });
     }
-    return /** @type {{name: string|null, keys: Record<string, string>, any: Array<{role: string, slot: string, key: string, modality: string|null}>}} */ (numbered.get(number));
+    return /** @type {AtNumber} */ (numbered.get(number));
   };
 
-  if (given !== null) {
-    for (const { slot, key } of at(1).any) {
-      try {
-        requireElementKey(key, `The ${slot} key`);
-      } catch (error) {
-        if (error instanceof TypeError) return { refusal: error.message };
-        throw error;
-      }
-      const reserved = computedKeyRefusal(slot, key);
-      if (reserved !== null) return { refusal: reserved };
+  // A key is a path of the store: a given name that is not portable is refused with the reason (a key made of the
+  // data, a field's name in PAGA's `<groups>_sizes` or a lineage in `gene_trends_<lineage>`, is made portable by
+  // `keysAt`, so only the given name can fail here).
+  for (const { slot, key } of at(1).any) {
+    try {
+      requireElementKey(key, `The ${slot} key`);
+    } catch (error) {
+      if (error instanceof TypeError) return { refusal: error.message };
+      throw error;
     }
+    const reserved = given === null ? null : computedKeyRefusal(slot, key);
+    if (reserved !== null) return { refusal: reserved };
   }
 
   /** The first element at a number that keeps the result from being written there, or undefined. */
@@ -186,7 +197,7 @@ export function decideKeys({ method, params, modality = null, varAxis = 'var', t
     };
   }
   if (params.if_exists === 'keep') number = firstFree(number, { orComputed: true });
-  const { name, keys, any } = at(number);
+  const { name, keys, renamed: madeOf, any } = at(number);
   // A result this run writes a key of is replaced whole: its keys are one set (a gene selection of another flavour
   // wrote other columns of it), so none of them stays beside this run's.
   const displaced = new Set();
@@ -199,5 +210,6 @@ export function decideKeys({ method, params, modality = null, varAxis = 'var', t
     const result = taken.computed(slot, key, of);
     if (result !== null && displaced.has(result)) replaces.push({ slot, key, modality: of, result });
   }
-  return { refusal: null, name, keys, replaces };
+  const renamed = any.filter(({ role }) => Object.hasOwn(keys, role) && Object.hasOwn(madeOf, role)).map(({ role, slot, key, modality: of }) => ({ slot, key, modality: of, from: madeOf[role] }));
+  return { refusal: null, name, keys, replaces, renamed };
 }

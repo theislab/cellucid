@@ -65,6 +65,7 @@ import { createVisibilityDomain } from '../assets/js/app/state/domains/visibilit
 import { createExpressionDomain } from '../assets/js/app/state/domains/expression.js';
 import { createHighlightsDomain } from '../assets/js/app/state/domains/highlights.js';
 import { installFieldActions } from '../assets/js/app/state/actions/field-actions.js';
+import { collectRequiredFields } from '../assets/js/app/session/session-context.js';
 import { categoryLabel } from '../assets/js/app/actions/targets/names.js';
 import { categoricalStorageForDtype } from '../assets/js/data/categorical-storage-contract.js';
 import { promiseWithResolvers } from '../assets/js/utils/promise-resolvers.js';
@@ -144,9 +145,11 @@ test('the value: a result joins last, takes the keys it is made under, and keeps
   ], 'the key both hold is the target\'s');
   assert.deepEqual(unionOf(replaced, EMPTY_COMPUTED).results.map(result => result.id), replaced.results.map(result => result.id));
   assert.equal(unionOf(EMPTY_COMPUTED, value), value);
-  assert.deepEqual(mountRequestsOf(replaced).map(request => [request.id, request.scope, request.elements.map(element => Object.keys(element).sort())]), replaced.results.map(result => [
-    result.id, { digest: null }, result.elements.map(() => ['about', 'key', 'modality', 'slot']),
+  // Each element with the form its structure is written in: the reader knows no structure.
+  assert.deepEqual(mountRequestsOf(replaced).map(request => [request.id, request.scope, request.elements.map(({ form, ...rest }) => [form, Object.keys(rest).sort()])]), replaced.results.map(result => [
+    result.id, { digest: null }, result.elements.map(element => [{ obs: 'column', obsm: 'array', obsp: 'sparse' }[element.slot], ['about', 'key', 'modality', 'slot']]),
   ]));
+  assert.throws(() => mountRequestsOf(withResult(EMPTY_COMPUTED, { ...again, elements: [{ ...again.elements[0], structure: 'no-such-structure' }] })), /a structure the table holds, not 'no-such-structure'/);
 
   // In words, an element a line.
   assert.deepEqual(describeComputed(EMPTY_COMPUTED, value, (count, noun) => `${count} ${noun}s`), [
@@ -173,7 +176,10 @@ test('capture and restore are inverse: a move adds what the state it goes to nam
   await computed.land({ result: leiden });
   const second = owner.capture();
   assert.deepEqual(second.results.map(result => result.id), [umap.id, leiden.id]);
-  assert.deepEqual(fieldKeys(state), [...opening.fields, 'leiden']);
+  // The columns of the embedding are fields too, in the order the results were mounted.
+  const withBoth = [...opening.fields, 'X_new[0]', 'X_new[1]', 'leiden'];
+  const withUmap = [...opening.fields, 'X_new[0]', 'X_new[1]'];
+  assert.deepEqual(fieldKeys(state), withBoth);
   assert.deepEqual(obsmKeys(state), [...opening.obsm, 'X_new']);
   assert.deepEqual(await presented(page), ['obs/leiden', 'obsm/X_new']);
   assert.ok(state.isComputedArray('obsm', 'X_new') && !state.isComputedArray('obsm', opening.obsm[0]));
@@ -182,10 +188,10 @@ test('capture and restore are inverse: a move adds what the state it goes to nam
   await owner.restore(first);
   assert.equal(owner.capture(), first, 'between the two, capture answers the value put back');
   assert.deepEqual(await presented(page), ['obs/leiden', 'obsm/X_new'], 'the clustering is still there for whatever is put back next');
-  assert.deepEqual(fieldKeys(state), [...opening.fields, 'leiden']);
+  assert.deepEqual(fieldKeys(state), withBoth);
   await owner.settle();
   assert.deepEqual(await presented(page), ['obsm/X_new']);
-  assert.deepEqual(fieldKeys(state), opening.fields);
+  assert.deepEqual(fieldKeys(state), withUmap);
   assert.equal(owner.capture(), first);
 
   // To the state before anything was computed, and forward again.
@@ -196,7 +202,7 @@ test('capture and restore are inverse: a move adds what the state it goes to nam
   await owner.restore(second);
   assert.deepEqual(await presented(page), ['obs/leiden', 'obsm/X_new'], 'what it names is there at once');
   await owner.settle();
-  assert.deepEqual([owner.capture(), fieldKeys(state), obsmKeys(state)], [second, [...opening.fields, 'leiden'], [...opening.obsm, 'X_new']]);
+  assert.deepEqual([owner.capture(), fieldKeys(state), obsmKeys(state)], [second, withBoth, [...opening.obsm, 'X_new']]);
   assert.deepEqual([computed.statusOf(umap.id), computed.statusOf(leiden.id)].map(status => status.made), [true, true]);
 
   // A value read from a file is another object of the same content.
@@ -321,7 +327,7 @@ test('a key another result is under: the move to each state shows that state\'s 
   const coarseField = state.obsData.fields.find(field => field.key === 'leiden');
   assert.deepEqual((await page.client.getObsFieldInfo('leiden')).categories, ['a', 'b']);
 
-  assert.deepEqual(await computed.land({ result: fine }), { result: fine.id, replaced: ['obs/leiden'] });
+  assert.deepEqual(await computed.land({ result: fine }), { result: fine.id, replaced: ['obs/leiden'], notes: [], shown: false });
   const after = owner.capture();
   assert.deepEqual(after.results.map(result => result.id), [fine.id]);
   const fineField = state.obsData.fields.find(field => field.key === 'leiden');
@@ -433,6 +439,10 @@ test('a column that joins is in every view\'s lists after the file\'s and before
   state.viewContexts.set('view-1', state._buildContextFromCurrent('view-1'));
   page.manager.setViewLayout('view-1', 'opening');
   const fileFields = [...state.obsData.fields];
+  // The file's columns of obsm are fields after its columns of obs (`X_pca[0]`, …), and before what is computed.
+  const columns = fileFields.filter(field => field.obsm !== null).map(field => field.key);
+  const c = columns.length;
+  assert.ok(c > 0 && fileFields.slice(0, 2).every(field => field.obsm === null));
   const made = { key: 'mine', kind: 'category', categories: ['x'], codes: new Uint8Array(n), loaded: true, _isUserDefined: true, _userDefinedId: 'u1', _fieldSource: 'obs', centroidsByLayout: new Map() };
   state.obsData.fields.push(made);
   state.viewContexts.get('view-1').obsData.fields.push({ ...made });
@@ -444,54 +454,55 @@ test('a column that joins is in every view\'s lists after the file\'s and before
   state.on('field:changed', event => events.push([event.source, event.detail]));
   await computed.land({ result: leiden });
   await computed.land({ result: time });
-  for (const fields of listsOf()) assert.deepEqual(fields.map(field => field.key), ['score', 'cell_type', 'leiden', 'pseudotime', 'mine']);
-  assert.deepEqual(state.obsData.fields.slice(0, 2), fileFields, 'a field of the file is the record it was, where it was');
-  assert.notEqual(listsOf()[0][2], listsOf()[1][2], 'each view holds its own copy of a field');
-  assert.equal(listsOf()[0][2].centroidsByLayout, listsOf()[1][2].centroidsByLayout, 'which share what a field keeps for its life');
-  assert.deepEqual(state._obsFieldDescriptors.map(descriptor => descriptor.key), ['score', 'cell_type', 'leiden', 'pseudotime'], 'one descriptor a dataset field, in the list\'s order');
+  for (const fields of listsOf()) assert.deepEqual(fields.map(field => field.key), ['score', 'cell_type', ...columns, 'leiden', 'pseudotime', 'mine']);
+  assert.deepEqual(state.obsData.fields.slice(0, 2 + c), fileFields, 'a field of the file is the record it was, where it was');
+  assert.notEqual(listsOf()[0][2 + c], listsOf()[1][2 + c], 'each view holds its own copy of a field');
+  assert.equal(listsOf()[0][2 + c].centroidsByLayout, listsOf()[1][2 + c].centroidsByLayout, 'which share what a field keeps for its life');
+  assert.deepEqual(state._obsFieldDescriptors.map(descriptor => descriptor.key), ['score', 'cell_type', ...columns, 'leiden', 'pseudotime'], 'one descriptor a dataset field, in the list\'s order');
   assert.deepEqual(events, [
     ['obs', { operation: 'dataset-fields', added: ['leiden'], removed: [], replaced: [] }],
     ['obs', { operation: 'dataset-fields', added: ['pseudotime'], removed: [], replaced: [] }],
   ]);
 
-  // The cells read again: the reader lists the fields by kind (a computed score among the file's), and every
-  // view's list starts in that order. The mount that follows puts the computed columns after the file's again,
-  // in the order they were mounted, each field the record it was, and says how many clusters the clustering has.
-  const byKind = fields => [fields[0], fields[3], fields[1], fields[2], ...fields.slice(4)];
+  // The cells read again: the reader lists the columns of obs by kind (a computed score among the file's), then
+  // those of obsm, and every view's list starts in that order. The mount that follows puts the computed columns
+  // after the file's again, in the order they were mounted, each field the record it was, and says how many
+  // clusters the clustering has.
+  const byKind = fields => [fields[0], fields[3 + c], fields[1], fields[2 + c], ...fields.slice(2, 2 + c), ...fields.slice(4 + c)];
   const records = [...state.obsData.fields];
   for (const fields of listsOf()) fields.splice(0, fields.length, ...byKind(fields));
   state._obsFieldDescriptors = Object.freeze(byKind([...state._obsFieldDescriptors]));
   await computed.arrive(computed.value());
   await computed.settle();
-  for (const fields of listsOf()) assert.deepEqual(fields.map(field => field.key), ['score', 'cell_type', 'leiden', 'pseudotime', 'mine']);
+  for (const fields of listsOf()) assert.deepEqual(fields.map(field => field.key), ['score', 'cell_type', ...columns, 'leiden', 'pseudotime', 'mine']);
   assert.deepEqual(state.obsData.fields, records, 'each field is the record it was');
-  assert.deepEqual(state._obsFieldDescriptors.map(descriptor => descriptor.key), ['score', 'cell_type', 'leiden', 'pseudotime']);
-  for (const fields of listsOf()) assert.equal(fields[2].categoryCount, leiden.elements[0].about.categories.length);
+  assert.deepEqual(state._obsFieldDescriptors.map(descriptor => descriptor.key), ['score', 'cell_type', ...columns, 'leiden', 'pseudotime']);
+  for (const fields of listsOf()) assert.equal(fields[2 + c].categoryCount, leiden.elements[0].about.categories.length);
   events.length = 0;
 
   // The second view is colored by the clustering, the focused one by a column of the file; a highlight names a cluster.
   const other = state.viewContexts.get('view-1');
-  other.activeFieldIndex = 2;
+  other.activeFieldIndex = 2 + c;
   other.activeFieldSource = 'obs';
   state.activeFieldIndex = 1;
   state.activeFieldSource = 'obs';
   state._syncActiveContext();
   const page1 = state.highlightPages[0];
   page1.highlightedGroups.push(
-    { id: 'highlight_1', type: 'category', label: 'leiden: b', enabled: true, fieldKey: 'leiden', fieldIndex: 2, fieldSource: 'obs', categoryIndex: 1, categoryName: 'b', cellIndices: Uint32Array.of(1, 5), cellCount: 2 },
-    { id: 'highlight_2', type: 'range', label: 'pseudotime: 0 – 0.5', enabled: true, fieldKey: 'pseudotime', fieldIndex: 3, fieldSource: 'obs', rangeMin: 0, rangeMax: 0.5, cellIndices: Uint32Array.of(2), cellCount: 1 },
+    { id: 'highlight_1', type: 'category', label: 'leiden: b', enabled: true, fieldKey: 'leiden', fieldIndex: 2 + c, fieldSource: 'obs', categoryIndex: 1, categoryName: 'b', cellIndices: Uint32Array.of(1, 5), cellCount: 2 },
+    { id: 'highlight_2', type: 'range', label: 'pseudotime: 0 – 0.5', enabled: true, fieldKey: 'pseudotime', fieldIndex: 3 + c, fieldSource: 'obs', rangeMin: 0, rangeMax: 0.5, cellIndices: Uint32Array.of(2), cellCount: 1 },
   );
 
   events.length = 0;
   assert.deepEqual(await computed.remove([leiden.id]), { removed: [leiden.id] });
-  for (const fields of listsOf()) assert.deepEqual(fields.map(field => field.key), ['score', 'cell_type', 'pseudotime', 'mine']);
+  for (const fields of listsOf()) assert.deepEqual(fields.map(field => field.key), ['score', 'cell_type', ...columns, 'pseudotime', 'mine']);
   assert.deepEqual([other.activeFieldIndex, other.activeFieldSource], [-1, null], 'the view colored by it is colored by nothing');
   assert.deepEqual([state.activeFieldIndex, state.activeFieldSource, state.getActiveViewId()], [1, 'obs', 'live'], 'the focused view keeps its coloring and the focus');
   assert.deepEqual(page1.highlightedGroups.map(group => [group.id, group.type, group.label, group.fieldKey ?? null, group.fieldIndex ?? null, [...group.cellIndices]]), [
     ['highlight_1', 'combined', 'leiden: b', null, null, [1, 5]],
-    ['highlight_2', 'range', 'pseudotime: 0 – 0.5', 'pseudotime', 2, [2]],
+    ['highlight_2', 'range', 'pseudotime: 0 – 0.5', 'pseudotime', 2 + c, [2]],
   ], 'a group made from it keeps its cells and its name; one of a field that moved follows it');
-  assert.deepEqual(state._obsFieldDescriptors.map(descriptor => [descriptor.key, descriptor.fieldIndex]), [['score', 1], ['cell_type', 0], ['pseudotime', 2]], 'the reader lists the column that stays one place earlier now');
+  assert.deepEqual(state._obsFieldDescriptors.map(descriptor => [descriptor.key, descriptor.fieldIndex]), [['score', 1], ['cell_type', 0], ...columns.map((key, at) => [key, 2 + at]), ['pseudotime', 2 + c]], 'the reader lists the column that stays one place earlier now');
   assert.deepEqual(events, [['obs', { operation: 'dataset-fields', added: [], removed: ['leiden'], replaced: [] }]]);
   assert.deepEqual(owner.capture().results.map(result => result.id), [time.id]);
 
@@ -501,6 +512,116 @@ test('a column that joins is in every view\'s lists after the file\'s and before
   await owner.restore(owner.capture());
   await owner.settle();
   assert.deepEqual([listsOf()[0] === focusedList, listsOf()[1] === otherList, events], [true, true, []]);
+});
+
+test('the columns of an obsm element are fields of every view: they join, leave and are another one\'s with their element, a narrower one under its key takes its last columns with it, and a person\'s field of a column\'s name holds the name', async t => {
+  const page = await openComputedPage(t);
+  const { computed, state, n } = page;
+  const owner = ownerOf(page);
+  state.viewContexts.set('view-1', state._buildContextFromCurrent('view-1'));
+  page.manager.setViewLayout('view-1', 'opening');
+  const listsOf = () => [state.obsData.fields, state.viewContexts.get('view-1').obsData.fields];
+  const keysOf = fields => fields.map(field => field.key);
+  const opening = keysOf(state.obsData.fields);
+  // A column is loaded as the page's loader loads one (`data-loaders.js` `loadObsFieldData`).
+  state.setFieldLoader(async descriptor => {
+    const read = await page.adapter.getObsFieldData(descriptor.key);
+    return { values: new Float32Array(read.data), min: read.min, max: read.max };
+  });
+  /** A diffusion map of `width` components under `X_diffmap`: component `j` of cell `i` is `i + j / 100`. */
+  const diffmap = width => ({
+    slot: 'obsm', key: 'X_diffmap', role: 'final', structure: 'obsm.components',
+    array: { values: Float32Array.from({ length: n * width }, (_, at) => Math.floor(at / width) + (at % width) / 100), shape: [n, width] },
+  });
+  const columns = width => Array.from({ length: width }, (_, j) => `X_diffmap[${j}]`);
+  const fifteen = await page.result(page.recipe('diffmap', { params: { n_comps: 15 } }), [diffmap(15)]);
+  const ten = await page.result(page.recipe('diffmap', { params: { n_comps: 10 } }), [diffmap(10)]);
+
+  // Fifteen components land: fifteen fields in every view, after the file's, each the column it names.
+  const events = [];
+  state.on('field:changed', event => events.push(event.detail));
+  await computed.land({ result: fifteen });
+  for (const fields of listsOf()) assert.deepEqual(keysOf(fields), [...opening, ...columns(15)]);
+  assert.deepEqual(events.at(-1), { operation: 'dataset-fields', added: columns(15), removed: [], replaced: [] });
+  const twelve = state.obsData.fields.find(field => field.key === 'X_diffmap[12]');
+  assert.deepEqual([twelve.kind, twelve.obsm], ['continuous', { key: 'X_diffmap', column: 12 }]);
+  const read = await page.adapter.getObsFieldData('X_diffmap[12]');
+  assert.deepEqual(Array.from(new Float32Array(read.data)).slice(0, 3), [0.12, 1.12, 2.12].map(Math.fround));
+  // The dataset's identity lists the columns of obs alone.
+  assert.deepEqual(page.adapter.getMetadata().obs_fields.map(field => field.key).sort(), opening.filter(key => !key.includes('[')).sort());
+
+  // A column of obs lands while a column of a stored element and one of the computed element are read: the reader
+  // finds both where it found them, so each read ends as it started.
+  const underWay = [opening.find(key => key.includes('[')), 'X_diffmap[7]'];
+  const placesOf = () => state._obsFieldDescriptors.slice(0, opening.length + 15);
+  const places = placesOf();
+  const held = underWay.map(() => Promise.withResolvers());
+  const loadField = state.fieldLoader;
+  state.setFieldLoader(async descriptor => {
+    await held[underWay.indexOf(descriptor.key)]?.promise;
+    return loadField(descriptor);
+  });
+  const reading = underWay.map(key => state.ensureFieldLoaded(state.obsData.fields.findIndex(field => field.key === key), { silent: true }));
+  const clusters = await page.result(page.recipe('leiden'), [clustering(n)]);
+  await computed.land({ result: clusters });
+  for (const read of held) read.resolve();
+  assert.deepEqual((await Promise.all(reading)).map(field => [field.key, field.loaded]), underWay.map(key => [key, true]));
+  assert.ok(placesOf().every((descriptor, at) => descriptor === places[at]), 'every field listed keeps its descriptor');
+  await computed.remove([clusters.id]);
+  assert.deepEqual(keysOf(state.obsData.fields), [...opening, ...columns(15)]);
+
+  // The second view is colored by component 12, the focused one by component 3.
+  const other = state.viewContexts.get('view-1');
+  other.activeFieldIndex = state.obsData.fields.indexOf(twelve);
+  other.activeFieldSource = 'obs';
+  state.activeFieldIndex = state.obsData.fields.findIndex(field => field.key === 'X_diffmap[3]');
+  state.activeFieldSource = 'obs';
+  state._syncActiveContext();
+  // A session leaves a column of a computed element to the session (it carries the element) and asks the
+  // dataset for a column of a stored one.
+  const stored = opening.find(key => key.includes('['));
+  other.activeFieldIndex = state.obsData.fields.findIndex(field => field.key === stored);
+  assert.deepEqual(collectRequiredFields(state, owner.capture()).obs, [stored]);
+  assert.deepEqual(collectRequiredFields(state, null).obs.sort(), ['X_diffmap[3]', stored].sort(), 'without the session\'s results, both are the dataset\'s');
+  other.activeFieldIndex = state.obsData.fields.indexOf(twelve);
+
+  // Ten components under the key: the ten are another array's, the last five leave, and the view colored by one
+  // of them is colored by nothing; the focused one keeps its coloring by the column of the same name.
+  await computed.land({ result: ten });
+  for (const fields of listsOf()) assert.deepEqual(keysOf(fields), [...opening, ...columns(10)]);
+  assert.deepEqual(events.at(-1), { operation: 'dataset-fields', added: [], removed: columns(15).slice(10), replaced: columns(10) });
+  assert.deepEqual([other.activeFieldIndex, other.activeFieldSource], [-1, null]);
+  assert.equal(state.obsData.fields[state.activeFieldIndex].key, 'X_diffmap[3]');
+  const again = await page.adapter.getObsFieldData('X_diffmap[3]');
+  assert.equal(new Float32Array(again.data)[1], Math.fround(1.03), 'read from the array under the key now');
+
+  // A field the person names X_diffmap[2] holds the name: the column is not listed while it does, and joins again
+  // once the field is gone.
+  const mine = { key: 'X_diffmap[2]', kind: 'continuous', values: new Float32Array(n), loaded: true, _isUserDefined: true, _userDefinedId: 'u1', _fieldSource: 'obs' };
+  state.obsData.fields.push(mine);
+  // The change mounts what is mounted again, with the person's keys: no other mount is asked for here.
+  const listed = () => state.obsData.fields.filter(field => field.key === 'X_diffmap[2]');
+  // The next mount, told to whoever subscribed (`computed.subscribe`).
+  const nextMount = () => new Promise(resolve => {
+    const off = computed.subscribe(() => {
+      off();
+      resolve();
+    });
+  });
+  let mounting = nextMount();
+  state.emit('field:changed', { source: 'obs', fieldIndex: state.obsData.fields.length - 1, changeType: 'create', detail: null });
+  await mounting;
+  assert.deepEqual(listed(), [mine]);
+  assert.ok(page.client.obsmFields.unlisted.some(item => item.key === 'X_diffmap[2]'), 'the reader says why it is not listed');
+  state.obsData.fields.splice(state.obsData.fields.indexOf(mine), 1);
+  mounting = nextMount();
+  state.emit('field:changed', { source: 'obs', fieldIndex: -1, changeType: 'delete', detail: null });
+  await mounting;
+  assert.deepEqual(keysOf(state.obsData.fields), [...opening, ...columns(10)]);
+
+  // The diffusion map leaves: its columns with it.
+  await computed.remove([ten.id]);
+  for (const fields of listsOf()) assert.deepEqual(keysOf(fields), opening);
 });
 
 test('the part of the value a step made and the part it read, against an independent reading of the values', async t => {
@@ -1081,7 +1202,7 @@ test('a state that names a result the open file holds finds it in the file: noth
   assert.deepEqual(await presented(page), ['obsm/X_new'], 'the reader presents what the file does not hold');
   assert.deepEqual(computed.statusOf(id), { made: true, reason: null, bytes: null, digests: {}, stored: true });
   assert.equal(computed.statusOf(umap.id).made, true);
-  assert.deepEqual(fieldKeys(state), fields, 'no second column under the key');
+  assert.deepEqual(fieldKeys(state), [...fields, 'X_new[0]', 'X_new[1]'], 'no second column under the key; the layout\'s columns are fields');
   assert.deepEqual((await adapter.getObsFieldData('leiden')).categories, ['0', '1'], 'its values are the file\'s');
   assert.deepEqual([state.isComputedArray('obsm', 'X_new'), made], [true, 0]);
   // What was computed from it finds it where it was computed from: the same result, by its id.
@@ -1100,7 +1221,7 @@ test('a state that names a result the open file holds finds it in the file: noth
   // The state names it no more (a move to before it was computed): the file's column stays a field of the dataset.
   await owner.restore(withoutResults(named, [id]));
   await owner.settle();
-  assert.deepEqual([fieldKeys(state), await presented(page), computed.statusOf(id)], [fields, ['obsm/X_new'], null]);
+  assert.deepEqual([fieldKeys(state), await presented(page), computed.statusOf(id)], [[...fields, 'X_new[0]', 'X_new[1]'], ['obsm/X_new'], null]);
   await owner.restore(EMPTY_COMPUTED);
   await owner.settle();
   assert.deepEqual([fieldKeys(state), await presented(page)], [fields, []]);
@@ -1294,7 +1415,11 @@ async function openMarkersOnCounts(t, { fields = false } = {}) {
   const cellType = () => counts.state.obsData.fields.find(field => field.key === 'cell_type');
   const setFilters = entries => {
     const outliers = entries.find(entry => entry.field.key === 'cell_type');
-    Object.assign(cellType(), { _outlierThreshold: outliers?.outlier ?? 1, _outlierFilterEnabled: outliers?.outlierOff !== true });
+    // A threshold is set on quantiles the field holds, as the legend sets one: a field list that changes resumes no job for it.
+    Object.assign(cellType(), {
+      _outlierThreshold: outliers?.outlier ?? 1, _outlierFilterEnabled: outliers?.outlierOff !== true,
+      outlierQuantiles: cellType().outlierQuantiles ?? new Float32Array(counts.n),
+    });
     const range = entries.find(entry => entry.field.source === 'var')?.range;
     counts.state.varData = { fields: range === undefined ? [] : [{ key: TOY_GENE, kind: 'continuous', _continuousFilter: range, _continuousStats: { min: 0, max: 4 }, _filterEnabled: true }] };
     // What they hide: every fourth cell by the outliers, every fifth by the gene's range.

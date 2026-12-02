@@ -643,6 +643,19 @@ const TIPS = {
     ],
   },
 
+  'paga-overlay': {
+    title: 'PAGA graph',
+    body: [
+      'Draws a PAGA result over the cells: a node a group, at the group\'s centroid in the embedding each view shows, its area by the group\'s cells and its color the group\'s in the legend; an edge where two groups are joined more strongly than chance would join their cells, wider and darker the stronger.',
+      'It appears when the dataset has a PAGA result, computed in Trajectory or stored in the file (`uns[\'paga\']`). Edges: Above threshold draws every connectivity at least the threshold (0.01, as scanpy\'s `pl.paga`); Tree, the strongest spanning tree; Transitions, a stored velocity PAGA\'s arrows from group to group.',
+      'A group a view hides every cell of (by a filter or the legend) is drawn hollow, its edges fainter: the graph stays whole. A PAGA is drawn only while its groups are still the categories it was computed on; otherwise it says why. To name the nodes, turn on centroid labels of its groups field. The settings hold for every view, and a figure draws the same graph.',
+    ],
+    links: [
+      doc('The PAGA graph over the cells', 'c_core_interactions/09_paga_graph_overlay', 'the-controls'),
+      doc('PAGA', 'h_analysis/14_compute_methods', 'paga'),
+    ],
+  },
+
   // ------------------------------------------------------------- Navigation
   'navigation-mode': {
     title: 'Navigation mode',
@@ -730,6 +743,7 @@ const TIPS = {
     title: 'Color by',
     body: [
       'One field colors the selected view at a time. Categorical obs are labels such as cell types; continuous obs are numbers such as scores; gene expression reads one gene from the expression matrix.',
+      'After the columns of obs come the columns of each obsm element, one group an element (`X_pca[3]`, `palantir_fate_probabilities[Beta]`). A column whose name a column of obs or of another element has is not listed; each such column is named first here, with why.',
       'Choosing a field in one list clears the others. The buttons beside each list duplicate, rename, delete or clear the field; deleted fields can be restored below.',
     ],
     links: [
@@ -1058,7 +1072,7 @@ const TIPS = {
     title: 'Labels and annotations',
     body: [
       'Title, axes, legend, reference grid, 3D orientation and depth sort are drawn into the figure when ticked. Clear the X or Y label to hide it; the legend can sit right or below.',
-      'Never exported: the orbit compass, lasso and selection radius indicators, multiview panel title chips and the projectile sandbox. They help you work, but are not part of the data.',
+      'Never exported: the orbit compass, lasso and selection radius indicators, multiview panel title chips, the marker of a cell being picked and the projectile sandbox. They help you work, but are not part of the data. The vector field is drawn as arrows and the PAGA graph as on screen.',
     ],
     links: [
       doc('Titles, legends, axes', 'k_figure_export/02_export_ui_walkthrough', 'titles-captions-legends-axes'),

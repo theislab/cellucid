@@ -10,13 +10,13 @@
  * | cells (the default assay's) | `obs` index |
  * | `meta.data` | `obs` columns |
  * | `active.ident` | `obs['active_ident']`, when not a column already |
- * | `reductions$<r>@cell.embeddings` | `obsm['X_<r>']` (column-major, read in place) |
+ * | `reductions$<r>@cell.embeddings` | `obsm['X_<r>']` (column-major, read in place); one an apply wrote under its key (`sce.js` `recordedReductionKeys`); a frame of the names in its `misc$columns` |
  * | `graphs$<g>` | `obsp['<g>']` (`csc_matrix`, exact) |
  * | `images` (Visium, FOV) | `obsm['spatial']` (pixel coordinates) |
  * | each assay | a modality, `active.assay` first (several assays: MuData layout) |
  * | assay `data` (else `counts`) | `X`; the other of the two is a layer |
  * | `meta.features` / `Assay5@meta.data` | `var`; `var.features` → `var['highly_variable']` |
- * | `misc$cellucid` | `uns['cellucid']` |
+ * | `misc$cellucid` | `uns['cellucid']` (cellucid-r's records as JSON text, `sce.js` `annDataCellucidRecord`) |
  * | `project.name` | `uns['title']`, unless the default `SeuratProject` |
  * | `scale.data`, `commands`, `tools`, `neighbors`, loadings, models | not read |
  *
@@ -46,6 +46,7 @@ import {
 } from './r-values.js';
 import { assembleColumns, cellsByFeatures, describeMatrix } from './r-matrices.js';
 import { RObjectRefusal } from './refusals.js';
+import { annDataCellucidRecord, positionalColumnNames, recordedReductionKeys } from './sce.js';
 import { allocateTypedArray } from '../../../utils/large-arrays.js';
 import { StringIndex } from '../../../utils/string-index.js';
 
@@ -285,6 +286,14 @@ export async function seuratModel(root, context) {
     obsColumns.push({ name: 'active_ident', node: ident });
   }
 
+  const uns = {};
+  const project = scalarString(attribute(root, 'project.name'));
+  if (project !== null && project !== 'SeuratProject') uns.title = project;
+  const cellucid = item(attribute(root, 'misc'), 'cellucid');
+  const record = cellucid !== null ? await plainValue(cellucid, scoped) : null;
+  if (record !== null) uns.cellucid = annDataCellucidRecord(record);
+  const recorded = recordedReductionKeys(record, 'seurat', activeAssay);
+
   const obsm = [];
   for (const { name, value } of namedItems(attribute(root, 'reductions'))) {
     if (name === null || value?.kind !== 'S4') continue;
@@ -293,10 +302,14 @@ export async function seuratModel(root, context) {
       notes.push(`reductions$${name} has no cell embeddings in the file.`);
       continue;
     }
+    const key = recorded.get(name) ?? `X_${name}`;
+    // Seurat names an embedding's columns by its key; a table's own names are in the reduction's misc.
+    const columns = strings(item(attribute(value, 'misc'), 'columns'));
+    const names = columns !== null && columns.length === embedding.ncol && !positionalColumnNames(columns) ? { names: columns } : {};
     if (embedding.nrow === nObs && (embedding.rownames === null || sameNames(embedding.rownames, obsNames))) {
-      obsm.push({ name: `X_${name}`, rows: nObs, columns: embedding.ncol, node: embedding.values });
+      obsm.push({ name: key, rows: nObs, columns: embedding.ncol, node: embedding.values, ...names });
     } else if (embedding.rownames !== null) {
-      obsm.push({ name: `X_${name}`, rows: nObs, columns: embedding.ncol, values: await placedRows(embedding, cellIndex, nObs, scoped) });
+      obsm.push({ name: key, rows: nObs, columns: embedding.ncol, values: await placedRows(embedding, cellIndex, nObs, scoped), ...names });
     }
   }
   const spatial = await spatialOf(root, cellIndex, nObs, scoped, notes);
@@ -327,12 +340,6 @@ export async function seuratModel(root, context) {
     cells: sameNames(assay.cells, obsNames) ? null : assay.cells,
     layers: assay.layers,
   }));
-
-  const uns = {};
-  const project = scalarString(attribute(root, 'project.name'));
-  if (project !== null && project !== 'SeuratProject') uns.title = project;
-  const cellucid = item(attribute(root, 'misc'), 'cellucid');
-  if (cellucid !== null) uns.cellucid = await plainValue(cellucid, scoped);
 
   return {
     kind: 'Seurat',

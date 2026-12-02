@@ -382,11 +382,16 @@ test('OpenAI: every tool of the catalogue is strict where its schema allows, and
     assert.equal(tool.type, 'function');
     if (tool.strict) assertStrict(tool.parameters, tool.name);
   }
-  // Only a tool with an optional property that may itself be null is sent as it is (null would mean two things).
+  // Only a tool with an optional property that may itself be null (null would mean two things), or one that takes
+  // parameters it does not list (strict mode lets a call name no other), is sent as it is.
   const loose = tools.filter(tool => !tool.strict).map(tool => tool.name);
   for (const name of loose) {
     const schema = TOOLS.find(tool => tool.name === name).inputSchema;
     assert.equal(strictSchemaOf(schema), null);
+  }
+  for (const { name, inputSchema } of TOOLS.filter(tool => tool.inputSchema.additionalProperties !== false)) {
+    assert.ok(loose.includes(name), `${name} takes parameters it does not list`);
+    assert.deepEqual(argsFromStrict(inputSchema, { not_listed: 3 }), { not_listed: 3 }, `${name}: a parameter it does not list reaches the action`);
   }
   assert.ok(loose.length < tools.length / 10, `most tools are strict (${loose.join(', ')})`);
 });

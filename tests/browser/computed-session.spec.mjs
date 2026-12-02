@@ -30,8 +30,10 @@
  * And a MuData file a person picked: results computed from a modality's own
  * embedding (`rna:X_umap`, as the cells are shown it) are listed beside the
  * modality's own columns (`rna:leiden`), color a view, and travel the same
- * way to a browser that computed none of them; so does QC metrics of the
- * RNA's counts, a column of the modality (`rna:total_counts`).
+ * way to a browser that computed none of them; so do QC metrics of the
+ * RNA's counts, a column of the modality (`rna:total_counts`), and PAGA by
+ * the modality's own clusters, the modality's own as scanpy run on it
+ * writes it (`mod['rna'].uns['paga']`).
  */
 
 import { readFile } from 'node:fs/promises';
@@ -301,7 +303,7 @@ test('an embedding a notebook pushed is in the file with its values whatever the
   await closeContextWithApplicationRetirement(context);
 });
 
-test('on a MuData a person picked, results computed from a modality\'s own embedding are listed beside the modality\'s columns, color a view, and travel in a session to a browser that computed none of them', async ({ page, browser }) => {
+test('on a MuData a person picked, results computed from a modality\'s own embedding are listed beside the modality\'s columns, color a view, and travel in a session to a browser that computed none of them, PAGA by the modality\'s clusters the modality\'s own', async ({ page, browser }) => {
   test.setTimeout(240_000);
   const made = [];
   try {
@@ -316,6 +318,9 @@ test('on a MuData a person picked, results computed from a modality\'s own embed
     const leiden = await act(page, 'compute.leiden', { graph });
     const key = leiden.arrays.find(array => array.slot === 'obs').key;
     await act(page, 'compute.umap', { graph, maxiter: 30 });
+    // PAGA by the modality's own clusters: the modality's, by its own column, as scanpy run on it writes it.
+    const paga = await act(page, 'compute.paga', { groups: 'rna:leiden', graph });
+    expect(paga.arrays).toEqual([{ slot: 'uns', key: 'paga', modality: 'rna' }, { slot: 'uns', key: 'leiden_sizes', modality: 'rna' }]);
     await settled(page);
     // QC metrics of the mapped modality's counts: a column of the RNA's own, shown on the cells under its name, colors a view.
     const qc = await act(page, 'compute.qc-metrics', {});
@@ -337,19 +342,19 @@ test('on a MuData a person picked, results computed from a modality\'s own embed
     await countComputations(page);
     const here = await shownOf(page);
     expect(here.key).toBe(key);
-    expect(here.states).toEqual({ leiden: 'ready', neighbors: 'ready', umap: 'ready', 'qc-metrics': 'ready' });
+    expect(here.states).toEqual({ leiden: 'ready', neighbors: 'ready', umap: 'ready', paga: 'ready', 'qc-metrics': 'ready' });
     expect(here.clusters.filter(cluster => cluster !== undefined && cluster !== null)).toHaveLength(dataset.cells);
 
     // Every value in the file: shown at once in a browser that computed none of it, cell for cell.
     const withAll = await saveFile(page, () => choice(page, 'intermediates', 'Include').click());
-    expect(await carried(withAll)).toEqual({ final: [true], intermediate: [true], results: 4 });
+    expect(await carried(withAll)).toEqual({ final: [true], intermediate: [true], results: 5 });
     expect(errors).toEqual([]);
     const all = await openedElsewhere(browser, withAll, 'mudata.cellucid-session', key, dataset);
     expect(all.listed).toEqual(expect.arrayContaining(['rna:leiden', key]));
     expect(all.numbers).toContain(totalsShown);
     expect(all.clusters).toEqual(here.clusters);
     expect(all.presented).toEqual(here.presented);
-    expect(all.states).toEqual({ leiden: 'ready', neighbors: 'ready', umap: 'ready', 'qc-metrics': 'ready' });
+    expect(all.states).toEqual({ leiden: 'ready', neighbors: 'ready', umap: 'ready', paga: 'ready', 'qc-metrics': 'ready' });
     expect(all.finished).toBe(0);
     expect(all.errors).toEqual([]);
   } finally {

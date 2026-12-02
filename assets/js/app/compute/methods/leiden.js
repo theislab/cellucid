@@ -9,8 +9,9 @@
 import { PLAIN_QUOTE } from '../../actions/targets/names.js';
 import { formatCountOf, formatSignificant } from '../../../utils/format-units.js';
 import { LEIDEN_KERNEL } from '../kernels/leiden.js';
-import { cellsCode, cellsWords, defineMethod, pythonLiteral } from './define-method.js';
-import { GRAPH_INPUT, SEED_OPTION, graphOption, neighborsNameOf } from './shared.js';
+import { cellsWords, defineMethod, pythonLiteral } from './define-method.js';
+import { cellsCode } from './lines.js';
+import { GRAPH_INPUT, SEED_OPTION, graphOption } from './shared.js';
 
 /** The name of a result when none is given, at the resolution scanpy defaults to: scanpy's. */
 const USUAL_NAME = 'leiden';
@@ -20,7 +21,7 @@ export const LEIDEN = defineMethod({
   id: 'leiden',
   family: 'clustering',
   scanpy: 'tl.leiden',
-  title: 'Leiden clusters',
+  title: 'Leiden',
   does: 'Leiden clusters of a neighbor graph',
   writes: 'obs leiden, or leiden_r<resolution> when it is not 1',
   tip: 'Groups the cells into clusters that are densely joined in the neighbor graph: the usual first step before naming cell types. The resolution sets how many clusters there are; each resolution is a column of its own, so several can be compared side by side.',
@@ -66,15 +67,15 @@ export const LEIDEN = defineMethod({
     const made = typeof outcome?.clusters === 'number' ? `, ${formatCountOf(outcome.clusters, 'cluster')} of ${formatCountOf(outcome.cells, 'cell')}` : '';
     return `Computed Leiden clusters${at}${cellsWords(params.cells, quote)}${name}${made}`;
   },
-  code: params => {
+  code: (params, read = {}) => {
+    const { before, data } = cellsCode(params.cells);
     // Not scanpy's default flavor: its igraph flavor is the one it moves to, and takes a number of iterations.
-    const args = [cellsCode(params.cells), `resolution=${params.resolution}`, `n_iterations=${params.n_iterations}`, 'flavor="igraph"', 'directed=False', `random_state=${params.random_state}`];
-    if (params.graph !== null && params.graph !== 'connectivities') {
-      const record = neighborsNameOf(params.graph);
-      args.push(record === null ? `obsp=${pythonLiteral(params.graph)}` : `neighbors_key=${pythonLiteral(record)}`);
-    }
+    const args = [data, `resolution=${params.resolution}`, `n_iterations=${params.n_iterations}`, 'flavor="igraph"', 'directed=False', `random_state=${params.random_state}`];
+    // tl.leiden takes the graph itself, which needs no neighbors record.
+    const graph = read.graph?.key ?? params.graph ?? null;
+    if (graph !== null) args.push(`obsp=${pythonLiteral(graph)}`);
     args.push(`key_added=${pythonLiteral(params.key_added ?? LEIDEN.name.base(params))}`);
-    return `sc.tl.leiden(${args.join(', ')})`;
+    return [...before, `sc.tl.leiden(${args.join(', ')})`].join('\n');
   },
   cite: [
     { text: 'Traag, V. A., Waltman, L. & van Eck, N. J. From Louvain to Leiden: guaranteeing well-connected communities. Sci. Rep. 9, 5233 (2019).', doi: '10.1038/s41598-019-41695-z' },

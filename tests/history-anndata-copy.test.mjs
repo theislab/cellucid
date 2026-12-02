@@ -50,6 +50,7 @@ import {
 import { leftOutResultOf } from '../assets/js/app/analysis/shared/analysis-result-session.js';
 import { analysesValue, f32, f64, markersEnvelope as markersOf } from './helpers/markers-envelope.mjs';
 import { requireUnsValue } from '../assets/js/data/anndata/write/changes.js';
+import { goldenCopyValues } from './helpers/golden-copies.mjs';
 
 const expected = JSON.parse(readFileSync(HISTORY_GOLDEN_EXPECTED_PATH, 'utf8'));
 
@@ -126,7 +127,7 @@ function copyTarget(state) {
     // The values of a computed result are at hand when the golden file carries them.
     carried: id => expected.computed.results.find(result => result.id === id).carried,
     computedColumn: async ({ key }) => computedColumnOf(key),
-    copiedValues: async () => { throw new Error('The golden holds no continuous copy.'); },
+    copiedValues: async field => goldenCopyValues(expected, field),
     geneNames: state.geneNames,
   };
 }
@@ -246,6 +247,31 @@ test('the with rule: the tip that prepares the counts, on a dataset that holds a
   assert.deepEqual(made.computed.left.map(({ slot, key }) => `${slot}/${key}`), left);
 });
 
+test('the follows rule and the eigenvalues\' with rule, on the golden: each case\'s computed rows on a fresh dataset, as the packages plan them', async () => {
+  const { session, valueOf } = await golden();
+  assert.ok(expected.apply.follows.length > 0);
+  for (const entry of expected.apply.follows) {
+    const choice = chooseStep(session.trackers, { activeTracker: session.activeTracker, tracker: entry.tracker, branch: entry.branch, step: entry.step });
+    assert.deepEqual({ tracker: choice.tracker.id, branch: choice.branch, step: choice.step }, entry.expect, `${entry.name}: the step chosen`);
+    const state = goldenTarget();
+    // What the dataset holds of its own: an obs column (its stored clustering's values under the key), an array.
+    for (const [slot, keys] of Object.entries(entry.holds ?? {})) {
+      for (const key of keys) {
+        if (slot !== 'obs') {
+          state.elements.add(`${slot}/${key}`);
+          continue;
+        }
+        state.order.push(key);
+        state.columns.set(key, { ...state.columns.get('leiden') });
+      }
+    }
+    const made = await planAnnDataCopy({ choice, valueOf: domain => valueOf(choice, domain), target: copyTarget(state), sessionSha256: expected.sha256, version: '0.9.7' });
+    assert.deepEqual(plain(made.plan.rows).filter(row => row.kind === 'computed'), entry.rows, `${entry.name}: the computed rows`);
+    // What is not applied is left out of the copy, as each row says.
+    assert.deepEqual(made.computed.left.map(({ slot, key }) => `${slot}/${key}`), entry.rows.filter(row => row.status === 'not-applied').map(row => row.name), entry.name);
+  }
+});
+
 test('the raw rule: a step whose data mapping reads the raw matrix marks its gene sets on raw.var, a gene var lacks too, and nothing again once written', async () => {
   const { session, valueOf } = await golden();
   const entry = expected.apply.raw;
@@ -278,19 +304,36 @@ test('the raw rule: a step whose data mapping reads the raw matrix marks its gen
   assert.deepEqual(kept.leftOut, [`The gene set "Raw markers" has no raw.var column: the raw.var column "${entry.var_columns[0].name}" is the dataset's own.`]);
 });
 
-test('the MuData golden: each result planned on the modality it read, on the cells it ran on, and nothing again once written', async () => {
+/** The MuData golden, its session read, and a target over the main golden's dataset holding its modalities' columns. */
+async function mudataGolden() {
   const mudata = JSON.parse(readFileSync(HISTORY_GOLDEN_MUDATA_EXPECTED_PATH, 'utf8'));
   const file = await openHistoryFile(new Blob([readFileSync(HISTORY_GOLDEN_MUDATA_SESSION_PATH)]), { signal: null, onProgress: null });
   const eager = await file.readEager();
   const rest = await file.readRest();
   const values = new Map([...eager.values, ...(rest.values ?? new Map())]);
-  const { trackers, activeTracker } = eager.history;
-  const state = goldenTarget();
-  const target = () => ({
-    ...copyTarget(state),
+  /** The dataset with each modality's own columns, as the reader presents them (`rna:cell_type`). */
+  const state = () => {
+    const held = goldenTarget();
+    for (const [modality, { obs = {} }] of Object.entries(mudata.dataset.mod)) {
+      for (const [key, { categories, codes }] of Object.entries(obs)) {
+        held.elements.add(`${modality}:obs/${key}`);
+        held.columns.set(`${modality}:${key}`, { kind: 'categorical', categories: [...categories], codes: Int8Array.from(codes), ordered: false });
+      }
+    }
+    return held;
+  };
+  const target = held => ({
+    ...copyTarget(held),
     modalityColumns: new Set(),
     carried: id => mudata.computed.results.find(result => result.id === id).carried,
   });
+  return { mudata, values, history: eager.history, state, target };
+}
+
+test('the MuData golden: each result planned on the modality it read, on the cells it ran on, and nothing again once written', async () => {
+  const { mudata, values, history: { trackers, activeTracker }, state: fresh, target: targetOf } = await mudataGolden();
+  const state = fresh();
+  const target = () => targetOf(state);
   for (const entry of mudata.apply.sequence) {
     const choice = chooseStep(trackers, { activeTracker, tracker: entry.tracker, branch: entry.branch, step: entry.step });
     assert.deepEqual({ tracker: choice.tracker.id, branch: choice.branch, step: choice.step }, entry.expect, `${entry.name}: the step chosen`);
@@ -300,11 +343,34 @@ test('the MuData golden: each result planned on the modality it read, on the cel
     });
     assert.deepEqual(plain(made.plan.rows), entry.rows, `${entry.name}: the rows`);
     assert.equal(made.provenance !== null, entry.applied, `${entry.name}: applied`);
-    // What the copy writes is placed on the modality the element is of.
-    for (const { slot, key, modality } of made.computed.written) state.elements.add(`${modality}:${slot}/${key}`);
+    // What the copy writes is placed on the modality the element is of, or the dataset's (a root uns key among its keys).
+    for (const { slot, key, modality } of made.computed.written) {
+      if (slot === 'uns' && modality === null) state.uns.set(key, null);
+      else state.elements.add(modality === null ? `${slot}/${key}` : `${modality}:${slot}/${key}`);
+    }
     if (made.changes.cellucid !== undefined) state.cellucid = { ...(state.cellucid ?? {}), ...made.changes.cellucid };
   }
   assert.deepEqual(computedApplied(state.cellucid), mudata.computed.record);
+});
+
+test('the MuData golden\'s follows rule: a modality\'s graph of groups is held to the modality\'s own column, as the packages plan it', async () => {
+  const { mudata, values, history: { trackers, activeTracker }, state: fresh, target } = await mudataGolden();
+  assert.ok(mudata.apply.follows.length > 0);
+  for (const entry of mudata.apply.follows) {
+    const choice = chooseStep(trackers, { activeTracker });
+    const state = fresh();
+    if (entry.column === null) {
+      state.elements.delete('rna:obs/cell_type');
+      state.columns.delete('rna:cell_type');
+    } else {
+      state.columns.set('rna:cell_type', { kind: 'categorical', categories: [...entry.column.categories], codes: Int8Array.from(entry.column.codes), ordered: false });
+    }
+    const made = await planAnnDataCopy({
+      choice, valueOf: domain => values.get(valuesAt(choice.live, choice.step)[domain]), target: target(state),
+      sessionSha256: mudata.sha256, version: '0.9.7', appliedAt: '2026-11-05T10:00:00.000Z',
+    });
+    assert.deepEqual(plain(made.plan.rows).filter(row => row.kind === 'computed'), entry.rows, entry.name);
+  }
 });
 
 test('computed elements: written where the dataset lacks the key, never over a key of its own, replaced only when an earlier apply wrote it', async () => {
@@ -816,6 +882,110 @@ test('computed elements: a key held in another letter case is never written over
   const root = goldenTarget();
   root.elements.add('obsm/X_pca');
   assert.equal(rowsOf(await planComputedValue([decomposition('b'.repeat(64), 'rna')], root))['rna:obsm/X_pca'].status, 'write');
+});
+
+/**
+ * A PAGA-like result by the groups of `groups`: a graph of groups and each group's size, each recording the
+ * labeling its result read (`about.groups`, `about.categories`), of a modality when given.
+ */
+function abstraction(id, groups, categories, modality = null) {
+  const about = { encoding: 'dict', groups, categories };
+  const element = (key, structure) => ({ slot: 'uns', key, modality, role: 'final', structure, digest: 'd', about });
+  return {
+    id, method: 'paga', asked: { type: 'compute.paga', v: 1, params: {} }, recipe: { method: 'paga', scope: { cells: null, n: 6 } },
+    elements: [element('paga', 'uns.abstraction'), element(`${groups}_sizes`, 'uns.sizes')], summary: {},
+  };
+}
+
+/** A clustering computed by the session: its obs column, the small object's `leiden` categories. */
+function clustering(id, key) {
+  return {
+    id, method: 'leiden', asked: { type: 'compute.leiden', v: 1, params: {} }, recipe: { method: 'leiden', scope: { cells: null, n: 6 } },
+    elements: [{ slot: 'obs', key, modality: null, role: 'final', structure: 'obs.labels', digest: 'd', about: {} }], summary: {},
+  };
+}
+
+test('the follows rule: a graph of groups and its sizes are written only where their column, as the apply leaves it, holds the categories they were computed by', async () => {
+  const PAGA = 'b'.repeat(64);
+  const overlays = (renamedFields = [], renamedCategories = []) => ({ renamedFields, renamedCategories, deletedFields: [], userFields: [] });
+  const renamed = (category, name) => ({ source: 'obs', field: 'leiden', category, name });
+  /** The computed rows of a plan of `results` against `state` with the session's renames, every result's values at hand. */
+  const rowsOf = async (results, state, fieldOverlays = overlays(), more = {}) => {
+    const made = await smallPlan(state, { computed: { results, inputs: {} }, 'field-overlays': fieldOverlays }, { carried: () => true, ...more });
+    return { made, rows: made.plan.rows.filter(row => row.kind === 'computed').map(row => [row.name, row.status, row.note]) };
+  };
+  const both = (status, note = null) => [['uns/paga', status, note], ['uns/leiden_sizes', status, note]];
+  const fresh = () => ({ ...smallTarget(), elements: new Set() });
+
+  // The column holds the categories: written, and recorded as Cellucid's.
+  const written = await rowsOf([abstraction(PAGA, 'leiden', ['0', '1', '2'])], fresh());
+  assert.deepEqual(written.rows, both('write'));
+  assert.deepEqual(JSON.parse(written.made.changes.cellucid[COMPUTED_KEY])[0].keys, ['uns/paga', 'uns/leiden_sizes']);
+  // A category the session renames counts as itself.
+  assert.deepEqual((await rowsOf([abstraction(PAGA, 'leiden', ['0', '1', '2'])], fresh(), overlays([], [renamed('2', 'two')]))).rows, both('write'));
+  // Two categories the session merges: other categories, so neither is written, and neither is recorded.
+  const merged = await rowsOf([abstraction(PAGA, 'leiden', ['0', '1', '2'])], fresh(), overlays([], [renamed('1', '0')]));
+  assert.deepEqual(merged.rows, both('not-applied', "Computed by the 3 groups obs['leiden'] had; it now has 2. Compute PAGA again on it."));
+  assert.deepEqual(merged.made.computed.left.map(ref => ref.key), ['paga', 'leiden_sizes']);
+  assert.equal(merged.made.changes.cellucid?.[COMPUTED_KEY], undefined);
+  // Another column under the key: other categories, or the same ones in another order.
+  const foreign = fresh();
+  foreign.columns.set('leiden', { kind: 'categorical', categories: ['0', '1', '2', '3'], codes: Int8Array.of(0, 1, 2, 3, 0, 1), ordered: false });
+  assert.deepEqual((await rowsOf([abstraction(PAGA, 'leiden', ['0', '1', '2'])], foreign)).rows,
+    both('not-applied', "Computed by the 3 groups obs['leiden'] had; it now has 4. Compute PAGA again on it."));
+  assert.deepEqual((await rowsOf([abstraction(PAGA, 'leiden', ['1', '0', '2'])], fresh())).rows,
+    both('not-applied', "Computed by the groups obs['leiden'] had; its categories changed since. Compute PAGA again on it."));
+  // The column renamed away by the session, or one the object does not have; a column of numbers holds no categories.
+  const absent = "Computed by the groups of obs['leiden'], which this object does not have.";
+  assert.deepEqual((await rowsOf([abstraction(PAGA, 'leiden', ['0', '1', '2'])], fresh(), overlays([{ source: 'obs', key: 'leiden', name: 'clusters' }]))).rows, both('not-applied', absent));
+  const without = fresh();
+  without.order = without.order.filter(name => name !== 'leiden');
+  without.columns.delete('leiden');
+  assert.deepEqual((await rowsOf([abstraction(PAGA, 'leiden', ['0', '1', '2'])], without)).rows, both('not-applied', absent));
+  assert.deepEqual((await rowsOf([abstraction(PAGA, 'count', ['0', '1'])], fresh())).rows.map(row => row[2]), [
+    "uns['paga'] is by the groups of obs['count'], which this dataset does not hold as categories.",
+    "uns['count_sizes'] is by the groups of obs['count'], which this dataset does not hold as categories.",
+  ]);
+  // A grouping the session computed: held to as the apply writes it, and not written when it is not.
+  const LEIDEN = 'c'.repeat(64);
+  const computedLeiden = { computedColumn: async ({ key }) => (key === 'leiden' ? fresh().columns.get('leiden') : null) };
+  assert.deepEqual((await rowsOf([clustering(LEIDEN, 'leiden'), abstraction(PAGA, 'leiden', ['0', '1', '2'])], without, overlays(), computedLeiden)).rows,
+    [['obs/leiden', 'write', null], ...both('write')]);
+  assert.deepEqual((await rowsOf([clustering(LEIDEN, 'leiden'), abstraction(PAGA, 'leiden', ['0', '1', '2'])], fresh(), overlays(), computedLeiden)).rows, [
+    ['obs/leiden', 'not-applied', "The object already has obs['leiden'] that Cellucid did not write; it is never replaced."],
+    ...both('not-applied', "Computed by the groups of obs['leiden'], which is not applied."),
+  ]);
+  // A modality's own: by its modality's column (read as the page presents it, rna:leiden), which an apply never
+  // relabels; written where the modality has it with the categories recorded, in order.
+  const ofModality = (status, note = null) => [['rna:uns/paga', status, note], ['rna:uns/leiden_sizes', status, note]];
+  const modal = fresh();
+  assert.deepEqual((await rowsOf([abstraction(PAGA, 'leiden', ['0', '1', '2'], 'rna')], modal)).rows,
+    ofModality('not-applied', "Computed by the groups of mod['rna'].obs['leiden'], which this object does not have."));
+  modal.elements.add('rna:obs/leiden');
+  modal.columns.set('rna:leiden', { ...modal.columns.get('leiden') });
+  assert.deepEqual((await rowsOf([abstraction(PAGA, 'leiden', ['0', '1', '2'], 'rna')], modal, overlays([], [renamed('1', '0')]))).rows, ofModality('write'));
+  modal.columns.set('rna:leiden', { kind: 'categorical', categories: ['0', '2', '1'], codes: Int8Array.of(0, 1, 2, 0, 1, 2), ordered: false });
+  assert.deepEqual((await rowsOf([abstraction(PAGA, 'leiden', ['0', '1', '2'], 'rna')], modal)).rows,
+    ofModality('not-applied', "Computed by the groups obs['leiden'] had; its categories changed since. Compute PAGA again on it."));
+  modal.columns.set('rna:leiden', { ...modal.columns.get('count') });
+  assert.deepEqual((await rowsOf([abstraction(PAGA, 'leiden', ['0', '1', '2'], 'rna')], modal)).rows.map(row => row[1]), ['not-applied', 'not-applied']);
+  // An element that follows a labeling and does not say which is the session's defect.
+  const unsaid = abstraction(PAGA, 'leiden', ['0', '1', '2']);
+  unsaid.elements = unsaid.elements.map(element => ({ ...element, about: { encoding: 'dict' } }));
+  await assert.rejects(rowsOf([unsaid], fresh()), /The session's uns\['paga'\] is by the categories of a labeling, and does not say which/);
+});
+
+test('a data frame a session file names is held to the frame rules before it is written: a column named as its index, or twice in letter case, is the session\'s defect', async () => {
+  const frame = columns => ({
+    id: 'd'.repeat(64), method: 'palantir', asked: { type: 'compute.palantir', v: 1, params: {} }, recipe: { method: 'palantir', scope: { cells: null, n: 6 } },
+    elements: [{ slot: 'obsm', key: 'palantir_fate_probabilities', modality: null, role: 'final', structure: 'obsm.table', digest: 'd', about: { encoding: 'dataframe', shape: [6, columns.length], columns } }],
+    summary: {},
+  });
+  const plan = columns => smallPlan({ ...smallTarget(), elements: new Set() }, { computed: { results: [frame(columns)], inputs: {} } }, { carried: () => true });
+  assert.deepEqual((await plan(['Alpha', 'Beta'])).plan.rows.filter(row => row.kind === 'computed').map(row => [row.name, row.status]), [['obsm/palantir_fate_probabilities', 'write']]);
+  await assert.rejects(plan(['_index', 'Beta']), /a column named '_index', the name of its index/);
+  await assert.rejects(plan(['Beta', 'beta']), /differ only in letter case/);
+  await assert.rejects(plan(['a/b']), /cannot appear in a file name/);
 });
 
 // ---------------------------------------------------------------------------

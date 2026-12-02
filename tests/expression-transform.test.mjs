@@ -328,6 +328,10 @@ test('a computed total is never the cells\' totals the values are normalized by,
   ] };
   state.isComputedArray = (slot, key) => slot === 'obs' && key === 'total_counts';
   assert.deepEqual([...state.libraryTotalCandidates().positions.keys()], ['n_counts']);
+  // A column of an obsm frame whose name reads as a total is no column of obs: never the totals.
+  state.obsData.fields.unshift({ key: 'n[counts]', kind: 'continuous', obsm: { key: 'n', column: 'counts' }, values: Float32Array.from(totals) });
+  assert.deepEqual(state.libraryTotalCandidates(), { positions: new Map([['n_counts', 2]]), candidates: ['n_counts'] });
+  state.obsData.fields.shift();
   assert.deepEqual(state.cellTotalsPlan(), { field: 'n_counts', over: null, genes: 0 });
   state.obsData.fields.pop();
   assert.deepEqual(state.cellTotalsPlan(), { field: null, over: null, genes: GENES });

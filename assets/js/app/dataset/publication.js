@@ -35,7 +35,7 @@ import { createDimensionManager } from '../../data/dimension-manager.js';
 import { getReadActivityLog } from '../../data/read-activity-log.js';
 import { getTransferLog } from '../../data/transfer-log.js';
 import { createVectorFieldManager, resolveVectorFields } from '../../data/vector-field-manager.js';
-import { abortReason, cancelled, isAbortSignal, onAbort, requireSignal } from '../../utils/abort.js';
+import { abortReason, cancelled, isAbortSignal, isCancellation, onAbort, requireSignal } from '../../utils/abort.js';
 import { debug } from '../../utils/debug.js';
 import { failureDetails, joinFailure, sayFailure } from '../../utils/errors.js';
 import { formatCountOf } from '../../utils/format-units.js';
@@ -61,12 +61,15 @@ function getConnectivityUrl(baseUrl) { return `${baseUrl}obsp`; }
  *   initializeConnectivityControls: (graph: Object) => Object,
  *   getUi: () => Object|null, getDatasetHistories: () => Object|null,
  *   getViewerHostResults: () => Object|null, getComparisonModule: () => Object|null,
+ *   initializePagaOverlayControls: () => {publishDataset: (abstractions: ReadonlyArray<Object>) => void},
  *   refreshEmptyViewer: () => void,
  * }} options - `datasetPublicationOwner` is made by the caller just before, so a teardown
  *   while this runs retires it; `initializeConnectivityControls` makes the connectivity owner
  *   from the graph's getters and setter; `refreshEmptyViewer` shows or withdraws the empty
  *   viewer's panel once a publication's cells came or went (the interface's,
- *   `app/opening-progress-view.js`).
+ *   `app/opening-progress-view.js`); `initializePagaOverlayControls` makes the PAGA graph's
+ *   controls (`ui/modules/paga-overlay-controls.js`), told each publication's stored graphs of
+ *   groups.
  */
 export function createDatasetPublication({
   state,
@@ -81,6 +84,7 @@ export function createDatasetPublication({
   getDatasetHistories,
   getViewerHostResults,
   getComparisonModule,
+  initializePagaOverlayControls,
   refreshEmptyViewer
 }) {
   if (typeof refreshEmptyViewer !== 'function') throw new TypeError('A dataset publication needs refreshEmptyViewer().');
@@ -245,6 +249,7 @@ export function createDatasetPublication({
     viewer.updateHighlight(new Uint8Array());
     if (statsEl) statsEl.textContent = NO_DATASET_OPEN;
     activeRuntimeStage = null;
+    pagaOverlayControls.publishDataset([]);
     return restorationPublication !== null
       ? requireRestorablePublication(restorationPublication)
       : publishRuntimeContinuation({ runtimeKind: 'empty' });
@@ -387,6 +392,32 @@ export function createDatasetPublication({
     });
   }
 
+  /**
+   * The graphs of groups a dataset's file stores (`listAbstractions`: from
+   * metadata, no matrix read), through the reader of the source it is
+   * staged from: the source itself when it reads the file, else the one it
+   * opened the dataset with (`getAnnDataSource`, as the candidate binding
+   * finds it). One that cannot be listed is said, and the dataset opens
+   * without them.
+   */
+  async function storedAbstractions(datasetSource, { protocol, datasetId }, signal) {
+    const direct = datasetSource.getType?.() === protocol
+      ? datasetSource
+      : datasetSource.getAnnDataSource?.(datasetId) ?? null;
+    const adapter = direct?.getAdapter?.() ?? null;
+    if (adapter === null) return [];
+    try {
+      return await adapter.listAbstractions({ signal });
+    } catch (error) {
+      if (isCancellation(error) || signal.aborted) throw error;
+      notifications.warning(
+        joinFailure('The PAGA results this file stores could not be listed, so they are not offered', sayFailure(error)),
+        { ...failureDetails(error), category: 'data' }
+      );
+      return [];
+    }
+  }
+
   async function stageDatasetRuntime({
     baseUrl,
     candidateAnnDataBinding,
@@ -487,6 +518,10 @@ export function createDatasetPublication({
             }
           )
         : null;
+      // The graphs of groups the file stores (a PAGA), offered by the PAGA
+      // graph's controls the moment the dataset is shown, so a session's
+      // choice of one is there to restore.
+      const abstractions = await storedAbstractions(datasetSource, candidateAnnDataBinding, signal);
       const vectorFieldManager = createVectorFieldManager({
         baseUrl,
         vectorFields: resolveVectorFields({
@@ -514,7 +549,8 @@ export function createDatasetPublication({
         runtimeKind: 'dataset',
         defaultDimension: positionStage.defaultDimension,
         varFieldLoader,
-        vectorFieldManager
+        vectorFieldManager,
+        abstractions
       });
     } catch (error) {
       try {
@@ -546,6 +582,9 @@ export function createDatasetPublication({
       connectivityUrl = url;
     }
   });
+  // The PAGA graph's controls, made once like the connectivity owner: each
+  // publication tells them the graphs of groups its file stores, or none.
+  const pagaOverlayControls = initializePagaOverlayControls();
   // A data-mapping transaction reads the chosen arrays under the open
   // dataset's base and publishes a new neighbor graph through its owner.
   state.setMappingRuntime({
@@ -649,6 +688,7 @@ export function createDatasetPublication({
     state.setVectorFieldManager(stage.vectorFieldManager);
     state.publishDatasetMapping(stage.mapping);
     activeRuntimeStage = stage;
+    pagaOverlayControls.publishDataset(stage.abstractions);
     listPublishedGenes(stage);
     completePublishedMapping(stage);
 
@@ -754,6 +794,7 @@ export function createDatasetPublication({
     connectivitySummary = null;
     connectivityUrl = null;
     activeRuntimeStage = stage;
+    pagaOverlayControls.publishDataset([]);
     return restorationPublication !== null
       ? requireRestorablePublication(restorationPublication)
       : publishDatasetReplacement(stage, previousDimensionManager);
@@ -986,6 +1027,8 @@ export function createDatasetPublication({
     getActiveStage: () => activeRuntimeStage,
     getActivePublication: () => activeDatasetPublication,
     getPublicationGeneration: () => datasetPublicationGeneration,
+    // The PAGA graph's controls, which draw a landed PAGA asked to be shown (`show`).
+    pagaOverlay: pagaOverlayControls,
     // The open cells grown or cut in place adopt their stage as the one shown.
     adoptStage: stage => {
       activeRuntimeStage = stage;

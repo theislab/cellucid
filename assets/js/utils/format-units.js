@@ -8,6 +8,9 @@
  * "1024 KB"; 999.6 ms is "1.0 s", not "1000 ms"; 59.96 s is "1 min 0 s",
  * not "60.0 s". Dependency-free and cheap enough for progress updates.
  *
+ * One more is for Python, not a person: a float as `repr(float)` writes it
+ * (`pythonFloatText`), the names of a frame's columns Python reads back.
+ *
  * @module utils/format-units
  */
 
@@ -376,6 +379,40 @@ export function parseDecimalText(text) {
   const value = String(text).trim().replace(/\s*%$/, '');
   if (!/^[+-]?(\d+([.,]\d*)?|[.,]\d+)([eE][+-]?\d+)?$/.test(value)) return NaN;
   return Number(value.replace(',', '.'));
+}
+
+/**
+ * A number as Python writes a float (`repr(float(x))`): the shortest digits
+ * that read back as the same double, as JavaScript's own, in Python's form.
+ * Fixed notation while the decimal point stands from 4 places before the
+ * first digit to 16 after it, with `.0` on a whole number (`0.0`, `0.25`,
+ * `1000000000000000.0`); scientific outside, its exponent signed and of two
+ * digits at least (`1e-05`, `1e+16`, `2.5e-308`); `nan`, `inf`, `-inf`,
+ * `-0.0`. The names a frame's columns take where Python reads them back with
+ * `float(name)` (a pseudotime grid as Palantir writes it), where
+ * `String(x)` would differ (`0` for `0.0`, `1e-5` for `1e-05`).
+ *
+ * @param {number} value
+ * @returns {string}
+ */
+export function pythonFloatText(value) {
+  if (typeof value !== 'number') throw new TypeError(`A float is a number, not ${typeof value}`);
+  if (Number.isNaN(value)) return 'nan';
+  if (!Number.isFinite(value)) return value > 0 ? 'inf' : '-inf';
+  if (value === 0) return Object.is(value, -0) ? '-0.0' : '0.0';
+  const sign = value < 0 ? '-' : '';
+  // toExponential() with no argument gives the shortest digits that round-trip, as Python's repr.
+  const [mantissa, exponent] = Math.abs(value).toExponential().split('e');
+  const digits = mantissa.replace('.', '');
+  const point = Number(exponent) + 1;
+  if (point > -4 && point <= 16) {
+    if (point <= 0) return `${sign}0.${'0'.repeat(-point)}${digits}`;
+    if (point >= digits.length) return `${sign}${digits}${'0'.repeat(point - digits.length)}.0`;
+    return `${sign}${digits.slice(0, point)}.${digits.slice(point)}`;
+  }
+  const power = point - 1;
+  const lead = digits.length === 1 ? digits : `${digits[0]}.${digits.slice(1)}`;
+  return `${sign}${lead}e${power < 0 ? '-' : '+'}${String(Math.abs(power)).padStart(2, '0')}`;
 }
 
 // ---------------------------------------------------------------------------

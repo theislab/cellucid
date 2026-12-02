@@ -199,6 +199,7 @@ function payload({ vectorField }) {
       positions,
       transparency,
       vectorField,
+      paga: null,
     },
     id: 'live',
     label: 'Live',
@@ -217,7 +218,7 @@ function payload({ vectorField }) {
     gridColumns: 1,
     meta: {
       datasetName: 'Flow', exportedAt: '2026-11-11T00:00:00.000Z',
-      views: [{ fieldKey: null, fieldKind: null, filters: [], id: 'live', label: 'Live', name: null, vectorField: vectorField === null ? null : vectorField.label }],
+      views: [{ fieldKey: null, fieldKind: null, filters: [], id: 'live', label: 'Live', name: null, vectorField: vectorField === null ? null : vectorField.label, paga: null }],
     },
     options: {
       axisLabelFontSizePx: 12, background: 'viewer', backgroundColor: '#ffffff', centroidLabelFontSizePx: 12, crop: null,

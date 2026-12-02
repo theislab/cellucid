@@ -41,7 +41,8 @@ import test from 'node:test';
 import { ActionRefused } from '../assets/js/app/actions/dispatcher.js';
 import { runChain } from '../assets/js/app/compute/chain.js';
 import { indexOf } from '../assets/js/app/compute/computed-value.js';
-import { createLanding, showsElement } from '../assets/js/app/compute/landing.js';
+import { createLanding, shownElements } from '../assets/js/app/compute/landing.js';
+import { UndrawableContinuousPayloadError, createNonFiniteTally } from '../assets/js/data/continuous-payload-diagnosis.js';
 import { STRUCTURES } from '../assets/js/app/compute/structures.js';
 import {
   STATED_ACTION, STATED_FILLS, STATED_LANDING, STATED_PASS_ENTRY_NS, STATED_PASS_INTAKE_NS, STATED_STORE, actionMs, forgetMeasured, landingMs, noteAction, noteFill, noteLanded, noteStored,
@@ -49,9 +50,10 @@ import {
 } from '../assets/js/app/compute/price.js';
 import { defineMethod, outputsOf } from '../assets/js/app/compute/methods/define-method.js';
 import { chainSplit } from '../assets/js/app/compute/run.js';
-import { createResolver } from '../assets/js/app/compute/resolve.js';
+import { createResolver, planSignature } from '../assets/js/app/compute/resolve.js';
 import { GENE_FAMILIES } from '../assets/js/app/analysis/shared/gene-sets.js';
-import { priceLine, queueLineParts } from '../assets/js/app/compute/ui/family-row.js';
+import { chosenCellsRows, neededOption, priceLine, queueLineParts } from '../assets/js/app/compute/ui/family-row.js';
+import { automaticPseudotimeKey, pseudotimeCandidates } from '../assets/js/app/compute/candidates.js';
 import { methodOf } from '../assets/js/app/compute/methods/index.js';
 import { COMPUTE_PART, measuredKernelNs } from '../assets/js/app/worker-pool/kernel-run.js';
 import { SLAB_BYTES } from '../assets/js/data/anndata/values.js';
@@ -70,7 +72,7 @@ import {
 } from './helpers/compute-page.mjs';
 import { PASS_GENES, inlineFromCounts, openCountsPage, openPassPage, plantedCounts, readerParts } from './helpers/compute-counts.mjs';
 import { TOTALS_METHOD, runOnLatent } from './helpers/compute-run.mjs';
-import { EXAMPLE_SPEC } from './helpers/compute-example-method.mjs';
+import { EXAMPLE_SPEC, EXAMPLE_TRAJECTORY_SPEC } from './helpers/compute-example-method.mjs';
 import { closesSettled } from './helpers/engine-events.mjs';
 import { standStillClock } from './helpers/page-clock.mjs';
 import { until } from './helpers/until.mjs';
@@ -90,7 +92,7 @@ for (const [transport, isolated] of [['shared', true], ['handed', false]]) {
     assert.deepEqual(events, ['queued leiden action', 'started leiden action', 'progress leiden action', 'ended leiden action done'], 'one run, whatever it needed first');
     const labels_ = stepsOf(history).map(([label]) => label);
     assert.equal(labels_.length, 2);
-    assert.ok(labels_[0].startsWith('Computed neighbors') && labels_[0].endsWith(', for Compute Leiden clusters'), labels_[0]);
+    assert.ok(labels_[0].startsWith('Computed neighbors') && labels_[0].endsWith(', for Compute Leiden'), labels_[0]);
     assert.ok(labels_[1].startsWith('Computed Leiden clusters'), labels_[1]);
     const groups = stepsOf(history).map(([, group]) => group);
     assert.ok(groups[0] !== null && groups[0] === groups[1], 'the run\'s steps are one group');
@@ -399,6 +401,7 @@ test('a landed result is mapped by what its elements are: a gene selection of th
     applyDataMapping: async next => { applied.push(next); mapping = next; },
     getMappingCandidates: () => ({ obsm: [{ key: 'rna:X_umap', storage: 'dense', shape: [10, 2] }, { key: 'rna:X_pca', storage: 'dense', shape: [10, 50] }] }),
     getActiveViewId: () => 'live',
+    getViewDimensionLevel: () => 2,
     getFields: () => [],
   };
   const viewer = { isSelectionGestureActive: () => false, getLiveViewHidden: () => false, getSnapshotViews: () => [] };
@@ -434,9 +437,10 @@ test('a landed result is mapped by what its elements are: a gene selection of th
   ]);
 
   // Asked to be shown, a result of an element of every structure loads and draws exactly the elements the price
-  // counts as shown (`showsElement`): one rule says both.
+  // counts as shown (`shownElements`): one rule says both. The view in focus takes one embedding and one coloring of
+  // a result, its first of each, in its order: two of every structure, the first of each part is shown.
   const structures = Object.keys(STRUCTURES);
-  const every = structures.map((structure, i) => element(STRUCTURES[structure].slot, `e${i}`, structure));
+  const every = [...structures, ...structures].map((structure, i) => element(STRUCTURES[structure].slot, `e${i}`, structure));
   const drawn = [];
   mapping = { ...mapping, expression: 'X', embeddings: { enabled: [], defaults: none } };
   state.getMappingCandidates = () => ({ obsm: every.filter(each => each.slot === 'obsm').map(each => ({ key: `rna:${each.key}`, storage: 'dense', shape: [10, 2] })) });
@@ -444,9 +448,169 @@ test('a landed result is mapped by what its elements are: a gene selection of th
   state.setViewEmbeddingRef = async (view, ref) => { drawn.push(ref.key); };
   state.ensureFieldLoaded = async index => { drawn.push(state.getFields()[index].key); };
   state.setActiveField = () => {};
-  await landing.lands(result(every), { show: true });
-  assert.deepEqual(drawn.sort(), every.filter(showsElement).map(each => `rna:${each.key}`).sort());
-  assert.ok(every.some(showsElement) && !every.every(showsElement), 'some structures are shown and some are not');
+  assert.deepEqual(await landing.lands(result(every), { show: true }), { notes: [], shown: true });
+  const shown = shownElements(every);
+  assert.deepEqual(drawn.sort(), shown.map(each => `rna:${each.key}`).sort());
+  const firstOf = (...lands) => every.find(each => lands.includes(STRUCTURES[each.structure].lands));
+  assert.deepEqual(shown, [firstOf('color'), firstOf('embedding', 'components')], 'one coloring and one embedding, the first of each, in the result\'s order');
+
+  // What the views cannot show is said, never skipped without a word: an embedding not among the arrays a view
+  // shows, a column not among the fields; and with no dataset shown, nothing is.
+  state.getMappingCandidates = () => ({ obsm: [] });
+  state.getFields = () => [];
+  drawn.length = 0;
+  assert.deepEqual(await landing.lands(result([element('obsm', 'X_gone', 'obsm.embedding'), element('obs', 'gone', 'obs.numbers')]), { show: true }), {
+    notes: ['obsm[\'rna:X_gone\'] is not among the embeddings a view can show, so it is not shown.', 'Field "rna:gone" is not among the fields, so the view is not colored by it.'],
+    shown: true,
+  });
+  assert.deepEqual(drawn, []);
+  mapping = null;
+  assert.deepEqual(await landing.lands(result(every), { show: true }), { notes: ['No dataset is shown now, so it is not shown.'], shown: false });
+});
+
+test('a result asked to be shown colors the view by its first column only; a column with no value to draw is not colored by, the result still lands, and the landing says why', async () => {
+  const none = { '1d': null, '2d': null, '3d': null };
+  let mapping = { kind: 'anndata', modality: null, expression: 'X', highlyVariable: null, latent: null, knn: null, embeddings: { enabled: [], defaults: none }, vectorFields: [] };
+  const n = 6;
+  // Palantir's two columns, as it writes them where no terminal state stands out: its pseudotime, and an entropy
+  // with no value (NaN in every cell).
+  const fields = [
+    { key: 'palantir_pseudotime', kind: 'continuous', values: Float32Array.from({ length: n }, (_, i) => i / n) },
+    { key: 'palantir_entropy', kind: 'continuous', values: new Float32Array(n).fill(Number.NaN) },
+  ];
+  let active = -1;
+  const loaded = [];
+  const state = {
+    getDataMapping: () => mapping,
+    applyDataMapping: async next => { mapping = next; },
+    getMappingCandidates: () => ({ obsm: [] }),
+    getActiveViewId: () => 'live',
+    getViewDimensionLevel: () => 2,
+    getFields: () => fields,
+    ensureFieldLoaded: async index => { loaded.push(fields[index].key); },
+    // As the state refuses a column it cannot draw: before anything changes (`color-manager.js`).
+    setActiveField: index => {
+      const { key, values } = fields[index];
+      if (!values.some(Number.isFinite)) {
+        const tally = createNonFiniteTally(values.length);
+        tally.nan = values.length;
+        throw new UndrawableContinuousPayloadError({ subject: { kind: 'field', name: key }, tally });
+      }
+      active = index;
+    },
+  };
+  const viewer = { isSelectionGestureActive: () => false, getLiveViewHidden: () => false, getSnapshotViews: () => [] };
+  const landing = createLanding({ state, viewer, statusOf: () => ({ made: true }), getHistory: () => null, catalog: { get: () => ({ touches: [] }) } });
+  const column = (key, role) => ({ slot: 'obs', key, modality: null, structure: 'obs.numbers', role });
+  const palantir = { id: 'p', method: 'palantir', elements: [column('palantir_pseudotime', 'pseudotime'), column('palantir_entropy', 'entropy')] };
+  // Colored by its pseudotime, its main output: the entropy is neither loaded nor colored by.
+  assert.deepEqual(await landing.lands(palantir, { show: true }), { notes: [], shown: true });
+  assert.deepEqual([loaded, active], [['palantir_pseudotime'], 0]);
+  // A result whose column to color by holds no value lands all the same: the view keeps its colors, and it says why.
+  const empty = { id: 'e', method: 'palantir', elements: [column('palantir_entropy', 'entropy')] };
+  assert.deepEqual(await landing.lands(empty, { show: true }), {
+    notes: ['Field "palantir_entropy" has no value in any of 6 cells, so it has no color scale. The view keeps its colors.'], shown: true,
+  });
+  assert.equal(active, 0, 'the view keeps its colors');
+  // Another view comes into focus while the column loads: the person moved on, so no view is colored by it, the run
+  // says why, and it is not shown as asked (the run then offers Show).
+  let focus = 'live';
+  const load = state.ensureFieldLoaded;
+  state.getActiveViewId = () => focus;
+  state.ensureFieldLoaded = async index => { await load(index); focus = 'another'; };
+  active = -1;
+  assert.deepEqual(await landing.lands(palantir, { show: true }), {
+    notes: ['Another view came into focus while it landed, so no view is colored by "palantir_pseudotime".'], shown: false,
+  });
+  assert.equal(active, -1, 'neither view is colored by it');
+  state.getActiveViewId = () => 'live';
+  state.ensureFieldLoaded = load;
+  // Any other failure of the coloring is the landing's failure, as before.
+  state.setActiveField = () => { throw new RangeError('no room'); };
+  await assert.rejects(landing.lands(palantir, { show: true }), /no room/);
+});
+
+test('a diffusion map lands in the view only when asked to show it, as its components from the second on, as many as the view in focus has dimensions; a graph of groups is handed to the overlay', async () => {
+  const none = { '1d': null, '2d': null, '3d': null };
+  let mapping = { kind: 'anndata', modality: null, expression: 'X', highlyVariable: null, latent: null, knn: null, embeddings: { enabled: [], defaults: none }, vectorFields: [] };
+  let dimension = 2;
+  const shownIn = [];
+  const state = {
+    getDataMapping: () => mapping,
+    applyDataMapping: async next => { mapping = next; },
+    getMappingCandidates: () => ({ obsm: [{ key: 'X_diffmap', storage: 'dense', shape: [10, 15] }, { key: 'X_two', storage: 'dense', shape: [10, 2] }] }),
+    getActiveViewId: () => 'live',
+    getViewDimensionLevel: () => dimension,
+    getFields: () => [],
+    setViewEmbeddingRef: async (view, ref) => { shownIn.push([view, ref]); },
+  };
+  const viewer = { isSelectionGestureActive: () => false, getLiveViewHidden: () => false, getSnapshotViews: () => [] };
+  const drawn = [];
+  const overlay = { show: async (element, { signal }) => { drawn.push([element, signal]); } };
+  const landing = createLanding({ state, viewer, statusOf: () => ({ made: true }), getHistory: () => null, catalog: { get: () => ({ touches: [] }) }, overlay });
+  const diffmap = { id: 'd', method: 'diffmap', elements: [
+    { slot: 'obsm', key: 'X_diffmap', modality: null, structure: 'obsm.components', role: 'intermediate' },
+    { slot: 'uns', key: 'diffmap_evals', modality: null, structure: 'uns.eigenvalues', role: 'intermediate' },
+  ] };
+  // Not asked to be shown: no picker fills with every diffusion map, and nothing is shown.
+  await landing.lands(diffmap);
+  assert.deepEqual([mapping.embeddings, shownIn], [{ enabled: [], defaults: none }, []]);
+  // Asked: enabled as components 1 and 2 (the first is the stationary vector), the default of 2D where none is, and shown.
+  await landing.lands(diffmap, { show: true });
+  const flat = { key: 'X_diffmap', columns: [1, 2] };
+  assert.deepEqual(mapping.embeddings, { enabled: [flat], defaults: { ...none, '2d': flat } });
+  assert.deepEqual(shownIn, [['live', flat]]);
+  // A 3D view in focus takes components 1 to 3; one past the stationary column is all a two-column array has.
+  dimension = 3;
+  await landing.lands(diffmap, { show: true });
+  const deep = { key: 'X_diffmap', columns: [1, 2, 3] };
+  assert.deepEqual(shownIn.at(-1), ['live', deep]);
+  assert.deepEqual(mapping.embeddings.enabled, [flat, deep]);
+  await landing.lands({ id: 't', method: 'diffmap', elements: [{ slot: 'obsm', key: 'X_two', modality: null, structure: 'obsm.components', role: 'final' }] }, { show: true });
+  assert.deepEqual(shownIn.at(-1), ['live', { key: 'X_two', columns: [1] }]);
+  // A view that shows nothing takes two.
+  dimension = null;
+  await landing.lands(diffmap, { show: true });
+  assert.deepEqual(shownIn.at(-1), ['live', flat]);
+  assert.deepEqual(shownElements(diffmap.elements), [diffmap.elements[0]], 'shown components are loaded and drawn, which a shown landing\'s price counts');
+
+  // A graph of groups changes no mapping: asked to show it, the overlay draws it, with the run's signal.
+  const before = mapping;
+  const signal = new AbortController().signal;
+  const paga = { id: 'p', method: 'paga', elements: [
+    { slot: 'uns', key: 'paga', modality: null, structure: 'uns.abstraction', role: 'final' },
+    { slot: 'uns', key: 'leiden_sizes', modality: null, structure: 'uns.sizes', role: 'final' },
+  ] };
+  await landing.lands(paga);
+  assert.deepEqual(drawn, []);
+  await landing.lands(paga, { show: true, signal });
+  assert.equal(mapping, before);
+  assert.deepEqual(drawn, [[{ key: 'paga', modality: null }, signal]]);
+  // A result whose values are not here is never shown (showing would read them, and a landing never computes): the
+  // run says so, and that it is not shown.
+  const away = createLanding({ state, viewer, statusOf: () => ({ made: false }), getHistory: () => null, catalog: { get: () => ({ touches: [] }) }, overlay });
+  assert.deepEqual(await away.lands(paga, { show: true }), {
+    notes: ['Its values are not in this browser, so it is not shown: Show on its row makes them here and shows it.'], shown: false,
+  });
+  assert.deepEqual(await away.lands(paga), { notes: [], shown: false }, 'not asked to be shown, it says nothing');
+  assert.equal(drawn.length, 1);
+  assert.deepEqual(shownElements(paga.elements), [], 'the overlay reads and draws a graph of groups in its own time');
+
+  // Shown later from its row: the components enabled first where the mapping has not, then shown; the overlay set to
+  // the graph, then switched on. A page with no overlay offers nothing for a graph of groups.
+  const rowOf = result => ({ elements: result.elements.map(each => ({ ...each, lands: STRUCTURES[each.structure].lands })) });
+  dimension = 2;
+  const actionsOf = owner => owner.showActions(rowOf(diffmap)).concat(owner.showActions(rowOf(paga)))
+    .map(action => [action.label, action.before.map(step => [step.type, step.params]), action.type, action.params]);
+  assert.deepEqual(actionsOf(landing), [
+    ['Show', [], 'view.embedding.set', { view: 'View 1', embedding: flat }],
+    ['Show', [['setting.set', { setting: 'paga-overlay-result', value: 'uns/paga' }]], 'setting.set', { setting: 'paga-overlay-enabled', value: true }],
+  ]);
+  mapping = { ...mapping, embeddings: { enabled: [], defaults: none } };
+  const enabled = { enabled: [flat], defaults: { ...none, '2d': flat } };
+  assert.deepEqual(actionsOf(createLanding({ state, viewer, statusOf: () => ({ made: true }), getHistory: () => null, catalog: { get: () => ({ touches: [] }) } })), [
+    ['Show', [['mapping.set', { embeddings: enabled }]], 'view.embedding.set', { view: 'View 1', embedding: flat }],
+  ]);
 });
 
 test('what is read out of a run\'s line changes with its step and each quarter of its way, while what is shown moves with every share', () => {
@@ -549,7 +713,7 @@ test('a plan reads every kind of input: the mapped matrix, every cell together, 
       groups: { slot: 'obs', key: null, modality: null, from: { file: DATASET_KEY }, columns: null, ownRows: false },
       genes: { slot: 'var', key: null, modality: null, from: { file: DATASET_KEY }, columns: null, ownRows: false },
       families: { slot: 'var', key: null, modality: null, from: { file: DATASET_KEY }, columns: null, patterns: [{ family: 'mt', source: mt.source, flags: mt.flags }], ownRows: false },
-      metrics: { slot: 'obs', key: 'leiden', modality: null, from: { result: leiden.id }, columns: null, keys: { labels: 'leiden' }, ownRows: false },
+      metrics: { slot: 'obs', key: 'leiden', modality: null, from: { result: leiden.id }, columns: null, keys: { labels: 'leiden' }, resultModality: null, ownRows: false },
     });
     assert.deepEqual(last.feeds, { metrics: { method: 1, output: 'labels' } }, 'read where the run makes it');
     assert.deepEqual(last.shape, {
@@ -566,15 +730,62 @@ test('a plan reads every kind of input: the mapped matrix, every cell together, 
   assert.deepEqual(asked.map(each => each.path), ['X', 'X'], 'the reader is asked the facts of the matrix read');
 });
 
+/** A resolver of the page and PAGA's plans on it, priced (nothing told to the reader). */
+function pagaPlans(page) {
+  const resolver = createResolver({ state: page.state, computed: page.computed, getAdapter: () => page.adapter, datasetKey: () => DATASET_KEY, stateOf: () => 'ready' });
+  const paga = methodOf('paga');
+  return (params = {}) => resolver.runPlans(paga, { ...paga.options.defaults(), ...params }, { pricing: true });
+}
+
+test('a plan reads a graph\'s distances where its neighbors record or result names them, and makes the groups it reads when no field groups the cells', async t => {
+  // A stored graph whose record names its distances: they are read, as a directed graph, and the recipe says so.
+  const stored = await openComputePage(t, { dataset: { graph: true, distances: true, labels: true } });
+  const plan = pagaPlans(stored);
+  const [own] = await plan();
+  assert.deepEqual(own.inputs.graph, { slot: 'obsp', key: 'distances', modality: null, from: { file: DATASET_KEY }, columns: null, directed: true, ownRows: false });
+  assert.deepEqual(own.recipe.inputs.find(input => input.role === 'graph').directed, true);
+  assert.equal(own.shape.distances, true);
+  // The groups left to Automatic are a clustering by its name; a field named is read; the sizes follow its key.
+  assert.deepEqual(own.shape.labeling, { key: 'leiden', categories: 2 });
+  assert.deepEqual(own.keys, { paga: 'paga', sizes: 'leiden_sizes' });
+  assert.deepEqual((await plan({ groups: 'cell_type' }))[0].keys, { paga: 'paga', sizes: 'cell_type_sizes' });
+  assert.equal((await plan({ groups: 'cell_type' }))[0].recipe.params.groups, 'cell_type');
+
+  // A graph stored alone is read as itself.
+  const alone = pagaPlans(await openComputePage(t, { dataset: { graph: true } }));
+  const [symmetric] = await alone();
+  assert.deepEqual(symmetric.inputs.graph, { slot: 'obsp', key: 'connectivities', modality: null, from: { file: DATASET_KEY }, columns: null, ownRows: false });
+  assert.equal(symmetric.shape.distances, false);
+  assert.equal(symmetric.recipe.params.counted, 'symmetric');
+  assert.deepEqual(symmetric.shape.labeling, { key: 'cell_type', categories: GROUPS.length }, 'no clustering by its name: the first categorical field');
+
+  // No graph and no field to group the cells by: one neighbors run, the clusters of its graph, PAGA by them on its distances.
+  const bare = await openComputePage(t, { dataset: { categorical: false } });
+  const plans = await pagaPlans(bare)();
+  assert.deepEqual(plans.map(each => [each.method.id, each.why]), [['neighbors', 'needs'], ['leiden', 'needs'], ['paga', 'asked']]);
+  const [neighbors, leiden, made] = plans;
+  assert.deepEqual(leiden.feeds, { graph: { method: 0, output: 'connectivities' } });
+  assert.deepEqual(made.feeds, { graph: { method: 0, output: 'distances' }, groups: { method: 1, output: 'labels' } });
+  assert.deepEqual(made.inputs.graph, { slot: 'obsp', key: neighbors.keys.distances, modality: null, from: { result: neighbors.id }, columns: null, directed: true, ownRows: false });
+  // Its categories are known once Leiden is stored: the plan made then is another step, read from what was stored.
+  assert.deepEqual(made.shape.labeling, { key: 'leiden', categories: null });
+  assert.notEqual(planSignature({ ...made, shape: { ...made.shape, labeling: { key: 'leiden', categories: 5 } } }), planSignature(made));
+
+  // A computed neighbors result: its own distances.
+  const result = await bare.act('compute.neighbors', {});
+  const [after] = (await pagaPlans(bare)()).slice(-1);
+  assert.deepEqual(after.inputs.graph, { slot: 'obsp', key: 'distances', modality: null, from: { result: result.result }, columns: null, directed: true, ownRows: true });
+});
+
 test('a plan reads a labeling named or by its name, a result named or found, and refuses what is not there naming what is', async t => {
   const page = await openComputePage(t, { dataset: { labels: true } });
   const { plan } = everyKind(page);
   // The file stores leiden: the file's own key is read, nothing is made.
   const [own] = await plan({ groupby: 'cell_type' }, { pricing: true });
   assert.equal(own.method.id, 'example-set');
-  assert.deepEqual(own.inputs.metrics, { slot: 'obs', key: 'leiden', modality: null, from: { file: DATASET_KEY }, columns: null, keys: { labels: 'leiden' }, ownRows: false });
+  assert.deepEqual(own.inputs.metrics, { slot: 'obs', key: 'leiden', modality: null, from: { file: DATASET_KEY }, columns: null, keys: { labels: 'leiden' }, resultModality: null, ownRows: false });
   assert.deepEqual(own.inputs.groups, { slot: 'obs', key: 'cell_type', modality: null, from: { file: DATASET_KEY }, columns: null, ownRows: false });
-  assert.deepEqual(own.shape.labeling, { categories: 4 });
+  assert.deepEqual(own.shape.labeling, { key: 'cell_type', categories: 4 });
   // A field whose categories are not known yet (its values not read) is read for them before the plan sizes a run.
   const field = page.state.obsData.fields.find(each => (each._originalKey ?? each.key) === 'cell_type');
   const { categories, categoryCount } = field;
@@ -588,11 +799,11 @@ test('a plan reads a labeling named or by its name, a result named or found, and
   const [unread] = await plan({ groupby: 'cell_type' }, { pricing: true });
   page.state.ensureFieldLoaded = load;
   assert.deepEqual(loaded, ['cell_type']);
-  assert.deepEqual(unread.shape.labeling, { categories: 4 });
+  assert.deepEqual(unread.shape.labeling, { key: 'cell_type', categories: 4 });
   await assert.rejects(plan({ groupby: 'absent' }, { pricing: true }), /There is no obs field "absent".*"cell_type"/);
   await assert.rejects(plan({ mask: 'hv' }, { pricing: true }), /There is no gene column "hv" in var/);
   await assert.rejects(plan({ matrix: 'raw' }, { pricing: true }), /no expression matrix "raw"; its matrices are "X"/);
-  await assert.rejects(plan({ metrics: 'obs/leiden' }, { pricing: true }), /There is no computed Leiden clusters result "obs\/leiden": none was computed/);
+  await assert.rejects(plan({ metrics: 'obs/leiden' }, { pricing: true }), /There is no computed Leiden result "obs\/leiden": none was computed/);
 
   // Computed, the newest result is read, and one named by its element: on its own rows, its values here and computed on
   // the same cells; on the dataset's rows by a plan of other cells.
@@ -600,13 +811,13 @@ test('a plan reads a labeling named or by its name, a result named or found, and
   for (const metrics of [null, 'obs/leiden_2']) {
     const plans = await plan({ metrics }, { pricing: true });
     assert.deepEqual(plans.map(each => each.method.id), ['example-set']);
-    assert.deepEqual(plans[0].inputs.metrics, { slot: 'obs', key: 'leiden_2', modality: null, from: { result: made.result }, columns: null, keys: { labels: 'leiden_2' }, ownRows: true });
+    assert.deepEqual(plans[0].inputs.metrics, { slot: 'obs', key: 'leiden_2', modality: null, from: { result: made.result }, columns: null, keys: { labels: 'leiden_2' }, resultModality: null, ownRows: true });
   }
   page.state.categoryTransparency = Uint8Array.from({ length: page.n }, (_, cell) => (cell % 2 === 0 ? 1 : 0));
   const some = (await plan({ cells: 'visible' }, { pricing: true })).at(-1);
   assert.equal(some.inputs.metrics.ownRows, false, 'read for other cells than its own');
   page.state.categoryTransparency = new Uint8Array(page.n).fill(1);
-  await assert.rejects(plan({ metrics: 'obsp/connectivities' }, { pricing: true }), /There is no computed Leiden clusters result "obsp\/connectivities"; the Leiden clusters results are "obs\/leiden_2"/);
+  await assert.rejects(plan({ metrics: 'obsp/connectivities' }, { pricing: true }), /There is no computed Leiden result "obsp\/connectivities"; the Leiden results are "obs\/leiden_2"/);
 });
 
 test('a step that reads the matrix is cut as its pass says: the order filled where the pass is permuted and empty where not, a later step\'s traversals read as later ones', () => {
@@ -946,4 +1157,58 @@ test('a latent space stored under a name no rule recognizes is the other way whe
   // A UMAP of a stored graph that names no latent space it holds is refused, naming the array it could not take.
   const graphed = await openComputePage(t, { dataset: { n, graph: true, latent: 'X_custom' } });
   await assert.rejects(graphed.compute.priceRun('compute.umap', {}), error => error instanceof ActionRefused && error.code === 'no-input' && error.message.includes('X_custom'));
+});
+
+test('a pseudotime is any numeric field of the cells; Automatic reads the newest computed one named like a pseudotime, else the file\'s best named', () => {
+  const field = (key, kind = 'continuous', extra = {}) => ({ key, kind, ...extra });
+  const state = {
+    obsData: {
+      fields: [
+        field('n_genes'), field('latent_time'), field('clusters', 'category'), field('my_time', 'continuous', { _isUserDefined: true }),
+        field('velocity_pseudotime'), field('dpt_pseudotime'), field('dpt_pseudotime_2'), field('total_counts'), field('shown', 'continuous', { _originalKey: 'palantir_pseudotime' }),
+      ],
+    },
+  };
+  const result = (id, keys) => ({ id, method: 'm', elements: keys.map(key => ({ slot: 'obs', key, modality: null })) });
+  const none = { results: [], inputs: {} };
+  // Every numeric field of the file and of computations, by the key a computation names it; a person's own is none.
+  assert.deepEqual(pseudotimeCandidates(state, none).map(({ key }) => key),
+    ['n_genes', 'latent_time', 'velocity_pseudotime', 'dpt_pseudotime', 'dpt_pseudotime_2', 'total_counts', 'palantir_pseudotime']);
+  // Nothing computed: the file's best named (Palantir's before scanpy's before scVelo's).
+  assert.equal(automaticPseudotimeKey(state, none), 'palantir_pseudotime');
+  // Computed: the newest result that made a field named like a pseudotime, whatever the file holds; QC numbers are none.
+  const computed = { results: [result('a', ['dpt_pseudotime']), result('b', ['dpt_pseudotime_2']), result('c', ['total_counts'])], inputs: {} };
+  assert.deepEqual(pseudotimeCandidates(state, computed).filter(({ result: id }) => id !== null).map(({ key, result: id }) => [key, id]),
+    [['dpt_pseudotime', 'a'], ['dpt_pseudotime_2', 'b'], ['total_counts', 'c']]);
+  assert.equal(automaticPseudotimeKey(state, computed), 'dpt_pseudotime_2');
+  // A file and computations with no field named like one: none (it is never made first).
+  assert.equal(automaticPseudotimeKey({ obsData: { fields: [field('n_genes')] } }, none), null);
+  assert.equal(automaticPseudotimeKey({ obsData: null }, none), null);
+  // An obsm column is a candidate, read when named, and never Automatic's (a pseudotime is an obs column), even named like one.
+  const columned = { obsData: { fields: [field('n_genes'), field('X_pseudotime[0]', 'continuous', { obsm: { key: 'X_pseudotime', column: 0 } })] } };
+  assert.deepEqual(pseudotimeCandidates(columned, none).map(({ key, obsm }) => [key, obsm]), [['n_genes', null], ['X_pseudotime[0]', 'X_pseudotime']]);
+  assert.equal(automaticPseudotimeKey(columned, none), null);
+  const element = { results: [{ id: 'e', method: 'm', elements: [{ slot: 'obsm', key: 'X_pseudotime', modality: null }] }], inputs: {} };
+  assert.deepEqual(pseudotimeCandidates(columned, element).map(({ result: id }) => id), [null, 'e']);
+  assert.equal(automaticPseudotimeKey(columned, element), null);
+});
+
+test('a form needs a root before a price is asked, then a pseudotime where the data holds none; the (i) names the root and the terminal states', () => {
+  const method = defineMethod(EXAMPLE_TRAJECTORY_SPEC);
+  const record = { ...method.options.defaults() };
+  const holds = reads => ({ pseudotimeChoices: () => ({ reads }) });
+  const needed = neededOption(method, record, holds(null));
+  assert.equal(needed.line, 'Needs a root');
+  assert.equal(needed.sentence, `${method.options.refuse('root', null, record)}.`);
+  const rooted = { ...record, root: { field: 'clusters', category: 'Ductal', cell: null } };
+  assert.equal(neededOption(method, rooted, holds(null)).line, 'Needs a pseudotime');
+  assert.equal(neededOption(method, rooted, holds('dpt_pseudotime')), null);
+  assert.equal(neededOption(method, { ...rooted, pseudotime: 'latent_time' }, holds(null)), null, 'a pseudotime named needs nothing found');
+  assert.equal(neededOption(defineMethod(EXAMPLE_SPEC), defineMethod(EXAMPLE_SPEC).options.defaults(), holds(null)), null);
+  // The rows of the (i): the cell, or the earliest of its category until a price resolved it, and the terminal states.
+  const rows = price => Object.fromEntries(chosenCellsRows(price, method, { ...rooted, terminal_states: { field: 'clusters', categories: ['Alpha', 'Beta'] } }).map(({ label, value }) => [label, value]));
+  assert.deepEqual(rows(null), { Root: 'the earliest cell of Ductal, in clusters: found when it runs', 'Terminal states': 'Alpha, Beta, in clusters' });
+  assert.equal(rows({ resolved: { root: { cell: 2201 } } }).Root, 'cell 2,201, the earliest of Ductal, in clusters');
+  assert.equal(Object.fromEntries(chosenCellsRows(null, method, { ...rooted, root: { ...rooted.root, cell: 1834 } }).map(({ label, value }) => [label, value])).Root, 'cell 1,834 of Ductal, in clusters');
+  assert.equal(Object.fromEntries(chosenCellsRows(null, method, rooted).map(({ label, value }) => [label, value]))['Terminal states'], 'found automatically');
 });

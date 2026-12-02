@@ -26,7 +26,7 @@ import assert from 'node:assert/strict';
 import test, { after, before } from 'node:test';
 
 import { loadProgram, loadPrograms } from '../assets/js/numerics/programs/index.js';
-import { inputLengthsOf, runInline, splitInputs } from '../assets/js/numerics/engine/inline.js';
+import { STREAM_SLOTS, inputLengthsOf, runInline, splitInputs } from '../assets/js/numerics/engine/inline.js';
 import { buffersOf, shapeOf, workOf } from '../assets/js/numerics/program.js';
 import { streamBuffers, streamShape } from '../assets/js/numerics/pass/stream.js';
 import { makeStream } from '../assets/js/numerics/rng.js';
@@ -96,7 +96,7 @@ test('a program that reads the matrix pass declares the one block form and the p
 });
 
 test('every phase a program\'s plan calls with units to run, under the leading cuts, is work it states, at a rate on each transport', async () => {
-  const { twin } = await import(new URL('./helpers/neighbors-twin.mjs', import.meta.url).href);
+  const { twin } = await import(new URL('./helpers/numerics-twin.mjs', import.meta.url).href);
   for (const program of PROGRAMS) assertPlanStatesWork(program, { kernels: program.wasm ? twin : undefined });
 });
 
@@ -175,6 +175,29 @@ test('the watch of what a unit makes counts, beside those arrays, views, the ite
     values[0] = sum;
   }), {});
   assert.equal(Array.prototype[Symbol.iterator], [].values, 'the iterators are given back');
+});
+
+test('an input of several values a cell says them as its row: what fills it names the rows of its pieces by that', () => {
+  const gaps = new Set();
+  let matrices = 0;
+  for (const program of PROGRAMS) {
+    for (const example of program.examples) {
+      const { arrays, streams } = splitInputs(program, example.inputs(makeStream(1)), example.params);
+      const S = shapeOf(program, example.params, inputLengthsOf(arrays), streams, Object.fromEntries(Object.keys(streams).map(name => [name, STREAM_SLOTS])));
+      if (S.n === undefined) continue;
+      const declared = program.buffers(S, example.params);
+      // One cell more: an input grows by what it holds of a cell.
+      const wider = program.buffers({ ...S, n: S.n + 1 }, example.params);
+      for (const [name, { role, length, row = 1 }] of Object.entries(declared)) {
+        const width = wider[name].length - length;
+        if (role !== 'input' || width < 2) continue;
+        matrices++;
+        if (row !== width) gaps.add(`${program.id}, ${example.name}: '${name}' holds ${width} values a cell, in rows of ${row}`);
+      }
+    }
+  }
+  assert.ok(matrices > 0, 'no example has an input of several values a cell');
+  assert.deepEqual([...gaps], []);
 });
 
 test('every program has an id of its own, and is loaded by it alone', async () => {

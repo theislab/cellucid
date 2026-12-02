@@ -155,7 +155,8 @@ test('what an agent reads and sets: each read is the exact JSON of the fixture a
       // The fixture shows an embedding, so the mapping has nothing to say.
       mapping_notes: [],
       vector_fields: [],
-      fields: { categorical: 1, continuous: 1, user_defined: 0 },
+      // The two columns of X_umap are fields too, counted apart from the columns of obs.
+      fields: { categorical: 1, continuous: 1, user_defined: 0, obsm_columns: 2 },
     });
     // The Expression values the genes are shown in: as stored by default.
     expect(summary.genes.values).toMatchObject({ normalize: false, log1p: false });
@@ -165,11 +166,17 @@ test('what an agent reads and sets: each read is the exact JSON of the fixture a
     // A field's categories are known once it is read: cell_type is read as the
     // dataset opens colored by it (`first-coloring.js`).
     const byKey = list => [...list.fields].sort((a, b) => a.key.localeCompare(b.key));
-    expect(byKey(await read(page, 'fields.list'))).toEqual([
+    const listed = await read(page, 'fields.list');
+    expect(byKey(listed)).toEqual([
       { key: 'cell_type', kind: 'categorical', categories: 3, user_defined: false },
       { key: 'score', kind: 'continuous', user_defined: false },
     ]);
-    expect(await read(page, 'fields.list', { kind: 'continuous' })).toEqual({ fields: [{ key: 'score', kind: 'continuous', user_defined: false }] });
+    // The columns of an obsm element are listed once, by their element.
+    const umapColumns = { obsm: 'X_umap', kind: 'continuous', count: 2, columns: '0-1' };
+    expect(listed.obsm_columns).toEqual([umapColumns]);
+    expect(await read(page, 'fields.list', { kind: 'continuous' })).toEqual({
+      fields: [{ key: 'score', kind: 'continuous', user_defined: false }], obsm_columns: [umapColumns],
+    });
 
     const categories = await read(page, 'field.categories', { field: { source: 'obs', key: 'cell_type' } });
     expect(categories.field).toBe('cell_type');

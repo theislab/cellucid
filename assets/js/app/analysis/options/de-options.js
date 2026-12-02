@@ -3,7 +3,8 @@
  *
  * Context (`DEAnalysisUI._getOptionsContext`):
  *   pages              [{id, name}] (pages and their "rest of" pages)
- *   categoricalFields  [{key}] with two or more categories
+ *   categoricalFields  [{key, obsm}] with two or more categories (obsm null
+ *                      for a column of `obs`)
  *   groupsFor(entry, record)  the categories of the field the option reads
  *                      (`field` for A and B, `withinField` for Within):
  *                      [{id, name, count, color}]
@@ -21,7 +22,7 @@
  */
 
 import { CELL_SCOPE_MEANS, defineOptions } from './option-schema.js';
-import { defaultCellTypeField } from './composition-options.js';
+import { defaultCellTypeField, defaultableFields } from './composition-options.js';
 import { cellScopeChoices, geneFilterOptions, testOptions } from './marker-options.js';
 
 const pageChoices = context => (context?.pages ?? []).map(page => ({ value: page.id, label: page.name }));
@@ -88,7 +89,7 @@ export const DE_OPTIONS = defineOptions({
     },
     {
       key: 'withinField', kind: 'select', names: 'obs', label: 'Within field', tip: 'analysis-groups-and-cells', group: 'cells',
-      default: context => context?.categoricalFields?.[0]?.key ?? '',
+      default: context => defaultableFields(context)[0]?.key ?? '',
       defaultText: 'The first categorical field',
       when: record => record.within === 'category',
       choices: fieldChoices,

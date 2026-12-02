@@ -18,6 +18,7 @@ import { installCompute } from '../../assets/js/app/compute/actions.js';
 import { CancellableJob } from '../../assets/js/app/jobs/cancellable-job.js';
 import { forgetMeasured } from '../../assets/js/app/compute/price.js';
 import { indexOf } from '../../assets/js/app/compute/computed-value.js';
+import { getNotificationCenter } from '../../assets/js/app/notification-center.js';
 import { createComputedDomain } from '../../assets/js/app/state/domains/computed.js';
 import { forgetGangWorkers } from '../../assets/js/app/worker-pool/frame-watch.js';
 import { forgetKernelNs } from '../../assets/js/app/worker-pool/kernel-run.js';
@@ -73,9 +74,12 @@ export function plantedLatent({ n = 480, broken = 0 } = {}) {
 /**
  * A dataset with a latent space a computation can read: `n` cells in four
  * groups planted apart in `X_scVI` (8 columns; the same values for the same
- * `n`), an embedding to open on, the group as `cell_type`. `graph`: it also
- * stores a neighbor graph (`connectivities`, each cell joined to the two
- * before and after it in its group) with its scanpy record; `labels`: it
+ * `n`), an embedding to open on, the group as `cell_type` (none with
+ * `categorical: false`: then it stores no categorical column). `graph`: it
+ * also stores a neighbor graph (`connectivities`, each cell joined to the two
+ * before and after it in its group) with its scanpy record; `distances`
+ * beside it, the record naming them: a directed graph of each cell to the
+ * next cell and to the next of its group; `labels`: it
  * also stores a column `leiden`; `broken`: that many of its first latent
  * rows hold a value that is not finite; `X` (with its `genes`): the
  * expression matrix it stores, else one of zeros over two genes; `layers`:
@@ -87,13 +91,25 @@ export function plantedLatent({ n = 480, broken = 0 } = {}) {
  * modalities, `adt` (counts of three proteins, `PROTEINS`, on that many of
  * the cells, spread over them: `adtMeasured`), the one it opens with (the
  * first, neither named for gene expression), and `hto` (the expression
- * matrix, on every cell), the cells' own columns and arrays at its root.
+ * matrix, on every cell), the cells' own columns and arrays at its root;
+ * `modalityGroups`: `hto` stores the groups as a column of its own too
+ * (`hto:cell_type`, as the page presents it), and `adt` too, on the cells
+ * it measured, where `modalityGroups` is `'adt'`; `modalityGraph`: the graph
+ * (with its distances and record where those are asked) is `hto`'s, in its
+ * `obsp` and `uns` (`hto:connectivities`), not the root's;
+ * `modalityElements`: `hto`'s own `obsm` and `uns` entries
+ * (`{obsm, uns}`); `groups`: the categories the planted groups are named by
+ * (`GROUPS` unless said).
  *
  * @returns {{files: Map<string, File>, rootName: string}} A folder a person picked
  */
-export function plantedDataset({ n = 480, graph = false, labels = false, broken = 0, X = undefined, genes = ['gene-a', 'gene-b'], layers = {}, uns = {}, vars = {}, latent: stored = true, adt = null } = {}) {
+export function plantedDataset({
+  n = 480, graph = false, distances = false, labels = false, categorical: types = true, broken = 0, X = undefined, genes = ['gene-a', 'gene-b'], layers = {}, uns = {}, vars = {},
+  latent: stored = true, adt = null, modalityGroups = false, modalityGraph = false, modalityElements = {}, groups = GROUPS,
+} = {}) {
   const latent = plantedLatent({ n, broken });
-  const obs = { cell_type: categorical(Int8Array.from({ length: n }, (_, cell) => groupOf(cell)), [...GROUPS]) };
+  const grouped = () => categorical(Int8Array.from({ length: n }, (_, cell) => groupOf(cell)), [...groups]);
+  const obs = types ? { cell_type: grouped() } : {};
   if (labels) obs.leiden = categorical(Int8Array.from({ length: n }, (_, cell) => cell % 2), ['0', '1']);
   const extra = Object.keys(layers).length === 0 ? {} : { layers: mapping(layers) };
   const unsEntries = { ...uns };
@@ -106,9 +122,28 @@ export function plantedDataset({ n = 480, graph = false, labels = false, broken 
       indices.push(...row);
       indptr[cell + 1] = indices.length;
     }
-    extra.obsp = mapping({ connectivities: sparse({ indptr, indices: Int32Array.from(indices), data: new Float32Array(indices.length).fill(1), shape: [n, n] }) });
+    const graphs = { connectivities: sparse({ indptr, indices: Int32Array.from(indices), data: new Float32Array(indices.length).fill(1), shape: [n, n] }) };
     const text = value => array([value], { dtype: '|O', shape: [], attrs: { 'encoding-type': 'string', 'encoding-version': '0.2.0' } });
-    unsEntries.neighbors = mapping({ connectivities_key: text('connectivities'), params: mapping({ use_rep: text(LATENT.key), method: text('umap') }) });
+    const record = { connectivities_key: text('connectivities'), params: mapping({ use_rep: text(LATENT.key), method: text('umap') }) };
+    if (distances) {
+      // Each cell to the next cell and to the next of its group: directed, as a neighbor search's distances are.
+      const after = new Int32Array(n + 1);
+      const listed = [];
+      for (let cell = 0; cell < n; cell++) {
+        listed.push(...[1, GROUPS.length].map(step => cell + step).filter(other => other < n));
+        after[cell + 1] = listed.length;
+      }
+      graphs.distances = sparse({ indptr: after, indices: Int32Array.from(listed), data: Float32Array.from(listed, (_, at) => 1 + at % 3), shape: [n, n] });
+      record.distances_key = text('distances');
+    }
+    extra.obsp = mapping(graphs);
+    unsEntries.neighbors = mapping(record);
+  }
+  // A modality's graph is in its own obsp, its record in its own uns.
+  const modalityGraphs = graph && modalityGraph ? { obsp: extra.obsp, neighbors: unsEntries.neighbors } : null;
+  if (modalityGraphs !== null) {
+    delete extra.obsp;
+    delete unsEntries.neighbors;
   }
   if (Object.keys(unsEntries).length > 0) extra.uns = mapping(unsEntries);
   const obsm = mapping({
@@ -132,8 +167,18 @@ export function plantedDataset({ n = 480, graph = false, labels = false, broken 
     ...extra,
     obsmap: group({ adt: array(rows, { dtype: '<u4' }), hto: array(Uint32Array.from({ length: n }, (_, cell) => cell + 1), { dtype: '<u4' }) }),
     mod: group({
-      adt: annData({ X: proteins, obs: stringFrame(cellNames(measured)), var: stringFrame([...PROTEINS]) }),
-      hto: annData({ X: tree.children.X, obs: stringFrame(cellNames(Array.from({ length: n }, (_, cell) => cell))), var: tree.children.var }),
+      adt: annData({
+        X: proteins, var: stringFrame([...PROTEINS]),
+        obs: stringFrame(cellNames(measured), modalityGroups === 'adt' ? { cell_type: categorical(Int8Array.from(measured, cell => groupOf(cell)), [...groups]) } : {}),
+      }),
+      hto: annData({
+        X: tree.children.X, obs: stringFrame(cellNames(Array.from({ length: n }, (_, cell) => cell)), modalityGroups ? { cell_type: grouped() } : {}), var: tree.children.var,
+        ...(modalityGraphs === null ? {} : { obsp: modalityGraphs.obsp }),
+        ...(modalityElements.obsm === undefined ? {} : { obsm: mapping(modalityElements.obsm) }),
+        ...(modalityGraphs === null && modalityElements.uns === undefined ? {} : {
+          uns: mapping({ ...(modalityGraphs === null ? {} : { neighbors: modalityGraphs.neighbors }), ...(modalityElements.uns ?? {}) }),
+        }),
+      }),
     }, { 'mod-order': ['adt', 'hto'] }),
   }, { 'encoding-type': 'MuData', 'encoding-version': '0.1.0', axis: 0 });
   return pickedFolder(muData, 'planted.zarr');
@@ -156,17 +201,19 @@ export function adtMeasured(n, count) {
 
 /**
  * @param {import('node:test').TestContext} t
- * @param {{isolated?: boolean, extra?: object[], provide?: Function, dataset?: object, source?: object|null, pool?: object, owners?: object}} [options] - `isolated`: whether
+ * @param {{isolated?: boolean, extra?: object[], provide?: Function, dataset?: object, source?: object|null, pool?: object, owners?: object, started?: boolean}} [options] - `isolated`: whether
  *   the page shares memory with its workers (the first transport) or hands buffers over (the second); `dataset`:
  *   the fixture's options (`plantedDataset`); `source`: the folder opened in its place (a fixture's files, one of
  *   them changed); `pool`: the history's value pool (one that keeps arrays in storage);
- *   `owners`: what the owner of a toy domain says beyond capture and restore (`history-fake-page.mjs`)
+ *   `owners`: what the owner of a toy domain says beyond capture and restore (`history-fake-page.mjs`); `started`:
+ *   whether the history's first tracker has started (not started, a test starts it, as a dataset's starts once its
+ *   starting view is applied)
  * @returns {Promise<Object>} The computed page, with `dispatcher`, `history`, `compute`, `act` (an action's
  *   outcome), `step` (the step it made), `fake` (the fake page the history's other domains are held by,
  *   `history-fake-page.mjs`: what a toy action of a test changes) and `offers` (what each finished run's
  *   notification offered: `{message, label, run}`)
  */
-export async function openComputePage(t, { isolated = true, extra = [], provide = () => {}, dataset = {}, source = null, pool = undefined, owners = {} } = {}) {
+export async function openComputePage(t, { isolated = true, extra = [], provide = () => {}, dataset = {}, source = null, pool = undefined, owners = {}, started = true } = {}) {
   installPoolWorkers(t);
   const before = Object.getOwnPropertyDescriptor(globalThis, 'crossOriginIsolated');
   Object.defineProperty(globalThis, 'crossOriginIsolated', { configurable: true, value: isolated });
@@ -196,6 +243,7 @@ export async function openComputePage(t, { isolated = true, extra = [], provide 
   const offers = [];
   const made = await makePage({
     pool,
+    started,
     owners: () => ({ ...owners, computed: createComputedDomain({ computed: page.computed, viewer }) }),
     extra: [...computeActions, ...extra],
     reapplyMs: type => compute.reapplyMs(type),
@@ -228,6 +276,29 @@ export async function openComputePage(t, { isolated = true, extra = [], provide 
   return { ...page, fake: made.page, dispatcher: made.dispatcher, history, compute, offers, viewer, act: made.act, step: made.step };
 }
 
+/**
+ * Have `page` (`openComputePage`) load its numeric columns as the page's loader does (`data-loaders.js`
+ * `loadObsFieldData`), the notices of a load kept in place of cards no page here draws.
+ *
+ * @param {import('node:test').TestContext} t
+ * @param {Object} page
+ * @returns {string[]} The notices, as they are told
+ */
+export function loadFieldsOf(t, page) {
+  const notifications = getNotificationCenter();
+  const loaded = [];
+  const kept = { loading: notifications.loading, complete: notifications.complete, fail: notifications.fail };
+  notifications.loading = message => `loading-${loaded.push(message)}`;
+  notifications.complete = () => {};
+  notifications.fail = () => {};
+  t.after(() => Object.assign(notifications, kept));
+  page.state.setFieldLoader(async descriptor => {
+    const read = await page.adapter.getObsFieldData(descriptor.key);
+    return { values: new (read.dtype === 'float64' ? Float64Array : Float32Array)(read.data) };
+  });
+  return loaded;
+}
+
 /** The steps of the history in use, oldest first, each as `[label, group's title or null]`. */
 export function stepsOf(history) {
   const tracker = history.snapshot().trackers.find(each => each.id === history.snapshot().activeTracker) ?? history.snapshot().trackers[0];
@@ -250,7 +321,7 @@ export function heard(compute) {
 export const keptIds = async page => (await keptCatalog(page.disk.environment).list()).filter(record => record.kind === 'computed').map(record => record.id).sort();
 
 /** One element of a mounted result, read whole from the computed store. */
-export const readElement = (page, id, slot, key) => page.adapter.computedRead(id, { slot, key });
+export const readElement = (page, id, slot, key, modality = null) => page.adapter.computedRead(id, { slot, key, modality });
 
 /** The id of the mounted result that wrote the element `name` (`slot/key`). */
 export const idOf = (page, name) => indexOf(page.computed.value()).byKey.get(name).result.id;

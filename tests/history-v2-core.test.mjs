@@ -743,7 +743,7 @@ test('loading beside a taken id: the conversations and Recently deleted read beh
   valid(target.history);
 });
 
-test('a load is journaled: undoing it removes the loaded tracker to Recently deleted, from where it comes back (review S5)', async () => {
+test('a load is journaled: undoing it removes the loaded tracker to Recently deleted, from where it comes back', async () => {
   const source = await makePage();
   await source.step('a.set', { v: 7 });
   const saved = source.history.snapshot();

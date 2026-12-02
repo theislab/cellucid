@@ -156,7 +156,7 @@ test('export then import into another browser gives the same datasets and histor
   assert.deepEqual(after.header, HEADER);
 });
 
-test('an import adds everything or nothing: no room for the histories, or a dataset that cannot be listed, adds nothing (review S4)', async () => {
+test('an import adds everything or nothing: no room for the histories, or a dataset that cannot be listed, adds nothing', async () => {
   const from = await browser(await rich());
   await keepAsSavedState({
     history: from.history.snapshot(), valueOf: hash => from.history.pool.get(hash), header: HEADER,

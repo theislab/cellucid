@@ -25,6 +25,26 @@
  * each block outside its arena (`share.js`), and the plan counts the most
  * the gang holds of them (`shareHeldBytes`).
  *
+ * A step that writes an **output stream** (`../program.js` `isOutputStream`)
+ * is cut in rows as its program says them (`outputCutOf`: the request may
+ * say its rows a block, `blockRows`, or its whole cut). Its slots lie in the arena on both
+ * transports. Where they hold every block (the request says so, or there
+ * are no more blocks than `STREAM_SLOTS`) the stream is **held**: it lives
+ * in the arena until the last step that reads it, and a later step that
+ * reads it (`streams: { R: { from: { step, stream } } }`) reads it there, in
+ * place. Otherwise it is **spilled**: each block leaves the run as it is
+ * written (`spills` of `gang.js`), and a later step that reads it is filled
+ * like any stream, by whoever holds what was spilled, traversal after
+ * traversal. Either way the reader's cut is the writer's, and no byte of a
+ * result depends on which: the page's plan holds a stream where the room
+ * holds it (`app/worker-pool/kernel-run.js`).
+ *
+ * An output is handed out to whoever reads it (`member.js`) for as long as
+ * the arena holds its bytes as its step left them: through every step up to
+ * its last reader, and no further, nor past the step before one that
+ * overwrites it (`layout.js` `heldUntil`). `heldOutputsAt` is what step
+ * `at` keeps handing out of the steps before it.
+ *
  * What a step holds beside the arena is given back when the step ends (its
  * streams' shares, its scratch, the pieces its calls send, the arrays its
  * members hold for its calls: `callBytesOf`, the pieces of its inputs as
@@ -34,7 +54,7 @@
  * @module numerics/engine/chain
  */
 
-import { buffersOf, bytesOfBuffers, callWidthsOf, checkedStreams, exchangesOf, isResident, sendsOf, shapeOf, unitsOf } from '../program.js';
+import { buffersOf, bytesOfBuffers, callWidthsOf, checkedStreams, exchangesOf, isOutputStream, isResident, outputCutOf, outputPartOf, outputStreamsOf, sendsOf, shapeOf, unitsOf } from '../program.js';
 import { HANDOFF_WINDOW, pieceLength } from './handoff.js';
 import { STREAM_SLOTS } from './inline.js';
 import { ARENA_PAGE_BYTES, FoldTiles, MEMORY32_BYTES, RangeList, chainLayout } from './layout.js';
@@ -47,9 +67,12 @@ import { UnitRuns, shareHeldBytes, streamSharesOf } from './share.js';
  * @property {Object} params
  * @property {Record<string, number>} [inputLengths] - Elements of each input the caller hands over (at most: an upper bound is one)
  * @property {Record<string, {step: number, output: string}>} [links] - By input: the earlier step's output it reads in place
- * @property {Record<string, import('../program.js').StreamRun & {slots?: number}>} [streams] - By stream the program reads:
- *   its cut, and the blocks its slots hold at once (`STREAM_SLOTS`, or a traversal's blocks when fewer, unless said;
- *   as many as a traversal's: the stream is resident)
+ * @property {Record<string, (import('../program.js').StreamRun & {slots?: number})|{from: {step: number, stream: string}, slots?: number}>} [streams] -
+ *   By stream the program reads or writes: its cut, and the blocks its slots hold at once (`STREAM_SLOTS`, or a
+ *   traversal's blocks when fewer, unless said; as many as a traversal's: the stream is resident, and an output stream
+ *   held); for an output stream, unless its cut is given, its rows a block (`blockRows`, or the default); or, for a
+ *   stream that reads an earlier step's output stream, that stream (`from`): its cut is the writer's, and where the
+ *   writer holds it the slots are the writer's too
  */
 
 /**
@@ -63,10 +86,18 @@ import { UnitRuns, shareHeldBytes, streamSharesOf } from './share.js';
  * @property {Readonly<Record<string, number>>} scratchSlots - By scratch buffer: the slots of the arena it lies in
  * @property {Readonly<Record<string, Readonly<import('../program.js').StreamRun>>>} streams - The cut of each stream it reads
  * @property {Readonly<Record<string, number>>} streamSlots - By stream: the blocks its slots hold at once
- * @property {boolean} streamsInArena - Whether its streams' slots lie in the arena (shared memory), or each member holds
- *   its share of a block (handed over)
+ * @property {boolean} streamsInArena - Whether the slots of the streams it is filled lie in the arena (shared memory), or
+ *   each member holds its share of a block (handed over)
+ * @property {Readonly<Record<string, boolean>>} outputStreams - By output stream it writes: whether it is held
+ * @property {Readonly<Record<string, {step: number, stream: string}>>} streamLinks - By stream it reads in place: the
+ *   earlier step's held output stream it is
+ * @property {Readonly<Record<string, {step: number, stream: string}>>} streamsFrom - By stream it reads of an earlier
+ *   step's output stream, held (`streamLinks`) or spilled (filled by whoever holds what was spilled): that stream
+ * @property {number} spillBytes - The pieces of its spilled output streams' blocks its first member makes and has
+ *   not handed on, at most (`spillBytesOf`)
  * @property {Readonly<Record<string, number>>} streamBytes - By stream: the most the gang holds of it at once, every
- *   member's part counted (in the arena, or each member's shares)
+ *   member's part counted (in the arena, or each member's shares; an output stream, or one read in place, in every
+ *   member's arena)
  * @property {number} scratchBytes - The most the gang holds of its scratch outside the arena: each buffer on each
  *   member that makes it (`scratch.js` `scratchHeldBytes`)
  * @property {number} meshBytes - The most the pieces its calls send are under way at once (`meshBytesOf`)
@@ -166,6 +197,84 @@ function feedBytesOf({ specs, links, members }, shared) {
 }
 
 /**
+ * What the first member of a step holds of its spilled output streams'
+ * blocks as it hands them on: pieces of whole rows (`handoff.js`
+ * `pieceLength`), as many as its receiver lets be under way
+ * (`HANDOFF_WINDOW`) and the one it makes once there is credit.
+ *
+ * @param {{specs: Readonly<Record<string, Readonly<import('../program.js').BufferSpec>>>, streams: Readonly<Record<string, Readonly<import('../program.js').StreamRun>>>, outputStreams: Readonly<Record<string, boolean>>}} plan
+ * @returns {number}
+ */
+function spillBytesOf({ specs, streams, outputStreams }) {
+  let bytes = 0;
+  for (const [name, held] of Object.entries(outputStreams)) {
+    if (held) continue;
+    const part = outputPartOf(specs, name);
+    const { blockRows, row } = streams[name].integers;
+    bytes += (HANDOFF_WINDOW + 1) * Math.min(blockRows * row, pieceLength(part.Type, row)) * part.Type.BYTES_PER_ELEMENT;
+  }
+  return bytes;
+}
+
+/**
+ * A step's streams resolved against the steps before it: each stream's cut
+ * (one that reads an earlier step's output stream takes that stream's), the
+ * blocks its slots hold, whether each output stream is held, and the
+ * streams it reads in place or reads of an earlier output stream.
+ *
+ * @param {Readonly<import('../program.js').Program>} program
+ * @param {Object} params
+ * @param {Record<string, number>} lengths - Its inputs' elements
+ * @param {Record<string, any>} cuts - The request's `streams`
+ * @param {number} at - The step
+ * @param {ReadonlyArray<{streams: Readonly<Record<string, Readonly<import('../program.js').StreamRun>>>, streamSlots: Readonly<Record<string, number>>, outputStreams: Readonly<Record<string, boolean>>}>} before - The steps before it, planned
+ * @param {number} members - The workers it runs on: an output stream cut by default is cut for them
+ */
+function streamsOfStep(program, params, lengths, cuts, at, before, members) {
+  /** @type {Record<string, {step: number, stream: string}>} */
+  const from = {};
+  /** @type {Record<string, any>} */
+  const given = {};
+  for (const name of Object.keys(program.streams)) {
+    // An output stream whose cut the request does not give is cut as the program's own rows say, for its writers.
+    if (isOutputStream(program, name) && cuts[name]?.integers === undefined) given[name] = outputCutOf(program, name, params, lengths, { blockRows: cuts[name]?.blockRows, workers: members });
+  }
+  for (const [name, cut] of Object.entries(cuts)) {
+    if (given[name] !== undefined) continue;
+    if (cut?.from === undefined) {
+      given[name] = cut;
+      continue;
+    }
+    const { step, stream } = cut.from;
+    const writer = Number.isSafeInteger(step) && step >= 0 && step < at ? before[step] : undefined;
+    if (writer === undefined || !Object.hasOwn(writer.outputStreams, stream)) throw new TypeError(`Step ${at}: stream '${name}' reads output stream '${String(stream)}' of step ${String(step)}, which no earlier step writes.`);
+    if (isOutputStream(program, name)) throw new TypeError(`Step ${at}: stream '${name}' is an output stream: it is written, and reads nothing of step ${step}.`);
+    from[name] = { step, stream };
+    given[name] = writer.streams[stream];
+  }
+  const streams = checkedStreams(program, given);
+  /** @type {Record<string, {step: number, stream: string}>} */
+  const streamLinks = {};
+  /** @type {Record<string, boolean>} */
+  const outputStreams = {};
+  const streamSlots = Object.freeze(Object.fromEntries(Object.keys(streams).map(name => {
+    const link = from[name];
+    const writerHolds = link !== undefined && before[link.step].outputStreams[link.stream];
+    if (writerHolds && cuts[name]?.slots !== undefined) throw new TypeError(`Step ${at}: stream '${name}' reads output stream '${link.stream}' of step ${link.step} in place, in that step's slots: it says no slots of its own.`);
+    if (writerHolds) streamLinks[name] = link;
+    const count = writerHolds ? before[link.step].streamSlots[link.stream] : cuts[name]?.slots ?? Math.max(1, Math.min(STREAM_SLOTS, streams[name].integers.blocks));
+    if (!Number.isSafeInteger(count) || count < 1) throw new RangeError(`Step ${at}: stream '${name}' holds one block or more at once, not ${String(count)}.`);
+    if (isOutputStream(program, name)) {
+      outputStreams[name] = isResident(streams[name], count);
+      // Spilled, the first member hands a block on while the next is written: they are in two slots.
+      if (!outputStreams[name] && count < 2 && streams[name].integers.blocks > count) throw new RangeError(`Step ${at}: output stream '${name}' is spilled in one slot; it is handed on block after block from two slots or more, one handed on while the next is written.`);
+    }
+    return [name, count];
+  })));
+  return { streams, streamSlots, outputStreams: Object.freeze(outputStreams), streamLinks: Object.freeze(streamLinks), streamsFrom: Object.freeze(from) };
+}
+
+/**
  * The plan of a chain on `workers` workers at most.
  *
  * @param {ReadonlyArray<StepRequest>} steps
@@ -188,7 +297,7 @@ export function planChain(steps, { transport, workers }) {
   if (!Number.isSafeInteger(workers) || workers < 1) throw new RangeError('A chain runs on one worker or more.');
   if (!Array.isArray(steps) || steps.length === 0) throw new TypeError('A chain has at least one step.');
   const shared = transport === 'shared';
-  /** @type {Array<Omit<StepPlan, 'layout'|'streamBytes'|'scratchBytes'|'meshBytes'|'callBytes'|'feedBytes'>>} */
+  /** @type {Array<Omit<StepPlan, 'layout'|'streamBytes'|'scratchBytes'|'meshBytes'|'callBytes'|'feedBytes'|'spillBytes'>>} */
   const plans = [];
   steps.forEach(({ program, params, inputLengths = {}, links = {}, streams: cuts = {} }, at) => {
     const lengths = { ...inputLengths };
@@ -197,26 +306,39 @@ export function planChain(steps, { transport, workers }) {
       if (source === undefined) throw new TypeError(`Step ${at}: input '${input}' is linked to '${String(link?.output)}' of step ${String(link?.step)}, which no earlier step makes.`);
       lengths[input] = source.length;
     }
-    const streams = checkedStreams(program, cuts);
-    const streamSlots = Object.freeze(Object.fromEntries(Object.keys(streams).map(name => {
-      const count = cuts[name].slots ?? Math.max(1, Math.min(STREAM_SLOTS, streams[name].integers.blocks));
-      if (!Number.isSafeInteger(count) || count < 1) throw new RangeError(`Step ${at}: stream '${name}' holds one block or more at once, not ${String(count)}.`);
-      return [name, count];
-    })));
-    const S = shapeOf(program, params, lengths, streams, streamSlots);
+    // A step's members follow from its shape, and an output stream cut by default is cut for its members: the shape is
+    // made for the chain's workers first, and once more for the members where they are fewer.
+    const resolve = gang => {
+      const cut = streamsOfStep(program, params, lengths, cuts, at, plans, gang);
+      const S = shapeOf(program, params, lengths, cut.streams, cut.streamSlots);
+      let members = Math.max(1, Math.min(workers, Math.floor(program.workers?.(transport, workers, S) ?? workers)));
+      // Handed over, a held output stream is in the arenas of the members that wrote it: a step reads it in place on no more.
+      if (!shared) for (const link of Object.values(cut.streamLinks)) members = Math.min(members, plans[link.step].members);
+      return { ...cut, S, members };
+    };
+    const first = resolve(workers);
+    const { streams, streamSlots, outputStreams, streamLinks, streamsFrom, S, members } = first.members === workers ? first : resolve(first.members);
     const specs = buffersOf(program, S);
-    const members = Math.max(1, Math.min(workers, Math.floor(program.workers?.(transport, workers, S) ?? workers)));
-    plans.push({ program, params, S, specs, links: Object.freeze({ ...links }), members, scratchSlots: scratchSlotsOf(program, S, specs, shared ? members : 1), streams, streamSlots, streamsInArena: shared });
+    outputStreamsOf(program, specs, streams);
+    plans.push({
+      program, params, S, specs, links: Object.freeze({ ...links }), members, scratchSlots: scratchSlotsOf(program, S, specs, shared ? members : 1), streams, streamSlots,
+      streamsInArena: shared, outputStreams, streamLinks, streamsFrom,
+    });
   });
   const layout = chainLayout(plans);
   /** Handed over, each step's streams' shares, by stream. */
-  const shares = plans.map(plan => (shared ? {} : Object.fromEntries(Object.keys(plan.streams).map(name => [name, streamSharesOf(plan.program, plan.S, plan.streams, name, plan.members)]))));
-  const streamBytes = plans.map((plan, at) => Object.freeze(Object.fromEntries(Object.keys(plan.streams).map(name => [name, shared
-    ? layout.steps[at].streams[name].bytes
+  // Handed over, each member holds its share of a stream it is filled; an output stream, and one read in place, lie in
+  // every member's arena (counted with the arenas).
+  const filledOf = (plan, at) => Object.keys(plan.streams).filter(name => layout.steps[at].streams[name].source === 'filled');
+  const shares = plans.map((plan, at) => (shared ? {} : Object.fromEntries(filledOf(plan, at).map(name => [name, streamSharesOf(plan.program, plan.S, plan.streams, name, plan.members)]))));
+  const streamBytes = plans.map((plan, at) => Object.freeze(Object.fromEntries(Object.keys(plan.streams).map(name => [name, shared || layout.steps[at].streams[name].source !== 'filled'
+    ? layout.steps[at].streams[name].bytes * (shared ? 1 : plan.members)
     : shareHeldBytes(
       shares[at][name], plan.specs, name, Math.min(plan.streamSlots[name], plan.streams[name].integers.blocks),
       isResident(plan.streams[name], plan.streamSlots[name]),
     )]))));
+  /** What a step holds of its streams beside its arenas: handed over, its members' shares of the streams it is filled. */
+  const beside = plans.map((plan, at) => (shared ? 0 : filledOf(plan, at).reduce((sum, name) => sum + streamBytes[at][name], 0)));
   // Beside the arenas, what each step holds while it runs and gives back when it ends: handed over, its streams' shares
   // (each member's own, outside the arena) and the pieces its calls send; and a JavaScript program's scratch, which each
   // member that runs a unit using it makes itself.
@@ -224,13 +346,14 @@ export function planChain(steps, { transport, workers }) {
   const meshBytes = plans.map(plan => (shared ? 0 : meshBytesOf(plan)));
   const callBytes = plans.map((plan, at) => callBytesOf(plan, shared, Object.values(shares[at])));
   const feedBytes = plans.map(plan => feedBytesOf(plan, shared));
-  const ownBytes = plans.map((plan, at) => (shared ? 0 : Object.values(streamBytes[at]).reduce((sum, held) => sum + held, 0)) + scratchBytes[at] + meshBytes[at] + callBytes[at] + feedBytes[at]);
+  const spillBytes = plans.map(spillBytesOf);
+  const ownBytes = plans.map((plan, at) => beside[at] + scratchBytes[at] + meshBytes[at] + callBytes[at] + feedBytes[at] + spillBytes[at]);
   const members = Math.max(...plans.map(plan => plan.members));
   const memory = plans.some(plan => plan.program.wasm);
   // The kernels' arena is a WebAssembly memory, which holds whole pages; a JavaScript program's is a buffer of its bytes.
   const arenaHeld = memory ? Math.ceil(layout.bytes / ARENA_PAGE_BYTES) * ARENA_PAGE_BYTES : layout.bytes;
   return {
-    steps: plans.map((plan, at) => ({ ...plan, streamBytes: streamBytes[at], scratchBytes: scratchBytes[at], meshBytes: meshBytes[at], callBytes: callBytes[at], feedBytes: feedBytes[at], layout: layout.steps[at] })),
+    steps: plans.map((plan, at) => ({ ...plan, streamBytes: streamBytes[at], scratchBytes: scratchBytes[at], meshBytes: meshBytes[at], callBytes: callBytes[at], feedBytes: feedBytes[at], spillBytes: spillBytes[at], layout: layout.steps[at] })),
     members,
     arenaBytes: layout.bytes,
     heldBytes: (shared ? arenaHeld : arenaHeld * members) + Math.max(...ownBytes),
@@ -238,4 +361,23 @@ export function planChain(steps, { transport, workers }) {
     memory,
     wide: memory && layout.bytes > MEMORY32_BYTES,
   };
+}
+
+/**
+ * The outputs of the steps before step `at` that the arena still holds as
+ * their steps left them when step `at` starts (`layout.js` `heldUntil`),
+ * each as `<step>:<output>`: what the step's first member keeps handing out
+ * (`member.js`); every other output of an earlier step is handed out no
+ * longer once it starts.
+ *
+ * @param {ReadonlyArray<{layout: Readonly<import('./layout.js').Layout>}>} steps - `planChain`'s steps
+ * @param {number} at
+ * @returns {string[]}
+ */
+export function heldOutputsAt(steps, at) {
+  const held = [];
+  for (let step = 0; step < at; step++) {
+    for (const [output, until] of Object.entries(steps[step].layout.heldUntil)) if (until >= at) held.push(`${step}:${output}`);
+  }
+  return held;
 }

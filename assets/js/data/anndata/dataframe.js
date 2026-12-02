@@ -25,6 +25,7 @@ import {
   requireCategoricalOrdered,
   requireEncoding,
   requirePrimitiveKind,
+  textArrayOf,
   validateArrayEncoding,
   validateDataFrame,
   validateOneDimensional,
@@ -173,6 +174,27 @@ export async function readNullableValues(item, key, declared, format, expectedLe
   const values = new Array(valuesLength);
   for (let i = 0; i < valuesLength; i++) values[i] = mask[i] ? null : String(rawValues[i]);
   return { dtype: 'string', values };
+}
+
+/**
+ * A one-dimensional text element (`elements.js` `textArrayOf`), whole: null
+ * where it holds no value. `through` presents each of its arrays as the one
+ * that is read (some of its rows: `views/cell-subset.js` `gatheredArray`).
+ *
+ * @param {Object} node - Loaded; text as `textArrayOf` finds it
+ * @param {string} label
+ * @param {Object} [options] - Read options
+ * @param {(array: Object) => Object} [through]
+ * @returns {Promise<Array<string|null>>}
+ */
+export async function readText(node, label, options = {}, through = array => array) {
+  const values = through(textArrayOf(node));
+  const length = values.shape[0];
+  const [text, missing] = await Promise.all([
+    readStored(values, 0, length, label, options),
+    isGroup(node) ? readBooleanMask(through(child(node, 'mask')), length, `Nullable mask for '${label}'`, options) : null,
+  ]);
+  return Array.from(text, (value, i) => (value === null || value === undefined || missing?.[i] === 1 ? null : String(value)));
 }
 
 /** Names that may not be missing: an index. */

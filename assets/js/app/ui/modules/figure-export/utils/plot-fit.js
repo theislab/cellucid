@@ -169,6 +169,30 @@ export function projectIntoSource(mvp, source, x, y, z, out) {
 }
 
 /**
+ * Project a model-space point onto a source's viewport plane, wherever it
+ * falls: in front of the camera, it is placed (`out[0]`, `out[1]`: viewport
+ * pixels from the source's top-left corner, outside the source or not), and
+ * behind it, it is not. What a layer drawn as shapes from one point to
+ * another uses (an arrow, an edge between two nodes): a shape that leaves the
+ * source is cut by the plot's clip, as the screen cuts it at the pane's edge.
+ *
+ * @param {ArrayLike<number>} mvp - column-major
+ * @param {Readonly<FigureSource>} source
+ * @param {number} x
+ * @param {number} y
+ * @param {number} z
+ * @param {Float64Array|number[]} out
+ * @returns {boolean} whether the point is in front of the camera
+ */
+export function projectOntoSource(mvp, source, x, y, z, out) {
+  const clipW = mvp[3] * x + mvp[7] * y + mvp[11] * z + mvp[15];
+  if (!(clipW > 0) || clipW === Infinity) return false;
+  out[0] = ((mvp[0] * x + mvp[4] * y + mvp[8] * z + mvp[12]) / clipW * 0.5 + 0.5) * source.viewportWidth - source.x;
+  out[1] = (0.5 - (mvp[1] * x + mvp[5] * y + mvp[9] * z + mvp[13]) / clipW * 0.5) * source.viewportHeight - source.y;
+  return true;
+}
+
+/**
  * The source as a normalized viewport rectangle (top-left origin): what the
  * point rasterizer maps onto its whole output (`viewRect01`).
  *

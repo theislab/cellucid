@@ -22,6 +22,12 @@ The cases:
     Degree 0 (a local weighted mean) on a curve with noise: span 0.2.
 ``small``
     Forty points, span 0.3 (twelve a window), degree 2.
+``weighted``
+    A gene's trend as Gene trends fits it: a hundred bin centres, each bin's
+    mean expression weighted by its cells (a prior weight; runs of empty bins
+    weigh 0 and still count among the neighbours), span 0.3, degree 1.
+``weighted-ties``
+    Prior weights on x drawn from a few levels, some 0: span 0.4, degree 2.
 
 Runs in the reference environment (``.environments/compute-references``,
 built from ``scripts/compute-references.lock``), offline; nothing at test time
@@ -49,24 +55,22 @@ COUNTS = ROOT / "tests" / "fixtures" / "compute" / "synthetic-counts.h5"
 SEED = 20261117
 
 
-def fitted(x: np.ndarray, y: np.ndarray, span: float, degree: int) -> np.ndarray:
-    model = loess(x, y, span=span, degree=degree, surface="direct", family="gaussian")
+def fitted(x: np.ndarray, y: np.ndarray, span: float, degree: int, weights: np.ndarray | None = None) -> np.ndarray:
+    model = loess(x, y, weights=weights, span=span, degree=degree, surface="direct", family="gaussian")
     model.fit()
     return np.asarray(model.outputs.fitted_values, dtype=np.float64)
 
 
-def case(name: str, x: np.ndarray, y: np.ndarray, span: float, degree: int) -> dict:
+def case(name: str, x: np.ndarray, y: np.ndarray, span: float, degree: int, weights: np.ndarray | None = None) -> dict:
     order = np.argsort(x, kind="stable")
     x = np.ascontiguousarray(x[order], dtype=np.float64)
     y = np.ascontiguousarray(y[order], dtype=np.float64)
-    return {
-        "name": name,
-        "span": span,
-        "degree": degree,
-        "x": x.tolist(),
-        "y": y.tolist(),
-        "fitted": fitted(x, y, span, degree).tolist(),
-    }
+    out = {"name": name, "span": span, "degree": degree, "x": x.tolist(), "y": y.tolist()}
+    if weights is not None:
+        weights = np.ascontiguousarray(weights[order], dtype=np.float64)
+        out["weights"] = weights.tolist()
+    out["fitted"] = fitted(x, y, span, degree, weights).tolist()
+    return out
 
 
 def seurat_v3_points() -> tuple[np.ndarray, np.ndarray]:
@@ -98,6 +102,19 @@ def build() -> dict:
     x = rng.uniform(-1.0, 1.0, size=40)
     y = np.exp(x) + rng.normal(0.0, 0.05, size=x.size)
     cases.append(case("small", x, y, 0.3, 2))
+
+    x = (np.arange(100) + 0.5) / 100
+    weights = rng.poisson(12.0, size=x.size).astype(np.float64)
+    weights[[3, 40, 41, 42, 77]] = 0.0
+    y = np.where(weights > 0, 0.2 + np.exp(-((x - 0.45) / 0.12) ** 2) + rng.normal(0.0, 0.3, size=x.size) / np.sqrt(np.maximum(weights, 1)), 0.0)
+    cases.append(case("weighted", x, y, 0.3, 1, weights))
+
+    levels = np.sort(rng.uniform(0.0, 4.0, size=60))
+    x = levels[rng.integers(0, levels.size, size=300)]
+    weights = rng.uniform(0.0, 2.0, size=x.size)
+    weights[rng.random(x.size) < 0.2] = 0.0
+    y = np.cos(x) + rng.normal(0.0, 0.2, size=x.size)
+    cases.append(case("weighted-ties", x, y, 0.4, 2, weights))
 
     return {
         "about": "scikit-misc loess(surface='direct', family='gaussian') fitted values; "

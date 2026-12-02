@@ -43,22 +43,22 @@ function headlessViewer() {
 
 /** A clustering of `n` cells under `key`: cell `i` in category `i % categories.length`, shifted by `shift`. */
 export const clustering = (n, key = 'leiden', { shift = 0, categories = ['a', 'b', 'c', 'd'] } = {}) => ({
-  slot: 'obs', key, role: 'final', structure: 'labeling',
+  slot: 'obs', key, role: 'final', structure: 'obs.labels',
   column: { kind: 'categorical', codes: Int32Array.from({ length: n }, (_, i) => (i + shift) % categories.length), categories: [...categories], ordered: false },
 });
 /** A score of `n` cells under `key`. */
 export const score = (n, key = 'pseudotime', scale = 1) => ({
-  slot: 'obs', key, role: 'final', structure: 'score',
+  slot: 'obs', key, role: 'final', structure: 'obs.numbers',
   column: { kind: 'numbers', values: Float32Array.from({ length: n }, (_, i) => Math.fround((i / n) * scale)) },
 });
 /** A 2-D embedding of `n` cells under `key`. */
 export const embedding = (n, key, scale = 1) => ({
-  slot: 'obsm', key, role: 'final', structure: 'embedding',
+  slot: 'obsm', key, role: 'final', structure: 'obsm.embedding',
   array: { values: Float32Array.from({ length: n * 2 }, (_, i) => Math.fround(Math.sin(i) * scale)), shape: [n, 2] },
 });
 /** A latent space of `n` cells under `key`, computed on the way to something else. */
 export const latent = (n, key, width = 5) => ({
-  slot: 'obsm', key, role: 'intermediate', structure: 'latent',
+  slot: 'obsm', key, role: 'intermediate', structure: 'obsm.latent',
   array: { values: Float32Array.from({ length: n * width }, (_, i) => Math.fround(Math.cos(i))), shape: [n, width] },
 });
 /** A ring of neighbors among `n` cells under `key`. */
@@ -66,7 +66,7 @@ export const graph = (n, key) => {
   const indices = new Int32Array(n * 2);
   for (let row = 0; row < n; row++) indices.set([(row + n - 1) % n, (row + 1) % n].sort((a, b) => a - b), row * 2);
   return {
-    slot: 'obsp', key, role: 'intermediate', structure: 'graph',
+    slot: 'obsp', key, role: 'intermediate', structure: 'obsp.connectivities',
     sparse: { format: 'csr', shape: [n, n], indptr: Int32Array.from({ length: n + 1 }, (_, row) => row * 2), indices, data: new Float32Array(n * 2).fill(1) },
   };
 };

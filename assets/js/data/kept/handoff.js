@@ -68,7 +68,10 @@ export async function readSource(source, onPiece, { signal = null, row = 1 } = {
  *   (fewer than the handoff's `length` where that was an upper bound);
  *   resolves once the other side has it;
  * - `close()`: stop without ending (a failure): the other side is told
- *   nothing more.
+ *   nothing more. Whoever reads it hears the failure through the call that
+ *   asked for the fill, which stops its read (a run's fill stops its run:
+ *   `app/worker-pool/kernel-run.js`), so it is not told twice by two
+ *   threads in an order neither keeps.
  *
  * Each piece is posted once the receiver has credit for it, in a buffer of
  * its own that is transferred: a copy of `values` (and of `rows`), or with

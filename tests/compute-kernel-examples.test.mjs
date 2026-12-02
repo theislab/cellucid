@@ -13,7 +13,7 @@
  *
  * The programs' own examples are compared the same way, cut by cut, in
  * `numerics-programs.test.mjs`; the same examples run in each browser
- * engine in `browser/compute-determinism.spec.mjs`, whose records
+ * engine in `browser/compute-determinism-*.spec.mjs`, whose records
  * `scripts/compare-determinism.mjs` holds to one result.
  */
 import assert from 'node:assert/strict';
@@ -119,12 +119,37 @@ test('the engines\' records of the kernel examples and the analyses are held to 
   assert.equal(differences.length, 2);
   assert.ok(differences[0].includes('methods') && differences[0].includes('pca: first') && differences[0].includes('firefox'), differences[0]);
   assert.ok(differences[1].includes('analyses') && differences[1].includes('analysis: markers') && differences[1].includes('not in firefox'), differences[1]);
-  // An engine's record is its section files, read together.
-  const files = { [determinismFileName('webkit', 'runs')]: chromium.runs, [determinismFileName('webkit', 'methods')]: chromium.methods, [determinismFileName('chromium', 'runs')]: chromium.runs };
-  assert.deepEqual(recordsOf(Object.keys(files), file => JSON.stringify(files[file])), [
-    { name: 'webkit', runs: chromium.runs, methods: chromium.methods },
-    { name: 'chromium', runs: chromium.runs },
+  // An engine's record is its files, read together: a section whole, or a part of it a file (a program or a method
+  // in one configuration), the parts of a section one after the other and named.
+  const twoPrograms = [run('a', 'one', 'x'), run('b', 'one', 'y')];
+  const files = {
+    [determinismFileName('webkit', 'runs', 'a@shared')]: twoPrograms.slice(0, 1),
+    [determinismFileName('webkit', 'runs', 'a@handed')]: twoPrograms.slice(0, 1),
+    [determinismFileName('webkit', 'runs', 'b@shared')]: twoPrograms.slice(1),
+    [determinismFileName('webkit', 'methods', 'pca@shared')]: chromium.methods,
+    [determinismFileName('mac.chromium', 'runs', 'a@shared')]: twoPrograms.slice(0, 1),
+    [determinismFileName('mac.chromium', 'runs', 'a@handed')]: twoPrograms.slice(0, 1),
+    [determinismFileName('mac.chromium', 'runs', 'b@shared')]: twoPrograms.slice(1),
+    [determinismFileName('mac.chromium', 'methods', 'pca@shared')]: chromium.methods,
+  };
+  const read = held => file => JSON.stringify(held[file]);
+  const records = recordsOf(Object.keys(files), read(files));
+  const parts = { runs: ['a@shared', 'a@handed', 'b@shared'], methods: ['pca@shared'] };
+  assert.deepEqual(records, [
+    { name: 'webkit', parts, runs: [twoPrograms[0], ...twoPrograms], methods: chromium.methods },
+    { name: 'mac.chromium', parts, runs: [twoPrograms[0], ...twoPrograms], methods: chromium.methods },
   ]);
+  assert.deepEqual(determinismDifferences(records), []);
+  // A run is held to one result in every part of a record that holds it (a program in each configuration), and
+  // every record holds the same parts: a configuration that gave other bytes, or ran in one engine only, is named.
+  const other = { ...files, [determinismFileName('webkit', 'runs', 'a@handed')]: [run('a', 'one', 'z')] };
+  assert.deepEqual(determinismDifferences(recordsOf(Object.keys(other), read(other))), [
+    "a: one: output 'out' is x in one part of webkit and z in another",
+  ]);
+  const fewer = Object.fromEntries(Object.entries(files).filter(([file]) => file !== determinismFileName('mac.chromium', 'runs', 'a@handed')));
+  assert.deepEqual(determinismDifferences(recordsOf(Object.keys(fewer), read(fewer))), ["runs part 'a@handed': in webkit, not in mac.chromium"]);
   assert.throws(() => recordsOf(['chromium.json'], () => '[]'), /no record's section/);
+  assert.throws(() => recordsOf(['chromium.runs.a.b.json'], () => '[]'), /no record's section/);
   assert.throws(() => determinismFileName('chromium', 'other'), /sections are runs, methods, analyses/);
+  assert.throws(() => determinismFileName('chromium', 'runs', 'a.b'), /no dot or slash/);
 });

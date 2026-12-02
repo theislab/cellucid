@@ -182,7 +182,7 @@ export const FIELD = Object.freeze({
   description: 'A field by name: source "obs" for a column of the cells, "var" for a gene; key is the name as shown.',
   properties: {
     source: { type: 'string', enum: [...FIELD_SOURCES], description: '"obs" for a column of the cells, "var" for a gene.' },
-    key: { type: 'string', minLength: 1, description: 'The field or gene name as the app shows it.' },
+    key: { type: 'string', minLength: 1, description: 'The field or gene name as the app shows it; a column of an obsm element is X_pca[0] (from 0) or <table>[<column>].' },
   },
   examples: [{ source: 'obs', key: 'cell_type' }],
 });

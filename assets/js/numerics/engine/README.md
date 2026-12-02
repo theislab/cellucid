@@ -22,10 +22,11 @@ and so where each scratch buffer is made and what the gang holds of it
 (`scratchHeldBytes`); a member makes its scratch there and nowhere else
 (`ScratchHeld`).
 `chain.js` plans a chain (each step's shape, workers and layout, and the
-bytes the chain holds at its peak): the plan a price is made of and a run
-follows. `handoff.js` is how an array reaches a run or leaves it without the
+bytes the chain holds at its peak; where each output stream goes: held or
+spilled): the plan a price is made of and a run follows. `handoff.js` is how an array reaches a run or leaves it without the
 page holding it, and how a stream's blocks reach its slots
-(`openStreamWriter`, `fillStream`).
+(`openStreamWriter`, `fillStream`; `rowsSource`, the blocks of a matrix of
+rows an output stream wrote).
 
 **The arena is the gang's.** On both transports a run's arena is made by a
 member of the gang and held by the gang's members alone (on shared memory
@@ -104,7 +105,7 @@ buffers or plan are first used), naming the program and the part.
 | `role: 'state'` | Made by the run, zero at its start, read and written by units |
 | `role: 'output'` | What the run hands back. **No unit reads an output** (on handed-over buffers only one worker holds it). Its declared `length` is its capacity; `lengths` in the plan's result says how much was made |
 | `role: 'scratch'` | One a worker, for a unit's temporary values, made where a unit of a phase that names it runs (`scratch`). It holds nothing between units: do not carry a value in it from one unit or call to the next. Some phase names each one |
-| `row: n` | Optional, on an input or an output: the elements of one of its rows (its length is a multiple). Where no memory is shared the array crosses threads in pieces of whole rows, and an input's rows may arrive in any order |
+| `row: n` | Optional, on an input or an output: the elements of one of its rows (its length is a multiple). Where no memory is shared the array crosses threads in pieces of whole rows, and an input's rows may arrive in any order. An input of several values a cell declares it: the reader names the rows of its pieces by it, and refuses a target whose row is not the element's width (`compute-reads.js` `fillObsmRows`) |
 | `over: 'other'` | The buffer lies over another one's bytes (it may be of another type; it must not be larger). Use it for a buffer that is only needed once the other is dead. An output may lie over the state buffer that already holds its bytes: no unit then writes the output at all (which state buffer that is must follow from `S`) |
 | `units(S)` | The unit count of a phase is the same for every call of it and depends on the data only, never on the workers. A call that needs fewer leaves the rest of its units empty |
 | `writes(S, a, u, P, into)` | Element ranges `[from, to)` of state, output or consumed-input buffers, each told to `into` (`into.write(buffer, from, to)`), answering nothing (below, a unit makes nothing). Two units of one call never declare the same bytes. A phase whose units write elements of the outputs that are not a range (each element still written by one unit only) says `writes: 'scattered'` in place of the function: its calls run whole on the first worker, which holds the outputs |
@@ -294,6 +295,67 @@ thread that serves other work, and the first member, which nothing can tell
 that a piece came, goes back to its messages every `LEND_EVERY_MS` while the
 run goes on.
 
+### An output stream: written block after block, held or spilled
+
+A program may **write** a stream instead of reading one: a matrix of whole
+rows too large to be sure of a place in the arena (Palantir's waypoint ×
+cell distances), which a later step of the chain reads as a stream.
+
+```js
+streams: { D: { output: { rows: params => params.sources, row: (params, lengths) => lengths.indptr - 1, type: 'f32' } } },
+shape: (params, lengths, { D }) => ({ rows: D.rows, n: D.row, blocks: D.blocks, blockRows: D.blockRows, … }),
+buffers: S => ({
+  head:   { type: 'i32', length: 4,                  role: 'stream', stream: 'D' },
+  values: { type: 'f32', length: S.blockRows * S.n,  role: 'stream', stream: 'D' },   // one block's rows
+  …
+}),
+phases: {
+  rows: {
+    stream: 'D', units: S => S.blockRows,
+    writes: (S, a, u, P, into) => into.write('values', u * S.n, (u + 1) * S.n),   // its row of block a[0]
+    sends: (S, bytes) => bytes.values,
+    run(c, u, a) { … c.v.values[u * c.S.n + j] = …; },
+  },
+},
+*plan(S) { for (let b = 0; b < S.blocks; b++) yield ['rows', b]; … },
+```
+
+| Part | Rules |
+| --- | --- |
+| `output: { rows, row, type }` | The matrix the run writes: its rows and a row's elements, from the parameters and the inputs' lengths, and their type. It is cut in rows (`../program.js` `outputCutOf`: `blockRows` a block; unless the request says, what `OUTPUT_BLOCK_BYTES` holds, rounded down to a multiple of the workers that write it), and its integers `{ blocks, rows, row, blockRows }` are `shape`'s third argument. It has no traversals: each block is written once |
+| Its parts | A head and one part of `blockRows × row` elements of `type`: a block's rows. The engine writes each block's head (`rowsHead`: `[first row, end row, rows, 0]`) |
+| A phase with `stream: 'D'` | Writes block `a[0]`: its units declare the rows they write (`writes`, element ranges of the rows part, in the call's slot), and between them every element of the block's rows (a guarded run in one thread refuses a block they leave short). It reads nothing of the block, overwrites, owns and folds nothing, writes no scattered elements, and hands back integer counters only. `sends` counts the rows it writes |
+| The order | Blocks are written in order; naming a block says every block before it is whole. The plan writes every block (a plan that ends short is refused) |
+| A WebAssembly program | May write an output stream: its slots lie in the arena on both transports, so a kernel writes a block's rows where `c.at` points (`../programs/shortest-paths.js`). It reads no stream: handed over, a member holds its share of a block outside the memory its kernels point into |
+
+Where the stream goes is the plan's, never the program's, and no byte of a
+result depends on it:
+
+- **Held**: its slots hold every block. They lie in the arena on both
+  transports (handed over, what the units write goes round the gang as
+  state does, so every member's arena holds every block) and live until
+  the last step that reads the stream, which reads it **in place**
+  (`streams: { R: { from: { step, stream: 'D' } } }`: its slots are the
+  writer's, every block whole from the start).
+- **Spilled**: its slots hold `STREAM_SLOTS` blocks for the step only. What
+  the units write goes to the first member, which hands each block on over
+  the stream's port (`gang.js` `spills`) once the plan names a later block,
+  before its slot takes another (on shared memory while the other members
+  run that call's units). A later step that reads it is filled like any
+  stream, by whoever kept it (the reader worker, from the computed store's
+  scratch: `data/kept/computed-store.js` `spill`, `streamSpill`), traversal
+  after traversal, with the writer's cut (`handoff.js` `rowsSource`).
+
+`chain.js` plans an output stream spilled unless the request says its
+slots, or it has no more blocks than `STREAM_SLOTS` (held at no cost); the
+page's plan holds it where the chain then still fits the room
+(`app/worker-pool/kernel-run.js`), and a spilled one in one slot is
+refused. In one thread (`runInline`) and on a test's gang (`runOnGang`) the
+stream comes back among the outputs as one array of its rows, held or
+spilled, which is what the comparison holds equal under every cut and slot
+count. `toy-rows-out` and `toy-rows-in` (`tests/helpers/toy-programs.mjs`)
+are a writer and a reader to copy from.
+
 ### What a unit is handed
 
 `run(c, u, a)`: `u` is the unit, `a` the call's arguments, and `c` holds
@@ -403,7 +465,8 @@ const { outputs, summary } = runInline(PROGRAM, { params: { d: 8, k: 5 }, inputs
   `WebAssembly.Module`, or the JavaScript twin's factory, `buffer => exports`
   (the same export names and arguments as the C, pointers as byte offsets
   into `buffer`). The twin of the app's kernels is
-  `tests/helpers/neighbors-twin.mjs`, exporting `twin(buffer)`; their binary is
+  `tests/helpers/numerics-twin.mjs`, exporting `twin(buffer)` (one twin a C
+  file of `scripts/wasm-numerics/`, joined there); their binary is
   `assets/wasm/numerics.wasm`.
 - `wide: true`, with the kernels' 64-bit build (`assets/wasm/numerics64.wasm`)
   as `kernels`, lays the run out in a 64-bit memory: pointers are then
@@ -433,17 +496,17 @@ and `'scattered'`, a unit in steps (`toy-chunks`), kernels with scratch in the m
 a stream read in two traversals by rows or by genes with owned state folded
 through its units and gathered, and a plan that ends early (`toy-pass`).
 
-### Between the neighbour search and the fuzzy graph
+### Between the neighbour search and the neighbour weights
 
-The search's outputs are the fuzzy graph's inputs, under these names:
+The search's outputs are the neighbour weights' inputs, under these names:
 
 | Buffer | Type and length | Holds |
 | --- | --- | --- |
 | `knnIndices` | `i32`, n·k | Row i: the k nearest other cells of cell i, as positions in the scope (0 … n−1), nearest first; equal distances by the smaller position; `−1` where a cell has fewer than k. The cell itself is not in its row |
 | `knnDistances` | `f32`, n·k | The squared Euclidean distance of each entry, as the kernel summed it in float32 (four lanes, `((l0+l1)+l2)+l3`, then the tail); `Infinity` where the index is `−1` |
 
-`k` is the number of other cells (scanpy's `n_neighbors − 1`). The fuzzy
-graph takes each distance as `Math.fround(Math.sqrt(d))`.
+`k` is the number of other cells (scanpy's `n_neighbors − 1`). The neighbour
+weights take each distance as `Math.fround(Math.sqrt(d))`.
 
 Both neighbour programs give these outputs, and the same summary:
 `neighborProgramFor(cells)` (`../programs/neighbor-search.js`) says which
@@ -458,17 +521,18 @@ of a cell's true neighbours its row holds; `distanceRatioMean` and
 sum of a row's distances over the sum of its true neighbours' (1: the row is
 as near as the truth, whichever cells it holds).
 
-### The graph: what the fuzzy graph writes, what the layout and the clustering read
+### The graph: what the neighbour weights write, what the layout, the clustering and the locality order read
 
-`fuzzy-graph` (`../programs/fuzzy-graph.js`; parameter `nNeighbors`, which
-counts the cell itself as scanpy's `n_neighbors` does, so the lists are
-`nNeighbors − 1` wide) reads `knnIndices` and `knnDistances` and writes two
-sparse matrices in rows:
+`neighbor-weights` (`../programs/neighbor-weights.js`; parameters `nNeighbors`,
+which counts the cell itself as scanpy's `n_neighbors` does, so the lists are
+`nNeighbors − 1` wide, `kernel` (`umap`, `adaptive`, `distance`) and, for
+`adaptive`, `scaleNeighbor`) reads `knnIndices` and `knnDistances` and writes a
+sparse matrix in rows, and for `umap` a second:
 
 | Buffer | Type | Holds |
 | --- | --- | --- |
-| `indptr`, `indices`, `data` | `i32` n + 1, `i32`, `f32` | `obsp['connectivities']`: UMAP's fuzzy simplicial set. Row i is `indices[indptr[i] … indptr[i + 1])`, columns ascending; an entry and its mirror hold the same bits; no row holds itself; no weight is 0 |
-| `distancesIndptr`, `distancesIndices`, `distancesData` | the same | `obsp['distances']` as scanpy writes it: row i is cell i's list, nearest first (so its columns do not ascend), distances not squared, a neighbour at distance 0 as a stored zero |
+| `indptr`, `indices`, `data` | `i32` n + 1, `i32`, `f32` | `obsp['connectivities']` for `umap`: UMAP's fuzzy simplicial set (`adaptive`: Palantir's kernel, `W + Wᵀ`; `distance`: the distances, a distance of 0 an edge). Row i is `indices[indptr[i] … indptr[i + 1])`, columns ascending; an entry and its mirror hold the same bits; no row holds itself; no weight is 0 but a distance of 0 in `distance` |
+| `distancesIndptr`, `distancesIndices`, `distancesData` | the same | (`umap` only) `obsp['distances']` as scanpy writes it: row i is cell i's list, nearest first (so its columns do not ascend), distances not squared, a neighbour at distance 0 as a stored zero |
 
 `indices` and `data` are declared at the most entries the lists can make
 (two an entry of the lists); the run's `lengths` and its summary's `entries`
@@ -479,11 +543,17 @@ say how many were made, and `indptr[n]` holds the same number.
 this chain made it or a file stored it (the reader checks a stored one once
 and hands a diagonal over apart). They count its entries by `indptr[n]` and
 read nothing past it, so `indices` and `data` may be an earlier step's
-buffers at their declared length.
+buffers at their declared length. `graph-order` reads the pattern alone
+(`indptr`, `indices`: `graph-input.js` `patternBuffers`) and an optional
+`selfWeight`; `graph-eigen` reads the graph, an optional `selfWeight` and
+`graph-order`'s four outputs (`perm`, `inv`, `label`, `segStart`) linked as
+inputs, and reads `segStart` only up to its segments, so it may be linked at
+its declared length; `ordered-graph` reads the graph and `perm`, `inv`, and
+`shortest-paths` the graph it lays out.
 
 | Program | Parameters | Other inputs | Output | Summary |
 | --- | --- | --- | --- | --- |
-| `umap-layout` | `d` (the latent's dimensions), `dim` (2 or 3), `epochs`, `a`, `b` (`umapCurve(spread, minDist)`), `alpha` (the learning rate the epochs start at), `gamma`, `negatives`, `seed` | `latent` (`f32`, n·d), for the start | `positions` (`f32`, n·dim; NaN for a row of the latent that is not finite) | `vertices`, `placed`, `nonFinite`, `epochs`, `firings`, `weightMost` |
+| `umap-layout` | `dim` (2 or 3), `epochs`, `a`, `b` (`umapCurve(spread, minDist)`), `alpha` (the learning rate the epochs start at), `gamma`, `negatives`, `seed` | `start` (`f32`, n·dim: `latent-start`, `spectral-start` or `paga-start` makes it; each dimension stretched to [0, 10]) | `positions` (`f32`, n·dim; NaN for a row of the start that is not finite) | `vertices`, `placed`, `nonFinite`, `epochs`, `firings`, `weightMost` |
 | `leiden` | `resolutions` (one or more), `iterations`, `randomness`, `seed`, `subset` (whether the input of that name says which vertices are clustered) | `selfWeight` (`f32`, n, or none: the graph's diagonal), `subset` (`i32`: vertices, ascending) | `labels` (`i32`, one a vertex of the scope for each resolution in turn: 0, 1, … by falling size; −1 for a vertex with no edge inside the scope) | `vertices`, `iterations`, `resolutions`, `edgeless`, and for resolution i `clusters<i>`, `quality<i>` |
 
 A resolution's clusters are the same alone and in a ladder, and a subset's
@@ -579,14 +649,24 @@ the gang's first member, within the credit its receiver grants (a piece is
 made only once there is credit for it, so none waits made), and neither
 side closes its port before the receiver has answered the sender's end
 (`openSender`, `sendArray`, `receiveArray`, each stopped by a signal when
-the other side is gone). A piece is its receiver's while it is handled and
+the other side is gone; a sender stopped before the end says why, and its
+receiver fails at once with those words). A piece is its receiver's while it is handled and
 is then given back (`layout.js` `releasePiece`: its buffer detached, which frees it at
 once), as is a stream's piece by the last member it reaches: no idle thread
 keeps one for its collector. `type` is a name of `../program.js` `ELEMENTS`, which gives
-its typed array and its Zarr data type. A piece of an input may carry `rows`
-(the row each of its rows is), for a reader that meets the rows out of
-order. An output's handoff can be read until a later step that does not read
-that output starts, or the chain closes.
+its typed array and its Zarr data type. A piece may carry `rows` (the row
+each of its rows is), for a reader that meets the rows out of order (a
+priority-ordered file's): every receiver that assembles an array places a
+piece by one rule (`placePiece`), a run's first member and `readHandoff`
+alike. An output's handoff can be read until the arena no longer holds it as
+its step left it: through every step up to its last reader, the steps
+between included, and not past the step before one that overwrites it
+(`layout.js` `heldUntil`, `chain.js` `heldOutputsAt`), nor past the chain's
+close. A read after that fails at once, naming the output and what took its
+place: the first member says so of an output a step drops; of one whose
+workers are ended (the chain closed, a run stopped or failed, the pool gone)
+the page does, which ends them (`handoff.js` `holdSender`,
+`app/worker-pool/kernel-run.js`).
 
 The page's side (the worker pool's gang, the arena, prices, the memory
 count) is `app/worker-pool/kernel-run.js`.

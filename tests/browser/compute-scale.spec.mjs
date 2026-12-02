@@ -1,19 +1,22 @@
 /**
- * Compute's scale bar, through the product: the developing human immune
- * system (Suo, 561,947 cells) opened in the app from a host on this
- * machine, then neighbors and a UMAP from its stored 24-column latent space
- * in one run, and Leiden clusters of the graph that run made, then both
- * once more under another option, each priced from what the first runs
- * measured on the workers it runs on -- on a page that shares memory with
- * its workers and on one that hands buffers over. And Prepare from Suo's
- * matrix (5,103 genes, stored by genes): QC metrics, QC flags per sample,
- * gene selection by its default (the binomial deviance) and by seurat_v3,
- * PCA of 50 components on the deviance's genes, then neighbors on `X_pca`
- * at its 50 columns, whose recall is reported; no result holds a cells ×
- * genes array (PCA's stored bytes are its scores, its loadings and its
- * record); and PCA's memory is given back when it ends, so neighbors,
- * planned the moment PCA has ended, are planned in the memory the browser
- * holds.
+ * Compute's scale bar, through the product: the developing human immune system
+ * (Suo, 561,947 cells) opened in the app from a host on this machine, then
+ * neighbors and a UMAP from its stored 24-column latent space in one run, and
+ * Leiden clusters of the graph that run made, then both once more under
+ * another option, each priced from what the first runs measured on the workers
+ * it runs on -- on a page that shares memory with its workers and on one that
+ * hands buffers over. And Prepare from Suo's matrix (5,103 genes, stored by
+ * genes): QC metrics, QC flags per sample, gene selection by its default (the
+ * binomial deviance) and by seurat_v3, PCA of 50 components on the deviance's
+ * genes, then neighbors on `X_pca` at its 50 columns, whose recall is
+ * reported; no result holds a cells × genes array (PCA's stored bytes are its
+ * scores, its loadings and its record); and PCA's memory is given back when it
+ * ends, so neighbors, planned the moment PCA has ended, are planned in the
+ * memory the browser holds. And the trajectory on the graph the first run
+ * made: a diffusion map, diffusion pseudotime from the earliest HSC_MPP cell,
+ * PAGA of the Leiden clusters, what a UMAP's spectral start adds to its
+ * default start (one epoch from each), the Palantir-style pseudotime with its
+ * own diffusion maps made first, and gene trends along it.
  *
  * Only an engine can show this: the time of each step on its workers, the
  * longest frame of the page while they run, what the workers hold of the
@@ -82,21 +85,23 @@ const GIB = 2 ** 30;
 const execFileAsync = promisify(execFile);
 
 /**
- * The budgets of this machine, in seconds: what a step may take in each
- * engine on each transport, and the chain of the three; and Prepare's steps
- * and its chain (QC metrics through PCA). A budget is 1.6 times what a
- * person waits for the step on this machine, from Run to its result landed
- * (storing included), the median of runs alone, rounded up (developer doc 40
- * has the table); null where no run in that engine has measured it yet,
- * which fails and says so. Firefox's and WebKit's are timed through the
- * driver, which costs those engines more with every request a page has made
- * (Playwright's Firefox keeps every response's body, WebKit's inspector a
- * record of every request): their budgets of a step that reads the matrix
- * again on every traversal (PCA on handed-over buffers, where the page
- * plans from the memory those engines do not report) hold that cost too,
- * and developer doc 40 says how much of each it is. And on each transport
- * the most the memory model may count for one step's computations
- * (`countedBytes`).
+ * The budgets of this machine, in seconds: what a step may take in each engine
+ * on each transport, and the chain of the three; and Prepare's steps and its
+ * chain (QC metrics through PCA); and the trajectory's steps, its chain
+ * (neighbors, UMAP, Leiden, the diffusion map, DPT and PAGA), what the
+ * spectral start adds to a UMAP, Palantir from its kept maps and with its maps
+ * made first, and gene trends. A budget is 1.6 times what a person waits for
+ * the step on this machine, from Run to its result landed (storing included),
+ * the median of runs alone, rounded up (developer doc 40 has the table); null
+ * where no run in that engine has measured it yet, which fails and says so.
+ * Firefox's and WebKit's are timed through the driver, which costs those
+ * engines more with every request a page has made (Playwright's Firefox keeps
+ * every response's body, WebKit's inspector a record of every request): their
+ * budgets of a step that reads the matrix again on every traversal (PCA on
+ * handed-over buffers, where the page plans from the memory those engines do
+ * not report) hold that cost too, and developer doc 40 says how much of each
+ * it is. And on each transport the most the memory model may count for one
+ * step's computations (`countedBytes`).
  */
 const BUDGETS = {
   shared: {
@@ -110,6 +115,14 @@ const BUDGETS = {
     hvgV3: { chromium: 5, firefox: 9, webkit: 9 },
     pca: { chromium: 47, firefox: 59, webkit: 45 },
     prepareChain: { chromium: 65, firefox: 90, webkit: 80 },
+    diffmap: { chromium: 21, firefox: 22, webkit: 16 },
+    dpt: { chromium: 2, firefox: 2, webkit: 2 },
+    paga: { chromium: 1, firefox: 2, webkit: 1 },
+    trajectoryChain: { chromium: 123, firefox: 97, webkit: 79 },
+    spectralStart: { chromium: 11, firefox: 11, webkit: 10 },
+    palantir: { chromium: 29, firefox: 27, webkit: 26 },
+    palantirWithMaps: { chromium: 64, firefox: 58, webkit: 49 },
+    geneTrends: { chromium: 6, firefox: 8, webkit: 9 },
     countedBytes: 3 * GIB,
   },
   handed: {
@@ -427,6 +440,98 @@ for (const transport of ['shared', 'handed']) {
     }
   });
 }
+
+/** The trajectory's root: the earliest of Suo's haematopoietic stem and multipotent progenitor cells, found by each method. */
+const ROOT = Object.freeze({ field: 'cell_type', category: 'HSC_MPP', cell: null });
+
+// On shared memory, where the distances of Palantir's waypoints are held. Handed over, every worker would hold them, so
+// the run keeps their 2.5 GB aside in a file of the browser's storage: the test's Chromium window keeps its files in
+// memory, at most 2 GB of one (an ordinary window writes them to the disk).
+test('Suo, shared: the trajectory on the graph the first run made (a diffusion map, DPT, PAGA, the spectral start, Palantir with its maps, gene trends) within this machine\'s budgets', { tag: BROWSER_ALONE_TAG }, async ({ page, context, browserName }, testInfo) => {
+  test.setTimeout(15 * 60_000);
+  const transport = 'shared';
+  const server = await serveDatasets({ held: ['suo.zarr'] });
+  const stopMemory = [];
+  let threads = null;
+  try {
+    await openSuo(page, context, server, transport);
+    threads = await watchThreads(page, browserName);
+    const before = loadNow();
+    const idleBytes = await browserBytes(browserName);
+    const peakOf = peakMeasure(browserName, stopMemory, server, threads);
+    await act(page, 'mapping.set', { knn: null });
+    const umap = await peakOf(() => runMeasured(page, 'compute.umap', {}));
+    const leiden = await peakOf(() => runMeasured(page, 'compute.leiden', {}));
+    const clusters = leiden.outcome.arrays.find(array => array.slot === 'obs').key;
+    const diffmap = await peakOf(() => runMeasured(page, 'compute.diffmap', {}));
+    const dpt = await peakOf(() => runMeasured(page, 'compute.dpt', { root: ROOT }));
+    const paga = await peakOf(() => runMeasured(page, 'compute.paga', { groups: clusters }));
+    // What the spectral start adds to a UMAP: one epoch from the default start, then one from the spectral start.
+    const pcaEpoch = await peakOf(() => runMeasured(page, 'compute.umap', { maxiter: 1 }));
+    const spectralEpoch = await peakOf(() => runMeasured(page, 'compute.umap', { maxiter: 1, init_pos: 'spectral' }));
+    // Its own diffusion maps first (`palantir-diffmap`), then the pseudotime, its fates found; gene trends along it, a lineage a fate.
+    const palantir = await peakOf(() => runMeasured(page, 'compute.palantir', { root: ROOT }));
+    const trends = await peakOf(() => runMeasured(page, 'compute.gene-trends', { use_mask: false }));
+    const record = {
+      kind: 'trajectory', engine: browserName, version: testInfo.project.use.channel ?? null, transport, cells: CELLS,
+      build: await page.evaluate(() => document.querySelector('meta[name="cellucid-web-build-id"]')?.content ?? null),
+      load: { before, after: loadNow() }, idleBytes,
+      runs: { umap, leiden, diffmap, dpt, paga, pcaEpoch, spectralEpoch, palantir, trends },
+      digests: await digests(page),
+      kernelNs: await page.evaluate(key => JSON.parse(localStorage.getItem(key) ?? 'null')?.rates ?? null, KERNEL_NS_STORAGE_KEY),
+    };
+    mkdirSync(RECORDS, { recursive: true });
+    writeFileSync(path.join(RECORDS, `${browserName}-${transport}-trajectory.json`), `${JSON.stringify(record, null, 2)}\n`);
+    const stepMs = (run, method) => run.steps.find(step => step.method === method && !step.reused)?.ms ?? null;
+    const seconds = {
+      neighbors: stepMs(umap, 'neighbors') / 1000,
+      umap: stepMs(umap, 'umap') / 1000,
+      leiden: leiden.ms / 1000,
+      diffmap: diffmap.ms / 1000,
+      dpt: dpt.ms / 1000,
+      paga: paga.ms / 1000,
+      trajectoryChain: (umap.ms + leiden.ms + diffmap.ms + dpt.ms + paga.ms) / 1000,
+      spectralStart: (spectralEpoch.ms - pcaEpoch.ms) / 1000,
+      palantir: stepMs(palantir, 'palantir') / 1000,
+      palantirWithMaps: palantir.ms / 1000,
+      geneTrends: trends.ms / 1000,
+    };
+    console.log([
+      `[compute-scale] trajectory, ${browserName} ${transport} load ${before.join(' ')} -> ${record.load.after.join(' ')}`,
+      `rows: ${Object.entries(seconds).map(([row, value]) => `${row} ${value.toFixed(2)} s`).join(', ')}`,
+      `Palantir: ${palantir.outcome.waypoints} waypoints, ${palantir.outcome.terminal_states} terminal states, D ${palantir.price.words}`,
+      ...measuredLines(record, idleBytes),
+    ].join('\n  '));
+
+    // What the runs made: every cell, each run computing only its own steps, from the graph and the maps made before it.
+    const computedSteps = run => run.steps.filter(step => !step.reused).map(step => step.method);
+    expect(computedSteps(umap)).toEqual(['neighbors', 'umap']);
+    expect(computedSteps(leiden)).toEqual(['leiden']);
+    expect(computedSteps(diffmap)).toEqual(['diffmap']);
+    expect(computedSteps(dpt)).toEqual(['dpt']);
+    expect(computedSteps(paga)).toEqual(['paga']);
+    expect(computedSteps(pcaEpoch)).toEqual(['umap']);
+    expect(computedSteps(spectralEpoch)).toEqual(['umap']);
+    expect(computedSteps(palantir)).toEqual(['palantir-diffmap', 'palantir']);
+    expect(computedSteps(trends)).toEqual(['gene-trends']);
+    for (const run of Object.values(record.runs)) expect(run.outcome.cells).toBe(CELLS);
+    expect(dpt.outcome.reached + dpt.outcome.unreached).toBe(CELLS);
+    expect(paga.outcome.distances, 'PAGA counts the distances of the neighbors the first run made').toBe(true);
+    expect(palantir.outcome.reached).toBeGreaterThan(0);
+    expect(trends.outcome.lineages, 'a lineage a fate Palantir found').toBe(Math.max(1, palantir.outcome.terminal_states));
+
+    // Each bar from here on is held softly, so one that fails hides none of those after it.
+    expectSameDigests(record);
+    const budget = BUDGETS[transport];
+    expectPriced(record, budget);
+    for (const [row, value] of Object.entries(seconds)) expectWithin(value, budget[row], browserName, `${row} on ${transport} memory`);
+  } finally {
+    await Promise.all(stopMemory.map(stop => stop()));
+    await threads?.close();
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  }
+});
 
 /**
  * What the memory model counts now: the working set (the room a run is

@@ -40,7 +40,7 @@ import test from 'node:test';
 import { keysAt } from '../assets/js/app/compute/methods/define-method.js';
 import { methodOf } from '../assets/js/app/compute/methods/index.js';
 import { PCA_KERNEL, elbowOf } from '../assets/js/app/compute/kernels/pca.js';
-import { KernelRefusal } from '../assets/js/app/compute/kernels/refusal.js';
+import { KernelRefusal } from '../assets/js/numerics/refusal.js';
 import { openDatasetStore } from '../assets/js/data/anndata/open.js';
 import { AnnDataReader } from '../assets/js/data/anndata/reader.js';
 import { fillPassOrder, matrixPassMajors, streamFree, streamMatrix } from '../assets/js/data/anndata/reader/matrix-pass.js';

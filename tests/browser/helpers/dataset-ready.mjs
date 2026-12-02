@@ -13,7 +13,7 @@
  * panel draws the history once it begins), so a spec waits for the same
  * signals -- never a timeout.
  */
-import { expect } from './test.mjs';
+import { expect, test } from './test.mjs';
 import { waitForHistory } from './state-history.mjs';
 
 /**
@@ -49,7 +49,7 @@ export async function waitForDatasetReady(page, cells, { timeout } = {}) {
  * after the history starts and moves every row below it down: a click aimed
  * at a row while it moves is retried by Playwright with the row scrolled to
  * the foot of the sidebar). What a spec does after it lands on a
- * page that changes nothing by itself until something asks; a poll that
+ * page that changes nothing by itself until something asks; a wait that
  * times out names what was still under way. A pulsing highlight (the `full`
  * quality's ring) keeps the loop drawing by itself and changes nothing else:
  * a scene that draws for the pulse alone (`animationCause` 'highlight',
@@ -59,15 +59,62 @@ export async function waitForDatasetReady(page, cells, { timeout } = {}) {
  * @param {{timeout?: number}} [options]
  */
 export async function waitForPageAtRest(page, { timeout } = {}) {
-  // Every page's startup publishes its phases and ends `ready`
-  // (`app/startup-phase.js`, `main.js`), but only once `main.js` has reached
-  // its first network step, after the viewer exists: a page asked right after
-  // `domcontentloaded` may not have published one yet. A look at the
-  // attribute that skipped the wait when it was absent would read a viewer
-  // not made yet.
-  await expect(page.locator('html')).toHaveAttribute('data-startup-phase', 'ready', timeout === undefined ? undefined : { timeout });
-  await page.evaluate(() => window._cellucidState?.whenGenesListed?.());
-  await expect.poll(() => page.evaluate(() => {
+  // One question, which the page answers by itself (`page.waitForFunction`
+  // looks in the page every `AT_REST_EVERY_MS`, never asking the driver
+  // again): a spec that measures frames (`compute-run-measure.mjs`) waits
+  // for rest inside them, and every question the driver asks costs the
+  // page's thread a frame's share (Firefox evaluates each through its
+  // debugger, parsing it again: 6 to 9 ms), so asking again and again from
+  // here would put the measurement's own time into the frames it measures.
+  const wait = { id: Math.random(), timeout: timeout ?? test.info().project.expect?.timeout ?? 5_000 };
+  try {
+    await page.waitForFunction(pageAtRest, wait.id, { polling: AT_REST_EVERY_MS, timeout: wait.timeout });
+  } catch (error) {
+    if (error?.name !== 'TimeoutError') throw error;
+    // A wait that ran out names what was still under way.
+    expect(await page.evaluate(id => window.__cellucidAtRest?.id === id ? window.__cellucidAtRest.said : 'never asked', wait.id), 'the page at rest').toBe('at rest');
+    throw error;
+  }
+}
+
+/** How often the page looks whether it is at rest while it is not (`pageAtRest`), in milliseconds. */
+const AT_REST_EVERY_MS = 100;
+
+/**
+ * In the page (`page.waitForFunction`): whether it is at rest
+ * (`waitForPageAtRest`), what is still under way kept beside the wait's
+ * `id` for a wait that runs out. Every page's startup publishes its phases
+ * and ends `ready` (`app/startup-phase.js`, `main.js`), but only once
+ * `main.js` has reached its first network step, after the viewer exists: a
+ * page asked right after `domcontentloaded` may not have published one yet,
+ * so the attribute is waited for, never skipped when absent. The gene list
+ * is asked for once a wait (`whenGenesListed`) and waited for whole, asked
+ * again when the dataset it was asked of is replaced; a gene list that
+ * could not be read fails the wait at once, saying why.
+ *
+ * @param {number} id
+ * @returns {boolean}
+ */
+function pageAtRest(id) {
+  if (window.__cellucidAtRest?.id !== id) window.__cellucidAtRest = { id, genesListed: null, said: 'not looked' };
+  const wait = window.__cellucidAtRest;
+  // The gene list of the dataset shown could not be read: the page will not
+  // come to rest, so the wait fails at once with why (a throw ends
+  // `page.waitForFunction`).
+  const geneListFailure = window._cellucidState?.getGeneListFailure?.() ?? null;
+  if (geneListFailure !== null) throw new Error(`The gene list could not be read: ${geneListFailure.message ?? geneListFailure}`);
+  const underWay = () => {
+    if (document.documentElement.getAttribute('data-startup-phase') !== 'ready') return 'the page has not started';
+    if (wait.genesListed === null) {
+      wait.genesListed = false;
+      // A listing that ends otherwise (its dataset replaced, or its failure,
+      // said above) is asked again at the next look: of the dataset shown then.
+      void Promise.resolve(window._cellucidState?.whenGenesListed?.()).then(
+        () => { wait.genesListed = true; },
+        () => { wait.genesListed = null; },
+      );
+    }
+    if (!wait.genesListed) return 'the gene list is being read';
     const history = window._cellucidHistories?.current();
     if (history != null && history.active == null) return 'the history of the dataset shown has not begun';
     const viewer = window._cellucidViewer;
@@ -88,7 +135,14 @@ export async function waitForPageAtRest(page, { timeout } = {}) {
       && !(document.getElementById('sidebar')?.classList.contains('hidden') ?? false);
     if (window._cellucidHistories?.current()?.active != null && graphShown && graph.hidden) return 'the State panel has not drawn the history yet';
     return 'at rest';
-  }), timeout === undefined ? undefined : { timeout }).toBe('at rest');
+  };
+  try {
+    wait.said = underWay();
+  } catch (error) {
+    // A page in the middle of a change it makes by itself (its viewer not made yet) is not at rest.
+    wait.said = `not at rest: ${error?.message ?? error}`;
+  }
+  return wait.said === 'at rest';
 }
 
 /**

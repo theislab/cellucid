@@ -27,6 +27,14 @@
  * (`views/modalities.js`), so a computed modality column is read, listed and
  * copied exactly as a stored one is.
  *
+ * **What an element is.** Each is presented as the form it was written in
+ * (`element-slots.js` `formOf`: what the request says, its slot's first
+ * when it says none), by the node kinds of `views/mounted.js`: a data frame
+ * over its rows (indexed by the names of its axis's rows on each base), one
+ * cell as its row on the file's (or its modality's) rows, cells as the
+ * names of theirs. A made result's record says the form each element was
+ * kept as; a request that says another is refused.
+ *
  * A result is opened from the computed store of the open dataset
  * (`this.computed`, `data/kept/computed-store.js`), which holds it until
  * it leaves the mount. One the store does not hold (never made here,
@@ -68,14 +76,17 @@ import { ComputedNotMade } from '../../kept/not-made.js';
 import { setWorkingSet } from '../../memory-budget.js';
 import { allocateTypedArray } from '../../../utils/large-arrays.js';
 import {
-  ELEMENT_SLOTS, elementGroupPath, elementPath, geneAxisOfSlot, isGeneColumnSlot, perCell, presentedRef, slotOf, slotOnGeneAxis,
+  ELEMENT_SLOTS, elementGroupPath, elementPath, formOf, geneAxisOfSlot, isGeneColumnSlot, perCell, presentedRef, slotOf, slotOnGeneAxis,
 } from '../element-slots.js';
-import { attributeValue, child } from '../elements.js';
+import { attributeValue, child, frameRows } from '../elements.js';
+import { loadFrameStructure } from '../dataframe.js';
+import { frameIndex } from '../views/view-nodes.js';
 import { computedKeyRefusal, requireElementKey } from '../write/names.js';
 import { readPriorityLayout } from '../priority-layout.js';
-import { cellMapOf, frameRows, placedNumbers, placedObsColumn } from '../views/modalities.js';
+import { cellMapOf, placedFrame, placedNumbers, placedObsColumn } from '../views/modalities.js';
 import {
-  modalityRowsOriginals, mountedRoot, notMadeElement, placedColumn, placedGraph, placedRows, placementBytes, placementOf,
+  cellNames, cellRow, framedRows, modalityRowsOriginals, mountedRoot, notMadeElement, placedColumn, placedGraph,
+  placedRows, placementBytes, placementOf,
 } from '../views/mounted.js';
 
 /** The scope of every cell, as the table of scopes names it. */
@@ -87,6 +98,15 @@ const refOf = ({ slot, key, modality = null }) => ({ slot, key, modality });
 
 /** Whether an element is a modality's own and on the cells: on the modality's rows, and presented on the cells under `<name>:<key>`. */
 const onModalityCells = entry => entry.modality !== null && perCell(entry.slot);
+
+/** The forms that name cells of the object: placed on rows, though their slot is on none. */
+const CELL_FORMS = new Set(['cell', 'cells']);
+
+/** Whether an element is placed on a modality's rows: a modality's own on the cells, or naming cells of its rows. */
+const onModalityRows = entry => entry.modality !== null && (perCell(entry.slot) || CELL_FORMS.has(entry.form));
+
+/** The data frame a per-cell element's rows are named by: the cells' `obs`, a modality's own `obs`. */
+const cellFrameOf = ({ modality = null }) => elementGroupPath({ slot: 'obs', modality });
 
 /** The frame a gene-axis slot's rows are the genes of (`var`, `raw/var`), below the modality's group for its own. */
 const geneFrameOf = ({ slot, modality = null }) => elementGroupPath({ slot: slotOnGeneAxis('var', geneAxisOfSlot(slot)), modality });
@@ -299,22 +319,38 @@ export class AnnDataReaderMountedMethods {
     if (placement === undefined) {
       // The lookups its rows make as they are first read through are counted when made.
       const counted = { onHeld: () => this._noteMapsHeld() };
+      placement = placementOf({ nObs, cells: scope.cells }, this._baseRows(which, modality), counted);
       if (modality !== null) {
-        const { originals, nRows } = this._modalityRowsOn(modality, which);
-        placement = placementOf({ nObs, cells: scope.cells }, { rows: nRows, originals }, counted);
         const covered = placement.at === null ? placement.nBase : placement.at.reduce((count, at) => count + (at >= 0 ? 1 : 0), 0);
         if (which === 'stored' && covered !== placement.nScope) {
           throw new Error(`An element of modality '${modality}' was computed on ${formatCountOf(placement.nScope - covered, 'cell')} the modality did not measure.`);
         }
-      } else {
-        placement = which === 'stored'
-          ? placementOf({ nObs, cells: scope.cells }, { rows: nObs, originals: this._storedOriginals }, counted)
-          // An open cell's original position: its place in the open order, else its file row (a file in its own order).
-          : placementOf({ nObs, cells: scope.cells }, { rows: this._nObs, originals: subset.openOrder ?? subset.fileRows, cellRows: subset.rows }, counted);
       }
       scope.placements.set(name, placement);
     }
     return placement;
+  }
+
+  /**
+   * The rows of a base, or of a modality's rows on it, by the original
+   * position of the cell of each: what places an element on them.
+   *
+   * @this {import('../reader.js').AnnDataReader}
+   * @param {'stored'|'open'} which - As `_baseOf` names it
+   * @param {string|null} modality
+   * @returns {{rows: number, originals: Uint32Array|Int32Array|null, cellRows?: Object}} `originals` null: row `i` is
+   *   position `i`; `cellRows`: the open cells' rows as the reader holds them
+   * @private
+   */
+  _baseRows(which, modality) {
+    if (modality !== null) {
+      const { originals, nRows } = this._modalityRowsOn(modality, which);
+      return { rows: nRows, originals };
+    }
+    if (which === 'stored') return { rows: this._cellSubset?.nObs ?? this._nObs, originals: this._storedOriginals };
+    // An open cell's original position: its place in the open order, else its file row (a file in its own order).
+    const subset = this._cellSubset;
+    return { rows: this._nObs, originals: subset.openOrder ?? subset.fileRows, cellRows: subset.rows };
   }
 
   /**
@@ -392,7 +428,8 @@ export class AnnDataReaderMountedMethods {
    */
   _mountedNode(entry, base) {
     const onCells = perCell(entry.slot);
-    // A graph is on the file's rows in both roots; what is not per cell is one node.
+    // A graph is on the file's rows in both roots; what is not per cell is one node (a cell and cells too, on the
+    // file's rows, as a stored `uns` element is).
     const which = !onCells || entry.slot === 'obsp' ? 'stored' : this._baseOf(base);
     if (entry.nodes[which] === undefined) {
       const at = elementPath(entry);
@@ -401,6 +438,8 @@ export class AnnDataReaderMountedMethods {
       let node = result.made ? child(result.root, at) : notMadeElement(entry, path);
       if (node === null) throw new Error(`The computed result ${entry.id.slice(0, 12)} holds no ${entry.slot}['${entry.key}'].`);
       const rows = entry.slot === 'obsp' ? node.attrs?.shape?.[0] : isGroup(node) ? (node.get('codes') ?? node.get('values'))?.shape?.[0] : node.shape?.[0];
+      // A frame's column names are its rows' (the result's array, or what stands in for it), read before they are placed.
+      const columns = entry.form === 'frame' ? Array.from(attributeValue(node, 'columns') ?? [], String) : null;
       if (onCells) {
         const scope = this._scopes.get(entry.scope);
         const placement = this._placement(scope, which, entry.modality);
@@ -411,6 +450,20 @@ export class AnnDataReaderMountedMethods {
         else if (entry.slot === 'obsm') node = placedRows(node, placement, path);
         else if (placement.kind !== 'same') node = placedGraph(node, placement, path);
         this._noteMapsHeld();
+      }
+      if (columns !== null) {
+        // Indexed by the names of its rows: the base's cells (a modality's own on its rows), or its gene axis's.
+        const frame = onCells ? cellFrameOf(entry) : geneFrameOf(entry);
+        const root = which === 'stored' ? this._baseFullRoot : this._baseRoot;
+        node = framedRows(node, { path, columns, index: frameIndex(child(root, frame)) });
+      } else if (CELL_FORMS.has(entry.form)) {
+        const words = { what: `${entry.slot}['${entry.key}']`, where: entry.modality === null ? 'the dataset' : `modality '${entry.modality}'` };
+        const baseRows = this._baseRows('stored', entry.modality);
+        node = entry.form === 'cell'
+          ? cellRow(node, baseRows, path, words)
+          : cellNames(node, baseRows, frameIndex(child(this._baseFullRoot, cellFrameOf(entry))), path, {
+            ...words, gather: { mergeGapBytes: () => this._mergeGapBytes(), chunks: this._decodedChunks },
+          });
       }
       entry.nodes[which] = node;
     }
@@ -435,7 +488,9 @@ export class AnnDataReaderMountedMethods {
       const map = resolvedCellMap(this._modalityRowsOn(entry.modality, which).cells);
       const { slot, key } = presentedRef(entry);
       const path = `/${slot}/${key}`;
-      const node = slot === 'obs' ? placedObsColumn(own, map, nCells, path) : placedNumbers(own, map, nCells, path);
+      const index = () => frameIndex(child(which === 'stored' ? this._baseFullRoot : this._baseRoot, 'obs'));
+      const node = slot === 'obs' ? placedObsColumn(own, map, nCells, path)
+        : entry.form === 'frame' ? placedFrame(own, map, nCells, path, index()) : placedNumbers(own, map, nCells, path);
       if (node === null) throw new Error(`${slot}['${key}'] is a column of a kind that cannot be shown on cells the modality '${entry.modality}' did not measure.`);
       entry.presented[which] = node;
     }
@@ -494,11 +549,11 @@ export class AnnDataReaderMountedMethods {
     for (const ref of refs) {
       const { slot, key } = presentedRef(ref);
       if (slot === 'obs') {
-        for (const prefix of ['obs', 'obs_info', 'obs_type', 'obs_categories', 'obs_counts', 'obs_representation']) this._cache.delete(`${prefix}:${key}`);
-        this._categoryCodings.delete(key);
-        this._identifierColumns.delete(key);
+        this._forgetObsField(key);
       } else if (slot === 'obsm') {
         this._payloads.forget(key);
+        // Its columns as fields of the cells (`obsm-fields.js`).
+        this._forgetObsmColumnFields(key);
       } else if (slot === 'obsp') {
         this._cache.delete(`connectivity:metadata:${key}`);
         this._graphShares.delete(key);
@@ -570,10 +625,10 @@ export class AnnDataReaderMountedMethods {
    *   cells given unless they are known here), and the elements of it to present, each with what its
    *   record says of it (`about`: what stands in while its values are not here)
    * @param {{signal?: AbortSignal|null}} [options]
-   * @returns {Promise<Object>} A `MountSnapshot`: `{generation, obsKeys, notes, probes, added, removed,
-   *   replaced, results}`. `added`, `removed`, `replaced`: the elements (`{slot, key, modality}`) that
-   *   joined, left, or are another result's or newly made under the same key, each as the root presents
-   *   it (a modality's per-cell element by the name of the cells': `{slot: 'obs', key: 'rna:total_counts',
+   * @returns {Promise<Object>} A `MountSnapshot`: `{generation, obsKeys, obsmFields, notes, probes, added,
+   *   removed, replaced, results}`. `obsmFields`: the columns of `obsm` offered as fields (`obsm-fields.js`
+   *   `ObsmFieldListing`). `added`, `removed`, `replaced`: the elements (`{slot, key, modality}`) that joined,
+   *   left, or are another result's or newly made under the same key, each as the root presents it (a modality's per-cell element by the name of the cells': `{slot: 'obs', key: 'rna:total_counts',
    *   modality: null}`); `results`: each result's
    *   `{id, made, reason, bytes, path, elements: [{slot, key, modality, digest}]}`, `reason` null when
    *   made, else `'never'`, `'evicted'`, `'other-code'` or `'damaged'`
@@ -611,18 +666,25 @@ export class AnnDataReaderMountedMethods {
         if (slotOf(element.slot).axis === 'genes' && modality === null && this._modalities !== null) throw new Error(`${element.slot}['${element.key}'] is of one modality of this dataset: say which.`);
         const ref = refKey({ ...element, modality });
         if (wanted.has(ref)) throw new RangeError(`${element.slot}['${element.key}'] is named by two results: one element is presented under a key.`);
-        wanted.set(ref, { id: request.id, slot: element.slot, key: element.key, modality, about: element.about ?? {}, request });
+        // The form it was written in: what the request says, its slot's first when it says none.
+        const form = formOf({ slot: element.slot, form: element.form ?? null });
+        wanted.set(ref, { id: request.id, slot: element.slot, key: element.key, modality, form, about: element.about ?? {}, request });
       }
     }
     // The groups the elements join (and a gene-axis element's frame) are loaded in both bases; a key one already
     // has, where the element is or where the cells are shown it, is refused, and so is a reserved name.
+    // A frame is indexed by the names of its axis's rows, and cells are named by them: the frame of those rows is
+    // loaded too, its index whole (a modality's frame of the cells is indexed by the cells' names where the cells
+    // are shown it).
     const parents = [...new Set([...wanted.values()].flatMap(entry => [
       elementGroupPath(entry),
-      ...(onModalityCells(entry) ? [entry.slot] : []),
+      ...(onModalityCells(entry) ? [entry.slot, ...(entry.form === 'frame' ? ['obs'] : [])] : []),
       ...(slotOf(entry.slot).axis === 'genes' ? [geneFrameOf(entry), ...(entry.modality === this._defaultModality ? [slotOf(entry.slot).path] : [])] : []),
+      ...((entry.form === 'frame' && perCell(entry.slot)) || CELL_FORMS.has(entry.form) ? [cellFrameOf(entry)] : []),
     ]))];
     for (const base of new Set([this._baseFullRoot, this._baseRoot])) {
       await base.load(parents.map(path => ({ path, depth: 1 })), { signal });
+      await Promise.all(parents.map(path => loadFrameStructure(child(base, path), { signal })));
       for (const entry of wanted.values()) {
         const presented = presentedRef(entry);
         const at = [elementPath(entry), ...(onModalityCells(entry) ? [`${presented.slot}/${presented.key}`] : [])];
@@ -638,7 +700,7 @@ export class AnnDataReaderMountedMethods {
       if (refusal !== null) throw new Error(refusal);
     }
     await this._originalsOfStoredRows({ signal });
-    await this._readModalityRows(new Set([...wanted.values()].filter(onModalityCells).map(entry => entry.modality)), signal);
+    await this._readModalityRows(new Set([...wanted.values()].filter(onModalityRows).map(entry => entry.modality)), signal);
     // Each result: the one mounted and made, else opened now (one that stood in may have been made since).
     // Each scope: the one held for a mounted element, else its cells found now and held once the mount stands.
     const results = new Map();
@@ -673,6 +735,9 @@ export class AnnDataReaderMountedMethods {
       else if (!same) replaced.push(refOf(entry));
       const listed = result.made ? result.record.elements.find(item => item.slot === entry.slot && item.key === entry.key && (item.modality ?? null) === entry.modality) : null;
       if (listed === undefined) throw new Error(`The computed result ${entry.id.slice(0, 12)} holds no ${entry.slot}['${entry.key}'].`);
+      if (listed !== null && listed.form !== entry.form) {
+        throw new Error(`${entry.slot}['${entry.key}'] is kept as a ${listed.form} by the computed result ${entry.id.slice(0, 12)}, and is mounted as a ${entry.form}.`);
+      }
       // A gene-axis element holds one row a gene of its frame, as its record (or the request, while it stands in) says.
       const rows = (listed ?? entry).about?.shape?.[0];
       if (slotOf(entry.slot).axis === 'genes' && rows !== undefined) {
@@ -684,7 +749,7 @@ export class AnnDataReaderMountedMethods {
       // A modality's per-cell element is placed on the modality's stored rows now: one computed on a cell the
       // modality did not measure is refused before anything changes.
       if (onModalityCells(entry)) this._placement(scopeOf.get(scopes.get(entry.id)), 'stored', entry.modality);
-      table.set(ref, same ? was : { id: entry.id, slot: entry.slot, key: entry.key, modality: entry.modality, about: entry.about, scope: scopes.get(entry.id), nodes: {}, presented: {} });
+      table.set(ref, same ? was : { id: entry.id, slot: entry.slot, key: entry.key, modality: entry.modality, form: entry.form, about: entry.about, scope: scopes.get(entry.id), nodes: {}, presented: {} });
     }
     for (const [ref, entry] of before) if (!wanted.has(ref)) removed.push(refOf(entry));
     // Results that left are let go; a result opened anew replaces what stood in for it.
@@ -699,8 +764,8 @@ export class AnnDataReaderMountedMethods {
     // (the computed store keeps the cells for whoever asks for the scope again).
     const used = new Set([...table.values()].map(entry => entry.scope));
     this._scopes = new Map([...scopeOf].filter(([name]) => used.has(name)));
-    // The rows of a modality no mounted per-cell element is of go likewise.
-    const placed = new Set([...table.values()].filter(onModalityCells).map(entry => entry.modality));
+    // The rows of a modality no mounted element is placed on go likewise.
+    const placed = new Set([...table.values()].filter(onModalityRows).map(entry => entry.modality));
     for (const name of [...this._modalityRows.keys()]) if (!placed.has(name)) this._modalityRows.delete(name);
     this._forgetElements([...added, ...removed, ...replaced]);
     this._mountGeneration++;
@@ -725,6 +790,7 @@ export class AnnDataReaderMountedMethods {
     return {
       generation: this._mountGeneration,
       obsKeys: this.obsKeys,
+      obsmFields: this.obsmFields,
       notes: [...this._notes],
       probes: await this.probeMapping({ counts: false }),
       added,

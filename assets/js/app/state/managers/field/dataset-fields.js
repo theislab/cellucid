@@ -35,6 +35,25 @@ const GROUP_FIELD_KEYS = Object.freeze(['fieldKey', 'fieldIndex', 'fieldSource',
 
 export class FieldDatasetListMethods {
   /**
+   * The keys of the obs fields the person made or named on the page: each
+   * field of their own shown (not deleted), and each field of the dataset
+   * shown under a name they gave it. The reader is told them
+   * (`AnnDataReader.setOwnFieldKeys`): a column of `obsm` whose name one of
+   * them holds is that field, and is not listed beside it.
+   *
+   * @this {import('../../core/data-state.js').DataState}
+   * @returns {string[]} In the order the fields are listed
+   */
+  ownFieldKeys() {
+    const keys = [];
+    for (const field of this.obsData?.fields ?? []) {
+      if (field === null || field._isDeleted === true) continue;
+      if (!isDatasetField(field) || Object.hasOwn(field, '_originalKey')) keys.push(field.key);
+    }
+    return keys;
+  }
+
+  /**
    * List the dataset's obs fields as its reader presents them now.
    *
    * `list` is the reader's field list (`data-loaders.js` `checkObsFields`);

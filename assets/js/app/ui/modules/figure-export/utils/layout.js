@@ -56,6 +56,7 @@ import { figureSourceAspect, fitPlotSize } from './plot-fit.js';
 import { panelTitle } from './panel-label.js';
 import { figureHighlightLegend } from './highlight-legend.js';
 import { vectorFieldLegendKey } from '../components/vector-field-figure.js';
+import { pagaLegendKey } from '../components/paga-figure.js';
 
 // ============================================================================
 // Layout Constants
@@ -154,6 +155,7 @@ const GROWTH_EPSILON = 1e-6;
  * @property {Rect|null} legendRect   - Legend area rectangle (null if no legend)
  * @property {LegendPlan|null} legendPlan - What the legend builder draws in legendRect
  * @property {boolean} vectorKeyInLegend - The vector field's key is rows of the legend (else in the plot)
+ * @property {boolean} pagaKeyInLegend - The PAGA graph's key is a row of the legend (else in the plot)
  */
 
 /**
@@ -212,6 +214,8 @@ function legendFontOf(legendFontSizePx) {
  *   entry for the highlighted cells the plot draws (`figureHighlightLegend`)
  * @param {{label: string, speed: string, colormapId: string}|null} [options.legendVectorKey=null] -
  *   the key of the vector field the plot draws (`vectorFieldLegendKey`): rows of the legend
+ * @param {{label: string}|null} [options.legendPagaKey=null] - the key of the PAGA graph the
+ *   plot draws (`pagaLegendKey`): a row of the legend
  * @param {string|null} [options.legendFieldKey=null] - The legend's title
  * @param {number} [options.legendFontSizePx=12] - Legend font size (px)
  * @param {string} [options.fontFamily]       - The figure's font family
@@ -231,6 +235,7 @@ export function computeSingleViewLayout({
   legendFieldKey = null,
   legendHighlight = null,
   legendVectorKey = null,
+  legendPagaKey = null,
   legendFontSizePx = 12,
   fontFamily = 'Arial, Helvetica, sans-serif',
   measureText = null,
@@ -268,7 +273,7 @@ export function computeSingleViewLayout({
   let legendRect = null;
   /** @type {LegendPlan|null} */
   let legendPlan = null;
-  if (includeLegend && (legendModel || legendHighlight || legendVectorKey)) {
+  if (includeLegend && (legendModel || legendHighlight || legendVectorKey || legendPagaKey)) {
     const fontPx = legendFontOf(legendFontSizePx);
     if (legendPosition === 'right') {
       legendPlan = planLegend({
@@ -281,6 +286,7 @@ export function computeSingleViewLayout({
         minWidth: legendMinWidthBeside(fontPx),
         highlight: legendHighlight,
         vectorKey: legendVectorKey,
+        pagaKey: legendPagaKey,
       });
       legendRect = {
         x: plotRight + LEGEND_GAP,
@@ -298,6 +304,7 @@ export function computeSingleViewLayout({
         extentPx: plotWidth,
         highlight: legendHighlight,
         vectorKey: legendVectorKey,
+        pagaKey: legendPagaKey,
       });
       legendRect = {
         x: plotRect.x,
@@ -335,6 +342,8 @@ export function computeSingleViewLayout({
     legendPlan,
     // The vector field's key is the legend's rows; else the plot draws it in its corner.
     vectorKeyInLegend: legendPlan !== null && legendPlan.vectorKey !== null && legendPlan.vectorKey !== undefined,
+    // The PAGA graph's key is a row of the legend; else the plot draws it in its corner.
+    pagaKeyInLegend: legendPlan !== null && legendPlan.pagaKey !== null && legendPlan.pagaKey !== undefined,
   };
 }
 
@@ -345,6 +354,20 @@ export function computeSingleViewLayout({
 /** Whether two vector field keys read the same (one legend can hold both panels'). */
 function sameVectorKey(left, right) {
   return left.label === right.label && left.speed === right.speed && left.colormapId === right.colormapId;
+}
+
+/** Whether two PAGA graph keys read the same. */
+function samePagaKey(left, right) {
+  return left.label === right.label;
+}
+
+/**
+ * The key every panel that has one has, read the same (`same`), or null
+ * when none has one or two differ: what a shared legend can hold.
+ */
+function sharedKeyOf(keys, same) {
+  const drawn = keys.filter(key => key !== null);
+  return drawn.length > 0 && drawn.every(key => same(key, drawn[0])) ? drawn[0] : null;
 }
 
 /**
@@ -387,6 +410,7 @@ function gridCellMetrics(fontSize) {
  * @property {'right'|'below'} side
  * @property {HighlightLegendEntry|null} highlight
  * @property {{label: string, speed: string, colormapId: string}|null} vectorKey
+ * @property {{label: string}|null} pagaKey
  */
 
 /**
@@ -466,6 +490,7 @@ function composeGrid({
       minWidth: PANEL_LEGEND_MIN_WIDTH,
       highlight: legend.highlight,
       vectorKey: legend.vectorKey,
+      pagaKey: legend.pagaKey,
     });
     colLegendWidth[colOf(index)] = Math.max(colLegendWidth[colOf(index)], PANEL_LEGEND_GAP + plan.width);
     rowBeside[rowOf(index)] = Math.max(rowBeside[rowOf(index)], plan.height);
@@ -489,6 +514,7 @@ function composeGrid({
     minWidth: PANEL_LEGEND_MIN_WIDTH,
     highlight: legend.highlight,
     vectorKey: legend.vectorKey,
+    pagaKey: legend.pagaKey,
   });
   // A legend below is as wide as its column; a single column of entries wider
   // than the column widens it, and the column's legends are planned again at
@@ -526,6 +552,7 @@ function composeGrid({
       minWidth: legendMinWidthBeside(legendFontPx),
       highlight: sharedLegend.highlight,
       vectorKey: sharedLegend.vectorKey,
+      pagaKey: sharedLegend.pagaKey,
     });
     contentWidth = gridWidth + LEGEND_GAP + sharedPlan.width;
     contentHeight = Math.max(gridHeight, padding + header + rowAxisTop[0] + sharedPlan.height);
@@ -539,6 +566,7 @@ function composeGrid({
       extentPx: gridWidth - padding * 2,
       highlight: sharedLegend.highlight,
       vectorKey: sharedLegend.vectorKey,
+      pagaKey: sharedLegend.pagaKey,
     });
     contentWidth = Math.max(gridWidth, padding * 2 + sharedPlan.width);
     contentHeight = gridHeight + LEGEND_GAP + sharedPlan.height;
@@ -576,6 +604,7 @@ function composeGrid({
  * @property {FigureAxes|null} axes - the panel's axes as both renderers draw them (null: none)
  * @property {Rect|null} legendRect
  * @property {boolean} vectorKeyInLegend - its vector field's key is rows of a legend (else in its plot)
+ * @property {boolean} pagaKeyInLegend - its PAGA graph's key is a row of a legend (else in its plot)
  */
 
 /**
@@ -657,6 +686,9 @@ function composeGrid({
  *   each panel's vector field key (`vectorFieldLegendKey`), null where it draws none: in the
  *   shared legend when every panel's is the same, else in its panel's own legend; a panel whose
  *   key no legend holds draws it in its plot (`pane.vectorKeyInLegend`)
+ * @param {ReadonlyArray<{label: string}|null>|null} [options.legendPagaKeys=null] - each
+ *   panel's PAGA graph key (`pagaLegendKey`), null where it draws none: shared as the vector
+ *   field's keys are (`pane.pagaKeyInLegend`)
  * @param {string} [options.title='']
  * @param {number} [options.titleFontSizePx]
  * @param {boolean} [options.includeLegend=true]
@@ -680,6 +712,7 @@ export function computeGridFigureLayout({
   legendPosition = 'right',
   legendHighlight = null,
   legendVectorKeys = null,
+  legendPagaKeys = null,
   fontSize,
   legendFontSizePx = 12,
   fontFamily = 'Arial, Helvetica, sans-serif',
@@ -721,19 +754,26 @@ export function computeGridFigureLayout({
   if (legendVectorKeys !== null && (!Array.isArray(legendVectorKeys) || legendVectorKeys.length !== views.length)) {
     throw new TypeError('Grid figure layout requires one vector field key (or null) per panel.');
   }
+  if (legendPagaKeys !== null && (!Array.isArray(legendPagaKeys) || legendPagaKeys.length !== views.length)) {
+    throw new TypeError('Grid figure layout requires one PAGA graph key (or null) per panel.');
+  }
   const vectorKeyOf = index => (includeLegend && legendVectorKeys !== null ? legendVectorKeys[index] ?? null : null);
-  const drawnKeys = views.map((_view, index) => vectorKeyOf(index)).filter(key => key !== null);
-  const sharedVectorKey = drawnKeys.length > 0 && drawnKeys.every(key => sameVectorKey(key, drawnKeys[0])) ? drawnKeys[0] : null;
+  const pagaKeyOf = index => (includeLegend && legendPagaKeys !== null ? legendPagaKeys[index] ?? null : null);
+  const vectorKeys = views.map((_view, index) => vectorKeyOf(index));
+  const pagaKeys = views.map((_view, index) => pagaKeyOf(index));
+  const sharedVectorKey = sharedKeyOf(vectorKeys, sameVectorKey);
+  const sharedPagaKey = sharedKeyOf(pagaKeys, samePagaKey);
   // One legend for every panel when they agree; one of the highlight or the
-  // vector field's key alone when no panel is colored by a field but some
-  // draw highlighted cells or the same field.
+  // keys alone when no panel is colored by a field but some draw highlighted
+  // cells, the same vector field or the same PAGA graph.
   const agreed = includeLegend ? resolveSharedGridLegend(views) : null;
   const uncolored = views.every(view => view.scientificState.legendModel == null);
-  const keysAgree = drawnKeys.length === 0 || sharedVectorKey !== null;
+  const keysAgree = (vectorKeys.every(key => key === null) || sharedVectorKey !== null)
+    && (pagaKeys.every(key => key === null) || sharedPagaKey !== null);
   const sharedLegend = agreed !== null
-    ? { ...agreed, highlight: sharedHighlight, vectorKey: sharedVectorKey }
-    : (includeLegend && uncolored && keysAgree && (sharedHighlight !== null || sharedVectorKey !== null)
-      ? { fieldKey: null, model: null, highlight: sharedHighlight, vectorKey: sharedVectorKey }
+    ? { ...agreed, highlight: sharedHighlight, vectorKey: sharedVectorKey, pagaKey: sharedPagaKey }
+    : (includeLegend && uncolored && keysAgree && (sharedHighlight !== null || sharedVectorKey !== null || sharedPagaKey !== null)
+      ? { fieldKey: null, model: null, highlight: sharedHighlight, vectorKey: sharedVectorKey, pagaKey: sharedPagaKey }
       : null);
   const titleWidths = views.map((view, index) => measure(panelTitle(view, index), fontSize));
 
@@ -790,9 +830,10 @@ export function computeGridFigureLayout({
       const model = view.scientificState.legendModel ?? null;
       const highlight = highlightOf(index);
       const vectorKey = vectorKeyOf(index);
-      return model === null && highlight === null && vectorKey === null
+      const pagaKey = pagaKeyOf(index);
+      return model === null && highlight === null && vectorKey === null && pagaKey === null
         ? null
-        : { model, fieldKey: model === null ? null : view.scientificState.fieldKey, highlight, vectorKey };
+        : { model, fieldKey: model === null ? null : view.scientificState.fieldKey, highlight, vectorKey, pagaKey };
     });
     const sided = side => own.map(legend => (legend === null ? null : { ...legend, side }));
     if (legendPosition === 'right') {
@@ -816,6 +857,7 @@ export function computeGridFigureLayout({
           minWidth: PANEL_LEGEND_MIN_WIDTH,
           highlight: legend.highlight,
           vectorKey: legend.vectorKey,
+          pagaKey: legend.pagaKey,
         });
         return { ...legend, side: beside.width <= bareHeight * plotAspects[index] ? 'right' : 'below' };
       });
@@ -924,6 +966,9 @@ export function computeGridFigureLayout({
       // Its vector field's key is rows of its legend or the shared one; else its plot draws it.
       vectorKeyInLegend: vectorKeyOf(index) !== null
         && ((legend !== null && legend.vectorKey !== null) || (sharedLegend !== null && sharedLegend.vectorKey !== null)),
+      // Its PAGA graph's key likewise.
+      pagaKeyInLegend: pagaKeyOf(index) !== null
+        && ((legend !== null && legend.pagaKey !== null) || (sharedLegend !== null && sharedLegend.pagaKey !== null)),
     };
   });
 
@@ -1017,6 +1062,10 @@ export function computeFigureLayout(payload, { includeLegend = payload.options.i
   const vectorKeys = views.map(view => (includeLegend && view.data?.vectorField
     ? vectorFieldLegendKey(view.data.vectorField)
     : null));
+  // Each panel's PAGA graph key, laid out with the legend likewise.
+  const pagaKeys = views.map(view => (includeLegend && view.data?.paga
+    ? pagaLegendKey(view.data.paga)
+    : null));
   const plotAspects = views.map(view => figureSourceAspect({ renderState: view.renderState, crop }));
   const shared = {
     width: payload.width,
@@ -1038,6 +1087,7 @@ export function computeFigureLayout(payload, { includeLegend = payload.options.i
       legendFieldKey: includeLegend ? scientific.fieldKey : null,
       legendHighlight: highlight?.entry ?? null,
       legendVectorKey: vectorKeys[0],
+      legendPagaKey: pagaKeys[0],
     };
     return {
       single: payload.height === null ? fillSingleViewWidth(single) : computeSingleViewLayout(single),
@@ -1052,6 +1102,7 @@ export function computeFigureLayout(payload, { includeLegend = payload.options.i
     panelAxes,
     legendHighlight: highlight,
     legendVectorKeys: vectorKeys,
+    legendPagaKeys: pagaKeys,
     fontSize: opts.fontSizePx,
   };
   return {

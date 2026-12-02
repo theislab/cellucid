@@ -14,9 +14,12 @@
  *   example its help pages read (`system.file("extdata", …)`);
  * - the MuData golden beside them (`history-golden-mudata.*`, `history_golden_mudata.*`);
  * - `tests/fixtures/analysis-codec.json` (values and what the analyses'
- *   result codec encodes them as) and `tests/fixtures/computed-folded-row.json`
- *   (the rows of a computed element held under another letter case), whose
- *   copies `node scripts/sync-shared-files.mjs` writes;
+ *   result codec encodes them as), `tests/fixtures/computed-folded-row.json`
+ *   (the rows of a computed element held under another letter case) and
+ *   `tests/fixtures/computed-cell-refs.json` (a cell and cells a result
+ *   names, and the row and names each writer writes of them on an object in
+ *   original order and on a file in priority order), whose copies
+ *   `node scripts/sync-shared-files.mjs` writes;
  *
  * byte for byte the same (`tests/shared-files-contract.test.mjs` compares them).
  *
@@ -61,7 +64,16 @@
  * (`tests/helpers/compute-inline.mjs`) and kept in a computed store
  * (`data/kept/computed-store.js`), whose elements the file carries
  * (`manifest.computed`), but the second clustering, which travels as its
- * recipe. Every action step records the
+ * recipe. A branch "Trajectory" from the tip of that one runs every method
+ * of the trajectory on the same cells, each a step (`computeTrajectory`): a
+ * diffusion map of the graph, DPT from a cell named outright, PAGA by the
+ * first clustering, UMAP from that PAGA and from the graph's spectral
+ * layout (each kept beside the others), Palantir's diffusion maps of the
+ * stored embedding, Palantir from the same cell to two clusters named, and
+ * gene trends of every gene along Palantir's pseudotime, a lineage a fate;
+ * then a person's copies of DPT's pseudotime and of a diffusion component
+ * (`trajectoryCopies`), then a cluster renamed. A branch "Trajectory merged" from its tip records
+ * two of the clusters made one. Every action step records the
  * version of its parameters (`v`). Values hold numbers JSON cannot hold (-0,
  * NaN), so a reader hashes them as the viewer does.
  *
@@ -87,7 +99,11 @@
  * and that again, with what each computed element holds once written on the
  * dataset's rows (`computed`: a cell outside the cells computed on holds no
  * category, a row of NaN, no edge) and the record of them
- * (`uns['cellucid']['computed']`). Python, R and the browser's AnnData copy
+ * (`uns['cellucid']['computed']`); then the tip of the trajectory and that
+ * again; and the cases of the follows rule and of the eigenvalues' `with`
+ * rule (`apply.follows`): the trajectory's tip, or the merge after it, on a
+ * fresh object (one that holds a column or a diffusion map of its own under
+ * the key: `holds`), each with its computed rows. Python, R and the browser's AnnData copy
  * (`app/history/exports/anndata-copy.js`) follow the same plan rules and
  * compare with these rows field by field. The rules are written out in the
  * packages' session docs.
@@ -124,10 +140,13 @@ import { inMemoryMatrix } from '../assets/js/numerics/pass/blocks.js';
 import { outputsOf, summaryOf } from '../assets/js/app/compute/methods/define-method.js';
 import { methodOf, recipeOutcome } from '../assets/js/app/compute/methods/index.js';
 import { recipeId, recipeOf } from '../assets/js/app/compute/recipe.js';
-import { STRUCTURES } from '../assets/js/app/compute/structures.js';
+import { STRUCTURES, namingElement } from '../assets/js/app/compute/structures.js';
 import { cellSetDigest } from '../assets/js/data/cell-identity.js';
-import { ELEMENT_SLOTS } from '../assets/js/data/anndata/element-slots.js';
+import { ELEMENT_SLOTS, presentedRef } from '../assets/js/data/anndata/element-slots.js';
 import { createComputedStore } from '../assets/js/data/kept/computed-store.js';
+import { directedCsrFromLines, symmetricCsrFromLines } from '../assets/js/data/connectivity-edges.js';
+import { pagaAligned, pagaRecord } from '../assets/js/data/anndata/paga-record.js';
+import { priorityPositions } from '../assets/js/data/anndata/priority-layout.js';
 import { computeInline } from '../tests/helpers/compute-inline.mjs';
 import { cellOrderDigest, cellOrderNameDigest, nameHash } from '../assets/js/data/cell-order-digest.js';
 import { RANK_GENES_GROUPS_KEY, rankGenesGroupsOf } from '../assets/js/app/analysis/shared/rank-genes-groups.js';
@@ -435,7 +454,14 @@ async function computeGolden() {
       latent: () => ({ key: 'X_umap', from: { file: GOLDEN_FILE_KEY } }),
     };
     const inputs = {};
+    const params = { ...method.options.defaults(), ...given };
     for (const input of method.inputs) {
+      // An input whose option the params hide reads nothing, and its recipe says so, as a plan records it (`resolve.js`).
+      if (input.option !== null && !method.options.isVisible(input.option, params)) {
+        const slot = input.kind === 'result' ? namingElement(methodOf(input.of).superset).slot : input.slot;
+        inputs[input.role] = { slot, key: null, from: { file: GOLDEN_FILE_KEY }, ...(input.kind === 'result' ? { keys: {} } : {}) };
+        continue;
+      }
       if (!Object.hasOwn(inputOf, input.kind)) throw new TypeError(`The golden's computations read no ${input.kind} input (${method.id}).`);
       inputs[input.role] = inputOf[input.kind]();
     }
@@ -511,7 +537,7 @@ async function runGoldenMethod(store, value, id, given, shape, { recipe, arrays,
   const decided = decideKeys({ method, params: { ...params, ...resolved.params }, modality, taken: goldenTaken(value) });
   if (decided.refusal !== null) throw new Error(decided.refusal);
   const inputs = Object.fromEntries(Object.entries(recipe).map(([role, input]) => [role, { key: input.key, columns: input.columns ?? null }]));
-  const [made] = computeInline([{ method, resolved, shape, keys: decided.keys, inputs, arrays, answers }]);
+  const [made] = computeInline([{ method, resolved, shape, keys: decided.keys, inputs, arrays, answers, modality }]);
   if (made.ended !== null) throw new Error(`${id} ended: ${JSON.stringify(made.ended)}`);
   const full = recipeOf({ method, resolved, inputs: recipe, scope, keys: decided.keys });
   const resultId = await recipeId(full);
@@ -623,6 +649,199 @@ const goldenPrepared = async () => (preparedGolden ??= computePrepare((await gol
 /** The golden's results and the store that keeps their values, computed once a run of this script. */
 let computedGolden = null;
 const goldenComputed = () => (computedGolden ??= computeGolden());
+
+// ---------------------------------------------------------------------------
+// The branch "Trajectory": every method of the trajectory on the T and NK cells, from the graph and the
+// clustering of "Computed"
+
+/** The root the trajectory starts from: the first T cell of the scope, named outright, its category with it. */
+const TRAJECTORY_ROOT = Object.freeze({ field: 'cell_type', category: 'T cell', cell: COMPUTED_CELLS[0] });
+/** The two categories of the first clustering Palantir's fates are named by (neither renamed in the session). */
+const TERMINAL_CATEGORIES = Object.freeze(['4', '6']);
+/** Palantir's waypoints: fewer than the default, as a person asks of 400 cells. */
+const TRAJECTORY_WAYPOINTS = 100;
+/** The cluster of the first clustering the tip renames after PAGA ran (a rename alone: PAGA still applies). */
+const TRAJECTORY_RENAME = Object.freeze({ category: '7', name: 'Late' });
+
+/**
+ * A person's copies of the trajectory's computed numbers (`field.duplicate`), each a step after its methods: DPT's
+ * pseudotime, a column of the cells, and the second component of the diffusion map, a column of an `obsm` element.
+ * A copy holds the field it copies as the viewer shows it, a computed one too, so each apply reads the result's values
+ * (the `user-field` rows of the trajectory's tip). Each is `{source, role, column, cells}`: the method and output role
+ * it copies, the column of an array, and the cells it holds a value of, from the result's own values.
+ *
+ * @param {Array<Object>} trajectory - The branch's results (`computeTrajectory`)
+ */
+function trajectoryCopies(trajectory) {
+  return [['dpt', 'pseudotime', null], ['diffmap', 'components', 1]].map(([method, role, column], index) => {
+    const entry = trajectory.find(each => each.method.id === method);
+    const made = entry.made.elements[entry.outputs.findIndex(output => output.role === role)];
+    const key = entry.result.recipe.keys[role];
+    const sourceKey = column === null ? key : `${key}[${column}]`;
+    const values = column === null ? made.column.values : Float32Array.from({ length: made.array.shape[0] }, (_, row) => made.array.values[row * made.array.shape[1] + column]);
+    return {
+      sourceKey, cells: countKnown(values),
+      field: {
+        id: `user_obs_value_${index + 2}`, source: 'obs', kind: 'continuous', key: `${sourceKey} (copy)`, deleted: false, purged: false,
+        sourceField: { kind: 'continuous-obs', sourceKey }, operation: { type: 'copy-field', source: 'obs', sourceKey },
+      },
+    };
+  });
+}
+/**
+ * The merge "Trajectory merged" records: a category renamed to a label the column holds, two groups made one, as
+ * the field overlays hold a merge (`anndata-copy.js` `planLabels`). The app's own merge makes a new column, so this
+ * record stands for a session another writer made; the three writers must read it alike.
+ */
+const TRAJECTORY_MERGE = Object.freeze({ category: '2', name: '1' });
+
+/**
+ * A neighbor graph kept on the scope's rows as a computation is handed it
+ * (`reader/compute-reads.js` `fillGraph`, through the one check of a graph
+ * of `data/connectivity-edges.js`): symmetric rows with each cell's weight
+ * to itself apart, or, read as its distances, the directed rows.
+ *
+ * @param {{indptr: ArrayLike<number>, indices: Int32Array, data: Float32Array}} kept
+ * @param {number} n
+ * @param {{directed?: boolean}} [how]
+ */
+async function graphFill(kept, n, { directed = false } = {}) {
+  const nnz = kept.indices.length;
+  const out = { indptr: new Int32Array(n + 1), indices: new Int32Array(nnz), data: new Float32Array(nnz), diagonal: new Float32Array(n) };
+  const into = name => (offset, values) => { out[name].set(values, offset); };
+  const lines = { nnz, float32: true, format: 'csr', slabs: [{ start: 0, end: n, pointers: Array.from(kept.indptr, Number), indices: kept.indices, data: kept.data }] };
+  const write = { indptr: into('indptr'), indices: into('indices'), data: into('data'), ...(directed ? {} : { diagonal: into('diagonal') }) };
+  const options = { entriesMost: nnz, pieceElements: n + 1, pause: async () => {} };
+  const made = await (directed ? directedCsrFromLines(lines, n, write, options) : symmetricCsrFromLines(lines, n, write, options));
+  const parts = { indptr: out.indptr, indices: out.indices.slice(0, made.nnz), data: out.data.slice(0, made.nnz) };
+  return directed ? parts : { ...parts, diagonal: out.diagonal };
+}
+
+/**
+ * The branch "Trajectory"'s results, each a step of its own after the tip
+ * of "Computed" (whose results they read: the neighbor graph, its
+ * distances, the first clustering, the stored embedding), run by the
+ * methods' own kernels (`tests/helpers/compute-inline.mjs`) on what the
+ * page hands each: a diffusion map of the graph; DPT from the first T cell;
+ * PAGA by the first clustering; UMAP from that PAGA and from the graph's
+ * spectral layout; Palantir 's diffusion maps of the stored embedding;
+ * Palantir from the first T cell to two clusters named; gene trends of every
+ * gene along Palantir's pseudotime, one lineage a fate. Each kept in
+ * `store`, every element carried by the file.
+ *
+ * @param {Object} store - `data/kept/computed-store.js`'s
+ * @param {{results: Array<Object>}} computed - "Computed"'s results (`computeGolden`)
+ */
+async function computeTrajectory(store, computed) {
+  const n = COMPUTED_CELLS.length;
+  const scope = { cells: COMPUTED_SCOPE, n };
+  const fromFile = { file: GOLDEN_FILE_KEY };
+  const [neighbors, clustering] = computed.results.map(entry => entry.result);
+  const elementOf = (result, role) => result.elements[Object.keys(result.recipe.keys).indexOf(role)];
+  const kept = async (result, role) => (await store.read(result.id, elementOf(result, role))).parts;
+  const [connectivities, distances, clusters] = await Promise.all([kept(neighbors, 'connectivities'), kept(neighbors, 'distances'), store.read(clustering.id, elementOf(clustering, 'labels'))]);
+  const graph = await graphFill(connectivities, n);
+  const directed = await graphFill(distances, n, { directed: true });
+  const graphRead = { slot: 'obsp', key: neighbors.recipe.keys.connectivities, modality: null, from: { result: neighbors.id }, columns: null };
+  const distancesRead = { slot: 'obsp', key: neighbors.recipe.keys.distances, modality: null, from: { result: neighbors.id }, columns: null, directed: true };
+  const groupsKey = clustering.recipe.keys.labels;
+  const categories = [...clusters.literals.categories];
+  const groupCodes = Int32Array.from(clusters.parts.codes);
+  const typeCodes = Int32Array.from(COMPUTED_CELLS, cellTypeOf);
+  const latent = Float32Array.from({ length: n * 2 }, (_, at) => UMAP[2 * COMPUTED_CELLS[at >> 1] + (at & 1)]);
+  const rootRow = 0;
+  const root = { field: TRAJECTORY_ROOT.field, category: TRAJECTORY_ROOT.category, code: CELL_TYPES.indexOf(TRAJECTORY_ROOT.category), row: rootRow, cells: typeCodes.filter(code => code === CELL_TYPES.indexOf(TRAJECTORY_ROOT.category)).length };
+  const results = [];
+  let value = computed.results[computed.results.length - 1].value;
+  const run = async (id, given, shape, read) => {
+    const entry = await runGoldenMethod(store, value, id, { ...given, cells: COMPUTED_ASKED_CELLS }, shape, { ...read, scope });
+    value = entry.value;
+    results.push(entry);
+    return entry;
+  };
+  /** A made element's arrays, by output role. */
+  const madeOf = (entry, role) => entry.made.elements[entry.outputs.findIndex(output => output.role === role)];
+  const resultRead = (entry, slot, naming) => ({
+    slot, key: entry.result.recipe.keys[naming], modality: null, from: { result: entry.result.id }, columns: null, keys: { ...entry.result.recipe.keys },
+  });
+  const stored = { slot: 'obsm', key: 'X_umap', modality: null, from: fromFile, columns: null };
+  const rootRead = { slot: 'obs', key: TRAJECTORY_ROOT.field, modality: null, from: fromFile, columns: null };
+  const groupsRead = { slot: 'obs', key: groupsKey, modality: null, from: { result: clustering.id }, columns: null };
+  const graphShape = { cells: n, entriesMost: graph.indices.length };
+
+  const diffmap = await run('diffmap', {}, graphShape, { recipe: { graph: graphRead }, arrays: { graph } });
+  const components = madeOf(diffmap, 'components').array;
+  await run('dpt', { root: { ...TRAJECTORY_ROOT } }, {
+    ...graphShape, result: { roles: ['components', 'evals'], widths: { components: components.shape[1] } }, cell: root, originals: COMPUTED_CELLS,
+  }, {
+    recipe: { root: rootRead, diffmap: resultRead(diffmap, 'obsm', 'components'), graph: graphRead },
+    arrays: { root: { codes: typeCodes }, diffmap: { components: components.values, evals: madeOf(diffmap, 'evals').value }, graph },
+    answers: { root: { codes: { categories: [...CELL_TYPES] } } },
+  });
+  const paga = await run('paga', { groups: groupsKey }, {
+    cells: n, entriesMost: directed.indices.length, labeling: { key: groupsKey, categories: categories.length }, distances: true,
+  }, {
+    recipe: { groups: groupsRead, graph: distancesRead },
+    arrays: { groups: { codes: groupCodes }, graph: directed },
+    answers: { groups: { codes: { categories } } },
+  });
+  // PAGA read whole, as the page reads a stored or computed one (`paga-record.js`).
+  const record = await pagaRecord(madeOf(paga, 'paga').value, { key: paga.result.recipe.keys.paga });
+  if (record.problem !== undefined) throw new Error(record.problem);
+  const umapGraph = { graph: graphRead, rep: stored };
+  await run('umap', { init_pos: 'paga', if_exists: 'keep' }, {
+    ...graphShape, width: 2, result: { roles: ['paga'], abstractions: { paga: { groups: record.n, edges: record.connectivities.a.length, dimensions: record.pos?.dimensions ?? null } } },
+  }, {
+    recipe: { ...umapGraph, paga: { ...resultRead(paga, 'uns', 'paga'), keys: { paga: paga.result.recipe.keys.paga } } },
+    arrays: {
+      graph, rep: { values: latent },
+      paga: { codes: groupCodes, edgeA: record.connectivities.a, edgeB: record.connectivities.b, edgeW: record.connectivities.w, ...(record.pos === null ? {} : { pos: record.pos.values }) },
+    },
+  });
+  await run('umap', { init_pos: 'spectral', if_exists: 'keep' }, { ...graphShape, width: 2 }, {
+    recipe: { ...umapGraph, paga: { slot: 'uns', key: null, modality: null, from: fromFile, columns: null, keys: {} } },
+    arrays: { graph, rep: { values: latent } },
+  });
+  const maps = await run('palantir-diffmap', { pca_key: 'X_umap' }, { cells: n, width: 2 }, { recipe: { rep: stored }, arrays: { rep: { values: latent } } });
+  const [mapComponents, multiscaled] = [madeOf(maps, 'components').array, madeOf(maps, 'multiscaled').array];
+  const named = { field: groupsKey, categories: [...TERMINAL_CATEGORIES], codes: TERMINAL_CATEGORIES.map(category => categories.indexOf(category)) };
+  const palantir = await run('palantir', {
+    root: { ...TRAJECTORY_ROOT }, terminal_states: { field: groupsKey, categories: [...TERMINAL_CATEGORIES] }, num_waypoints: TRAJECTORY_WAYPOINTS,
+  }, {
+    cells: n, originals: COMPUTED_CELLS, cell: root, categories: named,
+    result: { roles: ['components', 'multiscaled', 'evals'], widths: { components: mapComponents.shape[1], multiscaled: multiscaled.shape[1] } },
+  }, {
+    recipe: { root: rootRead, terminals: groupsRead, diffusion: resultRead(maps, 'obsm', 'components') },
+    arrays: {
+      root: { codes: typeCodes }, terminals: { codes: groupCodes },
+      diffusion: { components: mapComponents.values, evals: madeOf(maps, 'evals').value, multiscaled: multiscaled.values },
+    },
+    answers: { root: { codes: { categories: [...CELL_TYPES] } }, terminals: { codes: { categories } } },
+  });
+  const fates = madeOf(palantir, 'fates').frame;
+  const scoped = rowsOf(COUNTS, COMPUTED_CELLS);
+  const pseudotimeKey = palantir.result.recipe.keys.pseudotime;
+  await run('gene-trends', { pseudotime: pseudotimeKey, use_mask: false }, {
+    cells: n, genesSelected: GENES.length, target_sum: ROOT_VALUES.expression.target.sum, totals: { source: 'summed' },
+    expression: { genes: GENES.length, selected: GENES.length, entries: scoped.data.length, orientation: 'cells', holdsCounts: true, varAxis: 'var' },
+    pseudotime: { key: pseudotimeKey, lineages: [...fates.columns], weights: palantir.result.recipe.keys.fates },
+  }, {
+    recipe: {
+      matrix: { slot: 'X', key: null, modality: null, from: fromFile, columns: null },
+      genes: { slot: 'var', key: null, modality: null, from: fromFile, columns: null },
+      pseudotime: { slot: 'obs', key: pseudotimeKey, modality: null, from: { result: palantir.result.id }, columns: null },
+    },
+    arrays: { matrix: { matrix: inMemoryMatrix({ format: 'csr', ...scoped }) }, pseudotime: { values: Float64Array.from(madeOf(palantir, 'pseudotime').column.values), weights: fates.values } },
+  });
+  return results;
+}
+
+/** The branch "Trajectory"'s results, kept in the store the golden's file reads, computed once a run of this script. */
+let trajectoryGolden = null;
+const goldenTrajectory = async () => (trajectoryGolden ??= (async () => {
+  const computed = await goldenComputed();
+  return computeTrajectory(computed.here, computed);
+})());
 
 /**
  * Where a file of the golden history reads the values of its computed
@@ -1116,8 +1335,64 @@ async function makeAnnotation() {
     outcome: { name: RAW_GENE_SET.name, id: 'gene_set_2' },
   });
   tracker.branches.push(createBranch({ id: 'b7', name: 'Raw genes', base: 's3', tip: rawSaved.id, createdAt: rawAt(0), by: user }));
-  tracker.nextBranch = 8;
-  tracker.nextStep = 28 + prepare.length;
+
+  // A branch of the trajectory from the tip of "Computed", each method a step of its own (`computeTrajectory`):
+  // its UMAPs land as embeddings beside the others; then a cluster of the first clustering renamed (PAGA, by its
+  // groups, still applies). A branch from that tip merges two of its clusters (PAGA no longer applies).
+  const trajectory = await goldenTrajectory();
+  const trajectoryAt = index => START + 60_000 * (500 + index);
+  let trajectoryMapping = statesOf.get(`${T1}/${relabel.id}`).mapping;
+  let trajectoryParent = relabel.id;
+  let number = 28 + prepare.length;
+  for (const [index, { result, method, params, value, outcome }] of trajectory.entries()) {
+    if (method.id === 'umap') {
+      const made = { key: result.recipe.keys.embedding, columns: [0, 1] };
+      trajectoryMapping = validateDataMapping({ ...trajectoryMapping, embeddings: { ...trajectoryMapping.embeddings, enabled: [...trajectoryMapping.embeddings.enabled, made] } }, { label: 'golden mapping' });
+    }
+    const graphRead = method.inputs.some(input => input.kind === 'graph');
+    const reads = ['cells', ...(result.recipe.inputs.some(input => 'result' in input.from) ? ['computed'] : []),
+      ...(graphRead || method.inputs.some(input => input.kind === 'expression') ? ['mapping'] : []), ...(result.recipe.params.target_sum === undefined ? [] : ['expression'])];
+    const step = await recordStep(tracker, {
+      id: `s${number++}`, parent: trajectoryParent, branch: 'b8', type: method.action, by: user, params, at: trajectoryAt(index), ms: 720,
+      changes: { computed: value, mapping: trajectoryMapping },
+      reads: await readsAt(tracker, trajectoryParent, DOMAIN_IDS.filter(domain => reads.includes(domain))),
+      // The neighbor graph left to Automatic follows the mapped one, as each step that reads it says.
+      outcome: graphRead ? { ...outcome, followed: 'knn' } : outcome,
+    });
+    trajectoryParent = step.id;
+  }
+  for (const [index, { sourceKey, field }] of trajectoryCopies(trajectory).entries()) {
+    const at = trajectoryAt(trajectory.length - 1) + 20_000 * (index + 1);
+    const overlays = statesOf.get(`${T1}/${trajectoryParent}`)['field-overlays'];
+    const params = { field: { source: 'obs', key: sourceKey } };
+    const copied = await recordStep(tracker, {
+      id: `s${number++}`, parent: trajectoryParent, branch: 'b8', type: 'field.duplicate', by: user, params, at,
+      changes: { 'field-overlays': { ...overlays, userFields: [...overlays.userFields, { ...field, createdAt: at }] } },
+      reads: await readsAt(tracker, trajectoryParent, DOMAIN_IDS.filter(domain => catalog.get('field.duplicate').reads.includes(domain))),
+      outcome: { name: field.key },
+    });
+    trajectoryParent = copied.id;
+  }
+  const groupsKey = clustering.key;
+  const overlaysAtTip = statesOf.get(`${T1}/${trajectoryParent}`)['field-overlays'];
+  const renamedLate = { source: 'obs', field: groupsKey, category: TRAJECTORY_RENAME.category, name: TRAJECTORY_RENAME.name };
+  const trajectoryTip = await recordStep(tracker, {
+    id: `s${number++}`, parent: trajectoryParent, branch: 'b8', type: 'category.rename', by: user, at: trajectoryAt(trajectory.length),
+    params: { field: { source: 'obs', key: groupsKey }, ...TRAJECTORY_RENAME },
+    changes: { 'field-overlays': { ...overlaysAtTip, renamedCategories: [...overlaysAtTip.renamedCategories, renamedLate] } },
+    outcome: { name: TRAJECTORY_RENAME.name },
+  });
+  tracker.branches.push(createBranch({ id: 'b8', name: 'Trajectory', base: relabel.id, tip: trajectoryTip.id, createdAt: trajectoryAt(0), by: user }));
+  const merged = { source: 'obs', field: groupsKey, category: TRAJECTORY_MERGE.category, name: TRAJECTORY_MERGE.name };
+  const mergedTip = await recordStep(tracker, {
+    id: `s${number++}`, parent: trajectoryTip.id, branch: 'b9', type: 'category.rename', by: user, at: trajectoryAt(trajectory.length + 1),
+    params: { field: { source: 'obs', key: groupsKey }, ...TRAJECTORY_MERGE },
+    changes: { 'field-overlays': { ...overlaysAtTip, renamedCategories: [...overlaysAtTip.renamedCategories, renamedLate, merged] } },
+    outcome: { name: TRAJECTORY_MERGE.name },
+  });
+  tracker.branches.push(createBranch({ id: 'b9', name: 'Trajectory merged', base: trajectoryTip.id, tip: mergedTip.id, createdAt: trajectoryAt(trajectory.length + 1), by: user }));
+  tracker.nextBranch = 10;
+  tracker.nextStep = number;
   return tracker;
 }
 
@@ -1136,9 +1411,9 @@ async function makeReplay(source) {
         branch: { id: 'b0', name: 'Main' }, step: 's3', file: null, saved: 'state-1',
       },
       report: [
-        { source: 's1', label: s1.label, outcome: 'applied', step: 's1', reason: null, missing: null },
-        { source: 's2', label: s2.label, outcome: 'applied', step: 's2', reason: null, missing: null },
-        { source: 's3', label: s3.label, outcome: 'unmatched', step: null, reason: 'Recorded with another version (0.9.5): cannot be replayed here.', missing: null },
+        { source: 's1', label: s1.label, outcome: 'applied', step: 's1', reason: null, missing: null, note: null },
+        { source: 's2', label: s2.label, outcome: 'applied', step: 's2', reason: null, missing: null, note: null },
+        { source: 's3', label: s3.label, outcome: 'unmatched', step: null, reason: 'Recorded with another version (0.9.5): cannot be replayed here.', missing: null, note: null },
       ],
       mapping: { fields: [], categories: [], genes: [{ from: 'Cd3e', to: 'CD3E' }] },
     },
@@ -1433,7 +1708,7 @@ function row(kind, domain, name, status, extra = {}) {
   return { kind, domain, name, column: null, from: [], cells: null, status, note: null, ...extra };
 }
 
-function plans(annotation, computed, prepare) {
+function plans(annotation, computed, prepare, trajectory) {
   const nkCells = range(0, N).filter(i => cellTypeOf(i) === 2).length;
   const scoreKnown = countKnown(scoreValues);
   // The Marker genes result of s4 (docked), written as scanpy keeps it by the first apply of a step that holds it.
@@ -1535,6 +1810,69 @@ function plans(annotation, computed, prepare) {
     { name: 'prepare', tracker: null, branch: 'Prepare', step: null, expect: onPrepare, requires: { obs: [], var: ['CD3E'] }, rows: prepareRows(false), var_axis: 'var', var_columns: [], applied: true },
     { name: 'prepare again', tracker: null, branch: 'Prepare', step: null, expect: onPrepare, requires: { obs: [], var: ['CD3E'] }, rows: prepareRows(true), var_axis: 'var', var_columns: [], applied: false },
   ];
+  // 7. The tip of the trajectory's branch after them: "Computed"'s results there already (the one carried as its
+  //    recipe still not), every element of the trajectory's written, and a cluster of the first clustering renamed.
+  const trajectoryTip = annotation.branches.find(each => each.id === 'b8').tip;
+  const follows = element => STRUCTURES[element.structure].follows === 'labeling';
+  // The categories the first clustering was computed with, as PAGA recorded the groups it ran on.
+  const groupsCategories = trajectory.find(entry => entry.method.id === 'paga').result.elements.find(element => follows(element)).about.categories;
+  const lateCells = clustering.about.sizes[groupsCategories.indexOf(TRAJECTORY_RENAME.category)];
+  const trajectoryComputed = (status, { results = trajectory, fresh = false, note = () => null } = {}) => [
+    ...computedRows(fresh ? 'write' : 'unchanged'),
+    ...results.flatMap(({ result }) => result.elements.map(element => {
+      const why = note(element);
+      return computedRow(element, why === null ? status : 'not-applied', why);
+    })),
+  ];
+  const trajectoryRows = written => inDomainOrder([
+    ...trajectoryComputed(written ? 'unchanged' : 'write'),
+    row('categories-renamed', 'field-overlays', 'NK', 'unchanged', { column: 'cell_type', from: ['NK cell'] }),
+    row('categories-renamed', 'field-overlays', 'T-like', 'unchanged', { column: clustering.key, from: ['0'] }),
+    row('categories-renamed', 'field-overlays', TRAJECTORY_RENAME.name, written ? 'unchanged' : 'write', { column: clustering.key, from: [TRAJECTORY_RENAME.category], cells: written ? null : lateCells }),
+    row('user-field', 'field-overlays', 'score', 'unchanged', { cells: scoreKnown }),
+    row('user-field', 'field-overlays', 'cell_type (merged)', 'unchanged', { cells: N }),
+    // A person's copies of computed numbers: the apply copies the values it wrote just before.
+    ...trajectoryCopies(trajectory).map(({ field, cells }) => row('user-field', 'field-overlays', field.key, written ? 'unchanged' : 'write', { cells })),
+    row('gene-set', 'gene-sets', 'T cell markers', 'unchanged'),
+    row('highlight', 'highlights', 'cellucid_highlight__QC__Doublets', 'unchanged', { cells: doublets.length }),
+    ...presentationRows(annotation, trajectoryTip, docked('unchanged')),
+  ]);
+  const onTrajectory = { tracker: T1, branch: 'b8', step: trajectoryTip };
+  sequence.push(
+    { name: 'trajectory', tracker: null, branch: 'Trajectory', step: null, expect: onTrajectory, requires: { obs: [], var: ['CD3E'] }, rows: trajectoryRows(false), var_axis: 'var', var_columns: [], applied: true },
+    { name: 'trajectory again', tracker: null, branch: 'Trajectory', step: null, expect: onTrajectory, requires: { obs: [], var: ['CD3E'] }, rows: trajectoryRows(true), var_axis: 'var', var_columns: [], applied: false },
+  );
+  // The follows rule and the `with` rule of a diffusion map's eigenvalues, each the trajectory's tip (or the merge
+  // after it) applied to a fresh object: its computed rows. A graph of groups and its sizes are written only where
+  // their column, as the apply leaves it, holds the categories they were computed by: not when the grouping is not
+  // applied (the object holds a column of its own under its key), not after two of its categories became one; a
+  // category renamed counts as itself. The eigenvalues are written only with their eigenvectors.
+  const groupsColumn = { slot: 'obs', key: clustering.key };
+  const mergedTip = annotation.branches.find(each => each.id === 'b9').tip;
+  const fresh = options => trajectoryComputed('write', { fresh: true, ...options });
+  const followsCases = [
+    {
+      name: 'grouping not applied', tracker: null, branch: 'Trajectory', step: null, expect: onTrajectory, holds: { obs: [clustering.key] },
+      rows: fresh({ note: element => (follows(element) ? `Computed by the groups of ${elementWords(groupsColumn)}, which is not applied.` : null) })
+        .map(entry => (entry.name === `obs/${clustering.key}` ? { ...entry, status: 'not-applied', note: `The object already has ${elementWords(groupsColumn)} that Cellucid did not write; it is never replaced.` } : entry)),
+    },
+    {
+      name: 'categories merged', tracker: null, branch: 'Trajectory merged', step: null, expect: { tracker: T1, branch: 'b9', step: mergedTip },
+      rows: fresh({ note: element => (follows(element) ? pagaAligned({ key: element.key, groups: clustering.key, n: groupsCategories.length, recorded: groupsCategories }, groupsCategories.length - 1) : null) }),
+    },
+    { name: 'categories renamed', tracker: null, branch: 'Trajectory', step: null, expect: onTrajectory, rows: fresh() },
+  ];
+  const diffusion = trajectory.find(entry => entry.method.id === 'diffmap').result;
+  const components = diffusion.elements.find(element => element.structure === 'obsm.components');
+  followsCases.push({
+    name: 'eigenvalues with a diffusion map of its own', tracker: null, branch: 'Trajectory', step: null, expect: onTrajectory, holds: { obsm: [components.key] },
+    rows: fresh().map(entry => {
+      if (entry.name === `obsm/${components.key}`) return { ...entry, status: 'not-applied', note: `The object already has ${elementWords(components)} that Cellucid did not write; it is never replaced.` };
+      const element = diffusion.elements.find(each => `${each.slot}/${each.key}` === entry.name);
+      if (element !== undefined && STRUCTURES[element.structure].with === components.structure) return { ...entry, status: 'not-applied', note: `Written with ${elementWords(components)}, which is not applied.` };
+      return entry;
+    }),
+  });
   // The `with` rule: the tip of "Prepare" applied to the dataset once it holds an obsm['X_pca'] of its own. The
   // latent space is never written over, and its loadings and record, written only with it, are not applied.
   const withRow = {
@@ -1557,7 +1895,7 @@ function plans(annotation, computed, prepare) {
     ]),
     var_axis: 'raw', var_columns: [geneSetColumn('cellucid_gene_set__Raw_markers', RAW_GENE_SET.genes, RAW_GENES)], applied: true,
   };
-  return { sequence, with: withRow, raw: rawRow };
+  return { sequence, with: withRow, raw: rawRow, follows: followsCases };
 }
 
 /** A list of numbers JSON can hold: NaN as null. */
@@ -1567,7 +1905,9 @@ const dtypeOf = values => ({ Float32Array: 'float32', Float64Array: 'float64', I
 
 /**
  * A record read from the store with its arrays in place of their parts
- * (`{$part, shape}`), as their shape and values (NaN as null). An array
+ * (`{$part, shape}`), as their shape and values (NaN as null), and each
+ * sparse matrix (`{$sparse}`) as `{$sparse: format, shape, indptr, indices,
+ * data}`. An array
  * keeps the dtype it was made in from the store through the session file to
  * every copy and apply, which compare it with the part the session carries
  * (`tests/computed-copy-contract.test.mjs`); the values here are what the
@@ -1577,6 +1917,11 @@ function recordValue(value, parts) {
   if (Array.isArray(value)) return value.map(item => recordValue(item, parts));
   if (value === null || typeof value !== 'object') return value;
   if (typeof value.$part === 'string') return { shape: value.shape, values: jsonNumbers(parts[value.$part]) };
+  // A sparse matrix (a graph of groups): its format and shape, and its three arrays whole.
+  if (typeof value.$sparse === 'string') {
+    const of = part => jsonNumbers(parts[`${value.$sparse}/${part}`]);
+    return { $sparse: value.format, shape: value.shape, indptr: of('indptr'), indices: of('indices'), data: of('data') };
+  }
   return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, recordValue(item, parts)]));
 }
 
@@ -1624,16 +1969,29 @@ function expectedElement(element, { parts, literals }, rowOf, genes) {
       rows: each(row => (row < 0 ? null : jsonNumbers(parts.values.subarray(row * width, (row + 1) * width)))),
     };
   }
+  if (literals.form === 'frame') {
+    // Named columns of numbers: of each cell (NaN rows outside), or of each gene of its axis.
+    const width = literals.shape[1];
+    return {
+      structure: element.structure, shape: [onCells ? rowOf.length : genes, width], columns: [...literals.columns],
+      rows: each(row => (row < 0 ? null : jsonNumbers(parts.values.subarray(row * width, (row + 1) * width)))),
+    };
+  }
+  // A cell is its row on the object, cells are its names of them (the dataset's rows are original positions).
+  if (literals.form === 'cell') return { structure: element.structure, value: literals.cell };
+  if (literals.form === 'cells') return { structure: element.structure, value: Array.from(parts.values, position => OBS_NAMES[position]) };
   if (literals.form === 'sparse') {
     // On the dataset's rows: a cell computed on keeps its row, its partners named by their original position.
+    const originalOf = [];
+    rowOf.forEach((row, cell) => { if (row >= 0) originalOf[row] = cell; });
     const indptr = [0];
     const entries = [];
     for (let cell = 0; cell < N; cell++) {
       const row = rowOf[cell];
-      if (row >= 0) for (let at = parts.indptr[row]; at < parts.indptr[row + 1]; at++) entries.push([COMPUTED_CELLS[parts.indices[at]], parts.data[at]]);
+      if (row >= 0) for (let at = parts.indptr[row]; at < parts.indptr[row + 1]; at++) entries.push([originalOf[parts.indices[at]], parts.data[at]]);
       indptr.push(entries.length);
     }
-    const shown = [COMPUTED_CELLS[0], COMPUTED_CELLS[1], COMPUTED_CELLS[COMPUTED_CELLS.length - 1]];
+    const shown = [originalOf[0], originalOf[1], originalOf[originalOf.length - 1]];
     return {
       structure: element.structure, shape: [N, N], nnz: entries.length, indptr,
       index_sum: entries.reduce((sum, [column]) => sum + column, 0),
@@ -1657,25 +2015,25 @@ function expectedElement(element, { parts, literals }, rowOf, genes) {
  * masked or outside value as null) with its `dtype` or nullable `encoding`;
  * a record's arrays are written in place, each with its shape.
  */
-async function computedExpected(computed, prepare) {
+async function computedExpected(computed, prepare, trajectory) {
   const { results, here } = computed;
   const rowOf = new Int32Array(N).fill(-1);
   COMPUTED_CELLS.forEach((cell, row) => { rowOf[cell] = row; });
   const elements = {};
-  const written = [...results.slice(0, -1), ...prepare];
+  const written = [...results.slice(0, -1), ...prepare, ...trajectory];
   for (const { result } of written) {
     for (const element of result.elements) {
       elements[elementKey(element)] = expectedElement(element, await here.read(result.id, element), rowOf, GENES.length);
     }
   }
-  const all = [...results.map(({ result }, index) => ({ result, carried: index < results.length - 1 })), ...prepare.map(({ result }) => ({ result, carried: true }))];
+  const all = [...results.map(({ result }, index) => ({ result, carried: index < results.length - 1 })), ...[...prepare, ...trajectory].map(({ result }) => ({ result, carried: true }))];
   return {
     scope: { digest: COMPUTED_SCOPE, cells: Array.from(COMPUTED_CELLS) },
     results: all.map(({ result, carried }) => ({
       id: result.id, method: result.method, carried, keys: result.elements.map(element => `${element.slot}/${element.key}`),
     })),
     elements,
-    // uns['cellucid']['computed'] once both tips are applied, one after the other (its JSON text, parsed).
+    // uns['cellucid']['computed'] once the three tips are applied, one after the other (its JSON text, parsed).
     record: written.map(({ result }) => ({ id: result.id, method: result.method, recipe: result.recipe, keys: result.elements.map(element => `${element.slot}/${element.key}`) })),
     recipe_only_notes: RECIPE_ONLY_NOTES,
   };
@@ -1773,9 +2131,10 @@ export async function buildHistoryGolden() {
   const { trackers, header, app, actions, scope, stale } = await goldenSession();
   const golden = await goldenComputed();
   const prepare = await goldenPrepared();
+  const trajectory = await goldenTrajectory();
   const [annotation, replay] = trackers;
   const prepareTip = annotation.branches.find(branch => branch.id === 'b6').tip;
-  const applied = plans(annotation, golden, prepare);
+  const applied = plans(annotation, golden, prepare, trajectory);
   const file = await writeSession(trackers, { activeTracker: T1, header, app, actions, scope, stale });
   const sha = createHash('sha256').update(file.bytes).digest('hex');
 
@@ -1842,12 +2201,14 @@ export async function buildHistoryGolden() {
       { tracker: T1, branch: 'b3', text: methodsText(annotation, 'b3', app) },
       { tracker: T1, branch: 'b5', text: methodsText(annotation, 'b5', app) },
       { tracker: T1, branch: 'b6', text: methodsText(annotation, 'b6', app) },
+      { tracker: T1, branch: 'b8', text: methodsText(annotation, 'b8', app) },
     ],
     pseudocode: [
       { tracker: T1, branch: 'b0', text: pseudocodeText(annotation, 'b0', app) },
       { tracker: T1, branch: 'b3', text: pseudocodeText(annotation, 'b3', app) },
       { tracker: T1, branch: 'b5', text: pseudocodeText(annotation, 'b5', app) },
       { tracker: T1, branch: 'b6', text: pseudocodeText(annotation, 'b6', app) },
+      { tracker: T1, branch: 'b8', text: pseudocodeText(annotation, 'b8', app) },
       { tracker: T2, branch: 'b0', text: pseudocodeText(replay, 'b0', app) },
     ],
     apply: {
@@ -1856,12 +2217,13 @@ export async function buildHistoryGolden() {
       sequence: applied.sequence,
       with: applied.with,
       raw: applied.raw,
+      follows: applied.follows,
       provenance: null,
       // What each Marker genes result is written as (`uns['rank_genes_groups']`, then `_2`): scanpy's record,
       // its record arrays' fields and data frames' columns by group, NaN as null.
       analyses: goldenAnalyses(annotation, prepareTip),
     },
-    computed: await computedExpected(golden, prepare),
+    computed: await computedExpected(golden, prepare, trajectory),
   };
   expected.apply.provenance = headProvenance(sha, expected.apply.sequence[0].rows);
   const expectedText = `${JSON.stringify(expected, null, 2)}\n`;
@@ -1899,14 +2261,21 @@ const ADT_MEASURED = Uint32Array.from(range(0, ADT_CELLS));
 const ADT_SCOPE = cellSetDigest(N, ADT_MEASURED);
 
 /**
- * The MuData golden: `rna` (the golden counts, every cell) and `adt` (12
- * antibodies, the first 500 cells), with one tracker: QC metrics and PCA of
- * every gene on `rna`, then the data mapping set to `adt`, then gene
- * selection on `adt`, which runs on the cells `adt` measured. Each result's
- * elements are of the modality it read: written under `mod['rna']` and
- * `mod['adt']`, and named `rna:obs/total_counts`, `adt:var/highly_variable`.
- * What the packages apply onto a MuData (and an SCE with an altExp, a Seurat
- * object of two assays) and the browser's copy plan, row for row.
+ * The MuData golden: `rna` (the golden counts, every cell, and the cell
+ * types as a column of its own) and `adt` (12 antibodies, the first 500
+ * cells), with one tracker: QC metrics and PCA of every gene on `rna`, then
+ * the data mapping set to `adt`, then gene selection on `adt`, which runs on
+ * the cells `adt` measured; then neighbors of `rna`'s principal components
+ * (the dataset's: it reads an array of the cells) and PAGA by `rna`'s own
+ * cell types, which is `rna`'s, as `sc.tl.paga(mdata['rna'],
+ * groups='cell_type')` writes it. Each result's elements are of the modality
+ * it is of: written under `mod['rna']` and `mod['adt']`, and named
+ * `rna:obs/total_counts`, `adt:var/highly_variable`, `rna:uns/paga`. What
+ * the packages apply onto a MuData (and an SCE with an altExp, a Seurat
+ * object of two assays) and the browser's copy plan, row for row; and the
+ * follows rule on the modality's own column (`apply.follows`): PAGA and its
+ * sizes are not written where the object's `rna` column has other
+ * categories, or none.
  */
 export async function buildHistoryGoldenMudata() {
   minute = 0;
@@ -1974,12 +2343,32 @@ export async function buildHistoryGoldenMudata() {
     recipe: { matrix: matrixOf('adt'), batches: { slot: 'obs', key: null, modality: null, from: fromFile, columns: null } },
     arrays: { matrix: { matrix: adt }, batches: { codes: new Int32Array(0) } }, scope: { cells: ADT_SCOPE, n: ADT_CELLS }, modality: 'adt',
   }), adtMapping, START + 60_000 * 403);
+  // Neighbors of rna's principal components, as the page names them (rna:X_pca), then PAGA by rna's own cell types.
+  const pcaComponents = pca.made.elements[pca.outputs.findIndex(output => output.role === 'latent')].array;
+  const rep = presentedRef({ slot: 'obsm', key: pca.result.recipe.keys.latent, modality: 'rna' }).key;
+  const neighbors = await record(await runGoldenMethod(store, value, 'neighbors', { use_rep: rep }, { cells: N, width: pcaComponents.shape[1] }, {
+    recipe: { rep: { slot: 'obsm', key: rep, modality: null, from: { result: pca.result.id }, columns: null } },
+    arrays: { rep: { values: pcaComponents.values } }, scope: everyCell,
+  }), adtMapping, START + 60_000 * 404);
+  const distancesAt = Object.keys(neighbors.result.recipe.keys).indexOf('distances');
+  const directed = await graphFill((await store.read(neighbors.result.id, neighbors.result.elements[distancesAt])).parts, N, { directed: true });
+  const groups = presentedRef(MUDATA_GROUPS).key;
+  const paga = await record(await runGoldenMethod(store, value, 'paga', { groups }, {
+    cells: N, entriesMost: directed.indices.length, labeling: { key: MUDATA_GROUPS.key, categories: CELL_TYPES.length }, distances: true,
+  }, {
+    recipe: {
+      groups: { slot: 'obs', key: groups, modality: null, from: fromFile, columns: null },
+      graph: { slot: 'obsp', key: neighbors.result.recipe.keys.distances, modality: null, from: { result: neighbors.result.id }, columns: null, directed: true },
+    },
+    arrays: { groups: { codes: Int32Array.from(range(0, N), cellTypeOf) }, graph: directed },
+    answers: { groups: { codes: { categories: [...CELL_TYPES] } } }, scope: everyCell, modality: 'rna',
+  }), adtMapping, START + 60_000 * 405);
   tracker.branches = [{ ...tracker.branches[0], tip: steps.at(-1).id }];
   tracker.headId = steps.at(-1).id;
   tracker.nextStep = steps.length + 1;
   for (const state of statesOf.values()) for (const each of Object.values(state)) hashOf.set(each, await hashValue(each));
 
-  const results = [qc, pca, hvg];
+  const results = [qc, pca, hvg, neighbors, paga];
   const scopeCells = { [ADT_SCOPE]: ADT_MEASURED };
   const source = {
     record: async id => {
@@ -2025,7 +2414,8 @@ export async function buildHistoryGoldenMudata() {
   const elements = {};
   for (const { result } of results) {
     for (const element of result.elements) {
-      const { rows: cells, genes } = ofModality[element.modality];
+      // The dataset's own (the neighbors) are on every cell.
+      const { rows: cells, genes } = element.modality === null ? { rows: N, genes: 0 } : ofModality[element.modality];
       elements[elementKey(element)] = { modality: element.modality, ...expectedElement(element, await store.read(result.id, element), Int32Array.from(range(0, cells)), genes) };
     }
   }
@@ -2042,7 +2432,7 @@ export async function buildHistoryGoldenMudata() {
       obsm: { X_umap: range(0, N).map(i => [UMAP[2 * i], UMAP[2 * i + 1]]) },
       cell_order_digest: CELL_ORDER.digest,
       mod: {
-        rna: { obs_names: OBS_NAMES, var_names: GENES, X: counts(COUNTS) },
+        rna: { obs_names: OBS_NAMES, var_names: GENES, X: counts(COUNTS), obs: { [MUDATA_GROUPS.key]: { categories: CELL_TYPES, codes: range(0, N).map(cellTypeOf) } } },
         adt: { obs_names: OBS_NAMES.slice(0, ADT_CELLS), var_names: PROTEINS, X: counts(adtCounts) },
       },
     },
@@ -2054,6 +2444,7 @@ export async function buildHistoryGoldenMudata() {
         { name: 'tip', tracker: null, branch: null, step: null, expect: { tracker: T4, branch: 'b0', step: tracker.headId }, requires: header.requires, rows: inDomainOrder(rows('write')), var_axis: 'var', var_columns: [], applied: true },
         { name: 'tip again', tracker: null, branch: null, step: null, expect: { tracker: T4, branch: 'b0', step: tracker.headId }, requires: header.requires, rows: inDomainOrder(rows('unchanged')), var_axis: 'var', var_columns: [], applied: false },
       ],
+      follows: mudataFollows(results),
     },
     computed: {
       scopes: { [ADT_SCOPE]: Array.from(ADT_MEASURED) },
@@ -2065,11 +2456,43 @@ export async function buildHistoryGoldenMudata() {
   return { bytes, expectedText: `${JSON.stringify(expected, null, 2)}\n` };
 }
 
+/** The MuData golden's grouping of PAGA: `rna`'s own cell types (`obs['rna:cell_type']` as the page names it). */
+const MUDATA_GROUPS = Object.freeze({ slot: 'obs', key: 'cell_type', modality: 'rna' });
+
+/**
+ * The follows rule on a modality's own column, each case the MuData
+ * golden's tip applied to the dataset with `rna`'s `cell_type` as `column`
+ * says (its categories and codes; null: the modality has no such column):
+ * its computed rows. PAGA's record and sizes are by the categories `rna`'s
+ * column had, in order; an apply never relabels a modality's column.
+ */
+function mudataFollows(results) {
+  const follows = element => STRUCTURES[element.structure].follows === 'labeling';
+  const recorded = results.find(({ result }) => result.method === 'paga').result.elements.find(follows).about.categories;
+  const computedRows = note => results.flatMap(({ result }) => result.elements.map(element => {
+    const why = follows(element) ? note(element) : null;
+    return row('computed', 'computed', elementKey(element), why === null ? 'write' : 'not-applied', { cells: element.slot === 'uns' ? null : result.recipe.scope.n, note: why });
+  }));
+  // The same cells in each type, the types in another order.
+  const reordered = [...CELL_TYPES].reverse();
+  return [
+    {
+      name: 'modality categories reordered', column: { categories: reordered, codes: range(0, N).map(i => reordered.indexOf(CELL_TYPES[cellTypeOf(i)])) },
+      rows: computedRows(element => pagaAligned({ key: element.key, groups: MUDATA_GROUPS.key, n: recorded.length, recorded }, reordered)),
+    },
+    {
+      name: 'modality column absent', column: null,
+      rows: computedRows(() => `Computed by the groups of mod['${MUDATA_GROUPS.modality}'].obs['${MUDATA_GROUPS.key}'], which this object does not have.`),
+    },
+  ];
+}
+
 // ---------------------------------------------------------------------------
 // Two small shared fixtures the packages hold their writers and readers to
 
 export const ANALYSIS_CODEC_PATH = path.join(ROOT, 'tests', 'fixtures', 'analysis-codec.json');
 export const COMPUTED_FOLDED_ROW_PATH = path.join(ROOT, 'tests', 'fixtures', 'computed-folded-row.json');
+export const COMPUTED_CELL_REFS_PATH = path.join(ROOT, 'tests', 'fixtures', 'computed-cell-refs.json');
 
 /** A typed array's element type as numpy names it. */
 const NUMPY_TYPES = Object.freeze({
@@ -2144,8 +2567,38 @@ function analysisCodecCases() {
  * loadings and record, written only with it, not applied. The packages plan
  * the golden's tip on an object built so and compare these rows.
  */
+/** The cells of the cell references' object, the seed its priority order is drawn by, its root and its waypoints (in Palantir's order). */
+const CELL_REFS = Object.freeze({ n: 12, seed: 11, root: 7, waypoints: Object.freeze([9, 2, 11, 0, 5]) });
+
+/**
+ * One cell and cells a computed result names (`uns.cell`, scanpy's
+ * `iroot`; `uns.cells`, Palantir's waypoints), kept as original positions,
+ * and what every writer writes of them: on an object in original order (the
+ * packages' applies, which refuse one in a stored order), the root's row is
+ * its position; on a Cellucid-ready file in priority order (the browser's
+ * copy), its row there; the waypoints are the object's names of those cells
+ * in their order, whatever the rows.
+ */
+function computedCellRefs() {
+  const { n, seed, root, waypoints } = CELL_REFS;
+  const rows = priorityPositions(seed, n);
+  const names = position => `cell-${position}`;
+  const at = Array.from(rows).indexOf(root);
+  if (at === root) throw new Error('The root of the cell references must lie on another row in priority order than its position.');
+  return {
+    about: 'A cell and cells a computed result names, and what each writer writes of them (scripts/generate-history-golden.mjs).',
+    n, seed, obs_names: range(0, n).map(names),
+    elements: [
+      { slot: 'uns', key: 'iroot', structure: 'uns.cell', position: root },
+      { slot: 'uns', key: 'palantir_waypoints', structure: 'uns.cells', positions: [...waypoints] },
+    ],
+    original: { iroot: root, palantir_waypoints: waypoints.map(names) },
+    priority: { rows: Array.from(rows), iroot: at, palantir_waypoints: waypoints.map(names) },
+  };
+}
+
 async function computedFoldedRow() {
-  const { sequence } = plans((await goldenSession()).trackers[0], await goldenComputed(), await goldenPrepared());
+  const { sequence } = plans((await goldenSession()).trackers[0], await goldenComputed(), await goldenPrepared(), await goldenTrajectory());
   const prepare = (await goldenPrepared()).find(entry => entry.method.id === 'pca');
   const latent = prepare.result.elements.find(element => element.structure === 'obsm.latent');
   const held = latent.key.toLowerCase();
@@ -2241,6 +2694,7 @@ async function main() {
   const small = [
     [ANALYSIS_CODEC_PATH, `${JSON.stringify({ about: 'Values and what analysis-result-codec.js encodes them as (scripts/generate-history-golden.mjs).', cases: analysisCodecCases() }, null, 2)}\n`],
     [COMPUTED_FOLDED_ROW_PATH, `${JSON.stringify(await computedFoldedRow(), null, 2)}\n`],
+    [COMPUTED_CELL_REFS_PATH, `${JSON.stringify(computedCellRefs(), null, 2)}\n`],
   ];
   let stale = 0;
   for (const [file, text] of small) {

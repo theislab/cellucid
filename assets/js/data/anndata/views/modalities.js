@@ -55,16 +55,6 @@ export function modalityList(entries) {
   return Object.freeze(entries.map(({ name, obsmap = null, nCells }) => Object.freeze({ name, obsmap, nCells })));
 }
 
-/** The rows of a dataframe group (its index's length), or null. */
-export function frameRows(frame) {
-  if (!isGroup(frame)) return null;
-  const indexKey = attributeValue(frame, '_index');
-  const index = typeof indexKey === 'string' ? frame.get(indexKey) : null;
-  if (isArrayNode(index)) return index.shape[0];
-  if (isGroup(index) && isArrayNode(index.get('values'))) return index.get('values').shape[0];
-  return null;
-}
-
 /**
  * Where each cell of a store sits in one modality, read once:
  * `{rows, identity, measured}`. `rows[cell]` is the modality's row, -1 where
@@ -370,6 +360,34 @@ export function placedObsColumn(node, map, nObs, path) {
   if (kind === 'float') return placedNumbers(node, map, nObs, path);
   if (Object.hasOwn(NULLABLE_OF_KIND, kind)) return placedNullable(node, NULLABLE_OF_KIND[kind], map, nObs, path);
   return null;
+}
+
+/**
+ * One data frame of a modality's rows (`obsm`) on the store's cells,
+ * indexed by the cells' names: each column placed as a column of the
+ * modality's `obs` is (`placedObsColumn`: a float column NaN where the
+ * modality did not measure a cell, an integer, boolean or text one masked
+ * there); a column that cannot be placed is left out, as it is of `obs`.
+ *
+ * @param {Object} frame - The data frame on the modality's rows
+ * @param {Function} map - `cellMapOf(modality, nObs)`
+ * @param {number} nObs
+ * @param {string} path - Where the placed frame is presented
+ * @param {Object} index - The cells' names
+ * @returns {Object}
+ */
+export function placedFrame(frame, map, nObs, path, index) {
+  const indexKey = attributeValue(frame, '_index');
+  return viewGroup({
+    path,
+    attrs: frame.attrs,
+    real: frame,
+    children: () => new Map(frame.keys().flatMap(key => {
+      if (key === indexKey) return [[key, () => index]];
+      const placed = placedObsColumn(frame.get(key), map, nObs, joinPath(path, key));
+      return placed === null ? [] : [[key, () => placed]];
+    })),
+  });
 }
 
 /**

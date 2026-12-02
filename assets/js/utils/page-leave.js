@@ -85,3 +85,26 @@ export function watchPageLeave(windowOwner) {
 export function pageLeaving() {
   return watch?.leaving() ?? null;
 }
+
+/** A promise that never settles: what a page that is gone waits for. */
+const never = new Promise(() => {});
+
+/**
+ * Resolves once the page is not being left: at once while it is not (and
+ * always in a worker's thread), or once it shows it stays; never once it is
+ * left. Work the app starts on its own schedule rather than for something
+ * asked now waits for it before each start, so a page being left starts
+ * nothing more: a load it began then would only be stopped by the leaving,
+ * and WebKit reports a worker's script refused meanwhile (a host that
+ * answers the next page under other isolation headers) as an error of the
+ * page itself, which no listener of the worker can withhold. The worker
+ * pool's starts, one a frame (`app/worker-pool/worker-pool.js`), are such
+ * work.
+ *
+ * @returns {Promise<void>}
+ */
+export async function untilPageStays() {
+  for (let leaving = pageLeaving(); leaving !== null; leaving = pageLeaving()) {
+    if (await leaving) return never;
+  }
+}

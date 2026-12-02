@@ -15,7 +15,11 @@
  * - a cell's own entry and a stored zero are no edge (the own weights are
  *   handed apart when asked for);
  * - the rows are written in ascending order a piece at a time, whatever
- *   order the lines arrive in.
+ *   order the lines arrive in;
+ * - a directed graph (a neighbors result's distances, `directedCsrFromLines`)
+ *   is handed over as stored, by rows or by columns, in any order of its
+ *   lines, a stored zero kept and a cell's own entry left out, each entry
+ *   checked as the symmetric check checks one, and not for symmetry.
  *
  * Without it a computation would cluster or lay out another graph than the
  * one the file holds and the page draws.
@@ -25,12 +29,13 @@ import test from 'node:test';
 
 import {
   connectivityEdgesFromLines,
+  directedCsrFromLines,
   extractConnectivityEdges,
   symmetricCsrFromLines,
 } from '../assets/js/data/connectivity-edges.js';
 import { fillGraph, graphShape } from '../assets/js/data/anndata/reader/compute-reads.js';
 import { memoryReport } from '../assets/js/data/memory-budget.js';
-import { bitsOf, graphTargets, openFixture, readerOf, scopeOf, unpacked } from './helpers/compute-reads.mjs';
+import { bitsOf, graphTargets, openFixture, readerOf, scopeOf, target, unpacked } from './helpers/compute-reads.mjs';
 
 /** Fill a graph of a fixture and compare it with what scipy read. */
 async function assertReference(fixture, entry, what) {
@@ -51,6 +56,12 @@ async function assertReference(fixture, entry, what) {
   assert.deepEqual(bitsOf(graph.data), bitsOf(unpacked(entry.data)), `${what}: weights`);
   assert.deepEqual(bitsOf(graph.diagonal), bitsOf(unpacked(entry.diagonal)), `${what}: own weights`);
   assert.equal(filled.maxWeight, graph.data.reduce((most, weight) => Math.max(most, weight), 0), `${what}: the largest weight`);
+  // The pattern alone (a step that reads which cells are joined): the same rows and columns, no weights handed over.
+  const pattern = { indptr: target('i32', shape.n + 1), indices: target('i32', shape.nnzBound), diagonal: target('f32', shape.n) };
+  const patterned = await call('fillGraph', entry.key, { scope, targets: Object.fromEntries(Object.entries(pattern).map(([name, made]) => [name, made.handoff])) });
+  assert.equal(patterned.nnz, entry.nnz, `${what}: the pattern's entries`);
+  const [indptr, indices, diagonal] = await Promise.all([pattern.indptr.taken(), pattern.indices.taken(), pattern.diagonal.taken()]);
+  assert.deepEqual([bitsOf(indptr), bitsOf(indices.subarray(0, entry.nnz)), bitsOf(diagonal)], [bitsOf(graph.indptr), bitsOf(graph.indices), bitsOf(graph.diagonal)], `${what}: the pattern`);
 }
 
 for (const file of ['own-order.h5ad', 'priority.zarr.zip', 'mudata.h5mu']) {
@@ -302,4 +313,81 @@ test('whatever the edge layer refuses of a graph, the rows refuse with the same 
   // Lines that never arrive, or arrive twice, are refused alike.
   const short = { ...linesOf(csrOf(4, [[0, 1, 1]])), slabs: (async function* none() {})() };
   await assert.rejects(rowsOf(short, 4), /square and cell-aligned/);
+});
+
+// ---------------------------------------------------------------------------
+// A directed graph: a neighbors result's distances.
+// ---------------------------------------------------------------------------
+
+/** A directed graph of `n` cells from `[source, target, weight]` triples as CSR, or as CSC (its lines the targets). */
+function directedOf(n, triples, { byColumns = false, unsorted = false } = {}) {
+  const lines = Array.from({ length: n }, () => []);
+  for (const [source, target, weight] of triples) {
+    if (byColumns) lines[target].push([source, weight]);
+    else lines[source].push([target, weight]);
+  }
+  const indptr = new Int32Array(n + 1);
+  const indices = [];
+  const data = [];
+  lines.forEach((line, at) => {
+    line.sort((left, right) => (unsorted ? right[0] - left[0] : left[0] - right[0]));
+    for (const [minor, weight] of line) {
+      indices.push(minor);
+      data.push(weight);
+    }
+    indptr[at + 1] = indices.length;
+  });
+  return { format: byColumns ? 'csc' : 'csr', shape: [n, n], indptr, indices: Int32Array.from(indices), data: Float32Array.from(data) };
+}
+
+/** The lines of a directed graph whose cells are stored in the order `stored`: every index its cell's line. */
+function directedReordered(graph, stored) {
+  const n = graph.shape[0];
+  const lineOf = new Int32Array(n);
+  stored.forEach((cell, line) => { lineOf[cell] = line; });
+  const triples = [];
+  for (let line = 0; line < n; line++) {
+    for (let e = graph.indptr[line]; e < graph.indptr[line + 1]; e++) {
+      const [source, target] = graph.format === 'csc' ? [graph.indices[e], line] : [line, graph.indices[e]];
+      triples.push([lineOf[source], lineOf[target], graph.data[e]]);
+    }
+  }
+  return { graph: directedOf(n, triples, { byColumns: graph.format === 'csc' }), positions: Uint32Array.from(stored) };
+}
+
+/** The rows `directedCsrFromLines` writes, assembled from its pieces. */
+async function directedRowsOf(lines, n, { pieceElements = 16, entriesMost = lines.nnz } = {}) {
+  const made = { indptr: new Int32Array(n + 1).fill(-1), indices: new Int32Array(entriesMost).fill(-1), data: new Float32Array(entriesMost).fill(NaN) };
+  const write = Object.fromEntries(Object.keys(made).map(name => [name, (offset, values) => { made[name].set(values, offset); }]));
+  const filled = await directedCsrFromLines({ ...lines, format: lines.format }, n, write, { entriesMost, pieceElements, pause: async () => {} });
+  return { ...filled, indptr: made.indptr, indices: made.indices.subarray(0, filled.nnz), data: made.data.subarray(0, filled.nnz) };
+}
+
+test('a directed graph is handed over as stored, by rows or by columns, lines in any order, a stored zero kept and a cell\'s own entry left out', async () => {
+  const n = 23;
+  // Each cell to the two after it, one way only; a stored zero (a neighbor at no distance); a cell's own entry.
+  const triples = [...Array.from({ length: n }, (_, i) => [i, (i + 1) % n, 1 + (i % 4)]), ...Array.from({ length: n }, (_, i) => [i, (i + 5) % n, 0.5 + i / 64]), [3, 9, 0], [7, 7, 2]];
+  const expected = directedOf(n, triples.filter(([a, b]) => a !== b));
+  const stored = Array.from({ length: n }, (_, i) => (i * 7 + 3) % n);
+  for (const byColumns of [false, true]) {
+    const graph = directedOf(n, triples, { byColumns });
+    const moved = directedReordered(graph, stored);
+    for (const [what, lines] of [
+      ['held whole', () => ({ ...linesOf(graph), format: graph.format })],
+      ['in slabs of lines that do not ascend', () => ({ ...linesOf(directedOf(n, triples, { byColumns, unsorted: true }), { slabLines: 4 }), format: graph.format })],
+      ['lines in another order', () => ({ ...linesOf(moved.graph, { slabLines: 5, positions: moved.positions }), format: graph.format })],
+    ]) {
+      const label = `${byColumns ? 'by columns' : 'by rows'}, ${what}`;
+      const rows = await directedRowsOf(lines(), n);
+      assert.deepEqual(rows.indptr, expected.indptr, `${label}: row pointers`);
+      assert.deepEqual(rows.indices, expected.indices, `${label}: columns`);
+      assert.deepEqual(bitsOf(rows.data), bitsOf(expected.data), `${label}: weights, the zero kept`);
+      assert.equal(rows.maxWeight, 4);
+    }
+  }
+  // Each entry is checked as a symmetric graph's is; symmetry is not asked.
+  await assert.rejects(directedRowsOf({ ...linesOf(directedOf(3, [[0, 1, -1]])), format: 'csr' }, 3), /non-negative/);
+  await assert.rejects(directedRowsOf({ ...linesOf(directedOf(3, [[0, 1, NaN]])), format: 'csr' }, 3), /finite/);
+  await assert.rejects(directedRowsOf({ ...linesOf(directedOf(3, [[0, 1, 1], [0, 1, 2]])), format: 'csr' }, 3), /duplicate coordinate/);
+  await assert.rejects(directedRowsOf({ ...linesOf(directedOf(3, [[0, 1, 1]])), format: 'csr' }, 3, { entriesMost: 0 }), /room for 0 entries/);
 });

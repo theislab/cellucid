@@ -16,7 +16,9 @@
  * **After every mount** (`applyMounted`) the page follows the reader: the
  * data mapping's choices are the catalog's again, the layouts are bound to
  * their arrays again (`DimensionManager.rebind`), and the obs fields that
- * joined and left are in every view's lists (`adoptObsFields`). An element
+ * joined and left are in every view's lists (`adoptObsFields`), the
+ * columns of an `obsm` element offered as fields among them (an element
+ * that joins brings its columns, one that leaves takes them). An element
  * is told by the name the page finds it by (`element-slots.js` `presentedRef`:
  * a modality's per-cell one as the cells are shown it, `rna:total_counts`).
  * Nothing is read there. What reads comes after it, outside the turn mounts
@@ -24,6 +26,12 @@
  * now reads it again, the mapped graph, vector fields and latent space are
  * bound to where their arrays are listed now, and the highly variable genes
  * are read again from a column another one is under now.
+ *
+ * **The person's own fields.** Every mount tells the reader the keys of
+ * the fields the person made or renamed on the page
+ * (`DataState.ownFieldKeys`): a column of `obsm` whose name one of them
+ * holds is that field, and is not listed beside it. A change of those keys
+ * is a mount of what is mounted, so the lists follow at once.
  *
  * **A coloring set here is drawn at once.** The state colors a view and
  * tells no control (`setActiveField`); the one who sets it has the page's
@@ -225,7 +233,17 @@ export function createComputedData({ state, getAdapter, refreshView = () => {} }
   let provided = { make: null, lands: null };
   /** The heavy-work asker of the restore under way, for a result made inside it. */
   let heavyNow = null;
+  /** The person's own field keys the reader was last told, as one text (null: none told to this dataset's reader). */
+  let toldOwn = null;
   const listeners = createListenerSet('the computed data');
+
+  // A field the person made, renamed, deleted or restored: what is mounted is mounted again with their keys, so an
+  // obsm column of a name they hold leaves the lists, and one of a name they let go joins them. A mount (or what
+  // follows it) that fails here changes nothing the person asked for; the next mount tells the reader again.
+  state.on?.('field:changed', () => {
+    if (getAdapter() === null || JSON.stringify(state.ownFieldKeys()) === (toldOwn ?? '[]')) return;
+    mountTo(null).then(applied => (applied === null ? null : follow(applied))).catch(() => {});
+  });
 
   // An obs column read over every cell of the file, past the open cells (a cell no computed column covers holds
   // NaN): what a median target of a stored or computed total is taken over (`DataState.medianTarget`).
@@ -306,6 +324,7 @@ export function createComputedData({ state, getAdapter, refreshView = () => {} }
       value = EMPTY_COMPUTED;
       making.clear();
       heavyNow = null;
+      toldOwn = null;
     }
     const kept = sameReader ? new Set(adapter.mountedIds()) : null;
     if (kept === null || !presentedBy(adapter, mounted).results.every(result => kept.has(result.id))) {
@@ -328,6 +347,9 @@ export function createComputedData({ state, getAdapter, refreshView = () => {} }
    * follow what the reader presents now. Reads nothing.
    */
   function applyMounted(at, { snapshot, changed: said }) {
+    const list = checkObsFields(at.getObsFields());
+    // An obsm column field is another one when its element is (the column of a result made since is the same one).
+    const elementOf = new Map(list.fields.filter(field => field.obsm !== null).map(field => [field.key, field.obsm.key]));
     // The reader says a key is replaced whenever what reads it changed, also when the result under it was made
     // (it stood in, now its values are here). To the page that is the same array: it is another one only when
     // another result is under the key, or the same result holds other values than were presented or than the
@@ -345,7 +367,7 @@ export function createComputedData({ state, getAdapter, refreshView = () => {} }
     };
     const changed = {
       ...said,
-      fields: { ...said.fields, replaced: said.fields.replaced.filter(key => another({ slot: 'obs', key })) },
+      fields: { ...said.fields, replaced: said.fields.replaced.filter(key => another(elementOf.has(key) ? { slot: 'obsm', key: elementOf.get(key) } : { slot: 'obs', key })) },
       obsm: { ...said.obsm, replaced: said.obsm.replaced.filter(key => another({ slot: 'obsm', key })) },
       obsp: { ...said.obsp, replaced: said.obsp.replaced.filter(key => another({ slot: 'obsp', key })) },
       var: { ...said.var, replaced: said.var.replaced.filter(column => another({ slot: 'var', ...column })) },
@@ -377,10 +399,22 @@ export function createComputedData({ state, getAdapter, refreshView = () => {} }
     });
     const latent = state.getDataMapping()?.latent ?? null;
     const latentIndex = latent === null ? -1 : obsmIndexOf(candidates, latent);
-    const fields = state.adoptObsFields(checkObsFields(at.getObsFields()), {
+    // A column of a computed obsm element is a computed field too, in its element's place among what was mounted.
+    const columnsOf = new Map();
+    for (const field of list.fields) {
+      if (field.obsm === null) continue;
+      if (!columnsOf.has(field.obsm.key)) columnsOf.set(field.obsm.key, []);
+      columnsOf.get(field.obsm.key).push(field.key);
+    }
+    const madeFields = shown.results.flatMap(result => result.elements.flatMap(element => {
+      const key = presentedRef(element).key;
+      if (element.slot === 'obs') return [key];
+      return element.slot === 'obsm' ? columnsOf.get(key) ?? [] : [];
+    }));
+    const fields = state.adoptObsFields(list, {
       replaced: changed.fields.replaced,
       // A computed column stands after the file's fields, in the order of its mount, whatever order the reader lists in.
-      computed: made('obs'),
+      computed: madeFields,
       outlierPathFor: fieldIndex => (latentIndex < 0 ? null : mappingLatentOutlierPath(latentIndex, fieldIndex)),
     });
     status.clear();
@@ -393,14 +427,21 @@ export function createComputedData({ state, getAdapter, refreshView = () => {} }
     return { changed, layouts, fields };
   }
 
-  /** Have the reader present exactly `target`, and the page follow. */
+  /**
+   * Have the reader present exactly `target` (null: what it presents when
+   * this mount's turn comes), with the person's own field keys, and the
+   * page follow.
+   */
   function mountTo(target, { signal = null } = {}) {
     const run = turn.then(async () => {
       const at = requireAdapter();
-      const answer = await at.mount(mountRequestsOf(presented(target)), { signal });
+      const to = target ?? mounted;
+      const own = state.ownFieldKeys();
+      const answer = await at.mount(mountRequestsOf(presented(to)), { signal, ownFieldKeys: own });
       // Another dataset is shown: the mount was of the one that is gone.
       if (getAdapter() !== at) return null;
-      mounted = target;
+      toldOwn = JSON.stringify(own);
+      mounted = to;
       const applied = applyMounted(at, answer);
       listeners.notify();
       return applied;
@@ -549,7 +590,9 @@ export function createComputedData({ state, getAdapter, refreshView = () => {} }
      * made first) and resolves when its record is kept; it dispatches no
      * action and records no step, and what stops it is its own (the
      * queue's). `lands(result, {show, signal, heavy, replaced})` shows a
-     * landed result as its structures say.
+     * landed result as its structures say, and answers `{notes, shown}`:
+     * why an element asked to be shown is not, and whether it was shown as
+     * asked.
      *
      * @param {{make?: Function|null, lands?: Function|null}} run
      */
@@ -603,7 +646,9 @@ export function createComputedData({ state, getAdapter, refreshView = () => {} }
      *
      * @param {{result: MountedResult}} prepared
      * @param {{show?: boolean, signal?: AbortSignal|null, heavy?: Function|null}} [options]
-     * @returns {Promise<{result: string, replaced: string[]}>} The result, and the keys it took from another
+     * @returns {Promise<{result: string, replaced: string[], notes: string[], shown: boolean}>} The result, the keys it
+     *   took from another, why an element asked to be shown is not, and whether it was shown as asked (`landing.js`
+     *   `lands`)
      */
     async land(prepared, { show = false, signal = null, heavy = null } = {}) {
       requireAdapter();
@@ -623,15 +668,17 @@ export function createComputedData({ state, getAdapter, refreshView = () => {} }
         throw error;
       }
       await follow(applied, { signal });
+      let notes = [];
+      let shown = false;
       if (provided.lands !== null) {
         const colored = state.getActiveField();
         try {
-          await provided.lands(indexOf(value).byId.get(result.id), { show, signal, heavy, replaced });
+          ({ notes, shown } = await provided.lands(indexOf(value).byId.get(result.id), { show, signal, heavy, replaced }));
         } finally {
           if (state.getActiveField() !== colored) refreshView();
         }
       }
-      return { result: result.id, replaced };
+      return { result: result.id, replaced, notes, shown };
     },
     /**
      * The results `ids` name leave the state's set: the data mapping and

@@ -122,6 +122,7 @@ function makeView({
       centroidColors: null,
       centroidFlags: { labels: false, points: false },
       vectorField: null,
+      paga: null,
       centroidLabelTexts: [],
       centroidPositions: null,
       colors: Uint8Array.from([255, 0, 0, 255]),
@@ -163,6 +164,7 @@ function provenanceViews(views) {
     label: view.label,
     name: view.name,
     vectorField: view.data.vectorField === null ? null : view.data.vectorField.label,
+    paga: null,
   }));
 }
 

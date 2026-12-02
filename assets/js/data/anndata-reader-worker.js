@@ -27,7 +27,8 @@
  *   leaves the open dataset as it was. Such a reading sends no source:
  *   `{heldSource: true, reopen: true, ...}` reads again the source this
  *   worker holds (a picked file is never copied to it twice). The
- *   reply is the reader's snapshot (`nObs`, `nVars`, `obsKeys`,
+ *   reply is the reader's snapshot (`nObs`, `nVars`, `obsKeys`, `obsmFields`
+ *   (the columns of `obsm` offered as fields, `reader/obsm-fields.js`),
  *   `hasExpressionMatrix`, `isOpen`) with `name`, `format` (the input format
  *   id, `data/input-formats.js`), `layout`, `zarrVersion`, `conversion`
  *   (where a format read once is kept, and what was not read; null
@@ -100,7 +101,13 @@
  *   `computedRead(id, {slot, key, modality})` answers one element whole
  *   (`{parts, literals}`, the arrays transferred); `computedRefer(holder,
  *   ids, scopes)` says which results a tab or a saved state refers to, and
- *   the scopes they are computed on.
+ *   the scopes they are computed on. A run's scratch (a spilled output
+ *   stream, `computed-store.js` `spill`): `computedSpill(handoff)` keeps the
+ *   array a run hands over (its port transferred) aside and answers `{spill,
+ *   bytes, writeMs}`; `computedStreamSpill(spill, {cut, target})` fills a
+ *   run's stream from it as `streamMatrix` fills one from the matrix (its
+ *   release and landings come by `streamFree` and `streamLanded`);
+ *   `computedDropSpill(spill)` lets it go.
  * - `mount(requests)` presents exactly the computed elements named, beside
  *   the dataset's own (`anndata/reader/mounted.js`), and answers what
  *   changed (`MountSnapshot`); `mounted()` the mount as it is. Every call
@@ -125,7 +132,12 @@
  *   transferred);
  *   `graphShape(key, {scope})` and `fillGraph(key, {scope, targets,
  *   owner})` a neighbor graph among the scope's cells, in rows;
- *   `readUns(path, {modality})` an `uns` record with its arrays.
+ *   `readUns(path, {modality})` an `uns` record with its arrays;
+ *   `listAbstractions()` the graphs of groups `uns` holds, from their
+ *   metadata, and `readPaga(key, {modality, sizes})` one of them as edges;
+ *   `storedRoot({key, modality})` the root a file stores for a pseudotime;
+ *   `storedElementFits(ref, structure)` whether a stored element is the
+ *   shape a result's role is.
  * - The matrix pass (`anndata/reader/matrix-pass.js`): `matrixPassFacts(element,
  *   {scope, genes})` what a run is planned and priced by,
  *   `matrixPassMajors(element, {scope, genes})` the entries of each major
@@ -256,8 +268,8 @@
 
 import { AnnDataReader } from './anndata/reader.js';
 import {
-  defineScope, fillGeneFamilies, fillGraph, fillObsValues, fillObsmRows, fillVarFlags, graphShape, modalityCells, readUns, releaseScopes, scopeCells,
-  storedKeys, varFlagCount,
+  defineScope, fillGeneFamilies, fillGraph, fillObsValues, fillObsmRows, fillVarFlags, graphShape, listAbstractions, modalityCells, readPaga, readUns,
+  releaseScopes, scopeCells, storedElementFits, storedKeys, storedRoot, varFlagCount,
 } from './anndata/reader/compute-reads.js';
 import { fillPassOrder, matrixPassFacts, matrixPassMajors, streamFree, streamLanded, streamMatrix } from './anndata/reader/matrix-pass.js';
 import { describeAnnDataStore } from './anndata/probe.js';
@@ -388,6 +400,8 @@ function snapshotOf(reader) {
     nObs: reader.nObs,
     nVars: reader.nVars,
     obsKeys: reader.obsKeys,
+    // The columns of obsm offered as fields of the cells, and what is not offered with why.
+    obsmFields: reader.obsmFields,
     // What opening left out of the dataset, and why (a column it cannot read).
     notes: [...reader.notes],
     hasExpressionMatrix: reader.hasExpressionMatrix,
@@ -1100,6 +1114,9 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
       }
     },
     computedRead: ({ signal }, id, element) => computedStore().read(id, element, { signal }),
+    computedSpill: ({ signal }, handoff) => computedStore().spill(handoff, { signal }),
+    computedStreamSpill: ({ signal, partial }, id, { cut, target }) => computedStore().streamSpill(id, { cut, wire: target, post: message => partial(message), signal }),
+    computedDropSpill: (_context, id) => computedStore().dropSpill(id),
     // Whether a result is kept, asked with no claim: nothing is held, locked or written.
     computedRecord: async (_context, id) => {
       const record = await computedStore().record(id);
@@ -1127,14 +1144,25 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
     graphShape: ({ signal }, key, options) => graphShape(readerWithStore(), key, { ...options, signal }),
     fillGraph: ({ signal }, key, options) => fillGraph(readerWithStore(), key, { ...options, signal }),
     readUns: ({ signal }, path, options) => readUns(reader, path, { ...options, signal }),
+    listAbstractions: ({ signal }) => listAbstractions(reader, { signal }),
+    readPaga: ({ signal }, key, options) => readPaga(reader, key, { ...options, signal }),
+    storedRoot: ({ signal }, options) => storedRoot(reader, { ...options, signal }),
+    storedElementFits: ({ signal }, ref, structure) => storedElementFits(reader, ref, structure, { signal }),
     matrixPassFacts: ({ signal }, element, options) => matrixPassFacts(readerWithStore(), element, { ...options, signal, matrixRows: passRows(), repeats: passRepeats() }),
     matrixPassMajors: ({ signal }, element, options) => matrixPassMajors(readerWithStore(), element, { ...options, signal, matrixRows: passRows() }),
     fillPassOrder: ({ signal }, element, options) => fillPassOrder(readerWithStore(), element, { ...options, signal }),
     streamMatrix: ({ signal, partial }, element, options) => streamMatrix(readerWithStore(), element, {
       ...options, signal, matrixRows: passRows(), post: message => partial(message),
     }),
-    streamFree: (_context, id, upTo) => streamFree(id, upTo),
-    streamLanded: (_context, id, upTo) => streamLanded(id, upTo),
+    // A stream is filled from the matrix or from a run's scratch (only where a store is open): its release and landings go to whichever fills it.
+    streamFree: (_context, id, upTo) => {
+      streamFree(id, upTo);
+      computed?.spillStreamFree(id, upTo);
+    },
+    streamLanded: (_context, id, upTo) => {
+      streamLanded(id, upTo);
+      computed?.spillStreamLanded(id, upTo);
+    },
   });
 
   // Every method takes the request's context (`signal`, aborted by a cancel
@@ -1305,6 +1333,8 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
       }
       const previous = reader;
       reader = next;
+      // The same dataset with other cells: the person's own fields are the same.
+      if (reuse) next.setOwnFieldKeys(previous.ownFieldKeys);
       runsHold(next);
       openingTab = keptTab;
       format = opened.format;
@@ -1392,6 +1422,7 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
     probeMapping: ({ signal }, options = {}) => reader.probeMapping({ ...options, signal }),
     // How the open subsample represents a categorical field (null at every cell).
     subsampleRepresentation: (_context, key) => reader.subsampleRepresentation(key),
+    setOwnFieldKeys: (_context, keys) => reader.setOwnFieldKeys(keys),
     // How much of a neighbor graph read the subsample keeps (null before it is read).
     subsampleGraphShare: (_context, key) => reader.subsampleGraphShare(key),
     // Display coordinates and bound vectors, checked and scaled here
@@ -1416,6 +1447,7 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
     },
     readVarNames: (_context, axis, column) => reader.readVarNames(axis, column),
     readObsNames: (_context, rows = null, cells = null) => reader.readObsNames({ rows, cells }),
+    findObsNames: (_context, names) => reader.findObsNames(names),
     readObsmColumns: ({ signal }, key, columns, rows = null, cells = null) => reader.readObsmColumns(key, columns, { signal, rows, cells, reason: 'export' }),
     readVarFlags: (_context, axis, column) => reader.readVarFlags(axis, column),
     readVarColumn: (_context, axis, column) => reader.readVarColumn(axis, column),

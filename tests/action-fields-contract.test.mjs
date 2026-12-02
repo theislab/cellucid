@@ -312,6 +312,42 @@ test('the field actions resolve names, refuse with a sentence, and change only w
   assert.equal(cluster._missingVisible, true);
 });
 
+test('a column of an obsm element is read as a field and never edited: a rename, a delete and a category edit are refused in one sentence, and nothing changes', async t => {
+  const { state } = filterState();
+  const pc = { kind: 'continuous', key: 'X_pca[3]', obsm: { key: 'X_pca', column: 3 }, values: new Float32Array(20) };
+  const fate = { ...sampledField(), key: 'fates[Beta]', obsm: { key: 'fates', column: 'Beta' }, _categoryVisible: visibleOf([true, true, true]) };
+  state.obsData.fields.push(pc, fate);
+  const calls = [];
+  for (const method of ['renameField', 'revertFieldRename', 'deleteField', 'renameCategory', 'mergeCategoriesToNewField', 'deleteCategoryToUnassigned']) {
+    state[method] = (...args) => { calls.push(method); return { newKey: 'x' }; };
+  }
+  const remove = installFieldActions({ state });
+  t.after(remove);
+  const actions = getActions();
+  const array = { source: 'obs', key: 'X_pca[3]' };
+  const frame = { source: 'obs', key: 'fates[Beta]' };
+  const arrayWords = '"X_pca[3]" is column 3 of obsm["X_pca"]: it is read as a field, and only a column of obs is renamed, deleted or edited. Duplicate it to make a field of your own.';
+  const frameWords = '"fates[Beta]" is the column "Beta" of obsm["fates"]: it is read as a field, and only a column of obs is renamed, deleted or edited. Duplicate it to make a field of your own.';
+  for (const [type, params, words] of [
+    ['field.rename', { field: array, name: 'PC4' }, arrayWords],
+    ['field.delete', { field: array }, arrayWords],
+    ['field.revert-name', { field: array }, arrayWords],
+    ['field.rename', { field: frame, name: 'beta fate' }, frameWords],
+    ['category.rename', { field: frame, category: 'T cells', name: 'T' }, frameWords],
+    ['category.merge', { field: frame, category: 'T cells', into: 'NK' }, frameWords],
+    ['category.delete', { field: frame, category: 'T cells' }, frameWords],
+  ]) {
+    await assert.rejects(actions.dispatch(type, params), error => error instanceof ActionRefused && error.message === words && error.code === 'unusable', type);
+  }
+  assert.deepEqual(calls, [], 'nothing was asked of the state');
+  // A name no field has: the columns of obsm are said once by their element.
+  await assert.rejects(
+    actions.dispatch('field.delete', { field: { source: 'obs', key: 'nope' } }),
+    error => error.message === 'There is no field "nope"; the fields are "cell_type" and "score", and the columns of obsm "X_pca" and "fates" as <element>[<column>].',
+  );
+  assert.deepEqual(state.obsData.fields.map(field => field.key), ['cell_type', 'score', 'X_pca[3]', 'fates[Beta]']);
+});
+
 test('the consensus column is a step that names the outcome of each category: its codes derived from its column, by name', async t => {
   // A locally renamed column and category: the step names them as shown, the column keeps the dataset's names.
   const source = {

@@ -2,7 +2,9 @@
  * @fileoverview Figure export engine.
  *
  * Orchestrates:
- * - Snapshotting the current view data (positions, colors, visibility)
+ * - Snapshotting the current view data (positions, colors, visibility), and
+ *   the overlays a figure draws: the vector field the view shows, and the
+ *   PAGA graph's plan the screen draws for it (the PAGA controls' `planFor`)
  * - Preserving the explicitly requested SVG strategy
  * - Delegating rendering to SVG/PNG renderers
  * - Download + notification lifecycle
@@ -43,6 +45,7 @@ import { isCancellation } from '../../../../utils/abort.js';
 import { computeFigureLayout } from './utils/layout.js';
 import { cellsFrameRect01, unionCellsFrames } from './utils/cells-frame.js';
 import { readShownVectorFieldOverlay } from '../../../exports/figure/overlay-fidelity.js';
+import { pagaProvenance } from './components/paga-figure.js';
 
 const LIVE_VIEW_ID = 'live';
 const userNotifiedFailures = new WeakSet();
@@ -271,9 +274,15 @@ function cloneTypedOwner(owner, cache, Type) {
  * @param {object} options
  * @param {import('../../../state/core/data-state.js').DataState} options.state
  * @param {object} options.viewer
+ * @param {{planFor: (viewId: string) => Promise<import('./components/paga-figure.js').FigurePagaGraph|null>}} options.pagaOverlay -
+ *   the PAGA graph's controls (`ui/modules/paga-overlay-controls.js`): each
+ *   view's plan as the screen draws it
  * @param {import('../../../../data/data-source-manager.js').DataSourceManager | null} [options.dataSourceManager]
  */
-export function createFigureExportEngine({ state, viewer, dataSourceManager = null }) {
+export function createFigureExportEngine({ state, viewer, pagaOverlay, dataSourceManager = null }) {
+  if (typeof pagaOverlay?.planFor !== 'function') {
+    throw new TypeError('Figure export draws the PAGA graph the screen draws: it needs the PAGA controls (planFor).');
+  }
   /**
    * @returns {{
    *   datasetName: string|null,
@@ -396,6 +405,8 @@ export function createFigureExportEngine({ state, viewer, dataSourceManager = nu
    * @param {boolean} grantedAntialiasing
    * @param {object|null} vectorField - the vector field the view shows
    *   (`readFigureVectorFields`), drawn as arrows on a grid
+   * @param {object|null} paga - the PAGA graph the view draws
+   *   (`readFigurePagaGraphs`), drawn as the screen draws it
    * @param {AbortSignal} signal
    */
   function getViewSnapshot(
@@ -405,6 +416,7 @@ export function createFigureExportEngine({ state, viewer, dataSourceManager = nu
     ownedCopies,
     grantedAntialiasing,
     vectorField,
+    paga,
     signal
   ) {
     throwIfFigureExportAborted(signal);
@@ -661,6 +673,7 @@ export function createFigureExportEngine({ state, viewer, dataSourceManager = nu
             labels: centroidFlags.labels,
           },
           vectorField,
+          paga,
         },
         renderState: cloneRenderState(
           presented.renderState,
@@ -733,6 +746,29 @@ export function createFigureExportEngine({ state, viewer, dataSourceManager = nu
       }));
     }
     return fields;
+  }
+
+  /**
+   * The PAGA graph each view draws, as a figure draws it
+   * (`components/paga-figure.js`): the plan the PAGA controls handed the
+   * viewer for that view (`planFor`, once their draw under way has ended),
+   * while the view still shows the layout and dimension it was made for. A
+   * view the screen draws no graph in draws none, as on screen.
+   *
+   * @param {string[]} viewIds
+   * @param {AbortSignal|null} signal
+   * @returns {Promise<Map<string, import('./components/paga-figure.js').FigurePagaGraph>>}
+   */
+  async function readFigurePagaGraphs(viewIds, signal) {
+    const graphs = new Map();
+    for (const vid of viewIds) {
+      const graph = await awaitFigureExportAbortable(signal, pagaOverlay.planFor(vid));
+      throwIfFigureExportAborted(signal);
+      if (graph === null) continue;
+      if (graph.plan.layoutKey !== state.getViewLayoutKey(vid) || graph.plan.dimension !== state.getViewDimensionLevel(vid)) continue;
+      graphs.set(vid, graph);
+    }
+    return graphs;
   }
 
   /**
@@ -952,6 +988,9 @@ export function createFigureExportEngine({ state, viewer, dataSourceManager = nu
     // snapshot (the reader's arrays are shared and fixed for these cells).
     const vectorFields = await readFigureVectorFields(views.map(view => view.id), signal);
     throwIfFigureExportAborted(signal);
+    // The PAGA graph each panel draws, as the screen draws it.
+    const pagaGraphs = await readFigurePagaGraphs(views.map(view => view.id), signal);
+    throwIfFigureExportAborted(signal);
     const payloadViews = [];
     for (const view of views) {
       throwIfFigureExportAborted(signal);
@@ -966,6 +1005,7 @@ export function createFigureExportEngine({ state, viewer, dataSourceManager = nu
           ownedCopies,
           grantedAntialiasing,
           vectorFields.get(view.id) ?? null,
+          pagaGraphs.get(view.id) ?? null,
           signal
         ),
       });
@@ -1003,6 +1043,7 @@ export function createFigureExportEngine({ state, viewer, dataSourceManager = nu
       fieldKind: view.scientificState.fieldKind,
       filters: [...view.scientificState.filters],
       vectorField: view.data.vectorField === null ? null : view.data.vectorField.label,
+      paga: view.data.paga === null ? null : pagaProvenance(view.data.paga),
     }));
     // The filename may name a color field only when every panel carries it.
     const exportedFieldKeys = new Set(
@@ -1323,5 +1364,17 @@ export function createFigureExportEngine({ state, viewer, dataSourceManager = nu
     return fields.get(viewId) ?? null;
   }
 
-  return { exportFigure, exportFigures, renderFigure, cellsFrame, figureViewIds, figureVectorField };
+  /**
+   * The PAGA graph one view draws in a figure (`readFigurePagaGraphs`), or
+   * null: what the preview draws.
+   *
+   * @param {string} viewId
+   * @returns {Promise<import('./components/paga-figure.js').FigurePagaGraph|null>}
+   */
+  async function figurePagaGraph(viewId) {
+    const graphs = await readFigurePagaGraphs([assertFigureExportViewId(viewId)], null);
+    return graphs.get(viewId) ?? null;
+  }
+
+  return { exportFigure, exportFigures, renderFigure, cellsFrame, figureViewIds, figureVectorField, figurePagaGraph };
 }

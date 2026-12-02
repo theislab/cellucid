@@ -25,7 +25,8 @@
  * the memory model there (`_cellucidMemory`, which sums every holder of
  * every thread) added its own milliseconds to each frame. The memory model
  * is sampled apart from the frames instead: on a timer, and at every event
- * of the queue. A run's computations are counted from the moment its chain
+ * of the queue; the longest one sample took is in the result (`sampledMs`),
+ * so a record says what its own sampling cost the page. A run's computations are counted from the moment its chain
  * opens until it closes, and the queue says something within that time
  * whatever its length (the step's start, what it reads, "Storing the
  * result", its end), so a run shorter than the timer's interval is counted
@@ -57,7 +58,10 @@ export async function measureRun({ type, params, sampleEveryMs }, scope = global
   let countedBytes = 0;
   /** By part, its numbering left out (`compute read matrix 3`): the most it counted. @type {Record<string, number>} */
   const countedParts = {};
+  /** The longest one read of the memory model took: what the measurement's own sampling cost the page's thread. */
+  let sampledMs = 0;
   const sampleMemory = () => {
+    const began = scope.performance.now();
     let bytes = 0;
     for (const [counted, held] of Object.entries(scope._cellucidMemory().workingSet)) {
       const part = counted.replace(/^worker-\d+: /, '');
@@ -68,6 +72,7 @@ export async function measureRun({ type, params, sampleEveryMs }, scope = global
       countedParts[name] = Math.max(countedParts[name] ?? 0, held);
     }
     countedBytes = Math.max(countedBytes, bytes);
+    sampledMs = Math.max(sampledMs, scope.performance.now() - began);
   };
   const steps = new Map();
   /** @type {Record<string, number>} The longest frame by what the run was doing. */
@@ -106,7 +111,7 @@ export async function measureRun({ type, params, sampleEveryMs }, scope = global
     sampleMemory();
     return {
       price: { ms: price.ms, peakBytes: price.peakBytes, workers: price.workers, transport: price.transport, estimated: price.estimated, words: price.words, steps: price.steps },
-      ms, countedBytes, countedParts, outcome,
+      ms, countedBytes, countedParts, sampledMs, outcome,
       steps: [...steps.values()].map(step => ({ method: step.method, reused: step.reused, ms: step.startedAt === null || step.endedAt === null ? null : step.endedAt - step.startedAt })),
     };
   } catch (error) {

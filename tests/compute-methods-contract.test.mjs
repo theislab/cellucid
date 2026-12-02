@@ -19,21 +19,24 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { catalogDocument, createActionCatalog } from '../assets/js/app/actions/catalog.js';
+import { catalogDocument, createActionCatalog, toolNameOf } from '../assets/js/app/actions/catalog.js';
 import { optionParamSchema } from '../assets/js/app/actions/definitions/analysis.js';
 import { computeActions } from '../assets/js/app/actions/definitions/compute.js';
 import { getActionCatalog } from '../assets/js/app/actions/index.js';
+import { schemaProblem } from '../assets/js/app/actions/schema.js';
 import { SHAPED_INPUTS, SINGLE_CELL_COLUMN, SINGLE_CELL_STATISTICS, resultDataOf } from '../assets/js/app/agent/bridge/data-guard.js';
+import { INSTRUCTION_SURFACES, instructionsFor } from '../assets/js/app/agent/instructions.js';
 import * as geneSets from '../assets/js/app/analysis/shared/gene-sets.js';
 import { PlotRegistry } from '../assets/js/app/analysis/shared/plot-registry-utils.js';
 import { isSentenceCase } from '../assets/js/app/analysis/options/option-schema.js';
 import { runChain } from '../assets/js/app/compute/chain.js';
 import { recipeRows } from '../assets/js/app/compute/describe.js';
 import {
-  SHARED_OPTIONS, citesOf, defineMethod, keysAt, normalizedWords, outputsOf, parameterGrid, referenceOf, resolvedParams,
+  INPUT_KINDS, SHARED_OPTIONS, citesOf, defineMethod, isSharedOption, keysAt, normalizedWords, outputsOf, parameterGrid, referenceCall, referenceLanguage, referenceOf,
+  requireEveryInputKind, resolvedParams, supersetOf,
 } from '../assets/js/app/compute/methods/define-method.js';
 import {
-  METHODS, METHOD_FAMILIES, SHARED_OPTIONS_HEADING, familiesWithMethods, guideHeading, headingAnchor, methodOf, methodTips, recipeOutcome,
+  METHODS, METHOD_FAMILIES, SHARED_OPTIONS_HEADING, familiesWithMethods, guideHeading, headingAnchor, methodOf, methodTips, optionAnswers, recipeOutcome,
 } from '../assets/js/app/compute/methods/index.js';
 import { flavorWords } from '../assets/js/app/compute/methods/highly-variable-genes.js';
 import { passesOf } from '../assets/js/app/compute/price.js';
@@ -41,6 +44,7 @@ import { recipeOf } from '../assets/js/app/compute/recipe.js';
 import { STRUCTURES } from '../assets/js/app/compute/structures.js';
 import { openHistoryFile } from '../assets/js/app/session/history-file.js';
 import { forgetKernelNs, priceChain } from '../assets/js/app/worker-pool/kernel-run.js';
+import { planChain } from '../assets/js/numerics/engine/chain.js';
 import { STREAM_SLOTS } from '../assets/js/numerics/engine/inline.js';
 import { AUTOMATIC_FLAVOR, CUTOFF_OPTIONS, HVG_FLAVORS, HVG_FLAVOR_IDS, orderOf, statisticsWritten } from '../assets/js/numerics/programs/hvg-flavors.js';
 import { KEPT_CODE_FINGERPRINTS } from '../assets/js/data/anndata/transcode/kept-code-fingerprints.js';
@@ -50,7 +54,7 @@ import { computeReferencePath, recipeAt, referenceTarget, renderComputeReference
 import { sortedKeys } from '../scripts/generate-action-catalog.mjs';
 import { codeDigest, computeKind, computeMethods, kernelModule, keptCodeClosure, keptKinds, sourceClosure } from '../scripts/kept-code-fingerprints.mjs';
 import { pythonDocsRoot, skipAbsentSibling } from '../scripts/shared-files.mjs';
-import { EXAMPLE_SPEC } from './helpers/compute-example-method.mjs';
+import { EXAMPLE_SPEC, EXAMPLE_TRAJECTORY_SPEC } from './helpers/compute-example-method.mjs';
 
 /** The orders a ranked gene list is sorted in, by each of its statistics (`diagnostics.js` `rankedGenes`). */
 const RANK_ORDERS = Object.freeze(['descending', 'ascending']);
@@ -85,12 +89,23 @@ function otherValue(entry) {
     case 'labeling': return 'sample';
     case 'genes': return 'other_genes';
     case 'result': return 'obs/other_result';
+    case 'cell': return { field: 'clusters', category: 'Ductal', cell: null };
+    case 'categories': return { field: 'clusters', categories: ['Alpha', 'Beta'] };
+    case 'pseudotime': return 'dpt_pseudotime';
     default: throw new Error(`No other value is known for an option of kind ${entry.kind}: say one here.`);
   }
 }
 
-/** The option kinds whose value is chosen from the data: an agent is told what it names (`means`). */
-const DATA_KINDS = Object.freeze(['latent', 'graph', 'expression', 'labeling', 'genes', 'result']);
+/** The option kinds whose value a person types: a number, a switch, a name. */
+const TYPED_KINDS = Object.freeze(['number', 'boolean', 'text']);
+
+/**
+ * Whether an option's value is chosen from the data, so an agent is told what it names (`means`): every option kind
+ * of `OPTION_KINDS` but those a person types, unless its declaration lists its values (`choices`). The options every
+ * method has are said once, in the agents' instructions. A kind added to `OPTION_KINDS` is one whose values come from
+ * the data until it is listed with the typed kinds.
+ */
+const namesData = entry => !isSharedOption(entry) && !TYPED_KINDS.includes(entry.kind) && !Array.isArray(entry.choices);
 
 /** The genes of the expression matrix a method is resolved for here, and the entries a cell holds. */
 const GENES = 2_000;
@@ -98,12 +113,13 @@ const CELL_ENTRIES = 200;
 
 /**
  * What a plan hands a kernel of the data (`resolve.js`), at `cells` cells:
- * a latent space of `width` columns and a graph of 40 entries a cell; a
- * matrix of `GENES` genes stored by genes, every one selected, normalised to
- * 10,000 by totals summed from it, of counts unless `holdsCounts` is false.
+ * a latent space of `width` columns and a graph of 40 entries a cell, with
+ * its distances beside it; a matrix of `GENES` genes stored by genes, every
+ * one selected, normalised to 10,000 by totals summed from it, of counts
+ * unless `holdsCounts` is false.
  */
 const shapeAt = (cells, width, holdsCounts = true) => ({
-  cells, width, entriesMost: cells * 40,
+  cells, width, entriesMost: cells * 40, distances: true,
   expression: { genes: GENES, selected: GENES, entries: cells * CELL_ENTRIES, orientation: 'genes', holdsCounts, varAxis: 'var' },
   genesSelected: GENES, target_sum: 10_000, totals: { source: 'summed' },
 });
@@ -113,6 +129,13 @@ const shapeAt = (cells, width, holdsCounts = true) => ({
  * with a matrix of counts and one of values that are not counts (what an Automatic choice resolves by).
  */
 const SHAPES = [800, 40_000].flatMap(cells => [true, false].map(holdsCounts => shapeAt(cells, 20, holdsCounts)));
+
+/**
+ * What the plan of `method` hands its kernel at a shape: the shape, with the
+ * labeling it groups the cells by where it always reads one (an input that
+ * makes clusters when the dataset has none: PAGA's groups), of 4 categories.
+ */
+const shapeFor = (method, shape) => (method.inputs.some(input => input.kind === 'labeling' && input.makes !== null) ? { ...shape, labeling: { key: 'clusters', categories: 4 } } : shape);
 
 /**
  * The passes of a method that reads the matrix, at a shape (`price.js`
@@ -139,7 +162,7 @@ function passesAt(method, resolved, shape) {
  * asked), where a run is not refused (a choice that models counts, on a matrix of none).
  */
 function recipesOf(method) {
-  return parameterGrid(method).flatMap(asked => SHAPES.flatMap(shape => {
+  return parameterGrid(method).flatMap(asked => SHAPES.map(stated => shapeFor(method, stated)).flatMap(shape => {
     const params = recipeAt(method, asked, shape);
     return params === null ? [] : [{ asked, shape, params }];
   }));
@@ -154,8 +177,9 @@ async function plotTypes() {
 
 /**
  * The gaps of a method over every recipe: the outputs a recipe writes
- * (each in the superset, each of the superset written by some recipe, an
- * output written only sometimes written and not), a select's Automatic
+ * (each in the recipe's superset, each of the superset and each family over
+ * a list written by some recipe, an output written only sometimes written
+ * and not), a select's Automatic
  * resolved, a summary list's length, the genes it ranks, its plots and
  * what they read, what it stands for and the lines that ask for the same.
  * `families`: the table of gene families an input of them names by key.
@@ -164,13 +188,17 @@ function recipeGaps(method, plots, families = geneSets.QC_FAMILY_KEYS) {
   const gaps = [];
   const defaults = method.options.defaults();
   const recipes = recipesOf(method);
-  const roles = new Set(method.superset.map(output => output.role));
+  // The roles a declaration fixes, and the families over a list, whose instances only a recipe names.
+  const roles = new Set([...method.superset.map(output => output.role), ...method.outputs.filter(output => output.each?.list !== undefined).map(output => output.role)]);
   const written = new Set();
   for (const { asked, params } of recipes) {
-    const writes = outputsOf(method, params).map(output => output.role);
-    for (const role of writes) {
-      written.add(role);
-      if (!roles.has(role)) gaps.push(`${method.id}: a recipe writes '${role}', which is no output of its superset`);
+    const outputs = outputsOf(method, params);
+    const writes = outputs.map(output => output.role);
+    const superset = new Set(supersetOf(method, params).map(output => output.role));
+    for (const output of outputs) {
+      written.add(output.role);
+      written.add(output.family);
+      if (!superset.has(output.role)) gaps.push(`${method.id}: a recipe writes '${output.role}', which is no output of its superset`);
     }
     for (const entry of method.options.entries) {
       if (Array.isArray(entry.choices) && entry.choices.some(choice => choice.value === 'auto') && params[entry.key] === 'auto') {
@@ -192,7 +220,8 @@ function recipeGaps(method, plots, families = geneSets.QC_FAMILY_KEYS) {
     }
     for (const diagnostic of method.diagnostics) {
       if (diagnostic.when !== null && diagnostic.when(params) !== true) continue;
-      const unwritten = diagnostic.reads.elements.filter(role => !writes.includes(role));
+      // A family over a list is read whole, by its role: written when the recipe writes an instance of it.
+      const unwritten = diagnostic.reads.elements.filter(role => !writes.includes(role) && !outputs.some(output => output.family === role && output.role !== role));
       if (unwritten.length > 0) gaps.push(`${method.id}: its diagnostic '${diagnostic.id}' reads ${unwritten.join(', ')}, which ${JSON.stringify(asked)} does not write`);
     }
     // What it stands for at this recipe, called by the lines that ask for the same.
@@ -203,7 +232,7 @@ function recipeGaps(method, plots, families = geneSets.QC_FAMILY_KEYS) {
       gaps.push(`${method.id}: ${error.message}`);
       continue;
     }
-    const call = Object.hasOwn(reference, 'paper') ? `${reference.call}(` : reference.package === 'scanpy' ? `sc.${reference.function}(` : `${reference.package}::${reference.function}(`;
+    const call = `${referenceCall(reference)}(`;
     if (!method.code(params).includes(call)) gaps.push(`${method.id}: at ${JSON.stringify(asked)} its lines do not call ${call.slice(0, -1)}`);
   }
   for (const role of roles) if (!written.has(role)) gaps.push(`${method.id}: no recipe of its options writes '${role}'`);
@@ -216,7 +245,7 @@ function recipeGaps(method, plots, families = geneSets.QC_FAMILY_KEYS) {
     if (entry.scanpy === null) continue;
     const asked = { ...defaults, [entry.key]: otherValue(entry) };
     // On counts and on values that are not counts: an Automatic choice can resolve to another reference on each.
-    for (const shape of SHAPES.filter(each => each.cells === SHAPES[0].cells)) {
+    for (const shape of SHAPES.filter(each => each.cells === SHAPES[0].cells).map(stated => shapeFor(method, stated))) {
       const params = recipeAt(method, asked, shape);
       if (params === null || referenceOf(method, params)?.package !== 'scanpy' || !method.options.isVisible(entry.key, asked)) continue;
       if (!method.code(params).includes(`${entry.scanpy}=`)) gaps.push(`${method.id}: the scanpy line leaves out ${entry.key}`);
@@ -226,7 +255,7 @@ function recipeGaps(method, plots, families = geneSets.QC_FAMILY_KEYS) {
     if (!plots.has(diagnostic.plot)) gaps.push(`${method.id}: its diagnostic '${diagnostic.id}' is drawn as '${diagnostic.plot}', which no plot type of app/analysis/plots/types registers`);
   }
   for (const entry of method.options.entries) {
-    if (DATA_KINDS.includes(entry.kind) && entry.means === undefined) gaps.push(`${method.id}: option ${entry.key} names what the data has and does not tell an agent what (means)`);
+    if (namesData(entry) && entry.means === undefined) gaps.push(`${method.id}: option ${entry.key} names what the data has and does not tell an agent what (means)`);
   }
   for (const input of method.inputs.filter(each => each.kind === 'families')) {
     const unknown = method.options.entry(input.option).choices.filter(choice => !Object.hasOwn(families ?? {}, choice.value));
@@ -284,7 +313,9 @@ test('every option has a sentence-case label, a default, its help, and what an a
   const tips = methodTips();
   for (const method of METHODS) {
     const defaults = method.options.defaults();
-    if (!method.options.validate(defaults).valid) gaps.push(`${method.id}: its defaults are not values its options take (${method.options.validate(defaults).errors.join('; ')})`);
+    // A root is chosen before a run: the defaults are a draft, whose required options may still be nothing.
+    const draft = method.options.validate(defaults, undefined, null, { draft: true });
+    if (!draft.valid) gaps.push(`${method.id}: its defaults are not values its options take (${draft.errors.join('; ')})`);
     for (const shared of SHARED_OPTIONS) if (!method.options.keys.includes(shared.key)) gaps.push(`${method.id}: it lacks the option '${shared.key}' every method has`);
     for (const entry of method.options.entries) {
       if (!isSentenceCase(entry.label)) gaps.push(`${method.id}: option ${entry.key} has the label '${entry.label}', which is not sentence case`);
@@ -293,7 +324,7 @@ test('every option has a sentence-case label, a default, its help, and what an a
       // What the tip registry asks of every tip (`tests/info-tips-contract.test.mjs`).
       else if (entry.help.length < 80) gaps.push(`${method.id}: the help of option ${entry.key} says too little to be useful (${entry.help.length} characters)`);
       if (entry.default === null && entry.defaultText === undefined) gaps.push(`${method.id}: option ${entry.key} is nothing by default and does not say what that means (defaultText)`);
-      if (DATA_KINDS.includes(entry.kind) && entry.means === undefined) gaps.push(`${method.id}: option ${entry.key} names what the data has and does not tell an agent what (means)`);
+      if (namesData(entry) && entry.means === undefined) gaps.push(`${method.id}: option ${entry.key} names what the data has and does not tell an agent what (means)`);
     }
     if (tips[`compute-${method.id}`]?.body?.[0] !== method.tip) gaps.push(`${method.id}: no (i) tip 'compute-${method.id}'`);
   }
@@ -329,6 +360,54 @@ test('every option of every method has words in the catalog the Python and R hel
   noGaps(gaps);
 });
 
+test('compute.options answers every option of every method as the registry holds it, and which of them its tool lists', () => {
+  const definition = getActionCatalog().get('compute.options');
+  assert.equal(definition.effect, 'read');
+  assert.deepEqual(definition.params.properties.method.enum, METHODS.map(method => method.id));
+  const tools = JSON.parse(readFileSync(path.join(ROOT, 'tests/fixtures/mcp-tools.json'), 'utf8')).tools;
+  for (const method of METHODS) {
+    const options = optionAnswers(method);
+    assert.equal(schemaProblem(definition.result, { method: method.id, options }), null, method.id);
+    assert.deepEqual(options.map(option => option.key), method.options.keys, `${method.id}: every option, in the form's order`);
+    const listed = tools.find(tool => tool.name === toolNameOf(method.action)).inputSchema.properties;
+    const { properties } = getActionCatalog().get(method.action).params;
+    for (const option of options) {
+      const what = `${method.id}: ${option.key}`;
+      const entry = method.options.entry(option.key);
+      for (const said of ['label', 'kind', 'help', 'min', 'above', 'max', 'default']) assert.deepEqual(option[said], entry[said], `${what}: ${said}`);
+      assert.equal(option.default_text, entry.defaultText, `${what}: what its default stands for`);
+      assert.equal(option.in_tool, Object.hasOwn(listed, option.key), `${what}: whether its tool lists it`);
+      assert.equal(option.shared, SHARED_OPTIONS.some(shared => shared.key === option.key), `${what}: whether every method has it`);
+      assert.ok(option.takes.length > 0, `${what}: the values it takes`);
+      // The values and bounds it says are those its call is checked against.
+      const schema = properties[option.key];
+      const allowed = (schema.items ?? schema).enum?.filter(value => value !== null);
+      assert.deepEqual(option.values, allowed, `${what}: the only values it takes`);
+      for (const [bound, word] of [['min', 'minimum'], ['above', 'exclusiveMinimum'], ['max', 'maximum']]) assert.equal(option[bound], schema[word], `${what}: ${bound}`);
+      for (const value of option.values ?? []) assert.ok(option.takes.includes(String(value)), `${what}: its words say ${value}`);
+    }
+  }
+});
+
+/** Whether `text` names `name` as a name of its own, not as the start of a longer one ("Palantir" in "Palantir map"). */
+function namesAlone(text, name) {
+  for (let at = text.indexOf(name); at !== -1; at = text.indexOf(name, at + 1)) {
+    const before = text[at - 1] ?? '';
+    const after = text.slice(at + name.length, at + name.length + 2);
+    if (!/[\w-]/.test(before) && !/^[\w-]/.test(after) && !/^ \w/.test(after)) return true;
+  }
+  return false;
+}
+
+test('the agents\' instructions name every method', () => {
+  const gaps = [];
+  for (const surface of INSTRUCTION_SURFACES) {
+    const text = instructionsFor(surface);
+    for (const method of METHODS) if (!namesAlone(text, method.title)) gaps.push(`${method.id}: the ${surface} instructions do not name ${method.title} (app/agent/instructions.js)`);
+  }
+  noGaps(gaps);
+});
+
 test('every method\'s action is what its options derive, as the catalog and its version files hold it', () => {
   const gaps = [];
   const kept = JSON.parse(readFileSync(path.join(ROOT, 'tests/fixtures/action-catalog.json'), 'utf8')).actions;
@@ -340,10 +419,12 @@ test('every method\'s action is what its options derive, as the catalog and its 
       continue;
     }
     const definition = getActionCatalog().get(method.action);
-    // An option that says nothing to an agent beyond its name carries its tip's words for people (`x-doc`), and none for a tool.
+    // An option that says nothing to an agent beyond its name carries its tip's words for people (`x-doc`), and none for a tool;
+    // one of More options that says nothing to an agent, and is not one every method has, is left out of the tool (`x-tool`).
     const derived = Object.fromEntries(method.options.entries.map(entry => {
       const schema = optionParamSchema(entry, { labelled: false });
-      return [entry.key, { ...schema, default: entry.default, ...(schema.description === undefined ? { 'x-doc': entry.help } : {}) }];
+      const tuning = entry.group !== 'essentials' && entry.means === undefined && !SHARED_OPTIONS.some(option => option.key === entry.key);
+      return [entry.key, { ...schema, default: entry.default, ...(schema.description === undefined ? { 'x-doc': entry.help } : {}), ...(tuning ? { 'x-tool': false } : {}) }];
     }));
     if (JSON.stringify(definition.params.properties) !== JSON.stringify(derived) || (definition.params.required ?? []).length > 0) gaps.push(regenerate);
     if (!definition.prepares || !definition.rerun || definition.effect !== 'state' || !definition.touches.includes('computed') || !definition.reads.includes('computed')) {
@@ -366,7 +447,7 @@ test('every method resolves to a recipe it can say in words, a chain the engine 
   const gaps = [];
   for (const method of METHODS) {
     const defaults = method.options.defaults();
-    for (const shape of SHAPES) {
+    for (const shape of SHAPES.map(stated => shapeFor(method, stated))) {
       const resolved = method.kernel.resolve(defaults, shape);
       const unlabelled = Object.keys(resolved.params).filter(key => !method.options.keys.includes(key) && !Object.hasOwn(method.recorded, key));
       if (unlabelled.length > 0) gaps.push(`${method.id}: its recipe records ${unlabelled.join(', ')} with no label (recorded)`);
@@ -385,17 +466,22 @@ test('every method resolves to a recipe it can say in words, a chain the engine 
       if (steps.length === 0 || steps.some(step => !method.kernel.programs.includes(step.program))) gaps.push(`${method.id}: its chain runs a program its kernel does not list`);
       const unknown = own.fills.filter(fill => !method.inputs.some(input => input.role === fill.role));
       if (unknown.length > 0) gaps.push(`${method.id}: its chain fills ${unknown.map(fill => fill.role).join(', ')}, which is no input of it`);
-      for (const input of method.inputs) if (!own.fills.some(fill => fill.role === input.role)) gaps.push(`${method.id}: its chain reads nothing of its input '${input.role}'`);
-      for (const role of Object.keys(own.gives)) if (!method.superset.some(output => output.role === role)) gaps.push(`${method.id}: its chain gives '${role}', which is no output of it`);
+      // An input whose option the defaults hide is read by no recipe of them.
+      const read = method.inputs.filter(input => input.option === null || method.options.isVisible(input.option, defaults));
+      for (const input of read) if (!own.fills.some(fill => fill.role === input.role)) gaps.push(`${method.id}: its chain reads nothing of its input '${input.role}'`);
+      const superset = supersetOf(method, { ...defaults, ...resolved.params });
+      for (const role of Object.keys(own.gives)) if (!superset.some(output => output.role === role)) gaps.push(`${method.id}: its chain gives '${role}', which is no output of it`);
     }
     for (const input of method.inputs.filter(entry => entry.makes !== null)) {
       const maker = methodOf(input.makes.method);
-      const shape = SHAPES[0];
-      const made = maker.kernel.resolve(maker.options.defaults(), shape);
-      const resolved = method.kernel.resolve(defaults, shape);
+      const shape = shapeFor(method, SHAPES[0]);
+      const made = maker.kernel.resolve(maker.options.defaults(), shapeFor(maker, SHAPES[0]));
+      // What the run makes is linked: a graph so made has no size handed over, a labeling no categories known yet.
+      const fed = input.kind === 'graph' ? { ...shape, entriesMost: null } : input.kind === 'labeling' ? { ...shape, labeling: { ...shape.labeling, categories: null } } : shape;
+      const resolved = method.kernel.resolve(defaults, fed);
       const run = [
-        { method: maker, resolved: made, shape, passes: passesAt(maker, made, shape) },
-        { method, resolved, shape: { ...shape, entriesMost: null }, feeds: { [input.role]: { method: 0, output: input.makes.output } }, passes: passesAt(method, resolved, shape) },
+        { method: maker, resolved: made, shape: shapeFor(maker, SHAPES[0]), passes: passesAt(maker, made, shape) },
+        { method, resolved, shape: fed, feeds: { [input.role]: { method: 0, output: input.makes.output } }, passes: passesAt(method, resolved, shape) },
       ];
       const { steps, methods: [, own] } = runChain(run);
       if (!own.steps.some(step => Object.values(steps[step].links).some(link => link.step < own.steps[0]))) gaps.push(`${method.id}: after ${maker.id} in one run it does not read the ${input.kind} that run made where it lies`);
@@ -406,8 +492,9 @@ test('every method resolves to a recipe it can say in words, a chain the engine 
 
 test('every structure a method writes is a structure, and a saved history holds a result of it', async () => {
   const gaps = [];
+  // Each output a method declares, a family over a list too (its instances are a recipe's, its structure the declaration's).
   for (const method of METHODS) {
-    for (const output of method.superset) {
+    for (const output of method.outputs) {
       if (!Object.hasOwn(STRUCTURES, output.structure)) gaps.push(`${method.id}: structure '${output.structure}' is not in app/compute/structures.js`);
     }
   }
@@ -424,7 +511,7 @@ test('every structure a method writes is a structure, and a saved history holds 
     }
   }
   for (const method of METHODS) {
-    for (const output of method.superset) {
+    for (const output of method.outputs) {
       if (!held.has(output.structure)) gaps.push(`${method.id}: structure '${output.structure}' is in no result of history-golden (scripts/generate-history-golden.mjs)`);
     }
   }
@@ -436,7 +523,7 @@ test('every recipe of every method writes outputs it declares, ranks and plots w
   const gaps = [];
   for (const method of METHODS) {
     gaps.push(...recipeGaps(method, plots));
-    const usual = recipeAt(method, method.options.defaults(), SHAPES[0]);
+    const usual = recipeAt(method, method.options.defaults(), shapeFor(method, SHAPES[0]));
     if (method.code({ ...usual, cells: 'visible' }) === method.code(usual)) gaps.push(`${method.id}: its lines do not say the cells it is computed on`);
   }
   noGaps(gaps);
@@ -491,10 +578,24 @@ test('the checks over every recipe hold of a method that uses every part of the 
   // The example names gene families of a table of its own; the app's methods name the app's.
   const families = { mt: 'mito', ribo: 'ribo' };
   noGaps(recipeGaps(example, plots, families));
+  // With a root, terminal states, a pseudotime and a labeling made first: a root's null is no default a run takes.
+  const trajectory = defineMethod(EXAMPLE_TRAJECTORY_SPEC);
+  noGaps(recipeGaps(trajectory, plots, families));
+  assert.match(trajectory.options.validate(trajectory.options.defaults()).errors.join(), /Root is needed/);
+  assert.deepEqual(trajectory.options.validate(trajectory.options.defaults(), undefined, null, { draft: true }).errors, []);
+  const unsaid = recipeGaps(defineMethod({ ...EXAMPLE_TRAJECTORY_SPEC, options: EXAMPLE_TRAJECTORY_SPEC.options.map(option => ({ ...option, means: ['root', 'terminal_states', 'pseudotime'].includes(option.key) ? undefined : option.means })) }), plots, families);
+  for (const key of ['root', 'terminal_states', 'pseudotime']) assert.ok(unsaid.some(gap => gap.includes(`option ${key} names what the data has and does not tell an agent what`)), key);
+  // The reference says a key derived from an option, and a family over a list, as what they are made of.
+  const page = renderComputeReference([example]);
+  assert.match(page, /\| `sizes` \| `uns\['<groupby>_sizes'\]` \|/);
+  assert.match(page, /\| `trend\.<i>` \| `varm\['trend_<lineages>'\]` \| `varm\.table` \| Yes \| For each value of `lineages` its recipe resolves, with the extra record \|/);
   const broken = defineMethod({
     ...EXAMPLE_SPEC,
     code: () => 'sc.pp.example(adata)',
-    diagnostics: [{ id: 'spread', title: 'Shares by group', plot: 'no-such-plot', reads: { elements: ['pct.50'] } }],
+    diagnostics: [
+      { id: 'spread', title: 'Shares by group', plot: 'no-such-plot', reads: { elements: ['pct.50'] } },
+      { id: 'trends', title: 'Trends by lineage', plot: 'histogram', reads: { elements: ['trend'] } },
+    ],
     outputs: EXAMPLE_SPEC.outputs.map(output => (output.role === 'extra' ? { ...output, when: () => true } : output)),
     kernel: { ...EXAMPLE_SPEC.kernel, resolve: params => ({ ...EXAMPLE_SPEC.kernel.resolve(params), params: { ...EXAMPLE_SPEC.kernel.resolve(params).params, flavor: params.flavor } }) },
     options: EXAMPLE_SPEC.options.map(option => (option.key === 'groupby' ? { ...option, means: undefined } : option)),
@@ -502,7 +603,8 @@ test('the checks over every recipe hold of a method that uses every part of the 
   const said = recipeGaps(broken, plots, {}).join('\n');
   for (const words of [
     /its recipe keeps flavor 'auto'/, /its lines do not call scry::exampleSelection/, /its lines do not call is_example/, /'no-such-plot', which no plot type/,
-    /its diagnostic 'spread' reads pct.50, which .* does not write/, /its output 'extra' is written by every recipe of its options, so it needs no when/,
+    /its diagnostic 'spread' reads pct.50, which .* does not write/, /its diagnostic 'trends' reads trend, which .*"with_extra":false.* does not write/,
+    /its output 'extra' is written by every recipe of its options, so it needs no when/,
     /option groupby names what the data has and does not tell an agent what/, /its gene families mt, ribo are no keys of QC_FAMILY_KEYS/,
   ]) assert.match(said, words);
 });
@@ -582,8 +684,7 @@ test('the method reference writes each method\'s lines from a recipe, its fence 
       continue;
     }
     const reference = referenceOf(call.method, call.params);
-    const expected = reference === null || Object.hasOwn(reference, 'paper') || reference.package === 'scanpy' ? 'python' : 'r';
-    if (language !== expected) gaps.push(`${call.method.id}: a ${language} fence holds the lines of ${reference.package}::${reference.function}`);
+    if (language !== referenceLanguage(reference)) gaps.push(`${call.method.id}: a ${language} fence holds the lines of ${referenceCall(reference)}`);
   }
   noGaps(gaps);
 });
@@ -612,12 +713,12 @@ test('every method\'s chain is priced, and a share of the cells never above a la
       let before = null;
       for (const percent of [10, 25, 50, 100]) {
         const part = Math.round((cells * percent) / 100);
-        const shape = shapeAt(part, width);
+        const shape = shapeFor(method, shapeAt(part, width));
         const run = [];
         for (const input of method.inputs.filter(entry => entry.makes !== null)) {
           const maker = methodOf(input.makes.method);
-          const resolved = maker.kernel.resolve(maker.options.defaults(), shape);
-          run.push({ method: maker, resolved, shape, passes: passesAt(maker, resolved, shape) });
+          const resolved = maker.kernel.resolve(maker.options.defaults(), shapeFor(maker, shape));
+          run.push({ method: maker, resolved, shape: shapeFor(maker, shape), passes: passesAt(maker, resolved, shape) });
         }
         const feeds = Object.fromEntries(method.inputs.filter(entry => entry.makes !== null).map((input, at) => [input.role, { method: at, output: input.makes.output }]));
         const resolved = method.kernel.resolve(method.options.defaults(), shape);
@@ -625,10 +726,21 @@ test('every method\'s chain is priced, and a share of the cells never above a la
         const { steps } = runChain(run);
         const price = priceChain(steps);
         // What a run needs beside what it holds of its streams to read them once: its peak with every stream read on
-        // each traversal. A smaller share may hold a stream where the room holds no traversal of a larger one, and is
-        // the faster for it; in a chain of several such steps, which of them it holds can differ from share to share.
-        const rereading = steps.map(step => ({
-          ...step, streams: Object.fromEntries(Object.entries(step.streams ?? {}).map(([name, stream]) => [name, { ...stream, slots: Math.min(STREAM_SLOTS, stream.integers.blocks) }])),
+        // each traversal, and every output stream kept aside. A smaller share may hold a stream where the room holds no
+        // traversal of a larger one, and is the faster for it; in a chain of several such steps, which of them it holds
+        // can differ from share to share. An output stream kept aside is read on each traversal too; one its slots
+        // hold whole is read in them, as its writer holds it.
+        const slotted = steps.map(step => ({
+          ...step,
+          streams: Object.fromEntries(Object.entries(step.streams ?? {}).map(([name, stream]) => [name, stream.from !== undefined ? stream : {
+            ...stream, slots: stream.integers === undefined ? STREAM_SLOTS : Math.min(STREAM_SLOTS, stream.integers.blocks),
+          }])),
+        }));
+        const writers = planChain(slotted, { transport: 'shared', workers: 1 }).steps;
+        const rereading = slotted.map(step => ({
+          ...step,
+          streams: Object.fromEntries(Object.entries(step.streams ?? {}).map(([name, stream]) => [name, stream.from === undefined || writers[stream.from.step].outputStreams[stream.from.stream]
+            ? stream : { ...stream, slots: STREAM_SLOTS }])),
         }));
         const needs = priceChain(rereading).peakBytes;
         if (price.ms === null) gaps.push(`${method.id}: a program of it states no rate, so it has no price before its first run`);
@@ -686,6 +798,7 @@ test('every method has its section of the generated reference and of the guide',
     if (!renderComputeReference().includes(`(${referenceTarget(method.id)})=`)) gaps.push(`${method.id}: the method reference has no section labelled ${referenceTarget(method.id)}`);
     const heading = headingUnder(`compute-${method.id}`);
     if (heading === null) gaps.push(`${method.id}: the user guide has no section labelled compute-${method.id} (h_analysis/14_compute_methods.md)`);
+    else if (!guide.some(line => line.startsWith('| ') && line.includes(`<compute-${method.id}>\``))) gaps.push(`${method.id}: the user guide's table of methods has no row that links its section (h_analysis/14_compute_methods.md)`);
     else if (heading !== `## ${guideHeading(method)}`) gaps.push(`${method.id}: its section of the user guide is headed '${heading}', and its (i) tips link to the heading '${guideHeading(method)}'`);
   }
   if (headingUnder('compute-shared-options') !== `## ${SHARED_OPTIONS_HEADING}`) gaps.push(`the user guide has no section '${SHARED_OPTIONS_HEADING}' labelled compute-shared-options`);
@@ -705,6 +818,14 @@ test('every method is classified by the data guard: its numbers are summaries, a
       || JSON.stringify(rule.fields({ cells: { field: 'made', categories: ['a'] } })) !== JSON.stringify(['made'])
       || JSON.stringify(rule.pages({ cells: 'page:Mine' })) !== JSON.stringify(['Mine'])) {
       gaps.push(`${method.id}: the data guard does not check the cells of ${method.action} against the groups an agent shaped`);
+      continue;
+    }
+    // A field an input groups the cells by (INPUT_KINDS groups), named as its option names one.
+    for (const input of method.inputs.filter(each => each.option !== null && INPUT_KINDS[each.kind].groups)) {
+      const { key } = INPUT_KINDS[input.kind];
+      if (!rule.fields({ [input.option]: key === undefined ? 'made' : { [key]: 'made' } }).includes('made')) {
+        gaps.push(`${method.id}: the data guard does not check the field its ${input.kind} '${input.option}' groups the cells by against the groups an agent shaped`);
+      }
     }
     // A number named as one cell's own value (a median, a quantile) says so, and the guard withholds what says so.
     for (const entry of method.summary) {
@@ -715,14 +836,28 @@ test('every method is classified by the data guard: its numbers are summaries, a
   noGaps(gaps);
 });
 
+test('a list a module keeps of every input kind is held to INPUT_KINDS where it is made, naming the list and a kind it lacks', async () => {
+  // What a recipe's file input must find in the file, and the order a plan resolves its inputs in: an input kind
+  // added to INPUT_KINDS that either leaves out fails every import of the resolver.
+  await import('../assets/js/app/compute/resolve.js');
+  const every = Object.keys(INPUT_KINDS);
+  assert.doesNotThrow(() => requireEveryInputKind('a list', every));
+  assert.throws(() => requireEveryInputKind('app/compute/resolve.js FILE_HOLDS', every.filter(kind => kind !== 'pseudotime')),
+    /^TypeError: app\/compute\/resolve\.js FILE_HOLDS has no entry for the input kind 'pseudotime' of INPUT_KINDS/);
+  assert.throws(() => requireEveryInputKind('a list', [...every, 'trajectory']), /names 'trajectory', which is no input kind/);
+  assert.throws(() => requireEveryInputKind('a list', [...every, 'cell']), /names 'cell', which is no input kind of INPUT_KINDS or is named twice/);
+  // Each kind says whether the field it names groups the cells, which the data guard reads.
+  for (const [id, kind] of Object.entries(INPUT_KINDS)) assert.equal(typeof kind.groups, 'boolean', id);
+});
+
 test('every structure a method writes has a row of the first-class matrix', async () => {
-  // The matrix (`tests/browser/compute-first-class.spec.mjs`) walks each row on a stored and on a computed
+  // The matrix (`tests/browser/compute-first-class*.spec.mjs`) walks each row on a stored and on a computed
   // element; its rows are said once, where the spec and this test read them.
   const matrix = await import('./browser/helpers/compute-first-class.mjs').catch(() => null);
   assert.ok(Array.isArray(matrix?.FIRST_CLASS_MATRIX), `${METHODS.map(method => method.id).join(', ')}: no first-class matrix (tests/browser/helpers/compute-first-class.mjs FIRST_CLASS_MATRIX, a row a structure)`);
   const gaps = [];
   for (const method of METHODS) {
-    for (const output of method.superset) {
+    for (const output of method.outputs) {
       if (!matrix.FIRST_CLASS_MATRIX.some(row => row.structure === output.structure)) gaps.push(`${method.id}: no first-class matrix row writes '${output.structure}'`);
     }
   }

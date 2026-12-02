@@ -36,7 +36,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-import { HISTORY_GOLDEN_EXPECTED_PATH, goldenSession } from '../scripts/generate-history-golden.mjs';
+import { COMPUTED_CELL_REFS_PATH, HISTORY_GOLDEN_EXPECTED_PATH, goldenSession } from '../scripts/generate-history-golden.mjs';
 import { createActionCatalog } from '../assets/js/app/actions/catalog.js';
 import { ACTION_DEFINITIONS } from '../assets/js/app/actions/definitions/index.js';
 import { createActionDispatcher } from '../assets/js/app/actions/dispatcher.js';
@@ -55,8 +55,10 @@ import { COMPUTED_NOT_MADE } from '../assets/js/data/kept/not-made.js';
 import { AnnDataReader } from '../assets/js/data/anndata/reader.js';
 import { ZARR_FORMAT } from '../assets/js/data/anndata/elements.js';
 import { isGroup } from '../assets/js/formats/store.js';
-import { memorySink, openCopy } from './helpers/anndata-copy.mjs';
+import { copyToMemory, memorySink, openCopy } from './helpers/anndata-copy.mjs';
+import { ELEMENT_VALUES, FATE_COLUMNS, GENES, TREND_COLUMNS, describeTwins } from './helpers/mounted-twins.mjs';
 import { analysesValue, markersEnvelope } from './helpers/markers-envelope.mjs';
+import { goldenCopiesOf, goldenCopyValues } from './helpers/golden-copies.mjs';
 import { analysesApplied } from '../assets/js/app/history/exports/anndata-copy.js';
 import { SKIP, python } from './helpers/anndata-copy-python.mjs';
 import { annData, categorical, dataFrame, dense, mapping, openReader, sparse, stringFrame, strings } from './helpers/anndata-store.mjs';
@@ -143,13 +145,21 @@ async function save(t, at, { mounted = at.value, analysis = null } = {}) {
     trackerRecord: id => trackers.find(each => each.id === id),
   };
   const dispatcher = createActionDispatcher({ catalog: createActionCatalog(ACTION_DEFINITIONS) });
+  // A person's copies of computed numbers are open fields of the page, holding the values of the fields they copy.
+  const overlays = session.values.get(valuesAtStep(tracker.steps, tracker.headId)['field-overlays']);
+  const copies = goldenCopiesOf(overlays).map(field => ({
+    _isUserDefined: true, _userDefinedId: field.id, key: field.key, kind: 'continuous', loaded: true, values: goldenCopyValues(expected, field).values,
+  }));
   const parts = [];
   let downloaded = null;
   const stop = provideAnnDataCopyAction({
     dispatcher,
     histories: { current: () => history },
     serializer: { writeShare: async () => ({ blob: new Blob(['a state file']) }) },
-    state: { cellIdentity: null, varData: { fields: dataset.var_names.map((key, i) => ({ key, path: `var/X/${i}` })) } },
+    state: {
+      cellIdentity: { kept: null, nOriginal: dataset.n_obs, originalAt: cell => cell }, obsData: { fields: copies },
+      varData: { fields: dataset.var_names.map((key, i) => ({ key, path: `var/X/${i}` })) },
+    },
     adapter: () => adapter,
     datasetFacts: () => ({ name: dataset.name }),
     createSpool: async () => ({ write: async part => { parts.push(part); }, finish: async () => new Blob(parts), discard: async () => {} }),
@@ -163,6 +173,9 @@ async function save(t, at, { mounted = at.value, analysis = null } = {}) {
   const { outcome } = await dispatcher.dispatch('history.anndata.save', {}, { origin: 'host', host: 'python' });
   return { outcome, calls, bytes: new Uint8Array(await downloaded.arrayBuffer()) };
 }
+
+/** The slots whose rows are the cells: a row of a frame there is a cell, all NaN outside the cells computed on. */
+const ELEMENT_SLOTS_ON_CELLS = new Set(['obsm']);
 
 const close = (a, b) => Math.abs(a - b) <= 1e-6 * Math.max(1, Math.abs(a), Math.abs(b));
 
@@ -196,6 +209,19 @@ async function copiedElement(root, name, want) {
     const boolean = want.dtype === 'bool';
     return { structure: want.structure, dtype: DTYPES[values.constructor.name] === 'bool' || values.constructor === Array ? 'bool' : DTYPES[values.constructor.name], values: boolean ? Array.from(values, Boolean) : listed(values) };
   }
+  if (want.columns !== undefined) {
+    // A data frame: its columns by name, each a row's value, a row of the cells outside all NaN.
+    const columns = Array.from(node.attrs['column-order'], String);
+    const read = await Promise.all(columns.map(column => node.get(column).read()));
+    const rows = read[0].length;
+    return {
+      structure: want.structure, shape: [rows, columns.length], columns,
+      rows: Array.from({ length: rows }, (_, row) => {
+        const of = listed(read.map(values => values[row]));
+        return ELEMENT_SLOTS_ON_CELLS.has(slot) && of.every(value => value === null) ? null : of;
+      }),
+    };
+  }
   if (want.rows !== undefined) {
     const values = await node.read();
     const [rows, width] = node.shape.map(Number);
@@ -208,6 +234,10 @@ async function copiedElement(root, name, want) {
     };
   }
   const recordOfNode = async item => {
+    if (isGroup(item) && item.attrs['encoding-type'] === 'csr_matrix') {
+      const [indptr, indices, data] = await Promise.all(['indptr', 'indices', 'data'].map(part => item.get(part).read()));
+      return { $sparse: 'csr', shape: item.attrs.shape.map(Number), indptr: Array.from(indptr, Number), indices: Array.from(indices, Number), data: listed(data) };
+    }
     if (isGroup(item)) {
       const out = {};
       for (const child of item.keys()) out[child] = await recordOfNode(item.get(child));
@@ -347,6 +377,32 @@ test('the copy at the tip that prepares the counts holds every element of QC met
       const node = copy.root.get(`uns/${key}/${field}`);
       for (const { name, values } of record[field].$records.fields) assert.deepEqual(listed(Array.from(await node.readField(name), value => (typeof value === 'string' ? value : Number(value)))), values, `${key} ${field} ${name}`);
     }
+  }
+});
+
+test('the copy at the tip of the trajectory holds every element of its results as the shared expected values say: a frame, a cell, cells, a graph of groups', async t => {
+  const at = await page(t, undefined, 'Trajectory');
+  const { outcome, bytes } = await save(t, at);
+  // On a fresh dataset the computed rows are the shared plan's for that tip (the follows rule's renamed case).
+  const plan = expected.apply.follows.find(entry => entry.name === 'categories renamed');
+  assert.deepEqual(plan.expect.step, at.tracker.headId);
+  assert.deepEqual(outcome.rows.filter(row => row.kind === 'computed'), plan.rows.map(({ kind, name, status, cells, note }) => ({ kind, name, status, cells, note })));
+  const copy = await openCopy(bytes);
+  t.after(() => copy.root.close?.());
+  await copy.root.load();
+  // The elements of the trajectory's own results: those the tip of "Computed" does not hold.
+  const computedTip = new Set(expected.apply.sequence.find(entry => entry.name === 'computed').rows.map(row => row.name));
+  const names = plan.rows.filter(row => row.status === 'write' && !computedTip.has(row.name)).map(row => row.name);
+  const structures = new Set(names.map(name => expected.computed.elements[name].structure));
+  for (const structure of ['obsm.table', 'varm.table', 'uns.cell', 'uns.cells', 'uns.abstraction', 'uns.sizes', 'uns.eigenvalues', 'obsm.components', 'obsm.space']) assert.ok(structures.has(structure), structure);
+  for (const name of names) assert.deepEqual(await copiedElement(copy.root, name, expected.computed.elements[name]), expected.computed.elements[name], name);
+  // A person's copy of a computed number holds the field it copies, float32 as the viewer holds it.
+  const fields = goldenCopiesOf(at.session.values.get(valuesAtStep(at.tracker.steps, at.tracker.headId)['field-overlays']));
+  assert.ok(fields.length > 0);
+  for (const field of fields) {
+    const values = await copy.root.get(`obs/${field.key}`).read();
+    assert.ok(values instanceof Float32Array, field.key);
+    assert.deepEqual(listed(values), listed(goldenCopyValues(expected, field).values), field.key);
   }
 });
 
@@ -511,4 +567,93 @@ print(json.dumps({"computed": computed(given["computed"]), "prepared": prepared(
       }
     }
   });
+});
+
+test('a cell and cells mounted on a priority-ordered file are written as its row and its names of them, as the shared cell references say', async t => {
+  // computed-cell-refs.json: what every writer writes of them; the packages hold the object in original order.
+  const refs = JSON.parse(readFileSync(COMPUTED_CELL_REFS_PATH, 'utf8'));
+  const twins = describeTwins({ n: refs.n, order: 'priority' });
+  assert.deepEqual(Array.from(twins.originals), refs.priority.rows, 'the file\'s rows are the fixture\'s priority order');
+  const { reader } = await openReader(twins.base, { name: 'refs.zarr' });
+  t.after(() => reader.close());
+  assert.deepEqual(Array.from(await reader.storedRoot().get('obs/_index').read(), String), refs.priority.rows.map(position => refs.obs_names[position]));
+  const store = createComputedStore({ identity: null, opening: 'computed-cell-refs' });
+  t.after(() => store.close());
+  reader.computed = store;
+  const id = '0'.repeat(63) + '2';
+  const claim = await store.claim(id);
+  const specs = refs.elements.map(({ slot, key, position, positions }) => ({ slot, key, modality: null, role: 'final', ...(positions === undefined ? { cell: position } : { cells: Uint32Array.from(positions) }) }));
+  const kept = [];
+  for (const spec of specs) kept.push(await store.put(claim.write, spec));
+  await store.finish(claim.write, { recipe: { method: 'refs', params: {}, inputs: [], scope: { cells: null, n: refs.n }, seed: 0, keys: {} }, method: 'refs' });
+  await reader.mount([{ id, scope: { digest: null, cells: null }, elements: kept.map(({ slot, key, modality, form, about }) => ({ slot, key, modality, form, about })) }]);
+  const copy = await openCopy((await copyToMemory(reader.storedRoot())).bytes);
+  t.after(() => copy.root.close?.());
+  await copy.root.load();
+  const root = copy.root.get('uns/iroot');
+  assert.equal(root.attrs['encoding-type'], 'numeric-scalar');
+  const value = await root.read();
+  assert.equal(Number(ArrayBuffer.isView(value) ? value[0] : value), refs.priority.iroot, 'scanpy\'s iroot: the root\'s row in this file');
+  assert.deepEqual(Array.from(await copy.root.get('uns/palantir_waypoints').read(), String), refs.priority.palantir_waypoints, 'Palantir\'s waypoints: the names, in their order');
+});
+
+test('a data frame of the cells and of the genes, a cell and cells, mounted on a priority-ordered file, are written as anndata, scanpy and Palantir keep them', { skip: SKIP }, async t => {
+  // Rows in priority order and a scope that leaves cells out: a cell's row is neither its original position nor
+  // its row in the scope, and a frame's rows outside the scope hold NaN.
+  const n = 240;
+  const scope = Uint32Array.from({ length: n }, (_, i) => i).filter(i => i % 3 !== 1);
+  const twins = describeTwins({ n, order: 'priority', scope });
+  const { reader } = await openReader(twins.base, { name: 'computed.zarr' });
+  t.after(() => reader.close());
+  const store = createComputedStore({ identity: null, opening: 'computed-copy-forms' });
+  t.after(() => store.close());
+  reader.computed = store;
+  const recipe = { method: 'forms', params: {}, inputs: [], scope: { cells: 'scope', n: scope.length }, seed: 0, keys: {} };
+  const id = '0'.repeat(63) + '1';
+  const claim = await store.claim(id);
+  const kept = [];
+  for (const element of twins.elements.filter(each => ['zfates', 'zTrends', 'zroot', 'zwaypoints'].includes(each.key))) kept.push(await store.put(claim.write, element));
+  await store.finish(claim.write, { recipe, method: 'forms' });
+  const { digest } = reader._noteScope(scope);
+  await reader.mount([{ id, scope: { digest, cells: scope }, elements: kept.map(({ slot, key, modality, form, about }) => ({ slot, key, modality, form, about })) }]);
+  const file = copyFile(t, (await copyToMemory(reader.storedRoot())).bytes, 'forms.zarr.zip');
+
+  const read = python(String.raw`
+import json, sys, math
+import numpy as np, pandas as pd, anndata, zarr
+given = json.load(sys.stdin)
+adata = anndata.read_zarr(zarr.storage.ZipStore(given["file"], mode="r"))
+number = lambda v: None if math.isnan(float(v)) else float(v)
+frame = lambda f: {"type": type(f).__name__, "index_is_names": bool(f.index.equals(adata.obs_names if f.shape[0] == adata.n_obs else adata.var_names)),
+                   "index": [str(v) for v in f.index], "columns": [str(c) for c in f.columns], "dtypes": sorted({str(d) for d in f.dtypes}),
+                   "rows": [[number(v) for v in row] for row in f.to_numpy()]}
+root = adata.uns["zroot"]
+print(json.dumps({
+  "fates": frame(adata.obsm["zfates"]), "trends": frame(adata.varm["zTrends"]),
+  "root": {"type": type(root).__name__, "value": int(root), "name": str(adata.obs_names[int(root)])},
+  "waypoints": [str(v) for v in adata.uns["zwaypoints"]],
+  "obs_names": [str(v) for v in adata.obs_names],
+}))
+`, { file });
+
+  // What each original position and gene holds, from the twins' own description.
+  const inScope = new Set(scope);
+  const fatesOf = name => {
+    const position = Number(name.slice('cell-'.length));
+    return FATE_COLUMNS.map((_, j) => (inScope.has(position) ? ELEMENT_VALUES.fates(position, j) : null));
+  };
+  assert.deepEqual(read.obs_names, Array.from(twins.originals, position => `cell-${position}`), 'the rows are in priority order');
+  assert.deepEqual(read.fates.type, 'DataFrame');
+  assert.ok(read.fates.index_is_names, 'a data frame of the cells is indexed by obs_names');
+  assert.deepEqual(read.fates.columns, [...FATE_COLUMNS]);
+  assert.deepEqual(read.fates.dtypes, ['float32']);
+  assert.deepEqual(read.fates.rows, read.fates.index.map(fatesOf), 'each row is its cell\'s, NaN outside the scope');
+  assert.deepEqual(read.trends.type, 'DataFrame');
+  assert.ok(read.trends.index_is_names, 'a data frame of the genes is indexed by var_names');
+  assert.deepEqual(read.trends.columns, [...TREND_COLUMNS]);
+  assert.deepEqual(read.trends.rows, GENES.map((_, gene) => TREND_COLUMNS.map((__, j) => (Number.isNaN(ELEMENT_VALUES.trends(gene, j)) ? null : ELEMENT_VALUES.trends(gene, j)))));
+  const root = twins.elements.find(element => element.key === 'zroot').cell;
+  assert.deepEqual(read.root, { type: 'int', value: twins.originals.indexOf(root), name: `cell-${root}` }, 'scanpy\'s iroot: the root\'s row on this object, not its original position');
+  assert.notEqual(read.root.value, root);
+  assert.deepEqual(read.waypoints, Array.from(twins.elements.find(element => element.key === 'zwaypoints').cells, position => `cell-${position}`), 'Palantir\'s waypoints: the names of the cells, in their order');
 });

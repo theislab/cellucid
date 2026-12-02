@@ -6,9 +6,11 @@
  *
  * A part is a test: a section of the sidebar each, then everything outside
  * them; a part too long for one test is walked in pieces, a test each
- * (`PIECES`). One more test walks the graph and vector controls, and one the
+ * (`PIECES`). One more test walks the graph and vector controls, one the
  * controls a file of counts with no embedding shows (Compute's Prepare row,
- * the Computed list with its diagnostics, the empty view's Compute one). The spec files
+ * the Computed list with its diagnostics, the empty view's Compute one), and
+ * one a trajectory's (the Trajectory row, and the PAGA graph's block once a
+ * PAGA is computed). The spec files
  * `control-walk-<k>-of-<n>.spec.mjs` hold a share each, and CI runs a share
  * a job, so the walk ends when its heaviest share does. The shares hold as
  * many tests as each other and are filled by weight (`walkShares`): a test weighs the controls its walk
@@ -108,8 +110,11 @@ export const GRAPH_AND_VECTORS = 'graph and vectors';
 /** The test that walks what a file of counts with no embedding shows: Prepare, the Computed list, the empty view. */
 export const COUNTS = 'counts';
 
-/** Every test of the walk by name: the parts (or their pieces), then the graph and vectors, then the counts. */
-export const WALK_TESTS = [...PART_TESTS.map(item => item.name), GRAPH_AND_VECTORS, COUNTS];
+/** The test that walks a trajectory's controls: the Trajectory row, and the PAGA graph's block over a computed PAGA. */
+export const TRAJECTORY = 'trajectory';
+
+/** Every test of the walk by name: the parts (or their pieces), then the graph and vectors, the counts, the trajectory. */
+export const WALK_TESTS = [...PART_TESTS.map(item => item.name), GRAPH_AND_VECTORS, COUNTS, TRAJECTORY];
 
 /** The recorded weights: test name → controls its walk operated. */
 export function readWalkWeights() {

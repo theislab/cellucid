@@ -1158,7 +1158,7 @@ test('a grid export draws each view with the embedding it shows', async () => {
       });
     },
   };
-  const engine = createFigureExportEngine({ state, viewer });
+  const engine = createFigureExportEngine({ state, viewer, pagaOverlay: { planFor: async () => null } });
   await assert.rejects(
     engine.exportFigure({
       axisLabelFontSizePx: 12, background: 'viewer', backgroundColor: '#ffffff',

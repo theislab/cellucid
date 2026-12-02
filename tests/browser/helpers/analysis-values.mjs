@@ -1,5 +1,5 @@
 // The analyses' statistics on fixed inputs: every number they answer, labelled, in a fixed order, for the
-// determinism witness across engines (`tests/browser/compute-determinism.spec.mjs`), which digests them by
+// determinism witness across engines (`tests/browser/compute-determinism-*.spec.mjs`), which digests them by
 // area in each engine. It calls only the analyses' entry points (markers, two samples, composition,
 // pseudobulk with edgeR and limma, the Detailed view's tests, the density curve), on the scanpy fixture,
 // the limma fixture and values drawn from an integer stream that is the same in every engine.

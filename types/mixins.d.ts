@@ -45,6 +45,7 @@ import type { AnnDataReaderRowPointerMethods } from '../assets/js/data/anndata/r
 import type { AnnDataReaderMatrixMethods } from '../assets/js/data/anndata/reader/matrices.js';
 import type { AnnDataReaderGeneSegmentMethods } from '../assets/js/data/anndata/reader/gene-segments.js';
 import type { AnnDataReaderMountedMethods } from '../assets/js/data/anndata/reader/mounted.js';
+import type { AnnDataReaderObsmFieldMethods } from '../assets/js/data/anndata/reader/obsm-fields.js';
 import type { downloadTrackingMethods } from '../assets/js/app/notification-center/download-tracking.js';
 import type { benchmarkNotificationMethods } from '../assets/js/app/notification-center/benchmark-notifications.js';
 
@@ -83,7 +84,7 @@ declare module '../assets/js/data/anndata/reader.js' {
     AnnDataReaderObsmMethods, AnnDataReaderFieldMethods, AnnDataReaderGraphMethods, AnnDataReaderMappingProbeMethods,
     AnnDataReaderMatrixRowMethods, AnnDataReaderGeneColumnMethods, AnnDataReaderCellSubsetMethods,
     AnnDataReaderGeneSampleMethods, AnnDataReaderKeptIndexMethods, AnnDataReaderRowPointerMethods,
-    AnnDataReaderMatrixMethods, AnnDataReaderGeneSegmentMethods, AnnDataReaderMountedMethods {}
+    AnnDataReaderMatrixMethods, AnnDataReaderGeneSegmentMethods, AnnDataReaderMountedMethods, AnnDataReaderObsmFieldMethods {}
 }
 
 // `notification-center.js`: the download and benchmark cards' bags.

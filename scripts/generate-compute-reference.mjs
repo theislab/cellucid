@@ -24,8 +24,11 @@ import { fileURLToPath } from 'node:url';
 
 import { pythonDocsRoot } from './shared-files.mjs';
 import { toolNameOf } from '../assets/js/app/actions/catalog.js';
+import { optionValuesWords } from '../assets/js/app/analysis/options/option-schema.js';
 import { METHODS, METHOD_FAMILIES, methodOf, referenceWords, requiresSentence } from '../assets/js/app/compute/methods/index.js';
-import { ADVANCED_GROUP, INPUT_KINDS, SHARED_OPTIONS, keysAt, parameterGrid, referenceOf } from '../assets/js/app/compute/methods/define-method.js';
+import {
+  ADVANCED_GROUP, INPUT_KINDS, isSharedOption, keysAt, parameterGrid, referenceLanguage, referenceOf, supersetOf,
+} from '../assets/js/app/compute/methods/define-method.js';
 import { LANDINGS, OUTSIDE_RULES, STRUCTURES, STRUCTURE_ENCODINGS } from '../assets/js/app/compute/structures.js';
 import { upperFirst } from '../assets/js/utils/text-case.js';
 
@@ -60,13 +63,14 @@ const STATED_LATENT = 50;
 /**
  * What a plan hands a kernel of the data (`resolve.js`) at a stated shape:
  * a matrix by cells, every gene selected, normalised to 10,000 by totals
- * summed from it, a latent space, a graph, and a batch field of two.
+ * summed from it, a latent space, a graph with its distances, and a batch
+ * field of two, read as the groups too.
  *
  * @param {{holdsCounts: boolean}} stated - Of `STATED_SHAPES`
  */
 export function statedShape({ holdsCounts }) {
   return {
-    cells: STATED_CELLS, width: STATED_LATENT, entriesMost: STATED_CELLS * 15, labeling: { categories: 2 }, log1p: null,
+    cells: STATED_CELLS, width: STATED_LATENT, entriesMost: STATED_CELLS * 15, distances: true, labeling: { key: 'clusters', categories: 2 }, log1p: null,
     target_sum: 10_000, totals: { source: 'summed' }, genesSelected: STATED_GENES,
     expression: { genes: STATED_GENES, selected: STATED_GENES, entries: STATED_CELLS * 2_000, orientation: 'cells', holdsCounts, varAxis: 'var' },
   };
@@ -95,8 +99,6 @@ export function recipeAt(method, asked, shape) {
   return { ...asked, ...resolved.params };
 }
 
-/** The language of a reference's lines: a function of an R package is called in R; scanpy and a paper's code in Python. */
-export const fenceLanguage = reference => (reference === null || Object.hasOwn(reference, 'paper') || reference.package === 'scanpy' ? 'python' : 'r');
 
 /** A method's recipe at its defaults on each stated shape where a run is not refused, with what it stands for there. */
 function usualRecipes(method) {
@@ -126,39 +128,8 @@ function code(text) {
 }
 
 /** A fixed choice in words: its value, its label, and what rules it out when the data can. */
-const choiceWords = choice => `${code(choice.value)} (${choice.label})${choice.unusable === undefined ? '' : ', when the data allows it'}`;
-
-/** The values an option takes, in words. */
-function valuesWords(entry) {
-  const orNothing = entry.nullable === true ? ', or nothing' : '';
-  switch (entry.kind) {
-    case 'number': {
-      if (entry.values !== undefined) return `${entry.values.join(' or ')}${orNothing}`;
-      const bounds = [
-        entry.min === undefined ? null : `at least ${entry.min}`,
-        entry.above === undefined ? null : `more than ${entry.above}`,
-        entry.max === undefined ? null : `at most ${entry.max}`,
-      ].filter(bound => bound !== null);
-      return `A ${entry.integer === true ? 'whole number' : 'number'}${bounds.length === 0 ? '' : `, ${bounds.join(', ')}`}${orNothing}`;
-    }
-    case 'boolean': return 'On or off';
-    case 'text': return `Text${orNothing}`;
-    case 'select':
-    case 'segmented': return entry.choices.map(choiceWords).join(', ');
-    case 'flags': return `Any of ${entry.choices.map(choiceWords).join(', ')}`;
-    case 'cells': return `${code('"all"')}, ${code('"visible"')}, ${code('"page:<page name>"')}, or ${code('{field, categories}')}`;
-    case 'latent': return 'An `obsm` key, or nothing';
-    case 'graph': return 'An `obsp` key, or nothing';
-    case 'expression': return `${code('"X"')}, ${code('"raw"')} or ${code('"layer:<name>"')}, or nothing`;
-    case 'labeling': return 'A categorical `obs` key, or nothing';
-    case 'genes': return 'A boolean `var` key of the genes read, or nothing';
-    case 'result': return 'A computed result as `slot/key`, or nothing';
-    default: throw new Error(`The method reference has no words for the values of an option of kind ${entry.kind}; add them to scripts/generate-compute-reference.mjs`);
-  }
-}
-
 function optionRows(method, entries) {
-  return entries.map(entry => `| ${code(entry.key)} | ${cell(entry.label)} | ${cell(method.options.describeDefault(entry.key))} | ${valuesWords(entry)} | ${entry.group === ADVANCED_GROUP.id ? 'More options' : 'Shown'} | ${cell(entry.help)} |`);
+  return entries.map(entry => `| ${code(entry.key)} | ${cell(entry.label)} | ${cell(method.options.describeDefault(entry.key))} | ${optionValuesWords(entry, { code })} | ${entry.group === ADVANCED_GROUP.id ? 'More options' : 'Shown'} | ${cell(entry.help)} |`);
 }
 
 const OPTION_HEAD = ['| Option | In the form | Default | Values | Where | What it does |', '|---|---|---|---|---|---|'];
@@ -194,7 +165,7 @@ function standsFor(method) {
 function usualLines(method) {
   const fences = [];
   for (const { stated, params } of usualRecipes(method)) {
-    const fence = { stated, language: fenceLanguage(referenceOf(method, params)), body: method.code(params) };
+    const fence = { stated, language: referenceLanguage(referenceOf(method, params)), body: method.code(params) };
     if (!fences.some(each => each.language === fence.language && each.body === fence.body)) fences.push(fence);
   }
   const scanpyOnly = usualRecipes(method).every(({ params }) => referenceOf(method, params)?.package === 'scanpy');
@@ -203,20 +174,39 @@ function usualLines(method) {
   return [`${head}:`, '', ...fences.flatMap(fence => [`${upperFirst(fence.stated.words)}:`, '', `\`\`\`${fence.language}`, fence.body, '```', ''])].slice(0, -1);
 }
 
+/**
+ * The key of each output a method can write with no name given, as the
+ * reference says it: at the defaults, with each list its recipe resolves as
+ * one value `<list>` (a family over it reads `trend_<lineages>`), and a key
+ * a set derives from an option said of `<option>` (`<groups>_sizes`), since
+ * the defaults leave an Automatic choice unresolved.
+ *
+ * @returns {{said: Object, keyOf: (output: {role: string, family: string}) => string}}
+ */
+function keysInWords(method) {
+  const lists = method.outputs.filter(output => output.each?.list !== undefined).map(output => output.each.list);
+  const said = { ...method.options.defaults(), ...Object.fromEntries(lists.map(list => [list, [`<${list}>`]])) };
+  // As the definition makes them: a template's `<` and `>` are no name a store holds, and are kept.
+  const { superset, renamed } = keysAt(method, { params: said });
+  const keys = { ...superset, ...renamed };
+  const options = Object.fromEntries(method.options.keys.map(key => [key, `<${key}>`]));
+  const derived = family => (method.name.form === 'set' && typeof method.name.keys[family]?.from === 'function' ? method.name.keys[family] : null);
+  return { said, keyOf: output => derived(output.family)?.from(options) ?? keys[output.role] };
+}
+
 function methodSection(method) {
-  const defaults = method.options.defaults();
-  const keys = keysAt(method, { params: defaults }).superset;
-  const shared = new Set(SHARED_OPTIONS.map(option => option.key));
+  const { said, keyOf } = keysInWords(method);
   const title = upperFirst(method.title);
   const needs = requiresSentence(method);
+  const recorded = Object.values(method.recorded);
   const lines = [
     `(${referenceTarget(method.id)})=`,
     `### ${title}`,
     '',
-    `${upperFirst(method.does)}. It stands for ${standsFor(method)}. As an action it is ${code(method.action)}: the agent tool ${code(toolNameOf(method.action))}, and the method of that name of a Python or R viewer.${needs === '' ? '' : ` ${needs}`}`,
+    `${upperFirst(method.does)}. It stands for ${standsFor(method)}. As an action it is ${code(method.action)}: the agent tool ${code(toolNameOf(method.action))}, ${code(`viewer.${toolNameOf(method.action)}()`)} in Python and ${code(`cellucid_${toolNameOf(method.action)}()`)} in R.${needs === '' ? '' : ` ${needs}`}`,
     '',
     ...OPTION_HEAD,
-    ...optionRows(method, method.options.entries.filter(entry => !shared.has(entry.key))),
+    ...optionRows(method, method.options.entries.filter(entry => !isSharedOption(entry))),
     '',
     `It also takes the options every method has ({ref}\`compute-reference-shared\`).`,
     '',
@@ -238,10 +228,13 @@ function methodSection(method) {
     '',
     '| Element | Key with no name given | Structure | Asked for | Written |',
     '|---|---|---|---|---|',
-    ...method.superset.map(output => {
+    ...supersetOf(method, said).map(output => {
       const declared = method.outputs.find(entry => entry.role === output.family);
-      const when = [declared.each === null ? null : `for ${code(output.value)} in ${code(declared.each)}`, declared.writtenWhen].filter(part => part !== null);
-      return `| ${code(output.role)} | ${code(`${output.slot}['${keys[output.role]}']`)} | ${code(output.structure)} | ${output.final ? 'Yes' : 'No: later steps are computed from it'} | ${when.length === 0 ? 'Always' : cell(upperFirst(when.join(', ')))} |`;
+      // A family over a list is one row: its instances are the values a recipe resolves.
+      const list = declared.each?.list;
+      const each = declared.each === null ? null : list === undefined ? `for ${code(output.value)} in ${code(declared.each)}` : `for each value of ${code(list)} its recipe resolves`;
+      const when = [each, declared.writtenWhen].filter(part => part !== null);
+      return `| ${code(list === undefined ? output.role : `${output.family}.<i>`)} | ${code(`${output.slot}['${keyOf(output)}']`)} | ${code(output.structure)} | ${output.final ? 'Yes' : 'No: later steps are computed from it'} | ${when.length === 0 ? 'Always' : cell(upperFirst(when.join(', ')))} |`;
     }),
     '',
     '**Answers**',
@@ -256,7 +249,7 @@ function methodSection(method) {
       ...method.diagnostics.map(diagnostic => `- ${cell(diagnostic.title)} (${code(diagnostic.plot)})`),
       '',
     ]),
-    `**What a result records beside its options:** ${Object.values(method.recorded).map(label => cell(label).toLowerCase()).join(', ')}.`,
+    `**What a result records beside its options:** ${recorded.length === 0 ? 'nothing' : recorded.map(label => cell(label).toLowerCase()).join(', ')}.`,
     '',
     ...usualLines(method),
     '',
@@ -302,7 +295,7 @@ export function renderComputeReference(methods = METHODS) {
     '## Options every method has',
     '',
     ...OPTION_HEAD,
-    ...optionRows(first, first.options.entries.filter(entry => SHARED_OPTIONS.some(option => option.key === entry.key))),
+    ...optionRows(first, first.options.entries.filter(isSharedOption)),
     '',
     '(compute-reference-structures)=',
     '## What a method writes',

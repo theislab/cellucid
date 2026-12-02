@@ -31,6 +31,22 @@
  * kind), an `obsm` row NaN, a graph without edges. `var`, `varm` and `uns`
  * are not per cell and are presented as they are.
  *
+ * ## One node kind a form
+ *
+ * An element is presented as the form it was written in (`element-slots.js`
+ * `ELEMENT_FORMS`) says, from what the result keeps of it:
+ *
+ * | Form | Kept as | Presented as |
+ * | --- | --- | --- |
+ * | `frame` | its rows (a 2-D array, its column names an attribute) | a data frame indexed by the names of its axis's rows on the base (`framedRows`): the base's cells, placed as an array of rows is, or the genes of its frame; each column a column of the rows (`view-nodes.js` `columnOf`) |
+ * | `cell` | its original position | its row on the file (`cellRow`), a modality's own on the modality's rows |
+ * | `cells` | their original positions | the names of their rows on the file, in their order (`cellNames`) |
+ *
+ * A cell and cells are an `uns` element: presented on the file's rows in
+ * both roots, as a stored `uns['iroot']` is (a subsample's view leaves
+ * `uns` as stored), so whoever reads one reads a stored and a computed one
+ * alike and places it through the opening's rows the same way.
+ *
  * A graph (`obsp`) is always on the file's rows, in both roots, as every
  * stored graph is (the reader reads a subsample's induced subgraph from
  * it): the result's own group when the file's rows are the scope's, else
@@ -59,11 +75,14 @@ import { formatCountOf } from '../../../utils/format-units.js';
 import { createCellIdentity } from '../../cell-identity.js';
 import { ComputedNotMade } from '../../kept/not-made.js';
 import { allocateTypedArray } from '../../../utils/large-arrays.js';
-import { AnnDataFormatError, attributeValue, encodingType } from '../elements.js';
-import { CellRows, columnRows, obsmEntryRows } from './cell-subset.js';
+import { AnnDataFormatError, attributeValue, encodingType, textArrayOf } from '../elements.js';
+import { readText } from '../dataframe.js';
+import { CellRows, columnRows, gatheredArray, obsmEntryRows, runsOfPositions } from './cell-subset.js';
 import { placedNumbers, placedObsColumn } from './modalities.js';
 import { placedSparseGraph } from './placed-graph.js';
-import { computedArray, encodingAttrs, extendedFrame, groupWith, joinPath, valueArray, viewGroup } from './view-nodes.js';
+import {
+  columnOf, computedArray, dataFrameView, encodingAttrs, extendedFrame, groupWith, joinPath, valueArray, viewGroup,
+} from './view-nodes.js';
 
 /** The gap a gather over a result joins two reads across: one page of its checksums, which every read is whole pages of. */
 const RESULT_MERGE_GAP_BYTES = CHECK_PAGE_BYTES;
@@ -320,6 +339,118 @@ export function placedGraph(group, placement, path) {
   return placedSparseGraph(group, { nCells: nBase, maps, gather: RESULT_GATHER, label: `Computed graph ${path}` }, path);
 }
 
+/**
+ * A two-dimensional array of rows presented as the data frame it was kept
+ * as: its columns named by the result (`columns`, the array's attribute),
+ * indexed by the names of the rows of its axis on the base (`index`).
+ *
+ * @param {Object} array - The rows, on the base's rows (`placedRows`) or a gene axis's
+ * @param {{path: string, columns: string[], index: Object}} frame
+ * @returns {Object}
+ */
+export function framedRows(array, { path, columns, index }) {
+  if (array.shape[1] !== columns.length) throw new AnnDataFormatError(`${path} names ${formatCountOf(columns.length, 'column')} for its ${formatCountOf(array.shape[1], 'column')}.`);
+  const names = textArrayOf(index).shape[0];
+  if (names !== array.shape[0]) throw new AnnDataFormatError(`${path} holds ${formatCountOf(array.shape[0], 'row')} for the ${formatCountOf(names, 'name')} of its index.`);
+  return dataFrameView({ path, index, rows: array, columns: columns.map((name, j) => [name, () => columnOf(array, j, { path: joinPath(path, name) })]) });
+}
+
+/**
+ * The rows of a base at cells' original positions, -1 where the base has no
+ * row of a cell (a modality that did not measure it, a position past the
+ * dataset's cells).
+ *
+ * @param {ArrayLike<number>} positions
+ * @param {{rows: number, originals: Uint32Array|Int32Array|null}} base - `originals`: the original position of each
+ *   base row (null: row `i` is position `i`; -1 a row of no cell)
+ * @returns {Int32Array}
+ */
+function baseRowsOf(positions, { rows, originals }) {
+  const out = allocateTypedArray(Int32Array, positions.length, 'Computed cell rows').fill(-1);
+  if (originals === null) {
+    for (let i = 0; i < positions.length; i++) if (positions[i] < rows) out[i] = positions[i];
+    return out;
+  }
+  // One pass over the base's rows, whatever their order: the cells looked for are few (a root, its waypoints).
+  const rowOf = new Map();
+  for (let i = 0; i < positions.length; i++) rowOf.set(positions[i], -1);
+  for (let row = 0; row < originals.length; row++) if (rowOf.has(originals[row])) rowOf.set(originals[row], row);
+  for (let i = 0; i < positions.length; i++) out[i] = rowOf.get(positions[i]);
+  return out;
+}
+
+/** The refusal of cells a base has no row for: the first of them by its original position, and how many. */
+function noRowFor(what, where, positions, rows) {
+  const missing = [];
+  for (let i = 0; i < rows.length; i++) if (rows[i] < 0) missing.push(positions[i]);
+  const first = `original position ${missing[0]}`;
+  return new RangeError(missing.length === 1
+    ? `${what} names a cell ${where} has no row for (${first}).`
+    : `${what} names ${formatCountOf(missing.length, 'cell')} ${where} has no row for (the first at ${first}).`);
+}
+
+/**
+ * One cell of a result (kept as its original position) as its row on a
+ * base, counted from 0: a `numeric-scalar` of 64-bit integers, as scanpy
+ * writes `uns['iroot']`.
+ *
+ * @param {Object} node - The kept position (or what stands in for it: its record says it whole)
+ * @param {{rows: number, originals: Uint32Array|Int32Array|null}} base
+ * @param {string} path
+ * @param {{what: string, where: string}} words - The element and the rows, for a refusal
+ * @returns {Object}
+ */
+export function cellRow(node, base, path, { what, where }) {
+  return computedArray({
+    path,
+    dtype: numericDtype('int', 8),
+    shape: [],
+    attrs: encodingAttrs('numeric-scalar'),
+    storedBytes: async () => 0,
+    compute: async options => {
+      const value = await node.read(undefined, options);
+      const position = [Number(ArrayBuffer.isView(value) ? value[0] : value)];
+      const rows = baseRowsOf(position, base);
+      if (rows[0] < 0) throw noRowFor(what, where, position, rows);
+      return BigInt64Array.of(BigInt(rows[0]));
+    },
+  });
+}
+
+/**
+ * Cells of a result (kept as their original positions) as the names of
+ * their rows on a base, in their kept order: a `string-array`, as Palantir
+ * writes its waypoints. The names are read from the base's index at those
+ * rows alone (`gather`: how the reader gathers rows of the base's arrays); a
+ * cell whose name is missing is refused.
+ *
+ * @param {Object} node - The kept positions (or what stands in for them)
+ * @param {{rows: number, originals: Uint32Array|Int32Array|null}} base
+ * @param {Object} index - The base's names of its rows
+ * @param {string} path
+ * @param {{what: string, where: string, gather: {mergeGapBytes: () => number, chunks?: Object|null}}} context
+ * @returns {Object}
+ */
+export function cellNames(node, base, index, path, { what, where, gather }) {
+  return computedArray({
+    path,
+    dtype: textArrayOf(index).dtype,
+    shape: [node.shape[0]],
+    attrs: encodingAttrs('string-array'),
+    compute: async options => {
+      const positions = await node.read(undefined, options);
+      const rows = baseRowsOf(positions, base);
+      if (rows.includes(-1)) throw noRowFor(what, where, positions, rows);
+      // The rows ascending, each once, gathered; then each name to its cell's place.
+      const ascending = Uint32Array.from(new Set(rows)).sort();
+      const names = ascending.length === 0 ? [] : await readText(index, `The index of ${where}`, options, array => gatheredArray(array, runsOfPositions(ascending), gather));
+      if (names.includes(null)) throw new AnnDataFormatError(`${what} names a cell that has no name in ${where}.`);
+      const at = new Map(Array.from(ascending, (row, i) => [row, i]));
+      return Array.from(rows, row => names[at.get(row)]);
+    },
+  });
+}
+
 /** The store element type a Zarr data type string of a result names (`about.dtype`). */
 function dtypeOf(descr, what) {
   return parseV2Dtype(descr, what).dtype;
@@ -410,6 +541,15 @@ export function notMadeElement({ id, slot, key, about }, path) {
         ['mask', () => refusingArray(joinPath(path, 'mask'), BOOL_DTYPE, shape, refusal)],
       ]),
     });
+  }
+  if (encoding === 'dataframe') {
+    // A frame is kept as its rows: what stands in for them carries its columns, as the rows would.
+    const columns = Array.isArray(about.columns) ? about.columns.map(String) : [];
+    return refusingArray(path, dtypeOf(about.dtype ?? '<f4', what), shape, refusal, { ...encodingAttrs('array'), columns });
+  }
+  if (encoding === 'string-array') {
+    // Cells are kept as their original positions, presented as names once they are here.
+    return refusingArray(path, numericDtype('uint', 4), shape, refusal);
   }
   if (encoding === 'csr_matrix' || encoding === 'csc_matrix') {
     const lines = shape[encoding === 'csr_matrix' ? 0 : 1] ?? 0;

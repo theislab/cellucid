@@ -28,9 +28,10 @@ import { ARRAY_BY_SLOT, RESULT_NAME_PATTERN } from '../schema.js';
 import { formatCountOf } from '../../../utils/format-units.js';
 import { PLAIN_QUOTE } from '../targets/names.js';
 import { METHODS, RESULT_METHODS, methodOf, methodSentence } from '../../compute/methods/index.js';
-import { pythonLiteral, resolvedParams } from '../../compute/methods/define-method.js';
+import { isToolOption, pythonLiteral, resolvedParams } from '../../compute/methods/define-method.js';
 import { ELEMENT_SLOT_NAMES } from '../../../data/anndata/element-slots.js';
-import { sameOptionValue } from '../../analysis/options/option-schema.js';
+import { STRUCTURES } from '../../compute/structures.js';
+import { OPTION_KINDS, sameOptionValue } from '../../analysis/options/option-schema.js';
 import { optionParamSchema } from './analysis.js';
 import { VISIBLE_CELLS_READS, arraysOfVisibleCells } from './params.js';
 
@@ -43,6 +44,19 @@ const GROUP = 'Compute';
  * colors of a field, a highlight group made from one).
  */
 const TOUCHES = Object.freeze(['computed', 'mapping', 'views', 'active-field', 'filters', 'colors', 'highlights', 'camera']);
+
+/**
+ * The domains a landing acts on beyond `TOUCHES` (`structures.js`
+ * `LANDINGS`): a PAGA shown as the overlay sets the overlay's settings.
+ * Every other landing acts on domains `TOUCHES` holds.
+ */
+const LANDING_DOMAINS = Object.freeze({ overlay: Object.freeze(['settings']) });
+
+/** What a method's step can change: `TOUCHES`, and what each landing of an output it can write acts on. */
+function touchesOf(method) {
+  const landings = method.outputs.map(output => STRUCTURES[output.structure].lands).filter(lands => lands !== null);
+  return [...new Set([...TOUCHES, ...landings.flatMap(lands => LANDING_DOMAINS[lands] ?? [])])];
+}
 
 /**
  * What a result is computed from besides its parameters: the open cells, the
@@ -73,13 +87,17 @@ function arraysOfCells(params, before) {
  * the agents' instructions say once, and any option its name says) carries
  * the words of its tip for people (`x-doc`), which no tool is sent: the
  * Python and R help and the action reference say what the option does.
+ *
+ * An option its tool leaves out (`isToolOption`) says so (`x-tool: false`).
  */
 function paramsOf(method) {
   return {
     type: 'object', additionalProperties: false,
     properties: Object.fromEntries(method.options.entries.map(entry => {
       const schema = optionParamSchema(entry, { labelled: false });
-      return [entry.key, { ...schema, default: entry.default, ...(schema.description === undefined ? { 'x-doc': entry.help } : {}) }];
+      return [entry.key, {
+        ...schema, default: entry.default, ...(schema.description === undefined ? { 'x-doc': entry.help } : {}), ...(isToolOption(entry) ? {} : { 'x-tool': false }),
+      }];
     })),
   };
 }
@@ -160,7 +178,7 @@ function resultOf(method) {
       notes: { type: 'array', items: { type: 'string' }, description: 'What to know before relying on it.' },
       followed: { type: 'string', description: 'The data mapping\'s roles it read (knn, latent, expression), apart by spaces: an input left to Automatic, the matrix it reads, what its cells follow.' },
       labelings: { type: 'array', items: { type: 'string' }, description: 'The obs fields its groupings read, one left to Automatic as it resolved.' },
-      shown: { type: 'boolean', description: 'With show: whether it was shown. False when something else was done in the view meanwhile; the result is then there to be shown.' },
+      shown: { type: 'boolean', description: 'With show: whether it was shown as asked; true unasked when a view that showed no embedding shows the one computed. False when something else was done in the view meanwhile, or as its notes say (its values not in this browser, another view in focus, no dataset shown); Show on its row shows it then.' },
       resolved: resolvedSchema(method),
       cite: { type: 'string', description: 'What to cite for it, the references apart by "; ".' },
     },
@@ -175,14 +193,23 @@ function codeOf(method, params) {
   return `compute_${method.id.replaceAll('-', '_')}(${given.join(', ')})`;
 }
 
-function methodAction(method) {
+/**
+ * A method's action: its parameters at the version its definition says
+ * (`version`, with the upgrader of each earlier one), so a step recorded
+ * with an earlier version replays (`actions/catalog.js` `upgradeParams`).
+ *
+ * @param {Object} method - A method of `defineMethod`
+ */
+export function methodAction(method) {
   return defineAction({
     type: method.action,
     title: `Compute ${method.title}`,
     summary: methodSentence(method),
     group: GROUP,
     params: paramsOf(method),
-    touches: TOUCHES,
+    version: method.version,
+    upgrade: method.upgrade,
+    touches: touchesOf(method),
     reads: READS,
     names: arraysOfCells,
     effect: 'state',
@@ -454,9 +481,10 @@ export const computeActions = Object.freeze([
         tables: {
           type: 'array', description: 'The numbers of each of its diagnostics that has a table, at most top rows each in the table\'s order; none for a result that is not made.',
           items: {
-            type: 'object', additionalProperties: false, required: ['id', 'columns', 'rows', 'of'],
+            type: 'object', additionalProperties: false, required: ['id', 'page', 'columns', 'rows', 'of'],
             properties: {
               id: { type: 'string' },
+              page: { type: ['string', 'null'], description: 'The page of a table with one a page (gene trends: one a lineage); null for a table of one.' },
               columns: { type: 'array', items: { type: 'string' } },
               rows: { type: 'array', items: { type: 'array', items: { type: ['string', 'number', 'null'] } } },
               of: { type: 'integer', minimum: 0, description: 'How many rows the table has in all.' },
@@ -472,6 +500,44 @@ export const computeActions = Object.freeze([
     },
     describe: (params, outcome, quote = PLAIN_QUOTE) => `Read the computed ${quote.bare(params.result)}`,
     code: params => `compute_result(${JSON.stringify(params.result)})`,
+  }),
+  defineAction({
+    type: 'compute.options',
+    title: 'List a method\'s options',
+    summary: 'Every option of a method: its default, the values it takes and its help. An option its tool does not list is passed by the same name in the method\'s call.',
+    group: GROUP,
+    params: { type: 'object', additionalProperties: false, required: ['method'], properties: { method: METHOD } },
+    reads: [],
+    effect: 'read',
+    result: {
+      type: 'object', additionalProperties: false, required: ['method', 'options'],
+      properties: {
+        method: METHOD,
+        options: {
+          type: 'array', description: 'In the form\'s order, the options every method has last.',
+          items: {
+            type: 'object', additionalProperties: false, required: ['key', 'label', 'kind', 'takes', 'default', 'help', 'in_tool', 'shared'],
+            properties: {
+              key: { type: 'string', description: 'The name a call passes it by.' },
+              label: { type: 'string', description: 'Its name in the form.' },
+              kind: { type: 'string', enum: [...OPTION_KINDS] },
+              takes: { type: 'string', description: 'The values it takes, in words.' },
+              values: { type: 'array', items: { type: ['string', 'number'] }, description: 'The only values it takes (of flags: any of them).' },
+              min: { type: 'number' },
+              above: { type: 'number', description: 'A number it must be more than.' },
+              max: { type: 'number' },
+              default: { type: ['string', 'number', 'boolean', 'null', 'array'], items: { type: 'string' } },
+              default_text: { type: 'string', description: 'What the default stands for, where that follows the data.' },
+              help: { type: 'string', description: 'What it does, as its (i) says it.' },
+              in_tool: { type: 'boolean', description: 'Whether the method\'s agent tool lists it.' },
+              shared: { type: 'boolean', description: 'Whether every method has it.' },
+            },
+          },
+        },
+      },
+    },
+    describe: params => `Listed the options of ${methodOf(params.method).title}`,
+    code: params => `compute_options(${JSON.stringify(params.method)})`,
   }),
   defineAction({
     type: 'compute.price',

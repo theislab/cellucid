@@ -25,6 +25,42 @@ import { UNPLACED_GLSL } from '../unplaced-positions.js';
 // endpoints bound, and it thins the line toward what is behind it rather than
 // tinting it.
 
+/**
+ * The screen-space quad of a line, as GLSL functions: a line is drawn as a
+ * quad whose corners sit a number of pixels off the line's endpoints on the
+ * screen, whatever their depth. Every line program includes this chunk (the
+ * connectivity edges here, the PAGA graph's edges,
+ * `../overlays/paga/paga-edge-program.js`), so a fix to the quad fixes both.
+ *
+ * - `lineScreenPoint`: where a clip-space position lands, in pixels of a
+ *   viewport of `viewportSize`;
+ * - `lineScreenNormal`: the unit normal (to the left) of the screen segment
+ *   from one point to another (a segment shorter than a thousandth of a
+ *   pixel takes the screen's up);
+ * - `lineQuadCorner`: a clip-space position moved by `screenOffset` pixels
+ *   on the screen. The offset is scaled by the position's `w`, so after the
+ *   perspective divide it is exactly that many pixels at any depth.
+ */
+export const LINE_QUAD_GLSL = `
+vec2 lineScreenPoint(vec4 clip, vec2 viewportSize) {
+  vec2 ndc = clip.xy / clip.w;
+  return (ndc * 0.5 + 0.5) * viewportSize;
+}
+
+vec2 lineScreenNormal(vec2 screenFrom, vec2 screenTo) {
+  vec2 dir = screenTo - screenFrom;
+  float len = length(dir);
+  return len > 0.001 ? vec2(-dir.y, dir.x) / len : vec2(0.0, 1.0);
+}
+
+vec4 lineQuadCorner(vec4 clip, vec2 screenOffset, vec2 viewportSize) {
+  vec2 offsetNdc = (screenOffset / viewportSize) * 2.0;
+  vec4 corner = clip;
+  corner.xy += offsetNdc * clip.w;
+  return corner;
+}
+`;
+
 export const LINE_INSTANCED_VS_SOURCE = `#version 300 es
 precision highp float;
 
@@ -51,6 +87,7 @@ uniform float u_lineWidth;
 uniform float u_lineAlpha;
 ${FOG_GLSL}
 ${UNPLACED_GLSL}
+${LINE_QUAD_GLSL}
 // The final opacity, linear along the line.
 out float v_alpha;
 
@@ -70,26 +107,15 @@ void main() {
   vec4 clipMy = u_mvpMatrix * vec4(myPos, 1.0);
   vec4 clipOther = u_mvpMatrix * vec4(otherPos, 1.0);
 
-  // Convert to screen space for consistent line width
-  vec2 ndcMy = clipMy.xy / clipMy.w;
-  vec2 ndcOther = clipOther.xy / clipOther.w;
-  vec2 screenMy = (ndcMy * 0.5 + 0.5) * u_viewportSize;
-  vec2 screenOther = (ndcOther * 0.5 + 0.5) * u_viewportSize;
-
-  // Build perpendicular direction for line thickness
-  vec2 dir = screenOther - screenMy;
-  float len = length(dir);
-  vec2 normal = len > 0.001 ? vec2(-dir.y, dir.x) / len : vec2(0.0, 1.0);
+  // Screen space, for a width in pixels at any depth
+  vec2 screenMy = lineScreenPoint(clipMy, u_viewportSize);
+  vec2 screenOther = lineScreenPoint(clipOther, u_viewportSize);
+  vec2 normal = lineScreenNormal(screenMy, screenOther);
 
   // Offset perpendicular to line direction
   // a_quadPos.y: -1 = left side, +1 = right side
   float halfWidth = max(u_lineWidth * 0.5, 0.5);
-  vec2 offsetScreen = normal * a_quadPos.y * halfWidth;
-  vec2 offsetNdc = (offsetScreen / u_viewportSize) * 2.0;
-
-  // Apply offset in clip space
-  gl_Position = clipMy;
-  gl_Position.xy += offsetNdc * clipMy.w;
+  gl_Position = lineQuadCorner(clipMy, normal * a_quadPos.y * halfWidth, u_viewportSize);
 
   // Fog from this endpoint's distance to the eye
   vec4 eyePos = u_modelViewMatrix * vec4(myPos, 1.0);

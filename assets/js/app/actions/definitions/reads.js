@@ -164,8 +164,11 @@ export const readActions = Object.freeze([
           description: 'Per-cell vectors (RNA velocity, drift) the vector field overlay draws on the embeddings they belong to, by name; settings.list has its settings.',
         },
         fields: {
-          type: 'object', additionalProperties: false, required: ['categorical', 'continuous', 'user_defined'],
-          properties: { categorical: COUNT, continuous: COUNT, user_defined: COUNT },
+          type: 'object', additionalProperties: false, required: ['categorical', 'continuous', 'user_defined', 'obsm_columns'],
+          properties: {
+            categorical: COUNT, continuous: COUNT, user_defined: COUNT,
+            obsm_columns: { ...COUNT, description: 'Columns of obsm elements that are fields too (X_pca[3]); fields.list lists them by element.' },
+          },
         },
       },
     },
@@ -175,7 +178,7 @@ export const readActions = Object.freeze([
   defineAction({
     type: 'fields.list',
     title: 'List the fields',
-    summary: 'The cell annotations (obs fields) with their kind and, for a categorical one, how many categories it has.',
+    summary: 'The cell annotations (obs fields) with their kind and, for a categorical one, how many categories it has; and the columns of obsm elements that are fields too, each element once.',
     group: 'Dataset',
     params: {
       type: 'object', additionalProperties: false,
@@ -187,7 +190,7 @@ export const readActions = Object.freeze([
     reads: [],
     effect: 'read',
     result: {
-      type: 'object', additionalProperties: false, required: ['fields'],
+      type: 'object', additionalProperties: false, required: ['fields', 'obsm_columns'],
       properties: {
         fields: {
           type: 'array',
@@ -198,6 +201,19 @@ export const readActions = Object.freeze([
               kind: { type: 'string', enum: ['categorical', 'continuous'] },
               categories: { ...COUNT, description: 'How many categories, when they are known before the field is read.' },
               user_defined: { type: 'boolean', description: 'Made in the app (an annotation field), not in the file.' },
+            },
+          },
+        },
+        obsm_columns: {
+          type: 'array',
+          description: 'Columns of obsm elements that are fields: key "<obsm>[<column>]", an array\'s column from 0 (X_pca[3]), a data frame\'s by name (palantir_fate_probabilities[Beta]). Read only: never renamed or deleted.',
+          items: {
+            type: 'object', additionalProperties: false, required: ['obsm', 'kind', 'count', 'columns'],
+            properties: {
+              obsm: { type: 'string' },
+              kind: { type: 'string', enum: ['categorical', 'continuous'] },
+              count: COUNT,
+              columns: { type: ['string', 'array'], items: { type: 'string' }, description: 'An array\'s columns as runs ("0-49"), a data frame\'s by name.' },
             },
           },
         },
@@ -516,7 +532,7 @@ export const readActions = Object.freeze([
   defineAction({
     type: 'view.picture',
     title: 'Take a picture of a view',
-    summary: 'A PNG of a view as the figure export draws it (points, legend), or as the screen shows it now (source "screen": the vector field overlay, the connectivity edges and a playing camera path\'s caption included, which a figure cannot draw), or the whole figure exactly as Export would download it now with the Figure export settings (source "export": size, frame, background, fonts, title, panel titles, legends, every view while Export all views is on: check a figure with it before the person downloads it); returned as base64; nothing is downloaded.',
+    summary: 'A PNG of a view as the figure export draws it (points, legend, the vector field as arrows, the PAGA graph), or as the screen shows it now (source "screen": the vector field\'s moving flow, the connectivity edges and a playing camera path\'s caption included, which a figure cannot draw), or the whole figure exactly as Export would download it now with the Figure export settings (source "export": size, frame, background, fonts, title, panel titles, legends, every view while Export all views is on: check a figure with it before the person downloads it); returned as base64; nothing is downloaded.',
     group: 'Views',
     params: {
       type: 'object', additionalProperties: false,
@@ -524,7 +540,7 @@ export const readActions = Object.freeze([
         view: { ...VIEW, description: 'The view: "View N" as the Compare views list numbers it; the selected view when left out. Not with source "export" (it draws what Export would).' },
         source: {
           enum: ['figure', 'screen', 'export'], default: 'figure',
-          description: 'figure: one view drawn as the figure export draws it (points, legend; no overlay), with plain settings (no title, 12 px text, the screen\'s background). screen: the view\'s pane as the screen shows it now, overlays included (the moving flow caught at this instant), no legend; the view must be on screen. export: the figure Export would download now, with every Figure export setting (figure_export_set), scaled down into width × height (ask 1200 × 1200 or more to read a multi-panel figure\'s titles).',
+          description: 'figure: one view drawn as the figure export draws it (points, legend, the vector field as arrows and the PAGA graph; not the connectivity edges), with plain settings (no title, 12 px text, the screen\'s background). screen: the view\'s pane as the screen shows it now, overlays included (the moving flow caught at this instant), no legend; the view must be on screen. export: the figure Export would download now, with every Figure export setting (figure_export_set), scaled down into width × height (ask 1200 × 1200 or more to read a multi-panel figure\'s titles).',
         },
         width: { type: 'integer', minimum: 100, maximum: 20000, default: 640, description: 'The width of the box the plot fits in, in pixels: the plot keeps the view\'s shape inside width × height, as the figure export frames it (the picture adds its margins and the legend). With source "export": the box the whole figure is scaled down into (never up).' },
         height: { type: 'integer', minimum: 100, maximum: 20000, default: 480, description: 'The height of the box the plot fits in, in pixels (source "export": of the box the figure is scaled into).' },

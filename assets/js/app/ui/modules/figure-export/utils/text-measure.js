@@ -89,3 +89,24 @@ export function figureTextMeasure(fontFamily) {
     return context.measureText(String(text ?? '')).width;
   };
 }
+
+/**
+ * The words of `text` in lines no wider than `room` at `fontPx` (a word wider
+ * than it stands alone on its line): how a key inside a plot keeps to a
+ * narrow plot instead of running off the figure.
+ *
+ * @param {string} text
+ * @param {number} room
+ * @param {number} fontPx
+ * @param {MeasureText} measure
+ * @returns {string[]}
+ */
+export function wrapWords(text, room, fontPx, measure) {
+  const lines = [];
+  for (const word of String(text).split(' ')) {
+    const last = lines.length - 1;
+    if (last >= 0 && measure(`${lines[last]} ${word}`, fontPx) <= room) lines[last] = `${lines[last]} ${word}`;
+    else lines.push(word);
+  }
+  return lines;
+}

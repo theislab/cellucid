@@ -30,7 +30,7 @@ import {
 import { CELL_SCOPE_PATTERN, MATRIX_PATTERN, describeValue } from '../../analysis/options/option-schema.js';
 import { ONLY_HIGHLY_VARIABLE, readsVisibleCells } from '../../analysis/options/marker-options.js';
 import { PLACES, placePath } from '../../../words/place-names.js';
-import { OBS_FIELD_KEY, VISIBLE_CELLS_READS, arraysOfVisibleCells, categoriesWords } from './params.js';
+import { CATEGORY_LABEL, OBS_FIELD_KEY, VISIBLE_CELLS_READS, arraysOfVisibleCells, categoriesWords } from './params.js';
 import { formatCountOf } from '../../../utils/format-units.js';
 import { lowerFirst } from '../../../utils/text-case.js';
 
@@ -128,6 +128,25 @@ export function optionParamSchema(entry, { labelled = true } = {}) {
   return schema;
 }
 
+/**
+ * One cell by its original position (`x-cell`), or null: an option of kind
+ * `cell` names it beside its category, so a replay on another dataset, where
+ * the position is another cell, leaves the position out and keeps the
+ * category (`history/replay.js` `withoutCellsElsewhere`). Left out of a call
+ * (an agent's `{field, category}`), it is null: the value has one form,
+ * the form's, wherever it comes from (`option-schema.js` `canonicalCell`).
+ */
+const ONE_CELL = Object.freeze({ type: ['integer', 'null'], minimum: 0, default: null, 'x-cell': true });
+
+/**
+ * A category of the cells something is computed on (`cells`: some
+ * categories of a field), as the legend shows it: a form of
+ * `CATEGORY_LABEL` that keeps its examples, so a replay on another dataset
+ * maps it beside its field (`param-names.js`). It carries no words: the
+ * options every method has are said once, in the agents' instructions.
+ */
+const SCOPE_CATEGORY = Object.freeze({ type: 'string', minLength: 1, examples: CATEGORY_LABEL.examples });
+
 /** One option's schema, with `description` as its words (undefined: none). */
 function optionParamShape(entry, description) {
   switch (entry.kind) {
@@ -166,10 +185,21 @@ function optionParamShape(entry, description) {
             type: 'object', additionalProperties: false, required: ['field', 'categories'],
             properties: {
               field: OBS_FIELD_KEY,
-              categories: { type: 'array', minItems: 1, uniqueItems: true, items: { type: 'string', minLength: 1 } },
+              categories: { type: 'array', minItems: 1, uniqueItems: true, items: SCOPE_CATEGORY },
             },
           },
         ],
+      };
+    // The field names an obs array and its category is a label beside it: a replay maps both (`param-names.js`).
+    case 'cell':
+      return {
+        type: ['object', 'null'], additionalProperties: false, required: ['field', 'category'], description,
+        properties: { field: OBS_FIELD_KEY, category: CATEGORY_LABEL, cell: ONE_CELL },
+      };
+    case 'categories':
+      return {
+        type: ['object', 'null'], additionalProperties: false, required: ['field', 'categories'], description,
+        properties: { field: OBS_FIELD_KEY, categories: { type: 'array', minItems: 1, uniqueItems: true, items: CATEGORY_LABEL } },
       };
     case 'latent':
       return { type: ['string', 'null'], minLength: 1, 'x-array': 'obsm', description };
@@ -178,7 +208,9 @@ function optionParamShape(entry, description) {
     // A matrix is no array a step remaps: a replay elsewhere keeps its name, and the matrix check refuses one that is not there.
     case 'expression':
       return { type: ['string', 'null'], pattern: MATRIX_PATTERN, description };
+    // A pseudotime is a field of the cells like a labeling: a replay elsewhere follows a computed one's key.
     case 'labeling':
+    case 'pseudotime':
       return { type: ['string', 'null'], minLength: 1, 'x-array': 'obs', description };
     // `var`: a column of the gene axis the step reads (`param-names.js` `geneAxisSlot`).
     case 'genes':
@@ -679,9 +711,9 @@ export const analysisActions = Object.freeze([
   defineAction({
     type: 'analysis.open',
     // 2: the rows of Compute (a family of methods, the list of what was computed) can be opened too. 3: the
-    // Prepare row, once it has a method.
-    version: 3,
-    upgrade: { 1: params => params, 2: params => params },
+    // Prepare row, once it has a method. 4: the Trajectory row, once it has a method.
+    version: 4,
+    upgrade: { 1: params => params, 2: params => params, 3: params => params },
     title: 'Open an analysis',
     summary: `Show an analysis or a row of Compute in the ${PANEL} panel, or open an analysis in a new floating window with the panel's settings.`,
     group: 'Analysis',
@@ -742,7 +774,7 @@ export const analysisActions = Object.freeze([
   defineAction({
     type: 'analysis.quick.set',
     title: 'Choose the fields of the quick analysis',
-    summary: 'The categorical columns whose composition and the continuous columns whose statistics the quick analysis shows (only the kinds given; before a choice it shows the first two of each); it updates by itself.',
+    summary: 'The categorical columns whose composition and the continuous columns whose statistics the quick analysis shows (only the kinds given; before a choice it shows the first two obs columns of each); it updates by itself.',
     group: 'Analysis',
     params: {
       type: 'object', additionalProperties: false,

@@ -71,13 +71,15 @@ async function measured(program, params, inputs, slots, transport, workers) {
   const counted = {
     arena: (shared ? 1 : step.members) * (plan.memory ? Math.ceil(plan.arenaBytes / ARENA_PAGE_BYTES) * ARENA_PAGE_BYTES : plan.arenaBytes),
     scratch: step.scratchBytes,
-    streams: shared ? 0 : Object.values(step.streamBytes).reduce((sum, bytes) => sum + bytes, 0),
+    // Handed over, the shares of a stream it is filled, beside the arenas; an output stream lies in the arenas.
+    streams: shared ? 0 : Object.entries(step.streamBytes).reduce((sum, [name, bytes]) => sum + (step.layout.streams[name].source === 'filled' ? bytes : 0), 0),
     pieces: step.meshBytes,
     calls: step.callBytes,
     feeds: step.feedBytes,
+    spills: step.spillBytes,
   };
   // A chain of one step holds its arenas and that step's own: the plan's peak is their sum.
-  assert.equal(plan.heldBytes, counted.arena + counted.scratch + counted.streams + counted.pieces + counted.calls + counted.feeds, `${program.id}: the peak is the sum of its parts`);
+  assert.equal(plan.heldBytes, counted.arena + counted.scratch + counted.streams + counted.pieces + counted.calls + counted.feeds + counted.spills, `${program.id}: the peak is the sum of its parts`);
   return {
     counted,
     held: { arena: held.arena, scratch: held.scratch, streams: held.streams, pieces: gang.inFlight().most, calls: held.calls, feeds: held.feeds },

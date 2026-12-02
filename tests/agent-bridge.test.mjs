@@ -116,6 +116,27 @@ test('the tab secret: made once, kept, read back, forgotten; a refusing storage 
   assert.throws(() => forgetTabSecret({ storage: refusing }), TabSecretError);
 });
 
+test('a cell named inside a parameter (x-cell) is said in words where it stands, and the keyword never reaches a tool', () => {
+  const catalog = createActionCatalog([defineAction({
+    type: 'order.from', title: 'Order from a root', summary: 'Order from a root.', group: 'Cells',
+    params: {
+      type: 'object', additionalProperties: false, required: ['root'],
+      properties: {
+        root: {
+          type: ['object', 'null'], additionalProperties: false, required: ['field', 'category'],
+          properties: { field: { type: 'string' }, category: { type: 'string' }, cell: { type: ['integer', 'null'], minimum: 0, 'x-cell': true } },
+        },
+      },
+    },
+    touches: ['highlights'], reads: [], effect: 'state', describe: () => 'x', code: () => 'x',
+  })]);
+  const [tool] = mcpToolsOf(catalogDocument(catalog));
+  assert.deepEqual(tool.inputSchema.properties.root.properties.cell, {
+    type: ['integer', 'null'], minimum: 0, description: 'A cell by its original position in the dataset (0-based).',
+  });
+  assert.equal(JSON.stringify(tool).includes('x-cell'), false);
+});
+
 test('the catalogue as MCP tools: names, schemas without Cellucid\'s keyword, and hints from effect and confirm', () => {
   const catalog = createActionCatalog([
     defineAction({ type: 'fields.list', title: 'List fields', summary: 'The fields.', group: 'Reads', params: NO_PARAMS, reads: [], effect: 'read', describe: () => 'x', code: () => 'x' }),

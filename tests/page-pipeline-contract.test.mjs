@@ -444,7 +444,17 @@ test('unsigned 32-bit values sort in linear time to exactly what the comparison 
   for (const n of [0, 1, 2, 1000, 70000]) {
     const values = Uint32Array.from({ length: n }, () => Math.floor(random() * 2 ** 32));
     assert.deepEqual(sortUint32(values.slice()), values.slice().sort());
+    // In space the caller hands it, as in its own: the same values, in whichever of the two its last pass wrote.
+    const scratch = new Uint32Array(n + 3);
+    const own = values.slice();
+    const sorted = sortUint32(own, scratch);
+    assert.ok(sorted === own || sorted.buffer === scratch.buffer);
+    assert.deepEqual(sorted, values.slice().sort());
   }
+  // Space it may not use: too short, or the values' own.
+  const some = Uint32Array.of(3, 1, 2);
+  assert.throws(() => sortUint32(some, new Uint32Array(2)), TypeError);
+  assert.throws(() => sortUint32(some, new Uint32Array(some.buffer)), TypeError);
   // Keys sharing a digit (one pass), and every value equal.
   const low = Uint32Array.from({ length: 5000 }, () => Math.floor(random() * 65536));
   assert.deepEqual(sortUint32(low.slice()), low.slice().sort());

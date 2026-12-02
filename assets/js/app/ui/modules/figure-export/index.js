@@ -17,13 +17,14 @@ import { createFigureExportEngine } from './figure-export-engine.js';
  * @param {import('../../../state/core/data-state.js').DataState} options.state
  * @param {object} options.viewer
  * @param {{ section?: HTMLElement|null; controls?: HTMLElement|null } | null} options.dom
+ * @param {{planFor: Function}} options.pagaOverlay - the PAGA graph's controls: what a figure draws of the graph
  * @param {import('../../../../data/data-source-manager.js').DataSourceManager | null} [options.dataSourceManager]
  */
-export function initFigureExport({ state, viewer, dom, dataSourceManager = null }) {
+export function initFigureExport({ state, viewer, dom, pagaOverlay, dataSourceManager = null }) {
   const container = dom?.controls || null;
   if (!container) return {};
 
-  const engine = createFigureExportEngine({ state, viewer, dataSourceManager });
+  const engine = createFigureExportEngine({ state, viewer, pagaOverlay, dataSourceManager });
   const ui = initFigureExportUI({ state, viewer, container, engine });
 
   // `renderFigure`: the same figure, returned instead of downloaded (a

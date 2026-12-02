@@ -248,7 +248,8 @@ export class CompositionUI extends FormBasedAnalysisUI {
       key: info.key,
       name: info.name ?? info.key,
       // Null until the field is read: its categories are not known yet.
-      categoryCount: Array.isArray(info.categories) ? info.categories.length : (info.categoryCount ?? null)
+      categoryCount: Array.isArray(info.categories) ? info.categories.length : (info.categoryCount ?? null),
+      obsm: info.obsm ?? null
     }));
     return {
       categoricalFields,

@@ -304,7 +304,9 @@
 .lane-7 { --lane-color: var(--history-lane-7); }
 
 /* ------------------------------------------------------------------------
-   The graph: a virtualised tree; rows are absolutely placed in a sizer
+   The graph: a virtualised tree; rows are absolutely placed in a sizer.
+   graph.js reads max-height as the tallest the tree grows, so its height
+   and max-height hold the same most.
    --------------------------------------------------------------------- */
 
 .history-graph {

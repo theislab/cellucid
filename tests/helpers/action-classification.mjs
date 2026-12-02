@@ -241,6 +241,7 @@ export const DATA_STATE_METHODS = Object.freeze({
 
   // field/dataset-fields.js
   adoptObsFields: internal('dataset'),
+  ownFieldKeys: reads(),
 
   // field/overlay-public.js
   getFields: reads(),
@@ -437,6 +438,14 @@ export const VIEWER_METHODS = Object.freeze({
   getHighlightedCount: reads(),
   pickCellRecordAtScreen: reads(),
   pickReadyCellRecordAtScreen: reads(),
+  // A cell pick armed for a form and the cells a form or a result marks:
+  // chrome, until the form's value is dispatched.
+  armCellPick: internal('transient'),
+  isCellPickArmed: reads(),
+  setCellMarker: internal('transient'),
+  // The PAGA graph each view draws: plans the page derives from a result,
+  // its groups field and the views.
+  setPagaOverlay: internal('state-layer'),
   setFrameInvalidationTracing: internal('diagnostics'),
   getDrawnFrameWork: reads(),
   getFrameScheduleState: reads(),
@@ -526,6 +535,7 @@ export const VIEWER_METHODS = Object.freeze({
   setSmokeRenderFailureHandler: internal('wiring'),
   setSmokeSourceChangeHandler: internal('wiring'),
   setVelocityRenderFailureHandler: internal('wiring'),
+  setPagaOverlayFailureHandler: internal('wiring'),
 
   // Navigation: the mode is the camera's (`camera` domain); its settings are
   // controls (`setting.set`).

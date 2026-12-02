@@ -38,7 +38,10 @@ const SKIPPED_FOLDERS = new Set(['node_modules', '.git', 'generated']);
 /**
  * The shapes of history, each tested on one line of comment text. An id is a
  * letter code and a number that only the maintenance ledgers define; the key
- * names F1 to F12 are not ids.
+ * names F1 to F12 are not ids. A short id of a plan, a decision, a question or
+ * a package (P9, L3, Q5, N4) has the shape of a layer (L0), a quartile (Q1), a
+ * matrix block or a category name, so it is one only where a word that points
+ * into the ledgers (a decision record, a review, a question) comes before it.
  */
 const RULES = [
   ['finding id', /(?<![\w+`-])F(?:1[3-9]|[2-9]\d|\d{3})\b(?!-)/],
@@ -58,8 +61,13 @@ const RULES = [
   ['plan pointer', /\bHistory v2 ?§/],
   ['plan pointer', /\bbuild plan\b/i],
   ['plan pointer', /\b[A-Z]{1,2} §\s?\d/],
+  ['plan pointer', /\bplan §\s?\d/i],
+  ['plan pointer', /\bdesign note [A-Z]\b/],
+  ['decision', /\blead(?:'s)? decision\b/i],
+  ['question id', /\b(?:W\d+|[A-Z]{1,2})-Q\d+\b/],
   ['wave', /\bwave \d+\b/i],
   ['package id', /\bW\d+R\d+\b/],
+  ['plan id', /\b(?:[Dd]ecision(?: record)?|[Rr]eview|[Pp]lan|[Bb]rief|[Ll]edger|[Ii]tem|[Qq]uestion|[Aa]nswer|[Pp]ackage|[Ff]inding|[Rr]egression|[Ll]ead|[Oo]wner)(?:'s)?[,:]?\s+[A-Z]{1,2}\d{1,2}[a-z]?(?![\w-])/],
 ];
 
 /** The history found on each line of `lines` (comment text), as `{ line, rule, text }`. */
@@ -312,8 +320,17 @@ test('each rule fails on a planted id, in a comment, a JSDoc, a test title, a te
     ['plan pointer', '// History v2 §3.8'],
     ['plan pointer', '// the bars of the build plan'],
     ['plan pointer', '// as G §10 says'],
+    ['plan pointer', '// the bar of plan §2.16'],
+    ['plan pointer', '// as declared (design note U, 3.5)'],
+    ['decision', '// the bar of lead decision 7'],
+    ['question id', '// the rule of W2-Q4'],
     ['wave', "// wave 0's fixture"],
     ['package id', '// moved here by W1R18'],
+    ['plan id', '// said, not held (decision record, P9).'],
+    ['plan id', '// as the review S5 asked'],
+    ['plan id', '// the rule of plan item L4'],
+    ['plan id', "// the owner's answer Q3 holds"],
+    ['plan id', '// built by package N4b'],
   ];
   for (const [rule, comment] of planted) {
     assert.deepEqual(historyIn(commentLinesOf(`const a = 1;\n${comment}\n`)).map(f => [f.rule, f.line]), [[rule, 2]], comment);
@@ -351,6 +368,8 @@ test('what is not a comment is not read, and the key names are not ids', () => {
     "const t = `a // F123 ${'x'} b`;\n",
     "test('opens the file', () => { const q = x / 2; /* the keys F1 to F9 */ });\n",
     'const glslNote = `plain text // F123 with no shader in it`;\n',
+    "// the L1 norm, the Q1 quartile and Display P3; the numeric library (L0); in V8, after R1's repeats\n",
+    "// the steps A, P1, B, P2; P1's cells join Unassigned; the orthonormal block Q1 (`a[1]` 1); genes G1 and G2\n",
   ].join('\n');
   assert.deepEqual(historyIn(commentLinesOf(clean)), []);
 });

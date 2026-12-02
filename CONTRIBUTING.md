@@ -233,7 +233,13 @@ the `about` and `description` fields of JSON fixtures; items 3 to 6 are for revi
 No test reads a product file's text to stand in for what it does: a regex over how a named file
 is written passes while the behaviour breaks and fails when the code is only reworded. Assert the
 behaviour (what a call returns, what a page draws or records); a rule over the whole tree (the
-layer table, the export importers) is a contract of its own. A spec changes the app's state
+layer table, the export importers) is a contract of its own. A behaviour of the viewer that needs
+no pixels (what a frame submits to the GL, what it writes to the page, which frames it asks for,
+what it answers) is a contract test on the real viewer in Node (`tests/helpers/viewer-in-node.mjs`),
+with the frames, the clock and the timers in the test's hands. A classic script of the page's head
+is run, not read: `tests/helpers/head-script.mjs` `runHeadScript` runs it in a realm of its own
+with the globals it reads. A CPU mirror of a shader is compared with the shader's own arithmetic
+(`tests/helpers/glsl-scalar.mjs`), not with a regular expression over the GLSL. A spec changes the app's state
 through its actions and the person's gestures, never through the CSS variables, element
 properties or methods the app's owner keeps; `tests/browser/helpers/state-history.mjs`
 `outsideSteps` says whether a spec left a change the history found made outside it.
@@ -318,11 +324,13 @@ a change is called done (`npm run test:browser:smoke:other`), and CI does the
 same. A spec about the headers themselves does not depend on the run: it asks
 for its own browser to be served one way (`tests/browser/helpers/isolation.mjs`).
 
-After `tests/browser/compute-determinism.spec.mjs` has run in the three
-engines (each writes its record to `test-results-determinism/`, a file a
-section), `node scripts/compare-determinism.mjs` holds them to one result:
-every kernel program, every example of every Compute method's kernel run
-whole, and the analyses' statistics give the same bytes in every engine.
+After the specs `tests/browser/compute-determinism-*.spec.mjs` have run in the three
+engines (a test a program or a method's kernel in each configuration, so no
+test's time grows with the lists; each writes its part of the engine's
+record to `test-results-determinism/`), `node scripts/compare-determinism.mjs`
+holds them to one result: every kernel program, every example of every
+Compute method's kernel run whole, and the analyses' statistics give the
+same bytes in every configuration and every engine.
 
 `npm test` and the full browser suite are the gate; the two short sets only
 answer first. Both are lists in `scripts/test-suites.mjs`, held to the tree by
@@ -345,6 +353,10 @@ too, so `playwright.config.mjs` leaves such a test out of every run but
 `CELLUCID_BROWSER_SET=alone`, which runs only them, and it says the machine's
 load beside its numbers. What a timed walk checks besides its times stays in
 a test of its own that every run holds (`compute-workflow-counts.spec.mjs`).
+The two workflow specs (`compute-workflow-counts.spec.mjs`,
+`compute-workflow-trajectory.spec.mjs`) share
+`tests/browser/helpers/compute-workflow.mjs`: a row run priced and timed,
+values read by original position, the session saved, the price rule.
 
 ### The type check
 
@@ -492,8 +504,10 @@ same check CI applies:
   `cellucid-python` and `cellucid-r` (the notebook widget's front end each
   ships) so the widget contract runs against both copies.
 - On every push and pull request the browser suite runs chromium, firefox, and
-  webkit on Ubuntu, plus webkit on macOS, in nine shards each. Every engine on
-  every operating system runs nightly and on manual dispatch (**Actions → Web
+  webkit on Ubuntu, plus webkit on macOS, in the shards the browser job's
+  matrix lists (as many as keep each shard within the bounded runner:
+  `tests/browser-shard-capacity-contract.test.mjs`). Every engine on every
+  operating system runs nightly and on manual dispatch (**Actions → Web
   contracts → Run workflow**).
 - The control walk (`tests/browser/control-walk-<k>-of-<n>.spec.mjs`, Chromium
   only, minutes a test) runs in a job of its own, a share a job, on the

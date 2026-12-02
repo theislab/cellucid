@@ -33,7 +33,7 @@ import { openZarr } from '../assets/js/formats/zarr/index.js';
 import { AnnDataReader } from '../assets/js/data/anndata/reader.js';
 import { ZARR_FORMAT } from '../assets/js/data/anndata/elements.js';
 import { createMulberry32 } from '../assets/js/app/utils/random-utils.js';
-import { orderByKey, sortByKeyWithValues, sortUint32 } from '../assets/js/utils/radix-order.js';
+import { orderByKey, orderByKeyCarried, sortByKeyWithValues, sortUint32 } from '../assets/js/utils/radix-order.js';
 import { fileOrderedAccess, restrictedAccess } from '../assets/js/data/anndata/prefix-column-index.js';
 import { runsOfPositions } from '../assets/js/data/anndata/views/cell-subset.js';
 import { until } from './helpers/until.mjs';
@@ -464,10 +464,12 @@ test('ordering keys walks a few digit counts a key, never 65,536 a pass, and giv
         return fill.apply(this, args);
       };
       let order;
+      let carried;
       let sorted;
       let pairs;
       try {
         order = orderByKey(keys);
+        carried = orderByKeyCarried(keys.slice());
         sorted = sortUint32(keys.slice());
         pairs = sortByKeyWithValues(keys.slice(), Float32Array.from(keys, (_, i) => i));
       } finally {
@@ -478,6 +480,7 @@ test('ordering keys walks a few digit counts a key, never 65,536 a pass, and giv
       assert.ok(counted <= passes * 4 * n, `${n} keys below ${largest}: ${counted} counts walked in ${passes} passes`);
       const expected = Array.from({ length: n }, (_, i) => i).sort((a, b) => keys[a] - keys[b] || a - b);
       assert.deepEqual(Array.from(order), expected, `${n} keys below ${largest}: stable order`);
+      assert.deepEqual(Array.from(carried), expected, `${n} keys below ${largest}: the same order with each key carried`);
       assert.deepEqual(Array.from(sorted), Array.from(keys).sort((a, b) => a - b), `${n} keys below ${largest}: sorted`);
       assert.deepEqual(Array.from(pairs.keys), expected.map(i => keys[i]), `${n} keys below ${largest}: pairs' keys sorted`);
       assert.deepEqual(Array.from(pairs.values), expected, `${n} keys below ${largest}: each value moved with its key, equal keys in order`);

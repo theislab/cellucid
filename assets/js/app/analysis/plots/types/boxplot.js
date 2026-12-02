@@ -3,7 +3,13 @@
  *
  * Displays distribution of continuous values across pages using box-and-whisker plots.
  * Refactored to use PlotFactory for reduced code duplication.
+ *
+ * The boxes stand in the pages' order. A caller may outline some of them,
+ * `emphasis: [pageName]` (a pseudotime's root group): drawn in the text's
+ * ink with a heavier line. Without it every box draws as it always has.
  */
+
+import { getPlotTheme } from '../../shared/plot-theme.js';
 
 import { PlotFactory, PlotRegistry } from '../plot-factory.js';
 import { adoptFiniteNumbers, finiteNumbers } from '../../shared/number-utils.js';
@@ -169,19 +175,27 @@ const boxplotDefinition = {
   },
 
   buildTraces(pageData, options, layoutEngine) {
+    const emphasis = options.emphasis ?? [];
+    if (!Array.isArray(emphasis) || emphasis.some(name => typeof name !== 'string')) {
+      throw new TypeError('A box plot\'s emphasis is a list of page names');
+    }
+    const ink = emphasis.length === 0 ? null : getPlotTheme().text;
     return PlotFactory.createTraces({
       pageData,
       options,
       layoutEngine,
       filterNumeric: true,
       minValues: 1,
-      traceBuilder: (pd, color, i, opts) => PlotFactory.buildDistributionTrace({
-        type: 'box',
-        pd,
-        color,
-        options: opts,
-        boxCalc: boxCalcOf(pageData[i].values)
-      })
+      traceBuilder: (pd, color, i, opts) => {
+        const trace = PlotFactory.buildDistributionTrace({
+          type: 'box',
+          pd,
+          color,
+          options: opts,
+          boxCalc: boxCalcOf(pageData[i].values)
+        });
+        return emphasis.includes(pd.pageName) ? { ...trace, line: { color: ink, width: 3 } } : trace;
+      }
     });
   },
 

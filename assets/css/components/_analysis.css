@@ -447,6 +447,11 @@
   border-radius: var(--radius-none);
 }
 
+/* A plot the keyboard moves (a heatmap that scrolls its rows) has the focus inside its box: the box clips outside it. */
+.js-plotly-plot[tabindex]:focus-visible {
+  outline-offset: calc(-1 * var(--border-width-2));
+}
+
 /* Hide preview container when empty - only show when there's a plot */
 .analysis-preview-container.empty {
   display: none;
@@ -1786,12 +1791,55 @@
   gap: var(--control-block-gap);
 }
 
-/* The field and the categories of "Categories of…", under the Cells select. */
-.compute-cells-categories {
+/* The field and the categories of "Categories of…", under the select that opens them
+   (`analysis/ui/components/categories-picker.js`: a computation's cells, terminal states). */
+.options-categories {
   display: flex;
   flex-direction: column;
   gap: var(--space-1);
   margin-top: var(--space-1);
+}
+
+/* One cell of a category (`analysis/ui/components/cell-control.js`): its state word and Clear on the
+   label's line, the field and the category side by side, then the ways to give one cell, on lines
+   that never wrap. */
+.options-cell-pickers {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: var(--space-1);
+}
+
+.options-cell-actions,
+.options-cell-name {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  margin-top: var(--space-1);
+  white-space: nowrap;
+}
+
+.options-cell-actions > .btn,
+.options-cell-name > .btn {
+  flex: 0 0 auto;
+}
+
+.options-cell-state {
+  margin-left: auto;
+  min-width: 0;
+  font-size: var(--type-hint);
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+}
+
+.options-cell-name-input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.options-cell-pick[aria-pressed="true"] {
+  border-color: var(--color-accent);
+  color: var(--color-accent);
 }
 
 /* One line, never wrapped: what a run would need and cost, or the run under
@@ -1927,6 +1975,8 @@
 /* A scanpy line is code (a `code` element), as long as its arguments: it breaks where it must and is never cut off. */
 .compute-scanpy {
   font-size: var(--type-hint);
+  /* Lines of Python: shown, and copied, with their breaks and indents. */
+  white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 

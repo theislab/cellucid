@@ -1,12 +1,13 @@
 // The page's rule for a load that fails while it is being left (`utils/page-leave.js`), as the page's own
 // code follows it (`app/app-code.js` `failedLoad`, held in the browser by `code-load-failure.spec.mjs`) and as
 // every worker the page starts follows it (`workers/worker-script.js` `startWorker`): from `beforeunload` on,
-// a failure is held until the page hides (said nowhere) or shows it stays (said, once).
+// a failure is held until the page hides (said nowhere) or shows it stays (said, once). Work the app starts on
+// its own schedule waits meanwhile (`untilPageStays`), and starts nothing once the page is left.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import * as scripts from '../assets/workers/scripts.js';
-import { pageLeaving, watchPageLeave } from '../assets/js/utils/page-leave.js';
+import { pageLeaving, untilPageStays, watchPageLeave } from '../assets/js/utils/page-leave.js';
 import { onWorkerScriptFailure, startWorker } from '../assets/js/workers/worker-script.js';
 
 // The page's window and its navigation, as the page's start watches them (one watch a page).
@@ -107,6 +108,33 @@ test('the page being left: from beforeunload on, until it hides for good or show
   assert.equal(pageLeaving(), cached);
   page.dispatchEvent(new Event('keydown'));
   assert.equal(await cached, false);
+});
+
+test('work on the app\'s own schedule goes on at once while the page is not being left, once it shows it stays, and never once it is left', async () => {
+  /** Whether `waiting` has resolved once every continuation queued so far has run. */
+  const resolved = async waiting => {
+    let done = false;
+    void waiting.then(() => { done = true; });
+    await settled();
+    return done;
+  };
+  assert.equal(await resolved(untilPageStays()), true, 'not being left');
+  for (const [how, stay] of STAYS) {
+    beginLeaving();
+    const waiting = untilPageStays();
+    assert.equal(await resolved(waiting), false, `${how}: held while the page is being left`);
+    stay();
+    assert.equal(await resolved(waiting), true, how);
+  }
+  // Left while it waits, and asked once it is left: neither goes on (the page that would run it is gone).
+  beginLeaving();
+  const waiting = untilPageStays();
+  left();
+  assert.equal(await resolved(waiting), false);
+  assert.equal(await resolved(untilPageStays()), false);
+  // A page that comes back from the back/forward cache with its work goes on.
+  page.dispatchEvent(new Event('keydown'));
+  assert.equal(await resolved(untilPageStays()), true);
 });
 
 test('a worker that fails while the page is not being left is heard at once, by its starter and the failure listeners', async () => {

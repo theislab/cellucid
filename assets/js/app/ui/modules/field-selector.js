@@ -4,6 +4,15 @@
  * Owns the categorical/continuous observation selectors and coordinates the
  * gene-expression selector, deleted-fields panel, and category builder.
  *
+ * Each selector lists the columns of `obs` and the person's own fields, then
+ * the columns of each `obsm` element offered as fields (`X_pca[3]`), one
+ * group an element, so a latent space of fifty columns is one heading. A
+ * column of `obsm` is never renamed or deleted (`obsmColumnRefusal`): its
+ * Rename and Delete stay off, and Duplicate makes a field of one's own.
+ * A column not offered (an obs column or another element's column has its
+ * name) and an element that offers none are named with why in the Color
+ * by (i) (`unlistedColumnsLine`), from the reader's listing.
+ *
  * @module ui/modules/field-selector
  */
 
@@ -38,6 +47,7 @@ import { getActions } from '../../actions/index.js';
 import { ActionRefused } from '../../actions/dispatcher.js';
 import { markReported } from '../../../utils/errors.js';
 import { requireNewName, resolveField } from '../../actions/targets/fields.js';
+import { obsmColumnRefusal } from '../../actions/definitions/fields.js';
 import { dispatchFromControl, isQuietFailure, reportActionFailure } from '../../actions/control-dispatch.js';
 import { promiseWithResolvers } from '../../../utils/promise-resolvers.js';
 
@@ -64,8 +74,22 @@ const DOM_TYPES = new Map([
   ['geneDeleteBtn', 'HTMLButtonElement'],
   ['geneClearBtn', 'HTMLButtonElement'],
   ['categoryBuilderContainer', 'HTMLElement'],
-  ['deletedFieldsSection', 'HTMLElement']
+  ['deletedFieldsSection', 'HTMLElement'],
+  ['unlistedColumnsNote', 'HTMLElement']
 ]);
+
+/**
+ * The words that name the columns of obsm the field list does not offer,
+ * and the elements that offer none, each with why (the adapter's
+ * `unlistedObsmColumns`); null when it offers every one.
+ *
+ * @param {ReadonlyArray<{why: string}>} unlisted
+ * @returns {string|null}
+ */
+function unlistedColumnsLine(unlisted) {
+  return unlisted.length === 0 ? null : unlisted.map(item => item.why).join(' ');
+}
+
 const REQUIRED_STATE_METHODS = [
   'clearActiveField',
   'duplicateField',
@@ -293,6 +317,7 @@ export function initFieldSelector(options) {
     }
   }
   for (const methodName of [
+    'getCurrentAdapter',
     'getCurrentIdentityId',
     'offDatasetChange',
     'onDatasetChange'
@@ -324,7 +349,8 @@ export function initFieldSelector(options) {
     geneDeleteBtn,
     geneClearBtn,
     categoryBuilderContainer,
-    deletedFieldsSection
+    deletedFieldsSection,
+    unlistedColumnsNote
   } = dom;
 
   const annotationSession = getCommunityAnnotationSession();
@@ -587,6 +613,7 @@ export function initFieldSelector(options) {
     const contDisabled = continuousSelect.disabled || !contSelected;
 
     let catVotingLocked = false;
+    let catReadOnly = false;
     if (catSelected) {
       const { field } = getFieldForSource(FieldSource.OBS, catIdx);
       if (field.kind !== FieldKind.CATEGORY) {
@@ -594,6 +621,7 @@ export function initFieldSelector(options) {
           'Categorical selector must reference one categorical field'
         );
       }
+      catReadOnly = obsmColumnRefusal(field) !== null;
       if (isCommunityAnnotationUiEnabled()) {
         catVotingLocked = readAnnotationFlag(
           'isFieldAnnotated',
@@ -601,15 +629,16 @@ export function initFieldSelector(options) {
         );
       }
     }
+    const contReadOnly = contSelected && obsmColumnRefusal(getFieldForSource(FieldSource.OBS, contIdx).field) !== null;
 
     categoricalCopyBtn.disabled = catDisabled;
     categoricalGroupBtn.disabled = catDisabled;
-    categoricalRenameBtn.disabled = catDisabled || catVotingLocked;
-    categoricalDeleteBtn.disabled = catDisabled || catVotingLocked;
+    categoricalRenameBtn.disabled = catDisabled || catVotingLocked || catReadOnly;
+    categoricalDeleteBtn.disabled = catDisabled || catVotingLocked || catReadOnly;
     categoricalClearBtn.disabled = catDisabled;
     continuousCopyBtn.disabled = contDisabled;
-    continuousRenameBtn.disabled = contDisabled;
-    continuousDeleteBtn.disabled = contDisabled;
+    continuousRenameBtn.disabled = contDisabled || contReadOnly;
+    continuousDeleteBtn.disabled = contDisabled || contReadOnly;
     continuousClearBtn.disabled = contDisabled;
   }
 
@@ -918,7 +947,19 @@ export function initFieldSelector(options) {
         entries.length > 0 ? 'None' : emptyLabel
       );
       const fragment = ownerDocument.createDocumentFragment();
+      // The columns of obs and the person's own fields first, then one group an obsm element, in the order listed.
+      const groups = new Map();
       for (const { field, idx } of entries) {
+        const element = field.obsm?.key ?? null;
+        let into = fragment;
+        if (element !== null) {
+          into = groups.get(element);
+          if (into === undefined) {
+            into = ownerDocument.createElement('optgroup');
+            into.label = `obsm['${element}']`;
+            groups.set(element, into);
+          }
+        }
         const option = ownerDocument.createElement('option');
         option.value = String(idx);
         let baseLabel = field.key;
@@ -937,8 +978,9 @@ export function initFieldSelector(options) {
             : '🗳️ ';
         }
         option.textContent = `${annotationBadge}${baseLabel}`;
-        fragment.appendChild(option);
+        into.appendChild(option);
       }
+      for (const group of groups.values()) fragment.appendChild(group);
       select.appendChild(fragment);
     }
 
@@ -952,6 +994,8 @@ export function initFieldSelector(options) {
       continuousFields,
       '(no continuous obs fields)'
     );
+    // The columns of obsm not offered, with why: the Color by (i)'s first line, which takes no room while empty.
+    unlistedColumnsNote.textContent = unlistedColumnsLine(dataSourceManager.getCurrentAdapter()?.unlistedObsmColumns() ?? []) ?? '';
     syncFromState();
 
     if (fields.length === 0) {

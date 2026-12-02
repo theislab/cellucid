@@ -41,7 +41,10 @@ app/
 │   │                        #   panel and Analyze performance), connectivity-controls.js (the edges and
 │   │                        #   their controls), smoke-density.js (the smoke volume rebuilt),
 │   │                        #   state/ (the State panel: Share… and Load…, the branch graph, branches,
-│   │                        #   trackers, tour, exports), …)
+│   │                        #   trackers, tour, exports), paga-overlay-controls.js (the PAGA graph's
+│   │                        #   block: its sources, each view's plan, the status line, Show when done's
+│   │                        #   port, `planFor` for figures), cell-pick.js (a cell picked on the plot
+│   │                        #   for a form, by original position, and `markCell`), …)
 │   ├── components/          # Reusable controls; app-dialog.js, the one modal dialog
 │   ├── onboarding/          # Welcome dialog; the one shortcut table and the page's key listener
 │   └── utils.js             # One re-export of escapeHtml
@@ -62,7 +65,11 @@ app/
 │                            #   a picture of a view (README.md)
 ├── analysis/                # Analysis windows, operations, plots, statistics (developer doc 11);
 │                            #   actions.js: the analyses as actions; options/analysis-modes.js: the one
-│                            #   list of the analyses, options/analysis-rows.js: the accordion's rows
+│                            #   list of the analyses, options/analysis-rows.js: the accordion's rows;
+│                            #   options/option-schema.js: every option kind (a root `cell`, terminal
+│                            #   states `categories`, a `pseudotime` among them), `required`; the controls
+│                            #   of a form in ui/components/ (render-options-form.js, cell-control.js: one
+│                            #   cell of a category, categories-picker.js: some categories of a field)
 ├── worker-pool/             # The page's one worker pool, for analyses' tasks and kernel programs alike,
 │                            #   and running kernel programs from the page (README.md)
 ├── compute/                 # Compute: the methods it offers and everything derived from them, the
@@ -109,7 +116,7 @@ Loose modules in `app/` by concern:
 | Startup | `startup-phase.js`, `startup-url-intent.js`, `startup-failure.js`, `url-state.js`, `subsample-url.js` (a subsample in a link), `app-code.js`, `asset-url.js`, `optional-analytics.js`, `citation.js` |
 | Dataset publication and open cells | `dataset-reload-outcome.js`, `open-cells-resize.js` (Apply with another share, progressive growth), `cell-subset-carry.js` (highlights and user fields carried to other cells), `view-snapshot-publication.js`, `data-load-methods.js`, `graphics-reset-session.js`, `first-coloring.js` (the field a dataset opens colored by), `unkept-work-guard.js` (the question before unkept work is replaced or the page left) |
 | Telling the person | `opening-progress-view.js`, `read-progress-notifications.js`, `matrix-share-notices.js`, `unplaced-cells-notice.js`, `source-sign-in-view.js`, `page-memory.js` (other tabs, hidden/frozen release, shortage notice) |
-| Layout | `sidebar-metrics.js` |
+| Layout | `sidebar-metrics.js` (the sidebar's resize limits, and its breakpoints as media queries, `SIDEBAR_COMPACT_QUERY` and `PHONE_LAYOUT_QUERY`: the one script home of `layouts/_responsive.css`'s widths for the sidebar, the sheets and the notice cards) |
 
 ## State layer (`app/state/`)
 

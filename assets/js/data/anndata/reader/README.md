@@ -15,9 +15,10 @@ every member stays an own member of `AnnDataReader.prototype`.
 | Module | Group | Owns |
 | --- | --- | --- |
 | `stored-outliers.js` | `AnnDataReaderStoredOutlierMethods` | A field's stored outlier quantiles (`uns['cellucid']['outlierQuantiles']`), read when its filter is used. |
-| `names.js` | `AnnDataReaderNameMethods` | Obs names of the open cells, the cell-order digest over them (the names basis), gene names by var axis, a var column's flags, and a var column of numbers or flags whole in a computed column's form (`readVarColumn`: what a stored gene selection's plot draws). |
-| `obsm.js` | `AnnDataReaderObsmMethods` | `obsm` arrays: slabs, cost, columns, embeddings, the cell-order digest, vector fields. |
-| `fields.js` | `AnnDataReaderFieldMethods` | Obs fields: kind, information, values, codes, present categories, 64-bit identifiers, a subsample's representation of a field. |
+| `names.js` | `AnnDataReaderNameMethods` | Obs names of the open cells, the cell-order digest over them (the names basis), the open cells each of several names names, by original position (`findObsNames`: one scan of the kept obs index, which answers several names at once), gene names by var axis, a var column's flags, and a var column of numbers or flags whole in a computed column's form (`readVarColumn`: what a stored gene selection's plot draws). |
+| `obsm.js` | `AnnDataReaderObsmMethods` | `obsm` arrays (and data frames of numbers, as the array of their columns): slabs, cost, columns, embeddings, the cell-order digest, vector fields. |
+| `fields.js` | `AnnDataReaderFieldMethods` | Obs fields: kind, information, values, codes, present categories, 64-bit identifiers, a subsample's representation of a field; a column of `obsm` offered as a field is read by the same calls (`_obsFrame`). |
+| `obsm-fields.js` | `AnnDataReaderObsmFieldMethods` | Columns of `obsm` as fields of the cells (`../../obsm-column-fields.js`, the name rule: `X_pca[3]`, `fates[Beta]`): which are offered, from metadata alone (a dense array's, a data frame's, a sparse matrix's read dense; a computed one's from its record), and each element that offers none with why; the person's own fields' keys, which win; the frame an obs call reads such a field through. |
 | `graphs.js` | `AnnDataReaderGraphMethods` | Neighbor graphs (`obsp`): edges, rows, the whole graph, what a subsample keeps of it. |
 | `mapping-probe.js` | `AnnDataReaderMappingProbeMethods` | The data-mapping probe of every element, and the dataset metadata; `matrixValueFacts`: whether a matrix holds counts, the one home the data-mapping catalog and the matrix pass both ask. |
 | `matrix-rows.js` | `AnnDataReaderMatrixRowMethods` | Rows of cells as an export reads them, and their price. |
@@ -28,7 +29,7 @@ every member stays an own member of `AnnDataReader.prototype`.
 | `row-pointers.js` | `AnnDataReaderRowPointerMethods` | Row pointers of CSR matrices and the open rows readied for a read. |
 | `matrices.js` | `AnnDataReaderMatrixMethods` | Expression matrices: an element resolved, its column and row access, its index's options, what stays and its release. |
 | `gene-segments.js` | `AnnDataReaderGeneSegmentMethods` | The gene index of a cell-major matrix in segments: carried, built in doubling segments or in store order, restricted, grown. |
-| `mounted.js` | `AnnDataReaderMountedMethods` | Mounted elements: what a computation made, presented as part of the dataset (`mount`, the mount table, the two roots built from their bases, the cells and placements of the scopes of mounted elements (held while one is of them, counted in the working set), a result standing in while its values are not here, the mount carried to an opening read again; every slot of `../element-slots.js` at its path, a modality's own per-cell element on its rows (`_modalityRows`, read with the mount and counted under `computed maps`) and presented on the cells as `<m>:<key>`, reserved names and gene-axis row counts refused at the mount). |
+| `mounted.js` | `AnnDataReaderMountedMethods` | Mounted elements: what a computation made, presented as part of the dataset (`mount`, the mount table, the two roots built from their bases, the cells and placements of the scopes of mounted elements (held while one is of them, counted in the working set), a result standing in while its values are not here, the mount carried to an opening read again; every slot of `../element-slots.js` at its path, a modality's own per-cell element on its rows (`_modalityRows`, read with the mount and counted under `computed maps`) and presented on the cells as `<m>:<key>`, reserved names and gene-axis row counts refused at the mount); each element presented as the form its request says (`../element-slots.js` `formOf`), held to the form its record lists. |
 
 `compute-reads.js` is no group: it is a module of functions that take the
 reader, which the reader worker calls from one line of its method table
@@ -39,13 +40,20 @@ as something names the scope, `releaseScopes` says the work that named them
 ended, and the reader holds them only while a mounted element is of the
 scope), a latent
 space's rows (`fillObsmRows`) and a neighbor graph
-in rows (`graphShape`, `fillGraph`), an obs column's codes or values
+in rows (`graphShape`, `fillGraph`: its pattern alone where no `data` target is handed, for a step that reads a graph's connected parts; read `directed`, a neighbors result's distances as stored, through `connectivity-edges.js` `directedCsrFromLines`), an obs column's codes or values
 (`fillObsValues`; with no scope, every cell of the file), a var column's flags
 and how many it marks (`fillVarFlags`, `varFlagCount`), the gene families of a
 gene axis (`fillGeneFamilies`), the cells a modality measured
 (`modalityCells`) and the keys a group stores (`storedKeys`), each put where
 the computation holds it (`numerics/engine/handoff.js`), and an `uns` record
-with its arrays (`readUns`). Every obs read goes through `scopeRead` and
+with its arrays (`readUns`). What the file stores of a trajectory is read
+there too: the graphs of groups `uns` holds, listed from their metadata and
+the one text naming their groups, kept for the dataset as presented
+(`listAbstractions`), one read whole as edges with its column's categories
+now (`readPaga`, through `../paga-record.js`), the root a file stores as a
+cell (`storedRoot`: scanpy's `uns['iroot']`, a row, placed on the cells),
+and whether a stored element is the shape a result's role is
+(`storedElementFits`, of the store as stored). Every obs read goes through `scopeRead` and
 `handScopeRows`; `scopeRows` is the scope rule the matrix pass shares. The
 reads of one scope under way at once (a step's fills, which a run asks for
 together, and its pass) hold its rows together (`holdRows`): made once,
@@ -139,4 +147,7 @@ The reader's: `grep -lE "anndata/reader\.js|anndata-reader-worker\.js" tests/*.t
 `tests/compute-reads-contract.test.mjs` and `tests/graph-csr-contract.test.mjs`,
 against what anndata, mudata and scipy read from the same files
 (`tests/fixtures/graph-csr/`, made by its `generate.py`); the matrix pass's
-there too, and over the 10x, Loom and MatrixMarket corpora.
+there too, and over the 10x, Loom and MatrixMarket corpora. A stored PAGA,
+root and what a stored element fits: `tests/paga-record-contract.test.mjs`,
+against what scanpy wrote and scipy reads (`tests/fixtures/paga-records/`,
+made by `scripts/generate-paga-records.py`).

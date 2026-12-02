@@ -21,6 +21,7 @@
 import { getActions } from '../../actions/index.js';
 import { ActionRefused } from '../../actions/dispatcher.js';
 import { mappingChangesOf } from '../../actions/definitions/mapping.js';
+import { obsmColumnRefusal } from '../../actions/definitions/fields.js';
 import { StateValidator } from '../../utils/state-validator.js';
 import { FieldSource, OverlapStrategy } from '../../utils/field-constants.js';
 import { categoricalStorageForCodes, categoricalStorageForCount } from '../../../data/categorical-storage-contract.js';
@@ -106,7 +107,10 @@ function requireDataset(state) {
  */
 export function installFieldActions({ state, fieldLock = () => null, actions = getActions() }) {
 
+  /** Refuse a change of a field's name or categories: a column of obsm is never edited, and a field may be locked now. */
   function requireUnlocked(target) {
+    const obsm = obsmColumnRefusal(target.field);
+    if (obsm !== null) throw new ActionRefused(obsm, { code: 'unusable' });
     const reason = fieldLock(target.source, target.field);
     if (reason !== null) throw new ActionRefused(reason, { code: 'locked' });
   }

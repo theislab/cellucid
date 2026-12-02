@@ -41,15 +41,20 @@
  * the first call that names a block, the block is copied into its slot, as
  * the reader fills it for a gang; a resident stream's later traversals read
  * the blocks its first left in their slots (`../program.js` `isResident`).
- * A `gather` moves nothing in one thread.
+ * An output stream (`../program.js` `isOutputStream`) is handed as its cut
+ * (`outputCutOf`), or not at all (its default cut), and comes back among the outputs as one array of its rows:
+ * spilled, each block copied out once the plan names a later one (as a
+ * gang's first member hands it on), held, every block read from its slot
+ * at the end. Guarded, the units that write a block must declare every
+ * element of its rows between them. A `gather` moves nothing in one thread.
  *
  * @module numerics/engine/inline
  */
 
 import { formatCountOf } from '../../utils/format-units.js';
 import {
-  FoldTile, UnitRead, buffersOf, bytesOfBuffers, callWidthsOf, checkedStreams, exchangesOf, foldTileOf, heldBlockOf, isResident, mergeParts,
-  outputLengths, requireCounters, requireSent, shapeOf, startPlan, streamHeadOf, streamPlansOf, tilesOf, unitReadOf, unitStep, unitsOf,
+  FoldTile, UnitRead, buffersOf, bytesOfBuffers, callWidthsOf, checkedStreams, exchangesOf, foldTileOf, heldBlockOf, isOutputStream, isResident, outputStreamsOf,
+  mergeParts, outputCutsOf, outputLengths, requireCounters, requireSent, rowsHead, shapeOf, startPlan, streamHeadOf, streamPlansOf, tilesOf, unitReadOf, unitStep, unitsOf,
 } from '../program.js';
 import { wideMemoryAvailable } from '../../utils/large-arrays.js';
 import { checkStreamBlock } from './handoff.js';
@@ -117,20 +122,123 @@ export function inputLengthsOf(inputs) {
  *
  * @param {Readonly<import('../program.js').Program>} program
  * @param {Record<string, any>} inputs
+ * @param {Object|null} [params] - The run's parameters: an output stream not given is then cut by default (`outputCutOf`)
  * @returns {{arrays: Record<string, ArrayBufferView>, sources: Record<string, import('./handoff.js').BlockSource>, streams: Readonly<Record<string, Readonly<import('../program.js').StreamRun>>>}}
  */
-export function splitInputs(program, inputs) {
+export function splitInputs(program, inputs, params = null) {
   /** @type {Record<string, any>} */
   const arrays = {};
   /** @type {Record<string, any>} */
   const sources = {};
+  /** @type {Record<string, any>} */
+  const cuts = {};
   for (const [name, given] of Object.entries(inputs)) {
     if (!Object.hasOwn(program.streams, name)) arrays[name] = given;
-    else if (given?.stream !== true || typeof given.block !== 'function') throw new TypeError(`Program '${program.id}': stream '${name}' is given as a block source.`);
-    else sources[name] = given;
+    else if (isOutputStream(program, name)) {
+      if (given?.stream === true) throw new TypeError(`Program '${program.id}': stream '${name}' is an output stream, and is given as its cut (outputCutOf), or not at all, not as blocks.`);
+      cuts[name] = given;
+    } else if (given?.stream !== true || typeof given.block !== 'function') throw new TypeError(`Program '${program.id}': stream '${name}' is given as a block source.`);
+    else {
+      sources[name] = given;
+      cuts[name] = { integers: given.integers, plan: given.plan };
+    }
   }
-  const streams = checkedStreams(program, Object.fromEntries(Object.entries(sources).map(([name, source]) => [name, { integers: source.integers, plan: source.plan }])));
+  // An output stream not given is cut as the program's own rows say, the default block a block.
+  const streams = checkedStreams(program, params === null ? cuts : { ...outputCutsOf(program, params, inputLengthsOf(arrays)), ...cuts });
   return { arrays, sources, streams };
+}
+
+/**
+ * A run's output streams (`../program.js` `isOutputStream`) as it writes
+ * them, in one thread: each block's head written when a call first names it, and each
+ * block's rows into one array of the stream's rows, which the run answers
+ * among its outputs (held, from its slot at the end; spilled, once the plan
+ * names a later block, before its slot takes another). Guarded, it holds
+ * the units to declaring every element of a block's rows between them: a
+ * row nothing wrote would hold what its slot held before.
+ */
+class OutputStreams {
+  /**
+   * @param {Readonly<import('../program.js').Program>} program
+   * @param {Readonly<Record<string, Readonly<import('../program.js').BufferSpec>>>} specs
+   * @param {Readonly<Record<string, Readonly<import('../program.js').StreamRun>>>} streams
+   * @param {Readonly<import('./layout.js').Layout>} layout
+   * @param {Record<string, Array<{v: Record<string, any>}>>} slotViews
+   * @param {boolean} guard
+   */
+  constructor(program, specs, streams, layout, slotViews, guard) {
+    this.made = outputStreamsOf(program, specs, streams);
+    this.id = program.id;
+    this.specs = specs;
+    this.streams = streams;
+    this.layout = layout;
+    this.slotViews = slotViews;
+    /** By output stream: its rows, the last block named, and (guarded) the bytes of its slot its units declared. */
+    this.rows = Object.fromEntries(Object.entries(this.made).map(([name, part]) => [name, new part.Type(streams[name].integers.rows * streams[name].integers.row)]));
+    this.last = Object.fromEntries(Object.keys(this.made).map(name => [name, -1]));
+    this.declared = guard ? Object.fromEntries(Object.keys(this.made).map(name => [name, new RangeList()])) : null;
+  }
+
+  /** Whether `name` is an output stream of the run. */
+  has(name) {
+    return Object.hasOwn(this.made, name);
+  }
+
+  /** A call names block `block` of output stream `name`: every block before it is whole; a fresh one's head is written. */
+  name(name, block, fresh) {
+    if (!fresh) return;
+    if (this.last[name] >= 0) this.whole(name, this.last[name]);
+    this.last[name] = block;
+    const { slots } = this.layout.streams[name];
+    rowsHead(this.streams[name].integers, block, 0, this.slotViews[name][block % slots].v[streamHeadOf(this.specs, name)]);
+  }
+
+  /** Guarded: what a unit of a call naming a block of `name` declared of its slot (`written`, gathered whole). */
+  declare(name, slot, written) {
+    const part = this.made[name];
+    const from = this.layout.streams[name].at[part.name][slot];
+    const to = from + part.bytes;
+    for (const [start, end] of [...written.state.joined(), ...written.output.joined()]) {
+      if (end > from && start < to) this.declared?.[name].add(Math.max(start, from), Math.min(end, to));
+    }
+  }
+
+  /** Block `block` of `name` is whole: guarded, held to its rows declared whole; spilled, its rows copied out. */
+  whole(name, block) {
+    const { integers } = this.streams[name];
+    const { slots, held } = this.layout.streams[name];
+    const part = this.made[name];
+    const slot = block % slots;
+    const first = Math.min(integers.rows, block * integers.blockRows);
+    const elements = (Math.min(integers.rows, first + integers.blockRows) - first) * integers.row;
+    if (this.declared !== null) {
+      const from = this.layout.streams[name].at[part.name][slot];
+      const list = this.declared[name];
+      const covered = list.joined();
+      list.clear();
+      const bytes = elements * part.Type.BYTES_PER_ELEMENT;
+      if (covered.length !== (bytes > 0 ? 1 : 0) || (bytes > 0 && (covered[0][0] !== from || covered[0][1] !== from + bytes))) {
+        throw new Error(`Program '${this.id}': block ${block} of stream '${name}' holds ${formatCountOf(elements, 'element')} of rows, and its units declared ${covered.map(([start, end]) => `[${(start - from) / part.Type.BYTES_PER_ELEMENT}, ${(end - from) / part.Type.BYTES_PER_ELEMENT})`).join(', ') || 'none'} of them: the units that write a block write every element of its rows.`);
+      }
+    }
+    if (!held) this.rows[name].set(this.slotViews[name][slot].v[part.name].subarray(0, elements), first * integers.row);
+  }
+
+  /** The plan has ended, having written every block: the last is whole, and a held stream's rows are read from its slots. */
+  finish() {
+    for (const name of Object.keys(this.made)) {
+      if (this.last[name] >= 0) this.whole(name, this.last[name]);
+      const { integers } = this.streams[name];
+      const { held, slots } = this.layout.streams[name];
+      if (!held) continue;
+      const part = this.made[name];
+      for (let block = 0; block < integers.blocks; block++) {
+        const first = block * integers.blockRows;
+        const elements = (Math.min(integers.rows, first + integers.blockRows) - first) * integers.row;
+        this.rows[name].set(this.slotViews[name][block % slots].v[part.name].subarray(0, elements), first * integers.row);
+      }
+    }
+  }
 }
 
 /**
@@ -458,17 +566,19 @@ function requireStatedExchanges(program, S, params, exchanged) {
  * @param {boolean} [run.guard] - Fail a unit that writes outside its `writes`
  * @param {boolean} [run.wide] - Lay the run out in a 64-bit memory (`kernels`: the kernels' 64-bit module)
  * @param {number} [run.slots] - Blocks of each stream the arena holds at once (as many as a traversal has, or more:
- *   the stream is resident, `isResident`)
- * @returns {{outputs: Record<string, any>, summary: Record<string, number>}} Each output at the length the run made
+ *   the stream is resident, `isResident`; an output stream is then held)
+ * @returns {{outputs: Record<string, any>, summary: Record<string, number>}} Each output at the length the run made,
+ *   and each output stream's rows, by its name
  */
 export function runInline(program, { params, inputs, kernels, order = 'forward', guard = false, wide = false, slots = STREAM_SLOTS }) {
   if (order !== 'forward' && order !== 'reverse') throw new TypeError(`Units run 'forward' or 'reverse', not '${String(order)}'.`);
-  const { arrays, sources, streams } = splitInputs(program, inputs);
+  const { arrays, sources, streams } = splitInputs(program, inputs, params);
   const streamSlots = Object.fromEntries(Object.keys(streams).map(name => [name, slots]));
   const S = shapeOf(program, params, inputLengthsOf(arrays), streams, streamSlots);
   const specs = buffersOf(program, S);
   const bytes = bytesOfBuffers(specs);
-  const layout = layoutOf(specs, scratchSlotsOf(program, S, specs, 1), streamSlots);
+  const outputHeld = Object.fromEntries(Object.keys(streams).filter(name => isOutputStream(program, name)).map(name => [name, isResident(streams[name], slots)]));
+  const layout = layoutOf(specs, scratchSlotsOf(program, S, specs, 1), streamSlots, true, outputHeld);
   if (wide && !wideMemoryAvailable()) throw new Error('This engine makes no 64-bit WebAssembly memory.');
   const arena = makeArena(layout.bytes, { shared: false, memory: wide || (program.wasm && typeof kernels !== 'function'), wide });
   const { v, at, scratch: scratchInArena } = viewsOf(specs, layout, arena, 0);
@@ -481,6 +591,7 @@ export function runInline(program, { params, inputs, kernels, order = 'forward',
   const P = streamPlansOf(streams);
   const slotViews = slotViewsOf(specs, layout, arena);
   const callViews = callViewsOf(v, at, slotViews);
+  const writes = new OutputStreams(program, specs, streams, layout, slotViews, guard);
   const calls = new CallBuffers(program, S);
   // What each unit declares, told into these (`../program.js` `Declared`), kept for the run so a unit's declarations
   // make nothing here either. Guarded, every kind is kept whole for the check; else, as a gang's member does, only what
@@ -527,7 +638,10 @@ export function runInline(program, { params, inputs, kernels, order = 'forward',
       const perTraversal = streams[call.stream].integers.blocks;
       const block = heldBlockOf(streams[call.stream], slots, call.block);
       slot = block % slots;
-      if (call.fresh) {
+      if (writes.has(call.stream)) {
+        writes.name(call.stream, call.block, call.fresh);
+        if (call.fresh) watch?.refresh();
+      } else if (call.fresh) {
         const view = slotViews[call.stream][slot].v;
         if (held[call.stream]?.has(block)) {
           nameHeldTraversal(view, streamHeadOf(specs, call.stream), call.block, perTraversal);
@@ -596,6 +710,7 @@ export function runInline(program, { params, inputs, kernels, order = 'forward',
         outputFlushed = 0;
         const scattered = unitWritesInto(program, specs, layout, call, S, u, P, slot, written);
         watch?.checkUnit(call, u, written);
+        if (guard && call.stream !== undefined && writes.has(call.stream)) writes.declare(call.stream, slot, written);
         const state = /** @type {RangeList} */ (written.state);
         const output = /** @type {RangeList} */ (written.output);
         sent += stateFlushed + state.covered() + (scattered ? 0 : outputFlushed + output.covered());
@@ -612,9 +727,11 @@ export function runInline(program, { params, inputs, kernels, order = 'forward',
   scratch.release();
   written.release();
   if (guard) requireStatedExchanges(program, S, params, exchanged);
+  writes.finish();
   const outputs = {};
   for (const [name, length] of Object.entries(outputLengths(program, specs, step.done.lengths))) {
     outputs[name] = v[name].slice(0, length);
   }
+  Object.assign(outputs, writes.rows);
   return { outputs, summary: step.done.summary };
 }

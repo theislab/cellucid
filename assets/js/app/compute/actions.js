@@ -17,6 +17,8 @@
  *   data, with the history's word on which are out of date and why, and a
  *   result's diagnostics' tables (`diagnostics.js`, the numbers its plots
  *   are drawn from);
+ * - `compute.options`: every option of a method (`methods/index.js`
+ *   `optionAnswers`), those its agent tool leaves out among them;
  * - `compute.price`: what a method would cost here, never a refusal for
  *   its size, and the stored latent spaces Automatic passed over, so an
  *   agent can name one instead of having them computed;
@@ -37,8 +39,9 @@ import { indexOf } from './computed-value.js';
 import { diagnosticOf, diagnosticsOf, rankedGenes } from './diagnostics.js';
 import { TARGET_SUM, outputsOf, resolvedParams, withheldParams } from './methods/define-method.js';
 import { recipeRows } from './describe.js';
-import { createLanding } from './landing.js';
-import { METHODS, citeLines, methodOf, resultMethodOf } from './methods/index.js';
+import { createLanding, dispatchShowAction } from './landing.js';
+import { METHODS, citeLines, methodOf, optionAnswers, resultMethodOf } from './methods/index.js';
+import { inputsRead } from './methods/lines.js';
 import { landingMs, priceRun as priceOf } from './price.js';
 import { createComputeQueue } from './queue.js';
 import { createPushes } from './pushes.js';
@@ -59,7 +62,8 @@ function elementAbout(element) {
     slot: element.slot, key: element.key, modality: element.modality ?? null, axis: ELEMENT_SLOTS[element.slot].axis,
     final: element.role === 'final', encoding: String(about.encoding ?? ''), shape: Array.isArray(about.shape) ? about.shape.map(Number) : [],
   };
-  if (Array.isArray(about.categories)) out.categories = about.categories.map((name, at) => ({ name: String(name), cells: Number(about.sizes?.[at] ?? 0) }));
+  // A labeling's categories with their cells; a graph of groups names its categories with no cells of its own.
+  if (Array.isArray(about.categories) && Array.isArray(about.sizes)) out.categories = about.categories.map((name, at) => ({ name: String(name), cells: Number(about.sizes[at]) }));
   if (Number.isSafeInteger(about.missing)) out.cellsWithoutValue = about.missing;
   if (Number.isSafeInteger(about.nnz)) out.entries = about.nnz;
   return out;
@@ -86,25 +90,27 @@ function snakeElement(/** @type {ReturnType<typeof elementAbout>} */ said) {
  *   getAdapter: () => (object|null),
  *   getHistory: () => (object|null),
  *   datasetKey: () => string,
+ *   overlay?: {show: (element: {key: string, modality: string|null}, options: {signal: AbortSignal|null}) => Promise<void>}|null,
  *   makeJob?: (options: object) => import('../jobs/cancellable-job.js').CancellableJob,
  * }} owners - `makeJob`: makes the running computation's job (a page without notifications gives its own); `getAdapter()`: the adapter of the dataset shown; `getHistory()`: its history; `datasetKey()`:
- *   what names the dataset shown in a result's recipe
+ *   what names the dataset shown in a result's recipe; `overlay`: what draws a graph of groups landed with Show (the
+ *   PAGA graph's controls), null on a page that draws none
  * @returns {Readonly<{queue: object, priceRun: Function, results: Function, result: Function, diagnostic: Function, geneNames: Function,
- *   showActions: Function, make: Function, reapplyMs: Function, remove: () => void}>}
+ *   fileResultKeys: Function, showActions: Function, make: Function, reapplyMs: Function, remove: () => void}>}
  */
-export function installCompute({ actions, state, viewer, computed, getAdapter, getHistory, datasetKey, makeJob = undefined }) {
+export function installCompute({ actions, state, viewer, computed, getAdapter, getHistory, datasetKey, overlay = null, makeJob = undefined }) {
   const queue = createComputeQueue(makeJob === undefined ? {} : { makeJob });
   const reads = createResultReads({ computed, getHistory });
   const resolver = createResolver({ state, computed, getAdapter, datasetKey, stateOf: reads.stateOf });
   // An embedding or a neighbor graph a notebook pushes: stored and landed as a computed result is, and made
   // again by the same maker (`pushes.js`).
   const pushes = createPushes({ state, computed, getAdapter, getHistory, catalog: actions.catalog });
-  const landing = createLanding({ state, viewer, statusOf: id => computed.statusOf(id), getHistory, catalog: actions.catalog });
+  const landing = createLanding({ state, viewer, statusOf: id => computed.statusOf(id), getHistory, catalog: actions.catalog, overlay });
 
   /**
    * Show the result `id` now, as the buttons of its row do: each element by
-   * the action that shows it, each a step. What the notification of a run
-   * whose result was not shown offers.
+   * the action that shows it (`dispatchShowAction`). What the notification
+   * of a run whose result was not shown offers.
    *
    * @param {string} id
    */
@@ -112,7 +118,7 @@ export function installCompute({ actions, state, viewer, computed, getAdapter, g
     const row = reads.rows().find(each => each.id === id);
     if (row === undefined) return;
     void (async () => {
-      for (const shows of landing.showActions(row)) await actions.dispatch(shows.type, shows.params);
+      for (const shows of landing.showActions(row)) await dispatchShowAction(shows, actions.dispatch, getHistory());
     })().catch(error => reportActionFailure(error, { category: 'analysis' }));
   }
 
@@ -149,7 +155,8 @@ export function installCompute({ actions, state, viewer, computed, getAdapter, g
    */
   function details(name, { withheld = false } = {}) {
     const row = reads.row(name, { withheld });
-    const result = indexOf(computed.value()).byId.get(row.id);
+    const { byId } = indexOf(computed.value());
+    const result = byId.get(row.id);
     const method = resultMethodOf(result.method);
     const summary = result.summary ?? {};
     const recipe = withheld ? withheldParams(result.recipe.params) : result.recipe.params;
@@ -162,7 +169,7 @@ export function installCompute({ actions, state, viewer, computed, getAdapter, g
       summary,
       summaryRows: method.summary.filter(entry => Object.hasOwn(summary, entry.key)).map(entry => ({ key: entry.key, label: entry.label, value: summary[entry.key], unit: entry.unit })),
       notes: result.summary === null ? [] : method.notes(summary),
-      scanpy: method.code(params),
+      scanpy: method.code(params, inputsRead(result.recipe, id => byId.get(id))),
       differsFromScanpy: [...method.differsFromScanpy],
       cite: citeLines(method, params),
       elementsAbout: result.elements.map(elementAbout),
@@ -277,7 +284,8 @@ export function installCompute({ actions, state, viewer, computed, getAdapter, g
         const input = result.recipe.inputs.find(each => each.role === role);
         const kind = method.inputs.find(each => each.role === role)?.kind;
         if (input === undefined || input.key === null) return null;
-        if (kind === 'labeling') {
+        // A root's field is read as the labeling it is: the root's category among its categories.
+        if (kind === 'labeling' || kind === 'cell') {
           if (!labelingCandidates(state).some(field => field.key === input.key)) return { gone: true };
           return obsAtScope(result, input.key, 'codes', signal);
         }
@@ -352,8 +360,9 @@ export function installCompute({ actions, state, viewer, computed, getAdapter, g
 
   /**
    * The tables of a result's diagnostics, at most `top` rows each in each
-   * table's order, with how many rows it has in all; none for a result
-   * whose values are not here.
+   * table's order, with how many rows it has in all; a table of several
+   * pages (gene trends' lineages, `diagnostics.js` `table.page`) one table
+   * a page, in its order. None for a result whose values are not here.
    */
   async function tablesOf(result, method, top) {
     const out = [];
@@ -361,8 +370,12 @@ export function installCompute({ actions, state, viewer, computed, getAdapter, g
     if (!readsOf.made) return out;
     for (const each of diagnosticsOf(method, result.recipe.params)) {
       const drawn = await diagnosticOf(result, each, readsOf);
-      if (drawn?.table === null || drawn === null) continue;
-      out.push({ id: each.id, columns: drawn.table.columns, rows: drawn.table.rows.slice(0, top), of: drawn.table.rows.length });
+      if (drawn === null || drawn.table === null) continue;
+      const pages = drawn.table.page ?? null;
+      for (const page of pages === null ? [null] : pages.values) {
+        const { table } = page === null || page === pages.value ? drawn : await diagnosticOf(result, each, { ...readsOf, choice: { [pages.key]: page } });
+        out.push({ id: each.id, page, columns: table.columns, rows: table.rows.slice(0, top), of: table.rows.length });
+      }
     }
     return out;
   }
@@ -377,6 +390,8 @@ export function installCompute({ actions, state, viewer, computed, getAdapter, g
       notes: all.notes, scanpy: all.scanpy, differs_from_scanpy: all.differsFromScanpy, cite: all.cite, stale: all.stale, stale_reasons: all.staleReasons,
     };
   }));
+
+  removers.push(actions.provide('compute.options', ({ method: id }) => ({ method: id, options: optionAnswers(methodOf(id)) })));
 
   removers.push(actions.provide('compute.price', async ({ method: id, cells, options = [] }, { signal }) => {
     const method = methodOf(id);
@@ -410,6 +425,8 @@ export function installCompute({ actions, state, viewer, computed, getAdapter, g
     diagnostic,
     /** The names of one gene axis of a modality, as the data mapping names the genes there. */
     geneNames,
+    /** The file's own set of the keys a `result` input reads, as a run finds it (`candidates.js` `storedResultKeys`); null for none. */
+    fileResultKeys: (input, params) => resolver.fileResultKeys(input, params),
     /** The actions that show a row's elements (`landing.js`). */
     showActions: row => landing.showActions(row),
     /** Have the mounted result `id` made now (its values are not in this browser). */

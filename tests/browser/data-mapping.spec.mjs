@@ -162,8 +162,10 @@ for (const [format, input, file] of [
     await expect(umapOld.locator('.data-mapping-reason')).toHaveText('not representable as float32 at cell 17');
     await expect(umapOld.locator('.data-mapping-enable')).toBeDisabled();
     await expect(umapOld.locator('.data-mapping-enable')).toHaveAttribute('title', 'not representable as float32 at cell 17');
-    await expect(checklistRow(page, 'obs table').locator('.data-mapping-reason'))
-      .toHaveText('obsm table, not an array');
+    // A data frame of numbers is drawn when a person chooses it: offered, off, never guessed.
+    const table = checklistRow(page, 'obs table');
+    await expect(table.locator('.data-mapping-enable')).toBeEnabled();
+    await expect(table.locator('.data-mapping-enable')).not.toBeChecked();
     await expect(checklistRow(page, 'sparse').locator('.data-mapping-enable')).toBeDisabled();
     // A wide array is offered at its first columns, off until turned on.
     await expect(checklistRow(page, 'PCA 1,2').locator('.data-mapping-enable')).not.toBeChecked();
@@ -193,18 +195,21 @@ test(`a ${opened} wide X_pca is guessed at columns 0 and 1, and a column swap re
   await pca.locator('.data-mapping-edit').click();
   await expect(pca.locator('.data-mapping-edit')).toHaveAttribute('aria-expanded', 'true');
   await expect(pca.locator('.data-mapping-axes')).toHaveValue('2');
-  await expect(page.locator('#data-mapping-row-0-x')).toHaveValue('0');
-  await expect(page.locator('#data-mapping-row-0-y')).toHaveValue('1');
+  // Its column menus, by its row (the file's table of numbers is listed beside it).
+  const row = await pca.getAttribute('data-row');
+  const axis = name => page.locator(`#data-mapping-row-${row}-${name}`);
+  await expect(axis('x')).toHaveValue('0');
+  await expect(axis('y')).toHaveValue('1');
   const before = await page.evaluate(() => Array.from(window._cellucidState.positionsArray));
 
   // Column menus show 1-based numbers over 0-based values, so they are chosen
   // by value. One column on both axes is refused before anything loads.
-  await page.locator('#data-mapping-row-0-y').selectOption({ value: '0' });
+  await axis('y').selectOption({ value: '0' });
   await expect(page.locator('.data-mapping-status')).toHaveText('PCA 1,1: Each axis needs a different column.');
   await expect(page.locator('#data-mapping-apply')).toBeDisabled();
   await expect(page.locator('#data-mapping-apply')).toHaveAttribute('title', 'Fix the problem shown above first.');
 
-  await page.locator('#data-mapping-row-0-x').selectOption({ value: '1' });
+  await axis('x').selectOption({ value: '1' });
   await expect(page.locator('#data-mapping-apply')).toBeEnabled();
   // The live view shows the selection being replaced, so it moves.
   await expect(page.locator('.data-mapping-status')).toHaveText('Apply also switches 1 view to the new default.');
@@ -224,10 +229,10 @@ test(`a ${opened} wide X_pca is guessed at columns 0 and 1, and a column swap re
   }
 
   // Revert drops a staged choice without loading anything.
-  await page.locator('#data-mapping-row-0-y').selectOption({ value: '5' });
+  await axis('y').selectOption({ value: '5' });
   await expect(page.locator('#data-mapping-revert')).toBeEnabled();
   await page.locator('#data-mapping-revert').click();
-  await expect(page.locator('#data-mapping-row-0-y')).toHaveValue('0');
+  await expect(axis('y')).toHaveValue('0');
   await expect(page.locator('#data-mapping-revert')).toBeDisabled();
   expect(errors).toEqual([]);
 });

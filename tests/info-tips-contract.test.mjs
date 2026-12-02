@@ -90,7 +90,7 @@ test('every static info button opens a registry tip, with no inline copy', () =>
       live.push(liveId);
     }
   }
-  assert.deepEqual(live.sort(), ['empty-view-notes', 'highlight-tool-hint', 'hp-antialias-status', 'hp-performance-status']);
+  assert.deepEqual(live.sort(), ['color-by-unlisted', 'empty-view-notes', 'highlight-tool-hint', 'hp-antialias-status', 'hp-performance-status']);
   assert.doesNotMatch(indexHtml, /info-tooltip-content|info-step/, 'tip text lives in the registry only');
 });
 
@@ -156,6 +156,7 @@ const PINNED_LINKS = [
   'c_core_interactions/01_navigation_modes_orbit_planar_free_fly#each-view-navigates-on-its-own',
   'c_core_interactions/01_navigation_modes_orbit_planar_free_fly#pick-the-right-mode-fast-guidance',
   'c_core_interactions/08_camera_path#the-keyframes-list',
+  'c_core_interactions/09_paga_graph_overlay#the-controls',
   'c_core_interactions/08_camera_path#playback-settings',
   'c_core_interactions/02_camera_controls_advanced#free-fly-controls',
   'c_core_interactions/02_camera_controls_advanced#keyboard-shortcuts-that-affect-camera-navigation',

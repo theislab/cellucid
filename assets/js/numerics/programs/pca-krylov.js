@@ -32,6 +32,13 @@
  *    gives it (the gene of largest |loading| made positive, the first of
  *    ties), and one more traversal for the scores `X̃V`.
  *
+ * The pieces of steps 3 and 4 that do not know the operator (the
+ * projections on the basis and their subtraction by gene groups, the folds
+ * in group order, the Rayleigh–Ritz step, the sign rule's parts and the
+ * dead rule) are `linalg/block.js`'s, shared with the graph's eigen solver;
+ * the Krylov driver, its Householder orthonormalisation and the operator are
+ * this program's.
+ *
  * Every float is one fixed sum: per cell in ascending selected gene, per
  * gene in ascending pass row, over cells a grain at a time (the grains
  * folded in order), over genes a gene group at a time (the groups merged in
@@ -77,8 +84,11 @@
 import { formatCountOf } from '../../utils/format-units.js';
 import { log1p } from '../det-math.js';
 import { cellFactor } from '../expression-values.js';
+import {
+  DEAD_BELOW, addRows, foldParts, largestKeyOf, largestOfRows, projectRows, rayleighRitz, ritzRank, ritzVectors, subtractRows, sumOfParts,
+} from '../linalg/block.js';
 import { householderQr, householderQrQAt, householderQrRAt, householderQrWorkLength } from '../linalg/householder-qr.js';
-import { symmetricEigen, symmetricEigenValuesAt, symmetricEigenWorkLength } from '../linalg/sym-eigen.js';
+import { symmetricEigenValuesAt, symmetricEigenWorkLength } from '../linalg/sym-eigen.js';
 import { sortInPlace } from '../order-stats.js';
 import { exampleCounts, firstAtOrAfter, inMemoryMatrix, passOrderOf, streamOfMatrix } from '../pass/blocks.js';
 import { BY_CELLS, BY_GENES } from '../pass/cuts.js';
@@ -111,9 +121,6 @@ export const KRYLOV_STEPS = 10;
 
 /** Columns of the block beyond the components asked for (scikit-learn's randomized solvers take 10). */
 const OVERSAMPLING = 10;
-
-/** A column of a new block is dead once its norm falls below this share of its norm before orthogonalisation. */
-const DEAD_BELOW = 2 ** -30;
 
 /** Units of a call over the distinct totals of a Pearson run, whatever their count. */
 const TOTAL_UNITS = 64;
@@ -567,7 +574,7 @@ export const PCA_KRYLOV = defineProgram({
       writes: (S, a, u, P, into) => into.write('mean', 0, S.l),
       run(c) {
         const { S, v } = c;
-        foldRows(v.groupMean, S.groups, S.l, v.mean);
+        foldParts(v.groupMean, S.groups, S.l, 0, S.l, v.mean);
       },
     },
     // Pearson: the cells' part of no entry, H_t = Σ_g r(0, t·p_g)·M_g, for the distinct totals of the unit (`a[0]` of
@@ -845,7 +852,7 @@ export const PCA_KRYLOV = defineProgram({
       writes: (S, a, u, P, into) => into.write('sum', 0, S.l),
       run(c) {
         const { S, v } = c;
-        foldRows(v.grainSum, S.grains, S.l, v.sum);
+        foldParts(v.grainSum, S.grains, S.l, 0, S.l, v.sum);
       },
     },
     // A product's answer closed, Z = W·(XᵀỸ + Σ_t r(0, t·p)·A_t − μ·sum), then its projection on the basis so far
@@ -906,11 +913,7 @@ export const PCA_KRYLOV = defineProgram({
         const cols = (a[0] + 1) * l;
         const from = Math.min(cols, u * FOLD_ROWS);
         const to = Math.min(cols, (u + 1) * FOLD_ROWS);
-        for (let x = from * l; x < to * l; x++) {
-          let total = 0;
-          for (let group = 0; group < S.groups; group++) total += groupPart[group * m * l + x];
-          P[x] = total;
-        }
+        foldParts(groupPart, S.groups, m * l, from * l, to * l, P);
         if (a[1] === 1) for (let row = from; row < to; row++) for (let j = 0; j < l; j++) T[row * m + a[0] * l + j] = P[row * l + j];
       },
     },
@@ -948,11 +951,7 @@ export const PCA_KRYLOV = defineProgram({
         const q = householderQrQAt(G, l);
         const r = householderQrRAt(G, l);
         for (let x = 0; x < G * l; x++) Q1[x] = qr[q + x];
-        for (let j = 0; j < l; j++) {
-          let squares = 0;
-          for (let group = 0; group < S.groups; group++) squares += groupNorm[group * l + j];
-          dead[j] = Math.abs(qr[r + j * l + j]) > DEAD_BELOW * Math.sqrt(squares) ? 0 : 1;
-        }
+        for (let j = 0; j < l; j++) dead[j] = Math.abs(qr[r + j * l + j]) > DEAD_BELOW * Math.sqrt(sumOfParts(groupNorm, S.groups, l, j)) ? 0 : 1;
       },
     },
     // The next block B_{a[0]+1}: Q1, orthogonalised again, orthonormalised again, its dead columns zero.
@@ -990,29 +989,13 @@ export const PCA_KRYLOV = defineProgram({
         const { S, v } = c;
         const { l, m, k } = S;
         const { T, live, W, lambda, columns, eigen } = v;
-        let size = 0;
-        for (let x = 0; x < m; x++) if (live[x] === 1) columns[size++] = x;
-        // The reduced matrix is built where the eigen problem reduces it (its work's first size², row-major), and its
-        // vectors are answered over it.
-        for (let x = 0; x < size; x++) {
-          for (let y = x; y < size; y++) {
-            const a = columns[x];
-            const b = columns[y];
-            const value = Math.floor(a / l) === Math.floor(b / l) ? (T[a * m + b] + T[b * m + a]) / 2 : T[a * m + b];
-            eigen[x * size + y] = value;
-            eigen[y * size + x] = value;
-          }
-        }
-        symmetricEigen(eigen, size, eigen);
-        const values = symmetricEigenValuesAt(size);
+        const size = rayleighRitz(T, m, l, live, columns, eigen);
         // A component whose eigenvalue falls below 2^−30 of the first holds no direction of the data: it and those after
         // it are zero.
-        let rank = 0;
-        while (rank < Math.min(k, size) && eigen[values] > 0 && eigen[values + rank] > DEAD_BELOW * eigen[values]) rank++;
-        for (let component = 0; component < rank; component++) {
-          lambda[component] = eigen[values + component];
-          for (let x = 0; x < size; x++) W[columns[x] * k + component] = eigen[component * size + x];
-        }
+        const rank = ritzRank(eigen, size, k);
+        const values = symmetricEigenValuesAt(size);
+        for (let component = 0; component < rank; component++) lambda[component] = eigen[values + component];
+        ritzVectors(eigen, size, columns, rank, W, k);
         c.part[0] = rank;
       },
     },
@@ -1035,33 +1018,15 @@ export const PCA_KRYLOV = defineProgram({
         const { Q, W, V, Vx, w, mom, groupBest, groupMeanV } = v;
         const from = groupFirst(S, u);
         const to = groupEnd(S, u);
-        const best = u * 2 * k;
-        for (let component = 0; component < k; component++) {
-          groupBest[best + component] = -1;
-          groupBest[best + k + component] = 0;
-          groupMeanV[u * k + component] = 0;
-        }
+        V.fill(0, from * k, to * k);
+        for (let block = 0; block <= S.q; block++) addRows(V, 0, k, Q, block * G * l, l, W, block * l * k, from, to);
+        largestOfRows(V, 0, k, from, to, null, groupBest, u * 2 * k);
+        groupMeanV.fill(0, u * k, (u + 1) * k);
         for (let gene = from; gene < to; gene++) {
           const row = gene * k;
-          for (let component = 0; component < k; component++) V[row + component] = 0;
-          for (let block = 0; block <= S.q; block++) {
-            const q = (block * G + gene) * l;
-            for (let jj = 0; jj < l; jj++) {
-              const value = Q[q + jj];
-              if (value === 0) continue;
-              const basis = (block * l + jj) * k;
-              for (let component = 0; component < k; component++) V[row + component] += value * W[basis + component];
-            }
-          }
           const mu = mom[gene * MOMENT_WIDTH];
           for (let component = 0; component < k; component++) {
-            const loading = V[row + component];
-            const size = Math.abs(loading);
-            if (size > groupBest[best + component]) {
-              groupBest[best + component] = size;
-              groupBest[best + k + component] = gene;
-            }
-            const scaled = w[gene] * loading;
+            const scaled = w[gene] * V[row + component];
             Vx[row + component] = scaled;
             groupMeanV[u * k + component] += mu * scaled;
           }
@@ -1086,22 +1051,12 @@ export const PCA_KRYLOV = defineProgram({
         const { k } = S;
         const { groupBest, groupMeanV, V, lambda, groupVariance, sign, meanV, variance, ratio } = v;
         const cells = a[0];
-        let genesVariance = 0;
-        for (let group = 0; group < S.groups; group++) genesVariance += groupVariance[group];
+        let genesVariance = sumOfParts(groupVariance, S.groups, 1, 0);
         if (S.center === 0) genesVariance = (genesVariance * (cells - 1)) / cells;
         for (let component = 0; component < k; component++) {
-          let size = -1;
-          let gene = 0;
-          for (let group = 0; group < S.groups; group++) {
-            if (groupBest[group * 2 * k + component] > size) {
-              size = groupBest[group * 2 * k + component];
-              gene = groupBest[group * 2 * k + k + component];
-            }
-          }
-          sign[component] = V[gene * k + component] < 0 ? -1 : 1;
-          let centre = 0;
-          for (let group = 0; group < S.groups; group++) centre += groupMeanV[group * k + component];
-          meanV[component] = sign[component] * centre;
+          const gene = largestKeyOf(groupBest, S.groups, k, component);
+          sign[component] = gene >= 0 && V[gene * k + component] < 0 ? -1 : 1;
+          meanV[component] = sign[component] * sumOfParts(groupMeanV, S.groups, k, component);
           const spread = S.center === 1 ? lambda[component] / (cells - 1) : (lambda[component] - cells * meanV[component] * meanV[component]) / cells;
           variance[component] = spread > 0 ? spread : 0;
           ratio[component] = genesVariance > 0 ? variance[component] / genesVariance : 0;
@@ -1513,53 +1468,23 @@ function meanPart(S, v, u) {
   }
 }
 
-/** `out[j] = Σ_r parts[r · width + j]`, rows in order. */
-function foldRows(parts, rows, width, out) {
-  for (let j = 0; j < width; j++) out[j] = 0;
-  for (let r = 0; r < rows; r++) for (let j = 0; j < width; j++) out[j] += parts[r * width + j];
-}
-
-/** Gene group `u`'s part of the projection Qᵀ·M on blocks 0 … `last`, its genes in order. */
+/**
+ * Gene group `u`'s part of the projection Qᵀ·M on blocks 0 … `last`, its genes in order: block b's part at
+ * (b·l + jj)·l + j of the group's `groupPart`, as `foldP` folds it.
+ */
 function projectGroup(S, v, u, M, last) {
   const { l, m, G } = S;
-  const { Q, groupPart } = v;
   const from = groupFirst(S, u);
   const to = groupEnd(S, u);
-  const part = u * m * l;
-  const size = (last + 1) * l * l;
-  for (let x = 0; x < size; x++) groupPart[part + x] = 0;
-  for (let gene = from; gene < to; gene++) {
-    const row = gene * l;
-    for (let block = 0; block <= last; block++) {
-      const q = (block * G + gene) * l;
-      for (let jj = 0; jj < l; jj++) {
-        const value = Q[q + jj];
-        if (value === 0) continue;
-        const p = part + (block * l + jj) * l;
-        for (let j = 0; j < l; j++) groupPart[p + j] += value * M[row + j];
-      }
-    }
-  }
+  for (let block = 0; block <= last; block++) projectRows(v.Q, block * G * l, l, M, 0, l, from, to, v.groupPart, u * m * l + block * l * l);
 }
 
 /** M −= Q·P for gene group `u`'s genes on blocks 0 … `last`, each element less its terms in ascending column of the basis. */
 function subtractGroup(S, v, u, M, last) {
   const { l, G } = S;
-  const { Q, P } = v;
   const from = groupFirst(S, u);
   const to = groupEnd(S, u);
-  for (let gene = from; gene < to; gene++) {
-    const row = gene * l;
-    for (let block = 0; block <= last; block++) {
-      const q = (block * G + gene) * l;
-      for (let jj = 0; jj < l; jj++) {
-        const value = Q[q + jj];
-        if (value === 0) continue;
-        const p = (block * l + jj) * l;
-        for (let j = 0; j < l; j++) M[row + j] -= value * P[p + j];
-      }
-    }
-  }
+  for (let block = 0; block <= last; block++) subtractRows(M, 0, l, v.Q, block * G * l, l, v.P, block * l * l, from, to);
 }
 
 /**

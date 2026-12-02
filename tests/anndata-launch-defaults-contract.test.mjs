@@ -95,13 +95,15 @@ for (const format of ['H5AD', 'Zarr ZIP']) {
     );
     assert.ok(!adapter.getMappingCandidates().guessed.includes('expression'));
 
-    // The obs fields shown, and the latent space they open with.
+    // The obs fields shown, and the latent space they open with. The columns of obsm are fields beside the obs
+    // columns a launch names, as computed ones are; the dataset's identity lists the obs columns alone.
     const obs = adapter.getObsFields();
-    assert.deepEqual(obs.fields.map(field => [field.key, field.kind]), [['cell_type', 'category']]);
+    assert.deepEqual(obs.fields.filter(field => field.obsm === null).map(field => [field.key, field.kind]), [['cell_type', 'category']]);
+    assert.deepEqual(obs.fields.filter(field => field.obsm?.key === 'X_pca').map(field => field.key), ['X_pca[0]', 'X_pca[1]', 'X_pca[2]', 'X_pca[3]', 'X_pca[4]', 'X_pca[5]']);
     assert.equal(obs.latent_key, 'X_scVI');
     assert.equal(obs.outlier_min_points, 3);
     const latentIndex = adapter.getMappingCandidates().obsm.findIndex(item => item.key === 'X_scVI');
-    assert.equal(obs.fields[0].outlierQuantilesPath, `outliers/${latentIndex}/0`);
+    assert.equal(obs.fields.find(field => field.key === 'cell_type').outlierQuantilesPath, `outliers/${latentIndex}/0`);
     const identity = source._metadata;
     assert.deepEqual(identity.obs_fields.map(field => field.key), ['cell_type']);
     assert.equal(identity.stats.n_obs_fields, 1);

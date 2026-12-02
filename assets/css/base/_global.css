@@ -113,3 +113,9 @@ body.dock-resizing * {
   cursor: crosshair;
 }
 
+/* A cell pick armed (rendering/cell-pick-gesture.js): a click picks the cell
+   under the crosshair, whatever cursor a camera drag or a tool sets. */
+#glcanvas.picking-cell {
+  cursor: crosshair !important;
+}
+

@@ -759,6 +759,7 @@ function gridView({ id, label, name = null, fieldKey, fieldKind, legendModel, fi
       centroidColors: null,
       centroidFlags: { labels: false, points: false },
       vectorField: null,
+      paga: null,
       centroidLabelTexts: [],
       centroidPositions: null,
       colors: Uint8Array.from([255, 0, 0, 255]),
@@ -808,6 +809,7 @@ function gridPayload(views, { format = 'svg', legendPosition = 'right' } = {}) {
         label: view.label,
         name: view.name,
         vectorField: null,
+        paga: null,
       })),
     },
     options: {

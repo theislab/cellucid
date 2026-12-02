@@ -7,10 +7,11 @@ embeddings it plots (`tests/browser/data-mapping.spec.mjs`):
   ``X_umap_old`` (float64) ranks first for the best guess but holds a value
   past float32 at cell 17 (a NaN there would only leave that cell unplaced),
   so the guess skips it and shows ``X_tsne`` in 2D. ``obsm`` also holds a force
-  layout, a wide ``X_pca``, a DataFrame and a sparse array, which the panel
-  lists as unusable with their reasons.
-- ``data-mapping-wide.h5ad``: only a wide ``X_pca`` (and a DataFrame), so the
-  guess shows its columns 0 and 1 in 2D.
+  layout, a wide ``X_pca``, a DataFrame of one column of numbers, which the
+  panel offers (off: a data frame is drawn when chosen, never guessed), and a
+  sparse array, which it lists as unusable with its reason.
+- ``data-mapping-wide.h5ad``: only a wide ``X_pca`` (and a DataFrame, never
+  guessed), so the guess shows its columns 0 and 1 in 2D.
 - ``data-mapping-multi.h5ad``: ``X_umap`` (the default 2D embedding), ``X_tsne``
   and ``X_pca``, plus ``velocity_umap`` bound to ``X_umap``.
 - ``data-mapping-representations.h5ad`` (12,000 cells, enough for spatial

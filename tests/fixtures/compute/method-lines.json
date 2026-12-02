@@ -1,0 +1,966 @@
+{
+ "about": "The lines of the methods of Compute that were run (scripts/generate-method-lines.py), in chains on Pancreas and the PBMC, each with the packages it ran on.",
+ "chains": [
+  {
+   "id": "the stored graph of a file with no neighbors record",
+   "dataset": "pancreas",
+   "ran": {
+    "scanpy": "1.11.5",
+    "anndata": "0.12.19",
+    "umap-learn": "0.5.12"
+   },
+   "steps": [
+    {
+     "method": "diffmap",
+     "code": [
+      "adata.uns.setdefault(\"neighbors\", {\"connectivities_key\": \"connectivities\", \"distances_key\": \"distances\", \"params\": {\"method\": \"umap\", \"n_neighbors\": int(adata.obsp[\"connectivities\"].nnz / adata.n_obs)}})",
+      "sc.tl.diffmap(adata, n_comps=15, random_state=0)"
+     ]
+    },
+    {
+     "method": "dpt",
+     "code": [
+      "# sc.tl.diffmap first: it reads obsm[\"X_diffmap\"]",
+      "adata.uns.setdefault(\"neighbors\", {\"connectivities_key\": \"connectivities\", \"distances_key\": \"distances\", \"params\": {\"method\": \"umap\", \"n_neighbors\": int(adata.obsp[\"connectivities\"].nnz / adata.n_obs)}})",
+      "cells = np.flatnonzero(adata.obs[\"clusters\"] == \"Ductal\"); dc = adata.obsm[\"X_diffmap\"][:, 1]",
+      "root = int(cells[np.nanargmin(dc[cells])] if np.nanmean(dc[cells]) <= np.nanmean(np.delete(dc, cells)) else cells[np.nanargmax(dc[cells])])",
+      "adata.uns[\"iroot\"] = root",
+      "sc.tl.dpt(adata, n_dcs=10)"
+     ]
+    },
+    {
+     "method": "dpt",
+     "code": [
+      "# sc.tl.diffmap first: it reads obsm[\"X_diffmap\"]",
+      "adata.uns.setdefault(\"neighbors\", {\"connectivities_key\": \"connectivities\", \"distances_key\": \"distances\", \"params\": {\"method\": \"umap\", \"n_neighbors\": int(adata.obsp[\"connectivities\"].nnz / adata.n_obs)}})",
+      "cells = np.flatnonzero(adata.obs[\"clusters\"] == \"Ductal\"); dc = adata.obsm[\"X_diffmap\"][:, 1]",
+      "root = int(cells[np.nanargmin(dc[cells])] if np.nanmean(dc[cells]) <= np.nanmean(np.delete(dc, cells)) else cells[np.nanargmax(dc[cells])])",
+      "adata.uns[\"iroot\"] = root",
+      "sc.tl.dpt(adata, n_dcs=10)"
+     ]
+    },
+    {
+     "method": "dpt",
+     "code": [
+      "# sc.tl.diffmap first: it reads obsm[\"X_diffmap\"]",
+      "adata.uns.setdefault(\"neighbors\", {\"connectivities_key\": \"connectivities\", \"distances_key\": \"distances\", \"params\": {\"method\": \"umap\", \"n_neighbors\": int(adata.obsp[\"connectivities\"].nnz / adata.n_obs)}})",
+      "root = int(np.flatnonzero(adata.obs.get(\"cellucid_original_position\", np.arange(adata.n_obs)) == 561)[0])  # cell 561",
+      "adata.uns[\"iroot\"] = root",
+      "sc.tl.dpt(adata, n_dcs=10)"
+     ]
+    },
+    {
+     "method": "umap",
+     "code": [
+      "adata.uns.setdefault(\"neighbors\", {\"connectivities_key\": \"connectivities\", \"distances_key\": \"distances\", \"params\": {\"method\": \"umap\", \"n_neighbors\": int(adata.obsp[\"connectivities\"].nnz / adata.n_obs)}})",
+      "sc.tl.umap(adata, min_dist=0.5, spread=1, n_components=2, maxiter=300, alpha=1, gamma=1, negative_sample_rate=5, random_state=0)"
+     ]
+    },
+    {
+     "method": "umap",
+     "code": [
+      "adata.uns.setdefault(\"neighbors\", {\"connectivities_key\": \"connectivities\", \"distances_key\": \"distances\", \"params\": {\"method\": \"umap\", \"n_neighbors\": int(adata.obsp[\"connectivities\"].nnz / adata.n_obs)}})",
+      "sc.tl.umap(adata, min_dist=0.5, spread=1, n_components=3, maxiter=300, alpha=1, gamma=1, negative_sample_rate=5, random_state=0, init_pos=\"spectral\", key_added=\"X_mine\")"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "groups of the stored graph of a file with no neighbors record",
+   "dataset": "pancreas",
+   "ran": {
+    "scanpy": "1.12.6",
+    "anndata": "0.13.4",
+    "umap-learn": "0.6.0",
+    "igraph": "1.0.0",
+    "palantir": "1.4.6"
+   },
+   "steps": [
+    {
+     "method": "leiden",
+     "code": [
+      "sc.tl.leiden(adata, resolution=1, n_iterations=2, flavor=\"igraph\", directed=False, random_state=0, obsp=\"connectivities\", key_added=\"leiden\")"
+     ]
+    },
+    {
+     "method": "paga",
+     "code": [
+      "adata.uns[\"connectivities\"] = {\"connectivities_key\": \"connectivities\", \"distances_key\": \"connectivities\", \"params\": {\"method\": \"umap\", \"n_neighbors\": int(adata.obsp[\"connectivities\"].nnz / adata.n_obs)}}",
+      "sc.tl.paga(adata, groups=\"clusters\", neighbors_key=\"connectivities\")",
+      "sc.pl.paga(adata, threshold=0.01, layout=\"fr\", random_state=0, show=False)"
+     ]
+    },
+    {
+     "method": "umap",
+     "code": [
+      "adata.uns.setdefault(\"neighbors\", {\"connectivities_key\": \"connectivities\", \"distances_key\": \"distances\", \"params\": {\"method\": \"umap\", \"n_neighbors\": int(adata.obsp[\"connectivities\"].nnz / adata.n_obs)}})",
+      "# sc.tl.paga first: it reads uns[\"paga\"]",
+      "if \"pos\" not in adata.uns[\"paga\"]: sc.pl.paga(adata, plot=False)",
+      "sc.tl.umap(adata, min_dist=0.5, spread=1, n_components=2, maxiter=300, alpha=1, gamma=1, negative_sample_rate=5, random_state=0, init_pos=\"paga\")"
+     ]
+    },
+    {
+     "method": "umap",
+     "code": [
+      "adata.uns.setdefault(\"neighbors\", {\"connectivities_key\": \"connectivities\", \"distances_key\": \"distances\", \"params\": {\"method\": \"umap\", \"n_neighbors\": int(adata.obsp[\"connectivities\"].nnz / adata.n_obs)}})",
+      "# sc.tl.paga first: it reads uns[\"paga\"]",
+      "if \"pos\" not in adata.uns[\"paga\"]: sc.pl.paga(adata, plot=False)",
+      "# scanpy's PAGA start has 2 dimensions: here each cell starts about its group's place in 3",
+      "start = np.random.default_rng(0).normal(size=(adata.n_obs, 3))",
+      "start[:, :2] += adata.uns[\"paga\"][\"pos\"][adata.obs[adata.uns[\"paga\"][\"groups\"]].cat.codes]",
+      "adata.obsm[\"X_paga_start\"] = start",
+      "sc.tl.umap(adata, min_dist=0.5, spread=1, n_components=3, maxiter=300, alpha=1, gamma=1, negative_sample_rate=5, random_state=0, init_pos=\"X_paga_start\")"
+     ]
+    },
+    {
+     "method": "umap",
+     "code": [
+      "adata.uns.setdefault(\"neighbors\", {\"connectivities_key\": \"connectivities\", \"distances_key\": \"distances\", \"params\": {\"method\": \"umap\", \"n_neighbors\": int(adata.obsp[\"connectivities\"].nnz / adata.n_obs)}})",
+      "adata.uns[\"paga\"] = adata.uns[\"paga_2\"]",
+      "if \"pos\" not in adata.uns[\"paga\"]: sc.pl.paga(adata, plot=False)",
+      "sc.tl.umap(adata, min_dist=0.5, spread=1, n_components=2, maxiter=300, alpha=1, gamma=1, negative_sample_rate=5, random_state=0, init_pos=\"paga\")"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "a stored graph of its own key",
+   "dataset": "pancreas",
+   "ran": {
+    "scanpy": "1.11.5",
+    "anndata": "0.12.19",
+    "umap-learn": "0.5.12"
+   },
+   "steps": [
+    {
+     "method": "diffmap",
+     "code": [
+      "adata.uns[\"mine\"] = {\"connectivities_key\": \"mine\", \"distances_key\": \"mine\", \"params\": {\"method\": \"umap\", \"n_neighbors\": int(adata.obsp[\"mine\"].nnz / adata.n_obs)}}",
+      "sc.tl.diffmap(adata, n_comps=15, neighbors_key=\"mine\", random_state=0)"
+     ]
+    },
+    {
+     "method": "dpt",
+     "code": [
+      "# sc.tl.diffmap first: it reads obsm[\"X_diffmap\"]",
+      "adata.uns[\"mine\"] = {\"connectivities_key\": \"mine\", \"distances_key\": \"mine\", \"params\": {\"method\": \"umap\", \"n_neighbors\": int(adata.obsp[\"mine\"].nnz / adata.n_obs)}}",
+      "cells = np.flatnonzero(adata.obs[\"clusters\"] == \"Ductal\"); dc = adata.obsm[\"X_diffmap\"][:, 1]",
+      "root = int(cells[np.nanargmin(dc[cells])] if np.nanmean(dc[cells]) <= np.nanmean(np.delete(dc, cells)) else cells[np.nanargmax(dc[cells])])",
+      "adata.uns[\"iroot\"] = root",
+      "sc.tl.dpt(adata, n_dcs=10, neighbors_key=\"mine\")"
+     ]
+    },
+    {
+     "method": "umap",
+     "code": [
+      "adata.uns[\"mine\"] = {\"connectivities_key\": \"mine\", \"distances_key\": \"mine\", \"params\": {\"method\": \"umap\", \"n_neighbors\": int(adata.obsp[\"mine\"].nnz / adata.n_obs)}}",
+      "sc.tl.umap(adata, min_dist=0.5, spread=1, n_components=2, maxiter=300, alpha=1, gamma=1, negative_sample_rate=5, random_state=0, neighbors_key=\"mine\")"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "groups of a stored graph of its own key",
+   "dataset": "pancreas",
+   "ran": {
+    "scanpy": "1.12.6",
+    "anndata": "0.13.4",
+    "umap-learn": "0.6.0",
+    "igraph": "1.0.0",
+    "palantir": "1.4.6"
+   },
+   "steps": [
+    {
+     "method": "paga",
+     "code": [
+      "adata.uns[\"mine\"] = {\"connectivities_key\": \"mine\", \"distances_key\": \"mine\", \"params\": {\"method\": \"umap\", \"n_neighbors\": int(adata.obsp[\"mine\"].nnz / adata.n_obs)}}",
+      "sc.tl.paga(adata, groups=\"clusters\", neighbors_key=\"mine\")",
+      "sc.pl.paga(adata, threshold=0.01, layout=\"fr\", random_state=0, show=False)"
+     ]
+    },
+    {
+     "method": "leiden",
+     "code": [
+      "sc.tl.leiden(adata, resolution=1, n_iterations=2, flavor=\"igraph\", directed=False, random_state=0, obsp=\"mine\", key_added=\"leiden\")"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "a stored graph named as a neighbors result names one, without its record",
+   "dataset": "pancreas",
+   "ran": {
+    "scanpy": "1.11.5",
+    "anndata": "0.12.19",
+    "umap-learn": "0.5.12"
+   },
+   "steps": [
+    {
+     "method": "diffmap",
+     "code": [
+      "adata.uns.setdefault(\"near\", {\"connectivities_key\": \"near_connectivities\", \"distances_key\": \"near_distances\", \"params\": {\"method\": \"umap\", \"n_neighbors\": int(adata.obsp[\"near_connectivities\"].nnz / adata.n_obs)}})",
+      "sc.tl.diffmap(adata, n_comps=15, neighbors_key=\"near\", random_state=0)"
+     ]
+    },
+    {
+     "method": "dpt",
+     "code": [
+      "# sc.tl.diffmap first: it reads obsm[\"X_diffmap\"]",
+      "adata.uns.setdefault(\"near\", {\"connectivities_key\": \"near_connectivities\", \"distances_key\": \"near_distances\", \"params\": {\"method\": \"umap\", \"n_neighbors\": int(adata.obsp[\"near_connectivities\"].nnz / adata.n_obs)}})",
+      "cells = np.flatnonzero(adata.obs[\"clusters\"] == \"Ductal\"); dc = adata.obsm[\"X_diffmap\"][:, 1]",
+      "root = int(cells[np.nanargmin(dc[cells])] if np.nanmean(dc[cells]) <= np.nanmean(np.delete(dc, cells)) else cells[np.nanargmax(dc[cells])])",
+      "adata.uns[\"iroot\"] = root",
+      "sc.tl.dpt(adata, n_dcs=10, neighbors_key=\"near\")"
+     ]
+    },
+    {
+     "method": "umap",
+     "code": [
+      "adata.uns.setdefault(\"near\", {\"connectivities_key\": \"near_connectivities\", \"distances_key\": \"near_distances\", \"params\": {\"method\": \"umap\", \"n_neighbors\": int(adata.obsp[\"near_connectivities\"].nnz / adata.n_obs)}})",
+      "sc.tl.umap(adata, min_dist=0.5, spread=1, n_components=2, maxiter=300, alpha=1, gamma=1, negative_sample_rate=5, random_state=0, neighbors_key=\"near\")"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "neighbors with a name of their own, and a diffusion map of other keys",
+   "dataset": "pancreas",
+   "ran": {
+    "scanpy": "1.11.5",
+    "anndata": "0.12.19",
+    "umap-learn": "0.5.12"
+   },
+   "steps": [
+    {
+     "method": "neighbors",
+     "code": [
+      "sc.pp.neighbors(adata, n_neighbors=15, n_pcs=20, use_rep=\"X_pca\", random_state=0, key_added=\"near\")"
+     ]
+    },
+    {
+     "method": "umap",
+     "code": [
+      "sc.tl.umap(adata, min_dist=0.5, spread=1, n_components=2, maxiter=300, alpha=1, gamma=1, negative_sample_rate=5, random_state=0, neighbors_key=\"near\")"
+     ]
+    },
+    {
+     "method": "diffmap",
+     "code": [
+      "sc.tl.diffmap(adata, n_comps=15, neighbors_key=\"near\", random_state=0)"
+     ]
+    },
+    {
+     "method": "dpt",
+     "code": [
+      "# sc.tl.diffmap first: it reads obsm[\"X_diffmap_2\"]",
+      "adata.obsm[\"X_diffmap\"], adata.uns[\"diffmap_evals\"] = adata.obsm[\"X_diffmap_2\"], adata.uns[\"diffmap_evals_2\"]",
+      "cells = np.flatnonzero(adata.obs[\"clusters\"] == \"Ductal\"); dc = adata.obsm[\"X_diffmap\"][:, 1]",
+      "root = int(cells[np.nanargmin(dc[cells])] if np.nanmean(dc[cells]) <= np.nanmean(np.delete(dc, cells)) else cells[np.nanargmax(dc[cells])])",
+      "adata.uns[\"iroot\"] = root",
+      "sc.tl.dpt(adata, n_dcs=10, neighbors_key=\"near\")"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "groups of the distances of neighbors",
+   "dataset": "pancreas",
+   "ran": {
+    "scanpy": "1.12.6",
+    "anndata": "0.13.4",
+    "umap-learn": "0.6.0",
+    "igraph": "1.0.0",
+    "palantir": "1.4.6"
+   },
+   "steps": [
+    {
+     "method": "neighbors",
+     "code": [
+      "sc.pp.neighbors(adata, n_neighbors=15, use_rep=\"X_pca\", random_state=0, key_added=\"near\")"
+     ]
+    },
+    {
+     "method": "paga",
+     "code": [
+      "sc.tl.paga(adata, groups=\"clusters\", neighbors_key=\"near\")",
+      "sc.pl.paga(adata, threshold=0.01, layout=\"fr\", random_state=0, show=False)"
+     ]
+    },
+    {
+     "method": "leiden",
+     "code": [
+      "sc.tl.leiden(adata, resolution=0.5, n_iterations=2, flavor=\"igraph\", directed=False, random_state=0, obsp=\"near_connectivities\", key_added=\"leiden_r0.5\")"
+     ]
+    },
+    {
+     "method": "neighbors",
+     "code": [
+      "sc.pp.neighbors(adata, n_neighbors=15, use_rep=\"X_pca\", random_state=0)"
+     ]
+    },
+    {
+     "method": "paga",
+     "code": [
+      "sc.tl.paga(adata, groups=\"clusters\")",
+      "sc.pl.paga(adata, threshold=0.01, layout=\"fr\", random_state=0, show=False)"
+     ]
+    },
+    {
+     "method": "paga",
+     "code": [
+      "adata.uns[\"apart\"] = {\"connectivities_key\": \"apart\", \"distances_key\": \"apart\", \"params\": {\"method\": \"umap\", \"n_neighbors\": int(adata.obsp[\"apart\"].nnz / adata.n_obs)}}",
+      "sc.tl.paga(adata, groups=\"clusters\", neighbors_key=\"apart\")",
+      "sc.pl.paga(adata, threshold=0.01, layout=\"fr\", random_state=0, show=False)"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "some of the cells",
+   "dataset": "pancreas",
+   "ran": {
+    "scanpy": "1.11.5",
+    "anndata": "0.12.19",
+    "umap-learn": "0.5.12"
+   },
+   "steps": [
+    {
+     "method": "neighbors",
+     "code": [
+      "subset = adata[adata.obs[\"clusters\"].isin([\"Ductal\",\"Ngn3 low EP\",\"Ngn3 high EP\",\"Pre-endocrine\"])].copy()",
+      "sc.pp.neighbors(subset, n_neighbors=15, use_rep=\"X_pca\", random_state=0)"
+     ]
+    },
+    {
+     "method": "diffmap",
+     "code": [
+      "subset = adata[adata.obs[\"clusters\"].isin([\"Ductal\",\"Ngn3 low EP\",\"Ngn3 high EP\",\"Pre-endocrine\"])].copy()",
+      "subset.uns.setdefault(\"neighbors\", {\"connectivities_key\": \"connectivities\", \"distances_key\": \"distances\", \"params\": {\"method\": \"umap\", \"n_neighbors\": int(subset.obsp[\"connectivities\"].nnz / subset.n_obs)}})",
+      "sc.tl.diffmap(subset, n_comps=15, random_state=0)"
+     ]
+    },
+    {
+     "method": "umap",
+     "code": [
+      "# visible_cells: the names of the cells the view showed",
+      "subset = adata[visible_cells].copy()",
+      "subset.uns.setdefault(\"neighbors\", {\"connectivities_key\": \"connectivities\", \"distances_key\": \"distances\", \"params\": {\"method\": \"umap\", \"n_neighbors\": int(subset.obsp[\"connectivities\"].nnz / subset.n_obs)}})",
+      "sc.tl.umap(subset, min_dist=0.5, spread=1, n_components=2, maxiter=300, alpha=1, gamma=1, negative_sample_rate=5, random_state=0)"
+     ]
+    },
+    {
+     "method": "umap",
+     "code": [
+      "# page_cells: the names of the cells of the page \"Ducts\"",
+      "subset = adata[page_cells].copy()",
+      "subset.uns.setdefault(\"neighbors\", {\"connectivities_key\": \"connectivities\", \"distances_key\": \"distances\", \"params\": {\"method\": \"umap\", \"n_neighbors\": int(subset.obsp[\"connectivities\"].nnz / subset.n_obs)}})",
+      "sc.tl.umap(subset, min_dist=0.5, spread=1, n_components=2, maxiter=300, alpha=1, gamma=1, negative_sample_rate=5, random_state=0)"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "a pseudotime of some of the cells",
+   "dataset": "pancreas",
+   "ran": {
+    "scanpy": "1.11.5",
+    "anndata": "0.12.19",
+    "umap-learn": "0.5.12"
+   },
+   "steps": [
+    {
+     "method": "diffmap",
+     "code": [
+      "adata.uns.setdefault(\"neighbors\", {\"connectivities_key\": \"connectivities\", \"distances_key\": \"distances\", \"params\": {\"method\": \"umap\", \"n_neighbors\": int(adata.obsp[\"connectivities\"].nnz / adata.n_obs)}})",
+      "sc.tl.diffmap(adata, n_comps=15, random_state=0)"
+     ]
+    },
+    {
+     "method": "dpt",
+     "code": [
+      "# sc.tl.diffmap first: it reads obsm[\"X_diffmap\"]",
+      "subset = adata[adata.obs[\"clusters\"].isin([\"Ductal\",\"Ngn3 low EP\",\"Ngn3 high EP\",\"Pre-endocrine\"])].copy()",
+      "subset.uns.setdefault(\"neighbors\", {\"connectivities_key\": \"connectivities\", \"distances_key\": \"distances\", \"params\": {\"method\": \"umap\", \"n_neighbors\": int(subset.obsp[\"connectivities\"].nnz / subset.n_obs)}})",
+      "cells = np.flatnonzero(subset.obs[\"clusters\"] == \"Ductal\"); dc = subset.obsm[\"X_diffmap\"][:, 1]",
+      "root = int(cells[np.nanargmin(dc[cells])] if np.nanmean(dc[cells]) <= np.nanmean(np.delete(dc, cells)) else cells[np.nanargmax(dc[cells])])",
+      "subset.uns[\"iroot\"] = root",
+      "sc.tl.dpt(subset, n_dcs=10)"
+     ]
+    },
+    {
+     "method": "dpt",
+     "code": [
+      "# sc.tl.diffmap first: it reads obsm[\"X_diffmap\"]",
+      "subset = adata[adata.obs[\"clusters\"].isin([\"Ductal\",\"Ngn3 low EP\",\"Ngn3 high EP\",\"Pre-endocrine\"])].copy()",
+      "subset.uns.setdefault(\"neighbors\", {\"connectivities_key\": \"connectivities\", \"distances_key\": \"distances\", \"params\": {\"method\": \"umap\", \"n_neighbors\": int(subset.obsp[\"connectivities\"].nnz / subset.n_obs)}})",
+      "root = int(np.flatnonzero(adata.obs.get(\"cellucid_original_position\", np.arange(adata.n_obs)) == 561)[0])  # cell 561",
+      "root = subset.obs_names.get_loc(adata.obs_names[root])",
+      "subset.uns[\"iroot\"] = root",
+      "sc.tl.dpt(subset, n_dcs=10)"
+     ]
+    },
+    {
+     "method": "dpt",
+     "code": [
+      "# sc.tl.diffmap first: it reads obsm[\"X_diffmap\"]",
+      "subset = adata[adata.obs[\"clusters\"].isin([\"Ductal\",\"Ngn3 low EP\",\"Ngn3 high EP\",\"Pre-endocrine\"])].copy()",
+      "subset.uns.setdefault(\"neighbors\", {\"connectivities_key\": \"connectivities\", \"distances_key\": \"distances\", \"params\": {\"method\": \"umap\", \"n_neighbors\": int(subset.obsp[\"connectivities\"].nnz / subset.n_obs)}})",
+      "root = int(np.flatnonzero(adata.obs.get(\"cellucid_original_position\", np.arange(adata.n_obs)) == 561)[0])  # cell 561",
+      "root = subset.obs_names.get_loc(adata.obs_names[root])",
+      "subset.uns[\"iroot\"] = root",
+      "sc.tl.dpt(subset, n_dcs=10)"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "groups of some of the cells",
+   "dataset": "pancreas",
+   "ran": {
+    "scanpy": "1.12.6",
+    "anndata": "0.13.4",
+    "umap-learn": "0.6.0",
+    "igraph": "1.0.0",
+    "palantir": "1.4.6"
+   },
+   "steps": [
+    {
+     "method": "leiden",
+     "code": [
+      "subset = adata[adata.obs[\"clusters\"].isin([\"Ductal\",\"Ngn3 low EP\",\"Ngn3 high EP\",\"Pre-endocrine\"])].copy()",
+      "sc.tl.leiden(subset, resolution=1, n_iterations=2, flavor=\"igraph\", directed=False, random_state=0, obsp=\"connectivities\", key_added=\"leiden\")"
+     ]
+    },
+    {
+     "method": "paga",
+     "code": [
+      "subset = adata[adata.obs[\"clusters\"].isin([\"Ductal\",\"Ngn3 low EP\",\"Ngn3 high EP\",\"Pre-endocrine\"])].copy()",
+      "subset.uns[\"connectivities\"] = {\"connectivities_key\": \"connectivities\", \"distances_key\": \"connectivities\", \"params\": {\"method\": \"umap\", \"n_neighbors\": int(subset.obsp[\"connectivities\"].nnz / subset.n_obs)}}",
+      "sc.tl.paga(subset, groups=\"clusters\", neighbors_key=\"connectivities\")",
+      "sc.pl.paga(subset, threshold=0.01, layout=\"fr\", random_state=0, show=False)"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "Palantir, and gene trends along its lineages",
+   "dataset": "pancreas",
+   "ran": {
+    "scanpy": "1.12.6",
+    "anndata": "0.13.4",
+    "umap-learn": "0.6.0",
+    "igraph": "1.0.0",
+    "palantir": "1.4.6"
+   },
+   "steps": [
+    {
+     "method": "palantir-diffmap",
+     "code": [
+      "palantir.utils.run_diffusion_maps(adata, n_components=10, knn=30, pca_key=\"X_pca\", seed=0)",
+      "palantir.utils.determine_multiscale_space(adata)"
+     ]
+    },
+    {
+     "method": "palantir",
+     "code": [
+      "# palantir.utils.run_diffusion_maps and determine_multiscale_space first: it reads obsm[\"DM_EigenVectors_multiscaled\"]",
+      "cells = np.flatnonzero(adata.obs[\"clusters\"] == \"Ductal\"); dc = adata.obsm[\"DM_EigenVectors\"][:, 1]",
+      "root = int(cells[np.nanargmin(dc[cells])] if np.nanmean(dc[cells]) <= np.nanmean(np.delete(dc, cells)) else cells[np.nanargmax(dc[cells])])",
+      "early_cell = adata.obs_names[root]",
+      "palantir_of = adata[np.isfinite(adata.obsm[\"DM_EigenVectors_multiscaled\"]).all(axis=1)].copy()",
+      "palantir.core.run_palantir(palantir_of, early_cell, num_waypoints=1200, knn=30, max_iterations=25, use_early_cell_as_start=False, seed=0)",
+      "for key in (\"palantir_pseudotime\", \"palantir_entropy\"): adata.obs[key] = palantir_of.obs[key]",
+      "adata.obsm[\"palantir_fate_probabilities\"] = palantir_of.obsm[\"palantir_fate_probabilities\"].reindex(adata.obs_names); adata.uns[\"palantir_waypoints\"] = palantir_of.uns[\"palantir_waypoints\"]"
+     ]
+    },
+    {
+     "method": "palantir",
+     "code": [
+      "# palantir.utils.run_diffusion_maps and determine_multiscale_space first: it reads obsm[\"DM_EigenVectors_multiscaled\"]",
+      "root = int(np.flatnonzero(adata.obs.get(\"cellucid_original_position\", np.arange(adata.n_obs)) == 561)[0])  # cell 561",
+      "early_cell = adata.obs_names[root]",
+      "palantir_of = adata[np.isfinite(adata.obsm[\"DM_EigenVectors_multiscaled\"]).all(axis=1)].copy()",
+      "terminal_states = palantir.utils.find_terminal_states(palantir_of, [\"Alpha\",\"Beta\",\"Delta\",\"Epsilon\"], \"clusters\")",
+      "palantir.core.run_palantir(palantir_of, early_cell, terminal_states=terminal_states, num_waypoints=1200, knn=30, max_iterations=25, use_early_cell_as_start=False, seed=0)",
+      "for key in (\"palantir_pseudotime\", \"palantir_entropy\"): adata.obs[key] = palantir_of.obs[key]",
+      "adata.obsm[\"palantir_fate_probabilities\"] = palantir_of.obsm[\"palantir_fate_probabilities\"].reindex(adata.obs_names); adata.uns[\"palantir_waypoints\"] = palantir_of.uns[\"palantir_waypoints\"]"
+     ]
+    },
+    {
+     "method": "gene-trends",
+     "code": [
+      "# sc.pp.highly_variable_genes first: it reads var[\"highly_variable\"]",
+      "sc.pp.normalize_total(adata, target_sum=10000)",
+      "sc.pp.log1p(adata)",
+      "trends_of = adata[:, adata.var[\"highly_variable\"]][np.isfinite(adata.obs[\"palantir_pseudotime\"])].copy()",
+      "palantir.presults.select_branch_cells(trends_of)",
+      "palantir.presults.compute_gene_trends(trends_of, pseudo_time_key=\"palantir_pseudotime\")"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "Palantir's results of other keys",
+   "dataset": "pancreas",
+   "ran": {
+    "scanpy": "1.12.6",
+    "anndata": "0.13.4",
+    "umap-learn": "0.6.0",
+    "igraph": "1.0.0",
+    "palantir": "1.4.6"
+   },
+   "steps": [
+    {
+     "method": "palantir-diffmap",
+     "code": [
+      "palantir.utils.run_diffusion_maps(adata, n_components=10, knn=30, pca_key=\"X_pca\", seed=0)",
+      "palantir.utils.determine_multiscale_space(adata)"
+     ]
+    },
+    {
+     "method": "palantir",
+     "code": [
+      "# palantir.utils.run_diffusion_maps and determine_multiscale_space first: it reads obsm[\"DM_EigenVectors_multiscaled_2\"]",
+      "root = int(np.flatnonzero(adata.obs.get(\"cellucid_original_position\", np.arange(adata.n_obs)) == 561)[0])  # cell 561",
+      "early_cell = adata.obs_names[root]",
+      "palantir_of = adata[np.isfinite(adata.obsm[\"DM_EigenVectors_multiscaled_2\"]).all(axis=1)].copy()",
+      "terminal_states = palantir.utils.find_terminal_states(palantir_of, [\"Alpha\",\"Beta\",\"Delta\",\"Epsilon\"], \"clusters\", eigvec_key=\"DM_EigenVectors_multiscaled_2\")",
+      "palantir.core.run_palantir(palantir_of, early_cell, terminal_states=terminal_states, num_waypoints=1200, knn=30, max_iterations=25, use_early_cell_as_start=False, eigvec_key=\"DM_EigenVectors_multiscaled_2\", seed=0)",
+      "for key in (\"palantir_pseudotime\", \"palantir_entropy\"): adata.obs[key] = palantir_of.obs[key]",
+      "adata.obsm[\"palantir_fate_probabilities\"] = palantir_of.obsm[\"palantir_fate_probabilities\"].reindex(adata.obs_names); adata.uns[\"palantir_waypoints\"] = palantir_of.uns[\"palantir_waypoints\"]"
+     ]
+    },
+    {
+     "method": "gene-trends",
+     "code": [
+      "trends_of = adata[np.isfinite(adata.obs[\"palantir_pseudotime_2\"])].copy()",
+      "palantir.presults.select_branch_cells(trends_of, pseudo_time_key=\"palantir_pseudotime_2\", fate_prob_key=\"palantir_fate_probabilities_2\")",
+      "palantir.presults.compute_gene_trends(trends_of, pseudo_time_key=\"palantir_pseudotime_2\")"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "gene trends along one lineage",
+   "dataset": "pancreas",
+   "ran": {
+    "scanpy": "1.12.6",
+    "anndata": "0.13.4",
+    "umap-learn": "0.6.0",
+    "igraph": "1.0.0",
+    "palantir": "1.4.6"
+   },
+   "steps": [
+    {
+     "method": "diffmap",
+     "code": [
+      "adata.uns.setdefault(\"neighbors\", {\"connectivities_key\": \"connectivities\", \"distances_key\": \"distances\", \"params\": {\"method\": \"umap\", \"n_neighbors\": int(adata.obsp[\"connectivities\"].nnz / adata.n_obs)}})",
+      "sc.tl.diffmap(adata, n_comps=15, random_state=0)"
+     ]
+    },
+    {
+     "method": "dpt",
+     "code": [
+      "# sc.tl.diffmap first: it reads obsm[\"X_diffmap\"]",
+      "adata.uns.setdefault(\"neighbors\", {\"connectivities_key\": \"connectivities\", \"distances_key\": \"distances\", \"params\": {\"method\": \"umap\", \"n_neighbors\": int(adata.obsp[\"connectivities\"].nnz / adata.n_obs)}})",
+      "cells = np.flatnonzero(adata.obs[\"clusters\"] == \"Ductal\"); dc = adata.obsm[\"X_diffmap\"][:, 1]",
+      "root = int(cells[np.nanargmin(dc[cells])] if np.nanmean(dc[cells]) <= np.nanmean(np.delete(dc, cells)) else cells[np.nanargmax(dc[cells])])",
+      "adata.uns[\"iroot\"] = root",
+      "sc.tl.dpt(adata, n_dcs=10)"
+     ]
+    },
+    {
+     "method": "gene-trends",
+     "code": [
+      "# sc.pp.highly_variable_genes first: it reads var[\"highly_variable\"]",
+      "sc.pp.normalize_total(adata, target_sum=10000)",
+      "sc.pp.log1p(adata)",
+      "trends_of = adata[:, adata.var[\"highly_variable\"]][np.isfinite(adata.obs[\"dpt_pseudotime\"])].copy()",
+      "trends_of.obsm[\"branch_masks\"] = pd.DataFrame({\"all\": True}, index=trends_of.obs_names)",
+      "palantir.presults.compute_gene_trends(trends_of, pseudo_time_key=\"dpt_pseudotime\")"
+     ]
+    },
+    {
+     "method": "gene-trends",
+     "code": [
+      "# sc.pp.highly_variable_genes first: it reads var[\"highly_variable\"]",
+      "subset = adata[adata.obs[\"clusters\"].isin([\"Ductal\",\"Ngn3 low EP\",\"Ngn3 high EP\",\"Pre-endocrine\"])].copy()",
+      "sc.pp.normalize_total(subset, target_sum=10000, layer=\"counts\")",
+      "sc.pp.log1p(subset, layer=\"counts\")",
+      "subset.obs[\"X_diffmap[1]\"] = np.asarray(subset.obsm[\"X_diffmap\"])[:, 1]",
+      "trends_of = subset[:, subset.var[\"highly_variable\"]][np.isfinite(subset.obs[\"X_diffmap[1]\"])].copy()",
+      "trends_of.obsm[\"branch_masks\"] = pd.DataFrame({\"all\": True}, index=trends_of.obs_names)",
+      "palantir.presults.compute_gene_trends(trends_of, pseudo_time_key=\"X_diffmap[1]\", expression_key=\"counts\")"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "Palantir of some of the cells",
+   "dataset": "pancreas",
+   "ran": {
+    "scanpy": "1.12.6",
+    "anndata": "0.13.4",
+    "umap-learn": "0.6.0",
+    "igraph": "1.0.0",
+    "palantir": "1.4.6"
+   },
+   "steps": [
+    {
+     "method": "palantir-diffmap",
+     "code": [
+      "subset = adata[adata.obs[\"clusters\"].isin([\"Ductal\",\"Ngn3 low EP\",\"Ngn3 high EP\",\"Pre-endocrine\"])].copy()",
+      "palantir.utils.run_diffusion_maps(subset, n_components=10, knn=30, pca_key=\"X_pca\", seed=0)",
+      "palantir.utils.determine_multiscale_space(subset, n_eigs=5)"
+     ]
+    },
+    {
+     "method": "palantir-diffmap",
+     "code": [
+      "palantir.utils.run_diffusion_maps(adata, n_components=10, knn=30, pca_key=\"X_pca\", seed=0)",
+      "palantir.utils.determine_multiscale_space(adata)"
+     ]
+    },
+    {
+     "method": "palantir",
+     "code": [
+      "# palantir.utils.run_diffusion_maps and determine_multiscale_space first: it reads obsm[\"DM_EigenVectors_multiscaled\"]",
+      "subset = adata[adata.obs[\"clusters\"].isin([\"Ductal\",\"Ngn3 low EP\",\"Ngn3 high EP\",\"Pre-endocrine\"])].copy()",
+      "root = int(np.flatnonzero(adata.obs.get(\"cellucid_original_position\", np.arange(adata.n_obs)) == 561)[0])  # cell 561",
+      "root = subset.obs_names.get_loc(adata.obs_names[root])",
+      "early_cell = subset.obs_names[root]",
+      "palantir_of = subset[np.isfinite(subset.obsm[\"DM_EigenVectors_multiscaled\"]).all(axis=1)].copy()",
+      "palantir.core.run_palantir(palantir_of, early_cell, num_waypoints=1200, knn=30, max_iterations=25, use_early_cell_as_start=False, seed=0)",
+      "for key in (\"palantir_pseudotime\", \"palantir_entropy\"): subset.obs[key] = palantir_of.obs[key]",
+      "subset.obsm[\"palantir_fate_probabilities\"] = palantir_of.obsm[\"palantir_fate_probabilities\"].reindex(subset.obs_names); subset.uns[\"palantir_waypoints\"] = palantir_of.uns[\"palantir_waypoints\"]"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "QC of counts",
+   "dataset": "pbmc",
+   "ran": {
+    "scanpy": "1.11.5",
+    "anndata": "0.12.19",
+    "umap-learn": "0.5.12"
+   },
+   "steps": [
+    {
+     "method": "qc-metrics",
+     "code": [
+      "adata.var[\"mt\"] = adata.var_names.str.contains(r\"^(MT|mt|Mt)-\")",
+      "adata.var[\"ribo\"] = adata.var_names.str.contains(r\"^(RP[SL]\\d|Rp[sl]\\d)\")",
+      "adata.var[\"hb\"] = adata.var_names.str.contains(r\"^(HB(A1|A2|B|D|E1|G1|G2|M|Q1|Z)|Hb(a|b)-?\\w*)$\")",
+      "sc.pp.calculate_qc_metrics(adata, qc_vars=[\"mt\",\"ribo\",\"hb\"], percent_top=[20], log1p=True, inplace=True)"
+     ]
+    },
+    {
+     "method": "qc-flags",
+     "code": [
+      "# sc.pp.calculate_qc_metrics first: it reads obs[\"log1p_total_counts\"]",
+      "def is_outlier(x, nmads, below=True):",
+      "    middle = x.median()",
+      "    spread = (x - middle).abs().median()",
+      "    return (spread > 0) & ((x > middle + nmads * spread) | (below & (x < middle - nmads * spread)))",
+      "adata.obs[\"outlier\"] = is_outlier(adata.obs[\"log1p_total_counts\"], 5) | is_outlier(adata.obs[\"log1p_n_genes_by_counts\"], 5) | is_outlier(adata.obs[\"pct_counts_in_top_20_genes\"], 5)",
+      "fraction = (adata.obs[\"total_counts_mt\"] + 1) / (adata.obs[\"total_counts\"] + 2)",
+      "adata.obs[\"mt_outlier\"] = is_outlier(np.log(fraction) - np.log1p(-fraction), 3, below=False) & (adata.obs[\"pct_counts_mt\"] > 8)"
+     ]
+    },
+    {
+     "method": "qc-flags",
+     "code": [
+      "# sc.pp.calculate_qc_metrics first: it reads obs[\"log1p_total_counts\"]",
+      "# per \"sample\", each group on its own",
+      "def is_outlier(x, nmads, below=True):",
+      "    middle = x.groupby(adata.obs[\"sample\"], observed=True).transform(\"median\")",
+      "    spread = (x - middle).abs().groupby(adata.obs[\"sample\"], observed=True).transform(\"median\")",
+      "    return (spread > 0) & ((x > middle + nmads * spread) | (below & (x < middle - nmads * spread)))",
+      "adata.obs[\"outlier\"] = is_outlier(adata.obs[\"log1p_total_counts\"], 5) | is_outlier(adata.obs[\"log1p_n_genes_by_counts\"], 5) | is_outlier(adata.obs[\"pct_counts_in_top_20_genes\"], 5)",
+      "fraction = (adata.obs[\"total_counts_mt\"] + 1) / (adata.obs[\"total_counts\"] + 2)",
+      "adata.obs[\"mt_outlier\"] = is_outlier(np.log(fraction) - np.log1p(-fraction), 3, below=False) & (adata.obs[\"pct_counts_mt\"] > 8)"
+     ]
+    },
+    {
+     "method": "qc-flags",
+     "code": [
+      "# sc.pp.calculate_qc_metrics first: it reads obs[\"log1p_total_counts\"]",
+      "subset = adata[adata.obs[\"sample\"].isin([\"a\"])].copy()",
+      "def is_outlier(x, nmads, below=True):",
+      "    middle = x.median()",
+      "    spread = (x - middle).abs().median()",
+      "    return (spread > 0) & ((x > middle + nmads * spread) | (below & (x < middle - nmads * spread)))",
+      "subset.obs[\"outlier\"] = is_outlier(subset.obs[\"log1p_total_counts\"], 5) | is_outlier(subset.obs[\"log1p_n_genes_by_counts\"], 5) | is_outlier(subset.obs[\"pct_counts_in_top_20_genes\"], 5)",
+      "fraction = (subset.obs[\"total_counts_mt\"] + 1) / (subset.obs[\"total_counts\"] + 2)",
+      "subset.obs[\"mt_outlier\"] = is_outlier(np.log(fraction) - np.log1p(-fraction), 3, below=False) & (subset.obs[\"pct_counts_mt\"] > 8)"
+     ]
+    },
+    {
+     "method": "qc-metrics",
+     "code": [
+      "sc.pp.calculate_qc_metrics(adata, qc_vars=[], percent_top=[], log1p=True, inplace=True, layer=\"counts\")"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "QC of raw counts, the gene names in a column",
+   "dataset": "pbmc",
+   "ran": {
+    "scanpy": "1.11.5",
+    "anndata": "0.12.19",
+    "umap-learn": "0.5.12"
+   },
+   "steps": [
+    {
+     "method": "qc-metrics",
+     "code": [
+      "raw = adata.raw.to_adata()",
+      "raw.var[\"mt\"] = raw.var[\"symbol\"].astype(str).str.contains(r\"^(MT|mt|Mt)-\")",
+      "raw.var[\"ribo\"] = raw.var[\"symbol\"].astype(str).str.contains(r\"^(RP[SL]\\d|Rp[sl]\\d)\")",
+      "raw.var[\"hb\"] = raw.var[\"symbol\"].astype(str).str.contains(r\"^(HB(A1|A2|B|D|E1|G1|G2|M|Q1|Z)|Hb(a|b)-?\\w*)$\")",
+      "sc.pp.calculate_qc_metrics(raw, qc_vars=[\"mt\",\"ribo\",\"hb\"], percent_top=[20], log1p=True, inplace=True)"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "a selection by seurat, PCA and what follows it",
+   "dataset": "pbmc",
+   "ran": {
+    "scanpy": "1.11.5",
+    "anndata": "0.12.19",
+    "umap-learn": "0.5.12"
+   },
+   "steps": [
+    {
+     "method": "highly-variable-genes",
+     "code": [
+      "sc.pp.normalize_total(adata, target_sum=10000)",
+      "sc.pp.log1p(adata)",
+      "sc.pp.highly_variable_genes(adata, flavor=\"seurat\", n_top_genes=2000, n_bins=20)"
+     ]
+    },
+    {
+     "method": "pca",
+     "code": [
+      "# sc.pp.highly_variable_genes first: it reads var[\"highly_variable\"]",
+      "sc.pp.pca(adata, n_comps=50, mask_var=\"highly_variable\", random_state=0)"
+     ]
+    },
+    {
+     "method": "neighbors",
+     "code": [
+      "sc.pp.neighbors(adata, n_neighbors=15, use_rep=\"X_pca\", random_state=0)"
+     ]
+    },
+    {
+     "method": "umap",
+     "code": [
+      "sc.tl.umap(adata, min_dist=0.5, spread=1, n_components=2, maxiter=300, alpha=1, gamma=1, negative_sample_rate=5, random_state=0)"
+     ]
+    },
+    {
+     "method": "diffmap",
+     "code": [
+      "sc.tl.diffmap(adata, n_comps=15, random_state=0)"
+     ]
+    },
+    {
+     "method": "dpt",
+     "code": [
+      "# sc.tl.diffmap first: it reads obsm[\"X_diffmap\"]",
+      "cells = np.flatnonzero(adata.obs[\"sample\"] == \"a\"); dc = adata.obsm[\"X_diffmap\"][:, 1]",
+      "root = int(cells[np.nanargmin(dc[cells])] if np.nanmean(dc[cells]) <= np.nanmean(np.delete(dc, cells)) else cells[np.nanargmax(dc[cells])])",
+      "adata.uns[\"iroot\"] = root",
+      "sc.tl.dpt(adata, n_dcs=10)"
+     ]
+    },
+    {
+     "method": "dpt",
+     "code": [
+      "# sc.tl.diffmap first: it reads obsm[\"X_diffmap\"]",
+      "root = int(np.flatnonzero(adata.obs.get(\"cellucid_original_position\", np.arange(adata.n_obs)) == 12)[0])  # cell 12",
+      "adata.uns[\"iroot\"] = root",
+      "sc.tl.dpt(adata, n_dcs=10)"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "clusters and groups of the neighbors of counts",
+   "dataset": "pbmc",
+   "ran": {
+    "scanpy": "1.12.6",
+    "anndata": "0.13.4",
+    "umap-learn": "0.6.0",
+    "igraph": "1.0.0",
+    "palantir": "1.4.6"
+   },
+   "steps": [
+    {
+     "method": "highly-variable-genes",
+     "code": [
+      "sc.pp.normalize_total(adata, target_sum=10000)",
+      "sc.pp.log1p(adata)",
+      "sc.pp.highly_variable_genes(adata, flavor=\"seurat\", n_top_genes=2000, n_bins=20)"
+     ]
+    },
+    {
+     "method": "pca",
+     "code": [
+      "# sc.pp.highly_variable_genes first: it reads var[\"highly_variable\"]",
+      "sc.pp.pca(adata, n_comps=50, mask_var=\"highly_variable\", random_state=0)"
+     ]
+    },
+    {
+     "method": "neighbors",
+     "code": [
+      "sc.pp.neighbors(adata, n_neighbors=15, use_rep=\"X_pca\", random_state=0)"
+     ]
+    },
+    {
+     "method": "leiden",
+     "code": [
+      "sc.tl.leiden(adata, resolution=1, n_iterations=2, flavor=\"igraph\", directed=False, random_state=0, obsp=\"connectivities\", key_added=\"leiden\")"
+     ]
+    },
+    {
+     "method": "paga",
+     "code": [
+      "sc.tl.paga(adata, groups=\"leiden\")",
+      "sc.pl.paga(adata, threshold=0.01, layout=\"fr\", random_state=0, show=False)"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "a selection by cell_ranger with batches, and PCA of scaled values",
+   "dataset": "pbmc",
+   "ran": {
+    "scanpy": "1.11.5",
+    "anndata": "0.12.19",
+    "umap-learn": "0.5.12"
+   },
+   "steps": [
+    {
+     "method": "highly-variable-genes",
+     "code": [
+      "sc.pp.normalize_total(adata, target_sum=10000)",
+      "sc.pp.log1p(adata)",
+      "sc.pp.highly_variable_genes(adata, flavor=\"cell_ranger\", n_top_genes=2000, batch_key=\"sample\")"
+     ]
+    },
+    {
+     "method": "pca",
+     "code": [
+      "# sc.pp.highly_variable_genes first: it reads var[\"highly_variable\"]",
+      "sc.pp.scale(adata)",
+      "sc.pp.pca(adata, n_comps=20, mask_var=\"highly_variable\", random_state=0)"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "a selection by seurat's cut-offs",
+   "dataset": "pbmc",
+   "ran": {
+    "scanpy": "1.11.5",
+    "anndata": "0.12.19",
+    "umap-learn": "0.5.12"
+   },
+   "steps": [
+    {
+     "method": "highly-variable-genes",
+     "code": [
+      "sc.pp.normalize_total(adata, target_sum=10000)",
+      "sc.pp.log1p(adata)",
+      "sc.pp.highly_variable_genes(adata, flavor=\"seurat\", n_bins=20, min_mean=0.0125, max_mean=3, min_disp=0.5)"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "a selection by Pearson residuals of a layer, and its PCA",
+   "dataset": "pbmc",
+   "ran": {
+    "scanpy": "1.11.5",
+    "anndata": "0.12.19",
+    "umap-learn": "0.5.12"
+   },
+   "steps": [
+    {
+     "method": "highly-variable-genes",
+     "code": [
+      "sc.experimental.pp.highly_variable_genes(adata, flavor=\"pearson_residuals\", n_top_genes=2000, theta=100, layer=\"counts\")"
+     ]
+    },
+    {
+     "method": "pca",
+     "code": [
+      "# sc.pp.highly_variable_genes first: it reads var[\"highly_variable\"]",
+      "sc.pp.pca(adata, n_comps=10, mask_var=\"highly_variable\", zero_center=False, layer=\"counts\", random_state=0)"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "a selection by seurat_v3, and PCA of every gene",
+   "dataset": "pbmc",
+   "ran": {
+    "scanpy": "1.11.5",
+    "anndata": "0.12.19",
+    "umap-learn": "0.6.0",
+    "scikit-misc": "0.5.2"
+   },
+   "steps": [
+    {
+     "method": "highly-variable-genes",
+     "code": [
+      "sc.pp.highly_variable_genes(adata, flavor=\"seurat_v3\", n_top_genes=2000, span=0.3)"
+     ]
+    },
+    {
+     "method": "pca",
+     "code": [
+      "sc.pp.normalize_total(adata, target_sum=10000)",
+      "sc.pp.log1p(adata)",
+      "sc.pp.pca(adata, n_comps=10, mask_var=None, zero_center=False, random_state=0, key_added=\"X_mine\")"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "a selection and PCA of raw counts of some of the cells",
+   "dataset": "pbmc",
+   "ran": {
+    "scanpy": "1.11.5",
+    "anndata": "0.12.19",
+    "umap-learn": "0.5.12"
+   },
+   "steps": [
+    {
+     "method": "highly-variable-genes",
+     "code": [
+      "raw = adata.raw.to_adata()",
+      "subset = raw[raw.obs[\"sample\"].isin([\"a\"])].copy()",
+      "sc.pp.normalize_total(subset, target_sum=10000)",
+      "sc.pp.log1p(subset)",
+      "sc.pp.highly_variable_genes(subset, flavor=\"seurat\", n_top_genes=2000, n_bins=20)"
+     ]
+    },
+    {
+     "method": "pca",
+     "code": [
+      "raw = adata.raw.to_adata()",
+      "subset = raw[raw.obs[\"sample\"].isin([\"a\"])].copy()",
+      "sc.pp.normalize_total(subset, target_sum=10000)",
+      "sc.pp.log1p(subset)",
+      "sc.pp.pca(subset, n_comps=5, mask_var=None, random_state=0)"
+     ]
+    }
+   ]
+  }
+ ]
+}

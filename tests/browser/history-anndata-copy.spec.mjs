@@ -19,10 +19,14 @@
  * And a cancel while the copy's bytes are being written (its job's Cancel):
  * the file's writable is aborted, never closed, and nothing is said to be
  * saved. A MuData dataset is saved as a Cellucid-ready MuData, the
- * highlight on its global obs. What Compute made (clusters and an embedding
+ * highlight on its global obs and PAGA by a modality's own clusters in
+ * that modality's `uns`, as scanpy run on the modality writes it. What Compute made (clusters and an embedding
  * computed here by the real actions) is in the copy under its keys, value
  * for value, with the record of each result, and nothing is computed for
- * the copy.
+ * the copy. Of a file whose text is pandas' own strings (as anndata writes
+ * every index with pandas 3), the trajectory's results are written as of
+ * its twin whose text is plain: the same values, indexed by the object's
+ * own names.
  */
 import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -36,7 +40,8 @@ import { takeSteps, waitForHistory } from './helpers/state-history.mjs';
 import { chooseFiles } from './helpers/file-input.mjs';
 import { removeUnpacked, unpackedCorpus } from './helpers/formats-corpus.mjs';
 import { waitForPageAtRest, whenActionsDone } from './helpers/dataset-ready.mjs';
-import { installComputed } from './helpers/computed.mjs';
+import { act, installComputed } from './helpers/computed.mjs';
+import { TRAJECTORY_FIXTURE, TRAJECTORY_NULLABLE_TEXT_FIXTURE, TRAJECTORY_RUNS } from './helpers/compute-first-class.mjs';
 import { copyElements, saveAnnDataCopy } from './helpers/anndata-copy-file.mjs';
 import { SKIP as PYTHON_SKIP, python } from '../helpers/anndata-copy-python.mjs';
 
@@ -243,7 +248,7 @@ print(json.dumps({
   expect(errors).toEqual([]);
 });
 
-test('a MuData dataset is saved as a Cellucid-ready MuData, the highlight on its global obs', async ({ page, browserName }) => {
+test('a MuData dataset is saved as a Cellucid-ready MuData, the highlight on its global obs, PAGA by a modality\'s clusters in the modality', async ({ page, browserName }) => {
   const errors = observeProductErrors(page);
   const made = [];
   try {
@@ -258,7 +263,8 @@ test('a MuData dataset is saved as a Cellucid-ready MuData, the highlight on its
     await page.locator('#state-section').evaluate(section => { section.open = true; });
     const nObs = await page.evaluate(() => window._cellucidState.cellIdentity.nOriginal);
     const picked = [0, 3, 5];
-    await takeSteps(page, [['highlight.cells', { cells: picked, label: 'Picked', page: 'QC' }]]);
+    await takeSteps(page, [['highlight.cells', { cells: picked, label: 'Picked', page: 'QC' }],
+      ['compute.neighbors', { use_rep: 'rna:X_umap', n_neighbors: 10 }], ['compute.paga', { groups: 'rna:leiden', graph: 'connectivities' }]]);
     const dialog = browserName === 'chromium';
     if (dialog) await stubSaveDialog(page, { real: true });
     const downloaded = dialog ? null : page.waitForEvent('download');
@@ -285,13 +291,16 @@ test('a MuData dataset is saved as a Cellucid-ready MuData, the highlight on its
       await root.load();
       const stored = await import('/assets/js/data/anndata/write/copy-target.js');
       const target = await stored.readCopyTarget(root, ['cellucid_highlight__QC__Picked']);
+      const groups = await root.get('mod').get('rna').get('uns').get('paga').get('groups').read();
       return {
         mudata: root.modalities?.length > 0,
         highlight: Array.from(target.columns.cellucid_highlight__QC__Picked.values),
         applied: JSON.parse(target.cellucid.history_applied).map(record => record.package),
+        paga: { rna: target.elements.uns.rna.filter(key => key === 'paga' || key.endsWith('_sizes')).sort(), root: target.elements.uns[''].includes('paga'), groups: String(groups) },
       };
     }, base64);
     expect(copy.mudata).toBe(true);
+    expect(copy.paga).toEqual({ rna: ['leiden_sizes', 'paga'], root: false, groups: 'leiden' });
     expect(copy.highlight).toEqual(Array.from({ length: nObs }, (_, cell) => (picked.includes(cell) ? 1 : 0)));
     expect(copy.applied).toEqual(['web']);
     expect(errors).toEqual([]);
@@ -375,4 +384,90 @@ test('what Compute made is in the copy under its keys, with the record of each r
   expect(umapRecord?.encoding).toBe('dict');
   expect(copy.finished).toBe(0);
   expect(errors).toEqual([]);
+});
+
+/**
+ * Open a trajectory file a person picks, run the trajectory's computations
+ * on it, save the copy and read what each wrote: the values, and the names
+ * its frames are indexed by and its waypoints are.
+ */
+async function trajectoryCopy(page, browserName, file) {
+  await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
+  await dismissWelcome(page);
+  await openCollapsedPanels(page);
+  await chooseFiles(page.locator('#user-data-file-input'), path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', file));
+  await waitForHistory(page, { dataset: file.replace(/\.h5ad$/, '') });
+  await whenActionsDone(page);
+  await waitForPageAtRest(page);
+  const keys = [];
+  for (const run of TRAJECTORY_RUNS) {
+    // The trends follow the pseudotime the file stores (one lineage) over X, which both files hold (one holds raw too).
+    const outcome = await act(page, run.type, run.type === 'compute.gene-trends' ? { ...run.params, pseudotime: 'dpt_pseudotime', matrix: 'X' } : run.params);
+    expect(outcome.refused, `${run.type} runs on ${file}`).toBeUndefined();
+    keys.push(...outcome.arrays.map(({ slot, key }) => ({ slot, key })));
+  }
+  await whenActionsDone(page);
+  const bytes = await saveAnnDataCopy(page, browserName);
+  const elements = await page.evaluate(async ({ base64, keys }) => {
+    const { openDatasetStore } = await import('/assets/js/data/anndata/open.js');
+    const stored = Uint8Array.from(atob(base64), character => character.charCodeAt(0));
+    const { root } = await openDatasetStore({ source: { file: new File([stored], 'copy.zarr.zip') } }, { decodedChunkCacheBytes: 64 * 1024 * 1024 });
+    await root.load();
+    const textOf = async node => Array.from(await (node.kind === 'group' ? node.get('values') : node).read());
+    const valuesOf = async node => {
+      const read = await node.read();
+      return ArrayBuffer.isView(read) || Array.isArray(read) ? Array.from(read, value => (typeof value === 'bigint' || Number.isNaN(value) ? String(value) : value)) : String(read);
+    };
+    /** Every array below a node, by its path; a data frame's index as its names, however its text is stored. */
+    const below = async (node, at = '') => {
+      if (node.kind === 'array') return [[at, await valuesOf(node)]];
+      if (node.attrs['encoding-type'] === 'nullable-string-array') return [[at, await textOf(node)]];
+      return (await Promise.all(node.keys().map(key => below(node.get(key), `${at}/${key}`)))).flat();
+    };
+    const out = { obs: await textOf(root.get('obs/_index')), var: await textOf(root.get('var/_index')), elements: {}, encodings: {} };
+    for (const { slot, key } of keys) {
+      const node = root.get(`${slot.replace('.', '/')}/${key}`);
+      out.elements[`${slot}/${key}`] = await below(node);
+      const index = node.kind === 'group' ? node.get('_index') : null;
+      if (index !== null) out.encodings[`${slot}/${key}`] = index.attrs['encoding-type'];
+    }
+    return out;
+  }, { base64: bytes.toString('base64'), keys });
+  return { bytes, ...elements };
+}
+
+test('the trajectory of a file whose text is pandas\' own strings is computed and copied as of its twin of plain text', async ({ page, browserName }, testInfo) => {
+  test.setTimeout(360_000);
+  const errors = observeProductErrors(page);
+  const plain = await trajectoryCopy(page, browserName, TRAJECTORY_FIXTURE);
+  const nullable = await trajectoryCopy(page, browserName, TRAJECTORY_NULLABLE_TEXT_FIXTURE);
+  expect(nullable.obs).toEqual(plain.obs);
+  expect(nullable.var).toEqual(plain.var);
+  expect(Object.keys(nullable.elements)).toEqual(Object.keys(plain.elements));
+  for (const key of Object.keys(plain.elements)) expect(nullable.elements[key], key).toEqual(plain.elements[key]);
+  // A data frame of the cells or of the genes is indexed as the object's own axis is.
+  const frames = Object.keys(plain.encodings);
+  expect(frames.some(key => key.startsWith('obsm/')) && frames.some(key => key.startsWith('varm/'))).toBe(true);
+  for (const key of frames) expect([plain.encodings[key], nullable.encodings[key]], key).toEqual(['string-array', 'nullable-string-array']);
+  const indexOf = (copy, key) => Object.fromEntries(copy.elements[key])['/_index'];
+  for (const key of frames) expect(indexOf(nullable, key), key).toEqual(key.startsWith('obsm/') ? nullable.obs : nullable.var);
+  const [waypoints] = Object.keys(plain.elements).filter(key => key.includes('waypoints'));
+  expect(nullable.elements[waypoints][0][1].every(name => nullable.obs.includes(name))).toBe(true);
+  expect(errors).toEqual([]);
+
+  if (PYTHON_SKIP === false) {
+    const file = testInfo.outputPath('nullable.zarr.zip');
+    await writeFile(file, nullable.bytes);
+    const read = python(`
+import json, sys
+import anndata, zarr
+given = json.load(sys.stdin)
+adata = anndata.read_zarr(zarr.storage.ZipStore(given["file"], mode="r"))
+frames = [(slot, key) for slot in ("obsm", "varm") for key, value in getattr(adata, slot).items() if hasattr(value, "columns")]
+print(json.dumps({"n": adata.n_obs, "frames": [[f"{slot}/{key}", bool(getattr(adata, slot)[key].index.equals(adata.obs_names if slot == "obsm" else adata.var_names))] for slot, key in frames]}))
+`, { file });
+    expect(read.n).toBe(nullable.obs.length);
+    expect(read.frames.filter(([, same]) => !same)).toEqual([]);
+    expect(read.frames.map(([key]) => key)).toEqual(expect.arrayContaining(frames));
+  }
 });

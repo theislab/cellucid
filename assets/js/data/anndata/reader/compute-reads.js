@@ -2,9 +2,11 @@
  * What a computation reads of the open dataset: the cells it runs on (a
  * scope), a latent space's rows, an obs column's codes or values, a var
  * column's flags, the gene families of a gene axis, a neighbor graph in
- * rows, and an `uns` record; and what a plan sizes a run by before any of
- * them (the genes a var column marks, the cells a modality measured, the
- * keys a group stores). Each array goes to the computation over a port it
+ * rows, and an `uns` record; what a plan sizes a run by before any of them
+ * (the genes a var column marks, the cells a modality measured, the keys a
+ * group stores); and what the file stores of a trajectory that a
+ * computation or the page reads first (a graph of groups, a root, whether
+ * a stored element is a result's). Each array goes to the computation over a port it
  * crosses in pieces (an `ArrayHandoff`, `numerics/engine/handoff.js`), so
  * neither the page nor this reader ever holds one whole.
  *
@@ -41,7 +43,15 @@
  *   an `obsp` graph among the scope's cells, in rows (`indptr`, `indices`,
  *   `data`), through the one check of a graph (`connectivity-edges.js`),
  *   read line by line (`graph-lines.js`) as the drawn edges are;
- * - `readUns(reader, path, options)`: an `uns` record with its arrays.
+ * - `readUns(reader, path, options)`: an `uns` record with its arrays;
+ * - `listAbstractions(reader)`, `readPaga(reader, key, options)`: the
+ *   graphs of groups `uns` holds (PAGA, told by their shape), listed from
+ *   their metadata, and one read whole as edges (`../paga-record.js`);
+ * - `storedRoot(reader, options)`: the root a file stores for a
+ *   pseudotime (scanpy's `uns['iroot']`), as a cell;
+ * - `storedElementFits(reader, ref, structure)`: whether an element the
+ *   file stores is the shape a result's role is, so a computation reads it
+ *   before making its own.
  *
  * Functions of the reader, not a method group: `reader` is the
  * `AnnDataReader` of the open dataset. The reader worker calls each from
@@ -60,7 +70,7 @@
  */
 
 import { createCellIdentity } from '../../cell-identity.js';
-import { symmetricCsrBytes, symmetricCsrFromLines } from '../../connectivity-edges.js';
+import { directedCsrBytes, directedCsrFromLines, symmetricCsrBytes, symmetricCsrFromLines } from '../../connectivity-edges.js';
 import { requireObspKey } from '../../data-mapping-candidates.js';
 import { openTarget } from '../../kept/handoff.js';
 import { setWorkingSet } from '../../memory-budget.js';
@@ -71,10 +81,11 @@ import { SharedWork, awaitWithSignal, throwIfAborted } from '../../../utils/abor
 import { setOwnDataProperty } from '../../../utils/exact-record.js';
 import { formatCountOf } from '../../../utils/format-units.js';
 import { decodeAnnDataBoolean } from '../../anndata-value-kinds.js';
-import { nullableContract, readBooleanColumn, readCategories, resolveCategoricalColumn, validateCodes } from '../dataframe.js';
-import { elementGroupPath, slotOf } from '../element-slots.js';
+import { categoryCount, nullableContract, readBooleanColumn, readCategories, readText, resolveCategoricalColumn, validateCodes } from '../dataframe.js';
+import { elementGroupPath, elementPath, slotOf } from '../element-slots.js';
+import { ABSTRACTION_MEMBERS, abstractionProblem, isAbstraction, pagaAligned, pagaRecord } from '../paga-record.js';
 import { varAxisRoute } from '../var-axes.js';
-import { AnnDataFormatError, child, elementBytes, encodingType, validateDataFrame, validateOneDimensional, valueKind } from '../elements.js';
+import { AnnDataFormatError, attributeValue, child, elementBytes, encodingType, textArrayOf, validateDataFrame, validateOneDimensional, valueKind } from '../elements.js';
 import { decodedValueBytes, fillHeldBytes } from './fill-held.js';
 import { graphLinesOn, storedGraph } from '../graph-lines.js';
 import { sparseContract } from '../sparse.js';
@@ -82,6 +93,7 @@ import { asNumbers, readIntegers, readNumbers, readRowsInStoreOrder, slabRowCoun
 import { CellRows, gatheredArray } from '../views/cell-subset.js';
 import { RESULT_GATHER } from '../views/mounted.js';
 import { cellMapOf } from '../views/modalities.js';
+import { frameIndex, rowWindowArray } from '../views/view-nodes.js';
 
 /**
  * @typedef {import('../reader.js').AnnDataReader} AnnDataReader
@@ -969,16 +981,17 @@ const GRAPH_PIECE_ELEMENTS = pieceLength(Int32Array, 1);
  * `float32`, whether the file stores float32 weights; `checkBytes`, what
  * this reader holds at its peak while a fill runs: the scope's rows, what
  * it holds of the graph's lines (`scopedGraph`) and the check beside them
- * (`connectivity-edges.js` `symmetricCsrBytes`), what a price adds for it
- * (`app/compute/price.js`). Reads the graph's row pointers, none of its
- * entries (a dense graph, small by nature, is read).
+ * (`connectivity-edges.js` `symmetricCsrBytes`, or `directedCsrBytes` for a
+ * graph read `directed`), what a price adds for it (`app/compute/price.js`).
+ * Reads the graph's row pointers, none of its entries (a dense graph, small
+ * by nature, is read).
  *
  * @param {AnnDataReader} reader
  * @param {string} key
- * @param {{scope?: string|null, signal?: AbortSignal|null}} [options]
+ * @param {{scope?: string|null, signal?: AbortSignal|null, directed?: boolean}} [options]
  * @returns {Promise<{n: number, nnzBound: number, exact: boolean, float32: boolean, checkBytes: number}>}
  */
-export function graphShape(reader, key, { scope = null, signal = null } = {}) {
+export function graphShape(reader, key, { scope = null, signal = null, directed = false } = {}) {
   reader._ensureOpen();
   return reader._track('graph', `the size of obsp['${key}']`, async readOptions => {
     const part = `compute read ${++calls}`;
@@ -997,14 +1010,18 @@ export function graphShape(reader, key, { scope = null, signal = null } = {}) {
         exact: everyCell,
         float32: lines.float32,
         // The fill's peak: the scope's rows, what it holds of the graph's lines (`scopedGraph`) and the check beside them.
-        checkBytes: rowsBytes() + heldBytes(lines) + symmetricCsrBytes({
-          nCells: relabel === null ? n : relabel.positions.length,
-          nnz: lines.nnz,
-          float32: lines.float32,
-          relabelCells: relabel?.nCells ?? null,
-          pieceElements: GRAPH_PIECE_ELEMENTS,
-          diagonal: true,
-        }),
+        checkBytes: rowsBytes() + heldBytes(lines) + (directed
+          ? directedCsrBytes({
+            nCells: n, lines: relabel === null ? n : relabel.positions.length, nnz: lines.nnz, byColumns: lines.format === 'csc', relabelled: relabel !== null, pieceElements: GRAPH_PIECE_ELEMENTS,
+          })
+          : symmetricCsrBytes({
+            nCells: relabel === null ? n : relabel.positions.length,
+            nnz: lines.nnz,
+            float32: lines.float32,
+            relabelCells: relabel?.nCells ?? null,
+            pieceElements: GRAPH_PIECE_ELEMENTS,
+            diagonal: true,
+          })),
       };
     } finally {
       release();
@@ -1032,10 +1049,15 @@ function requireGraphTarget(target, type, name, { length = null, least = 0 } = {
  * one more than the cells), `indices` (`i32`, ascending in a row) and
  * `data` (`f32`) hold both directions of every edge, no stored zero and no
  * row itself; `targets.diagonal` (`f32`, one a cell) takes each cell's
- * weight to itself apart. `indices` and `data` may hold more than the graph
+ * weight to itself apart. Without `targets.data`, the pattern alone, its
+ * weights checked and not handed over (a step that reads which cells are
+ * joined: a graph's connected parts, `graph-order`). `indices` and `data` may hold more than the graph
  * (`graphShape`'s bound): the entries are those before `indptr[n]`, and
  * `nnz` says how many. Written in ascending order a piece at a time on
- * either transport.
+ * either transport. `directed`: a directed graph (a neighbors result's
+ * distances), each entry checked but for symmetry and handed over as it
+ * is stored, a stored zero included, no row holding itself
+ * (`connectivity-edges.js` `directedCsrFromLines`); it takes no self-weights.
  *
  * Refused: a matrix that does not pass the check, a weight no float32
  * holds, more entries than the arrays given hold or than int32 row
@@ -1043,12 +1065,12 @@ function requireGraphTarget(target, type, name, { length = null, least = 0 } = {
  *
  * @param {AnnDataReader} reader
  * @param {string} key
- * @param {{scope?: string|null, targets: {indptr: ArrayHandoff, indices: ArrayHandoff, data: ArrayHandoff, diagonal?: ArrayHandoff|null},
- *   signal?: AbortSignal|null, owner?: string|null}} options
+ * @param {{scope?: string|null, targets: {indptr: ArrayHandoff, indices: ArrayHandoff, data?: ArrayHandoff|null, diagonal?: ArrayHandoff|null},
+ *   signal?: AbortSignal|null, owner?: string|null, directed?: boolean}} options
  * @returns {Promise<{nnz: number, diagonal: number, maxWeight: number}>} The entries written; how many
- *   cells store a weight to themselves; the largest weight written
+ *   cells store a weight to themselves (none of a directed graph's are read); the largest weight written
  */
-export function fillGraph(reader, key, { scope = null, targets, signal = null, owner = null }) {
+export function fillGraph(reader, key, { scope = null, targets, signal = null, owner = null, directed = false }) {
   reader._ensureOpen();
   const label = `obsp['${key}']`;
   const diagonal = targets?.diagonal ?? null;
@@ -1066,22 +1088,23 @@ export function fillGraph(reader, key, { scope = null, targets, signal = null, o
       const { n, linesOf, heldBytes } = graph;
       requireGraphTarget(targets?.indptr, 'i32', 'row pointers', { length: n + 1 });
       requireGraphTarget(targets.indices, 'i32', 'columns');
-      requireGraphTarget(targets.data, 'f32', 'weights', { length: targets.indices.length });
+      // A step that reads which cells are joined alone (a graph's connected parts) is handed no weights.
+      const weighted = targets.data !== undefined && targets.data !== null;
+      if (weighted) requireGraphTarget(targets.data, 'f32', 'weights', { length: targets.indices.length });
       if (diagonal !== null) requireGraphTarget(diagonal, 'f32', 'self-weights', { length: n });
-      const names = diagonal === null ? ['indptr', 'indices', 'data'] : ['indptr', 'indices', 'data', 'diagonal'];
+      if (directed && diagonal !== null) throw new TypeError(`${label} is read as a directed graph, whose self-weights are no cell's neighbors: a computation is handed none.`);
+      const names = ['indptr', 'indices', ...(weighted ? ['data'] : []), ...(diagonal === null ? [] : ['diagonal'])];
       const outs = Object.fromEntries(names.map(name => [name, openTarget(targets[name], signal)]));
       let filled;
       try {
         const write = Object.fromEntries(names.map(name => [name, (offset, values) => outs[name].write(offset, values)]));
         const lines = await linesOf();
         setWorkingSet(part, heldBytes(lines));
-        // What it checks and writes is counted apart, under the part it is given (`symmetricCsrBytes`).
-        filled = await symmetricCsrFromLines(lines, n, /** @type {any} */ (write), {
-          entriesMost: targets.indices.length,
-          pieceElements: GRAPH_PIECE_ELEMENTS,
-          pause,
-          part: `${part} graph`,
-        });
+        // What it checks and writes is counted apart, under the part it is given (`symmetricCsrBytes`, `directedCsrBytes`).
+        const options = { entriesMost: targets.indices.length, pieceElements: GRAPH_PIECE_ELEMENTS, pause, part: `${part} graph` };
+        filled = directed
+          ? { ...await directedCsrFromLines(/** @type {any} */ (lines), n, /** @type {any} */ (write), options), diagonal: 0 }
+          : await symmetricCsrFromLines(lines, n, /** @type {any} */ (write), options);
         await Promise.all(names.map(name => outs[name].end(name === 'indptr' ? n + 1 : name === 'diagonal' ? n : filled.nnz)));
       } catch (error) {
         for (const name of names) outs[name].close();
@@ -1136,6 +1159,11 @@ async function unsValue(node, format, label, readOptions) {
   if (isArrayNode(node)) return unsArray(node, label, readOptions);
   if (!isGroup(node)) return { $unread: 'unknown' };
   const declared = encodingType(node);
+  if (textArrayOf(node) !== null) {
+    const text = await readText(node, label, readOptions);
+    // A list of text has no missing item.
+    return text.includes(null) ? { $unread: declared } : text;
+  }
   if (declared === 'csr_matrix' || declared === 'csc_matrix') return { $sparse: await unsSparse(node, format, label, readOptions) };
   // A mapping: an AnnData `dict`, or a plain group as files before anndata 0.8 write one.
   if (declared !== '' && declared !== 'dict') return { $unread: declared };
@@ -1172,17 +1200,387 @@ export function readUns(reader, path, { modality = null, signal = null } = {}) {
   reader._ensureOpen();
   const keys = (Array.isArray(path) ? path : String(path).split('/')).map(String);
   if (keys.length === 0 || keys.some(key => key.length === 0)) throw new TypeError('An uns element is named by its keys, from uns down.');
+  const label = unsLabel(keys, modality);
+  return reader._track('field', label, readOptions => unsAt(reader, keys, modality, readOptions), signal);
+}
+
+/** An element of `uns` in words: `uns['paga']['groups']`, `rna: uns['iroot']` for a modality's. */
+const unsLabel = (keys, modality) => `${modality === null ? '' : `${modality}: `}uns${keys.map(key => `['${key}']`).join('')}`;
+
+/** Where a modality's `uns` is, or the dataset's. */
+function unsBelow(reader, modality) {
   if (modality !== null) reader._splitModality(`mod/${modality}`);
-  const below = modality === null ? 'uns' : `mod/${modality}/uns`;
-  const label = `${modality === null ? '' : `${modality}: `}uns${keys.map(key => `['${key}']`).join('')}`;
-  return reader._track('field', label, async readOptions => {
+  return modality === null ? 'uns' : `mod/${modality}/uns`;
+}
+
+/** The value of `uns` at `keys` (`readUns`), read under the caller's activity; null when there is none. */
+async function unsAt(reader, keys, modality, readOptions) {
+  const generation = reader._generation;
+  const below = unsBelow(reader, modality);
+  const label = unsLabel(keys, modality);
+  await reader._ready([`${below}/${keys.join('/')}`], readOptions);
+  let node = child(reader._fullRoot, below);
+  for (const key of keys) node = isGroup(node) ? child(node, key) : null;
+  if (node === null || node === undefined) return null;
+  const value = await unsValue(node, reader._format, label, readOptions);
+  reader._assertGeneration(generation, `reading ${label}`);
+  return value;
+}
+
+// ---------------------------------------------------------------------------
+// What a file stores of a trajectory: graphs of groups, a root, and whether a stored element is the shape a result's
+// role is (what a computation reads of the file before it makes its own).
+
+/** The computed element mounted under `uns[key]` (of a modality's own), or undefined for a stored one or none. */
+function mountedUns(reader, key, modality) {
+  for (const entry of reader._mounted.values()) {
+    if (entry.slot === 'uns' && entry.key === key && (entry.modality ?? null) === modality) return entry;
+  }
+  return undefined;
+}
+
+/** The cells a mounted element was computed on, as a read of a graph of groups names them: `'all'`, or the scope's digest and count. */
+function mountedCells(reader, entry) {
+  if (entry === undefined || entry.scope === '') return 'all';
+  return { digest: entry.scope, n: reader._scopes.get(entry.scope)?.cells?.length ?? null };
+}
+
+/**
+ * The categories of the column a graph of groups is by, as the dataset
+ * presents it now (a computed column too): their names (`names: true`) or
+ * how many (metadata alone); null when the dataset holds no categorical
+ * column of that name.
+ */
+async function groupingCategories(reader, groups, modality, { names }, readOptions) {
+  const where = modality === null ? 'obs' : `mod/${modality}/obs`;
+  await reader._ready([{ path: `${where}/${groups}`, depth: 1 }], readOptions);
+  const frame = child(reader._fullRoot, where);
+  if (!isGroup(frame) || !frame.has(groups)) return null;
+  try {
+    const categorical = resolveCategoricalColumn(frame, groups, reader._format);
+    if (categorical === null) return null;
+    if (!names) return categoryCount(categorical.categories, groups, reader._format);
+    return (await readCategories(categorical.categories, groups, reader._format, readOptions)).map(String);
+  } catch (error) {
+    // A column the file breaks a rule of groups nothing: it is said as the graph's problem, not thrown.
+    if (error instanceof AnnDataFormatError) return null;
+    throw error;
+  }
+}
+
+/**
+ * What a node of a record shows of a matrix member without its values (`paga-record.js` `AbstractionShape`).
+ *
+ * @returns {{format: 'csr'|'csc'|null, shape: number[]}|null}
+ */
+function memberShape(node) {
+  if (node === null || node === undefined) return null;
+  if (isArrayNode(node)) return { format: null, shape: [...node.shape] };
+  const declared = encodingType(node);
+  const format = declared === 'csr_matrix' ? 'csr' : declared === 'csc_matrix' ? 'csc' : null;
+  const shape = attributeValue(node, 'shape');
+  return { format, shape: Array.isArray(shape) ? shape.map(Number) : [] };
+}
+
+/**
+ * What an `uns` record shows of itself as a graph of groups, from its
+ * metadata and the one text naming its groups; null when it is no record
+ * (`paga-record.js` `isAbstraction` says whether it is a graph).
+ *
+ * @returns {Promise<import('../paga-record.js').AbstractionShape|null>}
+ */
+async function abstractionShapeOf(node, readOptions) {
+  if (!isGroup(node)) return null;
+  const declared = encodingType(node);
+  if (declared !== '' && declared !== 'dict') return null;
+  const connectivities = memberShape(child(node, ABSTRACTION_MEMBERS.connectivities));
+  const groupsNode = child(node, ABSTRACTION_MEMBERS.groups);
+  let groups = null;
+  // The text naming its groups is read only for a record holding a sparse matrix of them.
+  if (connectivities?.format != null && isArrayNode(groupsNode) && valueKind(groupsNode) === 'string' && groupsNode.shape.reduce((product, extent) => product * extent, 1) === 1) {
+    const read = await groupsNode.read(undefined, readOptions);
+    groups = String(ArrayBuffer.isView(read) || Array.isArray(read) ? read[0] : read);
+  }
+  const pos = child(node, ABSTRACTION_MEMBERS.pos);
+  return {
+    groups,
+    connectivities,
+    tree: memberShape(child(node, ABSTRACTION_MEMBERS.tree)),
+    transitions: memberShape(child(node, ABSTRACTION_MEMBERS.transitions)),
+    pos: pos === null || pos === undefined ? null : { shape: isArrayNode(pos) ? [...pos.shape] : [] },
+  };
+}
+
+/**
+ * The graphs of groups the open dataset holds in `uns` (stored, and
+ * computed ones mounted), each by its key: what offers a PAGA overlay only
+ * when there is one. Told by their shape (`paga-record.js` `isAbstraction`:
+ * a record with a sparse `connectivities` and a text `groups`), never by
+ * their names: scanpy's `paga`, scVelo's, Cellucid's `paga_2`, a modality's
+ * own. Read from metadata (each record's members, the shape of its
+ * matrices, how many categories its column has) and the one text naming its
+ * groups; no matrix, place or category is read. `problem` says why one
+ * cannot be drawn (its shape, or its groups no longer one a category of its
+ * column), and `tree`, `pos` and `transitions` whether it holds each. A
+ * computed one whose values are not in this browser is listed from what its
+ * result recorded (`made: false`, what it holds besides not known: null),
+ * and is made only when it is read (`readPaga`).
+ *
+ * The answer is kept for the dataset as it is presented (its roots, made
+ * anew by an opening and by a mount): asked again, it reads nothing.
+ *
+ * @param {AnnDataReader} reader
+ * @param {{signal?: AbortSignal|null}} [options]
+ * @returns {Promise<Array<{key: string, modality: string|null, groups: string|null, n: number|null, tree: boolean|null,
+ *   pos: boolean|null, transitions: boolean|null, computed: boolean, made: boolean, problem: string|null}>>}
+ */
+export function listAbstractions(reader, { signal = null } = {}) {
+  reader._ensureOpen();
+  const root = reader._fullRoot;
+  if (!listedBy.has(root)) {
+    listedBy.set(root, reader._track('field', 'the graphs of groups in uns', readOptions => abstractionsOf(reader, readOptions)).catch(error => {
+      listedBy.delete(root);
+      throw error;
+    }));
+  }
+  return awaitWithSignal(listedBy.get(root), signal).then(listed => listed.map(entry => ({ ...entry })));
+}
+
+/** `listAbstractions`' answers, by the root they were read from. @type {WeakMap<Object, Promise<Array<Object>>>} */
+const listedBy = new WeakMap();
+
+async function abstractionsOf(reader, readOptions) {
+  const generation = reader._generation;
+  const listed = [];
+  for (const modality of [null, ...(reader._modalities === null ? [] : reader._modalities.keys())]) {
+    const below = unsBelow(reader, modality);
+    await reader._ready([{ path: below, depth: 1 }], readOptions);
+    const uns = child(reader._fullRoot, below);
+    if (!isGroup(uns)) continue;
+    for (const key of uns.keys()) {
+      const entry = mountedUns(reader, key, modality);
+      const computed = entry !== undefined;
+      if (computed && reader._mountedResults.get(entry.id)?.made !== true) {
+        // A result not in this browser stands in: what its record says of the graph, read when it is made.
+        const recorded = Array.isArray(entry.about?.categories) ? entry.about.categories.map(String) : null;
+        if (typeof entry.about?.groups !== 'string' || recorded === null) continue;
+        const count = await groupingCategories(reader, entry.about.groups, modality, { names: false }, readOptions);
+        listed.push({
+          key, modality, groups: entry.about.groups, n: recorded.length, tree: null, pos: null, transitions: null, computed, made: false,
+          problem: pagaAligned({ key, groups: entry.about.groups, n: recorded.length, recorded }, count),
+        });
+        continue;
+      }
+      if (!isGroup(child(uns, key))) continue;
+      await reader._ready([{ path: `${below}/${key}`, depth: 1 }], readOptions);
+      const shape = await abstractionShapeOf(child(uns, key), readOptions);
+      if (shape === null || !isAbstraction(shape)) continue;
+      const n = shape.connectivities.shape[0] ?? null;
+      let problem = abstractionProblem(shape, key);
+      if (problem === null) {
+        const recorded = computed && Array.isArray(entry.about?.categories) ? entry.about.categories.map(String) : null;
+        const count = await groupingCategories(reader, /** @type {string} */ (shape.groups), modality, { names: false }, readOptions);
+        problem = pagaAligned({ key, groups: /** @type {string} */ (shape.groups), n, recorded }, count);
+      }
+      listed.push({
+        key, modality, groups: shape.groups, n, tree: shape.tree !== null, pos: shape.pos !== null, transitions: shape.transitions !== null,
+        computed, made: true, problem,
+      });
+    }
+  }
+  reader._assertGeneration(generation, 'listing the graphs of groups');
+  return listed;
+}
+
+/**
+ * A graph of groups in `uns[key]` (of `modality`'s own), read whole and
+ * checked (`paga-record.js` `pagaRecord`): its groups, the categories of
+ * its column as the dataset presents them now, and its edges as lists.
+ * `sizes` are each group's cells as `uns[sizes]` stores them (scanpy's
+ * `<groups>_sizes` unless another key is named, as a computed result names
+ * its own), when they are one whole number a group; else null. `cells` are
+ * the cells it was computed on: `'all'` for a stored one, a computed
+ * one's scope. `problem` says why it is not drawn: its record cannot be
+ * (the lists are then null), or its groups are no longer one a category of
+ * its column (`pagaAligned`). Null when `uns` holds nothing at `key`.
+ *
+ * A computed one whose values are not in this browser is made first, as
+ * every read of a mounted element is.
+ *
+ * @param {AnnDataReader} reader
+ * @param {string} key
+ * @param {{modality?: string|null, sizes?: string|null, signal?: AbortSignal|null}} [options]
+ * @returns {Promise<Object|null>}
+ */
+export function readPaga(reader, key, { modality = null, sizes = null, signal = null } = {}) {
+  reader._ensureOpen();
+  requireUnsKey(key);
+  return reader._track('field', `the graph of groups ${unsLabel([key], modality)}`, async readOptions => {
     const generation = reader._generation;
-    await reader._ready([`${below}/${keys.join('/')}`], readOptions);
-    let node = child(reader._fullRoot, below);
-    for (const key of keys) node = isGroup(node) ? child(node, key) : null;
-    if (node === null || node === undefined) return null;
-    const value = await unsValue(node, reader._format, label, readOptions);
-    reader._assertGeneration(generation, `reading ${label}`);
-    return value;
+    const entry = mountedUns(reader, key, modality);
+    let value;
+    try {
+      value = await unsAt(reader, [key], modality, readOptions);
+    } catch (error) {
+      if (!(error instanceof AnnDataFormatError)) throw error;
+      value = { $unread: error.message };
+    }
+    if (value === null) return null;
+    const record = await pagaRecord(value, { key });
+    const cells = mountedCells(reader, entry);
+    const unread = { n: null, connectivities: null, tree: null, transitions: null, pos: null };
+    if ('problem' in record) return { key, modality, groups: record.groups, categories: null, sizes: null, ...unread, cells, problem: record.problem };
+    const categories = await groupingCategories(reader, record.groups, modality, { names: true }, readOptions);
+    const recorded = Array.isArray(entry?.about?.categories) ? entry.about.categories.map(String) : null;
+    const counted = await groupSizes(reader, sizes ?? `${record.groups}_sizes`, modality, record.n, readOptions);
+    reader._assertGeneration(generation, `reading ${unsLabel([key], modality)}`);
+    return { ...record, modality, categories, sizes: counted, cells, problem: pagaAligned({ key, groups: record.groups, n: record.n, recorded }, categories) };
   }, signal);
 }
+
+/** An `uns` key: one name, no path. */
+function requireUnsKey(key) {
+  if (typeof key !== 'string' || key.length === 0 || key.includes('/')) throw new TypeError('An uns element is named by its key: a name without "/".');
+  return key;
+}
+
+/** `uns[key]` as one whole number of cells a group, when it is that; else null. */
+async function groupSizes(reader, key, modality, n, readOptions) {
+  let stored;
+  try {
+    stored = await unsAt(reader, [key], modality, readOptions);
+  } catch (error) {
+    if (error instanceof AnnDataFormatError) return null;
+    throw error;
+  }
+  if (!ArrayBuffer.isView(stored)) return null;
+  const values = /** @type {ArrayLike<number>} */ (/** @type {unknown} */ (stored));
+  if (values.length !== n) return null;
+  const sizes = allocateTypedArray(Uint32Array, n, 'The sizes of a graph\'s groups');
+  for (let group = 0; group < n; group++) {
+    const size = Number(values[group]);
+    if (!Number.isSafeInteger(size) || size < 0 || size > 0xffff_ffff) return null;
+    sizes[group] = size;
+  }
+  return sizes;
+}
+
+/**
+ * The root a file stores for a pseudotime (scanpy's `uns['iroot']`, of a
+ * modality's own): its row of the object as scanpy reads it, the original
+ * position of that cell (the identity every per-cell value is by), and the
+ * cell's obs name. `{key, problem}` when it is no whole number of the rows
+ * (it is then offered as nothing); null when `uns` holds none.
+ *
+ * @param {AnnDataReader} reader
+ * @param {{key?: string, modality?: string|null, signal?: AbortSignal|null}} [options]
+ * @returns {Promise<{key: string, row: number, position: number, name: string}|{key: string, problem: string}|null>}
+ */
+export function storedRoot(reader, { key = 'iroot', modality = null, signal = null } = {}) {
+  reader._ensureOpen();
+  requireUnsKey(key);
+  const label = unsLabel([key], modality);
+  return reader._track('names', `the root of ${label}`, async readOptions => {
+    const generation = reader._generation;
+    const base = reader._baseFullRoot ?? reader._fullRoot;
+    const below = unsBelow(reader, modality);
+    await base.load([`${below}/${key}`], readOptions);
+    const node = child(child(base, below), key);
+    if (node === null || node === undefined) return null;
+    const where = modality === null ? 'obs' : `mod/${modality}/obs`;
+    const frame = child(base, where);
+    validateDataFrame(frame, reader._format, `${where}`);
+    const index = frameIndex(frame);
+    const rows = textArrayOf(index).shape[0];
+    const kind = isArrayNode(node) ? valueKind(node) : 'unknown';
+    const one = isArrayNode(node) && node.shape.reduce((product, extent) => product * extent, 1) === 1;
+    const read = one && (kind === 'int' || kind === 'uint' || kind === 'float') ? await node.read(undefined, readOptions) : null;
+    const row = read === null ? NaN : Number(ArrayBuffer.isView(read) ? read[0] : read);
+    if (!Number.isSafeInteger(row) || row < 0 || row >= rows) {
+      return { key, problem: `${label} is no row of the ${formatCountOf(rows, 'cell')} it names one of.` };
+    }
+    const [name] = await readText(index, `${where} index`, readOptions, array => rowWindowArray(array, { start: row, count: 1 }));
+    // The dataset row of the root: a modality's row is placed on the cells through its cell map.
+    let datasetRow = row;
+    if (modality !== null) {
+      const map = await reader._modalities.get(modality).cells(readOptions);
+      if (map.rows !== null) datasetRow = map.rows.indexOf(row);
+      if (datasetRow < 0) return { key, problem: `${label} is the row of no cell of the dataset (its cell map places none there).` };
+    }
+    const originals = await reader._originalsOfStoredRows({ signal: readOptions.signal ?? null });
+    reader._assertGeneration(generation, `reading ${label}`);
+    return { key, row, position: originals === null ? datasetRow : originals[datasetRow], name: name ?? '' };
+  }, signal);
+}
+
+/**
+ * Whether an element the file stores (never a computed one: the store as
+ * stored) is the shape a structure of a result is (`app/compute/structures.js`:
+ * its form, encoding and landing), so a computation may read it as that
+ * result's: a frame's column of categories or numbers, a dense array of
+ * rows (of two columns at least where its landing shows the second and on),
+ * a data frame, a sparse matrix, a record (a graph of groups that can be
+ * drawn and is by its column's categories, where its structure follows the
+ * labeling), an array of numbers, a row of a cell, the names of cells.
+ * `why` says what it is instead; a missing element is no fit.
+ *
+ * @param {AnnDataReader} reader
+ * @param {{slot: string, key: string, modality?: string|null}} ref
+ * @param {{form: string, encoding: string, lands?: string|null, follows?: string|null}} structure
+ * @param {{signal?: AbortSignal|null}} [options]
+ * @returns {Promise<{fits: boolean, why: string|null}>}
+ */
+export function storedElementFits(reader, ref, structure, { signal = null } = {}) {
+  reader._ensureOpen();
+  const modality = ref.modality ?? null;
+  const path = elementPath({ ...ref, modality });
+  return reader._track('names', `what ${path} is`, async readOptions => {
+    if (modality !== null) reader._splitModality(`mod/${modality}`);
+    const base = reader._baseFullRoot ?? reader._fullRoot;
+    const group = elementGroupPath({ slot: ref.slot, modality });
+    await base.load([{ path: group, depth: 1 }, { path, depth: 1 }], readOptions);
+    const holder = child(base, group);
+    const node = isGroup(holder) ? child(holder, ref.key) : null;
+    const no = why => ({ fits: false, why: `${path} ${why}` });
+    if (node === null || node === undefined) return no('is not stored.');
+    const numeric = array => ['int', 'uint', 'float', 'bool'].includes(valueKind(array));
+    switch (structure.form) {
+      case 'column': {
+        if (structure.encoding === 'categorical') return isGroup(node) && encodingType(node) === 'categorical' ? FITS : no('holds no categories.');
+        const nullable = isGroup(node) && ['nullable-integer', 'nullable-boolean'].includes(encodingType(node));
+        return nullable || (isArrayNode(node) && node.shape.length === 1 && numeric(node)) ? FITS : no('holds no number a row.');
+      }
+      case 'array': {
+        if (!isArrayNode(node) || node.shape.length !== 2 || !numeric(node)) return no('is no dense array of numbers in rows.');
+        const least = structure.lands === 'components' ? 2 : 1;
+        return node.shape[1] >= least ? FITS : no(`holds ${formatCountOf(node.shape[1], 'column')}; it needs ${least} at least.`);
+      }
+      case 'frame':
+        return isGroup(node) && encodingType(node) === 'dataframe' ? FITS : no('is no data frame.');
+      case 'sparse':
+        return isGroup(node) && ['csr_matrix', 'csc_matrix'].includes(encodingType(node)) ? FITS : no('is no sparse matrix.');
+      case 'value': {
+        if (structure.encoding === 'array') return isArrayNode(node) && node.shape.length === 1 && numeric(node) ? FITS : no('is no array of numbers.');
+        if (!isGroup(node) || !['', 'dict'].includes(encodingType(node))) return no('is no record.');
+        if (structure.follows !== 'labeling') return FITS;
+        // A record by a labeling's categories is a graph of its groups: one that can be drawn, by its column as it is.
+        const shape = await abstractionShapeOf(node, readOptions);
+        const problem = abstractionProblem(/** @type {any} */ (shape), ref.key)
+          ?? pagaAligned({ key: ref.key, groups: /** @type {string} */ (shape.groups), n: shape.connectivities.shape[0] },
+            await groupingCategories(reader, /** @type {string} */ (shape.groups), modality, { names: false }, readOptions));
+        return problem === null ? FITS : { fits: false, why: problem };
+      }
+      case 'cell': {
+        const root = await storedRoot(reader, { key: ref.key, modality, signal: readOptions.signal ?? null });
+        return root !== null && !('problem' in root) ? FITS : no('is no row of a cell.');
+      }
+      case 'cells':
+        return textArrayOf(node) !== null ? FITS : no('names no cells.');
+      default:
+        throw new TypeError(`An element is a column, an array, a frame, a sparse matrix, a value, a cell or cells, not '${String(structure.form)}'.`);
+    }
+  }, signal);
+}
+
+/** A stored element that fits. */
+const FITS = Object.freeze({ fits: true, why: null });

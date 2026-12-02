@@ -11,7 +11,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { MAX_ELEMENT_NAME_BYTES, folderKey, portableElementName, requireElementKey } from '../assets/js/data/anndata/write/names.js';
+import { MAX_ELEMENT_NAME_BYTES, folderKey, portableColumnNames, portableElementName, requireElementKey } from '../assets/js/data/anndata/write/names.js';
 import { openDatasetStore } from '../assets/js/data/anndata/open.js';
 import { writeAnnDataCopy } from '../assets/js/data/anndata/write/copy.js';
 import { attributeValue } from '../assets/js/data/anndata/elements.js';
@@ -45,6 +45,21 @@ test('a name a writer did not choose is written under its portable form, distinc
   const composed = new Set();
   assert.equal(portableElementName('café', composed), 'café');
   assert.equal(portableElementName('café', composed), 'café_2');
+});
+
+test('a name a computation makes of the data keeps its suffix whole, and a frame\'s columns of the data are each a column a store holds once', () => {
+  // A computed key: the data's part made portable, the number or given name kept after it, a repeat numbered before it.
+  const keys = new Set();
+  assert.equal(portableElementName('rna:cell_type_sizes', keys, '_2'), 'rna_cell_type_sizes_2');
+  assert.equal(portableElementName('rna/cell_type_sizes', keys, '_2'), 'rna_cell_type_sizes_2_2');
+  const long = portableElementName('x'.repeat(300), keys, '_raw_12');
+  assert.ok(long.endsWith('x_raw_12') && encoder.encode(long).length === 255, long);
+  assert.equal(portableElementName('a', new Set(), 'b/c'), 'ab/c', 'a suffix is the caller\'s: not renamed here, refused by its requireElementKey');
+  // Fates named by categories, a grid's centres printed alike: each a column, none the frame's index.
+  assert.deepEqual(portableColumnNames(['NK/T', 'CD14: mono', 'NK_T', 'beta', 'Beta', '_index', 'B.']), ['NK_T_2', 'CD14_ mono', 'NK_T', 'beta', 'Beta_2', '_index_2', 'B_'], 'a name a store holds keeps it');
+  assert.deepEqual(portableColumnNames(['0.5', '0.5', '0.75']), ['0.5', '0.5_2', '0.75']);
+  assert.deepEqual(portableColumnNames(['index'], { frameIndex: 'index' }), ['index_2']);
+  assert.deepEqual(portableColumnNames(['Alpha', 'Beta']), ['Alpha', 'Beta'], 'names a store holds stay as they are');
 });
 
 test('a converted MatrixMarket folder keeps every metadata column, a name a store cannot hold under its portable form', async () => {

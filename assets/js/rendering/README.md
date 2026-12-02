@@ -21,8 +21,11 @@ person must hear of is published to `utils/notices.js`.
 | `highlight-renderer.js`, `selection-gesture-queries.js`, `select-mode.js` | Highlights and selection gestures (lasso, proximity, k-NN). A highlighted cell is a dot of `HIGHLIGHT_COLOR` inside a ring of `highlightRingColorFor` it (black), on screen and in every figure format (`shaders/high-perf-shaders.js`), so it reads against any coloring. |
 | `connectivity-edge-layer.js`, `connectivity-edge-selection.js` | Neighbor-graph edges drawn per pane. |
 | `picking.js` | Screen-space picking: the cell drawn under the pointer, at its drawn size. |
+| `cell-pick-gesture.js` | The pick of one cell the page arms (`viewer.armCellPick({onPick, onMiss, onEnd})`): its state, its press and its slop (4 CSS px a mouse, 8 a finger or pen, the farthest the press went); while armed a press is a camera press and starts no selection gesture, a click picks at the release against the camera as it is then, a drag turns the view. |
 | `point-sprite.js` | How every cell's sprite is sized, one rule for the shaders (GLSL), picking and figure export: its size and cap (160 px within the GPU's largest point). No fade or shrink by camera distance: a cell near the camera is drawn whole and picked. |
-| `smoke-cloud/`, `overlays/` (velocity), `backdrops/`, `studio-backdrop.js`, `projectiles.js`, `orbit-anchor.js` | Optional passes and looks. |
+| `overlays/` | Passes drawn over the points (`overlays/README.md`): the vector field, the PAGA graph (`overlays/paga/`), the cell marker (`overlays/cell-marker/`: the ring around a cell a form or a result names) and their shared programs (`overlays/shared/`: the disc program and the one batch helper of instanced programs). |
+| `smoke-cloud/`, `backdrops/`, `studio-backdrop.js`, `projectiles.js`, `orbit-anchor.js` | Optional passes and looks. |
+| `shaders/edge-grid-shaders.js` | The connectivity edges' shaders and `LINE_QUAD_GLSL`, the screen-space quad of a line every line program includes (the connectivity edges and the PAGA graph's). |
 | `shaders/` | GLSL sources. |
 | `gl-errors.js`, `gl-state-shadow.js`, `gl-utils.js`, `linear-texture.js`, `scene-msaa-target.js` | WebGL plumbing: the one error boundary, state shadow, textures past engine limits, MSAA. |
 | `renderer-identity.js` | The rasterizer a WebGL context draws with (`readRendererIdentity`: the unmasked renderer, the canvas backing size) and whether it is real hardware (`classifyRasterizer`): a benchmark baseline refuses a software one, and the analytics record names it. |
@@ -50,7 +53,10 @@ person must hear of is published to `utils/notices.js`.
 
 `tests/high-perf-*`, `tests/highlight-*`, `tests/camera-*`, `tests/viewer-*`,
 `tests/alpha-*`; browser specs `tests/browser/renderer-smoke.spec.mjs` and the `*-parity.spec.mjs` specs;
-find others with `grep -l "rendering/<module>" tests/*.test.mjs`.
+find others with `grep -l "rendering/<module>" tests/*.test.mjs`. The viewer runs in Node on a
+context that records its calls (`tests/helpers/viewer-in-node.mjs`, `tests/helpers/fake-webgl2.mjs`),
+with the frames, the clock and the timers in the test's hands: most `tests/viewer-*`,
+`tests/render-*` and `tests/frame-*` files drive it.
 
 ## Decision records
 

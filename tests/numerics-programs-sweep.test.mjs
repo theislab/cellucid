@@ -21,7 +21,7 @@ import test, { after, before } from 'node:test';
 
 import { loadPrograms } from '../assets/js/numerics/programs/index.js';
 import { inputLengthsOf, runInline, splitInputs } from '../assets/js/numerics/engine/inline.js';
-import { buffersOf, bytesOfBuffers, sendsOf, shapeOf } from '../assets/js/numerics/program.js';
+import { buffersOf, bytesOfBuffers, outputStreamsOf, sendsOf, shapeOf } from '../assets/js/numerics/program.js';
 import { makeStream } from '../assets/js/numerics/rng.js';
 import { madeWhile } from './helpers/arrays-made.mjs';
 import { assertPlanStatesWork, compareProgram, cutsOf, programCuts } from './helpers/compare-program.mjs';
@@ -52,12 +52,12 @@ for (const program of [...PROGRAMS, ...COMPARED_TOYS].filter(sweeps)) {
 }
 
 test('every phase a program\'s plan calls with units to run, under every other cut, is work it states, at a rate on each transport', async () => {
-  const { twin } = await import(new URL('./helpers/neighbors-twin.mjs', import.meta.url).href);
+  const { twin } = await import(new URL('./helpers/numerics-twin.mjs', import.meta.url).href);
   for (const program of PROGRAMS) assertPlanStatesWork(program, { kernels: program.wasm ? twin : undefined, sweep: true });
 });
 
 test('each phase works in the run\'s buffers and the scratch it names, makes nothing (no array, view or iterator) in its units, its declarations or what they call, and says it sends no more than every byte a unit may write', async () => {
-  const { twin } = await import(new URL('./helpers/neighbors-twin.mjs', import.meta.url).href);
+  const { twin } = await import(new URL('./helpers/numerics-twin.mjs', import.meta.url).href);
   /** By the run, phase and part that made them: the arrays made, over every program. */
   const made = {};
   for (const program of [...PROGRAMS, ...COMPARED_TOYS]) {
@@ -113,7 +113,9 @@ test('each phase works in the run\'s buffers and the scratch it names, makes not
           const specs = buffersOf(program, S);
           scratchNames = new Set(Object.values(specs).filter(spec => spec.role === 'scratch').map(spec => spec.name));
           // What a call sends is written once: a phase that says more counts memory no call holds.
-          const writable = Object.values(specs).filter(spec => spec.role === 'state' || spec.role === 'output' || spec.consumed).reduce((sum, spec) => sum + spec.bytes, 0);
+          // An output stream's rows are written as a slot's block (its head is the run's).
+          const rowsOf = Object.values(outputStreamsOf(program, specs, streams)).map(spec => spec.name);
+          const writable = Object.values(specs).filter(spec => spec.role === 'state' || spec.role === 'output' || spec.consumed || rowsOf.includes(spec.name)).reduce((sum, spec) => sum + spec.bytes, 0);
           for (const name of Object.keys(program.phases)) {
             assert.ok(sendsOf(program, name, S, bytesOfBuffers(specs)) <= writable, `${program.id}, ${example.name}${what}: '${name}' says it sends more than every byte its units may write`);
           }

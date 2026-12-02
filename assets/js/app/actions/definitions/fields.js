@@ -15,12 +15,20 @@
  * category highlight's label, a view's label), so a rename or a delete
  * touches those too.
  *
+ * A column of an `obsm` element offered as a field (`X_pca[3]`,
+ * `palantir_fate_probabilities[Beta]`) is read, never edited: a rename, a
+ * delete and a category's rename, merge or delete act on a column of `obs`,
+ * which Python and R apply to `obs`, and an `obsm` column has none (an
+ * array's column has no name to change). Those actions refuse it with one
+ * sentence (`obsmColumnRefusal`); duplicating it makes a field of the
+ * person's own.
+ *
  * @module app/actions/definitions/fields
  */
 
 import { defineAction, valuesOnlyUpgrade } from '../catalog.js';
 import { formatCountOf } from '../../../utils/format-units.js';
-import { PLAIN_QUOTE } from '../targets/names.js';
+import { PLAIN_QUOTE, quoteName } from '../targets/names.js';
 import { CATEGORY_FIELD, CATEGORY_LABEL, FIELD, categoriesWords, fieldArgument, fieldWords } from './params.js';
 import { UNASSIGNED_LABEL } from '../../utils/field-constants.js';
 
@@ -57,6 +65,21 @@ const DELETED_WHICH = Object.freeze({
 const ORDINALS = ['first', 'second', 'third'];
 const whichWords = p => (p.which === undefined ? '' : ` (the ${ORDINALS[p.which - 1] ?? `${p.which}th`} of that name)`);
 const whichArgument = p => (p.which === undefined ? '' : `, which=${p.which}`);
+
+/**
+ * Why the field `field` is not renamed, deleted or edited, its names marked
+ * (`quoteName`, as a refusal's sentence is): it is a column of an `obsm`
+ * element (its `obsm`, `{key, column}`); null for any other field.
+ *
+ * @param {{key: string, obsm?: {key: string, column: number|string}|null}} field
+ * @returns {string|null}
+ */
+export function obsmColumnRefusal(field) {
+  if (field.obsm === null || field.obsm === undefined) return null;
+  const { key, column } = field.obsm;
+  const which = typeof column === 'number' ? `column ${column}` : `the column ${quoteName(column)}`;
+  return `${quoteName(field.key)} is ${which} of obsm[${quoteName(key)}]: it is read as a field, and only a column of obs is renamed, deleted or edited. Duplicate it to make a field of your own.`;
+}
 
 /** What a field's name reaches besides the field itself. */
 const NAMED_FIELD_DOMAINS = ['field-overlays', 'active-field', 'filters', 'colors', 'highlights', 'views'];

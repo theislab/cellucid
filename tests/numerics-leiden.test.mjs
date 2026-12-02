@@ -23,12 +23,12 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { runInline } from '../assets/js/numerics/engine/inline.js';
-import { FUZZY_GRAPH } from '../assets/js/numerics/programs/fuzzy-graph.js';
+import { NEIGHBOR_WEIGHTS } from '../assets/js/numerics/programs/neighbor-weights.js';
 import { exampleGraph } from '../assets/js/numerics/programs/graph-input.js';
 import { LEIDEN } from '../assets/js/numerics/programs/leiden.js';
 import { NEIGHBOR_EXACT } from '../assets/js/numerics/programs/neighbor-exact.js';
 import { makeStream } from '../assets/js/numerics/rng.js';
-import { twin } from './helpers/neighbors-twin.mjs';
+import { twin } from './helpers/numerics-twin.mjs';
 import { adjustedRand, graphOfEdges, inducedGraph, modularityOf } from './helpers/cluster-quality.mjs';
 import { assertCostsRise, costOf, graphReference, unpacked } from './helpers/numerics-fixtures.mjs';
 
@@ -129,7 +129,7 @@ test('on planted groups the clusters are as good as Louvain\'s, and as true', ()
   const planted = unpacked(reference.planted);
   const k = reference.nNeighbors - 1;
   const lists = runInline(NEIGHBOR_EXACT, { params: { d: reference.latent.d, k }, inputs: { latent }, kernels: twin }).outputs;
-  const { indptr, indices, data } = runInline(FUZZY_GRAPH, { params: { nNeighbors: reference.nNeighbors }, inputs: lists }).outputs;
+  const { indptr, indices, data } = runInline(NEIGHBOR_WEIGHTS, { params: { nNeighbors: reference.nNeighbors, kernel: 'umap' }, inputs: lists }).outputs;
   const graph = { indptr, indices, data };
 
   // The helpers themselves, against the libraries: scikit-learn's index and networkx's modularity of Louvain's labels.

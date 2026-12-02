@@ -1,10 +1,22 @@
 {
-  "schema": 2,
+  "schema": 3,
+  "forms": {
+    "column": "A column of a frame: one value a row of its axis.",
+    "array": "A dense array: one value or one row of numbers a row of its axis.",
+    "frame": "A data frame: named columns, one row a row of its axis, indexed by the object's names on that axis.",
+    "sparse": "A sparse matrix in rows, its axis by its axis.",
+    "value": "An `uns` value: a record, or an array.",
+    "cell": "One cell, written as its row on the object, counted from 0.",
+    "cells": "Cells, written as the object's names of them, in their order."
+  },
   "encodings": {
     "categorical": "A categorical column: one code a cell, and the categories in order.",
-    "array": "A dense array: a column of numbers or booleans, or rows of float32, one a cell or a gene.",
+    "array": "A dense array: a column of numbers or booleans, or rows of float32, one a cell or a gene; or an array of numbers in uns.",
+    "dataframe": "A data frame: named columns of float32, one row a cell or a gene, its index the object's names of them.",
     "csr_matrix": "A sparse matrix in rows, cells by cells, with float32 values.",
     "dict": "A record of parameters and names: text, numbers, booleans, arrays and records of them.",
+    "numeric-scalar": "A whole number: one cell's row on the object, counted from 0.",
+    "string-array": "An array of text: the object's names of cells.",
     "nullable-integer": "A column of whole numbers with a mask: a masked row holds none.",
     "nullable-boolean": "A column of booleans with a mask: a masked row holds none."
   },
@@ -23,7 +35,12 @@
     "embedding": "Enabled in the data mapping as an embedding; when asked to show it (or when the dataset shows none), the view in focus shows it.",
     "latent": "The data mapping's latent space when it names none.",
     "graph": "The data mapping's neighbor graph when it names none, or when asked to show it.",
-    "genes": "The data mapping's highly variable genes when it names none on this gene axis, or when asked to show."
+    "genes": "The data mapping's highly variable genes when it names none on this gene axis, or when asked to show.",
+    "components": "When asked to show it, enabled in the data mapping as an embedding of its components from the second on (the first is the stationary one), and the view in focus shows it.",
+    "overlay": "Offered as the PAGA overlay; when asked to show it, the view in focus draws it."
+  },
+  "follows": {
+    "labeling": "The categories of the labeling its result read, in order: written only where that column, as the apply leaves the object, has exactly those categories (a renamed category counting as itself)."
   },
   "structures": {
     "obs.labels": {
@@ -34,7 +51,8 @@
       "outside": "missing",
       "unused": null,
       "lands": "color",
-      "with": null
+      "with": null,
+      "follows": null
     },
     "obs.numbers": {
       "slot": "obs",
@@ -44,7 +62,8 @@
       "outside": "nan",
       "unused": null,
       "lands": "color",
-      "with": null
+      "with": null,
+      "follows": null
     },
     "obs.counts": {
       "slot": "obs",
@@ -54,7 +73,8 @@
       "outside": "masked",
       "unused": null,
       "lands": "color",
-      "with": null
+      "with": null,
+      "follows": null
     },
     "obs.flags": {
       "slot": "obs",
@@ -64,7 +84,8 @@
       "outside": "masked",
       "unused": null,
       "lands": "color",
-      "with": null
+      "with": null,
+      "follows": null
     },
     "var.numbers": {
       "slot": "var",
@@ -74,7 +95,8 @@
       "outside": null,
       "unused": "nan",
       "lands": null,
-      "with": null
+      "with": null,
+      "follows": null
     },
     "var.selection": {
       "slot": "var",
@@ -84,7 +106,8 @@
       "outside": null,
       "unused": null,
       "lands": "genes",
-      "with": null
+      "with": null,
+      "follows": null
     },
     "var.flags": {
       "slot": "var",
@@ -94,7 +117,8 @@
       "outside": null,
       "unused": null,
       "lands": null,
-      "with": null
+      "with": null,
+      "follows": null
     },
     "obsm.embedding": {
       "slot": "obsm",
@@ -104,7 +128,8 @@
       "outside": "nan",
       "unused": null,
       "lands": "embedding",
-      "with": null
+      "with": null,
+      "follows": null
     },
     "obsm.latent": {
       "slot": "obsm",
@@ -114,7 +139,41 @@
       "outside": "nan",
       "unused": null,
       "lands": "latent",
-      "with": null
+      "with": null,
+      "follows": null
+    },
+    "obsm.components": {
+      "slot": "obsm",
+      "form": "array",
+      "axis": "cells",
+      "encoding": "array",
+      "outside": "nan",
+      "unused": null,
+      "lands": "components",
+      "with": null,
+      "follows": null
+    },
+    "obsm.space": {
+      "slot": "obsm",
+      "form": "array",
+      "axis": "cells",
+      "encoding": "array",
+      "outside": "nan",
+      "unused": null,
+      "lands": null,
+      "with": null,
+      "follows": null
+    },
+    "obsm.table": {
+      "slot": "obsm",
+      "form": "frame",
+      "axis": "cells",
+      "encoding": "dataframe",
+      "outside": "nan",
+      "unused": null,
+      "lands": null,
+      "with": null,
+      "follows": null
     },
     "varm.loadings": {
       "slot": "varm",
@@ -124,7 +183,19 @@
       "outside": null,
       "unused": "zero",
       "lands": null,
-      "with": "obsm.latent"
+      "with": "obsm.latent",
+      "follows": null
+    },
+    "varm.table": {
+      "slot": "varm",
+      "form": "frame",
+      "axis": "genes",
+      "encoding": "dataframe",
+      "outside": null,
+      "unused": "nan",
+      "lands": null,
+      "with": null,
+      "follows": null
     },
     "obsp.connectivities": {
       "slot": "obsp",
@@ -134,7 +205,8 @@
       "outside": "no-edge",
       "unused": null,
       "lands": "graph",
-      "with": null
+      "with": null,
+      "follows": null
     },
     "obsp.distances": {
       "slot": "obsp",
@@ -144,7 +216,8 @@
       "outside": "no-edge",
       "unused": null,
       "lands": null,
-      "with": null
+      "with": null,
+      "follows": null
     },
     "uns.record": {
       "slot": "uns",
@@ -154,7 +227,8 @@
       "outside": null,
       "unused": null,
       "lands": null,
-      "with": null
+      "with": null,
+      "follows": null
     },
     "uns.decomposition": {
       "slot": "uns",
@@ -164,7 +238,63 @@
       "outside": null,
       "unused": null,
       "lands": null,
-      "with": "obsm.latent"
+      "with": "obsm.latent",
+      "follows": null
+    },
+    "uns.eigenvalues": {
+      "slot": "uns",
+      "form": "value",
+      "axis": null,
+      "encoding": "array",
+      "outside": null,
+      "unused": null,
+      "lands": null,
+      "with": "obsm.components",
+      "follows": null
+    },
+    "uns.cell": {
+      "slot": "uns",
+      "form": "cell",
+      "axis": null,
+      "encoding": "numeric-scalar",
+      "outside": null,
+      "unused": null,
+      "lands": null,
+      "with": null,
+      "follows": null
+    },
+    "uns.cells": {
+      "slot": "uns",
+      "form": "cells",
+      "axis": null,
+      "encoding": "string-array",
+      "outside": null,
+      "unused": null,
+      "lands": null,
+      "with": null,
+      "follows": null
+    },
+    "uns.abstraction": {
+      "slot": "uns",
+      "form": "value",
+      "axis": null,
+      "encoding": "dict",
+      "outside": null,
+      "unused": null,
+      "lands": "overlay",
+      "with": null,
+      "follows": "labeling"
+    },
+    "uns.sizes": {
+      "slot": "uns",
+      "form": "value",
+      "axis": null,
+      "encoding": "array",
+      "outside": null,
+      "unused": null,
+      "lands": null,
+      "with": null,
+      "follows": "labeling"
     }
   }
 }

@@ -143,6 +143,8 @@ export function withObsmPayloads(loader) {
       return { dtype: 'categorical', categoryCount: info.categories?.length ?? 0, ordered: info.ordered };
     };
   }
+  // A fake that does not say which columns of obsm it offers as fields (the reader's `obsmFields`) offers none.
+  if (!('obsmFields' in loader)) loader.obsmFields = Object.freeze({ fields: Object.freeze([]), unlisted: Object.freeze([]) });
   const clearCache = loader.clearCache;
   loader.clearCache = function clearCacheAndPayloads(...args) {
     payloads.clear();

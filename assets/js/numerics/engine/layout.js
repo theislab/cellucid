@@ -10,6 +10,12 @@
  *   that step is **linked** to it and lies at the same bytes, so nothing is
  *   copied between steps. The arena's size is therefore the chain's real
  *   peak, and no step waits for memory another has let go.
+ * - **How long an output stays whole** (`heldUntil`): through every step up
+ *   to its last reader, the steps between included, since no step between
+ *   is laid over its bytes; but only until the step before one that
+ *   overwrites it (a `consumed` input linked to it), and an output no later
+ *   step reads only through its own step. Whoever hands an output out
+ *   (`member.js`) hands it out for as long as that, and no longer.
  * - Offset 0 is no buffer's (a kernel in C reads it as a null pointer): the
  *   arena's first page is left unused. Every buffer starts at a multiple of
  *   16 bytes. A buffer laid `over` another starts where that one starts.
@@ -20,7 +26,14 @@
  *   (`../program.js` `Phase.overwrites`), in the slot its call reads. A step
  *   whose streams its members hold themselves (on handed-over buffers each
  *   holds its share of a block outside its arena: `share.js`) lays out none
- *   of them.
+ *   of the streams it is filled.
+ * - **An output stream** (`../program.js` `isOutputStream`) lies in the
+ *   arena on both transports: its units write their rows of a block in its
+ *   slot. Held
+ *   (its slots hold every block), it lives until the last step that reads
+ *   it, and that step's stream lies over the same bytes, as a linked input
+ *   lies over the output it reads: nothing is copied or filled. Spilled, its
+ *   slots are the step's only, and each block leaves as it is written.
  * - **Scratch** is one a worker, made only where a unit of a phase that
  *   names it runs (`scratch.js`). A WebAssembly program's scratch lies in
  *   the arena, where its kernels can point at it: on shared memory slot `m`
@@ -47,7 +60,7 @@
  */
 
 import { formatBytes, formatCountOf } from '../../utils/format-units.js';
-import { FoldTile, SCATTERED, foldTileOf, tilesOf } from '../program.js';
+import { FoldTile, SCATTERED, foldTileOf, outputPartOf, streamHeadOf, tilesOf } from '../program.js';
 import { makeMemory, wideMemoryAvailable } from '../../utils/large-arrays.js';
 
 /** Bytes of one WebAssembly page, and of the arena's unused first page. */
@@ -85,6 +98,17 @@ const aligned = bytes => Math.ceil(bytes / ALIGN_BYTES) * ALIGN_BYTES;
  * @property {ReadonlyArray<readonly [number, number]>} guarded - The byte ranges of the step's buffers that are not scratch
  * @property {Readonly<Record<string, StreamSlots>>} streams - Where each stream's parts lie, slot by slot (none, where
  *   each member holds its own share of a block: `ChainStep.streamsInArena`)
+ * @property {Readonly<Record<string, number>>} heldUntil - By output: the last step of the chain that starts with its
+ *   bytes as the step left them (module overview)
+ */
+
+/**
+ * Where a step's stream comes from: `filled` by whoever fills it (a reader,
+ * a thread that holds its blocks), `output`: written by the step's own
+ * units, or `linked`: an earlier step wrote it and holds it in the arena,
+ * where the step reads it in place.
+ *
+ * @typedef {'filled'|'output'|'linked'} StreamSource
  */
 
 /**
@@ -92,6 +116,9 @@ const aligned = bytes => Math.ceil(bytes / ALIGN_BYTES) * ALIGN_BYTES;
  * @property {number} slots - How many blocks of the stream the arena holds at once
  * @property {Readonly<Record<string, ReadonlyArray<number>>>} at - By part: its byte offset in each slot
  * @property {number} bytes - What its slots take of the arena, every part of every slot
+ * @property {StreamSource} source
+ * @property {boolean} held - Its slots hold every block for the steps after this one (an output stream held, or
+ *   one linked to it): every block stays where it is written
  */
 
 /**
@@ -101,8 +128,12 @@ const aligned = bytes => Math.ceil(bytes / ALIGN_BYTES) * ALIGN_BYTES;
  * @property {Readonly<Record<string, number>>} scratchSlots - By scratch buffer: the first slots of the arena it lies
  *   in (`scratch.js` `scratchSlotsOf`; none for a buffer each worker makes itself)
  * @property {Readonly<Record<string, number>>} [streamSlots] - By stream the step reads: the blocks its slots hold at once
- * @property {boolean} [streamsInArena] - Whether its streams' slots lie in the arena (true), or are held by each member
- *   outside it (false: a gang on handed-over buffers)
+ * @property {boolean} [streamsInArena] - Whether the slots of the streams it is filled lie in the arena (true), or are
+ *   held by each member outside it (false: a gang on handed-over buffers)
+ * @property {Readonly<Record<string, boolean>>} [outputStreams] - By output stream the step writes: whether it is held (its
+ *   slots hold every block, for the steps that read it) or spilled
+ * @property {Readonly<Record<string, {step: number, stream: string}>>} [streamLinks] - By stream the step reads in
+ *   place: the earlier step whose held output stream it is
  */
 
 /**
@@ -134,6 +165,18 @@ export function chainLayout(steps) {
     }
   });
 
+  /** The last step that reads each held output stream in place, by `step:stream`. @type {Map<string, number>} */
+  const lastStreamReader = new Map();
+  steps.forEach(({ specs, streamLinks = {} }, at) => {
+    for (const [stream, link] of Object.entries(streamLinks)) {
+      const what = `Step ${at}: stream '${stream}'`;
+      const source = Number.isSafeInteger(link?.step) && link.step >= 0 && link.step < at ? steps[link.step] : undefined;
+      if (source?.outputStreams?.[link.stream] !== true) throw new TypeError(`${what} is read in place from stream '${String(link?.stream)}' of step ${String(link?.step)}, which no earlier step writes and holds.`);
+      requireSameBlocks(what, specs, stream, source.specs, link.stream);
+      lastStreamReader.set(`${link.step}:${link.stream}`, at);
+    }
+  });
+
   /** Live regions, ascending: `until` is the last step that needs the bytes. @type {Array<{from: number, to: number, until: number}>} */
   let live = [];
   const place = (bytes, until) => {
@@ -152,7 +195,9 @@ export function chainLayout(steps) {
   let bytes = ARENA_PAGE_BYTES;
   /** Each step's regions, by buffer name. @type {Array<Record<string, {from: number, to: number, until: number}>>} */
   const regions = [];
-  const layouts = steps.map(({ specs, links, scratchSlots, streamSlots = {}, streamsInArena = true }, at) => {
+  /** Each step's streams' slots, by stream: where a later step that reads a held one finds it. @type {Array<Record<string, {slots: number, at: Record<string, number[]>, bytes: number, source: StreamSource, held: boolean}>>} */
+  const slotsOfSteps = [];
+  const layouts = steps.map(({ specs, links, scratchSlots, streamSlots = {}, streamsInArena = true, outputStreams = {}, streamLinks = {} }, at) => {
     live = live.filter(region => region.until >= at);
     /** @type {Record<string, {from: number, to: number, until: number}>} */
     const own = {};
@@ -184,19 +229,32 @@ export function chainLayout(steps) {
     for (const spec of Object.values(specs)) {
       if (spec.role === 'output') own[spec.name].until = Math.max(own[spec.name].until, lastReader.get(`${at}:${spec.name}`) ?? at);
     }
-    /** @type {Record<string, {slots: number, at: Record<string, number[]>, bytes: number}>} */
+    /** @type {Record<string, {slots: number, at: Record<string, number[]>, bytes: number, source: StreamSource, held: boolean}>} */
     const streams = {};
+    slotsOfSteps.push(streams);
     for (const spec of Object.values(specs)) {
       if (spec.role !== 'stream') continue;
       const count = streamSlots[spec.stream];
       if (!Number.isSafeInteger(count) || count < 1) throw new TypeError(`Step ${at}: stream '${spec.stream}' is laid out in one slot or more, not ${String(count)}.`);
-      streams[spec.stream] ??= { slots: count, at: {}, bytes: 0 };
-      if (!streamsInArena) continue;
+      const link = Object.hasOwn(streamLinks, spec.stream) ? streamLinks[spec.stream] : undefined;
+      const output = Object.hasOwn(outputStreams, spec.stream);
+      const held = link !== undefined || outputStreams[spec.stream] === true;
+      streams[spec.stream] ??= { slots: count, at: {}, bytes: 0, source: link !== undefined ? 'linked' : output ? 'output' : 'filled', held };
+      if (link !== undefined) {
+        // In place: the part of the stream it reads that is the same part (the head, or the rows), at the same bytes.
+        const source = slotsOfSteps[link.step][link.stream];
+        if (source.slots !== count) throw new TypeError(`Step ${at}: stream '${spec.stream}' is read in place in ${formatCountOf(count, 'slot')}, and stream '${link.stream}' of step ${link.step} is held in ${source.slots}.`);
+        streams[spec.stream].at[spec.name] = source.at[samePartOf(steps[link.step].specs, link.stream, specs, spec)];
+        for (const offset of streams[spec.stream].at[spec.name]) guarded.push([offset, offset + spec.bytes]);
+        continue;
+      }
+      // Each member holds its share of a filled stream itself on handed-over buffers; an output stream lies in the arena.
+      if (!output && !streamsInArena) continue;
       const stride = aligned(spec.bytes);
-      const region = place(stride * count, at);
+      const region = place(stride * count, held ? lastStreamReader.get(`${at}:${spec.stream}`) ?? at : at);
       streams[spec.stream].at[spec.name] = Array.from({ length: count }, (_, slot) => region.from + slot * stride);
       streams[spec.stream].bytes += stride * count;
-      // Read-only to every unit: the guard watches them as it watches an input.
+      // Read-only to every unit, but its rows to the units that write them: the guard watches them as it watches state.
       for (let slot = 0; slot < count; slot++) guarded.push([region.from + slot * stride, region.from + slot * stride + spec.bytes]);
     }
     const scratch = [];
@@ -214,17 +272,65 @@ export function chainLayout(steps) {
       scratch.push(Object.freeze(slotOffsets));
     }
     for (const region of live) bytes = Math.max(bytes, region.to);
+    /** @type {Record<string, number>} */
+    const heldUntil = {};
+    for (const spec of Object.values(specs)) {
+      if (spec.role !== 'output') continue;
+      const key = `${at}:${spec.name}`;
+      // A step that overwrites the output starts with it changed; the steps before it, up to its last reader, do not.
+      heldUntil[spec.name] = consumedAt.has(key) ? /** @type {number} */ (consumedAt.get(key)) - 1 : lastReader.get(key) ?? at;
+    }
     return {
       at: Object.freeze(offsets),
+      heldUntil: Object.freeze(heldUntil),
       scratch: Object.freeze(scratch),
       zero: Object.freeze(joinedRanges(zero)),
       guarded: Object.freeze(joinedRanges(guarded)),
-      streams: Object.freeze(Object.fromEntries(Object.entries(streams).map(([name, { slots: count, at: parts, bytes: held }]) => [
-        name, Object.freeze({ slots: count, at: Object.freeze(Object.fromEntries(Object.entries(parts).map(([part, offsets]) => [part, Object.freeze(offsets)]))), bytes: held }),
+      streams: Object.freeze(Object.fromEntries(Object.entries(streams).map(([name, { slots: count, at: parts, bytes: taken, source, held }]) => [
+        name, Object.freeze({ slots: count, at: Object.freeze(Object.fromEntries(Object.entries(parts).map(([part, offsets]) => [part, Object.freeze(offsets)]))), bytes: taken, source, held }),
       ]))),
     };
   });
   return { bytes, steps: layouts.map(layout => Object.freeze({ bytes, ...layout })) };
+}
+
+/**
+ * A stream read in place reads the blocks an output stream holds: its head
+ * and its one other part (`../program.js` `outputPartOf`) are those of the
+ * output stream, of the same types and lengths.
+ *
+ * @param {string} what
+ * @param {Readonly<Record<string, Readonly<import('../program.js').BufferSpec>>>} specs - The reading step's
+ * @param {string} stream
+ * @param {Readonly<Record<string, Readonly<import('../program.js').BufferSpec>>>} writerSpecs - The writing step's
+ * @param {string} written
+ */
+function requireSameBlocks(what, specs, stream, writerSpecs, written) {
+  const parts = Object.values(specs).filter(spec => spec.stream === stream);
+  const writtenParts = Object.values(writerSpecs).filter(spec => spec.stream === written);
+  const fits = parts.length === writtenParts.length && parts.every(spec => {
+    const twin = writerSpecs[samePartOf(writerSpecs, written, specs, spec)];
+    return twin !== undefined && twin.type === spec.type && twin.length === spec.length;
+  });
+  if (!fits) {
+    const said = list => list.map(spec => `${spec.name} (${spec.type}, ${spec.length})`).join(', ');
+    throw new TypeError(`${what} reads the blocks of stream '${written}' in place, and its parts (${said(parts)}) are not those of the blocks (${said(writtenParts)}).`);
+  }
+}
+
+/**
+ * The part of output stream `written` that part `spec` of a stream reading
+ * it in place lies over: the head over the head, the other part over the rows.
+ *
+ * @param {Readonly<Record<string, Readonly<import('../program.js').BufferSpec>>>} writerSpecs
+ * @param {string} written
+ * @param {Readonly<Record<string, Readonly<import('../program.js').BufferSpec>>>} specs
+ * @param {Readonly<import('../program.js').BufferSpec>} spec
+ * @returns {string}
+ */
+function samePartOf(writerSpecs, written, specs, spec) {
+  const head = streamHeadOf(writerSpecs, written);
+  return spec.name === streamHeadOf(specs, /** @type {string} */ (spec.stream)) ? head : outputPartOf(writerSpecs, written).name;
 }
 
 /**
@@ -234,11 +340,12 @@ export function chainLayout(steps) {
  * @param {Readonly<Record<string, number>>} scratchSlots - By scratch buffer: the slots of the arena it lies in
  *   (`scratch.js` `scratchSlotsOf`)
  * @param {Readonly<Record<string, number>>} [streamSlots] - By stream: the blocks its slots hold at once
- * @param {boolean} [streamsInArena] - Whether its streams' slots lie in the arena (`ChainStep`)
+ * @param {boolean} [streamsInArena] - Whether the slots of the streams it is filled lie in the arena (`ChainStep`)
+ * @param {Readonly<Record<string, boolean>>} [outputStreams] - By output stream it writes: whether it is held (`ChainStep`)
  * @returns {Readonly<Layout>}
  */
-export function layoutOf(specs, scratchSlots, streamSlots = {}, streamsInArena = true) {
-  return chainLayout([{ specs, links: {}, scratchSlots, streamSlots, streamsInArena }]).steps[0];
+export function layoutOf(specs, scratchSlots, streamSlots = {}, streamsInArena = true, outputStreams = {}) {
+  return chainLayout([{ specs, links: {}, scratchSlots, streamSlots, streamsInArena, outputStreams }]).steps[0];
 }
 
 /**
@@ -559,7 +666,8 @@ export class WrittenRanges {
     if (spec.role === 'scratch') throw new TypeError(`${unitNamed(program, call, u)}: writes names scratch '${name}'; a worker's scratch is its own and is not declared.`);
     if (spec.role === 'input' && !spec.consumed) throw new TypeError(`${unitNamed(program, call, u)}: writes names input '${name}', which is not declared consumed.`);
     const overwritten = overwrites.includes(name);
-    if (spec.role === 'stream' && !overwritten) throw new TypeError(`${unitNamed(program, call, u)}: writes names '${name}', a part of stream '${spec.stream}', which no unit of this phase overwrites.`);
+    const making = spec.role === 'stream' && call.stream === spec.stream && layout.streams[spec.stream]?.source === 'output';
+    if (spec.role === 'stream' && !overwritten && !making) throw new TypeError(`${unitNamed(program, call, u)}: writes names '${name}', a part of stream '${spec.stream}', which no unit of this phase overwrites or writes.`);
     // Handed over, every member runs every unit of a call that overwrites its block: anything else it wrote would be
     // written by every member and posted by none.
     if (overwrites.length > 0 && !overwritten) throw new TypeError(`${unitNamed(program, call, u)}: writes names '${name}'; a call that overwrites its block writes what it overwrites of it (${overwrites.join(', ')}) and nothing else.`);
@@ -567,6 +675,14 @@ export class WrittenRanges {
       throw new RangeError(`${unitNamed(program, call, u)}: writes [${from}, ${to}) of '${name}', which holds ${formatCountOf(spec.length, 'element')}.`);
     }
     const size = spec.Type.BYTES_PER_ELEMENT;
+    if (making) {
+      // Its rows of the block: held, every member keeps every block (round the gang, as state); spilled, the first
+      // member hands each block on (to it alone, as an output).
+      const slots = layout.streams[spec.stream].at[name];
+      if (!Number.isSafeInteger(slot) || slot < 0 || slot >= slots.length) throw new TypeError(`${unitNamed(program, call, u)}: writes '${name}' in slot ${String(slot)}, and the stream lies in ${formatCountOf(slots.length, 'slot')}.`);
+      if (to > from) (layout.streams[spec.stream].held ? this.state : this.output)?.add(slots[slot] + from * size, slots[slot] + to * size);
+      return;
+    }
     if (overwritten) {
       const slots = layout.streams[spec.stream]?.at[name];
       // Held by each member outside the arena, what it overwrites stays with that member.

@@ -95,6 +95,26 @@ the first-class matrix's raw-mapped row) and
 regenerate, run `python scripts/generate-counts-fixtures.py` (or with `--check`) in
 `.environments/compute-references`.
 
+`compute-trajectory-first-class.h5ad` is the first-class matrix's trajectory fixture
+(`scripts/generate-trajectory-fixtures.py`): 400 cells of a planted branching path
+(`obs['cell_type']` Stem, Alpha, Beta; `obs['leiden']` seven groups along it), int32
+counts of 60 genes, `X_pca` and `X_umap`, its rows in priority order
+(`uns['cellucid']['priority']`, `obs['cellucid_original_position']`), with scanpy's stored
+twins (`obsp` and `uns['neighbors']`, `X_diffmap`, `diffmap_evals`, `uns['iroot']` as the
+root's row in this file, `dpt_pseudotime`, `paga` with `pos`, `leiden_sizes`) and
+Palantir's outputs in the shapes Palantir writes them (`DM_EigenVectors`, `DM_EigenValues`,
+`DM_EigenVectors_multiscaled`, `palantir_pseudotime`, `palantir_entropy`,
+`palantir_fate_probabilities` and the gene trends `gene_trends_Alpha`, `gene_trends_Beta`
+as data frames, `palantir_waypoints` as names), made with numpy and anndata alone. To
+regenerate, run `python scripts/generate-trajectory-fixtures.py` (or with `--check`) in
+`.environments/palantir-ref` (scanpy's PAGA needs igraph). The same script writes
+`compute-trajectory-nullable-text.h5ad`: the same object with its text in pandas' own
+strings, which anndata 0.13 writes with pandas 3 as `nullable-string-array` groups (the
+index of `obs`, `var`, `raw.var` and each data frame, the waypoints, `obs['barcode']` with
+one value missing, `var['gene_name']`, `uns['cell_type_colors']`), and the categories of
+`obs['cell_type']` in that encoding too. `tests/nullable-text-contract.test.mjs` and
+`history-anndata-copy.spec.mjs` hold it to its twin.
+
 `outliers-stored.h5ad` and `outliers-stored.zarr.zip` are written by
 `cellucid.prepare(latent_key="X_scVI")` itself, so they hold the outlier
 quantiles the writer stores (`uns['cellucid']['outlierQuantiles']`);

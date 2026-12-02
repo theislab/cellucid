@@ -70,8 +70,12 @@ export function deferred() {
 
 let trackers = 0;
 
-/** A history on the fake page, started; `act` answers an action's outcome, `step` the step it made. */
-export async function makePage({ offDomains = () => [], slow = null, extra = [], provide = () => {}, openSaved = null, owners = () => ({}), pool = undefined, reapplyMs = undefined } = {}) {
+/**
+ * A history on the fake page; `act` answers an action's outcome, `step` the step it made. `started`: whether its
+ * first tracker has started (as a dataset's does once its starting view is applied); not started, a test starts it
+ * (`history.startTracker()`).
+ */
+export async function makePage({ offDomains = () => [], slow = null, extra = [], provide = () => {}, openSaved = null, owners = () => ({}), pool = undefined, reapplyMs = undefined, started = true } = {}) {
   const page = fakePage(owners);
   const dispatcher = createActionDispatcher({ catalog: createActionCatalog([...definitions, ...extra, ...historyActions]) });
   dispatcher.provide('a.set', ({ v }) => { page.state.a = v; });
@@ -88,7 +92,7 @@ export async function makePage({ offDomains = () => [], slow = null, extra = [],
     newTrackerId: () => trackerId(++trackers), now: () => ++t * 1000, offDomains, openSaved, pool,
     ...(reapplyMs === undefined ? {} : { reapplyMs }),
   });
-  await history.startTracker();
+  if (started) await history.startTracker();
   const act = async (type, params = {}, meta = {}) => (await dispatcher.dispatch(type, params, meta)).outcome;
   const step = async (type, params = {}, meta = {}) => (await dispatcher.dispatch(type, params, meta)).step;
   return { page, dispatcher, history, act, step };

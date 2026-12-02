@@ -1,14 +1,15 @@
 /**
  * What a categorical field reads as, from its name (`app/utils/field-roles.js`),
  * the coloring a dataset opens with when nothing chose one
- * (`app/first-coloring.js`), the latent space and the matrix of counts a
- * computation reads when told none.
+ * (`app/first-coloring.js`), the latent space, the matrix of counts and the
+ * pseudotime a computation reads when told none.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { colorByFirstField } from '../assets/js/app/first-coloring.js';
 import { defaultCellTypeField, defaultSampleField } from '../assets/js/app/analysis/options/composition-options.js';
+import { DE_OPTIONS } from '../assets/js/app/analysis/options/de-options.js';
 import {
   countsMatrix,
   firstColoringCandidates,
@@ -17,6 +18,7 @@ import {
   latentRepresentation,
   modestCategoryCount,
   normalizedFieldName,
+  pseudotimeFields,
   sampleField,
   unrankedLatents,
 } from '../assets/js/app/utils/field-roles.js';
@@ -95,6 +97,15 @@ test('the analyses default to the same ranks', () => {
   assert.equal(identityField(unread(['batch', 'tissue'])), 'tissue');
   assert.equal(identityField(unread(['batch'])), 'batch', 'the first, when that is all there is');
   assert.equal(sampleField(unread(['batch', 'library_id', 'sample']), 'sample'), 'library_id');
+
+  // A column of an obsm frame is offered beside the obs columns and is no default: launch defaults name obs columns.
+  const frame = column => ({ key: `meta[${column}]`, categoryCount: null, obsm: { key: 'meta', column } });
+  const withFrame = [frame('cell_type'), frame('donor'), ...unread(['batch', 'tissue']).map(field => ({ ...field, obsm: null }))];
+  assert.equal(defaultCellTypeField({ categoricalFields: withFrame, colorField: null }), 'tissue');
+  assert.equal(defaultSampleField({ categoricalFields: withFrame, colorField: null }), 'batch');
+  assert.equal(defaultCellTypeField({ categoricalFields: withFrame, colorField: 'meta[cell_type]' }), 'meta[cell_type]', 'a coloring chosen by hand');
+  assert.equal(DE_OPTIONS.defaultOf('withinField', { categoricalFields: withFrame }), 'batch');
+  assert.ok(DE_OPTIONS.entry('withinField').choices({ categoricalFields: withFrame }).some(choice => choice.value === 'meta[cell_type]'), 'offered all the same');
 });
 
 function fakeState(fields) {
@@ -138,6 +149,14 @@ test('a dataset with no coloring opens colored by its best field, read only when
   assert.equal(await colorByFirstField({ state: chosen, activateField, signal }), null, 'a coloring already shown stays');
   assert.equal(await colorByFirstField({ state: fakeState([{ key: 'donor', kind: 'category', categoryCount: 4 }]), activateField, signal }), null);
   assert.deepEqual(shown, []);
+
+  // A categorical column of an obsm frame is never the first coloring, however it is named.
+  const framed = fakeState([
+    { key: 'tissue', kind: 'category', categoryCount: 3, obsm: null },
+    { key: 'meta[cell_type]', kind: 'category', categoryCount: 5, obsm: { key: 'meta', column: 'cell_type' } },
+  ]);
+  assert.equal(await colorByFirstField({ state: framed, activateField, signal }), 'tissue');
+  assert.deepEqual(shown, [0]);
 });
 
 test('the latent space a computation reads when told none: an integrated latent, then PCA, then LSI, never an embedding; the arrays of no ranked name are the ones passed over', () => {
@@ -191,4 +210,16 @@ test('the counts a computation reads when told none: a layer named as counts, th
   // A layer named as counts that does not hold them is passed over.
   assert.equal(of([['layer:counts', false], ['layer:logcounts', false], 'raw']), 'raw');
   assert.equal(of([]), '');
+});
+
+test('the pseudotime a computation reads when told none: Palantir\'s, scanpy\'s, scVelo\'s latent time and velocity pseudotime, a plain one, then any name holding the word', () => {
+  const fields = keys => keys.map(key => ({ key }));
+  assert.deepEqual(
+    pseudotimeFields(fields(['pseudotime_monocle', 'pseudotime', 'velocity_pseudotime', 'latent_time', 'dpt_pseudotime', 'palantir_pseudotime', 'total_counts'])),
+    ['palantir_pseudotime', 'dpt_pseudotime', 'latent_time', 'velocity_pseudotime', 'pseudotime', 'pseudotime_monocle'],
+  );
+  // One spelling for every convention; among equals the order given; a name that is no pseudotime is none.
+  assert.deepEqual(pseudotimeFields(fields(['Slingshot Pseudotime', 'PseudoTime', 'Latent.Time'])), ['Latent.Time', 'PseudoTime', 'Slingshot Pseudotime']);
+  assert.deepEqual(pseudotimeFields(fields(['dpt_pseudotime_2', 'dpt_pseudotime'])), ['dpt_pseudotime', 'dpt_pseudotime_2']);
+  assert.deepEqual(pseudotimeFields(fields(['leiden', 'time_point', 'latent_time_std'])), []);
 });

@@ -8,7 +8,8 @@
  * - `pipelined`: a read that arrived frees its request's worth at once, so
  *   a slow read at the head never holds the link below its concurrency.
  * - `AnnDataReader.readObsNames({cells})`: listed cells' names, in their
- *   order, from their own chunks.
+ *   order, from their own chunks; `findObsNames`: the open cells a name
+ *   names, by original position (a root found by its name).
  * - `AnnDataReader.matrixRowsCost`: the export's price from the layout, the
  *   bytes a read of those rows fetches.
  * - The page's range cache keeps and looks up ranges in logarithmic time.
@@ -168,6 +169,35 @@ test('readObsNames of listed cells names them in their order from their own chun
   assert.deepEqual([...new Set(chunks)].sort(), ['obs/_index/0', 'obs/_index/12', 'obs/_index/6']);
   // Listed cells and a range of rows are two readings, never one.
   await assert.rejects(reader.readObsNames({ cells, rows: [0, 10] }), TypeError);
+});
+
+test('findObsNames finds the open cells each name names, by original position, ascending, in one read of the index', async () => {
+  // Names as a file may hold them: not unique (cell-7 twice), one of them that of a later cell.
+  const nObs = 400;
+  const names = Array.from({ length: nObs }, (_, i) => (i === 333 ? 'cell-7' : `cell-${i}`));
+  const tree = annData({
+    obs: dataFrame({ _index: strings(names, { chunks: [32] }) }),
+    var: dataFrame({ _index: strings(['g0']) }),
+    obsm: mapping({}),
+    X: sparse({ data: new Float32Array(0), indices: new Int32Array(0), indptr: new Int32Array(nObs + 1), shape: [nObs, 1], chunks: 64 }),
+  });
+  const { reader, fetched } = await open(tree);
+  assert.deepEqual(await reader.findObsNames(['cell-5', 'cell-7', 'no such cell', 'cell-5']), [[5], [7, 333], [], [5]]);
+  // The index was read once and is kept: a later lookup reads nothing.
+  const after = fetched.length;
+  assert.deepEqual(await reader.findObsNames(['cell-399']), [[399]]);
+  assert.equal(fetched.length, after);
+  await assert.rejects(reader.findObsNames('cell-5'), TypeError);
+
+  // A subsample: only open cells are found, each by its original position (not its open row).
+  const half = await open(tree, { cellSubset: { mode: 'subsample', fraction: 0.5, method: 'uniform', seed: 3 } });
+  const subset = half.reader.cellSubset;
+  const originalOf = row => (subset.openOrder === null ? subset.kept[row] : subset.openOrder[row]);
+  const opened = Array.from({ length: half.reader.nObs }, (_, row) => originalOf(row));
+  assert.ok(opened.length > 0 && opened.length < nObs);
+  const named = names[opened.at(-1)];
+  const closed = names.findIndex((_, original) => !opened.includes(original) && names.indexOf(names[original]) === original && names.lastIndexOf(names[original]) === original);
+  assert.deepEqual(await half.reader.findObsNames([named, names[closed]]), [opened.filter(original => names[original] === named).sort((a, b) => a - b), []]);
 });
 
 test('matrixRowsCost prices an export\'s rows before reading them: the bytes the read then fetches', async () => {

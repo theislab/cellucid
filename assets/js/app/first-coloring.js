@@ -8,7 +8,9 @@
  * then the other ranks; never a sample, an id or a quality flag), shown in
  * Color by like any choice. A field only its order recommends is read
  * first to count its categories (2 to the palette's designed colors, else
- * the next). It runs before the dataset's history starts, so it is part of
+ * the next). A categorical column of an `obsm` data frame is never one: a
+ * default takes the columns of `obs`, as a dataset's launch defaults name
+ * them. It runs before the dataset's history starts, so it is part of
  * the state the history opens on, not a step.
  *
  * @module app/first-coloring
@@ -32,7 +34,7 @@ export async function colorByFirstField({ state, activateField, signal }) {
   if (state.activeFieldSource !== null) return null;
   const fields = (state.obsData?.fields ?? [])
     .map((field, index) => ({ field, index }))
-    .filter(({ field }) => field?.kind === 'category' && field._isDeleted !== true)
+    .filter(({ field }) => field?.kind === 'category' && field._isDeleted !== true && (field.obsm ?? null) === null)
     .map(({ field, index }) => ({ key: field.key, index, categoryCount: categoryCountOf(field) }));
   for (const candidate of firstColoringCandidates(fields)) {
     if (signal.aborted) return null;

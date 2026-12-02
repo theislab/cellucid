@@ -90,3 +90,41 @@ test('the summary says when no embedding is on, and nothing when one is', () => 
   const shown = createDatasetReads({ state: stateWith(null), viewer: {}, dataSourceManager: null }).summary();
   assert.deepEqual(shown.mapping_notes, []);
 });
+
+// An agent's field listing must not grow by a key a column for a latent space of thousands of columns: the columns
+// of an obsm element that are fields are said once an element (and kind), an array's as runs of numbers, a frame's
+// by name, and the counts say how many there are apart from the columns of obs.
+test('the columns of obsm elements that are fields are listed once an element, never a key a column', () => {
+  const obsm = (key, column, kind = 'continuous') => ({ key: `${key}[${column}]`, kind: kind === 'continuous' ? 'continuous' : 'category', obsm: { key, column } });
+  const fields = [
+    { key: 'cell_type', kind: 'category', categories: ['a', 'b'], obsm: null },
+    { key: 'score', kind: 'continuous', obsm: null },
+    ...Array.from({ length: 50 }, (_, column) => obsm('X_pca', column)),
+    obsm('X_diffmap', 0), obsm('X_diffmap', 1), obsm('X_diffmap', 2), obsm('X_diffmap', 5),
+    obsm('fates', 'Alpha'), obsm('fates', 'Beta'), obsm('fates', 'stage', 'category'),
+    { key: 'mine', kind: 'category', categories: ['x'], _isUserDefined: true },
+  ];
+  const state = { ...stateWith(null), obsData: { fields } };
+  const reads = createDatasetReads({ state, viewer: {}, dataSourceManager: null });
+  const listed = reads.listFields({});
+  assert.deepEqual(listed, {
+    fields: [
+      { key: 'cell_type', kind: 'categorical', user_defined: false, categories: 2 },
+      { key: 'score', kind: 'continuous', user_defined: false },
+      { key: 'mine', kind: 'categorical', user_defined: true, categories: 1 },
+    ],
+    obsm_columns: [
+      { obsm: 'X_pca', kind: 'continuous', count: 50, columns: '0-49' },
+      { obsm: 'X_diffmap', kind: 'continuous', count: 4, columns: '0-2, 5' },
+      { obsm: 'fates', kind: 'continuous', count: 2, columns: ['Alpha', 'Beta'] },
+      { obsm: 'fates', kind: 'categorical', count: 1, columns: ['stage'] },
+    ],
+  });
+  assert.equal(schemaProblem(getActionCatalog().get('fields.list').result, listed), null);
+  // What the agent asked for narrows both.
+  assert.deepEqual(reads.listFields({ query: 'X_pca[4' }).obsm_columns, [{ obsm: 'X_pca', kind: 'continuous', count: 11, columns: '4, 40-49' }]);
+  assert.deepEqual(reads.listFields({ kind: 'categorical' }).obsm_columns, [{ obsm: 'fates', kind: 'categorical', count: 1, columns: ['stage'] }]);
+  const summary = reads.summary();
+  assert.deepEqual(summary.fields, { categorical: 2, continuous: 1, user_defined: 1, obsm_columns: 57 });
+  assert.equal(schemaProblem(getActionCatalog().get('dataset.summary').result, summary), null);
+});

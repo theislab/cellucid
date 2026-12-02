@@ -1,6 +1,6 @@
 /**
  * @fileoverview Where a computed element may be in an AnnData, said once:
- * each slot's path, the form an element takes there, the axis its rows are
+ * each slot's path, the forms an element takes there, the axis its rows are
  * on, and whether a modality of a dataset of several holds one of its own;
  * with the three spellings of an expression matrix.
  *
@@ -17,30 +17,71 @@
  * `var`'s: an element of a method that read `raw.X` is on that axis,
  * anndata's own place for it.
  *
+ * A slot may take more than one form (`ElementSlot.forms`, `ELEMENT_FORMS`):
+ * `obsm` and `varm` a dense array or a data frame of named columns, `uns` a
+ * value, one cell or cells. Its first form is the one an element takes when
+ * its structure names none (`formOf`). A form never moves an element: its
+ * path is its slot's whatever its form.
+ *
  * Pure and import-free: importable in Node, in a worker and on the page.
  *
  * @module data/anndata/element-slots
  */
 
 /**
+ * What an element is as written, each in words. A `frame` is anndata's data
+ * frame (`encoding-type: dataframe`), indexed by the object's names on its
+ * slot's axis: its index is never kept with it, so its columns are what it
+ * holds. A `cell` and `cells` name cells of the object, written as the
+ * object's row of the one and the object's names of the others: a value kept
+ * as a row would name another cell on an object whose rows are in another
+ * order (a Cellucid-ready file stores its rows in priority order).
+ */
+export const ELEMENT_FORMS = Object.freeze({
+  column: 'A column of a frame: one value a row of its axis.',
+  array: 'A dense array: one value or one row of numbers a row of its axis.',
+  frame: 'A data frame: named columns, one row a row of its axis, indexed by the object\'s names on that axis.',
+  sparse: 'A sparse matrix in rows, its axis by its axis.',
+  value: 'An `uns` value: a record, or an array.',
+  cell: 'One cell, written as its row on the object, counted from 0.',
+  cells: 'Cells, written as the object\'s names of them, in their order.',
+});
+
+/** @typedef {'column'|'array'|'frame'|'sparse'|'value'|'cell'|'cells'} ElementForm */
+
+/**
  * @typedef {Object} ElementSlot
  * @property {string} path - Its path in an AnnData (`raw/var`), below `mod/<name>/` for a modality's
- * @property {'column'|'array'|'sparse'|'value'} form - A frame's column, a dense array of rows, a sparse
- *   matrix, or an `uns` value
+ * @property {'column'|'array'|'sparse'|'value'} form - Its first form: what an element of a structure that
+ *   names no form is (a frame's column, a dense array of rows, a sparse matrix, an `uns` value)
+ * @property {ReadonlyArray<ElementForm>} forms - Every form an element of the slot may take, its first form first
  * @property {'cells'|'genes'|null} axis - What its rows are; null for a value, which has none
  * @property {boolean} modality - Whether a modality's element of this slot is the modality's own
  */
 
+/**
+ * One slot, its first form first among its forms.
+ *
+ * @param {string} path
+ * @param {ReadonlyArray<ElementForm>} forms
+ * @param {'cells'|'genes'|null} axis
+ * @param {boolean} modality
+ * @returns {Readonly<ElementSlot>}
+ */
+const slotEntry = (path, forms, axis, modality) => Object.freeze({
+  path, form: /** @type {ElementSlot['form']} */ (forms[0]), forms: Object.freeze([...forms]), axis, modality,
+});
+
 /** @type {Readonly<Record<string, Readonly<ElementSlot>>>} */
 export const ELEMENT_SLOTS = Object.freeze({
-  obs: Object.freeze({ path: 'obs', form: 'column', axis: 'cells', modality: true }),
-  var: Object.freeze({ path: 'var', form: 'column', axis: 'genes', modality: true }),
-  'raw.var': Object.freeze({ path: 'raw/var', form: 'column', axis: 'genes', modality: true }),
-  obsm: Object.freeze({ path: 'obsm', form: 'array', axis: 'cells', modality: true }),
-  varm: Object.freeze({ path: 'varm', form: 'array', axis: 'genes', modality: true }),
-  'raw.varm': Object.freeze({ path: 'raw/varm', form: 'array', axis: 'genes', modality: true }),
-  obsp: Object.freeze({ path: 'obsp', form: 'sparse', axis: 'cells', modality: false }),
-  uns: Object.freeze({ path: 'uns', form: 'value', axis: null, modality: true }),
+  obs: slotEntry('obs', ['column'], 'cells', true),
+  var: slotEntry('var', ['column'], 'genes', true),
+  'raw.var': slotEntry('raw/var', ['column'], 'genes', true),
+  obsm: slotEntry('obsm', ['array', 'frame'], 'cells', true),
+  varm: slotEntry('varm', ['array', 'frame'], 'genes', true),
+  'raw.varm': slotEntry('raw/varm', ['array', 'frame'], 'genes', true),
+  obsp: slotEntry('obsp', ['sparse'], 'cells', false),
+  uns: slotEntry('uns', ['value', 'cell', 'cells'], null, true),
 });
 
 /** Every slot, in the table's order. */
@@ -64,6 +105,25 @@ export function slotOf(slot) {
     throw new TypeError(`A computed element is in one of ${ELEMENT_SLOT_NAMES.join(', ')}, not '${String(slot)}'.`);
   }
   return ELEMENT_SLOTS[slot];
+}
+
+/**
+ * The form an element is written in: a slot's first form for a slot's name;
+ * for a structure (or anything that names a slot and, when it is not that
+ * slot's first, a form) the form it names, else its slot's first. Refuses a
+ * form its slot does not take.
+ *
+ * @param {string|{slot: string, form?: string|null}} structureOrSlot
+ * @returns {ElementForm}
+ */
+export function formOf(structureOrSlot) {
+  if (typeof structureOrSlot === 'string') return slotOf(structureOrSlot).form;
+  const { forms } = slotOf(structureOrSlot?.slot);
+  const form = structureOrSlot.form ?? forms[0];
+  if (!forms.includes(/** @type {ElementForm} */ (form))) {
+    throw new TypeError(`An element of '${structureOrSlot.slot}' is ${forms.map(each => `a ${each}`).join(' or ')}, not '${String(form)}'.`);
+  }
+  return /** @type {ElementForm} */ (form);
 }
 
 /** Whether an element of the slot holds one value (a row, a line) a cell. */
@@ -93,6 +153,29 @@ export const modalityKey = (modality, key) => `${modality}:${key}`;
  */
 export function presentedRef({ slot, key, modality = null }) {
   return modality !== null && perCell(slot) ? { slot, key: modalityKey(modality, key), modality: null } : { slot, key, modality };
+}
+
+/**
+ * The element a name the cells present stands for, the other way from
+ * `presentedRef`: a per-cell `<modality>:<key>` of one of `modalities` is
+ * that modality's own `key` (a modality's graph too, which the MuData view
+ * presents so: `obsp['rna:connectivities']`); any other is where it is.
+ * The longest modality name that prefixes the key decides. A modality's key
+ * holds no `:` (`write/names.js` `requireElementKey`), and mudata names a
+ * modality's column it pulls into the global obs the same way, so a name of
+ * that form is the modality's whichever of the two holds it.
+ *
+ * @param {{slot: string, key: string, modality?: string|null}} element
+ * @param {ReadonlyArray<string>|null} modalities - The dataset's modalities (null: one feature space)
+ * @returns {{slot: string, key: string, modality: string|null}}
+ */
+export function ownRef({ slot, key, modality = null }, modalities) {
+  if (modality !== null || modalities === null || !perCell(slot)) return { slot, key, modality };
+  let owner = null;
+  for (const name of modalities) {
+    if (key.length > name.length + 1 && key.startsWith(modalityKey(name, '')) && (owner === null || name.length > owner.length)) owner = name;
+  }
+  return owner === null ? { slot, key, modality: null } : { slot, key: key.slice(owner.length + 1), modality: owner };
 }
 
 /**

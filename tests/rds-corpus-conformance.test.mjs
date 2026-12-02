@@ -12,7 +12,10 @@
  * or a folder with no embedding opens with an empty obsm). Files Cellucid
  * does not show (a matrix kept outside the file, a Seurat v2 object, a
  * symmetric matrix) are refused with their reason, and a `save()` file of
- * several objects asks which to open.
+ * several objects asks which to open. A reducedDim's column names read it
+ * as a frame by the cases cellucid-r runs too, and a reduction an apply
+ * wrote is read under the key it was written from (cellucid-r's session
+ * tests open the objects its apply writes through these readers).
  */
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -23,6 +26,7 @@ import { checkCorpusEntry } from '../scripts/rds-corpus/check.mjs';
 import { createByteReader } from '../assets/js/formats/io/byte-reader.js';
 import { bytesByteSource } from '../assets/js/formats/io/byte-source.js';
 import { openZipArchive } from '../assets/js/formats/zip/index.js';
+import { annDataCellucidRecord, positionalColumnNames, recordedReductionKeys } from '../assets/js/data/anndata/transcode/sce.js';
 
 const ARCHIVE = new URL('./fixtures/rds/corpus.zip', import.meta.url);
 const CACHE_BYTES = 64 * 1024 * 1024;
@@ -137,4 +141,42 @@ test('an R file compressed with zstd reads as the same object, whatever its fram
       for await (const piece of pieces) void piece;
     })(), /zstd stream is damaged/);
   }
+});
+
+test('a reducedDim whose column names are a table\'s is read as a frame, by the cases cellucid-r runs too', () => {
+  const { positional } = JSON.parse(readFileSync(new URL('./fixtures/reduced-dim-names.json', import.meta.url), 'utf8'));
+  assert.ok(positional.length > 0);
+  for (const { columns, positional: expected } of positional) assert.equal(positionalColumnNames(columns), expected, JSON.stringify(columns));
+});
+
+test('a reduction an apply wrote is read under the key it was written from, the default modality\'s alone', () => {
+  const record = {
+    computed: [
+      { id: 'a', keys: ['obsm/DM_EigenVectors', 'uns/DM_EigenValues', 'obsm/X_diffmap'] },
+      { id: 'b', keys: 'rna:obsm/X_umap_2' },
+      { id: 'c', keys: ['adt:obsm/X_pca'] },
+    ],
+  };
+  assert.deepEqual([...recordedReductionKeys(record, 'sce', 'rna')], [['DM_EigenVectors', 'DM_EigenVectors'], ['DiffusionMap', 'X_diffmap'], ['umap_2', 'X_umap_2']]);
+  assert.deepEqual([...recordedReductionKeys(record, 'seurat', 'rna')], [['DM_EigenVectors', 'DM_EigenVectors'], ['diffmap', 'X_diffmap'], ['umap_2', 'X_umap_2']]);
+  assert.deepEqual([...recordedReductionKeys(null, 'sce', 'main')], []);
+  assert.deepEqual([...recordedReductionKeys({ computed: 'damaged' }, 'sce', 'main')], []);
+});
+
+test('an R object\'s records of applies and computed results become the JSON text an AnnData keeps', () => {
+  const record = {
+    id: 'pbmc',
+    history_applied: { package: 'r', columns: 'leiden' },
+    computed: [{ id: 'a', method: 'palantir', keys: 'obsm/DM_EigenVectors' }, { id: 'b', method: 'dpt', keys: ['obs/dpt_pseudotime', 'uns/iroot'] }],
+  };
+  const written = annDataCellucidRecord(record);
+  assert.equal(written.id, 'pbmc');
+  assert.deepEqual(JSON.parse(written.history_applied), [{ package: 'r', columns: 'leiden' }]);
+  assert.deepEqual(JSON.parse(written.computed), [
+    { id: 'a', method: 'palantir', keys: ['obsm/DM_EigenVectors'] },
+    { id: 'b', method: 'dpt', keys: ['obs/dpt_pseudotime', 'uns/iroot'] },
+  ]);
+  assert.equal(Object.hasOwn(written, 'analyses'), false);
+  // Text already (an AnnData's record carried by an R object) stays as it is.
+  assert.equal(annDataCellucidRecord({ computed: '[]' }).computed, '[]');
 });

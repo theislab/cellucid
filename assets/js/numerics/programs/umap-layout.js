@@ -29,12 +29,11 @@
  *   `tablePow`, written out in the loop, as the draw is (a call there costs
  *   more than its arithmetic; measured: developer doc 40).
  *
- * The start is the latent space's first principal components
- * (`linalg/sym-eigen.js` on its covariance, summed over fixed ranges of rows
- * so the latent is read in place and never copied), each stretched to
- * [0, 10] as umap-learn stretches a start. A row of the latent with a value
- * that is not finite has no place: its position is NaN, and it moves no
- * other vertex.
+ * The start is handed over (`start`: `latent-start.js`, `spectral-start.js`
+ * or `paga-start.js` makes it), each of its dimensions stretched to [0, 10]
+ * as umap-learn stretches every start. A row of the start with a value
+ * that is not finite has no place, whichever program made the start: its
+ * position is NaN throughout, and it moves no other vertex.
  *
  * `umapCurve` gives `a` and `b` for a `min_dist` and a `spread`, as
  * umap-learn's `find_ab_params` does.
@@ -44,7 +43,6 @@
 
 import { formatCountOf } from '../../utils/format-units.js';
 import { POW_TABLE, exp, highWord, log } from '../det-math.js';
-import { symmetricEigen, symmetricEigenWorkLength } from '../linalg/sym-eigen.js';
 import { defineProgram } from '../program.js';
 import { key3 } from '../rng.js';
 import { exampleGraph, graphBuffers, graphShapeOf } from './graph-input.js';
@@ -80,6 +78,20 @@ const TWO_M32 = 2 ** -32;
 /** @returns {never} */
 function refuse(words) {
   throw new RangeError(`Program 'umap-layout': ${words}`);
+}
+
+/**
+ * Whether row `i` of the start (`dim` values) is finite throughout: the one
+ * test of which rows have a place, so the extremes are taken over those rows
+ * alone and every other row is NaN throughout, which the epochs pass over (a
+ * NaN distance is no force). A row holding an infinity kept as it is would
+ * reach its neighbours through infinite distances, as NaN of whatever bits
+ * each engine's arithmetic makes.
+ */
+function rowFinite(start, i, dim) {
+  let finite = 0;
+  for (let axis = 0; axis < dim; axis++) finite += start[i * dim + axis] - start[i * dim + axis];
+  return finite === 0;
 }
 
 /**
@@ -176,8 +188,8 @@ export const UMAP_LAYOUT = defineProgram({
   wasm: false,
 
   shape(params, lengths) {
-    const { d, dim, epochs, a, b, alpha, gamma, negatives, seed } = params;
-    for (const [name, value, least] of /** @type {const} */ ([['d', d, 1], ['epochs', epochs, 1], ['negatives', negatives, 0], ['seed', seed, 0]])) {
+    const { dim, epochs, a, b, alpha, gamma, negatives, seed } = params;
+    for (const [name, value, least] of /** @type {const} */ ([['epochs', epochs, 1], ['negatives', negatives, 0], ['seed', seed, 0]])) {
       if (!Number.isSafeInteger(value) || value < least) refuse(`${name} is ${String(value)}, not a whole number of ${least} or more.`);
     }
     if (dim !== 2 && dim !== 3) refuse(`a layout has 2 or 3 dimensions, not ${String(dim)}.`);
@@ -185,27 +197,19 @@ export const UMAP_LAYOUT = defineProgram({
     if (!(alpha > 0) || !Number.isFinite(alpha)) refuse(`alpha is ${String(alpha)}, not a learning rate above 0.`);
     if (!(gamma >= 0) || !Number.isFinite(gamma)) refuse(`gamma is ${String(gamma)}, not a number of 0 or more.`);
     const { n, entriesMost } = graphShapeOf('umap-layout', lengths);
-    if (lengths.latent !== n * d) refuse(`the latent holds ${formatCountOf(lengths.latent, 'value')}, not ${d} for each of the graph's ${formatCountOf(n, 'vertex', 'vertices')}.`);
+    if (lengths.start !== n * dim) refuse(`the start holds ${formatCountOf(lengths.start ?? 0, 'value')}, not ${dim} for each of the graph's ${formatCountOf(n, 'vertex', 'vertices')}.`);
     const rowUnit = rowUnitOf(n);
     const vertexUnit = vertexUnitOf(n);
     return {
-      n, d, dim, epochs, entriesMost,
+      n, dim, epochs, entriesMost,
       rowUnit, rowUnits: Math.ceil(n / rowUnit),
       vertexUnit, vertexUnits: Math.ceil(n / vertexUnit),
-      // A range's sums: its rows, their values, and the upper triangle of their products.
-      moments: 1 + d + (d * (d + 1)) / 2,
     };
   },
 
   buffers: S => ({
-    latent: { type: 'f32', length: S.n * S.d, role: 'input', row: S.d },
+    start: { type: 'f32', length: S.n * S.dim, role: 'input', row: S.dim },
     ...graphBuffers(S),
-    moments: { type: 'f64', length: S.rowUnits * S.moments, role: 'state' },
-    // The start's solve: the ranges' sums added, and the work of its eigen problem (`symmetricEigenWorkLength`).
-    sums: { type: 'f64', length: S.moments, role: 'scratch' },
-    eigen: { type: 'f64', length: symmetricEigenWorkLength(S.d), role: 'scratch' },
-    // The latent's mean, then one component a dimension.
-    basis: { type: 'f64', length: S.d * (1 + S.dim), role: 'state' },
     pos0: { type: 'f32', length: S.n * S.dim, role: 'state' },
     pos1: { type: 'f32', length: S.n * S.dim, role: 'state' },
     // The snapshot the last epoch wrote: epoch e writes pos1 when e is odd.
@@ -213,75 +217,12 @@ export const UMAP_LAYOUT = defineProgram({
   }),
 
   phases: {
-    // A range of rows: how many are finite, their sums and the sums of their products.
-    moments: {
+    // A range of rows of the start: how many are finite, and the extremes of each dimension over them.
+    extent: {
       units: S => S.rowUnits,
       scratch: [],
-      sends: (S, b) => b.moments,
-      writes: (S, a, u, P, into) => into.write('moments', u * S.moments, (u + 1) * S.moments),
-      run(c, u) {
-        const { d } = c.S;
-        const { latent, moments } = c.v;
-        const from = unitRowFirst(c.S, u);
-        const to = unitRowEnd(c.S, u);
-        const count = u * c.S.moments;
-        const sums = count + 1;
-        const products = sums + d;
-        for (let i = from; i < to; i++) {
-          const row = i * d;
-          let finite = 0;
-          for (let t = 0; t < d; t++) finite += latent[row + t] - latent[row + t];
-          if (finite !== 0) continue;
-          moments[count]++;
-          let pair = products;
-          for (let t = 0; t < d; t++) {
-            const value = latent[row + t];
-            moments[sums + t] += value;
-            for (let other = t; other < d; other++) moments[pair++] += value * latent[row + other];
-          }
-        }
-      },
-    },
-
-    // One unit: the ranges' sums added in range order, the covariance, its leading eigenvectors.
-    solve: {
-      units: () => 1,
-      scratch: ['eigen', 'sums'],
-      sends: (S, b) => b.basis,
-      writes: (S, a, u, P, into) => into.write('basis', 0, S.d * (1 + S.dim)),
-      partial: 1,
-      run(c) {
-        const { d, dim, rowUnits } = c.S;
-        const { moments, basis, sums: total, eigen } = c.v;
-        total.fill(0);
-        for (let u = 0; u < rowUnits; u++) {
-          for (let at = 0; at < total.length; at++) total[at] += moments[u * total.length + at];
-        }
-        const placed = total[0];
-        c.part[0] = placed;
-        if (placed === 0) return;
-        for (let t = 0; t < d; t++) basis[t] = total[1 + t] / placed;
-        // The covariance is built where the eigen problem reduces it (its upper triangle, which is all it reads: the
-        // first d² of its work), and its vectors are answered over it.
-        let pair = 1 + d;
-        for (let t = 0; t < d; t++) {
-          for (let other = t; other < d; other++) {
-            eigen[t * d + other] = placed > 1 ? (total[pair] - placed * basis[t] * basis[other]) / (placed - 1) : 0;
-            pair++;
-          }
-        }
-        symmetricEigen(eigen, d, eigen);
-        // A latent of fewer dimensions than the layout leaves the layout's last ones flat.
-        for (let x = 0; x < Math.min(dim, d) * d; x++) basis[d + x] = eigen[x];
-      },
-    },
-
-    // A range of rows onto the components, in float32; and the extremes of each dimension.
-    project: {
-      units: S => S.rowUnits,
-      scratch: [],
-      sends: (S, b) => b.pos0,
-      writes: (S, a, u, P, into) => into.write('pos0', unitRowFirst(S, u) * S.dim, unitRowEnd(S, u) * S.dim),
+      sends: () => 0,
+      writes: () => {},
       partial: 7,
       merged: 7,
       merge(parts, units, out) {
@@ -299,30 +240,19 @@ export const UMAP_LAYOUT = defineProgram({
         }
       },
       run(c, u) {
-        const { d, dim } = c.S;
-        const { latent, basis, pos0 } = c.v;
-        const from = unitRowFirst(c.S, u);
-        const to = unitRowEnd(c.S, u);
+        const { dim } = c.S;
+        const { start } = c.v;
         const { part } = c;
         for (let t = 1; t < 7; t += 2) {
           part[t] = Infinity;
           part[t + 1] = -Infinity;
         }
-        for (let i = from; i < to; i++) {
-          const row = i * d;
-          let finite = 0;
-          for (let t = 0; t < d; t++) finite += latent[row + t] - latent[row + t];
-          if (finite !== 0) {
-            pos0.fill(NaN, i * dim, (i + 1) * dim);
-            continue;
-          }
+        for (let i = unitRowFirst(c.S, u), to = unitRowEnd(c.S, u); i < to; i++) {
+          const row = i * dim;
+          if (!rowFinite(start, i, dim)) continue;
           part[0]++;
           for (let axis = 0; axis < dim; axis++) {
-            const component = d * (1 + axis);
-            let sum = 0;
-            for (let t = 0; t < d; t++) sum += (latent[row + t] - basis[t]) * basis[component + t];
-            const value = Math.fround(sum);
-            pos0[i * dim + axis] = value;
+            const value = start[row + axis];
             if (value < part[1 + 2 * axis]) part[1 + 2 * axis] = value;
             if (value > part[2 + 2 * axis]) part[2 + 2 * axis] = value;
           }
@@ -330,7 +260,8 @@ export const UMAP_LAYOUT = defineProgram({
       },
     },
 
-    // Each dimension stretched to [0, START_SPAN], in place: the call's arguments are its least and its span's factor.
+    // The start, each dimension stretched to [0, START_SPAN]: the call's arguments are each one's least and its span's
+    // factor. A row that is not finite throughout is NaN throughout (`rowFinite`).
     stretch: {
       units: S => S.rowUnits,
       scratch: [],
@@ -338,11 +269,15 @@ export const UMAP_LAYOUT = defineProgram({
       writes: (S, a, u, P, into) => into.write('pos0', unitRowFirst(S, u) * S.dim, unitRowEnd(S, u) * S.dim),
       run(c, u, a) {
         const { dim } = c.S;
-        const { pos0 } = c.v;
+        const { start, pos0 } = c.v;
         const from = unitRowFirst(c.S, u);
         const to = unitRowEnd(c.S, u);
         for (let i = from; i < to; i++) {
-          for (let axis = 0; axis < dim; axis++) pos0[i * dim + axis] = (pos0[i * dim + axis] - a[2 * axis]) * a[2 * axis + 1];
+          if (!rowFinite(start, i, dim)) {
+            pos0.fill(NaN, i * dim, (i + 1) * dim);
+            continue;
+          }
+          for (let axis = 0; axis < dim; axis++) pos0[i * dim + axis] = (start[i * dim + axis] - a[2 * axis]) * a[2 * axis + 1];
         }
       },
     },
@@ -476,9 +411,8 @@ export const UMAP_LAYOUT = defineProgram({
   },
 
   *plan(S) {
-    yield ['moments'];
-    const placed = (yield ['solve'])[0];
-    const extremes = yield ['project'];
+    const extremes = yield ['extent'];
+    const placed = extremes[0];
     // A dimension every placed cell has one value in (or no placed cell) is put at 0.
     const stretch = [];
     for (let axis = 0; axis < 3; axis++) {
@@ -493,12 +427,9 @@ export const UMAP_LAYOUT = defineProgram({
     return { summary: { vertices: S.n, placed, nonFinite: S.n - placed, epochs: S.epochs, firings, weightMost } };
   },
 
-  // The start in latent values (each read with its row's others, then once more); the epochs in entries scanned.
+  // The start in its values; the epochs in entries scanned.
   work: S => [
-    { phase: 'moments', count: (S.n * S.d * (S.d + 1)) / 2 },
-    // The spread's eigenvectors, of a d × d matrix.
-    { phase: 'solve', count: S.d * S.d * S.d },
-    { phase: 'project', count: S.n * S.d * S.dim },
+    { phase: 'extent', count: S.n * S.dim },
     { phase: 'stretch', count: S.n * S.dim },
     { phase: 'weightMost', count: S.entriesMost },
     { phase: 'epoch', count: (S.epochs - 1) * S.entriesMost },
@@ -508,58 +439,62 @@ export const UMAP_LAYOUT = defineProgram({
   // it (the gang's time a count, times its workers), for a price before this machine has run the program: the
   // geometric mean of what Suo and the PBMC, the datasets of workflow 1 at either end of its sizes, measured in
   // Chromium, so the first price of either is off by the same factor at most; a phase only one of them reaches, its
-  // own (developer doc 40). The first run's own rates take their place.
-  // Handed over, an epoch also costs what its positions take to reach the other workers.
+  // own; the extent, one more read of what the stretch reads, the stretch's (developer doc 40). The first run's own
+  // rates take their place. Handed over, an epoch also costs what its positions take to reach the other workers.
   rates: {
-    shared: { moments: 3.2, solve: 98, project: 8.7, stretch: 87, weightMost: 7.4, epoch: 76 },
-    handed: { moments: 3.7, solve: 110, project: 11, stretch: 110, weightMost: 10, epoch: 110 },
+    shared: { extent: 87, stretch: 87, weightMost: 7.4, epoch: 76 },
+    handed: { extent: 110, stretch: 110, weightMost: 10, epoch: 110 },
   },
 
   examples: [
     {
       name: 'groups in two dimensions, vertices with no edge, spare room after the entries',
-      params: { d: 5, dim: 2, epochs: 14, a: 0.5830300205483709, b: 1.334166992455648, alpha: 1, gamma: 1, negatives: 5, seed: 0 },
-      inputs: rng => ({ latent: exampleLatent(rng, 420, 5), ...exampleGraph(rng, { n: 420, degree: 5, alone: 6, spare: 11 }) }),
+      params: { dim: 2, epochs: 14, a: 0.5830300205483709, b: 1.334166992455648, alpha: 1, gamma: 1, negatives: 5, seed: 0 },
+      inputs: rng => ({ start: exampleLatent(rng, 420, 2), ...exampleGraph(rng, { n: 420, degree: 5, alone: 6, spare: 11 }) }),
     },
     {
       name: 'three dimensions, a tighter curve, weights that are not of [0, 1], rows that are not finite',
-      params: { d: 4, dim: 3, epochs: 9, a: 1.5769434601962196, b: 0.8950608779914887, alpha: 1, gamma: 1, negatives: 3, seed: 7 },
+      params: { dim: 3, epochs: 9, a: 1.5769434601962196, b: 0.8950608779914887, alpha: 1, gamma: 1, negatives: 3, seed: 7 },
       inputs: rng => {
-        const latent = exampleLatent(rng, 300, 4);
-        latent[17 * 4 + 2] = NaN;
-        latent[299 * 4] = Infinity;
-        return { latent, ...exampleGraph(rng, { n: 300, degree: 4, weightMost: 37.5 }) };
+        const start = exampleLatent(rng, 300, 3);
+        start[17 * 3 + 2] = NaN;
+        start[299 * 3] = Infinity;
+        return { start, ...exampleGraph(rng, { n: 300, degree: 4, weightMost: 37.5 }) };
       },
     },
     {
-      name: 'a latent of fewer dimensions than the layout',
-      params: { d: 2, dim: 3, epochs: 6, a: 0.5830300205483709, b: 1.334166992455648, alpha: 1, gamma: 1, negatives: 5, seed: 1 },
-      inputs: rng => ({ latent: exampleLatent(rng, 90, 2), ...exampleGraph(rng, { n: 90, degree: 3 }) }),
+      name: 'a start flat in its last dimension',
+      params: { dim: 3, epochs: 6, a: 0.5830300205483709, b: 1.334166992455648, alpha: 1, gamma: 1, negatives: 5, seed: 1 },
+      inputs: rng => {
+        const start = exampleLatent(rng, 90, 3);
+        for (let i = 0; i < 90; i++) start[3 * i + 2] = 0;
+        return { start, ...exampleGraph(rng, { n: 90, degree: 3 }) };
+      },
     },
     {
       name: 'a learning rate that starts under 1',
-      params: { d: 5, dim: 2, epochs: 11, a: 0.5830300205483709, b: 1.334166992455648, alpha: 0.25, gamma: 1, negatives: 5, seed: 3 },
-      inputs: rng => ({ latent: exampleLatent(rng, 260, 5), ...exampleGraph(rng, { n: 260, degree: 5 }) }),
+      params: { dim: 2, epochs: 11, a: 0.5830300205483709, b: 1.334166992455648, alpha: 0.25, gamma: 1, negatives: 5, seed: 3 },
+      inputs: rng => ({ start: exampleLatent(rng, 260, 2), ...exampleGraph(rng, { n: 260, degree: 5 }) }),
     },
     {
       name: 'fewer vertices than a unit, one epoch: the start itself',
-      params: { d: 3, dim: 2, epochs: 1, a: 0.5830300205483709, b: 1.334166992455648, alpha: 1, gamma: 1, negatives: 5, seed: 0 },
-      inputs: rng => ({ latent: exampleLatent(rng, 5, 3), ...exampleGraph(rng, { n: 5, groups: 1, degree: 2 }) }),
+      params: { dim: 2, epochs: 1, a: 0.5830300205483709, b: 1.334166992455648, alpha: 1, gamma: 1, negatives: 5, seed: 0 },
+      inputs: rng => ({ start: exampleLatent(rng, 5, 2), ...exampleGraph(rng, { n: 5, groups: 1, degree: 2 }) }),
     },
     {
       name: 'every cell at one place',
-      params: { d: 3, dim: 2, epochs: 4, a: 0.5830300205483709, b: 1.334166992455648, alpha: 1, gamma: 1, negatives: 5, seed: 0 },
-      inputs: rng => ({ latent: new Float32Array(12 * 3).fill(2.5), ...exampleGraph(rng, { n: 12, groups: 2, degree: 3 }) }),
+      params: { dim: 2, epochs: 4, a: 0.5830300205483709, b: 1.334166992455648, alpha: 1, gamma: 1, negatives: 5, seed: 0 },
+      inputs: rng => ({ start: new Float32Array(12 * 2).fill(2.5), ...exampleGraph(rng, { n: 12, groups: 2, degree: 3 }) }),
     },
     {
       name: 'one vertex',
-      params: { d: 3, dim: 2, epochs: 5, a: 0.5830300205483709, b: 1.334166992455648, alpha: 1, gamma: 1, negatives: 5, seed: 0 },
-      inputs: rng => ({ latent: exampleLatent(rng, 1, 3), indptr: new Int32Array(2), indices: new Int32Array(0), data: new Float32Array(0) }),
+      params: { dim: 2, epochs: 5, a: 0.5830300205483709, b: 1.334166992455648, alpha: 1, gamma: 1, negatives: 5, seed: 0 },
+      inputs: rng => ({ start: exampleLatent(rng, 1, 2), indptr: new Int32Array(2), indices: new Int32Array(0), data: new Float32Array(0) }),
     },
     {
       name: 'no vertex',
-      params: { d: 3, dim: 2, epochs: 5, a: 0.5830300205483709, b: 1.334166992455648, alpha: 1, gamma: 1, negatives: 5, seed: 0 },
-      inputs: () => ({ latent: new Float32Array(0), indptr: new Int32Array(1), indices: new Int32Array(0), data: new Float32Array(0) }),
+      params: { dim: 2, epochs: 5, a: 0.5830300205483709, b: 1.334166992455648, alpha: 1, gamma: 1, negatives: 5, seed: 0 },
+      inputs: () => ({ start: new Float32Array(0), indptr: new Int32Array(1), indices: new Int32Array(0), data: new Float32Array(0) }),
     },
   ],
 });

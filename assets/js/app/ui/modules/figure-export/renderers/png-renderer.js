@@ -56,6 +56,7 @@
 	import { drawCanvasOrientationIndicator } from '../components/orientation-indicator.js';
 	import { drawCanvasCentroidOverlay } from '../components/centroid-overlay.js';
 	import { drawCanvasVectorFieldOf } from '../components/vector-field-figure.js';
+	import { drawCanvasPagaOf } from '../components/paga-figure.js';
 	import {
 	  buildReferenceGridModel,
 	  drawCanvasReferenceGrid,
@@ -581,6 +582,11 @@ export async function renderFigureToPngBlob({ payload, signal = null }) {
       // Its key is the legend's rows; only a figure without a legend draws it in the plot.
       inPlotKey: !layout.vectorKeyInLegend,
     });
+    // The PAGA graph the view draws, as the screen draws it, over the field and under the centroids.
+    drawCanvasPagaOf(ctx, {
+      data, renderState, plotRect, crop, background, backgroundColor, ink, fontFamily,
+      fontSizePx: baseFontSize, inPlotKey: !layout.pagaKeyInLegend,
+    });
 
     if ((includeCentroidPoints || includeCentroidLabels) && renderState) {
       const centroidDiameterViewportPx = renderState.pointSize * 4;
@@ -753,6 +759,11 @@ export async function renderFigureToPngBlob({ payload, signal = null }) {
         data, dimension: dim, renderState, plotRect, crop, ink, fontFamily,
         fontSizePx: baseFontSize, haloColor: background === 'transparent' ? ink.halo : backgroundColor,
         inPlotKey: !panes[idx].vectorKeyInLegend,
+      });
+      // The PAGA graph the panel draws, as the screen draws it.
+      drawCanvasPagaOf(ctx, {
+        data, renderState, plotRect, crop, background, backgroundColor, ink, fontFamily,
+        fontSizePx: baseFontSize, inPlotKey: !panes[idx].pagaKeyInLegend,
       });
 
       if (includeCentroidPoints || includeCentroidLabels) {

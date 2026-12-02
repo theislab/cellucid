@@ -211,48 +211,90 @@ function categoryTotals(codes, categoryCount, n) {
 /** Cells tallied between two looks at the clock (a scheduling choice). */
 const TALLY_CELLS_PER_CHECK = 1 << 20;
 
-/** Cells per code of `codes[from, to)` added to `slots` (Uint8 and Uint16 codes). */
-function tallyCodeSlots(codes, slots, from, to) {
-  for (let i = from; i < to; i++) slots[codes[i]]++;
-}
-
-/** Cells per inventory code of Uint32 `codes[from, to)` added to `counts`. */
-function tallyInventoryCodes(codes, counts, categoryCount, from, to) {
-  for (let i = from; i < to; i++) {
-    const code = codes[i];
-    if (code < categoryCount) counts[code]++;
-  }
-}
-
 /**
- * The cells per category of one codes array (the totals the category counts
- * read, `categoryTotals`) tallied in slices of about `sliceMs` of
- * main-thread time, yielding a macrotask between them, and kept like any
- * other totals. Integer tallies, so the slices give exactly the one-pass
- * counts.
+ * A per-category tally of `codes` under way: its counts and, for Uint8 and
+ * Uint16 codes, the slot table spanning their whole dtype that the cells are
+ * added to (so the loop has no branch); Uint32 codes test the inventory
+ * bound per cell instead.
  *
  * @param {Uint8Array|Uint16Array|Uint32Array} codes
  * @param {number} categoryCount
- * @param {{signal?: AbortSignal|null, sliceMs: number, yieldToMacrotask: () => Promise<void>}} options
- * @returns {Promise<void>}
+ * @returns {{counts: Float64Array, slots: Uint32Array|null}}
  */
-export async function prepareCategoryTotals(codes, categoryCount, { signal = null, sliceMs, yieldToMacrotask }) {
-  if (!isCategoricalCodes(codes)) {
-    throw new TypeError('Category totals require typed category codes.');
+function startTally(codes, categoryCount) {
+  return {
+    counts: new Float64Array(categoryCount),
+    slots: codes instanceof Uint32Array ? null : new Uint32Array(codes instanceof Uint8Array ? 256 : 65536),
+  };
+}
+
+/**
+ * Add the `weights` (0 or 1 a cell), or 1 a cell when `weights` is null, of
+ * cells `[from, to)` to their category's count. Integer sums, so a tally
+ * added range by range is exactly the one-pass tally.
+ */
+function addToTally(tally, codes, weights, categoryCount, from, to) {
+  const { counts, slots } = tally;
+  if (slots === null) {
+    for (let i = from; i < to; i++) {
+      const code = codes[i];
+      if (code < categoryCount) counts[code] += weights === null ? 1 : weights[i];
+    }
+  } else if (weights === null) {
+    for (let i = from; i < to; i++) slots[codes[i]]++;
+  } else {
+    for (let i = from; i < to; i++) slots[codes[i]] += weights[i];
   }
+}
+
+/** The counts of a tally, read from its slot table where it has one. */
+function finishTally(tally, categoryCount) {
+  const { counts, slots } = tally;
+  if (slots !== null) for (let code = 0; code < categoryCount; code++) counts[code] = slots[code];
+  return counts;
+}
+
+/**
+ * Per-category sum of `weights` (0 or 1 a cell), or of 1 when `weights` is
+ * null, over the first `n` cells, in one pass.
+ */
+function tallyVisibleByCode(codes, weights, categoryCount, n) {
+  const tally = startTally(codes, categoryCount);
+  addToTally(tally, codes, weights, categoryCount, 0, n);
+  return finishTally(tally, categoryCount);
+}
+
+/**
+ * Per-category sum of `weights` (one byte a cell of `codes`, 0 or 1), or of
+ * 1 when `weights` is null, over every cell of `codes` (`tallyVisibleByCode`),
+ * tallied in slices of about `sliceMs` of main-thread time, yielding a
+ * macrotask between them: a category field's totals ahead of its activation
+ * (`prepareCategoryTotals`), and the cells of each group a view shows (the
+ * PAGA graph's hollow nodes, `app/ui/modules/paga-overlay-controls.js`).
+ * Integer tallies, so the slices give exactly the one-pass counts.
+ *
+ * @param {Uint8Array|Uint16Array|Uint32Array} codes
+ * @param {Uint8Array|null} weights
+ * @param {number} categoryCount
+ * @param {{signal?: AbortSignal|null, sliceMs: number, yieldToMacrotask: () => Promise<void>}} options
+ * @returns {Promise<Float64Array>}
+ */
+export async function tallyByCodeInSlices(codes, weights, categoryCount, { signal = null, sliceMs, yieldToMacrotask }) {
+  if (!isCategoricalCodes(codes)) {
+    throw new TypeError('A tally by category requires typed category codes.');
+  }
+  if (weights !== null && weights.length !== codes.length) {
+    throw new RangeError('A tally by category weighs each cell of its codes once.');
+  }
+  if (signal?.aborted) throw abortReason(signal);
   const n = codes.length;
-  const cached = CATEGORY_TOTALS.get(codes);
-  if (cached !== undefined && cached.categoryCount === categoryCount && cached.n === n) return;
-  const wide = codes instanceof Uint32Array;
-  const counts = new Float64Array(categoryCount);
-  const slots = wide ? null : new Uint32Array(codes instanceof Uint8Array ? 256 : 65536);
+  const tally = startTally(codes, categoryCount);
   let from = 0;
   while (from < n) {
     const deadline = performance.now() + sliceMs;
     do {
       const to = Math.min(n, from + TALLY_CELLS_PER_CHECK);
-      if (wide) tallyInventoryCodes(codes, counts, categoryCount, from, to);
-      else tallyCodeSlots(codes, slots, from, to);
+      addToTally(tally, codes, weights, categoryCount, from, to);
       from = to;
     } while (from < n && performance.now() < deadline);
     if (from < n) {
@@ -262,33 +304,24 @@ export async function prepareCategoryTotals(codes, categoryCount, { signal = nul
       }
     }
   }
-  if (!wide) for (let code = 0; code < categoryCount; code++) counts[code] = slots[code];
-  CATEGORY_TOTALS.set(codes, { categoryCount, n, total: counts });
+  return finishTally(tally, categoryCount);
 }
 
 /**
- * Per-category sum of `weights` (0 or 1 a cell), or of 1 when `weights` is
- * null, over the first `n` cells. Uint8 and Uint16 codes index a slot table
- * spanning their whole dtype, so the loop has no branch; Uint32 codes test the
- * inventory bound per cell.
+ * The cells per category of one codes array (the totals the category counts
+ * read, `categoryTotals`) tallied in slices (`tallyByCodeInSlices`), and kept
+ * like any other totals.
+ *
+ * @param {Uint8Array|Uint16Array|Uint32Array} codes
+ * @param {number} categoryCount
+ * @param {{signal?: AbortSignal|null, sliceMs: number, yieldToMacrotask: () => Promise<void>}} options
+ * @returns {Promise<void>}
  */
-function tallyVisibleByCode(codes, weights, categoryCount, n) {
-  const counts = new Float64Array(categoryCount);
-  if (codes instanceof Uint32Array) {
-    for (let i = 0; i < n; i++) {
-      const code = codes[i];
-      if (code < categoryCount) counts[code] += weights === null ? 1 : weights[i];
-    }
-    return counts;
-  }
-  const slots = new Uint32Array(codes instanceof Uint8Array ? 256 : 65536);
-  if (weights === null) {
-    for (let i = 0; i < n; i++) slots[codes[i]]++;
-  } else {
-    for (let i = 0; i < n; i++) slots[codes[i]] += weights[i];
-  }
-  for (let code = 0; code < categoryCount; code++) counts[code] = slots[code];
-  return counts;
+export async function prepareCategoryTotals(codes, categoryCount, options) {
+  const cached = CATEGORY_TOTALS.get(codes);
+  if (cached !== undefined && cached.categoryCount === categoryCount && cached.n === codes.length) return;
+  const total = await tallyByCodeInSlices(codes, null, categoryCount, options);
+  CATEGORY_TOTALS.set(codes, { categoryCount, n: codes.length, total });
 }
 
 /**

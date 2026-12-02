@@ -37,13 +37,21 @@ function shownFields(state, source) {
   return out;
 }
 
-/** Why `key` names no field of the cells: the fields like it, else the fields there are. */
+/**
+ * Why `key` names no field of the cells: the fields like it, else the fields
+ * there are, the columns of an obsm element (`X_pca[3]`) said once by their
+ * element, so fifty components are one name.
+ */
 function describeMissingField(key, shown) {
   const wanted = key.toLowerCase();
   const near = shown.filter(({ field }) => field.key.toLowerCase().includes(wanted)).map(({ field }) => field.key);
-  return near.length > 0
-    ? `There is no field ${quoteName(key)}; fields like it: ${listNames(near)}.`
-    : `There is no field ${quoteName(key)}; the fields are ${listNames(shown.map(({ field }) => field.key))}.`;
+  if (near.length > 0) return `There is no field ${quoteName(key)}; fields like it: ${listNames(near)}.`;
+  const columns = shown.filter(({ field }) => field.obsm !== null && field.obsm !== undefined);
+  const elements = [...new Set(columns.map(({ field }) => field.obsm.key))];
+  const fields = listNames(shown.filter(({ field }) => field.obsm === null || field.obsm === undefined).map(({ field }) => field.key));
+  return elements.length === 0
+    ? `There is no field ${quoteName(key)}; the fields are ${fields}.`
+    : `There is no field ${quoteName(key)}; the fields are ${fields}, and the columns of obsm ${listNames(elements)} as <element>[<column>].`;
 }
 
 /** Why `name` names no gene: the gene list's own words, and a name that differs only in case. */

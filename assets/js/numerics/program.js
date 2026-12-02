@@ -28,7 +28,12 @@
  * state: a state buffer cut into parts, each written and read only by the
  * unit of that number in a call that owns it, which on handed-over buffers
  * stays with the worker that runs the unit until the plan gathers it on the
- * first worker (`['gather', name]`). A stream's block is read-only to every
+ * first worker (`['gather', name]`). A program may also **write** a stream
+ * (`output`): a streamed output, a matrix of whole rows its phases write block
+ * after block, which the run either holds in slots for every block (where
+ * the room holds it) or hands on block by block as each is made, for a
+ * later step of the chain to read as a stream (`engine/README.md`, "An
+ * output stream"). A stream's block is read-only to every
  * unit but those of a phase that **overwrites** a part of it in place
  * (`overwrites`: each entry made once from itself, a value read again by
  * every later traversal of a stream held resident). A phase may also
@@ -94,7 +99,7 @@ const TRANSPORTS = Object.freeze(['shared', 'handed']);
 const PROGRAM_KEYS = new Set(['id', 'wasm', 'shape', 'buffers', 'phases', 'plan', 'streams', 'workers', 'work', 'rates', 'examples']);
 const PHASE_KEYS = new Set(['units', 'weight', 'writes', 'sends', 'scratch', 'reads', 'partial', 'merged', 'run', 'merge', 'stream', 'owns', 'overwrites', 'folds', 'tiles', 'tile']);
 const BUFFER_KEYS = new Set(['type', 'length', 'role', 'row', 'consumed', 'over', 'stream', 'owned']);
-const STREAM_KEYS = new Set(['traversals', 'fewest']);
+const STREAM_KEYS = new Set(['traversals', 'fewest', 'output']);
 const EXAMPLE_KEYS = new Set(['name', 'params', 'inputs']);
 
 /**
@@ -345,10 +350,12 @@ export class FoldTile {
  * @property {(S: Object) => Record<string, Object>} buffers
  * @property {Readonly<Record<string, Phase>>} phases
  * @property {(S: Object, params: Object, P: StreamPlans) => Generator<Array<string|number>, Object, Float64Array>} plan
- * @property {Readonly<Record<string, Readonly<{traversals: (S: Object, params: Object) => number, fewest: (S: Object, params: Object) => number, byShare: boolean}>>>} streams -
- *   The streams it reads, by name: how many traversals of each a run makes at most (`traversals`), and at least where
- *   a later one depends on what the earlier found (`fewest`; as many when left out); `byShare`: its phases say what
- *   their units read, so a member on handed-over buffers is delivered only that (`engine/share.js`)
+ * @property {Readonly<Record<string, Readonly<{traversals: (S: Object, params: Object) => number, fewest: (S: Object, params: Object) => number, byShare: boolean, output: boolean, extent: Readonly<{rows: (params: Object, lengths: Record<string, number>) => number, row: (params: Object, lengths: Record<string, number>) => number, type: string}>|null}>>>} streams -
+ *   The streams it reads or writes, by name: how many traversals of each a run makes at most (`traversals`), and at
+ *   least where a later one depends on what the earlier found (`fewest`; as many when left out; one of a stream it
+ *   writes); `byShare`: its phases say what their units read, so a member on handed-over buffers is delivered only
+ *   that (`engine/share.js`); `output`: the run writes it, an output stream (`isOutputStream`), whose
+ *   `extent` says its rows, a row's elements and their type
  * @property {((transport: 'shared'|'handed', poolSize: number, S: Object) => number)} [workers]
  * @property {(S: Object, params: Object) => Array<StatedWork>} work -
  *   By phase, its count of what one call of it costs; the work of a phase its plan does inside another phase's calls
@@ -439,10 +446,13 @@ function definedPhase(id, name, phase, streams) {
  * program that says it for some of a stream's other phases and not for
  * others is refused, as is a WebAssembly program that reads a stream: on
  * handed-over buffers a member holds its share of a block in memory of its
- * own, outside the memory its kernels point into.
+ * own, outside the memory its kernels point into. An output stream lies in
+ * the arena on both transports (`engine/member.js`), so a WebAssembly
+ * program may write one.
  */
 function streamsByShare(id, wasm, streams, phases) {
-  if (wasm && Object.keys(streams).length > 0) refuse(id, 'a WebAssembly program reads no stream: a member on handed-over buffers holds its share of a block outside the memory its kernels point into.');
+  const read = Object.keys(streams).filter(name => !streams[name].output);
+  if (wasm && read.length > 0) refuse(id, `a WebAssembly program reads no stream (it reads ${read.map(name => `'${name}'`).join(', ')}): a member on handed-over buffers holds its share of a block outside the memory its kernels point into.`);
   return Object.freeze(Object.fromEntries(Object.entries(streams).map(([name, stream]) => {
     const readers = Object.entries(phases).filter(([, phase]) => phase.stream === name && phase.overwrites.length === 0);
     const saying = readers.filter(([, phase]) => phase.reads !== undefined);
@@ -453,19 +463,52 @@ function streamsByShare(id, wasm, streams, phases) {
   })));
 }
 
+/** An output stream's blocks are each written once, in one traversal. */
+const ONE_TRAVERSAL = () => 1;
+
 function definedStreams(id, streams) {
   if (streams === undefined) return Object.freeze({});
-  if (!isRecord(streams)) refuse(id, 'streams names each stream it reads, with how many traversals a run makes.');
+  if (!isRecord(streams)) refuse(id, 'streams names each stream it reads, with how many traversals a run makes, or writes ({ output: { rows, row, type } }).');
   const defined = {};
   for (const [name, stream] of Object.entries(streams)) {
     const what = `stream '${name}'`;
-    if (!isRecord(stream)) refuse(id, `${what} must be a record: { traversals, fewest? }.`);
+    if (!isRecord(stream)) refuse(id, `${what} must be a record: { traversals, fewest? } for a stream it reads, { output: { rows, row, type } } for one it writes.`);
     requireKnownKeys(id, stream, STREAM_KEYS, what);
+    if (stream.output !== undefined) {
+      // Written once, block after block: a traversal count would say it is read.
+      if (stream.traversals !== undefined || stream.fewest !== undefined) {
+        refuse(id, `${what} is written by the run (output): each block is written once, in one traversal, so it has no traversals or fewest.`);
+      }
+      const { output } = stream;
+      if (!isRecord(output) || typeof output.rows !== 'function' || typeof output.row !== 'function' || !Object.hasOwn(ELEMENTS, output.type) || Object.keys(output).some(key => !['rows', 'row', 'type'].includes(key))) {
+        refuse(id, `${what}: output says what the run writes, { rows, row, type }: its rows and a row's elements, each from the parameters and the inputs' lengths, and their type (one of ${Object.keys(ELEMENTS).join(', ')}).`);
+      }
+      defined[name] = Object.freeze({ traversals: ONE_TRAVERSAL, fewest: ONE_TRAVERSAL, output: true, extent: Object.freeze({ rows: output.rows, row: output.row, type: output.type }) });
+      continue;
+    }
     requireFunction(id, stream.traversals, `${what}: traversals`);
     if (stream.fewest !== undefined) requireFunction(id, stream.fewest, `${what}: fewest`);
-    defined[name] = Object.freeze({ traversals: stream.traversals, fewest: stream.fewest ?? stream.traversals });
+    defined[name] = Object.freeze({ traversals: stream.traversals, fewest: stream.fewest ?? stream.traversals, output: false, extent: null });
   }
   return Object.freeze(defined);
+}
+
+/**
+ * The phases that write a block of an output stream (`stream` names it)
+ * write its rows and nothing a block cannot hold: a block is whole once a
+ * later block is named, and then leaves the run (spilled) or stays in its
+ * slot (held), so what writes it reads nothing of it, overwrites nothing in place,
+ * owns no state and folds nothing; and each unit's part of it is a range
+ * of rows it declares (`writes`), never scattered elements.
+ */
+function requireOutputPhases(id, streams, phases) {
+  for (const [name, phase] of Object.entries(phases)) {
+    if (phase.stream === null || !streams[phase.stream].output) continue;
+    const what = `phase '${name}' writes blocks of output stream '${phase.stream}'`;
+    if (phase.reads !== undefined || phase.overwrites.length > 0 || phase.owns.length > 0 || phase.folds !== null || phase.writes === SCATTERED) {
+      refuse(id, `${what}: its units write their rows of the block (writes), and it reads nothing of it, overwrites, owns or folds nothing, and writes no scattered elements.`);
+    }
+  }
 }
 
 /**
@@ -492,6 +535,7 @@ export function defineProgram(definition) {
   if (!isRecord(definition.phases) || Object.keys(definition.phases).length === 0) refuse(id, 'phases must name at least one phase.');
   const phases = {};
   for (const [name, phase] of Object.entries(definition.phases)) phases[name] = definedPhase(id, name, phase, declaredStreams);
+  requireOutputPhases(id, declaredStreams, phases);
   const streams = streamsByShare(id, definition.wasm, declaredStreams, phases);
   // The same work costs another time where buffers are handed over (each worker holds the arrays, and what one
   // wrote reaches the others between calls), so a rate is stated for each transport.
@@ -559,6 +603,7 @@ export function checkedStreams(program, streams = {}) {
     }
     if (!isCount(run.integers.blocks)) refuse(id, `${what}: its integers say how many blocks one traversal has (blocks), 0 or more.`);
     if (Object.hasOwn(run.integers, 'resident')) refuse(id, `${what}: its integers are the cut's, and 'resident' is not one: whether a run holds it resident follows the run's slots (shapeOf).`);
+    if (program.streams[name].output) requireRowsCut(id, what, run.integers);
     for (const [key, value] of Object.entries(run.plan)) {
       if (!(value instanceof Int32Array)) refuse(id, `${what}: its plan's '${key}' is not an Int32Array.`);
     }
@@ -576,6 +621,190 @@ export function checkedStreams(program, streams = {}) {
  */
 export function streamPlansOf(streams) {
   return Object.freeze(Object.fromEntries(Object.entries(streams).map(([name, run]) => [name, run.plan])));
+}
+
+/**
+ * Whether stream `name` is an **output stream** of the run (`{ output: {
+ * rows, row, type } }`): a streamed output, a matrix of `rows` rows of `row`
+ * elements of `type` (each from the parameters and the inputs' lengths),
+ * written block after block by its phases, never read by them.
+ *
+ * @param {Readonly<Program>} program
+ * @param {string} name
+ * @returns {boolean}
+ */
+export function isOutputStream(program, name) {
+  return program.streams[name]?.output === true;
+}
+
+/**
+ * The bytes one block of an output stream holds unless its cut says otherwise
+ * (`rowsCut`): a scheduling choice, never a bound on what is made. A block
+ * is the rows a call's units write together, and what the run hands on at
+ * once where it spills the stream: larger blocks give a gang more units a
+ * call and fewer barriers, smaller ones hold less in the slots
+ * (measured: Compute's decision record).
+ */
+const OUTPUT_BLOCK_BYTES = 2 ** 26;
+
+/**
+ * The cut of a matrix of whole rows into blocks of `blockRows` rows (the
+ * last may hold fewer): the cut of an output stream, and of every stream that
+ * reads one. Integers only, no plan arrays: block `b` holds rows
+ * `[b · blockRows, min(rows, (b + 1) · blockRows))`, each of `row`
+ * elements. Which rows a block holds follows memory, never the data: no
+ * byte of a result may depend on it, which the comparison holds by running
+ * every example under several cuts.
+ *
+ * Unless said, a block holds as many rows as `OUTPUT_BLOCK_BYTES` holds,
+ * rounded down to a multiple of the `workers` that write it (never fewer
+ * than they are): a call's units are its block's rows, and a call ends when
+ * its last unit does, so rows left over past a multiple keep a few workers
+ * busy while the others wait. Where one block holds every row it is one
+ * block, whatever the workers.
+ *
+ * @param {{rows: number, row: number, blockRows?: number, bytesPerElement?: number, workers?: number}} matrix - `rows`;
+ *   `row`, the elements of one row (1 or more); `blockRows`, the rows of one block (unless said, the default above, at
+ *   `bytesPerElement` bytes an element, 4 unless said, for `workers` workers, 1 unless said)
+ * @returns {Readonly<StreamRun>} `integers`: `{ blocks, rows, row, blockRows }`
+ */
+export function rowsCut({ rows, row, blockRows, bytesPerElement = 4, workers = 1 }) {
+  if (!Number.isSafeInteger(workers) || workers < 1) refuse('rowsCut', `a cut of rows is written by one worker or more, not ${String(workers)}.`);
+  const fits = Math.max(1, Math.floor(OUTPUT_BLOCK_BYTES / (Math.max(1, row) * bytesPerElement)));
+  const asked = blockRows ?? (fits >= rows ? fits : Math.max(workers, fits - (fits % workers)));
+  // A block never holds more rows than there are: one block of every row is the same cut whatever more was asked.
+  const rowsABlock = Math.max(1, Math.min(asked, rows));
+  const integers = { blocks: Math.ceil(rows / rowsABlock), rows, row, blockRows: rowsABlock };
+  requireRowsCut('rowsCut', 'a cut of rows', integers);
+  return Object.freeze({ integers: Object.freeze(integers), plan: Object.freeze({}) });
+}
+
+/**
+ * The cut of output stream `name` of a run (`rowsCut`): its rows and a
+ * row's elements as the program says them for these parameters and inputs,
+ * `blockRows` a block (unless said, the default block for the `workers`
+ * that write it).
+ *
+ * @param {Readonly<Program>} program
+ * @param {string} name
+ * @param {Object} params
+ * @param {Record<string, number>} inputLengths
+ * @param {{blockRows?: number, workers?: number}} [options]
+ * @returns {Readonly<StreamRun>}
+ */
+export function outputCutOf(program, name, params, inputLengths, { blockRows, workers } = {}) {
+  const { extent } = program.streams[name] ?? {};
+  if (!isOutputStream(program, name) || extent === null || extent === undefined) refuse(program.id, `stream '${name}' is no output stream of it.`);
+  const rows = extent.rows(params, inputLengths);
+  const row = extent.row(params, inputLengths);
+  if (!isCount(rows) || !Number.isSafeInteger(row) || row < 1) refuse(program.id, `output stream '${name}' is said to be ${String(rows)} by ${String(row)}: no matrix of whole rows.`);
+  return rowsCut({ rows, row, blockRows, workers, bytesPerElement: ELEMENTS[extent.type].Type.BYTES_PER_ELEMENT });
+}
+
+/**
+ * Every output stream of a run cut as the program's own rows say, the
+ * default block a block (`outputCutOf`): what a run whose caller cut none
+ * is handed, and what it is priced at.
+ *
+ * @param {Readonly<Program>} program
+ * @param {Object} params
+ * @param {Record<string, number>} inputLengths
+ * @returns {Record<string, Readonly<StreamRun>>}
+ */
+export function outputCutsOf(program, params, inputLengths) {
+  return Object.fromEntries(Object.keys(program.streams).filter(name => isOutputStream(program, name)).map(name => [name, outputCutOf(program, name, params, inputLengths)]));
+}
+
+/**
+ * An output stream as an example or a test gives it: its cut, `blockRows`
+ * rows a block, and any other cut a comparison asks for
+ * (`cut({ slotEntries })`: as many rows a block as `slotEntries` elements
+ * hold, at least one; `tests/helpers/compare-program.mjs`).
+ *
+ * @param {Readonly<Program>} program
+ * @param {string} name
+ * @param {Object} params
+ * @param {Record<string, number>} inputLengths
+ * @param {number} blockRows
+ */
+export function outputRows(program, name, params, inputLengths, blockRows) {
+  const cutOf = rowsABlock => outputCutOf(program, name, params, inputLengths, { blockRows: rowsABlock });
+  const { row } = cutOf(blockRows).integers;
+  /** @param {{slotEntries?: number}} [asked] */
+  const cut = ({ slotEntries } = {}) => cutOf(slotEntries === undefined ? blockRows : Math.max(1, Math.floor(slotEntries / row)));
+  return { output: true, ...cutOf(blockRows), cut };
+}
+
+/**
+ * A cut of rows, checked (`rowsCut`): its rows, its row's elements and its
+ * rows a block are whole numbers (a row of at least one element, a block of
+ * at least one row), and its blocks are what they cut the rows into.
+ *
+ * @param {string} id - The program, for a refusal
+ * @param {string} what
+ * @param {Readonly<Record<string, number>>} integers
+ */
+function requireRowsCut(id, what, integers) {
+  const { blocks, rows, row, blockRows } = integers;
+  if (!isCount(rows) || !Number.isSafeInteger(row) || row < 1 || !Number.isSafeInteger(blockRows) || blockRows < 1) {
+    refuse(id, `${what} is cut in whole rows: its integers say its rows (0 or more), its row's elements and its rows a block (1 or more each), not ${JSON.stringify({ rows, row, blockRows })}.`);
+  }
+  if (blocks !== Math.ceil(rows / blockRows)) refuse(id, `${what}: ${formatCountOf(rows, 'row')} in blocks of ${blockRows} are ${Math.ceil(rows / blockRows)} blocks, not ${String(blocks)}.`);
+}
+
+/**
+ * The head of block `block` of a stream cut in rows (`rowsCut`), as every
+ * executor writes it where the run writes the block and whoever fills a
+ * stream that reads it writes it: `[first row, end row, rows, traversal]`.
+ *
+ * @param {Readonly<Record<string, number>>} integers - The cut's (`rowsCut`)
+ * @param {number} block - Of one traversal
+ * @param {number} traversal
+ * @param {Int32Array} into - The head part (`STREAM_HEAD_LENGTH` elements)
+ */
+export function rowsHead(integers, block, traversal, into) {
+  const first = Math.min(integers.rows, block * integers.blockRows);
+  const end = Math.min(integers.rows, first + integers.blockRows);
+  into[0] = first;
+  into[1] = end;
+  into[2] = end - first;
+  into[3] = traversal;
+}
+
+/**
+ * The part of an output stream that holds a block's rows: its one part
+ * beside its head (`buffersOf` holds an output stream to it).
+ *
+ * @param {Readonly<Record<string, Readonly<BufferSpec>>>} specs
+ * @param {string} stream
+ * @returns {Readonly<BufferSpec>}
+ */
+export function outputPartOf(specs, stream) {
+  const head = streamHeadOf(specs, stream);
+  return /** @type {Readonly<BufferSpec>} */ (Object.values(specs).find(spec => spec.stream === stream && spec.name !== head));
+}
+
+/**
+ * Each output stream of a run, checked against its cut: its rows part
+ * holds one block (`blockRows × row` elements). Answers the output streams
+ * by name, with that part.
+ *
+ * @param {Readonly<Program>} program
+ * @param {Readonly<Record<string, Readonly<BufferSpec>>>} specs
+ * @param {Readonly<Record<string, Readonly<StreamRun>>>} streams - `checkedStreams`
+ * @returns {Readonly<Record<string, Readonly<BufferSpec>>>}
+ */
+export function outputStreamsOf(program, specs, streams) {
+  const made = {};
+  for (const [name, run] of Object.entries(streams)) {
+    if (!isOutputStream(program, name)) continue;
+    const part = outputPartOf(specs, name);
+    const { blockRows, row } = run.integers;
+    if (part.type !== program.streams[name].extent?.type) refuse(program.id, `output stream '${name}' writes ${program.streams[name].extent?.type} rows, and its part '${part.name}' is ${part.type}.`);
+    if (part.length !== blockRows * row) refuse(program.id, `stream '${name}' is written in blocks of ${formatCountOf(blockRows, 'row')} of ${formatCountOf(row, 'element')}: its part '${part.name}' holds one block, ${formatCountOf(blockRows * row, 'element')}, not ${part.length}.`);
+    made[name] = part;
+  }
+  return Object.freeze(made);
 }
 
 /**
@@ -669,6 +898,11 @@ export function filledBlocksOf(program, name, S, params, run, slots) {
  */
 export function shapeOf(program, params, inputLengths, streams = checkedStreams(program), slots = {}) {
   const records = Object.entries(streams).map(([name, run]) => {
+    if (isOutputStream(program, name)) {
+      // Its cut is of the matrix the run writes, as the program says it for these parameters and inputs.
+      const { rows, row } = outputCutOf(program, name, params, inputLengths).integers;
+      if (run.integers.rows !== rows || run.integers.row !== row) refuse(program.id, `output stream '${name}' is ${formatCountOf(rows, 'row')} of ${formatCountOf(row, 'element')} here, and is cut as ${run.integers.rows} of ${run.integers.row}.`);
+    }
     const count = slots[name];
     if (!isCount(count) || count < 1) refuse(program.id, `stream '${name}': a run's shape is made knowing the blocks its slots hold at once, one or more, not ${String(count)}.`);
     return [name, { ...run.integers, resident: isResident(run, count) ? 1 : 0 }];
@@ -773,6 +1007,10 @@ export function buffersOf(program, S) {
     if (!Object.values(specs).some(spec => spec.stream === stream)) refuse(id, `stream '${stream}' has no part: its blocks are delivered into its parts.`);
     if (head === undefined || head.type !== 'i32' || head.length !== STREAM_HEAD_LENGTH) {
       refuse(id, `stream '${stream}' has a head: an i32 part of ${STREAM_HEAD_LENGTH} named 'head' (one stream) or '${stream}Head', [first major, end major, entries, traversal].`);
+    }
+    if (program.streams[stream].output) {
+      const parts = Object.values(specs).filter(spec => spec.stream === stream && spec.name !== head.name);
+      if (parts.length !== 1) refuse(id, `stream '${stream}' is an output stream: beside its head it has one part, the rows of a block (${parts.length} here).`);
     }
     if (program.streams[stream].byShare) {
       const form = streamFormOf(specs, stream);
@@ -1149,6 +1387,10 @@ export function startPlan(program, S, params, streams = checkedStreams(program))
         }
         const lengths = result.lengths ?? {};
         if (!isRecord(lengths)) refuse(id, 'plan: lengths says how many elements of an output were made, by its name.');
+        // A later step reads every block of an output stream: one never named would be no block of it.
+        for (const [name, order] of named) {
+          if (isOutputStream(program, name) && order.last < order.total - 1) refuse(id, `plan ended having written blocks 0 to ${order.last} of output stream '${name}', of ${order.total}: a run writes every block of an output stream.`);
+        }
         return { done: { summary: { ...result.summary }, lengths: { ...lengths } } };
       }
       const call = step.value;

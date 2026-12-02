@@ -3,16 +3,19 @@
  *
  * The viewer draws three kinds of thing on top of the point layer:
  *
- * 1. **Data overlays** — connectivity edges and the velocity vector field.
- *    These carry measurements. Figure export cannot draw the edges, so
- *    exporting while they are on would publish a figure that omits data the
- *    user was looking at: a blocker. The vector field is drawn as a still
- *    picture of its flow, arrows on a grid
- *    (`app/ui/modules/figure-export/components/vector-field-figure.js`); only a switch that cannot be read
- *    blocks.
+ * 1. **Data overlays** — connectivity edges, the velocity vector field and
+ *    the PAGA graph. These carry measurements. Figure export cannot draw the
+ *    edges, so exporting while they are on would publish a figure that omits
+ *    data the user was looking at: a blocker. The vector field is drawn as a
+ *    still picture of its flow, arrows on a grid
+ *    (`app/ui/modules/figure-export/components/vector-field-figure.js`), and
+ *    the PAGA graph as the screen draws it, as vector shapes
+ *    (`app/ui/modules/figure-export/components/paga-figure.js`); for each,
+ *    only a switch that cannot be read blocks.
  * 2. **Interaction chrome** — the orbit compass, lasso and selection
- *    indicators, the projectile sandbox, the multiview title chips. These are
- *    navigation aids, not measurements, and no figure should carry them.
+ *    indicators, the projectile sandbox, the multiview title chips, the
+ *    marker of a cell being chosen (a root's). These are navigation aids,
+ *    not measurements, and no figure should carry them.
  *    Blocking on those would make ordinary exports impossible; instead they are
  *    disclosed in the dialog so nothing is discovered only after the fact.
  * 3. **Viewer background layers** — the reference grid, which figure export
@@ -21,6 +24,7 @@
  * @module app/exports/figure/overlay-fidelity
  */
 
+import { formatCountOf, formatSignificant } from '../../../utils/format-units.js';
 
 /** Element id of the control that owns the velocity overlay. */
 const VELOCITY_OVERLAY_CONTROL_ID = 'velocity-overlay-enabled';
@@ -53,6 +57,57 @@ export function readVelocityOverlayEnabled(documentRef) {
   ) {
     return null;
   }
+  return control.checked;
+}
+
+/** What one and several edges of each kind of a PAGA graph are called in a figure's key, notes and provenance. */
+const PAGA_EDGE_WORDS = Object.freeze({
+  connectivities: Object.freeze(['edge', 'edges']),
+  tree: Object.freeze(['tree edge', 'tree edges']),
+  transitions: Object.freeze(['transition', 'transitions']),
+});
+
+/**
+ * The edges a figure's PAGA graph draws, in words: "edges ≥ 0.01", or with
+ * their count "14 transitions ≥ 0.5".
+ *
+ * @param {{edges: string, threshold: number}} drawn - the kind and threshold (a plan's style, a provenance record)
+ * @param {number|null} [count=null] - how many are drawn
+ * @returns {string}
+ */
+export function pagaEdgesText({ edges, threshold }, count = null) {
+  const words = PAGA_EDGE_WORDS[edges];
+  if (words === undefined) throw new RangeError(`A PAGA graph draws edges of a kind it knows; received ${String(edges)}.`);
+  return `${count === null ? words[1] : formatCountOf(count, words[0], words[1])} ≥ ${formatSignificant(threshold)}`;
+}
+
+/**
+ * What a figure says it draws of a panel's PAGA graph (its provenance
+ * record, `components/paga-figure.js` `pagaProvenance`): "The PAGA graph paga
+ * of clusters is drawn as on screen: 12 groups, 14 edges ≥ 0.01."
+ *
+ * @param {{name: string, groups: string, edges: string, threshold: number, nodes: number, drawnEdges: number}} record
+ * @returns {string}
+ */
+export function pagaDrawnText(record) {
+  return `The PAGA graph ${record.name} of ${record.groups} is drawn as on screen: ${formatCountOf(record.nodes, 'group')}, ${pagaEdgesText(record, record.drawnEdges)}.`;
+}
+
+/** Element id of the switch that shows the PAGA graph. */
+const PAGA_OVERLAY_CONTROL_ID = 'paga-overlay-enabled';
+
+/**
+ * Read whether the PAGA graph is shown. `ui/modules/paga-overlay-controls.js`
+ * is its one publisher: the switch is cleared whenever the graph stops being
+ * drawn, a failure included.
+ *
+ * @param {{ getElementById: (id: string) => any }|null} documentRef
+ * @returns {boolean|null} Null when the control cannot be read.
+ */
+export function readPagaOverlayEnabled(documentRef) {
+  if (documentRef === null || typeof documentRef !== 'object' || typeof documentRef.getElementById !== 'function') return null;
+  const control = documentRef.getElementById(PAGA_OVERLAY_CONTROL_ID);
+  if (control === null || typeof control !== 'object' || typeof control.checked !== 'boolean') return null;
   return control.checked;
 }
 
@@ -135,6 +190,17 @@ export function buildOverlayFidelityWarnings({
         'Figure export draws the point layer only, and the velocity-overlay '
         + 'control could not be read, so whether the viewer is drawing a vector '
         + 'field cannot be confirmed. Reload the page and export again.',
+    });
+  }
+
+  // The PAGA graph is drawn as the screen draws it; only an unreadable switch blocks.
+  if (readPagaOverlayEnabled(documentRef) === null) {
+    warnings.push({
+      title: 'PAGA overlay state unavailable',
+      detail:
+        'The PAGA graph\'s control could not be read, so whether the viewer '
+        + 'is drawing the graph, which the figure draws as the screen does, '
+        + 'cannot be confirmed. Reload the page and export again.',
     });
   }
 

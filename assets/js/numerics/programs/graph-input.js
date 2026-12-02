@@ -1,13 +1,17 @@
 /**
- * @fileoverview A weighted graph as a kernel program reads one: what the
- * layout and the clustering share of their input.
+ * @fileoverview A graph as a kernel program reads one: what the programs
+ * over a neighbour graph share of their input.
  *
  * The graph is a symmetric sparse matrix in rows (`indptr`, `indices`,
- * `data`), as `fuzzy-graph.js` writes it and as a file stores
+ * `data`), as `neighbor-weights.js` writes it and as a file stores
  * `obsp['connectivities']`: columns ascend in a row, an entry and its mirror
- * hold the same weight, no row holds itself, no weight is 0. Whoever hands a
+ * hold the same weight, no row holds itself. A graph of weights has no
+ * weight of 0; a graph of distances (`neighbor-weights`' `distance` kernel)
+ * keeps a distance of 0 as an entry, an edge of length 0. Whoever hands a
  * stored graph over has checked that (the reader's one check of a graph);
- * a program here does not check again.
+ * a program here does not check again. A program that needs only which
+ * vertices are joined (the locality order, `graph-order.js`) reads the
+ * pattern, `indptr` and `indices`, and no weight.
  *
  * `indices` and `data` may be longer than the graph: in a chain they are an
  * earlier step's buffers, as long as that step could have filled them. The
@@ -19,30 +23,52 @@
 import { formatCountOf } from '../../utils/format-units.js';
 
 /**
- * What a run's shape takes from a graph's lengths: its vertices and the
+ * What a run's shape takes from a graph's pattern: its vertices and the
  * most entries it can hold. Throws, naming the program, when the lengths
  * are no graph's.
+ *
+ * @param {string} id - The program's id
+ * @param {Record<string, number>} lengths - Of `indptr` and `indices`
+ * @returns {{n: number, entriesMost: number}}
+ */
+export function patternShapeOf(id, lengths) {
+  if (!(lengths.indptr >= 1)) throw new RangeError(`Program '${id}': the graph has ${formatCountOf(lengths.indptr ?? 0, 'row pointer')}; a graph of n vertices has n + 1.`);
+  return { n: lengths.indptr - 1, entriesMost: lengths.indices };
+}
+
+/**
+ * What a run's shape takes from a graph's lengths, its weights included:
+ * `patternShapeOf`, and one weight an entry.
  *
  * @param {string} id - The program's id
  * @param {Record<string, number>} lengths - Of `indptr`, `indices` and `data`
  * @returns {{n: number, entriesMost: number}}
  */
 export function graphShapeOf(id, lengths) {
-  if (!(lengths.indptr >= 1)) throw new RangeError(`Program '${id}': the graph has ${formatCountOf(lengths.indptr ?? 0, 'row pointer')}; a graph of n vertices has n + 1.`);
+  const shape = patternShapeOf(id, lengths);
   if (lengths.indices !== lengths.data) {
     throw new RangeError(`Program '${id}': the graph holds ${formatCountOf(lengths.indices, 'column')} and ${formatCountOf(lengths.data, 'weight')}, not one of each an entry.`);
   }
-  return { n: lengths.indptr - 1, entriesMost: lengths.indices };
+  return shape;
 }
 
 /**
- * The three input buffers of a graph.
+ * The two input buffers of a graph's pattern.
+ *
+ * @param {{n: number, entriesMost: number}} S
+ */
+export const patternBuffers = S => ({
+  indptr: { type: 'i32', length: S.n + 1, role: 'input' },
+  indices: { type: 'i32', length: S.entriesMost, role: 'input' },
+});
+
+/**
+ * The three input buffers of a graph: its pattern and its weights.
  *
  * @param {{n: number, entriesMost: number}} S
  */
 export const graphBuffers = S => ({
-  indptr: { type: 'i32', length: S.n + 1, role: 'input' },
-  indices: { type: 'i32', length: S.entriesMost, role: 'input' },
+  ...patternBuffers(S),
   data: { type: 'f32', length: S.entriesMost, role: 'input' },
 });
 
@@ -87,4 +113,24 @@ export function exampleGraph(rng, { n, groups = 4, degree = 6, alone = 0, spare 
     });
   }
   return { indptr, indices, data };
+}
+
+/**
+ * An order for an example: a shuffle of the vertices (any order serves; the
+ * app's is `graph-order`'s).
+ *
+ * @param {{below: (n: number) => number}} rng
+ * @param {number} n
+ */
+export function exampleOrder(rng, n) {
+  const perm = Int32Array.from({ length: n }, (_, i) => i);
+  for (let i = n - 1; i > 0; i--) {
+    const j = rng.below(i + 1);
+    const kept = perm[i];
+    perm[i] = perm[j];
+    perm[j] = kept;
+  }
+  const inv = new Int32Array(n);
+  for (let p = 0; p < n; p++) inv[perm[p]] = p;
+  return { perm, inv };
 }

@@ -29,6 +29,7 @@ import { createViewer } from '../rendering/viewer.js';
 import { keepSessionThroughGraphicsReset } from './graphics-reset-session.js';
 import { initSidebarLayout } from './ui/core/sidebar-layout.js';
 import { initializeConnectivityControls } from './ui/modules/connectivity-controls.js';
+import { initializePagaOverlayControls } from './ui/modules/paga-overlay-controls.js';
 import { createDataState } from './state/index.js';
 import { createSmokeDensityRebuild } from './ui/modules/smoke-density.js';
 import {
@@ -1143,6 +1144,12 @@ void analytics.load();
     const getViewerHostResults = () => viewerHostResults;
     const getComparisonModule = () => comparisonModule;
 
+    // The computed data of the dataset shown (`app/compute/computed-data.js`): what the `computed` state domain
+    // holds, mounted beside the file's own by its reader. Made before the publication, whose PAGA graph's
+    // controls list its results; a view it colors is drawn by the interface once there is one.
+    const shownAdapter = () => shownAnnDataSource()?.getAdapter?.() ?? null;
+    const computedData = createComputedData({ state, getAdapter: shownAdapter, refreshView: () => ui?.refreshActiveView() });
+
     // The runtime shown and its publication (`dataset/publication.js`). Its
     // continuation owner exists first, so a teardown while it is made retires it.
     datasetPublicationOwner = createLatestDatasetPublicationContinuationOwner();
@@ -1168,7 +1175,14 @@ void analytics.load();
       getUi,
       getDatasetHistories,
       getViewerHostResults,
-      getComparisonModule
+      getComparisonModule,
+      initializePagaOverlayControls: () => initializePagaOverlayControls({
+        state,
+        viewer,
+        getAdapter: shownAdapter,
+        computed: computedData,
+        applicationSignal
+      })
     });
     const {
       runtimeRetirementOwner,
@@ -1186,7 +1200,8 @@ void analytics.load();
       getActiveStage,
       getActivePublication,
       getPublicationGeneration,
-      adoptStage
+      adoptStage,
+      pagaOverlay
     } = datasetPublication;
 
     // What a dataset change reads of the parts made after it, and the growth
@@ -1216,13 +1231,9 @@ void analytics.load();
       // The dataset shown, whose computed store a session's computed results are read from and put into.
       getAdapter: () => shownAnnDataSource()?.getAdapter?.() ?? null,
     });
-    // The computed data of the dataset shown (`app/compute/computed-data.js`): what the `computed` state domain
-    // holds, mounted beside the file's own by its reader; and who refers to its results (`app/compute/refs.js`).
-    const shownAdapter = () => shownAnnDataSource()?.getAdapter?.() ?? null;
-    // A view it colors is drawn by the interface once there is one.
-    const computedData = createComputedData({ state, getAdapter: shownAdapter, refreshView: () => ui?.refreshActiveView() });
     /** Compute's handle (`app/compute/actions.js`), once the interface that shows it exists. @type {ReturnType<typeof installCompute>|null} */
     let compute = null;
+    // Who refers to the computed results (`app/compute/refs.js`).
     const computedRefs = createComputedRefs({
       refer: async (holder, ids, scopes) => {
         const adapter = shownAdapter();
@@ -1362,7 +1373,8 @@ void analytics.load();
       datasetHistories,
       viewCarry,
       dataSourceManager,
-      viewerHostSource
+      viewerHostSource,
+      pagaOverlay
     });
     window._cellucidUi = ui;
     window._cellucidHistories = datasetHistories;
@@ -1376,6 +1388,8 @@ void analytics.load();
       computed: computedData,
       getAdapter: shownAdapter,
       getHistory: () => datasetHistories?.current() ?? null,
+      // What draws a landed PAGA when it is asked to be shown.
+      overlay: pagaOverlay,
       // What names the open dataset in a result's recipe.
       datasetKey: () => String(dataSourceManager.getCurrentDatasetId?.() ?? ''),
     });
@@ -1478,7 +1492,7 @@ void analytics.load();
       });
       // What draws Compute's rows (the families' forms, the list of what was computed).
       if (compute !== null) {
-        actionOwners.push(installComputeRows({ comparisonModule, compute, computed: computedData, state, actions: getActions(), getHistory: () => datasetHistories?.current() ?? null }));
+        actionOwners.push(installComputeRows({ comparisonModule, compute, computed: computedData, state, actions: getActions(), getHistory: () => datasetHistories?.current() ?? null, viewer, getAdapter: shownAdapter }));
       }
       // Store reference for potential external access
       window._comparisonModule = comparisonModule;

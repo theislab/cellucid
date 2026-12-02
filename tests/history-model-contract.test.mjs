@@ -704,7 +704,7 @@ test('constructors refuse what the rules refuse', () => {
     start: {
       kind: 'replay',
       from: { dataset: { id: 'other', name: 'Other' }, tracker: { id: OTHER_ID, name: 'Tracker 1' }, branch: { id: 'b0', name: 'Main' }, step: 's4', file: null, saved: 'state-1' },
-      report: [{ source: 's1', label: 'Hid alpha', outcome: 'unmatched', step: null, reason: 'There is no category "alpha".', missing: { kind: 'category', name: 'alpha', field: 'leiden' } }],
+      report: [{ source: 's1', label: 'Hid alpha', outcome: 'unmatched', step: null, reason: 'There is no category "alpha".', missing: { kind: 'category', name: 'alpha', field: 'leiden' }, note: null }],
       mapping: { fields: [], categories: [{ field: 'cell_type', from: 'T cells', to: 'CD4 T' }], genes: [] },
     },
   });

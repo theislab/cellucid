@@ -14,9 +14,9 @@ const FRAME_MS = 16;
 
 /**
  * A page for `measureRun`: `script` is what the run does once dispatched, each item one task of the page given the
- * page's controls (`frameAt`, `emit`, `setComputeBytes`).
+ * page's controls (`frameAt`, `emit`, `setComputeBytes`); `readMs`: what one read of its memory model takes.
  */
-function standInPage(script) {
+function standInPage(script, { readMs = 0 } = {}) {
   let now = 0;
   let inFrame = false;
   let frameCallbacks = [];
@@ -73,6 +73,7 @@ function standInPage(script) {
     },
     _cellucidMemory() {
       reads.all += 1;
+      now += readMs;
       if (inFrame) reads.inFrame += 1;
       return { workingSet: { cells: 1_000, compute: computeBytes, 'worker-2: compute read matrix 3': computeBytes / 4, 'worker-2: computed maps 1': 9, 'worker-1: reads': 7 } };
     },
@@ -165,7 +166,7 @@ test('a run shorter than the sampling interval is counted from the queue\'s even
   endFrames(null, scope);
 });
 
-test('a long run is sampled on the timer between the queue\'s events', async () => {
+test('a long run is sampled on the timer between the queue\'s events, and what a sample cost is said', async () => {
   // The chain holds more for a while between two events of the queue (a stand-in for a part the model counts
   // without an event of the queue): the timer sees it.
   const { scope } = standInPage([
@@ -179,7 +180,8 @@ test('a long run is sampled on the timer between the queue\'s events', async () 
     },
     page => page.emit('progress', 0, running('done')),
     page => page.emit('ended', null, running('done')),
-  ]);
+  ], { readMs: 0.25 });
   const measured = await measureRun({ type: 'compute.qc-flags', params: {}, sampleEveryMs: MEMORY_SAMPLE_MS }, scope);
   assert.equal(measured.countedBytes, 10_000);
+  assert.equal(measured.sampledMs, 0.25, 'what one read of the memory model cost the page is said');
 });

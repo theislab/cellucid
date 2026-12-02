@@ -21,7 +21,14 @@
 const LOADERS = Object.freeze({
   'neighbor-search': () => import('./neighbor-search.js').then(module => module.NEIGHBOR_SEARCH),
   'neighbor-exact': () => import('./neighbor-exact.js').then(module => module.NEIGHBOR_EXACT),
-  'fuzzy-graph': () => import('./fuzzy-graph.js').then(module => module.FUZZY_GRAPH),
+  'neighbor-weights': () => import('./neighbor-weights.js').then(module => module.NEIGHBOR_WEIGHTS),
+  'graph-order': () => import('./graph-order.js').then(module => module.GRAPH_ORDER),
+  'ordered-graph': () => import('./ordered-graph.js').then(module => module.ORDERED_GRAPH),
+  'graph-eigen': () => import('./graph-eigen.js').then(module => module.GRAPH_EIGEN),
+  'latent-start': () => import('./latent-start.js').then(module => module.LATENT_START),
+  'spectral-start': () => import('./spectral-start.js').then(module => module.SPECTRAL_START),
+  'paga-start': () => import('./paga-start.js').then(module => module.PAGA_START),
+  'shortest-paths': () => import('./shortest-paths.js').then(module => module.SHORTEST_PATHS),
   'umap-layout': () => import('./umap-layout.js').then(module => module.UMAP_LAYOUT),
   leiden: () => import('./leiden.js').then(module => module.LEIDEN),
   'matrix-totals': () => import('./matrix-totals.js').then(module => module.MATRIX_TOTALS),
@@ -31,6 +38,16 @@ const LOADERS = Object.freeze({
   'qc-flags': () => import('./qc-flags.js').then(module => module.QC_FLAGS),
   'hvg-pass': () => import('./hvg-pass.js').then(module => module.HVG_PASS),
   'hvg-select': () => import('./hvg-select.js').then(module => module.HVG_SELECT),
+  paga: () => import('./paga.js').then(module => module.PAGA),
+  'multiscale-space': () => import('./multiscale-space.js').then(module => module.MULTISCALE_SPACE),
+  'root-of-category': () => import('./root-of-category.js').then(module => module.ROOT_OF_CATEGORY),
+  'diffusion-pseudotime': () => import('./diffusion-pseudotime.js').then(module => module.DIFFUSION_PSEUDOTIME),
+  waypoints: () => import('./waypoints.js').then(module => module.WAYPOINTS),
+  'palantir-order': () => import('./palantir-order.js').then(module => module.PALANTIR_ORDER),
+  'palantir-fates': () => import('./palantir-fates.js').then(module => module.PALANTIR_FATES),
+  'palantir-cells': () => import('./palantir-cells.js').then(module => module.PALANTIR_CELLS),
+  'codes-at': () => import('./codes-at.js').then(module => module.CODES_AT),
+  'gene-trends-pass': () => import('./gene-trends-pass.js').then(module => module.GENE_TRENDS_PASS),
 });
 
 /**

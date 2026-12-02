@@ -12,7 +12,12 @@ generated from), and the history's core:
 - `history.js`: the controller. The dispatcher's recorder (one step per action that changed
   something, on the branch the head is on, as the `Step` record of `model.js` says; coalescing only into the step just recorded;
   a domain that follows another, `DERIVED_DOMAINS`, captured with it; an observed change read as
-  its effects settle when another change of its domains followed it, else at its turn), moves
+  its effects settle when another change of its domains followed it, else at its turn; an action
+  is recorded after every change observed before it on what its step takes from the state, a
+  person's change still waiting for the work it set off included (`observedRecorded(domains)`:
+  what it touches and what follows that, and the inputs it reads now; its plan waits on its
+  inputs; a move on every one), and a change observed while it captures makes it capture again;
+  the dispatch's signal ends that wait), moves
   (undo, redo, jump, switch), the recording switch and the detail switches, replays (a squashed
   step or an outside change puts its values back on its own dataset; a parameter naming a step
   names the step the replay made of it), load and import. **Every move and every journaled edit
@@ -104,7 +109,9 @@ generated from), and the history's core:
   under other keys, its later steps name those (`mappingWithArrays`: pairs `{slot, from, to}` in
   the mapping the replay applies, worked out again by every replay and kept by none; a
   modality's arrays are paired by slot and modality, as a later step names them:
-  `obs/rna:total_counts`, `rna:var/highly_variable`).
+  `obs/rna:total_counts`, `rna:var/highly_variable`). One cell a step names by its position beside
+  its category (`x-cell`: a root) is left out on another dataset (`withoutCellsElsewhere`), the
+  step applied from the category's earliest cell, and the report's entry says so (`note`).
 
 Beside the core: the content-addressed pool of domain values (`value-pool.js`: SHA-256 of the
 canonical text, written in one synchronous pass after the arrays' digests; its byte count is a
@@ -146,7 +153,8 @@ checked whole by its validator:
   parameters (`Step.v`, the definition's `version`: a replay brings older parameters up with
   `upgradeParams`, `app/actions/catalog.js`, or puts a values-only version's step back by its values
   on its own dataset, `valuesOnlyUpgrade`; a step naming cells by position replays only there,
-  `replay.js` `namesCells`); a change made `outside` an action; and a `squashed`
+  `replay.js` `namesCells`, while one naming one cell beside its category replays anywhere without
+  the cell, `withoutCellsElsewhere`); a change made `outside` an action; and a `squashed`
   step, which has no action and says what it stands for (`Step.squashed`, a `Squash`:
   `{cause, count, by, carried}`, label from `squashedLabel`). Squashing (`history.squash`), clearing
   the history keeping the state (`history.clear`, branch `FRESH_START_BRANCH_NAME`), resuming after a

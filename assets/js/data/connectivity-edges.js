@@ -20,6 +20,12 @@
  *   weights), written a piece at a time in ascending order, so neither the
  *   graph nor its rows are ever held whole beside the triangle.
  *
+ * A directed graph (a neighbors result's `distances`: each cell to its
+ * nearest cells) has no triangle: `directedCsrFromLines` checks each entry
+ * as the symmetric check does but for symmetry, and hands it to a
+ * computation in rows as it is stored, a stored zero included (a neighbor
+ * at no distance).
+ *
  * Gene-expression columns are read by `data/anndata/matrix-access.js`, not
  * here.
  *
@@ -1062,7 +1068,9 @@ function mergeRows(forwardOffsets, partners, values, head, link, cursor, outIndi
  * (float32: each exact weight rounded, an entry and its mirror the same;
  * one too small for a float32 the smallest above zero), both directions of
  * every edge, no row holding itself, no weight 0. With `write.diagonal`,
- * each cell's weight to itself apart (0 where it stores none).
+ * each cell's weight to itself apart (0 where it stores none). Without
+ * `write.data`, the pattern alone: the weights are checked as ever and not
+ * written (a step that reads which cells are joined, not how strongly).
  *
  * The rows are written in ascending order, a piece of `pieceElements` at a
  * time, merged from the triangle (`mergeRows`): what is held beside it is
@@ -1139,7 +1147,7 @@ async function symmetricCsrInto(triangle, write, { relabel = null, entriesMost, 
       if (state.used > 0) {
         await Promise.all([
           write.indices(state.base, outIndices.subarray(0, state.used)),
-          write.data(state.base, outData.subarray(0, state.used)),
+          write.data?.(state.base, outData.subarray(0, state.used)),
         ]);
       }
       state.base += state.used;
@@ -1165,7 +1173,7 @@ async function symmetricCsrInto(triangle, write, { relabel = null, entriesMost, 
  *
  * @param {ConnectivityLines} lines
  * @param {number} nCells
- * @param {{indptr: PieceWriter, indices: PieceWriter, data: PieceWriter, diagonal?: PieceWriter|null}} write
+ * @param {{indptr: PieceWriter, indices: PieceWriter, data?: PieceWriter|null, diagonal?: PieceWriter|null}} write
  * @param {{entriesMost: number, pieceElements: number, pause?: () => Promise<void>, part?: string}} options
  * @returns {Promise<{nnz: number, diagonal: number, maxWeight: number}>}
  */
@@ -1181,6 +1189,202 @@ export async function symmetricCsrFromLines(lines, nCells, write, { entriesMost,
     return await symmetricCsrInto(await drain(check.triangle(), pause), write, { relabel, entriesMost, pieceElements, pause, part });
   } finally {
     check.release();
+  }
+}
+
+/**
+ * The bytes the reader holds at its peak while it hands a directed graph of
+ * `nnz` stored entries over `lines` lines to a computation in rows
+ * (`directedCsrFromLines`): each entry's target and float32 weight as
+ * gathered and each line's first entry; for lines that are the graph's
+ * columns (CSC) the same again by source; the line of each cell where the
+ * lines are in another order; and the pieces being written.
+ *
+ * @param {{nCells: number, lines: number, nnz: number, byColumns: boolean, relabelled: boolean, pieceElements: number}} graph
+ * @returns {number}
+ */
+export function directedCsrBytes({ nCells, lines, nnz, byColumns, relabelled, pieceElements }) {
+  const gathered = 8 * nnz + 4 * (lines + 1);
+  // By source: the entries again, each source's first entry and a cursor a source.
+  const transposed = byColumns ? 8 * nnz + 8 * nCells + 4 : 0;
+  return gathered + transposed + (relabelled ? 4 * nCells : 0) + 12 * pieceElements;
+}
+
+/**
+ * A directed graph read line by line (`ConnectivityLines`, with its
+ * `format`: rows of a CSR or a dense matrix, columns of a CSC one), checked
+ * and handed to a computation in rows: what the reader worker fills a
+ * computation's graph with where it reads a neighbors result's distances.
+ * Each entry is checked as the symmetric check checks one (inside the
+ * cells, no coordinate twice, a finite weight of at least 0); symmetry is
+ * not asked. Every stored entry is an edge, a stored zero included (a
+ * neighbor at no distance, as scanpy stores a duplicate cell's); a cell's
+ * entry to itself is left out (no cell is its own neighbor). `indptr` (one
+ * more than the cells, int32), `indices` (int32, ascending in a row) and
+ * `data` (float32, each weight rounded; one no float32 holds is refused) are
+ * written a piece at a time in ascending order. The entries are gathered
+ * as the lines arrive (a target and a weight each), then written by
+ * source: lines that are rows as they are, lines that are columns
+ * transposed; a row whose targets do not ascend (lines in another order
+ * than the cells', `relabel`) sorted. `pause()` is awaited between steps;
+ * the build is counted in the working set under `part`.
+ *
+ * @param {ConnectivityLines & {format: 'csr'|'csc'|'dense'}} lines
+ * @param {number} nCells
+ * @param {{indptr: PieceWriter, indices: PieceWriter, data?: PieceWriter|null}} write - Without `data`, the pattern
+ *   alone (`symmetricCsrFromLines`)
+ * @param {{entriesMost: number, pieceElements: number, pause?: () => Promise<void>, part?: string}} options
+ * @returns {Promise<{nnz: number, maxWeight: number}>} The entries written and the largest weight
+ */
+export async function directedCsrFromLines(lines, nCells, write, { entriesMost, pieceElements, pause = yieldToMacrotask, part = GRAPH_BUILD_PART }) {
+  const relabel = lines.relabel ?? null;
+  if (relabel !== null && relabel.nCells !== nCells) throw new Error('Connectivity lines are relabeled onto another count of cells');
+  if (!Number.isSafeInteger(nCells) || nCells <= 0) throw new Error('Connectivity cell count must be a positive safe integer');
+  const nLines = relabel === null ? nCells : relabel.positions.length;
+  const byColumns = lines.format === 'csc';
+  const build = directedCsrBytes({ nCells, lines: nLines, nnz: lines.nnz, byColumns, relabelled: relabel !== null, pieceElements });
+  const allowance = memoryAllowanceBytes();
+  if (build > allowance) {
+    const refusal = new RangeError(`The neighbor graph's ${formatCountOf(lines.nnz, 'stored entry', 'stored entries')} need ${formatBytes(build)} to be checked for a computation, more than this device's ${formatBytes(allowance)} for Cellucid.`);
+    refusal.code = 'TOO_LARGE';
+    refusal.bytes = build;
+    throw refusal;
+  }
+  setWorkingSet(part, build);
+  try {
+    const cellOf = relabel === null ? null : relabel.positions;
+    // Every line's entries as they arrive: the line's minor (a target of a row, a source of a column) and its weight.
+    const minors = allocateTypedArray(Uint32Array, lines.nnz, 'Connectivity neighbors');
+    const weights = allocateTypedArray(Float32Array, lines.nnz, 'Connectivity weights');
+    const lineStart = allocateTypedArray(Uint32Array, nLines + 1, 'Connectivity offsets');
+    const label = 'Sparse connectivity matrix';
+    const sort = lineSorter();
+    let gathered = 0;
+    let next = 0;
+    let maxWeight = 0;
+    for await (const slab of lines.slabs) {
+      requireSlab(slab, next, nLines);
+      const { start, end, pointers, indices, data } = slab;
+      let stepStart = 0;
+      for (let line = start; line < end; line++) {
+        let from = pointers[line - start];
+        let to = pointers[line - start + 1];
+        requireLine(from, to, indices.length);
+        let lineIndices = indices;
+        let lineData = data;
+        if (!ascends(indices, from, to)) {
+          ({ indices: lineIndices, data: lineData } = sort(indices, data, from, to));
+          to -= from;
+          from = 0;
+        }
+        if (gathered + (to - from) > lines.nnz) throw new Error('Sparse connectivity matrix holds more entries than it says');
+        let previous = -1;
+        for (let j = from; j < to; j++) {
+          const minor = lineIndices[j];
+          const weight = lineData[j];
+          requireEntry(minor, previous, weight, nLines, label);
+          previous = minor;
+          // A cell's entry to itself is no neighbor.
+          if (minor === line) continue;
+          const value = float32Weight(weight);
+          if (value > maxWeight) maxWeight = value;
+          minors[gathered] = minor;
+          weights[gathered++] = value;
+        }
+        lineStart[line + 1] = gathered;
+        if (gathered - stepStart >= CONNECTIVITY_STEP_ENTRIES) {
+          stepStart = gathered;
+          await pause();
+        }
+      }
+      next = end;
+    }
+    if (next !== nLines) throw new Error('Sparse connectivity matrix must be square and cell-aligned');
+    if (gathered > ROW_POINTER_MOST) {
+      throw new RangeError(`The neighbor graph's ${formatCountOf(gathered, 'entry', 'entries')} are more than the int32 row pointers of a computation count`);
+    }
+    if (gathered > entriesMost) {
+      throw new RangeError(`The neighbor graph holds ${formatCountOf(gathered, 'entry', 'entries')}, and the computation has room for ${formatCountOf(entriesMost, 'entry', 'entries')}`);
+    }
+    // By source: a row's line is its own (the line of each cell, where they are in another order); a column's
+    // entries are gathered again by the source each names.
+    let rowStart;
+    let targets;
+    let values;
+    let lineOfCell = null;
+    if (byColumns) {
+      rowStart = allocateTypedArray(Uint32Array, nCells + 1, 'Connectivity offsets');
+      for (let at = 0; at < gathered; at++) rowStart[(cellOf === null ? minors[at] : cellOf[minors[at]]) + 1]++;
+      for (let cell = 0; cell < nCells; cell++) rowStart[cell + 1] += rowStart[cell];
+      targets = allocateTypedArray(Uint32Array, gathered, 'Connectivity neighbors');
+      values = allocateTypedArray(Float32Array, gathered, 'Connectivity weights');
+      const cursor = rowStart.slice(0, nCells);
+      for (let line = 0; line < nLines; line++) {
+        const target = cellOf === null ? line : cellOf[line];
+        for (let at = lineStart[line]; at < lineStart[line + 1]; at++) {
+          const place = cursor[cellOf === null ? minors[at] : cellOf[minors[at]]]++;
+          targets[place] = target;
+          values[place] = weights[at];
+        }
+      }
+    } else {
+      rowStart = lineStart;
+      targets = minors;
+      values = weights;
+      if (cellOf !== null) {
+        // Each target as its cell, and each cell's line.
+        for (let at = 0; at < gathered; at++) targets[at] = cellOf[targets[at]];
+        lineOfCell = allocateTypedArray(Int32Array, nCells, 'Connectivity offsets').fill(-1);
+        for (let line = 0; line < nLines; line++) lineOfCell[cellOf[line]] = line;
+      }
+    }
+    await pause();
+    // The rows in cell order, each row's targets ascending, a piece at a time.
+    const outIndices = allocateTypedArray(Int32Array, pieceElements, 'Connectivity rows');
+    const outData = allocateTypedArray(Float32Array, pieceElements, 'Connectivity rows');
+    const outPointers = allocateTypedArray(Int32Array, pieceElements, 'Connectivity row pointers');
+    let used = 0;
+    let base = 0;
+    let pointers = 1;
+    let pointersWritten = 0;
+    let written = 0;
+    const flushEntries = async () => {
+      if (used === 0) return;
+      await Promise.all([write.indices(base, outIndices.subarray(0, used)), write.data?.(base, outData.subarray(0, used))]);
+      base += used;
+      used = 0;
+    };
+    for (let cell = 0; cell < nCells; cell++) {
+      const row = lineOfCell === null ? cell : lineOfCell[cell];
+      let from = row < 0 ? 0 : rowStart[row];
+      let to = row < 0 ? 0 : rowStart[row + 1];
+      let rowTargets = targets;
+      let rowValues = values;
+      if (!ascends(targets, from, to)) {
+        ({ indices: rowTargets, data: rowValues } = sort(targets, values, from, to));
+        to -= from;
+        from = 0;
+      }
+      for (let j = from; j < to; j++) {
+        if (j > from && rowTargets[j] === rowTargets[j - 1]) throw new Error('Sparse connectivity matrix contains a duplicate coordinate');
+        if (used === pieceElements) await flushEntries();
+        outIndices[used] = rowTargets[j];
+        outData[used++] = rowValues[j];
+        written++;
+      }
+      outPointers[pointers++] = written;
+      if (pointers === pieceElements) {
+        await write.indptr(pointersWritten, outPointers.subarray(0, pointers));
+        pointersWritten += pointers;
+        pointers = 0;
+        await pause();
+      }
+    }
+    await flushEntries();
+    if (pointers > 0) await write.indptr(pointersWritten, outPointers.subarray(0, pointers));
+    return { nnz: written, maxWeight };
+  } finally {
+    setWorkingSet(part, 0);
   }
 }
 

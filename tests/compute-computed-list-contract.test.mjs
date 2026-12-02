@@ -10,12 +10,14 @@
  *   (`rowDrawnFrom`): a result landing or going out of date leaves every
  *   other row, and the diagnostic its open details show, as it is, a result
  *   computed from a row included (only a diagnostic that reads what was
- *   computed from it is drawn again).
+ *   computed from it is drawn again);
+ * - the root a result names (an element of one cell, `uns['iroot']`) is the
+ *   cell its details mark, by its original position as the store said it.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { diagnosticDraws, rowDrawnFrom } from '../assets/js/app/compute/ui/computed-list.js';
+import { diagnosticDraws, rootCellOf, rowDrawnFrom } from '../assets/js/app/compute/ui/computed-list.js';
 import { isCancellation } from '../assets/js/utils/abort.js';
 
 /** A `compute.diagnostic` whose reads stay open until answered or stopped, each open read held by its signal. */
@@ -95,4 +97,13 @@ test('a row is drawn anew only when what it is drawn from changed', () => {
   assert.equal(rowDrawnFrom({ ...row, dependants: ['obs/outlier'] }), rowDrawnFrom(row));
   // A row object made again with the same facts (the list asked again after another result landed) is drawn from the same.
   assert.equal(rowDrawnFrom(structuredClone(row)), rowDrawnFrom(row));
+});
+
+test('the root a result marks is its one-cell element\'s original position, and a result of none marks nothing', () => {
+  const element = (structure, about) => ({ slot: 'uns', key: 'k', modality: null, role: 'final', structure, digest: 'd', about });
+  const dpt = { elements: [{ ...element('obs.numbers', { encoding: 'array' }), slot: 'obs' }, element('uns.cell', { encoding: 'numeric-scalar', value: 561 })] };
+  assert.equal(rootCellOf(dpt), 561);
+  assert.equal(rootCellOf({ elements: [element('uns.abstraction', { encoding: 'dict' })] }), null, 'a graph of groups names no cell');
+  assert.equal(rootCellOf({ elements: [element('uns.cell', { encoding: 'numeric-scalar' })] }), null, 'a cell the store said nothing of');
+  assert.equal(rootCellOf(undefined), null, 'a result no longer mounted');
 });

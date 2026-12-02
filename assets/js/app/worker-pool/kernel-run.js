@@ -69,6 +69,19 @@
  *   the arena's, given back with it; handed over, each member gives its
  *   shares back when the step ends. Either way it is counted while the
  *   chain is open: what was read of the matrix lives as long as the run.
+ * - **An output stream held or spilled.** A step may write an output stream
+ *   (`numerics/program.js` `isOutputStream`: Palantir's waypoint × cell
+ *   distances) that later steps read as a stream. The plan holds it in the
+ *   arena, for every step that reads it to read in place, where the chain,
+ *   all of it counted, still fits the room on the same workers; otherwise it
+ *   is spilled: each block, as it is written, goes to whoever the caller
+ *   hands it to (the reader worker, which keeps it as scratch of the run in
+ *   the computed store), and each later step that reads it is filled from
+ *   there, traversal after traversal. It never lowers the workers to hold
+ *   one. The same bytes come out either way; the price says which
+ *   (`outputStreams`, `spilledBytes`) and counts what a spill costs: the
+ *   store's writing beside the step that writes it, its reading beside each
+ *   traversal of a step that reads it (`spillNs`).
  *
  * @module worker-pool/kernel-run
  */
@@ -76,13 +89,13 @@
 import {
   holdMeasuredSamples, memoryAllowanceBytes, recordAllocationFailure, setWorkingSet, workingSetBytes,
 } from '../../data/memory-budget.js';
-import { planChain } from '../../numerics/engine/chain.js';
+import { heldOutputsAt, planChain } from '../../numerics/engine/chain.js';
 import { runGang } from '../../numerics/engine/gang.js';
-import { fillHandoff, fillStream, readHandoff, streamWireOf } from '../../numerics/engine/handoff.js';
+import { fillHandoff, fillStream, holdSender, readHandoff, streamWireOf } from '../../numerics/engine/handoff.js';
 import { inputLengthsOf, splitInputs } from '../../numerics/engine/inline.js';
 import { ARENA_REFUSED } from '../../numerics/engine/layout.js';
 import { BY_GENES } from '../../numerics/pass/cuts.js';
-import { exchangesOf, isResident, unitsOf, workOf, workWithinOf } from '../../numerics/program.js';
+import { exchangesOf, isOutputStream, isResident, outputPartOf, streamHeadOf, unitsOf, workOf, workWithinOf } from '../../numerics/program.js';
 import { abortReason, cancelled, isCancellation, onAbort } from '../../utils/abort.js';
 import { InternalError } from '../../utils/errors.js';
 import { promiseWithResolvers } from '../../utils/promise-resolvers.js';
@@ -226,6 +239,7 @@ export function forgetKernelNs({ recall = false } = {}) {
   measuredNs = {};
   measuredEntryNs = { cells: null, genes: null };
   measuredIntakeNs = null;
+  measuredSpillNs = { write: null, read: null };
   ratesRecalled = !recall;
 }
 
@@ -406,6 +420,58 @@ function exchangeNs(measured, members, transport) {
 }
 
 /**
+ * What one byte of a spilled output stream costs before this page measured
+ * one, in nanoseconds: the store's writing it (`write`: into the
+ * origin-private file system, through a synchronous access handle) and
+ * reading it back for a stream (`read`: into blocks, posted on to the
+ * gang), from a profile on disk (developer doc 40 has the measurement).
+ */
+const STATED_SPILL_NS = Object.freeze({ write: 0.8, read: 0.5 });
+
+/**
+ * Measured nanoseconds a byte of a spill took the store, by `write` and
+ * `read`: an average over this page's spills, half the weight on the
+ * newest; null until one was. Kept in memory: each visit measures again.
+ * @type {{write: number|null, read: number|null}}
+ */
+let measuredSpillNs = { write: null, read: null };
+
+/**
+ * A spill's writing or reading took `ms` for `bytes`: what a byte costs, as
+ * `spillNs` reads it (nothing of one that moved no byte or did not time it).
+ *
+ * @param {'write'|'read'} way
+ * @param {number} bytes
+ * @param {number|null|undefined} ms
+ */
+function noteSpillNs(way, bytes, ms) {
+  if (!(bytes > 0) || ms === null || ms === undefined || !(ms >= 0) || !Number.isFinite(ms)) return;
+  const ns = (ms * 1e6) / bytes;
+  measuredSpillNs[way] = measuredSpillNs[way] === null ? ns : (measuredSpillNs[way] + ns) / 2;
+}
+
+/**
+ * What a byte of a spilled output stream costs the store to write or to
+ * read back, as plans read it: measured by this page's spills, or stated
+ * (`STATED_SPILL_NS`) before its first, and whether that is an estimate.
+ *
+ * @param {'write'|'read'} way
+ * @returns {{ns: number, estimated: boolean}}
+ */
+function spillNs(way) {
+  const measured = measuredSpillNs[way];
+  return measured === null ? { ns: STATED_SPILL_NS[way], estimated: true } : { ns: measured, estimated: false };
+}
+
+/** The bytes of every row of stream `name` of a planned step (an output stream, or one that reads one). */
+function rowsBytesOf(step, name) {
+  const { rows, row } = step.streams[name].integers;
+  const head = streamHeadOf(step.specs, name);
+  const part = Object.values(step.specs).find(spec => spec.stream === name && spec.name !== head);
+  return rows * row * part.Type.BYTES_PER_ELEMENT;
+}
+
+/**
  * The streams of a step its plan holds resident and names again: read once,
  * where they would be read on every traversal (`isResident`, on more than
  * one traversal).
@@ -414,8 +480,11 @@ function exchangeNs(measured, members, transport) {
  * @returns {string[]}
  */
 function heldStreams(step) {
-  return Object.keys(step.streams).filter(name => isResident(step.streams[name], step.streamSlots[name]) && step.program.streams[name].traversals(step.S, step.params) > 1);
+  return filledStreamsOf(step).filter(name => isResident(step.streams[name], step.streamSlots[name]) && step.program.streams[name].traversals(step.S, step.params) > 1);
 }
+
+/** The streams of a planned step that whoever fills them fills: not an output stream, nor one it reads in place. */
+const filledStreamsOf = step => Object.keys(step.streams).filter(name => step.layout.streams[name].source === 'filled');
 
 /**
  * The traversals of each stream of a step that read it from whoever fills
@@ -426,10 +495,12 @@ function heldStreams(step) {
  *   `fewestReads`: as many where a later traversal depends on what the earlier found and is not made
  */
 function streamReadsOf(step) {
-  return Object.fromEntries(Object.keys(step.streams).map(name => {
+  return Object.fromEntries(Object.keys(step.streams).filter(name => step.layout.streams[name].source !== 'output').map(name => {
     const { traversals: most, fewest: least } = step.program.streams[name];
     const traversals = most(step.S, step.params);
     const fewest = Math.min(traversals, least(step.S, step.params));
+    // Read in place, every block is in the arena already: no traversal reads it from anyone.
+    if (step.layout.streams[name].source === 'linked') return [name, { traversals, fewest, reads: 0, fewestReads: 0 }];
     const resident = isResident(step.streams[name], step.streamSlots[name]);
     return [name, { traversals, fewest, reads: resident ? Math.min(1, traversals) : traversals, fewestReads: resident ? Math.min(1, fewest) : fewest }];
   }));
@@ -464,8 +535,8 @@ function stepTime(step, request, measured, transport) {
   let streamMs = 0;
   let otherMs = 0;
   let estimated = false;
-  const names = Object.keys(step.streams);
   const streams = streamReadsOf(step);
+  const names = Object.keys(streams);
   const traversals = names.reduce((sum, name) => sum + streams[name].traversals, 0);
   const reads = names.reduce((sum, name) => sum + streams[name].reads, 0);
   const fewestReads = names.reduce((sum, name) => sum + streams[name].fewestReads, 0);
@@ -488,17 +559,32 @@ function stepTime(step, request, measured, transport) {
     if (rate.estimated) estimated = true;
     otherMs += (count * step.specs[buffer].bytes * rate.ns) / 1e6;
   }
+  // What the store takes to write the output streams the step spills goes on beside its kernels.
+  let writeMs = 0;
+  for (const [name, held] of Object.entries(step.outputStreams)) {
+    if (held) continue;
+    const rate = spillNs('write');
+    if (rate.estimated) estimated = true;
+    writeMs += (rowsBytesOf(step, name) * rate.ns) / 1e6;
+  }
+  /** A traversal of a stream read of a spilled output stream: the store reads every row of it back. */
+  const spillReadMs = name => {
+    const rate = spillNs('read');
+    if (rate.estimated) estimated = true;
+    return (rowsBytesOf(step, name) * rate.ns) / 1e6;
+  };
   const most = Math.max(0, ...names.map(name => streams[name].traversals));
-  if (most === 0) return { ms: streamMs + otherMs, estimated, traversals, reads, fewestReads };
+  if (most === 0) return { ms: Math.max(streamMs + otherMs, writeMs), estimated, traversals, reads, fewestReads };
   let ms = otherMs;
   for (let t = 0; t < most; t++) {
     let readMs = 0;
     for (const name of names) {
-      if (t < streams[name].reads) readMs += request.streams?.[name]?.readMs?.(t) ?? 0;
+      if (t >= streams[name].reads) continue;
+      readMs += step.streamsFrom[name] !== undefined ? spillReadMs(name) : request.streams?.[name]?.readMs?.(t) ?? 0;
     }
     ms += Math.max(streamMs / most, readMs);
   }
-  return { ms, estimated, traversals, reads, fewestReads };
+  return { ms: Math.max(ms, writeMs), estimated, traversals, reads, fewestReads };
 }
 
 // ---------------------------------------------------------------------------
@@ -553,14 +639,48 @@ function residentPlan(steps, plan, how, room) {
   plan.steps.forEach((step, at) => {
     for (const [name, { traversals, reads }] of Object.entries(streamReadsOf(step))) {
       // Read on one traversal, held already (its slots hold a traversal), or held as the caller said: as it is.
-      if (traversals < 2 || reads < traversals || steps[at].streams[name].slots !== undefined) continue;
-      candidates.push({ at, name, saved: (traversals - 1) * step.streams[name].integers.blocks });
+      // A stream read of an output stream the chain spills is cut as that stream is, and may still be held here.
+      if (traversals < 2 || reads < traversals || steps[at].streams?.[name]?.slots !== undefined) continue;
+      candidates.push({ at, name, blocks: step.streams[name].integers.blocks, saved: (traversals - 1) * step.streams[name].integers.blocks });
     }
   });
   candidates.sort((left, right) => right.saved - left.saved || left.at - right.at);
   let held = { plan, steps };
-  for (const { at, name } of candidates) {
-    const asked = held.steps.map((step, k) => (k !== at ? step : { ...step, streams: { ...step.streams, [name]: { ...step.streams[name], slots: step.streams[name].integers.blocks } } }));
+  for (const { at, name, blocks } of candidates) {
+    const asked = held.steps.map((step, k) => (k !== at ? step : { ...step, streams: { ...step.streams, [name]: { ...step.streams[name], slots: blocks } } }));
+    const trial = planChain(asked, how);
+    if (trial.heldBytes <= room && trial.wide === plan.wide) held = { plan: trial, steps: asked };
+  }
+  return held;
+}
+
+/**
+ * `steps` with each output stream they spill held instead (its slots for
+ * every block, read in place by every later step that reads it) where the
+ * chain then still fits `room` on `workers` workers and in the same kind of
+ * memory: the largest first. An output stream whose slots the caller said
+ * is as said. Handed over, its slots are in every member's arena, which the
+ * chain's held bytes count.
+ *
+ * @param {ReadonlyArray<import('../../numerics/engine/chain.js').StepRequest>} steps
+ * @param {ReturnType<typeof planChain>} plan - `steps` planned
+ * @param {{transport: 'shared'|'handed', workers: number}} how
+ * @param {number} room
+ * @returns {{plan: ReturnType<typeof planChain>, steps: ReadonlyArray<import('../../numerics/engine/chain.js').StepRequest>}}
+ */
+function outputsHeldPlan(steps, plan, how, room) {
+  const candidates = [];
+  plan.steps.forEach((step, at) => {
+    for (const [name, held] of Object.entries(step.outputStreams)) {
+      // A step that reads it with slots of its own as the caller said reads it filled, so it stays spilled.
+      const readersSaySlots = steps.some(later => Object.values(later.streams ?? {}).some(cut => 'from' in cut && cut.from.step === at && cut.from.stream === name && cut.slots !== undefined));
+      if (!held && !readersSaySlots && steps[at].streams?.[name]?.slots === undefined) candidates.push({ at, name, blocks: step.streams[name].integers.blocks, bytes: rowsBytesOf(step, name) });
+    }
+  });
+  candidates.sort((left, right) => right.bytes - left.bytes || left.at - right.at);
+  let held = { plan, steps };
+  for (const { at, name, blocks } of candidates) {
+    const asked = held.steps.map((step, k) => (k !== at ? step : { ...step, streams: { ...step.streams, [name]: { ...step.streams?.[name], slots: Math.max(1, blocks) } } }));
     const trial = planChain(asked, how);
     if (trial.heldBytes <= room && trial.wide === plan.wide) held = { plan: trial, steps: asked };
   }
@@ -582,7 +702,8 @@ function planFor(steps, ownBytes = 0) {
     plan = planChain(steps, { transport, workers });
   }
   let requests = steps;
-  if (plan.heldBytes <= room) ({ plan, steps: requests } = residentPlan(steps, plan, { transport, workers }, room));
+  if (plan.heldBytes <= room) ({ plan, steps: requests } = outputsHeldPlan(steps, plan, { transport, workers }, room));
+  if (plan.heldBytes <= room) ({ plan, steps: requests } = residentPlan(requests, plan, { transport, workers }, room));
   let limit = null;
   if (plan.wide && !wideMemoryAvailable()) {
     limit = {
@@ -612,6 +733,11 @@ function planFor(steps, ownBytes = 0) {
  * @property {{what: 'memory64'|'memory', words: string}|null} limit - Why the run may not finish here
  * @property {number} residentBytes - The most a step holds of a stream it reads once and names again in every later
  *   traversal (its slots, every worker's copy counted; in `peakBytes`), 0 when every stream is read on each traversal
+ * @property {Array<{step: number, stream: string, bytes: number, held: boolean}>} outputStreams - Each output stream
+ *   a step writes, its rows' bytes, and whether the chain holds it (in the arena, every worker's copy counted in
+ *   `peakBytes`, read in place by every later step that reads it) or spills it (to whoever takes it, and read back
+ *   for every traversal of a later step that reads it)
+ * @property {number} spilledBytes - The bytes of the output streams the chain spills: 0 where it holds every one
  * @property {Array<{ms: number|null, workers: number, traversals: number, reads: number, fewestReads: number, inputBytes: Record<string, number>,
  *   outputBytes: Record<string, number>, streamBytes: Record<string, number>}>} steps -
  *   `traversals`: of the streams a step reads, together, at most (0 for a step that reads none); `reads`: those that
@@ -670,6 +796,8 @@ function priceOf({ plan, requests, transport, room, limit }, opensAfterMs = 0) {
     estimated: times.some(({ estimated }) => estimated),
     limit,
     residentBytes: residentBytesOf(plan),
+    outputStreams: plan.steps.flatMap((step, at) => Object.entries(step.outputStreams).map(([stream, held]) => ({ step: at, stream, bytes: rowsBytesOf(step, stream), held }))),
+    spilledBytes: plan.steps.reduce((sum, step) => sum + Object.entries(step.outputStreams).reduce((bytes, [stream, held]) => bytes + (held ? 0 : rowsBytesOf(step, stream)), 0), 0),
     steps: times.map(({ ms, workers, traversals, reads, fewestReads, inputBytes, outputBytes, streamBytes }) => ({ ms, workers, traversals, reads, fewestReads, inputBytes, outputBytes, streamBytes })),
   };
 }
@@ -713,6 +841,8 @@ function kernelsModule(wide) {
  * @typedef {Object} StreamTarget
  * @property {true} stream
  * @property {import('../../numerics/engine/handoff.js').StreamWire} wire - Cloneable: posted to the thread that fills it
+ * @property {Readonly<import('../../numerics/program.js').StreamRun>} cut - The stream's cut (a stream read of a
+ *   spilled output stream is filled with the writer's: `numerics/program.js` `outputCutOf`)
  * @property {((upTo: number) => void)|undefined} free - Set by the filler: the gang freed every block up to `upTo`
  * @property {((upTo: number) => void)|undefined} landed - Set by the filler: every block up to `upTo` reached its last
  *   slot, so its pieces are on their way no longer
@@ -773,6 +903,25 @@ class Chain {
      * step ran on (a later step on more of them has it posted to the rest), and none again once they were ended.
      */
     this._holders = 0;
+    /** The life of each output handed out, with its place: ended when the workers that hold the arena are. @type {Array<{step: number, output: string, life: AbortController}>} */
+    this._handedOut = [];
+    // The pool failed, or was ended, while the chain was open: its workers are gone.
+    void gang.lost.then(error => this._endOutputs(error));
+  }
+
+  /**
+   * The workers that hold the arena are ended: every output handed out ends,
+   * and a read of one under way or still to come fails at once, with the
+   * stop that ended them, or naming the output, its step and why.
+   *
+   * @param {unknown} why
+   */
+  _endOutputs(why) {
+    for (const { step, output, life } of this._handedOut) {
+      const words = /** @type {{message?: unknown}} */ (why)?.message;
+      life.abort(isCancellation(why) ? why : new Error(`The output '${output}' of step ${step} of this computation is held no longer: ${typeof words === 'string' ? words : String(why)}`, { cause: why }));
+    }
+    this._handedOut = [];
   }
 
   /**
@@ -797,13 +946,22 @@ class Chain {
    *   and resolves with what it read. A fill's signal aborts when the run
    *   stops or fails, and a stream's when the run ends before its fill
    *   wrote every block: whoever fills stops then. A fill that has handed
-   *   over all it holds is waited for once the run ends, for its answer
+   *   over all it holds is waited for once the run ends, for its answer.
+   *   By output stream the step writes: a function that takes its rows,
+   *   called where the chain spills it, or holds it and no later step reads
+   *   it (its rows would otherwise end with the arena), with a handoff its
+   *   blocks come over as each is written (`handoff.js` `receiveArray`),
+   *   and resolves with whatever names what it kept once they are all there.
+   *   A stream the step reads in place (an earlier step holds it) is
+   *   handed nothing
    * @param {AbortSignal|null} [run.signal]
    * @param {((progress: {phase: string, a: number[], calls: number}) => void)|null} [run.onProgress]
-   * @returns {Promise<{summary: Record<string, number>, outputs: Record<string, import('../../numerics/engine/handoff.js').ArrayHandoff>, streams: Record<string, import('../../numerics/engine/handoff.js').StreamFill|null>, made: {ms: number, workers: number, transport: 'shared'|'handed', memoryBits: 32|64}}>}
-   *   Each output's handoff can be read until a later step that does not
-   *   read the output starts, or the chain closes; `streams`: what each
-   *   stream's fill read (null: it was stopped once the plan needed no more)
+   * @returns {Promise<{summary: Record<string, number>, outputs: Record<string, import('../../numerics/engine/handoff.js').ArrayHandoff>, streams: Record<string, import('../../numerics/engine/handoff.js').StreamFill|null>, spills: Record<string, unknown>, made: {ms: number, workers: number, transport: 'shared'|'handed', memoryBits: 32|64}}>}
+   *   Each output's handoff can be read until the step after its
+   *   `heldUntil` starts, or the chain closes; a read after that fails at
+   *   once, saying so; `streams`: what each
+   *   stream's fill read (null: it was stopped once the plan needed no more);
+   *   `spills`: by output stream the chain spilled, what its taker answered
    */
   async run(i, { inputs = {}, signal = null, onProgress = null } = {}) {
     if (this._state !== 'open') throw new InternalError(`The chain is ${this._state}: it runs no further step.`);
@@ -813,9 +971,16 @@ class Chain {
     for (const spec of external) {
       if (typeof inputs[spec.name] !== 'function') throw new TypeError(`Step ${i} (${step.program.id}) is handed its input '${spec.name}' by a function that fills it.`);
     }
-    const streamNames = Object.keys(step.streams);
+    // A stream read in place is in the arena already; an output stream is taken, where the chain spills it.
+    const streamNames = filledStreamsOf(step);
     for (const name of streamNames) {
       if (typeof inputs[name] !== 'function') throw new TypeError(`Step ${i} (${step.program.id}) is handed its stream '${name}' by a function that fills it.`);
+    }
+    // An output stream is taken where the chain spills it, and where it holds it for no later step to read.
+    const readLater = name => this._plan.steps.some((later, k) => k > i && Object.values(later.streamsFrom).some(from => from.step === i && from.stream === name));
+    const takenNames = Object.keys(step.outputStreams).filter(name => !step.outputStreams[name] || !readLater(name));
+    for (const name of Object.keys(step.outputStreams)) {
+      if (typeof inputs[name] !== 'function') throw new TypeError(`Step ${i} (${step.program.id}) is handed a function that takes its output stream '${name}' where the chain spills it or no later step reads it.`);
     }
     this._running = true;
     const startedAt = performance.now();
@@ -844,6 +1009,8 @@ class Chain {
     const outputs = {};
     /** @type {Array<Promise<unknown>>} */
     let streamFills = [];
+    /** @type {Array<Promise<unknown>>} By output stream taken, in `takenNames`' order: what takes its rows. */
+    const spillTakes = [];
     /** @type {Array<() => number>} By stream: the blocks its fill has written. */
     let written = [];
     /** By stream: what stops its fill, the run's stop or the blocks it holds being more than the run needed. */
@@ -865,6 +1032,19 @@ class Chain {
         const channel = new MessageChannel();
         drains[spec.name] = channel.port2;
         outputs[spec.name] = { ...handoffOf(spec), port: channel.port1 };
+        const life = new AbortController();
+        holdSender(channel.port1, life.signal);
+        this._handedOut.push({ step: i, output: spec.name, life });
+      }
+      /** @type {Record<string, MessagePort>} */
+      const spills = {};
+      for (const name of takenNames) {
+        const channel = new MessageChannel();
+        spills[name] = channel.port2;
+        const { rows, row } = step.streams[name].integers;
+        const part = step.specs[outputPartOf(step.specs, name).name];
+        // Taken while the step runs, beside it: its blocks leave member 0 as they are written.
+        spillTakes.push(filling(inputs[name], { type: part.type, length: rows * row, row, port: channel.port1 }));
       }
       const holders = this._holders;
       // From now the members hold the arena, until they are ended.
@@ -874,10 +1054,11 @@ class Chain {
         params: step.params, S: step.S, layout: step.layout, ends: this._gang.ends.slice(0, step.members), transport: this._transport,
         zero: i > 0, module: step.program.wasm ? this._module : null, signal: stop.signal, onProgress, step: i, streams: step.streams, targets,
         kind: { memory: this._plan.memory, wide: this._plan.wide }, chain: this.id, holders,
-        feeds, links: Object.keys(step.links), drains, keep: Object.values(step.links).map(link => `${link.step}:${link.output}`),
+        feeds, links: Object.keys(step.links), drains, spills, keep: heldOutputsAt(this._plan.steps, i),
         // New workers hold nothing of the chain.
         restart: reason => {
           this._holders = 0;
+          this._endOutputs(reason);
           return this._gang.restart(reason);
         },
       });
@@ -923,16 +1104,47 @@ class Chain {
     noteKernelNs(step, answer, this._transport);
     for (const [name, fill] of Object.entries(streams)) {
       if (fill === null) continue;
+      // A stream read of a spilled output stream is the store's reading, apart from a pass's.
+      if (step.streamsFrom[name] !== undefined) {
+        noteSpillNs('read', fill.blocks > 0 ? rowsBytesOf(step, name) * (fill.blocks / Math.max(1, step.streams[name].integers.blocks)) : 0, fill.readMs);
+        continue;
+      }
       notePassEntryNs(fill, step.streams[name].integers.orientation === BY_GENES ? 'genes' : 'cells');
       notePassIntakeNs(fill);
     }
+    /** @type {Record<string, unknown>} */
+    const spills = {};
+    takenNames.forEach((name, at) => {
+      const taken = settled[fills.indexOf(spillTakes[at])];
+      spills[name] = taken.status === 'fulfilled' ? taken.value : null;
+      // A held stream's rows were handed on from the arena, not written to the store: no spill to learn from.
+      if (step.outputStreams[name]) return;
+      const said = /** @type {{bytes?: number, writeMs?: number}|null} */ (spills[name]);
+      noteSpillNs('write', said?.bytes ?? 0, said?.writeMs);
+    });
     this._next = i + 1;
     return {
       summary: answer.summary,
       outputs,
       streams,
+      spills,
       made: { ms: performance.now() - startedAt, workers: step.members, transport: this._transport, memoryBits: /** @type {32|64} */ (this._plan.wide ? 64 : 32) },
     };
+  }
+
+  /**
+   * The last step of the chain that starts with step `step`'s output
+   * `output` as that step left it (`numerics/engine/layout.js`
+   * `heldUntil`): its handoff is read before the step after it starts.
+   *
+   * @param {number} step
+   * @param {string} output
+   * @returns {number}
+   */
+  heldUntil(step, output) {
+    const until = this._plan.steps[step]?.layout.heldUntil[output];
+    if (until === undefined) throw new InternalError(`Step ${String(step)} of the chain makes no output '${String(output)}'.`);
+    return until;
   }
 
   /**
@@ -949,7 +1161,7 @@ class Chain {
       id: `${this.id}:${i}:${name}`, program: step.program, S: step.S, params: step.params, specs: step.specs, streams: step.streams, name, layout: step.layout,
       transport: this._transport, members: step.members,
     });
-    return { stream: true, wire, free: undefined, landed: undefined, deliver: undefined };
+    return { stream: true, wire, cut: step.streams[name], free: undefined, landed: undefined, deliver: undefined };
   }
 
   /**
@@ -964,6 +1176,7 @@ class Chain {
     if (this._state === 'closed') return;
     if (this._running) throw new InternalError('A chain is closed once its step under way has ended: stop it by its signal first.');
     this._state = 'closed';
+    this._endOutputs(new Error('the computation closed. An output is read before it does.'));
     learnFromFrames(this._frames.stop(), this._plan.members, poolWorkerCount());
     let counted = true;
     const given = () => {
@@ -1030,19 +1243,24 @@ export async function openChain(steps) {
  * @returns {Promise<{summary: Record<string, number>, outputs: Record<string, any>, made: Object}>}
  */
 export async function runKernel(program, { params, inputs, slots = {}, signal = null, onProgress = null }) {
-  const { arrays, sources, streams } = splitInputs(program, inputs);
+  const { arrays, sources, streams } = splitInputs(program, inputs, params);
+  // Each output stream comes back among the outputs as one array of its rows, held or spilled, as one thread's run
+  // and a test's gang answer it.
+  const written = Object.keys(streams).filter(name => isOutputStream(program, name));
   const cuts = Object.fromEntries(Object.entries(streams).map(([name, cut]) => [name, slots[name] === undefined ? cut : { ...cut, slots: slots[name] }]));
   const chain = await openChain([{ program, params, inputLengths: inputLengthsOf(arrays), streams: cuts }]);
   try {
     const fills = {
       ...Object.fromEntries(Object.entries(arrays).map(([name, view]) => [name, (target, stop) => fillHandoff(target, /** @type {any} */ (view), stop)])),
       ...Object.fromEntries(Object.entries(sources).map(([name, source]) => [name, (target, stop) => fillStream(target, source, stop)])),
+      ...Object.fromEntries(written.map(name => [name, (handoff, stop) => readHandoff(handoff, stop)])),
     };
-    const { summary, outputs, made } = await chain.run(0, { inputs: fills, signal, onProgress });
+    const { summary, outputs, spills, made } = await chain.run(0, { inputs: fills, signal, onProgress });
     const read = {};
     await Promise.all(Object.entries(outputs).map(async ([name, handoff]) => {
       read[name] = await readHandoff(handoff, signal);
     }));
+    for (const name of written) read[name] = spills[name];
     return { summary, outputs: read, made };
   } finally {
     await chain.close();

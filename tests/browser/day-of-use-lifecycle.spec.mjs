@@ -7,7 +7,8 @@
  * a panel, highlights and clears, exports a figure, plays a camera path,
  * looks at the smoke cloud and the neighbor graph, reads a subsample and
  * every cell again, talks to the agent and starts a new chat, undoes and
- * redoes. Everything one round of that makes must be given back by its
+ * redoes, draws a PAGA over the cells and arms a pick of a cell on the plot.
+ * Everything one round of that makes must be given back by its
  * owner's teardown (`assets/js/ARCHITECTURE.md`, "Rules that hold
  * everywhere"): so once the page has warmed up, a round on a dataset ends
  * holding exactly what the round before it on that dataset ended with.
@@ -259,6 +260,22 @@ async function playRound(page, round) {
   await dispatch(page, 'setting.set', { setting: 'toggle-connectivity', value: true });
   await waitForPageAtRest(page);
   await dispatch(page, 'setting.set', { setting: 'toggle-connectivity', value: false });
+
+  // A trajectory's look: a PAGA of the cell types drawn over the cells, and turned off; a root picked on the plot,
+  // armed and let go.
+  await dispatch(page, 'compute.paga', { groups: fields.category, show: true });
+  await page.evaluate(() => window._cellucidCompute.queue.whenIdle());
+  await waitForPageAtRest(page);
+  await expect(page.locator('#paga-overlay-enabled')).toBeChecked();
+  await dispatch(page, 'setting.set', { setting: 'paga-overlay-enabled', value: false });
+  await page.evaluate(async () => {
+    const { requestCellPick } = await import('/assets/js/app/ui/modules/cell-pick.js');
+    const pick = requestCellPick({
+      viewer: window._cellucidViewer, state: window._cellucidState, label: 'Root',
+      accept: () => null, onPicked: () => {}, onEnded: () => {}, announce: () => {},
+    });
+    pick.cancel();
+  });
 
   await dispatch(page, 'cells.open', { mode: 'subsample', fraction: 0.5 });
   await waitForPageAtRest(page);

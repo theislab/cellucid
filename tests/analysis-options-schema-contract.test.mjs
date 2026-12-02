@@ -24,11 +24,15 @@ import { fileURLToPath } from 'node:url';
 
 import { pythonDocsRoot, skipAbsentSibling } from '../scripts/shared-files.mjs';
 import { INFO_TIPS } from '../assets/js/app/ui/components/info-tips.js';
-import { choicesOf, isSentenceCase } from '../assets/js/app/analysis/options/option-schema.js';
+import { choicesOf, defineOptions, describeValue, isSentenceCase, sameOptionValue } from '../assets/js/app/analysis/options/option-schema.js';
+import { assertActionSchema, schemaProblem } from '../assets/js/app/actions/schema.js';
 import { ANALYSIS_MODES } from '../assets/js/app/analysis/options/analysis-modes.js';
 import { followedParamSchema, optionParamSchema } from '../assets/js/app/actions/definitions/analysis.js';
-import { arraysNamed } from '../assets/js/app/actions/param-names.js';
+import { arraysNamed, namesMapped } from '../assets/js/app/actions/param-names.js';
+import { mapParams } from '../assets/js/app/history/replay.js';
 import { METHODS } from '../assets/js/app/compute/methods/index.js';
+import { defineMethod } from '../assets/js/app/compute/methods/define-method.js';
+import { EXAMPLE_TRAJECTORY_SPEC } from './helpers/compute-example-method.mjs';
 import { MARKER_OPTIONS } from '../assets/js/app/analysis/options/marker-options.js';
 import { DE_OPTIONS } from '../assets/js/app/analysis/options/de-options.js';
 import { SIGNATURE_OPTIONS } from '../assets/js/app/analysis/options/signature-options.js';
@@ -212,6 +216,8 @@ test('an option that names a column of the cells, an embedding or a graph says s
   const owners = [
     ...ANALYSIS_MODES.filter(mode => mode.options !== null).map(mode => ({ of: `the ${mode.title} analysis`, options: mode.options })),
     ...METHODS.map(method => ({ of: `the ${method.title} method`, options: method.options })),
+    // The kinds of a trajectory method (a root, terminal states, a pseudotime), whichever method first has them.
+    { of: 'the example trajectory method', options: defineMethod(EXAMPLE_TRAJECTORY_SPEC).options },
   ];
   let named = 0;
   for (const { of, options } of owners) {
@@ -221,6 +227,10 @@ test('an option that names a column of the cells, an embedding or a graph says s
       const schema = optionParamSchema(entry);
       const definition = { params: { type: 'object', properties: { [entry.key]: schema } } };
       const finds = value => arraysNamed(definition, { [entry.key]: value });
+      // Another dataset names the field `probe_group`, and its category `a` `A`.
+      const replayed = value => mapParams(definition, { [entry.key]: value }, {
+        fields: [{ from: probe('cluster'), to: probe('group') }], categories: [{ field: probe('cluster'), from: 'a', to: 'A' }], genes: [], arrays: [],
+      })[entry.key];
       if (['select', 'segmented', 'flags'].includes(entry.kind)) {
         // Asked of the form itself: do its choices come from the dataset's fields?
         const lists = (choicesOf(entry, context, record) ?? []).some(choice => fromData(choice.value));
@@ -238,6 +248,14 @@ test('an option that names a column of the cells, an embedding or a graph says s
       } else if (entry.kind === 'cells') {
         assert.deepEqual(finds({ field: probe('cluster'), categories: ['a'] }), [{ slot: 'obs', key: probe('cluster') }], where);
         assert.deepEqual(finds('visible'), [], where);
+        // A replay on another dataset follows the field and each of its categories ("Use instead").
+        assert.deepEqual(replayed({ field: probe('cluster'), categories: ['a', 'b'] }), { field: probe('group'), categories: ['A', 'b'] }, where);
+        named++;
+      } else if (entry.kind === 'cell' || entry.kind === 'categories') {
+        const value = entry.kind === 'cell' ? { field: probe('cluster'), category: 'a', cell: 3 } : { field: probe('cluster'), categories: ['a'] };
+        assert.deepEqual(finds(value), [{ slot: 'obs', key: probe('cluster') }], where);
+        assert.deepEqual(finds(null), [], where);
+        assert.deepEqual(replayed(value), entry.kind === 'cell' ? { field: probe('group'), category: 'A', cell: 3 } : { field: probe('group'), categories: ['A'] }, where);
         named++;
       } else if (entry.kind === 'latent' || entry.kind === 'graph') {
         const slot = entry.kind === 'latent' ? 'obsm' : 'obsp';
@@ -270,4 +288,164 @@ test('an option that names a column of the cells, an embedding or a graph says s
       }
     }
   }
+});
+
+// ---------------------------------------------------------------------------
+// One cell and some categories (a root and terminal states), and `required`.
+// ---------------------------------------------------------------------------
+
+/** A planted schema of the two kinds: a root a run needs, terminal states found by the method unless named. */
+const TRAJECTORY = defineOptions({
+  id: 'trajectory-kinds',
+  groups: [],
+  options: [
+    { key: 'cells', kind: 'cells', label: 'Cells', tip: 'compute-cells', group: 'essentials', default: 'all' },
+    { key: 'root', kind: 'cell', label: 'Root', tip: 'compute-cells', group: 'essentials', default: null, required: true },
+    { key: 'terminal', kind: 'categories', label: 'Terminal states', tip: 'compute-cells', group: 'essentials', default: null },
+  ],
+});
+
+/**
+ * What the open data says of a root and of terminal states: `clusters` with
+ * Ductal (cells 0 to 3) and Alpha (4, 5); cell 6 has no category; cell 7 is
+ * not open. Each call answers a reason, or null.
+ */
+const TRAJECTORY_CONTEXT = Object.freeze({
+  cellRefusal: (value, record) => {
+    if (value.field !== 'clusters') return 'no-field';
+    if (!['Ductal', 'Alpha'].includes(value.category)) return 'no-category';
+    if (value.cell === null) return record.cells === 'visible' && value.category === 'Alpha' ? 'category-outside-scope' : null;
+    if (value.cell === 7) return 'not-open';
+    if (value.cell === 6) return 'no-category-of-cell';
+    return (value.cell <= 3 ? 'Ductal' : 'Alpha') === value.category ? null : 'other-category';
+  },
+  categoriesRefusal: (value, record) => (value.categories.includes(record.root?.category) ? 'holds-the-root' : null),
+});
+
+test('one cell: {field, category, cell}, cell null for the earliest; one form, kept by a replay as the context answers it', () => {
+  const draft = TRAJECTORY.defaults();
+  assert.deepEqual(draft, { cells: 'all', root: null, terminal: null });
+  // An agent leaves cell out: the earliest cell, in the one form of three keys, equal to a record that says it.
+  const earliest = TRAJECTORY.normalize({ ...draft, root: { field: 'clusters', category: 'Ductal' } }, TRAJECTORY_CONTEXT);
+  assert.deepEqual(Object.keys(earliest.root), ['field', 'category', 'cell']);
+  assert.deepEqual(earliest.root, { field: 'clusters', category: 'Ductal', cell: null });
+  assert.deepEqual(TRAJECTORY.normalize({ ...draft, root: { category: 'Ductal', cell: null, field: 'clusters' } }), earliest);
+  assert.ok(sameOptionValue(TRAJECTORY.normalize(earliest).root, earliest.root));
+  const picked = TRAJECTORY.normalize({ ...draft, root: { field: 'clusters', category: 'Ductal', cell: 2 } }, TRAJECTORY_CONTEXT);
+  assert.equal(picked.root.cell, 2);
+  assert.equal(sameOptionValue(picked.root, earliest.root), false);
+
+  // Its shape is held without a context; with one, each fact the data refutes is the context's to say.
+  for (const shape of [
+    'Ductal', [], { field: 'clusters' }, { category: 'Ductal' }, { field: '', category: 'Ductal' },
+    { field: 'clusters', category: 'Ductal', cell: -1 }, { field: 'clusters', category: 'Ductal', cell: 1.5 },
+    { field: 'clusters', category: 'Ductal', cell: '2' }, { field: 'clusters', category: 'Ductal', cell: 2, cells: [2] },
+  ]) {
+    assert.notEqual(TRAJECTORY.refuse('root', shape, draft), null, JSON.stringify(shape));
+  }
+  const refused = (root, record = draft) => {
+    const reason = TRAJECTORY.refuse('root', root, { ...record, root }, TRAJECTORY_CONTEXT);
+    return reason === null ? null : reason.slice(reason.indexOf(': ') + 2);
+  };
+  assert.equal(refused({ field: 'clusters', category: 'Ductal', cell: 1 }), null);
+  assert.equal(refused({ field: 'leiden', category: 'Ductal', cell: null }), 'no-field');
+  assert.equal(refused({ field: 'clusters', category: 'Beta', cell: null }), 'no-category');
+  assert.equal(refused({ field: 'clusters', category: 'Ductal', cell: 7 }), 'not-open');
+  assert.equal(refused({ field: 'clusters', category: 'Ductal', cell: 4 }), 'other-category');
+  assert.equal(refused({ field: 'clusters', category: 'Ductal', cell: 6 }), 'no-category-of-cell');
+  // The context reads the record: the cells a run is computed on.
+  assert.equal(refused({ field: 'clusters', category: 'Alpha', cell: null }), null);
+  assert.equal(refused({ field: 'clusters', category: 'Alpha', cell: null }, { ...draft, cells: 'visible' }), 'category-outside-scope');
+  // What the context is handed is the one form, whatever form the value came in.
+  const seen = [];
+  TRAJECTORY.refuse('root', { field: 'clusters', category: 'Ductal' }, draft, { cellRefusal: value => { seen.push(value); return null; } });
+  assert.deepEqual(seen, [{ field: 'clusters', category: 'Ductal', cell: null }]);
+});
+
+test('some categories of one field, or null for those the method finds; refused as the context says', () => {
+  const draft = TRAJECTORY.defaults();
+  const named = { field: 'clusters', categories: ['Alpha', 'Beta'] };
+  assert.equal(TRAJECTORY.refuse('terminal', null, draft, TRAJECTORY_CONTEXT), null);
+  assert.equal(TRAJECTORY.refuse('terminal', named, draft, TRAJECTORY_CONTEXT), null);
+  for (const shape of ['Alpha', ['Alpha'], { field: 'clusters', categories: [] }, { field: 'clusters', categories: ['Alpha', 'Alpha'] },
+    { field: 'clusters', categories: [''] }, { field: 'clusters' }, { field: 'clusters', categories: ['Alpha'], cell: 1 }]) {
+    assert.notEqual(TRAJECTORY.refuse('terminal', shape, draft), null, JSON.stringify(shape));
+  }
+  const root = { field: 'clusters', category: 'Alpha', cell: null };
+  assert.match(TRAJECTORY.refuse('terminal', named, { ...draft, root }, TRAJECTORY_CONTEXT), /holds-the-root$/);
+});
+
+test('a required option may be null in a draft and never in a record that runs; one that does not apply needs nothing', () => {
+  const draft = TRAJECTORY.defaults();
+  // A draft: a form being filled, the defaults themselves.
+  assert.deepEqual(TRAJECTORY.validate(draft, TRAJECTORY_CONTEXT, null, { draft: true }).errors, []);
+  assert.deepEqual(TRAJECTORY.normalize(draft, undefined, null, { draft: true }), draft);
+  assert.equal(TRAJECTORY.refuse('root', null, draft, TRAJECTORY_CONTEXT, { draft: true }), null);
+  // A record that runs: refused, by its option alone, with or without a context.
+  for (const context of [undefined, TRAJECTORY_CONTEXT]) {
+    const { valid, errors } = TRAJECTORY.validate(draft, context);
+    assert.equal(valid, false);
+    assert.equal(errors.length, 1);
+    assert.ok(errors[0].startsWith('Root '), errors[0]);
+  }
+  assert.throws(() => TRAJECTORY.normalize(draft), TypeError);
+  assert.notEqual(TRAJECTORY.refuse('root', null, draft), null);
+  // A null that is a choice is no missing value: terminal states left to the method run.
+  assert.deepEqual(TRAJECTORY.validate({ ...draft, root: { field: 'clusters', category: 'Ductal', cell: null } }, TRAJECTORY_CONTEXT).errors, []);
+  // An option that does not apply (its `when`) is needed by nothing.
+  const conditional = defineOptions({
+    id: 'conditional-root', groups: [],
+    options: [
+      { key: 'rooted', kind: 'boolean', label: 'Rooted', tip: 'compute-cells', group: 'essentials', default: false },
+      { key: 'root', kind: 'cell', label: 'Root', tip: 'compute-cells', group: 'essentials', default: null, required: true, when: record => record.rooted },
+    ],
+  });
+  assert.deepEqual(conditional.validate({ rooted: false, root: null }, {}).errors, []);
+  assert.equal(conditional.validate({ rooted: true, root: null }, {}).valid, false);
+  // Only an option whose null means nothing chosen, defaulting to it, is required.
+  const declare = entry => defineOptions({ id: 'x', groups: [], options: [{ key: 'k', label: 'K', tip: 'compute-cells', group: 'essentials', ...entry }] });
+  assert.doesNotThrow(() => declare({ kind: 'variable', types: ['continuous_obs'], default: null, required: true }));
+  assert.throws(() => declare({ kind: 'cell', default: null, required: 'yes' }), TypeError);
+  assert.throws(() => declare({ kind: 'cell', default: { field: 'clusters', category: 'Ductal', cell: null }, required: true }), TypeError);
+  for (const kind of ['latent', 'graph', 'labeling', 'categories', 'result']) {
+    assert.throws(() => declare({ kind, default: null, required: true, ...(kind === 'labeling' ? { automatic: 'none' } : {}) }), TypeError, `${kind}: its null is a choice`);
+  }
+});
+
+test('a cell and categories in words: each form its own, never a raw value', () => {
+  const root = TRAJECTORY.entry('root');
+  const terminal = TRAJECTORY.entry('terminal');
+  const words = [
+    describeValue(root, null),
+    describeValue(root, { field: 'clusters', category: 'Ductal', cell: null }),
+    describeValue(root, { field: 'clusters', category: 'Ductal', cell: 1834 }),
+    describeValue(terminal, null),
+    describeValue(terminal, { field: 'clusters', categories: ['Alpha', 'Beta'] }),
+  ];
+  assert.ok(words.every(text => typeof text === 'string' && text.length > 0 && text.trim() === text), JSON.stringify(words));
+  assert.equal(new Set(words).size, words.length);
+  assert.ok(!words.some(text => text.includes('[object') || text.includes('1834')), 'the position is never said as a number a person reads');
+  assert.equal(TRAJECTORY.describeDefault('root'), describeValue(root, null));
+  assert.equal(TRAJECTORY.describeDefault('terminal'), describeValue(terminal, null));
+});
+
+test('the action parameters of a cell and of categories: what a replay maps, and the one cell it leaves out elsewhere', () => {
+  const definition = {
+    params: { type: 'object', additionalProperties: false, properties: Object.fromEntries(TRAJECTORY.entries.map(entry => [entry.key, optionParamSchema(entry)])) },
+  };
+  assertActionSchema(definition.params);
+  const params = { root: { field: 'clusters', category: 'Ductal', cell: 12 }, terminal: { field: 'cell_type', categories: ['Alpha', 'Beta'] } };
+  assert.equal(schemaProblem(definition.params, params), null);
+  assert.equal(schemaProblem(definition.params, { root: { field: 'clusters', category: 'Ductal' } }), null, 'cell may be left out');
+  assert.equal(schemaProblem(definition.params, { root: null, terminal: null }), null);
+  assert.notEqual(schemaProblem(definition.params, { root: { field: 'clusters', category: 'Ductal', cell: -1 } }), null);
+  assert.notEqual(schemaProblem(definition.params, { terminal: { field: 'clusters', categories: [] } }), null);
+  // Each names its field (the step reads it), and a replay maps the field and each category beside it.
+  assert.deepEqual(arraysNamed(definition, params), [{ slot: 'obs', key: 'clusters' }, { slot: 'obs', key: 'cell_type' }]);
+  const mapped = namesMapped(definition, params, {
+    mapArray: (slot, key) => ({ clusters: 'leiden', cell_type: 'annotation' })[key] ?? null,
+    mapGene: () => null,
+    mapCategory: (field, label) => `${field}:${label}`,
+  });
+  assert.deepEqual(mapped, { root: { field: 'leiden', category: 'clusters:Ductal', cell: 12 }, terminal: { field: 'annotation', categories: ['cell_type:Alpha', 'cell_type:Beta'] } });
 });

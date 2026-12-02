@@ -2,7 +2,10 @@
  * The reader's `obsm`: an `obsm` array checked, its rows in slabs and their cost, its selected
  * columns (of the open cells, a range, or listed cells), and the embedding,
  * cell-order digest and vector-field payloads made of them
- * (`embedding-payload.js`, which the reader holds as `_payloads`).
+ * (`embedding-payload.js`, which the reader holds as `_payloads`). A data
+ * frame of numbers (a computed fate table, a reduction a package read back
+ * as a frame) is read as the array of its columns (`columnsArray`), so it is
+ * drawn, mapped and read as a latent space as an array is.
  *
  * A method group of `AnnDataReader` (`reader.js`), mixed onto its
  * prototype: `this` is the reader. It writes no field.
@@ -18,11 +21,13 @@ import {
   AnnDataFormatError,
   attributeValue,
   child,
+  encodingType,
   requireMapping,
   shapeOf,
   validateArrayEncoding,
   valueKind,
 } from '../elements.js';
+import { columnsArray } from '../views/view-nodes.js';
 import { asNumbers, readRowSlabs, readRowsInStoreOrder, scatterRows } from '../values.js';
 import { gatheredArray, runsOfPositions } from '../views/cell-subset.js';
 import { formatCount, formatCountOf } from '../../../utils/format-units.js';
@@ -31,9 +36,10 @@ import { requirePositions } from '../positions.js';
 export class AnnDataReaderObsmMethods {
   /**
    * One dense numeric `obsm` array, checked: one row per cell, one or two
-   * dimensions. Of the open cells' root unless another is named: a
-   * computation reads the store as stored (`compute-reads.js`: `root` the
-   * stored root, `rows` its cells).
+   * dimensions; a data frame whose every column is numbers as the array of
+   * its columns, in their order (loaded first: `_readyObsm`). Of the open
+   * cells' root unless another is named: a computation reads the store as
+   * stored (`compute-reads.js`: `root` the stored root, `rows` its cells).
    * @this {import('../reader.js').AnnDataReader}
    * @param {string} key
    * @param {{root?: Object, rows?: number}} [of]
@@ -44,9 +50,20 @@ export class AnnDataReaderObsmMethods {
     const label = `obsm['${key}']`;
     const obsm = requireMapping(child(root, 'obsm'), this._format, `${this._format.file} obsm mapping`);
     if (!obsm.has(key)) throw new Error(`${label} does not exist in this file`);
-    const array = obsm.get(key);
+    let array = obsm.get(key);
+    if (isGroup(array) && encodingType(array) === 'dataframe') {
+      const order = attributeValue(array, 'column-order');
+      const names = Array.isArray(order) ? order.map(String) : [];
+      if (names.length === 0) throw new AnnDataFormatError(`${label} is a data frame with no columns; Cellucid reads a data frame of numbers as an array`);
+      const other = names.find(name => {
+        const column = array.get(name);
+        return isGroup(column) || !isAnnDataNumericValueKind(valueKind(column)) || column.shape.length !== 1;
+      });
+      if (other !== undefined) throw new AnnDataFormatError(`${label} column '${other}' holds no numbers; Cellucid reads a data frame as an array only when every column holds numbers`);
+      array = columnsArray(array, names, { path: array.path });
+    }
     if (isGroup(array)) {
-      // A sparse matrix, a dataframe, an awkward array: named, never misread.
+      // A sparse matrix, an awkward array: named, never misread.
       const encoding = attributeValue(array, 'encoding-type');
       throw new AnnDataFormatError(
         `${label} is ${typeof encoding === 'string' && encoding.length > 0 ? `an '${encoding}' element` : 'a group'}, ` +
@@ -65,6 +82,19 @@ export class AnnDataReaderObsmMethods {
   }
 
   /**
+   * Load the `obsm` element `key` with its children's metadata: a data
+   * frame's columns are known only then (opening loads `obsm` to its
+   * elements, not below them).
+   * @this {import('../reader.js').AnnDataReader}
+   * @param {string} key
+   * @param {AbortSignal|null} signal
+   * @private
+   */
+  _readyObsm(key, signal) {
+    return this._ready([{ path: `obsm/${key}`, depth: 1 }], { signal });
+  }
+
+  /**
    * Every row of `obsm[key]`, every column, in row order, one slab at a
    * time, so the array is never held whole: `visit(block, rowStart, rowEnd)`
    * receives row-major values (numbers, or BigInts for 64-bit integers) and
@@ -80,6 +110,7 @@ export class AnnDataReaderObsmMethods {
   async forEachObsmRowSlab(key, visit, { signal = null, kind = 'embedding', label: activityLabel = null } = {}) {
     this._ensureOpen();
     const generation = this._generation;
+    await this._readyObsm(key, signal);
     const { array, shape, width, label } = this._obsmArray(key);
     return this._track(kind, activityLabel ?? label, async readOptions => {
       for await (const slab of readRowSlabs(array, 0, shape[0], readOptions)) {
@@ -102,6 +133,7 @@ export class AnnDataReaderObsmMethods {
    */
   async obsmReadCost(key, { signal = null } = {}) {
     this._ensureOpen();
+    await this._readyObsm(key, signal);
     const { array, shape } = this._obsmArray(key);
     const valueBytes = shape.reduce((product, extent) => product * extent, 1) * (array.dtype?.bytes ?? 8);
     let storedBytes = null;
@@ -128,6 +160,7 @@ export class AnnDataReaderObsmMethods {
   async readObsmColumns(key, columns, { signal = null, rows = null, cells = null, reason = null } = {}) {
     this._ensureOpen();
     const generation = this._generation;
+    await this._readyObsm(key, signal);
     const { array, shape, width, label } = this._obsmArray(key);
     const selected = requireObsmColumnSelection(columns, width, label);
     if (cells !== null) {
@@ -238,8 +271,9 @@ export class AnnDataReaderObsmMethods {
    * @param {{signal?: AbortSignal|null}} [options]
    * @returns {Promise<string>}
    */
-  readCellOrderDigest(key, columns, { signal = null } = {}) {
+  async readCellOrderDigest(key, columns, { signal = null } = {}) {
     this._ensureOpen();
+    await this._readyObsm(key, signal);
     const { width, label } = this._obsmArray(key);
     return this._payloads.cellOrderDigest(key, [...requireObsmColumnSelection(columns, width, label)], { signal });
   }

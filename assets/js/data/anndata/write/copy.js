@@ -55,9 +55,10 @@
  */
 
 import { isArrayNode, isGroup } from '../../../formats/store.js';
-import { attributeValue, encodingType } from '../elements.js';
+import { attributeValue, encodingType, frameRows, textArrayOf } from '../elements.js';
 import { currentLayoutView, isOlderAnnDataLayout } from '../older-layouts.js';
-import { frameRows, cellMapOf } from '../views/modalities.js';
+import { cellMapOf } from '../views/modalities.js';
+import { frameIndex } from '../views/view-nodes.js';
 import { readPriorityLayout } from '../priority-layout.js';
 import { PREFIX_COUNTS_KEY } from '../reserved-names.js';
 import { SLAB_BYTES } from '../values.js';
@@ -741,10 +742,8 @@ async function copyMuData(root, modalities, nObs, context, { obsChanges, changes
   const index = writer.stream('var/_index', { shape: [features], dtype: '|O', role: 'whole', attrs: encoding('string-array', '0.2.0') });
   for (const group of groups) {
     const frame = group.get('var');
-    const key = attributeValue(frame, '_index') ?? '_index';
-    // The index's text: a string array, or a `nullable-string-array`'s values (an index holds no missing name).
-    const stored = frame.get(key);
-    const node = isGroup(stored) ? stored.get('values') : stored;
+    // An index holds no missing name.
+    const node = textArrayOf(frameIndex(frame));
     const count = node.shape[0];
     // Slabs of the bytes the names measured so far.
     let perSlab = Math.max(1, Math.floor(context.slabBytes / STRING_BYTES));

@@ -43,6 +43,8 @@ import {
 } from '../../../ui/components/controls.js';
 import { createDomId } from '../../../utils/dom-id.js';
 import { createGroupPicker } from './group-picker.js';
+import { createCategoriesPicker } from './categories-picker.js';
+import { createCellControl } from './cell-control.js';
 import { createGeneSetEditor } from './gene-set-editor.js';
 import { formatCount } from '../../../../utils/format-units.js';
 import { choiceUnusable, choicesOf, describeValue, reconcileChoices, sameOptionValue } from '../../options/option-schema.js';
@@ -50,19 +52,24 @@ import { choiceUnusable, choicesOf, describeValue, reconcileChoices, sameOptionV
 /**
  * The context call that lists the choices of each kind whose value names
  * something the data holds (a latent space, a graph, a matrix, a labeling,
- * a gene column, a result): one native select a kind, Automatic first.
+ * a pseudotime, a gene column, a result): one native select a kind,
+ * Automatic first.
  */
 export const DATA_CHOICES = Object.freeze({
   latent: 'arrayChoices',
   graph: 'arrayChoices',
   expression: 'matrixChoices',
   labeling: 'labelingChoices',
+  pseudotime: 'pseudotimeChoices',
   genes: 'genesChoices',
   result: 'resultChoices',
 });
 
 /** The choice of a select that leaves it to the data; what it resolves to is said in its label. */
 const AUTOMATIC_CHOICE = 'auto';
+
+/** How the form holds its record: a draft (`option-schema.js` `validate`'s `draft`). */
+const DRAFT = Object.freeze({ draft: true });
 
 /** A choice the data rules out, as its control shows it: its label, then why ("Seurat v3 · needs counts"). */
 function unusableLabel(label, reason) {
@@ -79,20 +86,57 @@ function optionElement(value, label, unusable = null) {
 }
 
 /**
- * Give a select these options. The data a form reads is read again on every
- * change of it (a result landing, a price), so a select whose options are
- * the same keeps its elements: one a person has open, or is on with the
- * keyboard, stays as it is.
+ * The children of a select of the data's choices: the choices with no
+ * `group` as options, then each group's under a heading of its name (an
+ * `<optgroup>`, in the order its first choice comes). A choice says where it
+ * is from by its group ("Computed"), so its own label is the name alone and
+ * holds no more words than the select shows.
+ *
+ * @param {HTMLOptionElement[]} first - Options before the choices (Automatic)
+ * @param {Array<{value: string, label: string, unusable?: string|null, group?: string|null}>} choices
+ * @param {HTMLOptionElement[]} last - Options after them (a value the data no longer offers)
+ * @returns {Array<HTMLOptionElement|HTMLOptGroupElement>}
+ */
+function choiceChildren(first, choices, last) {
+  /** @type {Map<string, HTMLOptGroupElement>} */
+  const groups = new Map();
+  const loose = [];
+  for (const choice of choices) {
+    const option = optionElement(choice.value, choice.label, choice.unusable ?? null);
+    const name = choice.group ?? null;
+    if (name === null) {
+      loose.push(option);
+      continue;
+    }
+    let group = groups.get(name);
+    if (group === undefined) {
+      group = document.createElement('optgroup');
+      group.label = name;
+      groups.set(name, group);
+    }
+    group.append(option);
+  }
+  return [...first, ...loose, ...groups.values(), ...last];
+}
+
+/** What a select's option shows and does, with the heading it is under (null for none). */
+const optionShape = option => [option.value, option.textContent, option.disabled, option.parentElement instanceof HTMLOptGroupElement ? option.parentElement.label : null];
+
+/**
+ * Give a select these children (options, and headings of options). The data
+ * a form reads is read again on every change of it (a result landing, a
+ * price), so a select whose options are the same, under the same headings,
+ * keeps its elements: one a person has open, or is on with the keyboard,
+ * stays as it is.
  *
  * @param {HTMLSelectElement} select
- * @param {HTMLOptionElement[]} options
+ * @param {Array<HTMLOptionElement|HTMLOptGroupElement>} children
  */
-function setOptions(select, options) {
-  const now = [...select.options];
-  const same = now.length === options.length && now.every((option, at) => (
-    option.value === options[at].value && option.textContent === options[at].textContent && option.disabled === options[at].disabled
-  ));
-  if (!same) select.replaceChildren(...options);
+function setOptions(select, children) {
+  const now = [...select.options].map(optionShape);
+  const next = children.flatMap(child => (child instanceof HTMLOptGroupElement ? [...child.children] : [child])).map(optionShape);
+  const same = now.length === next.length && now.every((shape, at) => shape.every((part, i) => part === next[at][i]));
+  if (!same) select.replaceChildren(...children);
 }
 
 function labelBlock(entry, control) {
@@ -125,14 +169,29 @@ function labelBlock(entry, control) {
  *   `getNotebookSets()`; for `variable`: `createVariableControl(entry,
  *   value, onChange)` → `{root, set, destroy?}`; for `cells`:
  *   `cellsChoices()` → `{pages: [name], fields: [key]}` and
- *   `categoriesOf(field)` → `[{id, name, count, color}]`. For each kind
+ *   `categoriesOf(field)` → `[{id, name, count, color}]`; for `categories`
+ *   and `cell`, the fields `labelingChoices` lists (their keys as a
+ *   labeling names them) and `labelingCategories(field)` → `[{id, name,
+ *   count, color}]` ([] while they are counted), with
+ *   `defaultCategoricalField()` → the key shown before one is chosen, or
+ *   null; for `cell` also `cellOf(original)` → `{open, categoryIn(field)}`
+ *   (a cell's category in a field as the legend shows it, null for none,
+ *   undefined while the field's values are read), `cellName(original,
+ *   {signal})` → a promise of its obs name or null, `cellsNamed(name,
+ *   {signal})` → a promise of the original positions of the open cells so
+ *   named (ascending), `pickCell({label, accept, onPicked, onEnded,
+ *   announce})` → `{cancel}` (`app/ui/modules/cell-pick.js`) and
+ *   `pickCellUnavailable()` → why no cell can be picked on the plot, or
+ *   null (`cell-control.js`). For each kind
  *   whose value names what the data holds, the call of `DATA_CHOICES`
  *   (`arrayChoices` for `latent` and `graph`, `matrixChoices`,
- *   `labelingChoices`, `genesChoices`, `resultChoices`), each
- *   `(entry, record)` → `{automatic, choices: [{value, label, unusable?}]}`:
- *   what the data offers, and the words of what leaving it to the data
+ *   `labelingChoices`, `pseudotimeChoices`, `genesChoices`, `resultChoices`), each
+ *   `(entry, record)` → `{automatic, choices: [{value, label, unusable?, group?}]}`:
+ *   what the data offers (`group`: the heading a choice is listed under,
+ *   such as "Computed"), and the words of what leaving it to the data
  *   reads now ("Automatic: layers['counts']"). Optional: `resolvedChoice(entry,
- *   record)` → the choice a select's `auto` resolves to now, or null;
+ *   record)` → the choice a select's `auto` resolves to now (for a `cell`
+ *   whose cell is the earliest of its category, `{cell}`), or null;
  *   `familyCounts(entry, record)` → `{[choice]: genes}` of a `flags`
  *   option whose choices are gene families, or null for any other.
  * @param {{more?: boolean, groups?: string[]}} [options.view] - Open
@@ -148,7 +207,8 @@ export function renderOptionsForm({
   onChange = null,
   onViewChange = null,
 }) {
-  let record = schema.normalize(value);
+  // A form is a draft: an option it needs (`required`) may be left unchosen until it runs.
+  let record = schema.normalize(value, undefined, null, DRAFT);
   let currentContext = context;
   const openGroups = new Set(view.groups ?? []);
   let moreOpen = view.more === true;
@@ -167,7 +227,7 @@ export function renderOptionsForm({
   const commit = (key, next) => {
     if (sameOptionValue(record[key], next)) return;
     const candidate = { ...record, [key]: next };
-    const reason = schema.refuse(key, next, candidate, currentContext);
+    const reason = schema.refuse(key, next, candidate, currentContext, DRAFT);
     if (reason !== null) {
       const control = controls.get(key);
       control?.markInvalid?.(reason);
@@ -326,6 +386,7 @@ export function renderOptionsForm({
       case 'graph':
       case 'expression':
       case 'labeling':
+      case 'pseudotime':
       case 'genes':
       case 'result': {
         // What the data holds, stored and computed alike; the first choice leaves it to the data and says what that
@@ -337,11 +398,11 @@ export function renderOptionsForm({
           const { automatic, choices } = currentContext[call](entry, record);
           const held = record[key] !== null && !choices.some(choice => choice.value === record[key]);
           markMissingChoice(select, held);
-          setOptions(select, [
-            optionElement('', automatic),
-            ...choices.map(choice => optionElement(choice.value, choice.label, choice.unusable ?? null)),
-            ...(held ? [optionElement(record[key], missingChoiceLabel(describeValue(entry, record[key])))] : []),
-          ]);
+          setOptions(select, choiceChildren(
+            [optionElement('', automatic)],
+            choices,
+            held ? [optionElement(record[key], missingChoiceLabel(describeValue(entry, record[key])))] : [],
+          ));
           select.value = record[key] ?? '';
         };
         select.addEventListener('change', () => commit(key, select.value === '' ? null : select.value), { signal: abort.signal });
@@ -356,90 +417,125 @@ export function renderOptionsForm({
         }
         const CATEGORIES = 'categories';
         const which = createSelect({ name: key, options: [{ value: 'all', label: 'All open cells' }] });
-        const field = createSelect({ name: `${key}-field`, options: [{ value: '', label: '—' }] });
-        field.setAttribute('aria-label', `${entry.label}: field`);
         const fieldOf = value => (value !== null && typeof value === 'object' ? value.field : null);
-        const valueOf = (name, ids) => ({ field: name, categories: ids });
-        const picker = createGroupPicker({
-          label: `${entry.label}: categories`,
-          noun: 'categories',
-          groups: [],
-          value: { mode: 'all' },
-          onChange: next => {
-            const name = field.value;
-            const groups = currentContext.categoriesOf(name);
-            const ids = next.mode === 'all' ? groups.map(group => group.id) : next.ids;
-            if (name !== '' && ids.length > 0) commit(key, valueOf(name, ids));
+        const categories = createCategoriesPicker({
+          label: entry.label,
+          fields: () => currentContext.cellsChoices().fields,
+          categoriesOf: field => currentContext.categoriesOf(field),
+          every: true,
+          onChange: (next, { counted }) => {
+            drawn = next;
+            if (!counted) {
+              commit(key, next);
+              return;
+            }
+            // A field chosen while its categories were counted takes them all once they are: the form is drawing.
+            record = { ...record, [key]: next };
+            onChange?.(structuredClone(record), key);
           },
         });
-        const under = document.createElement('div');
-        under.className = 'compute-cells-categories';
-        under.append(field, picker.root);
         const option = (value, label) => {
           const element = document.createElement('option');
           element.value = value;
           element.textContent = label;
           return element;
         };
+        /** The value last drawn: a value set from outside (a session) drops a field still waiting for its categories. */
+        let drawn = record[key];
         const refreshChoices = () => {
           const { pages, fields } = currentContext.cellsChoices();
           const held = record[key];
+          if (!sameOptionValue(held, drawn)) categories.forget();
+          drawn = held;
           const page = typeof held === 'string' && held.startsWith('page:') ? held : null;
+          const waiting = categories.pending() !== null;
           which.replaceChildren(
             option('all', 'All open cells'), option('visible', 'Visible cells'),
             ...[...new Set([...pages.map(name => `page:${name}`), ...(page === null ? [] : [page])])].map(value => option(value, `Page: ${value.slice('page:'.length)}`)),
-            ...(fields.length > 0 || fieldOf(held) !== null ? [option(CATEGORIES, 'Categories of…')] : []),
+            ...(fields.length > 0 || fieldOf(held) !== null || waiting ? [option(CATEGORIES, 'Categories of…')] : []),
           );
           const name = fieldOf(held);
-          which.value = name === null ? held : CATEGORIES;
-          under.hidden = name === null;
-          if (name === null) return;
-          field.replaceChildren(...[...new Set([...fields, name])].map(each => option(each, each)));
-          field.value = name;
-          const groups = currentContext.categoriesOf(name);
-          picker.setGroups(groups);
-          // Every category is the picker's "all"; while they are still counted the value stands as it is.
-          const chosen = held.categories.filter(id => groups.length === 0 || groups.some(group => group.id === id));
-          picker.setValue(groups.length > 0 && chosen.length === groups.length ? { mode: 'all' } : { mode: 'subset', ids: chosen });
+          which.value = name === null && !waiting ? held : CATEGORIES;
+          categories.root.hidden = name === null && !waiting;
+          if (waiting) categories.refresh();
+          else if (name !== null) categories.show(held);
         };
-        const chooseField = name => {
-          const groups = currentContext.categoriesOf(name);
-          if (groups.length > 0) commit(key, valueOf(name, groups.map(group => group.id)));
-          else {
-            // Its categories are being counted: shown now, the value follows once they are (`refreshChoices`).
-            pendingField = name;
-            under.hidden = false;
-            field.replaceChildren(...[...new Set([...currentContext.cellsChoices().fields, name])].map(each => option(each, each)));
-            field.value = name;
-            picker.setGroups([]);
-          }
-        };
-        let pendingField = null;
         which.addEventListener('change', () => {
-          pendingField = null;
-          if (which.value !== CATEGORIES) commit(key, which.value);
-          else chooseField(currentContext.cellsChoices().fields[0]);
+          categories.forget();
+          if (which.value !== CATEGORIES) {
+            commit(key, which.value);
+            return;
+          }
+          categories.root.hidden = false;
+          categories.choose(currentContext.cellsChoices().fields[0]);
         }, { signal: abort.signal });
-        field.addEventListener('change', () => chooseField(field.value), { signal: abort.signal });
         const block = createField({ label: entry.label, control: which, tip: entry.tip, className: 'field-select' });
-        block.append(under);
+        block.append(categories.root);
         refreshChoices();
-        return {
-          block,
-          set: () => refreshChoices(),
-          refreshChoices: () => {
-            // A field chosen while its categories were counted takes them all once they are known.
-            if (pendingField !== null && currentContext.categoriesOf(pendingField).length > 0) {
-              const name = pendingField;
-              pendingField = null;
-              record = { ...record, [key]: valueOf(name, currentContext.categoriesOf(name).map(group => group.id)) };
-              onChange?.(structuredClone(record), key);
-            }
-            if (pendingField === null) refreshChoices();
+        return { block, set: () => refreshChoices(), refreshChoices, focus: () => which.focus(), destroy: () => categories.destroy() };
+      }
+      case 'categories': {
+        // Found by the method, or some categories of a field: one select, and "Categories of…" opens the field and
+        // its categories under it, none checked until a person checks one (a fate is named, never assumed).
+        for (const call of ['labelingChoices', 'labelingCategories', 'defaultCategoricalField']) {
+          if (typeof currentContext[call] !== 'function') throw new TypeError(`Option "${key}" needs context.${call}`);
+        }
+        const FOUND = 'found';
+        const CATEGORIES = 'categories';
+        const which = createSelect({ name: key, options: [{ value: FOUND, label: 'Found automatically' }, { value: CATEGORIES, label: 'Categories of…' }] });
+        const fieldsOffered = () => currentContext.labelingChoices(entry, record).choices.map(choice => choice.value);
+        const categories = createCategoriesPicker({
+          label: entry.label,
+          fields: fieldsOffered,
+          categoriesOf: field => currentContext.labelingCategories(field),
+          every: false,
+          onChange: next => {
+            drawn = next;
+            commit(key, next);
           },
-          focus: () => which.focus(),
-          destroy: () => picker.destroy(),
+        });
+        /**
+         * The field "Categories of…" opens with: the field of a cell another option of the form holds (the root's:
+         * its fates are of the same labeling), else the one shown by default, else the first.
+         */
+        const openingField = () => {
+          const offered = fieldsOffered();
+          const ofCell = schema.entries.filter(other => other.kind === 'cell').map(other => record[other.key]?.field).find(field => offered.includes(field));
+          const preferred = currentContext.defaultCategoricalField();
+          return ofCell ?? (offered.includes(preferred) ? preferred : offered[0] ?? null);
         };
+        let drawn = record[key];
+        const refreshChoices = () => {
+          const held = record[key];
+          if (!sameOptionValue(held, drawn)) categories.forget();
+          drawn = held;
+          const waiting = categories.pending() !== null;
+          which.value = held === null && !waiting ? FOUND : CATEGORIES;
+          categories.root.hidden = held === null && !waiting;
+          setControlAvailability(which.options[1], fieldsOffered().length === 0 && held === null ? 'this dataset has no categorical field' : null);
+          if (waiting) categories.refresh();
+          else if (held !== null) categories.show(held);
+        };
+        which.addEventListener('change', () => {
+          categories.forget();
+          if (which.value === FOUND) {
+            commit(key, null);
+            refreshChoices();
+            return;
+          }
+          const field = openingField();
+          if (field === null) return;
+          categories.root.hidden = false;
+          categories.choose(field);
+        }, { signal: abort.signal });
+        const block = createField({ label: entry.label, control: which, tip: entry.tip, className: 'field-select' });
+        block.append(categories.root);
+        refreshChoices();
+        return { block, set: () => refreshChoices(), refreshChoices, focus: () => which.focus(), destroy: () => categories.destroy() };
+      }
+      case 'cell': {
+        const control = createCellControl({ entry, getContext: () => currentContext, getRecord: () => record, commit: next => commit(key, next) });
+        return control;
       }
       case 'flags': {
         const row = document.createElement('div');
@@ -658,7 +754,7 @@ export function renderOptionsForm({
     getValue: () => structuredClone(record),
     /** Show another record (a restored session, a preset). */
     setValue(next) {
-      record = schema.normalize(next);
+      record = schema.normalize(next, undefined, null, DRAFT);
       for (const [key, control] of controls) control.set(record[key]);
       refresh();
     },

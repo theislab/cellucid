@@ -12,7 +12,7 @@ page.)
 
 | Module | What it is |
 | --- | --- |
-| `worker-pool.js` | `WorkerPool`: the workers (one a core less two, `analysisPoolSize`), a task's life (queued, paced, running, cancelled, its worker replaced), state runs keep in the workers (`retainAs`), idle retirement, its workers started one a frame (`yieldToFrame`, at its start and when a gang's are started again), and **gangs** (`holdGang`): the workers that run one kernel program together, held for a chain of runs; `startWaitMs`, what a task asked a moment from now waits for the workers to start: all of a start not begun, what is left then of one under way |
+| `worker-pool.js` | `WorkerPool`: the workers (one a core less two, `analysisPoolSize`), a task's life (queued, paced, running, cancelled, its worker replaced), state runs keep in the workers (`retainAs`), idle retirement, its workers started one a frame (`yieldToFrame`, at its start and when a gang's are started again), and none while the page is being left (`utils/page-leave.js` `untilPageStays`: they are the pool's own schedule), and **gangs** (`holdGang`): the workers that run one kernel program together, held for a chain of runs; `startWaitMs`, what a task asked a moment from now waits for the workers to start: all of a start not begun, what is left then of one under way |
 | `pool-worker.js` | The worker script. It answers an analysis task (`../analysis/operations/worker-tasks.js`) or runs as one member of a gang (`numerics/engine/member.js`), and goes back to its own tasks between a kernel's units |
 | `task-types.js` | The task types of a kernel run, as the pool posts them and the worker answers them: a member's run (`KERNEL_RUN`), and a message for a member passed on by the page (`KERNEL_PASS`: one another member posted, or a piece of a stream) |
 | `kernel-run.js` | Kernel programs from the page: `priceChain` (what a chain of steps costs here, before it starts), `openChain` → `chain.run(i, …)` → `chain.close()` (the steps of one computation, in one arena the gang's workers hold, on one gang, whose workers are ended at the close to give the arena back), `runKernel` (one program on arrays the page holds); a price counts the pool's start where its workers do not run when the chain opens (`startMs`: what is left then of a start under way, `priceChain(steps, {opensAfterMs})`), each phase at its measured or stated rate (a phase quicker than the clock measured, not dropped; work done inside another phase kept apart from it), each exchange of owned state a byte (`HANDED_EXCHANGE_NS` before one is measured), and a remake as after its chain closes (`priceChain(steps, {ownBytes})`); what the reader spent on an entry and on a decoded byte of each stream it filled is noted for the price of the next pass (`passEntryNs`, `passIntakeNs`); a stream a step reads on more than one traversal is held resident where the room holds a traversal at the same workers (`residentPlan`), and the price says it (`residentBytes`, each step's `reads`) |
@@ -52,7 +52,7 @@ page.)
 - **One implementation, two transports.** A cross-origin isolated page
   shares memory with its workers; any other page hands buffers over between
   workers. The programs, the plan and the bytes that come out are the same
-  (`tests/browser/compute-determinism.spec.mjs`).
+  (`tests/browser/compute-determinism-*.spec.mjs`).
 - **A price is the plan a run follows** (`numerics/engine/chain.js`): the
   workers, the bytes held at the peak and the layout are computed once, by
   the same function, for the price and for the run.
@@ -127,7 +127,7 @@ page.)
 | File | Holds |
 | --- | --- |
 | `tests/kernel-run-contract.test.mjs` | Runs, chains, prices (the workers' start counted down on a clock that stands still: a run opened during a gang's restart waits what its price said), stops and tasks during a gang, on real threads, on both transports; the arena the gang's alone (no message to or from the page holds one), counted until its workers are ended and given back with them, and one the workers' engine refuses failing its run and lowering the allowance; a step that reads a stream (its bytes on every worker of the pool, a fill that fails, a stop mid-stream that ends the workers, the reader's time an entry and a decoded byte, its price traversal by traversal), a stream held resident where the room holds a traversal (its bytes, its slots priced and counted, given back with the workers, a stop while held) and read each time where it does not; the pool's gangs; the frame rule and its watch on a simulated thread (a frame the page waited for, one its own work held, one behind its own drawing) |
-| `tests/browser/compute-determinism.spec.mjs` | Every example of every program in an engine: one worker and eight, shared memory and handed-over buffers, one result; `node scripts/compare-determinism.mjs` holds the engines to one result |
+| `tests/browser/compute-determinism-*.spec.mjs` | Every example of every program in an engine: one worker and eight, shared memory and handed-over buffers, one result; `node scripts/compare-determinism.mjs` holds the engines to one result |
 | `tests/worker-pool-dispatch-pacing.test.mjs`, `tests/analysis-worker-context-release.test.mjs`, `tests/genes-panel-worker-lifecycle.test.mjs`, `tests/worker-idle-retirement-contract.test.mjs` | The pool for its analysis callers |
 
 ## Decision records

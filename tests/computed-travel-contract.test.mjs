@@ -67,8 +67,9 @@ test('a file lists every computed result its values mount; the values it carries
   assert.deepEqual(results.map(result => result.id), [...results.map(result => result.id)].sort(), 'by id');
   const carried = results.filter(result => result.elements[0].arrays !== null);
   const recipes = results.filter(result => result.elements[0].arrays === null);
-  // The golden's branch of computations (three carried, one not) and the branch that prepares the counts (four carried).
-  assert.equal(carried.length, 7);
+  // The golden's branch of computations (three carried, one not), the branch that prepares the counts and the
+  // trajectory's (every one carried).
+  assert.equal(carried.length, expected.computed.results.filter(result => result.carried).length);
   assert.equal(recipes.length, 1, 'the result the writing store did not hold travels as its recipe');
   assert.deepEqual(recipes[0].elements.map(({ slot, key, literals }) => [slot, key, literals]), [['obs', 'leiden_r0.5', null], ['uns', 'leiden_r0.5', null]]);
   assert.deepEqual(carried.flatMap(result => result.elements.map(element => `${element.slot}/${element.key}`)).sort(),
@@ -137,14 +138,18 @@ test('Results decides the results a person asked for, Intermediates what was com
   const methodOf = new Map();
   for (const value of session.values.values()) for (const result of value?.results ?? []) methodOf.set(result.id, result.method);
   const carriedOf = shared => Object.fromEntries(shared.computed.results.map(result => [`${methodOf.get(result.id)}${result.elements.some(element => element.key.includes('r0.5')) ? ' 0.5' : ''}`, result.carry]));
-  // Save keeps both; a Share keeps the results and leaves the intermediates (the neighbor graph, PCA) to their
-  // recipes; either may be turned.
-  const finals = carry => ({ leiden: carry, umap: carry, 'leiden 0.5': carry, 'qc-metrics': carry, 'qc-flags': carry, 'highly-variable-genes': carry });
-  assert.deepEqual(carriedOf(await share(SAVE_DEFAULTS)), { neighbors: true, pca: true, ...finals(true) });
-  assert.deepEqual(carriedOf(await share({ ...SAVE_DEFAULTS, intermediates: 'recompute' })), { neighbors: false, pca: false, ...finals(true) });
-  assert.deepEqual(carriedOf(await share({ ...SAVE_DEFAULTS, results: 'recompute' })), { neighbors: true, pca: true, ...finals(false) });
+  // Save keeps both; a Share keeps the results and leaves the intermediates (the neighbor graph, PCA, the
+  // diffusion maps) to their recipes; either may be turned.
+  const finals = carry => ({
+    leiden: carry, umap: carry, 'leiden 0.5': carry, 'qc-metrics': carry, 'qc-flags': carry, 'highly-variable-genes': carry,
+    dpt: carry, paga: carry, palantir: carry, 'gene-trends': carry,
+  });
+  const intermediates = carry => ({ neighbors: carry, pca: carry, diffmap: carry, 'palantir-diffmap': carry });
+  assert.deepEqual(carriedOf(await share(SAVE_DEFAULTS)), { ...intermediates(true), ...finals(true) });
+  assert.deepEqual(carriedOf(await share({ ...SAVE_DEFAULTS, intermediates: 'recompute' })), { ...intermediates(false), ...finals(true) });
+  assert.deepEqual(carriedOf(await share({ ...SAVE_DEFAULTS, results: 'recompute' })), { ...intermediates(true), ...finals(false) });
   const everyBranch = { ...SHARE_DEFAULTS, branches: null };
-  assert.deepEqual(carriedOf(await share(everyBranch)), { neighbors: false, pca: false, ...finals(true) });
+  assert.deepEqual(carriedOf(await share(everyBranch)), { ...intermediates(false), ...finals(true) });
   assert.equal((await share(everyBranch)).scope.intermediates, 'recompute');
   // The branches a Share holds by default (main and shown) hold no computation here.
   assert.deepEqual((await share(SHARE_DEFAULTS)).computed, { results: [], scopes: [] });
@@ -159,15 +164,15 @@ test('Results decides the results a person asked for, Intermediates what was com
   assert.ok(state.computed.results.every(result => result.shown));
   assert.equal(state.computed.scopes.length, 1);
   // What the writing browser does not hold travels as its recipe, whatever was chosen; nothing is read for it.
+  // The browser holds every result but the first UMAP.
+  const missing = expected.computed.results.find(result => result.keys.includes('obsm/X_umap_2')).id;
   const kept = await carriedComputed((await share(SAVE_DEFAULTS)).computed, {
-    record: async id => (methodOf.get(id) === 'umap' ? null : { elements: [{ slot: 'obs', key: 'k', modality: null, role: 'final' }] }),
+    record: async id => (id === missing ? null : { elements: [{ slot: 'obs', key: 'k', modality: null, role: 'final' }] }),
     read: async () => { throw new Error('read for nothing'); },
     scopeCells: async () => Uint32Array.of(1, 2),
   });
-  assert.deepEqual(kept.results.map(result => [methodOf.get(result.id), result.carry]).sort(), [
-    ['highly-variable-genes', true], ['leiden', true], ['leiden', true], ['neighbors', true], ['pca', true], ['qc-flags', true], ['qc-metrics', true], ['umap', false],
-  ]);
-  assert.deepEqual(kept.results.find(result => methodOf.get(result.id) === 'umap').elements.map(element => element.key), ['X_umap_2', 'umap_2']);
+  assert.deepEqual(kept.results.map(result => [result.id, result.carry]).sort(), expected.computed.results.map(result => [result.id, result.id !== missing]).sort());
+  assert.deepEqual(kept.results.find(result => result.id === missing).elements.map(element => element.key), ['X_umap_2', 'umap_2']);
   // A history that names a result needs somewhere to read its scope from; one that names none needs nothing.
   await assert.rejects(carriedComputed((await share(SAVE_DEFAULTS)).computed, null), /their dataset is not open/);
   await assert.rejects(carriedComputed((await share(SAVE_DEFAULTS)).computed, { record: async () => null, read: null, scopeCells: async () => null }), /no longer known in this browser/);

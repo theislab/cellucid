@@ -80,7 +80,8 @@ function shown(page) {
       limits: cellType?._categoryCellLimits === undefined ? [] : cellType._categoryCellLimits.map(limit => ({ ...limit })),
       shown: state.getFilteredCount().shown,
       categories: cellType === null ? null : [...cellType.categories],
-      fields: state.getFields().filter(field => field._isDeleted !== true).map(field => field.key),
+      // The columns of obs and the person's own fields, which the field actions edit (a column of obsm is read only).
+      fields: state.getFields().filter(field => field._isDeleted !== true && (field.obsm ?? null) === null).map(field => field.key),
     };
   });
 }
@@ -284,7 +285,7 @@ test('each action dispatched directly changes exactly what it names, and the con
   await expect(page.locator('#categorical-field option:checked')).toHaveText('cell_type');
   await expect(page.locator('.legend-item')).toHaveCount(3);
   expect((await dispatch(page, 'color.by', { field: { source: 'obs', key: 'nope' } })).refused)
-    .toBe('ActionRefused: There is no field "nope"; the fields are "score" and "cell_type".');
+    .toBe('ActionRefused: There is no field "nope"; the fields are "score" and "cell_type", and the columns of obsm "X_umap_2d" and "latent_space" as <element>[<column>].');
 
   // Categories by label; the legend's boxes follow.
   await dispatch(page, 'filter.category.visibility', { field: CELL_TYPE, categories: ['alpha', 'gamma'], visible: false });

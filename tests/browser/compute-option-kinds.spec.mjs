@@ -16,6 +16,13 @@
  *   and follow the matrix chosen.
  * - What the form hands its Run is a record the method's own validation
  *   and its action's parameters accept.
+ * - One cell of a category (a root): a field and its category, then a cell
+ *   picked on the plot or found by its obs name, said by a state word of a
+ *   known length; another category clears the cell, another field keeps it
+ *   and takes its category there (refused where it has none); Clear goes
+ *   back to the earliest cell. Some categories of a field (terminal states):
+ *   found automatically, or categories named one by one. A pseudotime: the
+ *   numeric fields, Automatic first.
  * - Every kind `option-schema.js` knows is drawn as a control: a kind added
  *   there with no control fails here, whichever method first uses it.
  *
@@ -27,6 +34,7 @@
 import { expect, test } from './helpers/test.mjs';
 import { look, openRows } from './helpers/compute-rows.mjs';
 import { openPlotHarness } from './helpers/plot-harness.mjs';
+import { lookAt } from './helpers/walk.mjs';
 
 /** Draw the example method's form in the Clustering row, with a context the spec can change, and keep each record it hands on. */
 const drawForm = page => page.evaluate(async () => {
@@ -201,6 +209,9 @@ test('every option kind the schema knows is drawn as a control a person can reac
     const context = {
       groupsFor: () => [], minCellsFor: () => 0, getGenes: () => [], getMarkerSets: () => [], getNotebookSets: () => [],
       cellsChoices: () => ({ pages: [], fields: [] }), categoriesOf: () => [],
+      labelingCategories: () => [], defaultCategoricalField: () => null,
+      cellOf: () => ({ open: false, categoryIn: () => null }), cellName: async () => null, cellsNamed: async () => [],
+      pickCell: () => ({ cancel() {} }), pickCellUnavailable: () => null,
       createVariableControl: () => { const root = document.createElement('div'); root.append(document.createElement('select')); return { root, set() {} }; },
       ...Object.fromEntries(Object.values(DATA_CHOICES).map(call => [call, () => ({ automatic: 'Automatic', choices: [] })])),
     };
@@ -212,4 +223,226 @@ test('every option kind the schema knows is drawn as a control a person can reac
     }));
   });
   expect(Object.entries(drawn).filter(([, how]) => how !== 'drawn')).toEqual([]);
+});
+
+/**
+ * Draw the example trajectory method's form (a root, terminal states, a pseudotime) in the Clustering row, with a
+ * context standing in for the row's: the fields `cell_type` (cell i is in T cells, B cells or Monocytes by i mod 3)
+ * and `sample` (s1 or s2 by i mod 2; cell 5 has none); cells 0 to 299 open; each named cell<i>, and two cells, 7
+ * and 40, named `twin`. A pick waits for the spec to click a cell (`window.__trajectory.click(original)`).
+ */
+const drawTrajectoryForm = page => page.evaluate(async () => {
+  const { renderOptionsForm } = await import('/assets/js/app/analysis/ui/components/render-options-form.js');
+  const { defineMethod, sharedTipKey } = await import('/assets/js/app/compute/methods/define-method.js');
+  const { EXAMPLE_TRAJECTORY_SPEC } = await import('/tests/helpers/compute-example-method.mjs');
+  const { optionParamSchema } = await import('/assets/js/app/actions/definitions/analysis.js');
+  const { schemaProblem } = await import('/assets/js/app/actions/schema.js');
+  const method = defineMethod({ ...EXAMPLE_TRAJECTORY_SPEC, options: EXAMPLE_TRAJECTORY_SPEC.options.map(option => ({ ...option, tip: sharedTipKey('cells') })) });
+  const CATEGORIES = {
+    cell_type: original => ['T cells', 'B cells', 'Monocytes'][original % 3],
+    sample: original => (original === 5 ? null : `s${(original % 2) + 1}`),
+  };
+  const groups = field => (field === 'cell_type' ? ['T cells', 'B cells', 'Monocytes'] : ['s1', 's2']).map((id, at) => ({ id, name: id, count: 100, color: ['#1f77b4', '#ff7f0e', '#2ca02c'][at] }));
+  const heard = { picks: 0, pick: null };
+  const context = {
+    cellsChoices: () => ({ pages: [], fields: ['cell_type', 'sample'] }),
+    categoriesOf: groups,
+    labelingChoices: () => ({ automatic: 'Automatic: none', choices: [{ value: 'cell_type', label: 'cell_type' }, { value: 'sample', label: 'sample' }] }),
+    labelingCategories: groups,
+    defaultCategoricalField: () => 'cell_type',
+    cellOf: original => ({ open: original < 300, categoryIn: field => CATEGORIES[field](original) }),
+    cellName: async original => (original === 7 || original === 40 ? 'twin' : `cell${original}`),
+    cellsNamed: async name => (name === 'twin' ? [7, 40] : /^cell\d+$/.test(name) && Number(name.slice(4)) < 300 ? [Number(name.slice(4))] : []),
+    pickCell: request => {
+      heard.picks += 1;
+      heard.pick = request;
+      request.announce(`${request.label}: click a cell in any view. Escape cancels.`);
+      return { cancel: () => { heard.pick = null; request.onEnded('cancelled'); } };
+    },
+    pickCellUnavailable: () => null,
+    pseudotimeChoices: () => ({ automatic: 'Automatic: dpt_pseudotime', choices: [{ value: 'dpt_pseudotime', label: 'dpt_pseudotime', group: 'Computed' }, { value: 'latent_time', label: 'latent_time' }] }),
+    matrixChoices: () => ({ automatic: 'Automatic: X', choices: [{ value: 'X', label: 'X' }] }),
+    genesChoices: () => ({ automatic: 'Automatic: every gene', choices: [] }),
+    resultChoices: () => ({ automatic: 'Automatic: computes one', choices: [] }),
+    familyCounts: () => null,
+  };
+  const host = document.createElement('div');
+  host.className = 'compute-family';
+  host.dataset.family = 'trajectory-kinds';
+  document.querySelector('#analysis-panel-clustering').append(host);
+  const form = renderOptionsForm({ schema: method.options, value: method.options.defaults(), context, onChange: () => {} });
+  host.append(form.root);
+  window.__trajectory = {
+    form,
+    heard,
+    // A click on cell `original` while a pick is armed: offered to the form, which takes it or says why not.
+    click(original) {
+      const request = heard.pick;
+      const refusal = request.accept(original);
+      if (refusal !== null) {
+        request.announce(refusal);
+        return refusal;
+      }
+      heard.pick = null;
+      request.onPicked({ original, viewId: 'live' });
+      request.onEnded('picked');
+      return null;
+    },
+    dispatchProblems(record) {
+      const problems = method.options.entries.map(entry => schemaProblem(optionParamSchema(entry, { labelled: false }), record[entry.key], entry.key)).filter(problem => problem !== null);
+      return [...problems, ...method.options.validate(record, context).errors];
+    },
+  };
+});
+
+test('a root is a category\'s earliest cell, a cell picked on the plot or one found by its name; terminal states are found or named; a pseudotime is a numeric field', async ({ page }, testInfo) => {
+  test.setTimeout(120_000);
+  const { header } = await openRows(page, 'compute-option-kinds-trajectory');
+  await header('clustering').click();
+  await drawTrajectoryForm(page);
+  const form = page.locator('.compute-family[data-family="trajectory-kinds"]');
+  const root = form.locator('[data-option="root"]');
+  const value = async key => (await page.evaluate(() => window.__trajectory.form.getValue()))[key];
+  const field = root.getByRole('combobox', { name: 'Root: field' });
+  const category = root.getByRole('combobox', { name: 'Root: category' });
+  const pick = root.getByRole('button', { name: 'Pick on the plot' });
+  const state = root.locator('.options-cell-state');
+  const live = root.locator('[aria-live="polite"]');
+  const now = root.locator('.options-cell-now');
+  const lookRoot = name => lookAt(page, testInfo, name, {
+    subject: '#page-analysis-section .analysis-mode[data-mode="clustering"]', part: '.compute-family[data-family="trajectory-kinds"]',
+    oneLine: '.options-cell-state, .compute-family .field-label', oneRow: '.options-cell-pickers, .options-cell-actions, .options-cell-name', controls: 'button, select, input',
+  });
+
+  await test.step('nothing chosen: the field the view is colored by, its categories to choose from; Run would be refused', async () => {
+    expect(await value('root')).toBeNull();
+    await expect(field).toHaveValue('cell_type');
+    expect(await category.locator('option').evaluateAll(options => options.map(option => [option.value, option.textContent, option.disabled])))
+      .toEqual([['', 'Choose…', true], ['T cells', 'T cells', false], ['B cells', 'B cells', false], ['Monocytes', 'Monocytes', false]]);
+    await expect(state).toHaveText('');
+    const problems = await page.evaluate(record => window.__trajectory.dispatchProblems(record), await page.evaluate(() => window.__trajectory.form.getValue()));
+    expect(problems.some(problem => problem.startsWith('Root is needed'))).toBe(true);
+    await lookRoot('trajectory-root-unchosen');
+  });
+
+  await test.step('a category: its earliest cell', async () => {
+    await category.selectOption('B cells');
+    expect(await value('root')).toEqual({ field: 'cell_type', category: 'B cells', cell: null });
+    await expect(state).toHaveText('Earliest cell');
+    await expect(now).toHaveText('Root: the earliest cell of B cells (cell_type), found when it runs.');
+    await expect(root.getByRole('button', { name: 'Root: back to the earliest cell' })).toBeHidden();
+  });
+
+  await test.step('a pick: armed and disarmed by its button; a cell clicked is taken with its category', async () => {
+    await pick.click();
+    await expect(pick).toHaveAttribute('aria-pressed', 'true');
+    await expect(state).toHaveText('Click a cell · Esc');
+    await expect(live).toHaveText('Root: click a cell in any view. Escape cancels.');
+    await pick.click();
+    await expect(pick).toHaveAttribute('aria-pressed', 'false');
+    expect(await value('root')).toEqual({ field: 'cell_type', category: 'B cells', cell: null });
+    await pick.click();
+    expect(await page.evaluate(() => window.__trajectory.click(300))).toBe('Root: cell 300 is not open.');
+    await expect(pick).toHaveAttribute('aria-pressed', 'true');
+    expect(await page.evaluate(() => window.__trajectory.click(5))).toBeNull();
+    expect(await value('root')).toEqual({ field: 'cell_type', category: 'Monocytes', cell: 5 });
+    await expect(pick).toHaveAttribute('aria-pressed', 'false');
+    await expect(state).toHaveText('Picked cell');
+    await expect(live).toHaveText('Root: a cell of Monocytes (cell_type).');
+    await expect(now).toHaveText('Root: cell 5 (cell5), of Monocytes (cell_type), picked on the plot.');
+    await lookRoot('trajectory-root-picked');
+  });
+
+  await test.step('another field keeps the cell and takes its category there; a field it has none in is refused', async () => {
+    await field.selectOption('sample');
+    await expect(field).toHaveValue('cell_type');
+    await expect(field).toHaveAttribute('aria-invalid', 'true');
+    expect(await value('root')).toEqual({ field: 'cell_type', category: 'Monocytes', cell: 5 });
+    await pick.click();
+    await page.evaluate(() => window.__trajectory.click(4));
+    await field.selectOption('sample');
+    await expect(field).not.toHaveAttribute('aria-invalid', 'true');
+    expect(await value('root')).toEqual({ field: 'sample', category: 's1', cell: 4 });
+    await expect(state).toHaveText('Picked cell');
+  });
+
+  await test.step('another category clears the cell; Clear goes back to the earliest cell', async () => {
+    await root.getByRole('button', { name: 'Root: back to the earliest cell' }).click();
+    expect(await value('root')).toEqual({ field: 'sample', category: 's1', cell: null });
+    await expect(state).toHaveText('Earliest cell');
+    await pick.click();
+    await page.evaluate(() => window.__trajectory.click(8));
+    expect(await value('root')).toEqual({ field: 'sample', category: 's1', cell: 8 });
+    await category.selectOption('s2');
+    expect(await value('root')).toEqual({ field: 'sample', category: 's2', cell: null });
+  });
+
+  await test.step('by name: a name no open cell has is refused; one two cells share takes the first, and says so', async () => {
+    const byName = root.getByRole('button', { name: 'By name' });
+    await byName.click();
+    // The name line takes the buttons' place, its box ready to type in.
+    const input = root.getByRole('textbox', { name: 'Root: cell name' });
+    await expect(input).toBeFocused();
+    await expect(byName).toBeHidden();
+    await input.fill('nobody');
+    await input.press('Enter');
+    await expect(input).toHaveAttribute('aria-invalid', 'true');
+    await expect(input).toHaveAttribute('title', 'Root: no open cell is named nobody.');
+    expect(await value('root')).toEqual({ field: 'sample', category: 's2', cell: null });
+    await lookRoot('trajectory-root-by-name');
+    await input.fill('twin');
+    await root.getByRole('button', { name: 'Find' }).click();
+    expect(await value('root')).toEqual({ field: 'sample', category: 's2', cell: 7 });
+    await expect(state).toHaveText('Named cell');
+    await expect(byName).toBeFocused();
+    await expect(byName).toHaveAttribute('aria-expanded', 'false');
+    await expect(now).toHaveText('Root: cell 7 (twin), of s2 (sample), found by its name. 2 open cells are named twin; the first is taken.');
+    // Escape closes the name line and changes nothing.
+    await byName.click();
+    await input.fill('cell9');
+    await input.press('Escape');
+    await expect(input).toBeHidden();
+    expect(await value('root')).toEqual({ field: 'sample', category: 's2', cell: 7 });
+  });
+
+  await test.step('terminal states: found automatically, or categories named one by one (the root\'s field first)', async () => {
+    const which = form.getByRole('combobox', { name: 'Terminal states', exact: true });
+    expect(await which.locator('option').evaluateAll(options => options.map(option => option.textContent))).toEqual(['Found automatically', 'Categories of…']);
+    await expect(which).toHaveValue('found');
+    await which.selectOption('categories');
+    const states = form.locator('[data-option="terminal_states"]');
+    await expect(states.getByRole('combobox', { name: 'Terminal states: field' })).toHaveValue('sample');
+    expect(await value('terminal_states')).toBeNull();
+    await states.locator('.group-picker-toggle').click();
+    const s1 = page.getByRole('checkbox', { name: /^s1/ });
+    await s1.check();
+    expect(await value('terminal_states')).toEqual({ field: 'sample', categories: ['s1'] });
+    await page.getByRole('checkbox', { name: /^s2/ }).check();
+    expect(await value('terminal_states')).toEqual({ field: 'sample', categories: ['s1', 's2'] });
+    await s1.uncheck();
+    await page.getByRole('checkbox', { name: /^s2/ }).uncheck();
+    expect(await value('terminal_states')).toBeNull();
+    await page.keyboard.press('Escape');
+    // None named: the field stays open, waiting for one.
+    await expect(which).toHaveValue('categories');
+    await which.selectOption('found');
+    await expect(states.locator('.options-categories')).toBeHidden();
+    expect(await value('terminal_states')).toBeNull();
+  });
+
+  await test.step('a pseudotime: Automatic first, then the numeric fields, the computed ones under their heading', async () => {
+    const time = form.getByRole('combobox', { name: 'Pseudotime', exact: true });
+    expect(await optionTexts(time)).toEqual([['', 'Automatic: dpt_pseudotime', false], ['latent_time', 'latent_time', false], ['dpt_pseudotime', 'dpt_pseudotime', false]]);
+    // The option is the column's name alone, which the select shows whole: where it is from is its heading.
+    expect(await time.locator('optgroup').evaluateAll(groups => groups.map(group => [group.label, [...group.children].map(option => option.value)]))).toEqual([['Computed', ['dpt_pseudotime']]]);
+    await time.selectOption('dpt_pseudotime');
+    expect(await value('pseudotime')).toBe('dpt_pseudotime');
+    await time.selectOption('latent_time');
+    expect(await value('pseudotime')).toBe('latent_time');
+  });
+
+  await test.step('what the form hands its Run is a record the action and the method accept', async () => {
+    const record = await page.evaluate(() => window.__trajectory.form.getValue());
+    expect(await page.evaluate(given => window.__trajectory.dispatchProblems(given), record)).toEqual([]);
+  });
 });

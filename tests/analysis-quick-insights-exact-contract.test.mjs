@@ -7,6 +7,7 @@ import {
 import {
   AnalysisUIManager,
 } from '../assets/js/app/analysis/ui/analysis-ui-manager.js';
+import { DataLayer } from '../assets/js/app/analysis/data/data-layer.js';
 
 function deferred() {
   let resolve;
@@ -416,4 +417,32 @@ test('Quick Insights is aria-busy from an owed update until a result renders', (
   insights._triggerUpdate();
   assert.equal(insights._pendingUpdateWhenVisible, true);
   assert.equal(attributes.has('aria-busy'), false);
+});
+
+test('Quick Insights shows the first two obs columns of each kind by default; an obsm column is offered and shown when chosen', () => {
+  const column = (key, kind, obsm, extra = {}) => ({ key, kind, obsm, ...extra });
+  // The page's order: the columns of obs, the obsm column fields, then a field pushed or made on the page.
+  const layer = new DataLayer({ obsData: { fields: [
+    column('cell_type', 'category', null, { categories: ['a', 'b'] }),
+    column('score', 'continuous', null),
+    column('X_umap_2d[0]', 'continuous', { key: 'X_umap_2d', column: 0 }),
+    column('X_umap_2d[1]', 'continuous', { key: 'X_umap_2d', column: 1 }),
+    column('meta[stage]', 'category', { key: 'meta', column: 'stage' }, { categories: ['early', 'late'] }),
+    { key: 'pushed', kind: 'continuous', _isUserDefined: true },
+    { key: 'region', kind: 'category', categories: ['x', 'y'], _isUserDefined: true },
+  ] } }, { enableNotifications: false, enablePrefetch: false, enableVersionTracking: false });
+  const insights = Object.create(QuickInsights.prototype);
+  insights.dataLayer = layer;
+  insights._selectedCategoricalObsKeys = [];
+  insights._selectedContinuousObsKeys = [];
+  insights._hasUserSelectedCategoricalObsFields = false;
+  insights._hasUserSelectedContinuousObsFields = false;
+
+  assert.deepEqual(insights._shownObsKeys('categorical'), ['cell_type', 'region']);
+  assert.deepEqual(insights._shownObsKeys('continuous'), ['score', 'pushed']);
+  assert.deepEqual(insights._getObsVariableItems('continuous_obs').map(item => item.key), ['score', 'X_umap_2d[0]', 'X_umap_2d[1]', 'pushed']);
+
+  insights._selectedContinuousObsKeys = ['X_umap_2d[1]'];
+  insights._hasUserSelectedContinuousObsFields = true;
+  assert.deepEqual(insights._shownObsKeys('continuous'), ['X_umap_2d[1]']);
 });

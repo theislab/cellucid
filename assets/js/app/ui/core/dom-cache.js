@@ -316,6 +316,7 @@ export function collectDOMReferences(root) {
 
       categoryBuilderContainer: byId('category-builder-container'),
       deletedFieldsSection: byId('deleted-fields-section'),
+      unlistedColumnsNote: byId('color-by-unlisted'),
     },
 
     display: {

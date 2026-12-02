@@ -409,8 +409,11 @@ export class QuickInsights extends BaseAnalysisUI {
 
   /**
    * The fields a section shows: the person's choice, or, before one, the
-   * first two the dataset offers of that kind. The default is shown, never
-   * kept as a choice: opening the analysis changes nothing.
+   * first two columns of `obs` the dataset offers of that kind. An obsm
+   * column (`X_pca[0]`) is a reading of an element and never a default, as
+   * a dataset's launch defaults name obs columns: it is shown when chosen
+   * by hand. The default is shown, never kept as a choice: opening the
+   * analysis changes nothing.
    * @param {'categorical'|'continuous'} kind
    * @returns {string[]}
    * @private
@@ -424,7 +427,7 @@ export class QuickInsights extends BaseAnalysisUI {
     if (!Array.isArray(variables)) {
       throw new TypeError(`${categorical ? 'Categorical' : 'Continuous'} observation variable inventory must be an array`);
     }
-    return variables.slice(0, 2).map(variable => variable.key);
+    return variables.filter(variable => variable.obsm === null).slice(0, 2).map(variable => variable.key);
   }
 
   /**

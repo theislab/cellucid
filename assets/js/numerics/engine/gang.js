@@ -24,7 +24,9 @@
  * - **What the run is fed** goes to member 0 on both transports. The caller
  *   gives one port an input that is not linked (`feeds`: the pieces arrive
  *   on its other end) and one an output (`drains`: member 0 posts the
- *   pieces to it as its receiver asks).
+ *   pieces to it as its receiver asks), and one an output stream the run
+ *   spills (`spills`: member 0 posts each block's rows to it as the block is
+ *   whole, while the run goes on).
  * - **A stream** the program reads is filled by whoever the caller hands its
  *   target to, beside the gang. The target's `deliver` (set here) passes each
  *   piece of a block to the member it is for (`to`: member 0 on shared
@@ -82,7 +84,10 @@ let nextRun = 1;
  * @param {Record<string, MessagePort>} [run.feeds] - The port each input's pieces come from
  * @param {string[]} [run.links] - The inputs an earlier run of the chain left in the arena
  * @param {Record<string, MessagePort>} [run.drains] - The port each output's pieces go to
- * @param {string[]} [run.keep] - The earlier outputs (`step:name`) member 0 still hands out
+ * @param {string[]} [run.keep] - The earlier outputs (`step:name`) member 0 still hands out: those the arena holds as
+ *   their steps left them (`chain.js` `heldOutputsAt`)
+ * @param {Record<string, MessagePort>} [run.spills] - By output stream: the port its rows go to as each block is whole
+ *   (`member.js`), one for every output stream the run spills (its slots hold fewer blocks than it has)
  * @param {Readonly<Record<string, Readonly<import('../program.js').StreamRun>>>} [run.streams] - The cut of each stream the program reads
  * @param {Record<string, {free?: (upTo: number) => void, landed?: (upTo: number) => void, deliver?: (message: Object, transfer: Transferable[]) => void}>} [run.targets] -
  *   By stream: what fills it hears of the gang (`free`, `landed`) and how its pieces reach member 0 (`deliver`, set here)
@@ -97,7 +102,7 @@ let nextRun = 1;
  */
 export async function runGang(program, {
   params, S, layout, ends, transport, restart, zero = false, module = null, kind = { memory: program.wasm, wide: false }, chain, holders = 0, step = 0,
-  feeds = {}, links = [], drains = {}, keep = [], streams = {}, targets = {}, signal = null, onProgress = null,
+  feeds = {}, links = [], drains = {}, keep = [], spills = {}, streams = {}, targets = {}, signal = null, onProgress = null,
 }) {
   const members = ends.length;
   if (members < 1) throw new RangeError('A gang has at least one member.');
@@ -105,6 +110,10 @@ export async function runGang(program, {
   if (program.wasm && !(module instanceof WebAssembly.Module)) throw new TypeError(`Program '${program.id}' runs with the WebAssembly kernels' module.`);
   if (typeof restart !== 'function') throw new TypeError('A gang is stopped, and its arena given back, by ending its workers: it is handed how.');
   const shared = transport === 'shared';
+  // A block of an output stream the run spills leaves its slot for the next: it goes somewhere, or the run is wrong.
+  for (const [name, { source, held }] of Object.entries(layout.streams)) {
+    if (source === 'output' && !held && spills[name] === undefined) throw new TypeError(`Program '${program.id}' spills its output stream '${name}' (its slots hold fewer blocks than it has), and is handed no port its blocks go to.`);
+  }
 
   const base = { run: nextRun++, program: program.id, params, S, layout, zero, members, transport, module, step, streams, memory: kind.memory, wide: kind.wide, chain };
   const control = shared ? makeControl(program, S, members) : null;
@@ -152,8 +161,8 @@ export async function runGang(program, {
     const transfer = [];
     if (member === 0) {
       const arenaTo = arenaPorts.filter(channel => channel !== null).map(channel => channel.port1);
-      Object.assign(start, { feeds, links, drains, keep, arenaTo });
-      transfer.push(...Object.values(feeds), ...Object.values(drains), ...arenaTo);
+      Object.assign(start, { feeds, links, drains, keep, spills, arenaTo });
+      transfer.push(...Object.values(feeds), ...Object.values(drains), ...Object.values(spills), ...arenaTo);
     } else if (arenaPorts[member] !== null) {
       start.arenaFrom = arenaPorts[member].port2;
       transfer.push(start.arenaFrom);

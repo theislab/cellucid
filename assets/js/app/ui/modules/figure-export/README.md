@@ -23,7 +23,8 @@ why the figure comes out as it does is `36_decisions_figure_export.md`.
   grows around it; the only size limit is the browser's canvas (`utils/figure-canvas.js`).
 - **Fidelity is disclosed.** What the figure cannot reproduce blocks the export before rendering
   (`components/fidelity-warning-dialog.js`); interaction chrome (orbit compass, lasso and radius
-  indicators, multiview title chips, the projectile sandbox) is never exported and never blocks.
+  indicators, multiview title chips, a picked cell's marker, the projectile sandbox) is never
+  exported and never blocks.
 
 ## Entry points
 
@@ -75,6 +76,7 @@ figure in bands of rows, `pagePixelsInBands`; a backdrop look's raster; a Hybrid
 | `components/orientation-indicator.js` | The 3-D axis triad, laid out in viewport pixels and scaled by `plotScale` |
 | `components/centroid-overlay.js` | Centroid points and labels |
 | `components/vector-field-figure.js` | The velocity field as a still picture of arrows on a grid (`planVectorFieldFigure`, drawn by SVG, PNG and the preview alike; the engine reads the arrays in `readFigureVectorFields`) |
+| `components/paga-figure.js` | The PAGA graph as vector shapes: the plan the screen draws (the PAGA controls' `planFor`, read in `readFigurePagaGraphs`), projected with the figure's camera (`planPagaFigure`) and drawn by SVG, PNG and the preview alike, with its key in the legend or the plot's corner |
 | `components/fidelity-warning-dialog.js`, `components/modal.js` | The blockers, in an app dialog |
 
 ## Utilities
@@ -87,9 +89,9 @@ from their controls, and the preview's color-vision simulation.
 | Module | Owns |
 | --- | --- |
 | `utils/layout.js` | Every rectangle: `computeFigureLayout(payload)`, `computeSingleViewLayout()`, `computeGridFigureLayout()` and `composeGrid()`; the plot padding (`PLOT_PADDING`) and the least a plot keeps when legends take room (`PANEL_LEGEND_SHARE`, `PANEL_PLOT_MIN_WIDTH` and `PANEL_PLOT_MIN_HEIGHT`) |
-| `utils/plot-fit.js`, `utils/plot-projection.js` | The one placement every layer uses (`figureSourceRect`, `fitPlotSize`, `createPlotPlacement`, `projectIntoSource`, `planPlotRaster`) and model space to plot space for the vector reference layers |
+| `utils/plot-fit.js`, `utils/plot-projection.js` | The one placement every layer uses (`figureSourceRect`, `fitPlotSize`, `createPlotPlacement`, `projectIntoSource`, `projectOntoSource` for shapes drawn between two points, `planPlotRaster`) and model space to plot space for the vector reference layers |
 | `utils/cells-frame.js` | The frame that fits the cells, as a crop in viewport fractions |
-| `utils/text-measure.js` | The one text measurement (an `OffscreenCanvas` context, or a conservative per-character estimate in Node) |
+| `utils/text-measure.js` | The one text measurement (an `OffscreenCanvas` context, or a conservative per-character estimate in Node), and the wrap of a key's words to a narrow plot |
 | `utils/figure-canvas.js` | The PNG canvas, or a refusal in one sentence before anything renders |
 | `utils/panel-label.js`, `utils/figure-title.js`, `utils/selection-badge.js`, `utils/highlight-legend.js` | Panel letters and titles, the automatic title, the `n = N selected` badge and the highlight's legend entry |
 | `utils/figure-provenance.js` | The provenance record of every exported panel (`meta.views`), embedded in both formats from one builder |

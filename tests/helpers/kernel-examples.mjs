@@ -5,21 +5,27 @@
  * plan (`exampleEntry`); run through the page's own engine path
  * (`runOnChain`: the chain `app/compute/chain.js` plans, opened by
  * `app/worker-pool/kernel-run.js` `openChain` on the page's worker pool,
- * each input filled from the arrays the example draws, a matrix as the
- * blocks of `numerics/pass/blocks.js` `blocksOf`, then the kernel's
- * `elements` and `summary` as `app/compute/run.js` takes them); and said as
+ * each input filled from the arrays the example draws, the rows of an
+ * `obsm` element as the reader hands them over (`fillRowsBackwards`), a
+ * matrix as the blocks of `numerics/pass/blocks.js` `blocksOf`, then the
+ * kernel's
+ * `elements` and `summary` as `app/compute/run.js` takes them: an output
+ * stream the engine keeps aside taken into this thread and read back from
+ * it, a method in two parts run on two chains, the second handed what it
+ * reads of the first at the length it was made); and said as
  * the digests of every element and the summary (`recordOf`), which a run
  * elsewhere is compared with.
  *
  * It imports only the app's modules, so a page imports it as well as Node:
  * `tests/compute-kernel-examples.test.mjs` runs it on Node's threads, and
- * `tests/browser/compute-determinism.spec.mjs` in each engine.
+ * `tests/browser/compute-determinism-*.spec.mjs` in each engine.
  */
-import { arraysOf, arraysRead, emptyFill, runChain } from '../../assets/js/app/compute/chain.js';
+import { arraysOf, arraysRead, emptyFill, heldOn, openingSteps, outputsLeaving, outputsWanted, partSteps, runChain } from '../../assets/js/app/compute/chain.js';
 import { elementsOf, keysAt, outputsOf, summaryOf } from '../../assets/js/app/compute/methods/define-method.js';
-import { passGenesOf } from '../../assets/js/app/compute/price.js';
+import { passGenesOf, readsObsmRows } from '../../assets/js/app/compute/price.js';
 import { openChain } from '../../assets/js/app/worker-pool/kernel-run.js';
-import { fillHandoff, fillStream, readHandoff } from '../../assets/js/numerics/engine/handoff.js';
+import { openTarget } from '../../assets/js/data/kept/handoff.js';
+import { fillHandoff, fillStream, heldRows, readHandoff, rowsSource } from '../../assets/js/numerics/engine/handoff.js';
 import { blocksOf } from '../../assets/js/numerics/pass/blocks.js';
 import { BY_CELLS } from '../../assets/js/numerics/pass/cuts.js';
 import { makeStream } from '../../assets/js/numerics/rng.js';
@@ -105,6 +111,28 @@ function aboutOf(element) {
   return { sizes, missing };
 }
 
+/** The rows of a piece of `fillRowsBackwards`: a few, so that an example's array is several pieces. */
+const ROWS_A_PIECE = 64;
+
+/**
+ * Hand over the rows of an `obsm` element, `array` of one row a cell, as the
+ * reader hands them (`data/anndata/reader/compute-reads.js` `fillObsmRows`):
+ * whole rows of the element's width, each piece naming the rows it holds,
+ * the last rows first; refused where the target's rows are of another width.
+ */
+async function fillRowsBackwards(target, array, cells, stop) {
+  const width = array.length / cells;
+  if (target.length !== array.length || (target.row ?? 1) !== width) {
+    throw new RangeError(`${cells} rows of ${width} values are handed over; the array given holds ${target.length} values in rows of ${target.row ?? 1}.`);
+  }
+  const out = openTarget(target, stop);
+  for (let end = cells; end > 0; end -= ROWS_A_PIECE) {
+    const first = Math.max(0, end - ROWS_A_PIECE);
+    await out.writeRows(Uint32Array.from({ length: end - first }, (_, row) => first + row), array.subarray(first * width, end * width));
+  }
+  await out.end(array.length);
+}
+
 /**
  * Run `entry` on the page's engine: its chain opened on the worker pool
  * (as many workers as the machine held gives it, on the transport the page
@@ -120,14 +148,56 @@ export async function runOnChain(entry, { slotEntries } = {}) {
   const { sources, passes } = examplePasses(entry, slotEntries);
   const plan = runChain([{ ...entry, passes }]);
   const [steps] = plan.methods;
-  const chain = await openChain(plan.steps);
+  let chain = await openChain(openingSteps(plan));
+  /** The run's chain's step the open chain's first step is: a method's second part opens a chain of its own. */
+  let offset = 0;
+  /** The inputs of the second part handed over from the first. */
+  let carried = [];
+  /** By `<step>:<stream>`: the rows of an output stream the engine kept aside, taken into this thread. */
+  const kept = new Map();
   try {
     const outputs = new Map();
     const summaries = [];
     const filled = {};
     let made = null;
     for (const at of steps.steps) {
+      if (at === steps.part) {
+        const part = partSteps(plan.steps, steps, from => outputs.get(from.step)[from.output].length);
+        // What the run reads of the first part read into this thread, as the run reads it: its chain closes.
+        const wanted = outputsWanted(steps);
+        for (const first of steps.steps.filter(step => step < steps.part)) {
+          const read = {};
+          for (const [name, handoff] of Object.entries(outputs.get(first))) {
+            if (wanted.some(each => each.step === first && each.output === name)) read[name] = ArrayBuffer.isView(handoff) ? handoff : await readHandoff(handoff, null);
+          }
+          outputs.set(first, read);
+        }
+        await chain.close();
+        chain = await openChain(part.steps);
+        offset = steps.part;
+        carried = part.carried;
+      } else {
+        // What the method gives or reads that the engine holds no longer once this step starts.
+        for (const { step, output } of outputsLeaving(steps, at, heldOn(chain, offset))) {
+          const made = outputs.get(step);
+          if (!ArrayBuffer.isView(made[output])) outputs.set(step, { ...made, [output]: await readHandoff(made[output], null) });
+        }
+      }
       const inputs = {};
+      for (const piece of carried.filter(each => each.step === at)) {
+        const array = outputs.get(piece.from.step)[piece.from.output];
+        inputs[piece.input] = (target, stop) => fillHandoff(target, array, stop);
+      }
+      for (const output of steps.outputStreams.filter(each => each.step === at)) {
+        inputs[output.input] = (handoff, stop) => readHandoff(handoff, stop).then(rows => kept.set(`${at}:${output.input}`, rows));
+      }
+      for (const read of steps.streamReads.filter(each => each.step === at)) {
+        inputs[read.input] = (target, stop) => {
+          const rows = kept.get(`${read.from.step}:${read.from.stream}`);
+          const { head, parts } = target.wire;
+          return fillStream(target, rowsSource(heldRows(rows, target.cut.integers.row), target.cut, { head, rows: Object.keys(parts).find(name => name !== head) }), stop);
+        };
+      }
       for (const fill of steps.fills.filter(each => each.step === at)) {
         if (fill.pass !== undefined && fill.part !== 'order') {
           const source = sources[fill.pass];
@@ -138,13 +208,15 @@ export async function runOnChain(entry, { slotEntries } = {}) {
         const given = entry.arrays[fill.role]?.[fill.part];
         const array = given ?? (fill.part === 'positions' ? Int32Array.from({ length: entry.shape.expression.genes }, (_, gene) => gene) : undefined);
         if (array === undefined) throw new Error(`${entry.method.id}: its example gives no array for the part '${fill.part}' of its input '${fill.role}'.`);
-        inputs[fill.input] = (target, stop) => fillHandoff(target, array, stop);
+        inputs[fill.input] = readsObsmRows(entry.method, fill)
+          ? (target, stop) => fillRowsBackwards(target, array, entry.shape.cells, stop)
+          : (target, stop) => fillHandoff(target, array, stop);
         if (fill.part === 'positions') filled[fill.role] = { ...filled[fill.role], positions: array };
         const answer = entry.answers[fill.role]?.[fill.part];
         if (answer !== undefined) filled[fill.role] = { ...filled[fill.role], [fill.part]: answer };
       }
       for (const empty of steps.empties.filter(each => each.step === at)) inputs[empty.input] = emptyFill;
-      const ran = await chain.run(at, { inputs, signal: null });
+      const ran = await chain.run(at - offset, { inputs, signal: null });
       outputs.set(at, ran.outputs);
       summaries.push(ran.summary);
       made = ran.made;

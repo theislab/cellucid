@@ -228,6 +228,9 @@ function legendTitle(fieldKey, model) {
  *   the key of the vector field the plot draws (`vectorFieldLegendKey`): an arrow and what the
  *   arrows are, then the colors' ramp and their speed range, its first row `top` px below the
  *   box top, under the highlight's; null when it has none
+ * @property {{label: string, top: number}|null} pagaKey - the key of the PAGA graph the plot
+ *   draws (`pagaLegendKey`): a small graph and what it is, its row `top` px below the box top,
+ *   under the vector field's key; null when it has none
  */
 
 /** The vector field key's ramp, in ems of the legend's font. */
@@ -269,8 +272,10 @@ function vectorKeyRampStops(colormapId) {
  * them, as wide as its text needs; beside a plot its row is kept out of the
  * height the entries fill. A `vectorKey` (the vector field the plot draws)
  * is two more rows under those, a title gap below them: an arrow and what
- * the arrows are, the colors' ramp and their speed range. A legend with no
- * model (a view colored by no field) lists the highlight, the key or both.
+ * the arrows are, the colors' ramp and their speed range. A `pagaKey` (the
+ * PAGA graph the plot draws) is one more row under those, a title gap below
+ * them: a small graph and what the graph is. A legend with no model (a view
+ * colored by no field) lists the highlight and the keys it has.
  *
  * @param {object} options
  * @param {any} options.model                 - legend model (DataState.getLegendModel); null for a legend of the highlight alone
@@ -284,6 +289,8 @@ function vectorKeyRampStops(colormapId) {
  *   the entry for the highlighted cells the figure draws
  * @param {{label: string, speed: string, colormapId: string}|null} [options.vectorKey=null] -
  *   the key of the vector field the plot draws (`vectorFieldLegendKey`)
+ * @param {{label: string}|null} [options.pagaKey=null] - the key of the PAGA graph the plot
+ *   draws (`pagaLegendKey`)
  * @returns {LegendPlan}
  */
 export function planLegend({
@@ -296,12 +303,13 @@ export function planLegend({
   minWidth = 0,
   highlight = null,
   vectorKey = null,
+  pagaKey = null,
 }) {
   if (placement !== 'beside' && placement !== 'below') {
     throw new TypeError('A legend is planned beside or below its plot.');
   }
-  if (model == null && highlight === null && vectorKey === null) {
-    throw new TypeError('A legend lists a model, the highlighted cells, a vector field\'s key, or several.');
+  if (model == null && highlight === null && vectorKey === null && pagaKey === null) {
+    throw new TypeError('A legend lists a model, the highlighted cells, a vector field\'s key, a PAGA graph\'s key, or several.');
   }
   const extent = Math.max(1, Number(extentPx) || 1);
   const title = legendTitle(fieldKey, model);
@@ -330,9 +338,15 @@ export function planLegend({
       top: contentBottom + highlightSpace + LEGEND_TITLE_GAP,
       rampWidth,
     });
-  // The rows under the rest: the highlight's and the key's.
-  const trailingSpace = highlightSpace + vectorSpace;
-  const boxWidth = (content) => Math.ceil(Math.max(floorWidth, LEGEND_PADDING * 2 + Math.max(content, highlightWidth, vectorWidth), LEGEND_PADDING * 2 + titleWidth));
+  // The PAGA graph's key: one row under the vector field's, a title gap below.
+  const pagaWidth = pagaKey === null ? 0 : LEGEND_SWATCH * 2 + LEGEND_SWATCH_GAP + measureText(pagaKey.label, fontPx);
+  const pagaSpace = pagaKey === null ? 0 : LEGEND_TITLE_GAP + legendLineHeight(fontPx);
+  const pagaAt = (contentBottom) => (pagaKey === null
+    ? null
+    : { label: pagaKey.label, top: contentBottom + highlightSpace + vectorSpace + LEGEND_TITLE_GAP });
+  // The rows under the rest: the highlight's and the keys'.
+  const trailingSpace = highlightSpace + vectorSpace + pagaSpace;
+  const boxWidth = (content) => Math.ceil(Math.max(floorWidth, LEGEND_PADDING * 2 + Math.max(content, highlightWidth, vectorWidth, pagaWidth), LEGEND_PADDING * 2 + titleWidth));
 
   if (model?.kind === 'category') {
     const categories = model.categories || [];
@@ -371,6 +385,7 @@ export function planLegend({
       columnWidth,
       highlight: highlightAt(listTop + rowsUsed * lineHeight),
       vectorKey: vectorAt(listTop + rowsUsed * lineHeight),
+      pagaKey: pagaAt(listTop + rowsUsed * lineHeight),
       width: boxWidth(columns * columnWidth),
       height: Math.ceil(listTop + rowsUsed * lineHeight + trailingSpace + LEGEND_PADDING),
     };
@@ -408,6 +423,7 @@ export function planLegend({
       noteLines: lines,
       highlight: highlightAt(lastBaseline + fontPx * DESCENT),
       vectorKey: vectorAt(lastBaseline + fontPx * DESCENT),
+      pagaKey: pagaAt(lastBaseline + fontPx * DESCENT),
       width,
       height: Math.ceil(lastBaseline + fontPx * DESCENT + trailingSpace + LEGEND_PADDING),
     };
@@ -422,6 +438,7 @@ export function planLegend({
     listTop,
     highlight: highlightAt(titleBottom),
     vectorKey: vectorAt(titleBottom),
+    pagaKey: pagaAt(titleBottom),
     width: boxWidth(0),
     height: Math.ceil(titleBottom + trailingSpace + LEGEND_PADDING),
   };
@@ -465,6 +482,28 @@ function vectorKeyPlacement(plan, x, y) {
     ramp: { x: itemX, y: second.swatchY, width: plan.vectorKey.rampWidth, height: LEGEND_SWATCH },
     speedX: itemX + plan.vectorKey.rampWidth + LEGEND_SWATCH_GAP,
     speedBaseline: second.baseline,
+  };
+}
+
+/**
+ * Where the PAGA key's small graph and label stand (`LegendPlan.pagaKey`),
+ * in the box at (`x`, `y`): one category row, the same in both formats. The
+ * graph is two swatches long: two nodes and the edge between them.
+ *
+ * @param {LegendPlan} plan
+ * @param {number} x
+ * @param {number} y
+ */
+function pagaKeyPlacement(plan, x, y) {
+  const itemX = x + LEGEND_PADDING;
+  const { swatchY, baseline } = entryPlacement(y + plan.pagaKey.top, legendLineHeight(plan.fontPx), plan.fontPx);
+  const radius = LEGEND_SWATCH * 0.3;
+  return {
+    nodes: [itemX + radius, itemX + LEGEND_SWATCH * 2 - radius],
+    y: swatchY + LEGEND_SWATCH / 2,
+    radius,
+    labelX: itemX + LEGEND_SWATCH * 2 + LEGEND_SWATCH_GAP,
+    baseline,
   };
 }
 
@@ -689,6 +728,14 @@ export function renderSvgLegend({
     parts.push(`<text x="${key.speedX}" y="${key.speedBaseline}" fill="${ENTRY_INK}">${escapeXml(legendPlan.vectorKey.speed)}</text>`);
   }
 
+  if (legendPlan.pagaKey) {
+    const key = pagaKeyPlacement(legendPlan, x, y);
+    const [n0, n1] = key.nodes;
+    parts.push(`<path d="M${n0} ${key.y}L${n1} ${key.y}" stroke="${ENTRY_INK}" stroke-width="${Math.max(1, fontSize * 0.1)}"/>`);
+    for (const cx of key.nodes) parts.push(`<circle cx="${cx}" cy="${key.y}" r="${key.radius}" fill="${ENTRY_INK}"/>`);
+    parts.push(`<text x="${key.labelX}" y="${key.baseline}" fill="${ENTRY_INK}">${escapeXml(legendPlan.pagaKey.label)}</text>`);
+  }
+
   parts.push(`</g>`);
 
   return { svg: parts.join(''), defs: defs.length ? `<defs>${defs.join('')}</defs>` : '' };
@@ -833,6 +880,25 @@ export function drawCanvasLegend({
     ctx.textAlign = 'left';
     ctx.fillText(legendPlan.vectorKey.label, key.labelX, key.labelBaseline);
     ctx.fillText(legendPlan.vectorKey.speed, key.speedX, key.speedBaseline);
+  }
+
+  if (legendPlan.pagaKey) {
+    const key = pagaKeyPlacement(legendPlan, x, y);
+    const [n0, n1] = key.nodes;
+    ctx.strokeStyle = ENTRY_INK;
+    ctx.fillStyle = ENTRY_INK;
+    ctx.lineWidth = Math.max(1, fontSize * 0.1);
+    ctx.beginPath();
+    ctx.moveTo(n0, key.y);
+    ctx.lineTo(n1, key.y);
+    ctx.stroke();
+    for (const cx of key.nodes) {
+      ctx.beginPath();
+      ctx.arc(cx, key.y, key.radius, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.textAlign = 'left';
+    ctx.fillText(legendPlan.pagaKey.label, key.labelX, key.baseline);
   }
 
   ctx.restore();

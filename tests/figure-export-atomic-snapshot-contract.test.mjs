@@ -103,6 +103,7 @@ function payload({
         label: 'Live',
         name: null,
         vectorField: null,
+        paga: null,
       }],
     },
     options: {
@@ -145,6 +146,7 @@ function payload({
         centroidColors: null,
         centroidFlags: { labels: false, points: false },
         vectorField: null,
+        paga: null,
         centroidLabelTexts: [],
         centroidPositions: null,
         colors,
@@ -299,7 +301,7 @@ test('pre-aborted export rejects before snapshotting any live owner', async () =
       throw new Error('viewer must not be read after pre-abort');
     },
   });
-  const engine = createFigureExportEngine({ state, viewer });
+  const engine = createFigureExportEngine({ state, viewer, pagaOverlay: { planFor: async () => null } });
   const controller = new AbortController();
   const reason = new DOMException('fixture teardown', 'AbortError');
   controller.abort(reason);
@@ -423,7 +425,7 @@ test('reentrant abort in one grid snapshot fences every later borrowed owner', a
     },
   };
 
-  const engine = createFigureExportEngine({ state, viewer });
+  const engine = createFigureExportEngine({ state, viewer, pagaOverlay: { planFor: async () => null } });
   await assert.rejects(
     engine.exportFigure({
       ...exactPngRequest(controller.signal),

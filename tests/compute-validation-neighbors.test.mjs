@@ -15,7 +15,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import { NEIGHBORS_KERNEL } from '../assets/js/app/compute/kernels/neighbors.js';
-import { KernelRefusal } from '../assets/js/app/compute/kernels/refusal.js';
+import { KernelRefusal } from '../assets/js/numerics/refusal.js';
 import { methodOf } from '../assets/js/app/compute/methods/index.js';
 import { recipeId, recipeOf } from '../assets/js/app/compute/recipe.js';
 import { exampleLatent } from '../assets/js/numerics/programs/neighbor-exact.js';

@@ -712,6 +712,7 @@ const RECORDS = {
       step: about(nullable(id('step')), 'The step it became here.'),
       reason: about(nullable(T.text), 'Why it was not applied.'),
       missing: about(nullable(record('ReplayMissing')), 'The name it gave that resolves to nothing here (a field, a category or a gene), so another can be used instead; null otherwise.'),
+      note: about(nullable(T.text), 'What it was applied with here that it was not recorded with: a cell of the recorded dataset named by its position, left out on another dataset; null otherwise.'),
     },
   },
   ReplayMissing: {
@@ -837,7 +838,7 @@ const RECORDS = {
       key: about(T.text, 'Its key there.'),
       modality: about(nullable(T.text), 'The modality the element is of (an obs, var, obsm, varm or uns element of one modality\'s computation, under mod/<modality>/); null otherwise.'),
       role: about(oneOf(COMPUTED_ELEMENT_ROLES), 'final: a person asked for it; intermediate: computed on the way.'),
-      literals: about(nullable(T.object), 'What it is beside its arrays: its form (column, array, sparse or value) and what that form names (a column\'s kind, categories and order; an array\'s shape; a sparse matrix\'s format and shape; an uns record\'s JSON, an array inside it named {$part, shape} and a sparse matrix {$sparse, format, shape}). Null when the file does not carry its values.'),
+      literals: about(nullable(T.object), 'What it is beside its arrays: its form (column, array, frame, sparse, value, cell or cells) and what that form names (a column\'s kind, categories and order; an array\'s shape; a frame\'s shape and its column names; a sparse matrix\'s format and shape; an uns record\'s JSON, an array inside it named {$part, shape} and a sparse matrix {$sparse, format, shape}, and the labeling its entries are by ({key, categories}) when they are by the categories of one; a cell\'s original position; cells\' original positions are its array). Null when the file does not carry its values.'),
       arrays: about(nullable(T.object), 'Its arrays by part (codes, values, mask, indptr, indices, data, or the path of one inside an uns record), each the digest of an array chunk of the file. Null when the file does not carry its values.'),
     },
   },

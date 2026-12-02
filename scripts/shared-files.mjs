@@ -91,11 +91,15 @@ export const SHARED_FILES = Object.freeze([
   shipped('computed-structures.json', 'scripts/generate-protocol-documents.mjs'),
   // A Marker genes result's test and correction in scanpy's words: the packages write uns['rank_genes_groups'] by it.
   shipped('rank-genes-groups-names.json', 'scripts/generate-protocol-documents.mjs'),
-  // The reducedDim names scater gives X_pca, X_umap and X_tsne: cellucid-r reads and writes a SingleCellExperiment's by it.
+  // The reducedDim names scater gives each embedding and diffusion map, and which column names say only a column's
+  // place: cellucid-r reads and writes a SingleCellExperiment's by it; both packages tell a table from an embedding by it.
   shared('tests/fixtures/reduced-dim-names.json', 'scripts/generate-protocol-documents.mjs', {
+    'cellucid-python': `${PYTHON_FIXTURES}/reduced_dim_names.json`,
     'cellucid-r': 'inst/reduced_dim_names.json',
   }),
   fixture('viewer-protocol.json', 'scripts/generate-protocol-documents.mjs'),
+  // The name rule of an obsm column field: the packages check and read a field the viewer names so by it.
+  fixture('obsm-column-fields.json', 'scripts/generate-protocol-documents.mjs'),
   fixture('category-default-colors.json', 'scripts/generate-category-default-colors.mjs'),
   fixture('data-mapping-conformance.json'),
   fixture('subsample-conformance.json'),
@@ -106,6 +110,8 @@ export const SHARED_FILES = Object.freeze([
   fixture('analysis-codec.json', 'scripts/generate-history-golden.mjs'),
   // A computed element held under another letter case, and the rows every writer plans for it.
   fixture('computed-folded-row.json', 'scripts/generate-history-golden.mjs'),
+  // A cell and cells a computed result names, and the row and names every writer writes of them.
+  fixture('computed-cell-refs.json', 'scripts/generate-history-golden.mjs'),
   // The golden history: both packages read the three files; cellucid-r also ships the session as its help pages' example.
   shared('tests/fixtures/history-golden.cellucid-session', GOLDEN, {
     'cellucid-python': `${PYTHON_FIXTURES}/history_golden/history_golden.cellucid-session`,

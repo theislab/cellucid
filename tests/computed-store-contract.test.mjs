@@ -23,6 +23,11 @@
  *   them;
  * - whether a result is kept is one read of the catalog; a store's first
  *   question, or write, also files it, once;
+ * - a run's array kept aside (its scratch) is written as it comes, read back
+ *   rows at a time as often as asked, met by no listing, collection or
+ *   copy, and removed when the run lets it go, its dataset closes, a stop
+ *   or a refusal ends it, or (left by a tab that died) a dataset is next
+ *   opened; where nothing lasts it is refused, never held in memory;
  * - the reader worker stores and reads the open dataset's results through
  *   its method table, and lets them go with the dataset.
  *
@@ -38,19 +43,24 @@ import { MessageChannel } from 'node:worker_threads';
 import { createAnnDataReaderHandler } from '../assets/js/data/anndata-reader-worker.js';
 import { keptCatalog } from '../assets/js/data/kept/catalog.js';
 import { COMPUTED_DIRECTORY, specOfRead } from '../assets/js/data/kept/computed-format.js';
-import { ELEMENT_SLOT_NAMES } from '../assets/js/data/anndata/element-slots.js';
+import { ELEMENT_FORMS, ELEMENT_SLOT_NAMES } from '../assets/js/data/anndata/element-slots.js';
 import { memoryReport } from '../assets/js/data/memory-budget.js';
 import { listComputedResults, removeComputedResults } from '../assets/js/data/kept/computed-results.js';
-import { INLINE_RESULT_BYTES, createComputedStore } from '../assets/js/data/kept/computed-store.js';
+import { INLINE_RESULT_BYTES, RUN_SCRATCH_DIRECTORY, SPILL_REFUSED, createComputedStore } from '../assets/js/data/kept/computed-store.js';
 import { openTarget, readSource } from '../assets/js/data/kept/handoff.js';
 import { notMadeOf } from '../assets/js/data/kept/not-made.js';
 import { collectKept, reconcileNames, sweepPending } from '../assets/js/data/kept/room.js';
 import { canonicalJson } from '../assets/js/data/anndata/transcode/kept-format.js';
 import { KEPT_CODE_FINGERPRINTS } from '../assets/js/data/anndata/transcode/kept-code-fingerprints.js';
 import { KeptCopyDamage } from '../assets/js/formats/io/page-checks.js';
-import { openSender, receiveArray } from '../assets/js/numerics/engine/handoff.js';
+import { heldRows, openSender, receiveArray, rowsSource } from '../assets/js/numerics/engine/handoff.js';
 import { sha256Hex } from '../assets/js/utils/sha256.js';
 import { opfsOnDisk } from './helpers/opfs-on-disk.mjs';
+import { assertSameRun } from './helpers/compare-program.mjs';
+import { runOnGang, startNodeGang } from './helpers/node-gang.mjs';
+import { TOY_ROWS_IN, TOY_ROWS_OUT, toyRowsCut } from './helpers/toy-programs.mjs';
+import { runInline } from '../assets/js/numerics/engine/inline.js';
+import { makeStream } from '../assets/js/numerics/rng.js';
 import { countingStorage } from './helpers/storage-calls.mjs';
 import { until } from './helpers/until.mjs';
 
@@ -131,14 +141,22 @@ test('every kind of element is stored, read again by a later visit as it was giv
         nested: { positions: { $array: range(Float32Array, 6), shape: [3, 2] }, weights: Float64Array.of(1.5, 2.5) },
         connectivities: { $sparse: { format: 'csr', shape: [3, 3], indptr: Int32Array.of(0, 1, 2, 2), indices: Int32Array.of(1, 0), data: Float64Array.of(0.25, 0.25) } },
       },
+      // A value by the categories of a labeling keeps them beside it.
+      labeling: { key: 'leiden', categories: ['0', '1', '2'] },
     },
     { slot: 'uns', key: 'note', role: 'final', value: { resolution: 1, words: ['a', 'b'] } },
     // raw's genes (`raw/var`, `raw/varm`), the dataset's and a modality's.
     { slot: 'raw.var', key: 'dispersions', role: 'final', column: { kind: 'numbers', values: Float32Array.of(0.5, NaN, 2, 1.25, 0) } },
     { slot: 'raw.var', key: 'highly_variable', modality: 'rna', role: 'final', column: { kind: 'booleans', values: Uint8Array.of(1, 0, 0, 1, 1) } },
     { slot: 'raw.varm', key: 'PCs', role: 'intermediate', array: { values: range(Float32Array, 5 * 2, 1, 0.5), shape: [5, 2] } },
+    // A data frame of each axis, one cell and cells (kept as original positions; the mounted view places them).
+    { slot: 'obsm', key: 'palantir_fate_probabilities', role: 'final', frame: { values: range(Float32Array, n * 3, 0, 0.001), shape: [n, 3], columns: ['Alpha', 'Beta cells', 'Delta'] } },
+    { slot: 'varm', key: 'gene_trends_Beta', role: 'final', frame: { values: Float32Array.of(0.5, NaN, 1, 2, 3, 4), shape: [3, 2], columns: ['0.0', '0.5'] } },
+    { slot: 'uns', key: 'iroot', role: 'final', cell: 977 },
+    { slot: 'uns', key: 'palantir_waypoints', role: 'final', cells: Int32Array.of(40, 3, 999, 512) },
   ];
   assert.deepEqual([...new Set(elements.map(element => element.slot))].sort(), [...ELEMENT_SLOT_NAMES].sort(), 'an element of every slot the store keeps');
+  assert.deepEqual([...new Set(elements.flatMap(element => Object.keys(ELEMENT_FORMS).filter(form => form in element)))].sort(), Object.keys(ELEMENT_FORMS).sort(), 'an element of every form');
   const recipe = recipeOf('everything', { scope: { cells: null, n } });
   const first = open();
   const { id, record, stored } = await make(first, recipe, elements);
@@ -163,7 +181,11 @@ test('every kind of element is stored, read again by a later visit as it was giv
   assert.deepEqual(about['obsm/X_umap'], { encoding: 'array', dtype: '<f4', shape: [n, 2] });
   assert.deepEqual(about['obsp/connectivities'], { encoding: 'csr_matrix', dtype: '<f4', shape: [4, 4], nnz: 4 });
   assert.deepEqual(about['uns/note'], { encoding: 'dict', value: { resolution: 1, words: ['a', 'b'] } }, 'a value that is JSON alone is said whole');
-  assert.deepEqual(about['uns/paga'], { encoding: 'dict' });
+  assert.deepEqual(about['uns/paga'], { encoding: 'dict', groups: 'leiden', categories: ['0', '1', '2'] }, 'a value by a labeling says which, and its categories in order');
+  assert.deepEqual(about['obsm/palantir_fate_probabilities'], { encoding: 'dataframe', dtype: '<f4', shape: [n, 3], columns: ['Alpha', 'Beta cells', 'Delta'] }, 'a frame lists its columns while its bytes are gone');
+  assert.deepEqual(about['uns/iroot'], { encoding: 'numeric-scalar', value: 977 }, 'a cell is said whole: it is placed while its result is not here');
+  assert.deepEqual(about['uns/palantir_waypoints'], { encoding: 'string-array', shape: [4] });
+  assert.deepEqual(stored.map(element => element.form), elements.map(element => Object.keys(ELEMENT_FORMS).find(form => form in element)), 'each element is listed with the form it was given as');
 
   // A later visit: another store over the same storage finds the record and reads every element.
   await first.close();
@@ -185,6 +207,11 @@ test('every kind of element is stored, read again by a later visit as it was giv
   assert.equal(nodeOf(root, 'obsp', 'connectivities').attrs['encoding-type'], 'csr_matrix');
   assert.equal(nodeOf(root, 'obs', 'batch_size').attrs['encoding-type'], 'nullable-integer');
   assert.equal(nodeOf(root, 'uns').attrs['encoding-type'], 'dict');
+  // A frame is its rows with its column names beside them; a cell and cells are original positions.
+  assert.deepEqual(await nodeOf(root, 'obsm', 'palantir_fate_probabilities').read(), elements[16].frame.values);
+  assert.deepEqual(nodeOf(root, 'obsm', 'palantir_fate_probabilities').attrs.columns, ['Alpha', 'Beta cells', 'Delta']);
+  assert.equal(Number(await nodeOf(root, 'uns', 'iroot').read()), 977);
+  assert.deepEqual(await nodeOf(root, 'uns', 'palantir_waypoints').read(), Uint32Array.of(40, 3, 999, 512), 'positions as the unsigned integers every original position is, in their own order');
 
   // Each element whole, as it was given, and stored again from what was read: the same digest, so the same element.
   const again = open(OTHER_FILE, 'tab-2:b');
@@ -196,10 +223,14 @@ test('every kind of element is stored, read again by a later visit as it was giv
     const spec = specOfRead(element, read);
     const { slot, key, modality, role, ...held } = given.get(`${element.modality ?? ''}:${element.slot}/${element.key}`);
     const form = Object.keys(held)[0];
-    if (form === 'column' || form === 'array') {
+    if (form === 'column' || form === 'array' || form === 'frame') {
       assert.deepEqual(Object.keys(spec[form]).sort(), Object.keys(held[form]).sort(), `${slot}/${key}: read as the ${form} it was given`);
       assert.deepEqual(Array.from(spec[form].values ?? spec[form].codes, Number), Array.from(held[form].values ?? held[form].codes, Number), `${slot}/${key}: its values`);
     }
+    if (form === 'frame') assert.deepEqual(spec.frame.columns, held.frame.columns, `${slot}/${key}: its columns`);
+    if (form === 'cell') assert.equal(spec.cell, held.cell, `${slot}/${key}: its cell`);
+    if (form === 'cells') assert.deepEqual(Array.from(spec.cells), Array.from(held.cells), `${slot}/${key}: its cells, in their order`);
+    assert.deepEqual(spec.labeling, held.labeling, `${slot}/${key}: the labeling it is by, or none`);
     const second = await again.put(claim.write, spec);
     assert.equal(second.digest, element.digest, `${element.slot}/${element.key} read and stored again`);
     assert.equal(second.bytes, element.bytes);
@@ -210,8 +241,21 @@ test('every kind of element is stored, read again by a later visit as it was giv
   assert.match(wrong.message, /no obs\['absent'\]/);
 });
 
-test('an array has one digest however it arrives and wherever its bytes are kept', async t => {
-  const { open, files } = storage(t);
+/**
+ * What a kept result takes in the storage, read from where it is kept: its file (none when its blob is kept with
+ * its entries), the blob kept with them, every document and small array of them, and its blob's page checksums.
+ */
+async function storedBytes({ disk, catalog }, record) {
+  const kept = await catalog.entries(record.fileKey, record.id);
+  const file = record.inline === true ? 0 : statSync(path.join(disk.root, record.path)).size;
+  const inline = record.inline === true ? kept.inline.length : 0;
+  const entries = Object.values(kept.entries).reduce((sum, entry) => sum + (entry.bytes?.length ?? 0), 0);
+  return file + inline + entries + kept.sums.byteLength;
+}
+
+test('an array has one digest however it arrives and wherever its bytes are kept, and its result counts every byte kept of it', async t => {
+  const held = storage(t);
+  const { open, files } = held;
   const rows = 40_000;
   const width = 9;
   const values = Float32Array.from({ length: rows * width }, (_, i) => Math.sin(i));
@@ -243,6 +287,7 @@ test('an array has one digest however it arrives and wherever its bytes are kept
     digests[name] = record.elements.map(element => element.digest);
     assert.deepEqual(record.elements.map(element => element.about.dtype), ['<f4', '<i2', '<f4'], name);
     assert.equal(record.inline, undefined, `${name}: a result of megabytes is a file`);
+    assert.equal(record.bytes, await storedBytes(held, record), `${name}: what it takes`);
   }
   await Promise.all(sends);
   for (const name of Object.keys(ways)) assert.deepEqual(digests[name], digests['in hand'], name);
@@ -256,6 +301,7 @@ test('an array has one digest however it arrives and wherever its bytes are kept
   const inline = await make(open(OTHER_FILE), recipeOf('small'), smallSpec(array => array));
   assert.equal(inline.record.inline, true);
   assert.ok(inline.record.bytes < INLINE_RESULT_BYTES);
+  assert.equal(inline.record.bytes, await storedBytes(held, inline.record), 'a result kept with its record: what it takes');
   assert.equal(files().length, kept.length, 'a small result takes no file');
   const bare = createComputedStore({ identity: OTHER_FILE, opening: 'tab-9:z', environment: {} });
   const inMemory = await make(bare, recipeOf('small'), smallSpec(over(7)));
@@ -326,6 +372,26 @@ test('an element that is not what its slot holds is refused before a byte is wri
   await refuse({ slot: 'obsp', key: 'x', role: 'final', sparse: { format: 'coo', shape: [2, 2], indptr: Int32Array.of(0, 0, 0), indices: new Int32Array(0), data: new Float32Array(0) } }, /by row \('csr'\) or by column \('csc'\)/);
   await refuse({ slot: 'obsp', key: 'x', role: 'final', sparse: { format: 'csr', shape: [2, 2], indptr: Int32Array.of(0, 0), indices: new Int32Array(0), data: new Float32Array(0) } }, /3 row pointers for its 2 lines/);
   await refuse({ slot: 'uns', key: 'x', role: 'final', value: null }, /holds a value/);
+  // A slot of several forms takes one of them, given once; a frame names each column once, none its index's.
+  await refuse({ slot: 'obs', key: 'x', role: 'final', frame: { values: new Float32Array(2), shape: [2, 1], columns: ['a'] } }, /is given as its column, and as nothing else/);
+  await refuse({ slot: 'obsm', key: 'x', role: 'final', cell: 3 }, /is given as one of its forms \(array, frame\)/);
+  await refuse({ slot: 'uns', key: 'x', role: 'final', value: 3, cell: 3 }, /is given as one of its forms \(value, cell, cells\), and as nothing else/);
+  await refuse({ slot: 'obsm', key: 'x', role: 'final', frame: { values: new Float32Array(4), shape: [2, 2], columns: ['a'] } }, /names each of its 2 columns/);
+  await refuse({ slot: 'obsm', key: 'x', role: 'final', frame: { values: new Float32Array(4), shape: [2, 2], columns: ['Beta', 'beta'] } }, /differ only in letter case/);
+  await refuse({ slot: 'obsm', key: 'x', role: 'final', frame: { values: new Float32Array(4), shape: [2, 2], columns: ['_index', 'b'] } }, /a column named '_index', the name of its index/);
+  await refuse({ slot: 'varm', key: 'x', role: 'final', frame: { values: new Float32Array(4), shape: [2, 2], columns: ['a/b', 'c'] } }, /cannot appear in a file name/);
+  await refuse({ slot: 'varm', key: 'x', role: 'final', frame: { values: new Float32Array(3), shape: [2, 2], columns: ['a', 'b'] } }, /3 values for a shape of 2 × 2/);
+  await refuse({ slot: 'uns', key: 'x', role: 'final', cell: -1 }, /by its original position, a whole number from 0/);
+  await refuse({ slot: 'uns', key: 'x', role: 'final', cell: 2.5 }, /by its original position, a whole number from 0/);
+  await refuse({ slot: 'uns', key: 'x', role: 'final', cells: Float32Array.of(1, 2) }, /holds whole numbers/);
+  // A part no element keeps is refused, never dropped.
+  await refuse({ slot: 'uns', key: 'x', role: 'final', value: [1, 2], categories: ['0', '1'] }, /has the part 'categories', which no element keeps/);
+  // Only a value is by the categories of a labeling: an obs key, and its categories as text, each once.
+  const by = { key: 'leiden', categories: ['0', '1'] };
+  await refuse({ slot: 'uns', key: 'x', role: 'final', cell: 3, labeling: by }, /is by the categories of a labeling only as a value/);
+  await refuse({ slot: 'uns', key: 'x', role: 'final', value: [1, 2], labeling: { ...by, key: '' } }, /names the obs key of the labeling it is by/);
+  await refuse({ slot: 'uns', key: 'x', role: 'final', value: [1, 2], labeling: { ...by, categories: [0, 1] } }, /names the categories it is by as text/);
+  await refuse({ slot: 'uns', key: 'x', role: 'final', value: [1, 2], labeling: { ...by, categories: ['0', '0'] } }, /names each category it is by once/);
   // An element is stored once a result.
   await store.put(claim.write, { slot: 'obs', key: 'x', role: 'final', column: { kind: 'numbers', values: new Float32Array(2) } });
   await refuse({ slot: 'obs', key: 'x', role: 'final', column: { kind: 'numbers', values: new Float32Array(2) } }, /already part of this result/);
@@ -336,6 +402,10 @@ test('an element that is not what its slot holds is refused before a byte is wri
   const second = await store.claim(await idOf(recipeOf('codes')));
   await assert.rejects(store.put(second.write, { slot: 'obs', key: 'x', role: 'final', column: { kind: 'categorical', codes: Int32Array.of(0, 2), categories: ['a', 'b'], ordered: false } }), /has the code 2 for 2 categories/);
   await store.abort(second.write);
+  // So is a cell named by a number that is no original position.
+  const third = await store.claim(await idOf(recipeOf('cells')));
+  await assert.rejects(store.put(third.write, { slot: 'uns', key: 'x', role: 'final', cells: Int32Array.of(4, -2) }), /names a cell by -2, which is no original position/);
+  await store.abort(third.write);
   assert.deepEqual(files(), []);
 });
 
@@ -831,6 +901,157 @@ test('a handed array whose sender is gone is not waited for once the dataset clo
   assert.deepEqual(files(), []);
 });
 
+/**
+ * The rows of the scratch `id` as a stream reads them (`streamSpill`), `traversals` times over, each block's rows in
+ * its own slot (every block held, so the gang's release is never waited for): one array of the rows a traversal.
+ */
+async function streamedRows(store, id, { rows, row, blockRows, traversals = 1 }) {
+  const cut = toyRowsCut({ rows, row, blockRows });
+  const { blocks } = cut.integers;
+  const wire = {
+    id: `spec:${id}`, name: 'R', slots: Math.max(1, blocks * traversals), blocks: blocks * traversals, head: 'RHead',
+    parts: { RHead: { type: 'i32', length: 4 }, RRows: { type: 'f32', length: blockRows * row } }, to: 1, shares: null, form: null,
+  };
+  const read = Array.from({ length: traversals }, () => new Float32Array(rows * row));
+  await store.streamSpill(id, {
+    cut,
+    wire,
+    post: message => {
+      if (message.whole === true) return;
+      const traversal = Math.floor(message.block / blocks);
+      read[traversal].set(message.values, (message.block % blocks) * blockRows * row + message.offset);
+    },
+  });
+  return read;
+}
+
+/** The names of the files a run's scratch folder holds now. */
+const scratchFiles = disk => {
+  const folder = path.join(disk.root, RUN_SCRATCH_DIRECTORY);
+  return existsSync(folder) ? readdirSync(folder).sort() : [];
+};
+
+test('a run\'s array kept aside is written as it comes and read back rows at a time as often as asked; no listing, collection or copy meets it; it goes when the run lets it go or its dataset closes', async t => {
+  const { open, disk, environment, files } = storage(t);
+  const store = open();
+  const rows = range(Float32Array, 12_000 * 5, 0, 0.25);
+  const { handoff, sent } = ported(rows, 'f32', 5, 1_000);
+  const kept = await store.spill(handoff);
+  await sent;
+  assert.equal(kept.bytes, rows.byteLength);
+  assert.ok(kept.writeMs >= 0);
+  assert.equal(scratchFiles(disk).length, 1, 'one file of its own');
+  // Read back as a stream reads it, block after block, and again: what was written, each time.
+  for (const read of await streamedRows(store, kept.spill, { rows: 12_000, row: 5, blockRows: 2_500, traversals: 2 })) assert.deepEqual(read, rows);
+  // No element of any result: the computed folder, the Stored dialog and the idle collection never meet it.
+  assert.deepEqual(files(), []);
+  assert.deepEqual(await listComputedResults(environment), []);
+  await collectKept(environment);
+  assert.equal(scratchFiles(disk).length, 1, 'the idle collection leaves it');
+  await store.dropSpill(kept.spill);
+  assert.deepEqual(scratchFiles(disk), [], 'let go: removed');
+  await assert.rejects(streamedRows(store, kept.spill, { rows: 12_000, row: 5, blockRows: 2_500 }), /no longer kept/);
+  await store.dropSpill(kept.spill);
+  // One the run still holds when its dataset closes goes with it.
+  const again = ported(rows, 'f32', 5, 3_000);
+  await store.spill(again.handoff);
+  await again.sent;
+  assert.equal(scratchFiles(disk).length, 1);
+  await store.close();
+  assert.deepEqual(scratchFiles(disk), []);
+});
+
+test('a stream filled from a run\'s scratch gives a gang the blocks it would read in place, on both transports, traversal after traversal', async t => {
+  const { open } = storage(t);
+  const store = open();
+  const gang = startNodeGang(3);
+  t.after(() => gang.close());
+  const rng = makeStream(11);
+  const x = Float32Array.from({ length: 9 }, () => rng.unit());
+  const w = Float32Array.from({ length: 23 }, () => rng.unit());
+  const cut = toyRowsCut({ rows: 23, row: 9, blockRows: 4 });
+  const written = runInline(TOY_ROWS_OUT, { params: { rows: 23 }, inputs: { x, D: cut } });
+  const { handoff, sent } = ported(written.outputs.D, 'f32', 9, 5);
+  const kept = await store.spill(handoff);
+  await sent;
+  const read = runInline(TOY_ROWS_IN, { params: { traversals: 3 }, inputs: { w, R: rowsSource(heldRows(written.outputs.D, 9), cut, { head: 'RHead', rows: 'RRows' }) } });
+  // The reader worker routes the gang's release and landings to the store by the wire's id, as here.
+  const fromScratch = async (target, source, signal) => {
+    target.free = upTo => store.spillStreamFree(target.wire.id, upTo);
+    target.landed = upTo => store.spillStreamLanded(target.wire.id, upTo);
+    const fill = await store.streamSpill(kept.spill, { cut, wire: target.wire, post: (message, transfer) => target.deliver(message, transfer), signal });
+    assert.ok(fill.readMs >= 0 && fill.blocks === target.wire.blocks);
+    return fill;
+  };
+  for (const transport of ['shared', 'handed']) {
+    for (const slots of [2, cut.integers.blocks]) {
+      const ran = await runOnGang(gang, TOY_ROWS_IN, { params: { traversals: 3 }, inputs: { w, R: rowsSource(heldRows(written.outputs.D, 9), cut, { head: 'RHead', rows: 'RRows' }) }, members: 3, transport, slots, fill: fromScratch });
+      assertSameRun(read, ran, `${transport}, ${slots} slots`);
+    }
+  }
+  await store.dropSpill(kept.spill);
+  await assert.rejects(store.streamSpill(kept.spill, { cut, wire: {}, post: () => {} }), /no longer kept/);
+});
+
+test('a spill stopped while it is written, refused room, or asked where nothing lasts leaves no byte behind, and a refusal says so', async t => {
+  const { open, disk } = storage(t);
+  const store = open();
+  // Stopped once some of it is written: its file goes before the spill rejects.
+  const { port1, port2 } = new MessageChannel();
+  t.after(() => port1.close());
+  const stop = new AbortController();
+  const sender = openSender(port1, new AbortController().signal);
+  const spilling = store.spill({ type: 'f32', length: 100_000, row: 10, port: port2 }, { signal: stop.signal });
+  const outcome = spilling.then(() => 'kept', error => error);
+  await sender.send(0, range(Float32Array, 20_000));
+  await until(async () => scratchFiles(disk).length === 1, 'the first piece written');
+  stop.abort(new DOMException('Stopped.', 'AbortError'));
+  assert.equal((await outcome).name, 'AbortError');
+  assert.deepEqual(scratchFiles(disk), [], 'a stopped spill leaves nothing');
+  // Refused room, with nothing that could make it: refused in words, its bytes removed.
+  disk.setQuota(200_000);
+  const big = new MessageChannel();
+  t.after(() => big.port1.close());
+  const bigSender = openSender(big.port1, new AbortController().signal);
+  const refusing = store.spill({ type: 'f32', length: 200_000, row: 10, port: big.port2 }).then(() => null, error => error);
+  for (let offset = 0; offset < 200_000; offset += 20_000) await Promise.race([bigSender.send(offset, range(Float32Array, 20_000, offset)), refusing]);
+  const refused = await refusing;
+  assert.equal(refused?.code, SPILL_REFUSED);
+  assert.match(refused.message, /no room in its storage for the 781 KB/);
+  assert.deepEqual(scratchFiles(disk), []);
+  disk.setQuota(null);
+  // A realm that keeps no files keeps no scratch: refused, never held in memory instead.
+  const nowhere = createComputedStore({ identity: FILE, opening: 'tab-1:a', environment: {} });
+  const small = new MessageChannel();
+  t.after(() => small.port1.close());
+  const away = await nowhere.spill({ type: 'f32', length: 10, row: 1, port: small.port2 }).then(() => null, error => error);
+  assert.equal(away?.code, SPILL_REFUSED);
+  assert.match(away.message, /keeps no files for this page/);
+  await nowhere.close();
+});
+
+test('the scratch a dead tab left is removed when a dataset is next opened here, and the scratch a live tab holds is not', async t => {
+  const { open, disk, environment } = storage(t);
+  // Another tab's spill, its lock held while it runs; and the scratch of a tab that died, which nothing holds.
+  const live = open(FILE, 'tab-2:b');
+  const theirs = ported(range(Float32Array, 1_000), 'f32');
+  const kept = await live.spill(theirs.handoff);
+  await theirs.sent;
+  const root = await environment.navigator.storage.getDirectory();
+  const folder = await root.getDirectoryHandle(RUN_SCRATCH_DIRECTORY);
+  const left = await (await folder.getFileHandle('left-by-a-dead-tab.bin', { create: true })).createSyncAccessHandle();
+  left.write(new Uint8Array(4096), { at: 0 });
+  left.close();
+  assert.equal(scratchFiles(disk).length, 2);
+  // A dataset opened again: its first spill removes what nobody holds, before it writes its own.
+  const store = open();
+  const ours = ported(range(Float32Array, 10), 'f32');
+  const mine = await store.spill(ours.handoff);
+  await ours.sent;
+  assert.deepEqual(scratchFiles(disk), [`${kept.spill}.bin`, `${mine.spill}.bin`].sort(), 'the dead tab\'s file removed; the live tab\'s and this one\'s kept');
+  assert.deepEqual((await streamedRows(live, kept.spill, { rows: 1_000, row: 1, blockRows: 300 }))[0], range(Float32Array, 1_000), 'the live tab still reads its own');
+});
+
 test('the reader worker stores and reads the open dataset\'s results through its method table, and lets them go with the dataset', async t => {
   const disk = opfsOnDisk();
   t.after(disk.cleanup);
@@ -885,3 +1106,39 @@ test('the reader worker stores and reads the open dataset\'s results through its
   await until(async () => (await removeComputedResults([`result:${record.path}`], disk.environment)).removed === 1, 'the closed readers let the result go');
   assert.deepEqual(await listComputedResults(disk.environment), []);
 });
+
+test('the reader worker keeps a run\'s scratch through its method table: aside as it comes, streamed back block by block with the gang\'s release routed to it, and let go', async t => {
+  const disk = opfsOnDisk();
+  t.after(disk.cleanup);
+  t.after(disk.installAsGlobal());
+  const bytes = new Uint8Array(readFileSync(new URL('./browser/fixtures/current-ui-smoke.h5ad', import.meta.url)));
+  /** What the worker posted the page before its replies: a stream's pieces among them. */
+  const posted = [];
+  const handle = createAnnDataReaderHandler({ post: message => posted.push(message) });
+  let next = 1;
+  const call = async (method, ...args) => {
+    const { reply } = await handle({ id: next++, method, args });
+    if (reply.error) throw Object.assign(new Error(reply.error.message), { code: reply.error.code });
+    return reply.result;
+  };
+  t.after(() => call('close'));
+  await call('open', { source: { file: new File([bytes], 'current-ui-smoke.h5ad', { lastModified: 1700000000000 }) } });
+  const rows = range(Float32Array, 50 * 4, 0, 0.5);
+  const { handoff, sent } = ported(rows, 'f32', 4, 9);
+  const kept = await call('computedSpill', handoff);
+  await sent;
+  assert.equal(kept.bytes, rows.byteLength);
+  assert.equal(scratchFiles(disk).length, 1);
+  // Streamed back, 20 rows a block, every block in a slot of its own; the gang's release reaches it by the wire's id.
+  const cut = toyRowsCut({ rows: 50, row: 4, blockRows: 20 });
+  const wire = { id: 'run:1:R', name: 'R', slots: 3, blocks: 3, head: 'RHead', parts: { RHead: { type: 'i32', length: 4 }, RRows: { type: 'f32', length: 80 } }, to: 1, shares: null, form: null };
+  await call('streamFree', wire.id, 0);
+  const fill = await call('computedStreamSpill', kept.spill, { cut, target: wire });
+  assert.equal(fill.blocks, 3);
+  const read = new Float32Array(rows.length);
+  for (const message of posted.filter(each => each.stream === 'R' && each.whole !== true)) read.set(message.values, message.block * 80 + message.offset);
+  assert.deepEqual(read, rows);
+  await call('computedDropSpill', kept.spill);
+  assert.deepEqual(scratchFiles(disk), []);
+});
+

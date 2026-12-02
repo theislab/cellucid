@@ -21,7 +21,11 @@
  * AnnData (`obs/leiden`, `obsm/X_umap`, `obsp/connectivities`,
  * `uns/neighbors`, `raw/var/highly_variable`; a modality's own under
  * `mod/<name>/`), in the slots and forms `../anndata/element-slots.js`
- * says. Its
+ * says. A data frame is kept as its 2-D array of rows with its column names
+ * beside it (its index is the object's names, which whoever writes the
+ * object writes); a cell and cells are kept as original positions (the
+ * identity every per-cell value has, `../cell-identity.js`), which the
+ * mounted view places on each object's rows. Its
  * metadata documents and its arrays of up to a few kilobytes are held in
  * its record; every other array is a range of the result's one blob of
  * bytes, starting on a page of the page checksums
@@ -43,9 +47,10 @@ import { CHECK_PAGE_BYTES, checksumOf } from '../../formats/io/page-checks.js';
 import { ELEMENTS } from '../../numerics/program.js';
 import { formatCountOf } from '../../utils/format-units.js';
 import { sha256Hex } from '../../utils/sha256.js';
-import { ELEMENT_SLOT_NAMES, elementPath, slotOf } from '../anndata/element-slots.js';
+import { ELEMENT_FORMS, ELEMENT_SLOT_NAMES, elementPath, slotOf } from '../anndata/element-slots.js';
 import { canonicalJson, fileFields, identityDigest } from '../anndata/transcode/kept-format.js';
-import { requireElementKey } from '../anndata/write/names.js';
+import { DEFAULT_FRAME_INDEX } from '../anndata/reserved-names.js';
+import { requireDistinctElementKeys, requireElementKey } from '../anndata/write/names.js';
 import { persistsAcrossVisits } from '../../formats/io/identity.js';
 
 /** The folder of the storage computed results are kept under. */
@@ -180,9 +185,19 @@ export function unsLeaf(value, what = 'An uns value') {
  * @property {Object} [column] - A column (`obs`, `var`, `raw.var`): `{kind: 'categorical', codes, categories, ordered}`,
  *   `{kind: 'numbers'|'booleans', values}`, `{kind: 'nullable-integer'|'nullable-boolean', values, mask}`; each array a source
  * @property {{values: unknown, shape: number[]}} [array] - An array (`obsm`, `varm`, `raw.varm`): a dense array of rows
+ * @property {{values: unknown, shape: number[], columns: string[]}} [frame] - A data frame (`obsm`, `varm`, `raw.varm`):
+ *   its rows as a dense array, `shape[1]` columns named by `columns` (each a name an element may have, distinct by
+ *   more than letter case, none the index's)
  * @property {Object} [sparse] - A sparse matrix (`obsp`): `{format: 'csr'|'csc', shape, indptr, indices, data}`
  * @property {unknown} [value] - A value (`uns`): JSON (records, text, numbers, booleans, lists of one kind), whose leaves may be
  *   arrays and sparse matrices (`unsLeaf`)
+ * @property {{key: string, categories: string[]}} [labeling] - Beside a value whose entries are by the categories of a
+ *   labeling (a graph of groups, each group's size): its obs key and those categories in order, which every writer
+ *   holds the object's column against (`app/compute/structures.js`, `follows: 'labeling'`)
+ * @property {number} [cell] - One cell (`uns`): its original position
+ * @property {unknown} [cells] - Cells (`uns`): their original positions, in their own order, as a source of whole numbers
+ *
+ * An element is given as exactly one of its slot's forms (`ELEMENT_SLOTS[slot].forms`), under that form's name.
  */
 
 /**
@@ -191,10 +206,13 @@ export function unsLeaf(value, what = 'An uns value') {
  * @property {string} key
  * @property {string|null} modality
  * @property {'final'|'intermediate'} role
+ * @property {import('../anndata/element-slots.js').ElementForm} form - The form it was given as, which it is read by
  * @property {string} digest - `elementDigest`
  * @property {number} bytes - What its arrays take
  * @property {Object} about - What a list or a legend needs of it without its bytes: `{encoding, dtype, shape,
- *   categories?, ordered?, sizes?, range?, missing?, nnz?, value?}` (`value`: an `uns` element that is JSON alone, whole)
+ *   categories?, ordered?, sizes?, range?, missing?, nnz?, columns?, value?, groups?}` (`columns`: a frame's; `value`: an
+ *   `uns` element that is JSON alone, whole, and a cell's original position; `groups` with `categories`: the labeling a
+ *   value is by, its obs key and the categories its entries are by, in order)
  */
 
 /**
@@ -210,15 +228,54 @@ export function unsLeaf(value, what = 'An uns value') {
  */
 
 /**
- * An element spec, checked: its slot, key and role, and the one form its
- * slot takes. Returns it with what it is (`form`) and its path.
+ * Every form an element may be given as, each under its own name in an element spec.
+ * @type {ReadonlyArray<import('../anndata/element-slots.js').ElementForm>}
+ */
+const FORMS = Object.freeze(/** @type {any[]} */ (Object.keys(ELEMENT_FORMS)));
+
+/** What an element spec may hold: what names it, its role, the form it is given as, and the labeling a value is by. */
+const SPEC_PARTS = new Set(['slot', 'key', 'modality', 'role', ...FORMS, 'labeling']);
+
+/**
+ * A frame's column names: as many as its columns, each an element's name,
+ * none the index's, distinct by more than case. Every writer of a frame holds
+ * it to this (a session file made elsewhere is checked again where it is
+ * applied, `app/history/exports/anndata-copy.js`).
+ *
+ * @param {any} columns - As given: refused unless it is a list of names
+ * @param {number} width
+ * @param {string} what - The frame, as a refusal names it
+ * @returns {string[]}
+ */
+export function requireFrameColumns(columns, width, what) {
+  if (!Array.isArray(columns) || columns.length !== width) refuse(what, `names each of its ${formatCountOf(width, 'column')}.`);
+  for (const name of columns) {
+    requireElementKey(name, `${what}: a column`);
+    if (name === DEFAULT_FRAME_INDEX) refuse(what, `has a column named '${DEFAULT_FRAME_INDEX}', the name of its index.`);
+  }
+  requireDistinctElementKeys(columns, `${what}: its columns`);
+  return [...columns];
+}
+
+/** A dense array of rows (an array's, a frame's): its values, and a shape of two extents they fill. */
+function requireRows(rows, what) {
+  const values = requireSource(rows?.values, `${what}: its values`);
+  const shape = requireShape(rows?.shape, what, 2);
+  if (shape[0] * shape[1] > sourceLength(values)) refuse(what, `has ${formatCountOf(sourceLength(values), 'value')} for a shape of ${shape.join(' × ')}.`);
+  return { values, shape };
+}
+
+/**
+ * An element spec, checked: its slot, key and role, and the one form of its
+ * slot's that it is given as. Returns it with what it is (`form`) and its
+ * path.
  *
  * @param {ElementSpec} spec
- * @returns {ElementSpec & {modality: string|null, form: 'column'|'array'|'sparse'|'value', path: string}}
+ * @returns {ElementSpec & {modality: string|null, form: import('../anndata/element-slots.js').ElementForm, path: string}}
  */
 export function requireElementSpec(spec) {
   if (spec === null || typeof spec !== 'object') throw new TypeError('A computed element is a record: its slot, key, role and what it holds.');
-  const { form, modality: ofModality } = slotOf(spec.slot);
+  const { forms: taken, modality: ofModality } = slotOf(spec.slot);
   const what = `${spec.slot}['${String(spec.key)}']`;
   requireElementKey(spec.key, `The ${spec.slot} key`);
   if (!ROLES.includes(spec.role)) refuse(what, `is ${ROLES.join(' or ')}.`);
@@ -227,8 +284,15 @@ export function requireElementSpec(spec) {
     requireElementKey(modality, 'The modality');
     if (!ofModality) refuse(what, `is the dataset's, not a modality's: a modality holds its own ${ELEMENT_SLOT_NAMES.filter(slot => slotOf(slot).modality).join(', ')} elements.`);
   }
-  const forms = ['column', 'array', 'sparse', 'value'].filter(form => spec[form] !== undefined);
-  if (forms.length !== 1 || forms[0] !== form) refuse(what, `is given as its ${form}, and as nothing else.`);
+  // A part the store does not keep would be lost without a word: refused, so what a kernel gives is what is kept.
+  const unknown = Object.keys(spec).find(part => !SPEC_PARTS.has(part) && spec[part] !== undefined);
+  if (unknown !== undefined) refuse(what, `has the part '${unknown}', which no element keeps: it is its slot, key, modality, role, one form and, for a value, the labeling it is by.`);
+  const given = FORMS.filter(form => spec[form] !== undefined);
+  if (given.length !== 1 || !taken.includes(given[0])) {
+    refuse(what, taken.length === 1 ? `is given as its ${taken[0]}, and as nothing else.` : `is given as one of its forms (${taken.join(', ')}), and as nothing else.`);
+  }
+  const form = given[0];
+  if (spec.labeling !== undefined && form !== 'value') refuse(what, 'is by the categories of a labeling only as a value.');
   const checked = { slot: spec.slot, key: spec.key, modality, role: spec.role, form, path: elementPath({ slot: spec.slot, key: spec.key, modality }) };
   if (form === 'column') {
     const column = spec.column;
@@ -245,15 +309,32 @@ export function requireElementSpec(spec) {
     if (sourceLength(values) !== sourceLength(mask)) refuse(what, 'has a mask as long as its values.');
     return { ...checked, column: { kind: column.kind, values, mask } };
   }
-  if (form === 'array') {
-    const values = requireSource(spec.array?.values, `${what}: its values`);
-    const shape = requireShape(spec.array?.shape, what, 2);
-    if (shape[0] * shape[1] > sourceLength(values)) refuse(what, `has ${formatCountOf(sourceLength(values), 'value')} for a shape of ${shape.join(' × ')}.`);
-    return { ...checked, array: { values, shape } };
+  if (form === 'array') return { ...checked, array: requireRows(spec.array, what) };
+  if (form === 'frame') {
+    const rows = requireRows(spec.frame, what);
+    return { ...checked, frame: { ...rows, columns: requireFrameColumns(spec.frame.columns, rows.shape[1], what) } };
   }
   if (form === 'sparse') return { ...checked, sparse: requireSparse(spec.sparse, what) };
+  if (form === 'cell') {
+    // An original position: the store cannot tell how many cells the dataset has; the mounted view places it, and
+    // refuses one no row of the object holds.
+    if (!Number.isSafeInteger(spec.cell) || spec.cell < 0) refuse(what, 'names one cell by its original position, a whole number from 0.');
+    return { ...checked, cell: spec.cell };
+  }
+  if (form === 'cells') return { ...checked, cells: requireSource(spec.cells, `${what}: its cells`, { integers: true }) };
   if (spec.value === null) refuse(what, 'holds a value.');
-  return { ...checked, value: spec.value };
+  if (spec.labeling === undefined) return { ...checked, value: spec.value };
+  return { ...checked, value: spec.value, labeling: requireLabeling(spec.labeling, what) };
+}
+
+/** The labeling a value is by: an obs key, and its categories as text, each once, in order. */
+function requireLabeling(labeling, what) {
+  if (labeling === null || typeof labeling !== 'object') refuse(what, 'names the labeling it is by as its obs key and categories.');
+  if (typeof labeling.key !== 'string' || labeling.key.length === 0) refuse(what, 'names the obs key of the labeling it is by.');
+  const { categories } = labeling;
+  if (!Array.isArray(categories) || !categories.every(category => typeof category === 'string')) refuse(what, 'names the categories it is by as text.');
+  if (new Set(categories).size !== categories.length) refuse(what, 'names each category it is by once.');
+  return { key: labeling.key, categories: [...categories] };
 }
 
 /**
@@ -404,6 +485,9 @@ export function specOfRead({ slot, key, modality = null, role }, { parts, litera
     return { ...head, column: { kind, values: part('values'), mask: part('mask') } };
   }
   if (literals.form === 'array') return { ...head, array: { values: part('values'), shape: literals.shape } };
+  if (literals.form === 'frame') return { ...head, frame: { values: part('values'), shape: literals.shape, columns: literals.columns } };
+  if (literals.form === 'cell') return { ...head, cell: literals.cell };
+  if (literals.form === 'cells') return { ...head, cells: part('values') };
   const sparseOf = (said, prefix) => ({ format: said.format, shape: said.shape, indptr: part(`${prefix}indptr`), indices: part(`${prefix}indices`), data: part(`${prefix}data`) });
   if (literals.form === 'sparse') return { ...head, sparse: sparseOf(literals, '') };
   const revive = value => {
@@ -413,5 +497,6 @@ export function specOfRead({ slot, key, modality = null, role }, { parts, litera
     if (typeof value.$sparse === 'string') return { $sparse: sparseOf(value, `${value.$sparse}/`) };
     return Object.fromEntries(Object.entries(value).map(([name, item]) => [name, revive(item)]));
   };
-  return { ...head, value: revive(literals.value) };
+  const value = { ...head, value: revive(literals.value) };
+  return literals.labeling === undefined ? value : { ...value, labeling: literals.labeling };
 }

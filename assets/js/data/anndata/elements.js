@@ -309,3 +309,31 @@ export function validateDataFrame(node, format, label) {
 export function child(group, key) {
   return isGroup(group) && group.has(key) ? group.get(key) : null;
 }
+
+/**
+ * The array the text of a one-dimensional element is in: the array itself,
+ * or the values of a `nullable-string-array` (a loaded group of values and
+ * mask), as anndata writes text of pandas' own string type (from pandas 3,
+ * every index, and text anywhere else a person keeps it). Null for anything
+ * else. Which values of a nullable one are missing only its `mask` tells
+ * (`dataframe.js` `readText`).
+ *
+ * @param {Object|null} node
+ * @returns {Object|null}
+ */
+export function textArrayOf(node) {
+  const array = isGroup(node) && encodingType(node) === 'nullable-string-array' ? child(node, 'values') : node;
+  return isArrayNode(array) && array.shape.length === 1 && valueKind(array) === 'string' ? array : null;
+}
+
+/** The index of a dataframe as stored (the child its `_index` names: an array, or the group of a nullable one), or null. */
+export function frameIndexNode(frame) {
+  const key = attributeValue(frame, '_index');
+  return child(frame, typeof key === 'string' ? key : '_index');
+}
+
+/** The rows of a dataframe group (its index's length), or null. A nullable index is loaded (`dataframe.js` `loadFrameStructure`). */
+export function frameRows(frame) {
+  const index = frameIndexNode(frame);
+  return (textArrayOf(index) ?? (isArrayNode(index) ? index : null))?.shape[0] ?? null;
+}

@@ -506,15 +506,14 @@ export class SessionSerializer {
       }
       const cells = captureCellSubsetRecord(dataSourceManager);
       const genes = captureGeneSampleRecord(dataSourceManager);
-      const required = collectRequiredFields(state);
       const history = this._getHistory();
       const shown = history === null ? null : history.pool.get(history.shownHashes()[COMPUTED]) ?? null;
-      const made = new Set((shown?.results ?? []).flatMap(result => result.elements.filter(element => element.slot === 'obs').map(element => element.key)));
+      const required = collectRequiredFields(state, shown);
       return {
         createdAt: new Date().toISOString(),
         datasetFingerprint,
         source: captureDatasetSourceRecord(dataSourceManager),
-        requires: { obs: required.obs.filter(key => !made.has(key)), var: required.var },
+        requires: required,
         ...(cells === null ? {} : { cells }),
         ...(genes === null ? {} : { genes }),
       };

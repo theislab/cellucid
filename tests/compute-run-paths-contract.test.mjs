@@ -29,12 +29,18 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { ActionRefused } from '../assets/js/app/actions/dispatcher.js';
+import { catalogDocument } from '../assets/js/app/actions/catalog.js';
+import { getActionCatalog } from '../assets/js/app/actions/index.js';
+import { resultDataOf } from '../assets/js/app/agent/bridge/mcp-content.js';
+import { mcpToolOf, toolIndexOf } from '../assets/js/app/agent/bridge/mcp-tools.js';
+import { runToolCall } from '../assets/js/app/agent/bridge/tool-call.js';
 import { computedTotalsOf } from '../assets/js/app/compute/computed-data.js';
 import { indexOf } from '../assets/js/app/compute/computed-value.js';
 import { citesOf, keysAt, resolvedParams } from '../assets/js/app/compute/methods/define-method.js';
 import { flavorWords } from '../assets/js/app/compute/methods/highly-variable-genes.js';
 import { createResolver } from '../assets/js/app/compute/resolve.js';
 import { methodOf } from '../assets/js/app/compute/methods/index.js';
+import { inputsRead } from '../assets/js/app/compute/methods/lines.js';
 import { COMPUTE_PART } from '../assets/js/app/worker-pool/kernel-run.js';
 import { streamsFilling } from '../assets/js/data/anndata/reader/matrix-pass.js';
 import { EXACT_BELOW_CELLS } from '../assets/js/numerics/programs/neighbor-search.js';
@@ -61,7 +67,7 @@ test('a UMAP reads the graph a run made and starts from the latent space that gr
   const umap = await page.act('compute.umap', { maxiter: 20 });
   assert.deepEqual(umap.arrays, [{ slot: 'obsm', key: 'X_umap' }, { slot: 'uns', key: 'umap' }]);
   const recipe = indexOf(page.computed.value()).byId.get(umap.result).recipe;
-  assert.deepEqual(recipe.inputs.map(input => [input.role, input.key, Object.keys(input.from)[0]]), [['graph', 'connectivities', 'result'], ['rep', LATENT.key, 'file']]);
+  assert.deepEqual(recipe.inputs.map(input => [input.role, input.key, Object.keys(input.from)[0]]), [['graph', 'connectivities', 'result'], ['rep', LATENT.key, 'file'], ['paga', null, 'file']]);
   assert.equal(recipe.inputs[1].from.file, DATASET_KEY);
   assert.ok(page.state.getDataMapping().embeddings.enabled.some(ref => ref.key === 'X_umap'), 'an embedding lands enabled in the data mapping');
   assert.deepEqual(page.state.getDataMapping().embeddings.defaults['2d'], { key: 'X_umap_2d', columns: [0, 1] }, 'and what is shown stays');
@@ -76,7 +82,7 @@ test('a UMAP reads the graph a run made and starts from the latent space that gr
   const price = await stored.compute.priceRun('compute.umap', { maxiter: 20 });
   assert.deepEqual(price.steps.map(step => step.method), ['umap']);
   const placed = await stored.act('compute.umap', { maxiter: 20 });
-  assert.deepEqual(indexOf(stored.computed.value()).byId.get(placed.result).recipe.inputs.map(input => [input.key, Object.keys(input.from)[0]]), [['connectivities', 'file'], [LATENT.key, 'file']]);
+  assert.deepEqual(indexOf(stored.computed.value()).byId.get(placed.result).recipe.inputs.map(input => [input.key, Object.keys(input.from)[0]]), [['connectivities', 'file'], [LATENT.key, 'file'], [null, 'file']]);
   assert.equal(placed.cells, stored.n);
 });
 
@@ -358,10 +364,20 @@ test('the reads and the removal: a result by any element it wrote, what was comp
   assert.equal(read.genes, null, 'a result that ranks no genes names none');
   await assert.rejects(page.act('compute.result', { result: 'obs/leiden', component: 1 }), /has no loadings/);
   assert.equal(read.elements[0].categories.reduce((sum, category) => sum + category.cells, 0) + (read.elements[0].cells_without_value ?? 0), page.n);
-  assert.equal(read.scanpy, methodOf('leiden').code(methodOf('leiden').options.defaults()));
+  // The graph it read, made by the run: named by the key it has, left to Automatic in what was asked.
+  assert.equal(read.scanpy, methodOf('leiden').code({ ...methodOf('leiden').options.defaults(), graph: 'connectivities' }));
   assert.equal(read.summary.clusters, read.elements[0].categories.length);
   assert.deepEqual(compute.result('obs/leiden').summaryRows.map(row => row.key), methodOf('leiden').summary.map(entry => entry.key));
   await assert.rejects(page.act('compute.result', { result: 'obs/none' }), error => error instanceof ActionRefused && error.code === 'no-target');
+  // A graph of the groups names the groups it is of, and counts no cells of them: no element of it says a category
+  // with cells; its numbers are its connectivity table, the strongest pair first.
+  await page.act('compute.paga', { groups: 'leiden' });
+  const paga = await page.act('compute.result', { result: 'uns/paga' });
+  assert.deepEqual(paga.elements.filter(element => element.categories !== undefined), []);
+  const connectivity = paga.tables.find(table => table.id === 'connectivity');
+  assert.deepEqual(connectivity.columns.slice(0, 3), ['group_a', 'group_b', 'connectivity']);
+  assert.ok(connectivity.rows.every((row, at) => at === 0 || row[2] <= connectivity.rows[at - 1][2]), 'the strongest pair first');
+  assert.deepEqual(await page.act('compute.remove', { result: 'uns/paga' }), { removed: 1, results: 'uns/paga' });
 
   // The graph is what the clusters were computed from.
   assert.deepEqual(compute.results()[0].dependants, ['obs/leiden']);
@@ -372,6 +388,21 @@ test('the reads and the removal: a result by any element it wrote, what was comp
   assert.deepEqual(await page.act('compute.remove', { result: 'obsp/connectivities', with_dependents: true }), { removed: 2, results: 'obsp/connectivities, obs/leiden' });
   assert.deepEqual(compute.results(), []);
   assert.equal(page.state.getDataMapping().knn, null);
+  // An agent reads every option of a method, and its call takes one its tool does not list.
+  const catalog = getActionCatalog();
+  const tools = toolIndexOf(catalog);
+  const called = async (name, args) => {
+    const { result } = await runToolCall({ actions: page.dispatcher, tools, name, args, agent: 'Claude', turn: 'turn-options', signal: null, scopeOf: () => ({ summariesOnly: true }) });
+    assert.equal(result.isError, false, result.content[0]?.text);
+    return JSON.parse(resultDataOf(result.content[0].text));
+  };
+  const listed = await called('compute_options', { method: 'leiden' });
+  const hidden = listed.options.find(option => option.key === 'n_iterations');
+  assert.deepEqual([hidden.in_tool, hidden.default, hidden.min], [false, 2, 1]);
+  assert.equal(Object.hasOwn(mcpToolOf(catalogDocument(catalog).actions.find(action => action.type === 'compute.leiden')).inputSchema.properties, hidden.key), false);
+  await called('compute_leiden', { [hidden.key]: 3, key_added: 'longer' });
+  const longer = await page.act('compute.result', { result: 'obs/longer' });
+  assert.equal(longer.recipe.find(row => row.name === hidden.label).value, '3');
 });
 
 for (const [transport, isolated] of [['shared', true], ['handed', false]]) {
@@ -697,7 +728,7 @@ test('UMAP of counts with no latent space and no gene selection makes gene selec
     const method = methodOf(result.method);
     const params = resolvedParams(method, result.asked.params, result.recipe.params);
     const read = await page.act('compute.result', { result: element });
-    assert.equal(read.scanpy, method.code(params), `${method.id}: its scanpy line is its recipe's`);
+    assert.equal(read.scanpy, method.code(params, inputsRead(result.recipe, id => indexOf(page.computed.value()).byId.get(id))), `${method.id}: its scanpy line is its recipe's`);
     assert.equal(page.compute.result(element).scanpy, read.scanpy, `${method.id}: the details show the line an agent reads`);
     assert.deepEqual(read.cite, citesOf(method, params).map(entry => `${entry.text} doi:${entry.doi}`));
     const step = recorded.find(each => each.type === method.action);

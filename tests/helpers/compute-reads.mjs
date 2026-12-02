@@ -7,7 +7,7 @@
  * mudata and scipy read from them (`tests/fixtures/graph-csr/`, made by its
  * `generate.py`).
  */
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { MessageChannel } from 'node:worker_threads';
@@ -15,7 +15,7 @@ import { MessageChannel } from 'node:worker_threads';
 import { createAnnDataReaderHandler } from '../../assets/js/data/anndata-reader-worker.js';
 import { AnnDataReader } from '../../assets/js/data/anndata/reader.js';
 import { openDatasetStore } from '../../assets/js/data/anndata/open.js';
-import { handoffType, receiveArray } from '../../assets/js/numerics/engine/handoff.js';
+import { handoffType, placePiece, receiveArray } from '../../assets/js/numerics/engine/handoff.js';
 
 const FIXTURES = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'fixtures', 'graph-csr');
 
@@ -90,6 +90,35 @@ export async function readerOf(t, file) {
   return reader;
 }
 
+/**
+ * A dataset folder (a Zarr store of `cellucid-datasets`) open in a reader of
+ * this thread, its files handed over as a person's folder pick hands them.
+ *
+ * @param {import('node:test').TestContext} t
+ * @param {string} folder
+ * @returns {Promise<AnnDataReader>}
+ */
+export async function folderReaderOf(t, folder) {
+  const files = new Map();
+  const walk = (at, relative) => {
+    for (const name of readdirSync(at)) {
+      const full = path.join(at, name);
+      const inside = relative === '' ? name : `${relative}/${name}`;
+      if (statSync(full).isDirectory()) walk(full, inside);
+      else files.set(inside, new File([readFileSync(full)], name));
+    }
+  };
+  walk(folder, '');
+  const opened = await openDatasetStore({ source: { files, rootName: path.basename(folder) } }, { decodedChunkCacheBytes: 1 << 26 });
+  const reader = new AnnDataReader();
+  await reader.open(opened.root, { format: opened.readerFormat, name: opened.name, link: opened.link ?? null });
+  t.after(() => {
+    releaseTargets();
+    reader.close();
+  });
+  return reader;
+}
+
 /** The digest of a scope of a fixture (`expected.scopes[name]`: its cells, or null), defined on its reader. */
 export async function scopeOf({ call, expected }, name) {
   const cells = expected.scopes[name];
@@ -111,9 +140,9 @@ export function releaseTargets() {
 /**
  * An array for a read to fill, as a kernel run hands one over: one end of a
  * channel, the other received as a run's first member receives an input
- * (`numerics/engine/member.js` `Intake.place`: a piece at its offset, or
- * each of its rows at the row it names). `taken()` resolves the array as
- * filled, at the length its sender ended with.
+ * (`numerics/engine/handoff.js` `placePiece`: a piece at its offset, or each
+ * of its rows at the row it names). `taken()` resolves the array as filled,
+ * at the length its sender ended with.
  *
  * @param {string} type - `f32`, `f64`, `i32`
  * @param {number} length
@@ -126,11 +155,10 @@ export function target(type, length, row = 1) {
   let pieces = 0;
   const channel = { stop: new AbortController(), port: port1 };
   channels.add(channel);
-  const received = receiveArray(port2, ({ offset, values, rows }) => {
+  const received = receiveArray(port2, piece => {
     pieces++;
-    if (!(values instanceof Type)) throw new TypeError('A piece is of the array\'s own type.');
-    if (rows === undefined) whole.set(values, offset);
-    else for (let at = 0; at < rows.length; at++) whole.set(values.subarray(at * row, (at + 1) * row), rows[at] * row);
+    if (!(piece.values instanceof Type)) throw new TypeError('A piece is of the array\'s own type.');
+    placePiece(whole, piece, row);
   }, channel.stop.signal);
   // A fill that fails never ends its array: nobody waits for it then.
   received.then(() => channels.delete(channel), () => {});

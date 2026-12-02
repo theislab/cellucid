@@ -41,6 +41,7 @@ import { drawCanvasLegend } from './components/legend-builder.js';
 import { computeSourceAxisBounds, drawCanvasAxes, figureViewHasAxes } from './components/axes-builder.js';
 import { drawCanvasCentroidOverlay } from './components/centroid-overlay.js';
 import { drawCanvasVectorFieldOf, vectorFieldLegendKey } from './components/vector-field-figure.js';
+import { drawCanvasPagaOf, pagaLegendKey } from './components/paga-figure.js';
 import { readShownVectorFieldOverlay } from '../../../exports/figure/overlay-fidelity.js';
 import { createPlotPlacement, figureSourceAspect } from './utils/plot-fit.js';
 import { createViewportPointDiameter } from './utils/point-size.js';
@@ -2185,6 +2186,39 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
     });
   }
 
+  /**
+   * The PAGA graph the preview draws (`components/paga-figure.js`), as the
+   * export does: the plan the screen draws in the sample's view
+   * (`engine.figurePagaGraph`), asked again at each draw and drawn again
+   * when it changed.
+   */
+  let previewPaga = { viewId: null, graph: null, pending: false };
+
+  /** The PAGA graph the preview draws now in the sample's view, or null (none drawn, or not read yet). */
+  function previewPagaNow(sample) {
+    if (!sample || previewPaga.viewId !== sample.viewId || previewPaga.graph === null) return null;
+    return previewPaga.graph.plan.layoutKey === sample.layoutKey ? previewPaga.graph : null;
+  }
+
+  /**
+   * Ask for the sample's view's graph; the preview is drawn again only when
+   * its plan differs from the one drawn (none for none is no change), so an
+   * answer never draws a preview that rests while the camera moves.
+   */
+  function requestPreviewPaga(sample) {
+    if (!sample || previewPaga.pending) return;
+    previewPaga = { ...previewPaga, pending: true };
+    const viewId = sample.viewId;
+    engine.figurePagaGraph(viewId).then((graph) => {
+      const changed = (previewPaga.graph?.plan ?? null) !== (graph?.plan ?? null);
+      previewPaga = { viewId, graph, pending: false };
+      if (!previewDisposed && changed) schedulePreviewDraw();
+    }, (error) => {
+      previewPaga = { ...previewPaga, pending: false };
+      reportPreviewFailure('PAGA graph', error);
+    });
+  }
+
   function drawPreview() {
     if (
       previewDisposed ||
@@ -2308,6 +2342,10 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
       // The vector field's key, rows of the legend as the export lays it out.
       legendVectorKey: includeLegend && previewVectorFieldNow(sample) !== null
         ? vectorFieldLegendKey(previewVectorFieldNow(sample))
+        : null,
+      // The PAGA graph's key likewise.
+      legendPagaKey: includeLegend && previewPagaNow(sample) !== null
+        ? pagaLegendKey(previewPagaNow(sample))
         : null,
       legendFontSizePx,
       fontFamily
@@ -2539,6 +2577,14 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
       ink, fontFamily, fontSizePx: baseFontSizePx,
       haloColor: background === 'transparent' ? ink.halo : backgroundColor,
       inPlotKey: !layout.vectorKeyInLegend,
+    });
+
+    // The PAGA graph the view draws, as the export draws it.
+    requestPreviewPaga(sample);
+    drawCanvasPagaOf(ctx, {
+      data: { paga: previewPagaNow(sample) }, renderState: sample.renderState, plotRect,
+      crop: appliedFraming ? getCropOptionForExport() : null, background, backgroundColor, ink, fontFamily,
+      fontSizePx: baseFontSizePx, inPlotKey: !layout.pagaKeyInLegend,
     });
 
     // Centroid points + labels (matches the viewer overlay; no separate export toggles).
@@ -3175,15 +3221,16 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
    * will get (`view.picture` source "export").
    *
    * @param {{signal: AbortSignal}} how The caller's Stop
-   * @returns {Promise<{blob: Blob, notes: string[], plot: {width: number, height: number}|null}>}
-   *   `plot`: the one view's plot in the figure, null for a figure of every view
+   * @returns {Promise<{blob: Blob, notes: string[], plot: {width: number, height: number}|null, metadata: any}>}
+   *   `plot`: the one view's plot in the figure, null for a figure of every view;
+   *   `metadata`: the figure's provenance (what each panel draws)
    */
   async function renderExportPicture({ signal }) {
     refusedBecause = null;
     const request = readFigureRequest();
     if (request === null) throw invalidSettingsRefusal('view.picture');
     const notes = figureFidelityWarnings({ shaderAccurate: true }).map(warning => `${warning.title}: ${warning.detail}`);
-    const { blob, plot, legendMovedBelow } = await engine.renderFigure({
+    const { blob, plot, legendMovedBelow, metadata } = await engine.renderFigure({
       ...request,
       strategy: null,
       optimizedTargetCount: null,
@@ -3193,7 +3240,7 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
     });
     // The width asked, in figure pixels (the picture is the figure at 96 dpi, one pixel each), and the DPI a PNG download takes.
     return {
-      blob, notes, plot, legendMovedBelow,
+      blob, notes, plot, legendMovedBelow, metadata,
       asked: { width: request.width },
       dpi: Number(dpiSelect.value),
       colorblindMode: previewEnabledCheckbox.checked ? (previewModeSelect.value || 'none') : 'none',

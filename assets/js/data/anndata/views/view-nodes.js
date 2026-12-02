@@ -13,10 +13,12 @@
  * @module data/anndata/views/view-nodes
  */
 
-import { compareNames, isGroup, loadBelow, loadSpecsOf, normalizeSelection, pathParts, selectionSize } from '../../../formats/store.js';
+import {
+  compareNames, isGroup, loadBelow, loadSpecsOf, normalizeSelection, numericDtype, pathParts, selectionSize, valueArrayClass,
+} from '../../../formats/store.js';
 import { allocateTypedArray, copyTypedArray } from '../../../utils/large-arrays.js';
 import { sharedOnce } from '../../../utils/abort.js';
-import { attributeValue } from '../elements.js';
+import { AnnDataFormatError, attributeValue, frameIndexNode, textArrayOf } from '../elements.js';
 
 /** An array of `length` elements of the kind of `values` (a typed array, or an Array of strings). */
 function arrayLike(values, length, label) {
@@ -212,6 +214,209 @@ export function viewArray(real, { attrs = {}, dtype = real.dtype, shape = real.s
     fillValue: real.fillValue,
     read: read ?? ((selection, options) => real.read(selection, options)),
     storedBytes: (selection, options) => real.storedBytes(selection, options),
+  });
+}
+
+/**
+ * The index of a data frame, as stored: the names of its rows, an array of
+ * text or a nullable one (a loaded group of values and mask,
+ * `elements.js` `textArrayOf`). A frame presented over it (`dataFrameView`)
+ * holds that same node, so its names are written as the object's own are.
+ *
+ * @param {Object} frame - A `dataframe` group
+ * @returns {Object}
+ */
+export function frameIndex(frame) {
+  const index = frameIndexNode(frame);
+  if (textArrayOf(index) === null) throw new AnnDataFormatError(`${frame?.path ?? 'A data frame'} has no index of text to name its rows by.`);
+  return index;
+}
+
+/**
+ * A data frame (`encoding-type: dataframe`) of the columns given, in their
+ * order, indexed by `index`: the names of the rows of the axis it is on (a
+ * base's `obs/_index`, a gene frame's `var/_index`), so a copy writes the
+ * object's own names as its index, as anndata requires of an `obsm` or
+ * `varm` data frame. Each column is made on its first access.
+ *
+ * @param {{path: string, index: Object, columns: Array<[string, () => Object]>, rows?: Object|null}} frame -
+ *   `rows`: the two-dimensional array the columns are of, when they are one array's
+ * @returns {Object}
+ */
+export function dataFrameView({ path, index, columns, rows = null }) {
+  const names = columns.map(([name]) => name);
+  return viewGroup({
+    path,
+    attrs: { ...encodingAttrs('dataframe'), _index: '_index', 'column-order': names },
+    children: new Map([['_index', () => index], ...columns]),
+    // A frame presented over one array of its rows carries it: its columns together are read from it (`columnsArray`).
+    extra: rows === null ? null : { rowsArray: rows },
+  });
+}
+
+/**
+ * One column of a two-dimensional array as an array of its own: row `r` of
+ * it is `[r, j]` of the real one, read with the real one's rows and the one
+ * column (`read([[r0, r1], [j, j + 1]])`), so a real array chunked by
+ * column too reads only that column's chunks. What a data frame presented
+ * over an array of rows is made of (`views/mounted.js`).
+ *
+ * @param {Object} real - A two-dimensional array node
+ * @param {number} j - The column, from 0
+ * @param {{path?: string, attrs?: Object}} [options]
+ * @returns {Object}
+ */
+export function columnOf(real, j, { path = joinPath(real.path, String(j)), attrs = encodingAttrs('array') } = {}) {
+  if (real.shape.length !== 2 || !Number.isSafeInteger(j) || j < 0 || j >= real.shape[1]) {
+    throw new RangeError(`${real.path} has no column ${j}: it is ${real.shape.join(' × ')}.`);
+  }
+  const rows = real.shape[0];
+  const inner = selection => [normalizeSelection([rows], selection, path)[0], [j, j + 1]];
+  return Object.freeze({
+    kind: 'array',
+    path,
+    name: path.slice(path.lastIndexOf('/') + 1),
+    attrs: Object.freeze({ ...attrs }),
+    attributeType: () => null,
+    shape: [rows],
+    dtype: real.dtype,
+    chunks: Array.isArray(real.chunks) ? [real.chunks[0]] : null,
+    partialChunks: real.partialChunks === true,
+    fillValue: real.fillValue ?? null,
+    storedBytes: (selection, options) => real.storedBytes(inner(selection), options),
+    read: (selection, options) => real.read(inner(selection), options),
+  });
+}
+
+/**
+ * The columns of a data frame read together as one two-dimensional array:
+ * row `r` of it is row `r` of each column, in the order given (a frame of
+ * numbers drawn as a layout, read as a latent space). A frame presented
+ * over one array of its rows is read from that array (`rowsArray`, made by
+ * `dataFrameView`); otherwise each column asked for is read for the rows
+ * asked for, and the rows put together. The element type is the columns'
+ * when they share one, else float64 (a 64-bit integer column beside float
+ * ones as `Number` gives it).
+ *
+ * @param {Object} frame - A `dataframe` group, loaded
+ * @param {ReadonlyArray<string>} names - Its columns, each a one-dimensional array of numbers
+ * @param {{path?: string}} [options]
+ * @returns {Object}
+ */
+export function columnsArray(frame, names, { path = frame.path } = {}) {
+  if (frame.rowsArray !== undefined && frame.rowsArray.shape[1] === names.length) return frame.rowsArray;
+  const columns = names.map(name => frame.get(name));
+  if (columns.length === 0 || columns.some(column => column === null || isGroup(column) || column.shape.length !== 1)) {
+    throw new TypeError(`${frame.path} is read as an array only when each of its columns is one array.`);
+  }
+  const rows = columns[0].shape[0];
+  if (columns.some(column => column.shape[0] !== rows)) throw new RangeError(`${frame.path} has columns of different lengths.`);
+  const first = columns[0].dtype;
+  const dtype = columns.every(column => column.dtype.kind === first.kind && column.dtype.bytes === first.bytes) ? first : numericDtype('float', 8);
+  const Values = valueArrayClass(dtype);
+  const wide = Values === Float64Array && first.bytes === 8 && first.kind !== 'float';
+  const inner = selection => normalizeSelection([rows, columns.length], selection, path);
+  return Object.freeze({
+    kind: 'array',
+    path,
+    name: path.slice(path.lastIndexOf('/') + 1),
+    attrs: Object.freeze(encodingAttrs('array')),
+    attributeType: () => null,
+    shape: [rows, columns.length],
+    dtype,
+    chunks: Array.isArray(columns[0].chunks) ? [columns[0].chunks[0], 1] : null,
+    partialChunks: columns.every(column => column.partialChunks === true),
+    fillValue: null,
+    async storedBytes(selection, options) {
+      const [range, [c0, c1]] = inner(selection);
+      const bytes = await Promise.all(columns.slice(c0, c1).map(column => column.storedBytes([range], options)));
+      return bytes.some(value => !Number.isFinite(value)) ? null : bytes.reduce((sum, value) => sum + value, 0);
+    },
+    async read(selection, options) {
+      const [[r0, r1], [c0, c1]] = inner(selection);
+      const width = c1 - c0;
+      const read = await Promise.all(columns.slice(c0, c1).map(column => column.read([[r0, r1]], options)));
+      const out = allocateTypedArray(Values, (r1 - r0) * width, path);
+      read.forEach((values, j) => {
+        const same = !wide && values.constructor === Values;
+        for (let r = 0; r < values.length; r++) out[r * width + j] = same ? values[r] : Number(values[r]);
+      });
+      return out;
+    },
+  });
+}
+
+/** Entries of a sparse matrix read at once by `sparseColumnOf`: a scheduling choice, not a limit on what is read. */
+const SPARSE_COLUMN_PIECE = 1 << 22;
+
+/**
+ * One column of a sparse matrix (`csr_matrix` or `csc_matrix`, rows the
+ * cells) as a dense one-dimensional array: row `r` holds the sum of the
+ * row's entries in column `j` (scipy's `toarray()`), 0 where it has none.
+ * A read of rows `[r0, r1)` reads, of a CSR matrix, those rows' pointers
+ * and entries; of a CSC one, column `j`'s pointers and entries; in pieces
+ * of a few million entries, so what it holds while it reads is bounded
+ * whatever the matrix; nothing is kept after a read.
+ *
+ * @param {{format: 'csr'|'csc', shape: number[], indptr: Object, indices: Object, data: Object}} matrix -
+ *   Its arrays, checked (`sparse.js` `sparseContract`)
+ * @param {number} j - The column, from 0
+ * @param {{path: string, attrs?: Object}} options
+ * @returns {Object}
+ */
+export function sparseColumnOf({ format, shape, indptr, indices, data }, j, { path, attrs = encodingAttrs('array') }) {
+  const [rows, width] = shape;
+  if (!Number.isSafeInteger(j) || j < 0 || j >= width) throw new RangeError(`${path}: the sparse matrix has no column ${j}: it is ${shape.join(' × ')}.`);
+  const Values = valueArrayClass(data.dtype);
+  /** Add entries `[from, to)` (positions in the matrix's entries) found in column `j` at rows `[r0, r1)`; `rowOf(k)` for a CSR matrix. */
+  const gather = async (out, r0, r1, from, to, options, rowOf = null) => {
+    for (let start = from; start < to; start += SPARSE_COLUMN_PIECE) {
+      const end = Math.min(to, start + SPARSE_COLUMN_PIECE);
+      const [index, values] = await Promise.all([indices.read([[start, end]], options), data.read([[start, end]], options)]);
+      for (let k = 0; k < end - start; k++) {
+        if (rowOf === null) {
+          const row = Number(index[k]);
+          if (row >= r0 && row < r1) out[row - r0] += values[k];
+        } else if (Number(index[k]) === j) {
+          out[rowOf(start + k) - r0] += values[k];
+        }
+      }
+    }
+  };
+  return Object.freeze({
+    kind: 'array',
+    path,
+    name: path.slice(path.lastIndexOf('/') + 1),
+    attrs: Object.freeze({ ...attrs }),
+    attributeType: () => null,
+    shape: [rows],
+    dtype: data.dtype,
+    chunks: null,
+    partialChunks: false,
+    fillValue: 0,
+    async storedBytes(_selection, options) {
+      const bytes = await Promise.all([indptr, indices, data].map(array => array.storedBytes(null, options)));
+      return bytes.some(value => !Number.isFinite(value)) ? null : bytes.reduce((sum, value) => sum + value, 0);
+    },
+    async read(selection, options) {
+      const [[r0, r1]] = normalizeSelection([rows], selection, path);
+      const out = allocateTypedArray(Values, r1 - r0, path);
+      if (r1 === r0) return out;
+      if (format === 'csc') {
+        const pointers = await indptr.read([[j, j + 2]], options);
+        await gather(out, r0, r1, Number(pointers[0]), Number(pointers[1]), options);
+        return out;
+      }
+      const pointers = await indptr.read([[r0, r1 + 1]], options);
+      // The row of each entry, from the pointers (ascending): found by walking them with the entries.
+      let row = r0;
+      const rowOf = k => {
+        while (Number(pointers[row - r0 + 1]) <= k) row++;
+        return row;
+      };
+      await gather(out, r0, r1, Number(pointers[0]), Number(pointers[r1 - r0]), options, rowOf);
+      return out;
+    },
   });
 }
 

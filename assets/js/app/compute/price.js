@@ -74,7 +74,7 @@ import { BY_CELLS, BY_GENES, passPlan } from '../../numerics/pass/cuts.js';
 import { grainsOf } from '../../numerics/pass/grain.js';
 import { passKey, runChain } from './chain.js';
 import { METHODS, methodOf } from './methods/index.js';
-import { showsElement } from './landing.js';
+import { shownElements } from './landing.js';
 
 /** The share of what the page may still use from which a price says its memory. */
 const MEMORY_SAID_FROM = 0.1;
@@ -142,9 +142,9 @@ export const STATED_STORE = Object.freeze({ elementMs: 1.5, bytesPerMs: 6.75e5 }
  * What landing a result takes before this page landed one, in
  * milliseconds: a time a landing and a time an element it mounts (each a
  * field of the dataset, with what the page draws of it); and, for a result
- * asked to be shown, a time an element it shows (`landing.js` `showsElement`: an
- * embedding the view takes, a column it is colored by, each loaded and
- * drawn), measured (developer doc 40).
+ * asked to be shown, a time an element it shows (`landing.js`
+ * `shownElements`: the embedding the view takes, the column it is colored
+ * by, each loaded and drawn), measured (developer doc 40).
  */
 export const STATED_LANDING = Object.freeze({ landingMs: 8, elementMs: 0.8, shownElementMs: 12.6 });
 
@@ -215,7 +215,7 @@ export function noteStored(elements, bytes, ms) {
 
 /**
  * A result of `elements` elements landed in `ms` (its mount and what the
- * page did with it), `shown` of them shown (`showsElement`; 0 for a result
+ * page did with it), `shown` of them shown (`shownElements`; 0 for a result
  * not asked to be shown).
  */
 export function noteLanded(elements, ms, shown = 0) {
@@ -350,7 +350,7 @@ function storeMs(elements, bytes) {
 
 /**
  * What landing a result of `elements` elements costs, `shown` of them
- * shown (`showsElement`, for a result asked to be shown; else 0): its mount,
+ * shown (`shownElements`, for a result asked to be shown; else 0): its mount,
  * fitted to the landings of results not shown this page measured (`fittedMs`,
  * as stated before any), and a time an element shown, what this page's
  * shown landings took beyond their mount, an element shown (as stated
@@ -612,11 +612,57 @@ function readsOf(plan, fill) {
   if (fill.pass !== undefined && fill.part !== 'order') return false;
   const input = plan.inputs[fill.role];
   switch (kindOf(plan, fill)) {
-    case 'labeling': return input.key !== null;
+    case 'labeling':
+    case 'categories': return input.key !== null;
     case 'genes': return fill.part !== 'positions' && input.key !== null;
-    case 'result': return input.keys?.[fill.part] !== undefined;
+    case 'result': return input.keys?.[fill.part] !== undefined || (input.abstraction !== undefined && Object.hasOwn(ABSTRACTION_PARTS, fill.part));
     default: return true;
   }
+}
+
+/**
+ * The parts a graph of groups read as a result (a PAGA, `uns.abstraction`)
+ * is handed over as (`run.js`), each with the slot it is read from: each
+ * cell's group, the codes of the record's groups field; and the record's
+ * connectivities as `paga-record.js` lists them (the upper triangle's
+ * groups and weights) and its places, read whole.
+ */
+export const ABSTRACTION_PARTS = Object.freeze({ codes: 'obs', edgeA: 'uns', edgeB: 'uns', edgeW: 'uns', pos: 'uns' });
+
+/**
+ * The slot of the element a fill of a `result` input hands over: its part
+ * is a role of the method whose result is read (`resolve.js`), whose
+ * output says where it is, or a part of a graph of groups it reads
+ * (`ABSTRACTION_PARTS`).
+ *
+ * @param {{id: string, inputs: ReadonlyArray<{role: string, of: string|null}>}} method - The method that reads it
+ * @param {string} role - Its input's role
+ * @param {string} part - The role read of the result
+ * @returns {string}
+ */
+export function resultPartSlot(method, role, part) {
+  const of = method.inputs.find(input => input.role === role)?.of;
+  const superset = of === null || of === undefined ? [] : methodOf(of).superset;
+  const output = superset.find(each => each.role === part);
+  if (output === undefined && Object.hasOwn(ABSTRACTION_PARTS, part) && superset.some(each => each.structure === 'uns.abstraction')) return ABSTRACTION_PARTS[part];
+  if (output === undefined) throw new TypeError(`Method '${method.id}': its input '${role}' reads no role '${part}' of a result.`);
+  return output.slot;
+}
+
+/**
+ * Whether a fill hands over rows of an `obsm` element, one a cell: a latent
+ * space, the fates that weigh a pseudotime's lineages, or a result's
+ * element held there. The reader hands those over as whole rows, named by
+ * the cells they are of where it meets them in another order than the
+ * scope's (`compute-reads.js` `fillObsmRows`).
+ *
+ * @param {{id: string, inputs: ReadonlyArray<{role: string, kind: string, of: string|null}>}} method - The method that reads it
+ * @param {{role: string, part: string}} fill
+ * @returns {boolean}
+ */
+export function readsObsmRows(method, { role, part }) {
+  const kind = method.inputs.find(input => input.role === role)?.kind;
+  return kind === 'latent' || (kind === 'pseudotime' && part === 'weights') || (kind === 'result' && resultPartSlot(method, role, part) === 'obsm');
 }
 
 /** The kind of the input a fill of `plan` hands over. */
@@ -637,7 +683,9 @@ const kindOf = (plan, fill) => plan.method.inputs.find(each => each.role === fil
  */
 function fillPartsOf(plan, fill, kind, handedBytes, length) {
   const cells = plan.shape.cells;
-  if (kind === 'genes' || kind === 'families') return { whole: handedBytes, handed: { rows: length, rowBytes: handedBytes / Math.max(1, length) } };
+  // A gene axis's column, and an uns array of a result (its eigenvalues), are read whole: they hold no cells.
+  const whole = kind === 'genes' || kind === 'families' || (kind === 'result' && resultPartSlot(plan.method, fill.role, fill.part) === 'uns');
+  if (whole) return { whole: handedBytes, handed: { rows: length, rowBytes: handedBytes / Math.max(1, length) } };
   const rowBytes = handedBytes / Math.max(1, cells);
   const every = plan.scope.digest === null && cells === plan.scope.datasetCells;
   if (kind === 'expression' && fill.part === 'order') {
@@ -645,14 +693,16 @@ function fillPartsOf(plan, fill, kind, handedBytes, length) {
   }
   const input = plan.inputs[fill.role];
   const fromResult = 'result' in input.from;
-  const { rows, ...parts } = fillPartsMost({
+  const codes = kind === 'labeling' || kind === 'cell' || kind === 'categories' || (kind === 'result' && fill.part === 'codes' && input.abstraction !== undefined);
+  const rows = readsObsmRows(plan.method, fill);
+  const { rows: scopeRows, ...parts } = fillPartsMost({
     cells, every, storedRows: plan.scope.datasetCells,
-    columns: kind === 'latent' ? length / Math.max(1, cells) : 1, rowBytes,
-    // A labeling is read as its codes; a latent space as its numbers; any other column of the cells as its values,
-    // numbers that a nullable column's mask goes with.
-    numbers: kind !== 'labeling', mask: kind !== 'latent' && kind !== 'labeling', ownRows: fromResult && input.ownRows === true, fromResult,
+    columns: length / Math.max(1, cells), rowBytes,
+    // A labeling, and the field of a cell, are read as codes; an array of rows as its numbers; any other column of
+    // the cells as its values, numbers that a nullable column's mask goes with.
+    numbers: !codes, mask: !codes && !rows, ownRows: fromResult && input.ownRows === true, fromResult,
   });
-  return { ...parts, rows };
+  return { ...parts, rows: scopeRows };
 }
 
 /**
@@ -722,7 +772,7 @@ function fillsHeldOf(plan, own, chain, engine, decodeWorkers) {
  */
 function besideMs(plan, own, chain, engine) {
   // A result asked to be shown loads and draws each element it shows.
-  let ms = landingMs(plan.outputs.length, plan.params?.show === true ? plan.outputs.filter(showsElement).length : 0);
+  let ms = landingMs(plan.outputs.length, plan.params?.show === true ? shownElements(plan.outputs).length : 0);
   /** By step, then kind of fill: the elements its fills of that kind read. @type {Map<number, Map<string, number>>} */
   const read = new Map();
   for (const fill of own.fills) {
@@ -930,8 +980,12 @@ function passedOverWords(passedOver, asked) {
   });
 }
 
-/** The one line a price is said in (the form's status line); `fewestReads`: the reads of the matrix it makes at least. */
-function wordsOf(plans, price, fewestReads) {
+/**
+ * The one line a price is said in (the form's status line); `fewestReads`: the reads of the matrix it makes at least;
+ * `spill`: what the chain keeps aside in this browser's storage (`bytes`, `kernel-run.js` `ChainPrice` `spilledBytes`)
+ * and whether that rests on lengths a first part makes (`bounded`, `spillBounded`).
+ */
+function wordsOf(plans, price, fewestReads, spill) {
   const asked = plans[plans.length - 1];
   const first = plans.slice(0, -1).filter(plan => !plan.reuse && plan.kept !== true);
   const parts = [];
@@ -947,6 +1001,9 @@ function wordsOf(plans, price, fewestReads) {
   parts.push(plans.every(plan => plan.reuse || plan.kept === true) ? 'computed already' : about(price.ms));
   const reading = readingWords(price, fewestReads);
   if (reading !== null) parts.push(reading);
+  // An output stream the room does not hold is kept aside in this browser's storage while the run reads it. Planned
+  // at a second part's most, it is what the run may keep, at most: the run plans that part at what its first made.
+  if (spill.bytes > 0) parts.push(`${spill.bounded ? 'may keep up to' : 'keeps'} ${formatBytes(spill.bytes)} aside in this browser's storage while it runs`);
   parts.push(...passedOverWords(price.passedOver, asked.method.id));
   if (price.roomBytes > 0 && price.peakBytes >= price.roomBytes * MEMORY_SAID_FROM) parts.push(formatBytes(price.peakBytes));
   let line = parts.join(' · ');
@@ -957,6 +1014,16 @@ function wordsOf(plans, price, fewestReads) {
   }
   return line;
 }
+
+/**
+ * Whether what a run's chain keeps aside rests on lengths a first part makes: a method in two parts (`chain.js`
+ * `MethodSteps.part`) is priced in one chain at the most its second part can hold, and the run plans that part, what
+ * it holds and what it keeps aside, once the first has made it (`run.js` `openSecondPart`); the price plans the
+ * methods after it in that chain too, which the run opens apart (`chainSplit`).
+ *
+ * @param {ReturnType<typeof chainOf>} chain
+ */
+const spillBounded = chain => chain.methods.some(method => method.part !== null);
 
 /**
  * What the passes of a run's plans that compute read, as a price says it:
@@ -1085,7 +1152,7 @@ export function priceOfPlans(plans) {
     roomBytes: engine?.roomBytes ?? 0,
     words: '',
   };
-  price.words = wordsOf(plans, price, passed.fewestReads);
+  price.words = wordsOf(plans, price, passed.fewestReads, { bytes: engine?.spilledBytes ?? 0, bounded: spillBounded(chain) });
   const { roomBytes: _room, ...said } = price;
   return Object.freeze(said);
 }

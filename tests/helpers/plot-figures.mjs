@@ -1,6 +1,7 @@
 /**
  * The plain figures of the plot types a caller can add drawings to (the
- * histogram, the scatter plot, the bar plot): the traces and layout each
+ * histogram, the scatter plot, the bar plot, the box plot, the gene
+ * heatmap): the traces and layout each
  * draws of fixed pages with no drawing option, as JSON (a typed array as its
  * kind and values, a number that is not finite by name). What
  * `tests/fixtures/plot-figures.json` holds, written by
@@ -73,6 +74,15 @@ export const scatterPage = (n, extra = {}) => ({
   ...extra
 });
 
+/** A gene heatmap's page: a matrix of genes by groups, as the marker panel hands it. */
+export const heatmapPage = () => ({
+  matrix: {
+    values: Float32Array.from({ length: 12 }, (_, i) => Math.sin(i) * 2), genes: ['Ins1', 'Gcg', 'Sst', 'Ghrl'], groupNames: ['Alpha', 'Beta', 'Delta'],
+    nRows: 4, nCols: 3, transform: 'zscore',
+  },
+  clustering: null,
+});
+
 export const categoricalPage = (pageName, values) => ({
   pageId: pageName, pageName, values, cellCount: values.length, variableInfo: { name: 'cell_type', kind: 'category' }
 });
@@ -92,7 +102,7 @@ export function figureJson(figure) {
  * @param {URL} root
  */
 export async function plainFigures(root) {
-  const [histogram, scatterplot, barplot] = await Promise.all(['histogram', 'scatterplot', 'barplot'].map(name => plotTypeOf(root, name)));
+  const [histogram, scatterplot, barplot, boxplot, geneHeatmap] = await Promise.all(['histogram', 'scatterplot', 'barplot', 'boxplot', 'gene-heatmap'].map(name => plotTypeOf(root, name)));
   const histogramPages = [valuesPage('Cells', Float64Array.from({ length: 200 }, (_, i) => Math.sin(i) * 3 + 5))];
   const counted = [categoricalPage('A', ['T', 'B', 'T', 'NK']), categoricalPage('B', ['B', 'B', 'T'])];
   return {
@@ -101,5 +111,7 @@ export async function plainFigures(root) {
     scatter: figureJson(await scatterFigure(scatterplot, [scatterPage(40)], {})),
     scatterDense: figureJson(await scatterFigure(scatterplot, [scatterPage(1200)], {})),
     barplot: figureJson(figureOf(barplot, counted, {})),
+    boxplot: figureJson(figureOf(boxplot, histogramPages.concat(valuesPage('Other', Float64Array.from({ length: 50 }, (_, i) => Math.cos(i)))), {})),
+    geneHeatmap: figureJson(figureOf(geneHeatmap, heatmapPage(), {})),
   };
 }

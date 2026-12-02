@@ -156,7 +156,11 @@ function requireElementProbe(probe, label) {
 
 /**
  * Describe every `obsm` entry with its listing-time verdict, in the
- * file's key order.
+ * file's key order. A data frame whose every column holds numbers is
+ * usable, as the array of its columns (a fate table drawn as a layout); a
+ * frame with any other column is a table, and a sparse matrix is not
+ * drawn (its columns are fields of the cells all the same,
+ * `obsm-column-fields.js`).
  *
  * @param {ReadonlyArray<ElementProbe>} probes
  * @param {number} nObs
@@ -170,11 +174,11 @@ export function describeObsmProbes(probes, nObs) {
     let reason = null;
     if (probe.problem !== null) {
       reason = `cannot be read: ${probe.problem.replace(/\.\s*$/, '')}`;
-    } else if (storage === 'dataframe') {
+    } else if (storage === 'dataframe' && !probe.numeric) {
       reason = 'obsm table, not an array';
     } else if (storage === 'csr' || storage === 'csc') {
       reason = 'sparse obsm arrays cannot be plotted';
-    } else if (storage !== 'dense') {
+    } else if (storage !== 'dense' && storage !== 'dataframe') {
       reason = 'not an array';
     } else if (shape === null || (shape.length !== 1 && shape.length !== 2)) {
       reason = 'not a one- or two-dimensional array';
@@ -198,12 +202,14 @@ export function describeObsmProbes(probes, nObs) {
 
 /**
  * The column count of one described `obsm` entry: 1 for a plain vector, the
- * second extent of a matrix, and null for anything that is not a dense array.
+ * second extent of a matrix or of a data frame of numbers, and null for
+ * anything that is not read as a dense array.
  *
- * @param {{storage: string, shape: number[]|null}} item
+ * @param {{storage: string, shape: number[]|null, usable?: boolean}} item
  * @returns {number|null}
  */
 export function obsmWidth(item) {
+  if (item.storage === 'dataframe') return item.usable === true && item.shape !== null ? item.shape[1] : null;
   if (item.storage !== 'dense' || item.shape === null) return null;
   if (item.shape.length === 1) return 1;
   if (item.shape.length === 2) return item.shape[1];
@@ -211,18 +217,20 @@ export function obsmWidth(item) {
 }
 
 /**
- * The entries the embedding rules of `data-mapping.js` read.
+ * The entries the embedding rules of `data-mapping.js` read: what a file
+ * opens on and what is turned on by default. A data frame of numbers is
+ * drawn when a person chooses it, never by these rules: its columns are
+ * named quantities (fates, scores), not an embedding's axes, so a file
+ * opens on the same layout whatever tables it holds beside it (and on the
+ * one Python's and R's rules choose, `data-mapping-conformance.json`).
  *
  * @param {ReadonlyArray<{key: string, storage: string, shape: number[]|null, usable: boolean, reason: string|null}>} described
  * @returns {Array<{key: string, width: number|null, usable: boolean, reason: string|null}>}
  */
 export function obsmEntries(described) {
-  return described.map(item => ({
-    key: item.key,
-    width: obsmWidth(item),
-    usable: item.usable,
-    reason: item.reason,
-  }));
+  return described.map(item => (item.storage === 'dataframe' && item.usable
+    ? { key: item.key, width: obsmWidth(item), usable: false, reason: 'a data frame, drawn when chosen' }
+    : { key: item.key, width: obsmWidth(item), usable: item.usable, reason: item.reason }));
 }
 
 function describeObsp(probes, nObs) {

@@ -9,7 +9,8 @@
  * - a cancellation's kind (`utils/abort.js`): rebuilt as the same kind of
  *   cancellation, never as a failure;
  * - its code, details (an explained failure's mark among them,
- *   `data/data-source.js`), what it is about (`key`, `columns`, `feature`,
+ *   `data/data-source.js`), the facts a refusal by a code names
+ *   (`numerics/refusal.js`), what it is about (`key`, `columns`, `feature`,
  *   `offset`, `bytes`, `status`, `url`) and whether it was already shown
  *   (`utils/errors.js`);
  * - its cause chain and an AggregateError's errors.
@@ -23,7 +24,7 @@ import { cancellationKind, cancelled, isCancellation } from './abort.js';
 import { isReported, markReported } from './errors.js';
 
 /** The properties an error keeps across the wire (cloned; text when not clonable). */
-const KEPT = ['code', 'key', 'reason', 'bytes', 'details', 'columns', 'feature', 'offset', 'status', 'url'];
+const KEPT = ['code', 'key', 'reason', 'bytes', 'details', 'facts', 'columns', 'feature', 'offset', 'status', 'url'];
 
 const STANDARD = { RangeError, TypeError, SyntaxError, EvalError, ReferenceError, URIError };
 

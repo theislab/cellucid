@@ -65,22 +65,32 @@ const NOT_RECORDED = Object.freeze({
  */
 const ANNOTATION_NOTES = Object.freeze({
   'x-cells': 'Cells by their original position in the dataset (0-based).',
+  'x-cell': 'A cell by its original position in the dataset (0-based).',
   'x-values': 'Numbers in the order of the cells they are of.',
   'x-array': null,
   // Words for a person reading generated documentation: an agent is told them once, in its instructions.
   'x-doc': null,
+  // A parameter the tool leaves out (below).
+  'x-tool': null,
 });
 
-/** The input schema an agent sees: the action's schema with Cellucid's own annotation keywords said in words. */
+/**
+ * The input schema an agent sees: the action's schema with Cellucid's own
+ * annotation keywords said in words, and without the parameters marked
+ * `x-tool: false` (a computation's tuning): each is sent with every request
+ * of every turn, and a call that leaves one out takes its default. A schema
+ * that leaves parameters out does not say it takes no others: a call may
+ * name them.
+ */
 function toolSchemaOf(schema) {
   if (Array.isArray(schema)) return schema.map(toolSchemaOf);
   if (schema === null || typeof schema !== 'object') return schema;
   const out = {};
+  const offered = Object.entries(schema.properties ?? {}).filter(([, sub]) => sub?.['x-tool'] !== false);
+  const lean = offered.length < Object.keys(schema.properties ?? {}).length;
   for (const [key, value] of Object.entries(schema)) {
-    if (Object.hasOwn(ANNOTATION_NOTES, key)) continue;
-    out[key] = key === 'properties'
-      ? Object.fromEntries(Object.entries(value).map(([name, sub]) => [name, toolSchemaOf(sub)]))
-      : toolSchemaOf(value);
+    if (Object.hasOwn(ANNOTATION_NOTES, key) || (lean && key === 'additionalProperties')) continue;
+    out[key] = key === 'properties' ? Object.fromEntries(offered.map(([name, sub]) => [name, toolSchemaOf(sub)])) : toolSchemaOf(value);
   }
   for (const [keyword, note] of Object.entries(ANNOTATION_NOTES)) {
     if (note === null || schema[keyword] !== true) continue;

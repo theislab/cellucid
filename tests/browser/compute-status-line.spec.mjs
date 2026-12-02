@@ -7,9 +7,12 @@
  * made again, the step a stored latent space would spare), a chain
  * counted, the most cells, the most a pass fetches, and each form of the
  * time (under a second, seconds, minutes, hours; not known, which the line
- * leaves out); and the line of a run under way or waiting, for every
- * method. Each is set in a copy of a row's line at the sidebar's narrowest
- * width and measured: only an engine lays text out.
+ * leaves out); the line of a form that needs an option chosen first ("Needs
+ * a root"), for every option a method needs, of every method and of the
+ * example trajectory method (whichever method first has one); and the line
+ * of a run under way or waiting, for every method. Each is set in a copy of
+ * a row's line at the sidebar's narrowest width and measured: only an
+ * engine lays text out.
  */
 import { expect, test } from './helpers/test.mjs';
 import { openRows } from './helpers/compute-rows.mjs';
@@ -23,8 +26,10 @@ test('every line a price can say fits the status line at the narrowest sidebar',
   await whenRecorded(page);
   const { overflowing, widest } = await page.evaluate(async () => {
     const { SIDEBAR_MIN_WIDTH_PX } = await import('/assets/js/app/sidebar-metrics.js');
-    const { priceLine, queueLine } = await import('/assets/js/app/compute/ui/family-row.js');
+    const { neededOption, priceLine, queueLine } = await import('/assets/js/app/compute/ui/family-row.js');
     const { METHODS } = await import('/assets/js/app/compute/methods/index.js');
+    const { defineMethod } = await import('/assets/js/app/compute/methods/define-method.js');
+    const { EXAMPLE_TRAJECTORY_SPEC } = await import('/tests/helpers/compute-example-method.mjs');
     document.documentElement.style.setProperty('--sidebar-user-width', `${SIDEBAR_MIN_WIDTH_PX}px`);
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     // A copy of the row's line, beside it: the row's own line follows its price and is left alone.
@@ -59,6 +64,18 @@ test('every line a price can say fits the status line at the narrowest sidebar',
     prices.push({ ms: 1, limit: null, cells: 99_999_999, steps: [{ ...asked, reuse: true }], passedOver: [] });
 
     const lines = prices.map(price => priceLine(price));
+    // A form that needs something chosen first: each option a method needs, left unchosen, and a pseudotime where
+    // the data holds none.
+    for (const method of [...METHODS, defineMethod(EXAMPLE_TRAJECTORY_SPEC)]) {
+      const none = { pseudotimeChoices: () => ({ reads: null }) };
+      for (const entry of method.options.entries.filter(each => each.required === true)) {
+        lines.push(neededOption(method, { ...method.options.defaults(), [entry.key]: null }, none).line);
+      }
+      if (method.inputs.some(input => input.kind === 'pseudotime')) {
+        const chosen = Object.fromEntries(method.options.entries.filter(each => each.required === true).map(each => [each.key, { field: 'f', category: 'c', cell: null }]));
+        lines.push(neededOption(method, { ...method.options.defaults(), ...chosen }, none).line);
+      }
+    }
     // A run under way or waiting: each method's title, its place, its share and the time left, and what it is doing
     // before its share is known.
     for (const method of METHODS) {

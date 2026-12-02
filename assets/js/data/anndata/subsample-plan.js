@@ -70,7 +70,7 @@
  */
 
 import { isArrayNode, isGroup } from '../../formats/store.js';
-import { attributeValue, child, elementBytes, encodingType, valueKind } from './elements.js';
+import { attributeValue, child, elementBytes, encodingType, frameRows, textArrayOf, valueKind } from './elements.js';
 import { readRowSlabs, readStored } from './values.js';
 import { readNullableValues } from './dataframe.js';
 import { bestGuessOrder, compareCodePoints, defaultExpression, expressionRuleInputs, vectorFieldKeys } from '../data-mapping.js';
@@ -137,10 +137,8 @@ function storeCellCount(root) {
     const shape = attributeValue(X, 'shape');
     if (Array.isArray(shape)) return Number(shape[0]);
   }
-  const obs = child(root, 'obs');
-  const indexKey = attributeValue(obs, '_index');
-  const index = typeof indexKey === 'string' ? child(obs, indexKey) : null;
-  if (isArrayNode(index)) return index.shape[0];
+  const rows = frameRows(child(root, 'obs'));
+  if (rows !== null) return rows;
   throw new Error('The cell count of this dataset cannot be read from its metadata');
 }
 
@@ -1306,12 +1304,13 @@ async function readCodes(root, field, readOptions) {
   if (isGroup(column) && encodingType(column) === 'categorical') {
     const codesNode = column.get('codes');
     const categories = column.get('categories');
+    const nCategories = (textArrayOf(categories) ?? categories).shape[0];
     const codes = await readStored(codesNode, 0, codesNode.shape[0], `obs['${field}'] codes`, readOptions);
     // Signed or unsigned codes of up to 32 bits are kept as read; 64-bit ones narrowed.
-    if (ArrayBuffer.isView(codes) && !(codes instanceof BigInt64Array) && !(codes instanceof BigUint64Array)) return { codes, nCategories: categories.shape[0] };
+    if (ArrayBuffer.isView(codes) && !(codes instanceof BigInt64Array) && !(codes instanceof BigUint64Array)) return { codes, nCategories };
     const narrowed = allocateTypedArray(Int32Array, codes.length, `obs['${field}'] codes`);
     for (let i = 0; i < codes.length; i++) narrowed[i] = Number(codes[i]);
-    return { codes: narrowed, nCategories: categories.shape[0] };
+    return { codes: narrowed, nCategories };
   }
   let values = null;
   if (isArrayNode(column) && valueKind(column) === 'string') {

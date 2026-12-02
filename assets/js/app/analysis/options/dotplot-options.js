@@ -2,7 +2,8 @@
  * @fileoverview The options of the Dot plot analysis.
  *
  * Context (`ui/analysis-types/dotplot-ui.js`):
- *   categoricalFields  [{key, name, categoryCount}]
+ *   categoricalFields  [{key, name, categoryCount, obsm}] (obsm null for a
+ *                      column of `obs`)
  *   colorField         the categorical field the cells are colored by, or null
  *   pages              [{id, name}] the highlight pages
  *   groupsFor(entry, record)  the groups of the chosen field

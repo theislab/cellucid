@@ -89,7 +89,7 @@ import { stepOfReader, trackerAsSent } from './describe.js';
 import { HistoryValueUnreadable, createValuePool, hashShape, shapeArrays } from './value-pool.js';
 import { createDeleteRestore } from './delete-restore.js';
 import { createHistoryActions } from './actions.js';
-import { arraysOfOutcome, isReplayable, mapParams, mappingWithArrays, namesCells, stepParamsIn } from './replay.js';
+import { arraysOfOutcome, cellsLeftOutNote, isReplayable, mapParams, mappingWithArrays, namesCells, stepParamsIn, withoutCellsElsewhere } from './replay.js';
 import { quoteName } from '../actions/targets/names.js';
 import { viewLabelsInValue, viewNameInValue } from '../actions/targets/views.js';
 import { sameValue } from '../state/domains/same-value.js';
@@ -1640,7 +1640,10 @@ export function createHistory({
    * earlier step here made under another key names that key (`replay.js`
    * `mappingWithArrays`). A step that requires an action its source did not
    * (the file there stored what this one lacks) has it applied first, a step
-   * of its own that replays none (`dispatcher.js`, required actions).
+   * of its own that replays none (`dispatcher.js`, required actions). On
+   * another dataset a step naming one cell by its position (a root) is
+   * applied without it, and its entry's note says so
+   * (`replay.js` `withoutCellsElsewhere`).
    * Returns the report (`ReplayEntry[]`).
    */
   async function replaySteps(tracker, steps, { source, mapping = null, signal = null, onStep = null, made = new Map(), keptSteps = /** @type {(id: string) => boolean} */ (() => false), values = null, failures = null, foreign = null }) {
@@ -1651,8 +1654,8 @@ export function createHistory({
     // The steps' own dataset (a branch applied here, a verify: `source.own`), or the same file by its
     // identity: the same cells at the same original positions, which a step naming cells needs.
     const sameDataset = source !== null && (source.own === true || (source.dataset?.id != null && source.dataset.id === dataset.id));
-    const say = (step, outcome, step2 = null, reason = null, missing = null) => {
-      const entry = { source: step.id, label: step.label, outcome, step: step2, reason, missing };
+    const say = (step, outcome, step2 = null, reason = null, missing = null, note = null) => {
+      const entry = { source: step.id, label: step.label, outcome, step: step2, reason, missing, note };
       if (step2 !== null && outcome === 'applied') made.set(step.id, step2);
       report.push(entry);
       try { onStep?.(entry, report.length - 1, steps.length); } catch (error) { console.error('[history] replay listener failed', error); }
@@ -1714,15 +1717,18 @@ export function createHistory({
         say(step, 'unmatched', (await keepUnmatched(tracker, step, reason, replayOf)).id, reason);
         continue;
       }
-      const named = stepParamsIn(definition, prepared.params, made, id => keptSteps(id) && tracker.steps.has(id) && isOnPath(tracker, id, tracker.headId));
+      // One cell named by its position (a root, beside its category) is another cell here: the step applies without it.
+      const elsewhere = sameDataset ? { params: prepared.params, cleared: [] } : withoutCellsElsewhere(definition, prepared.params);
+      const note = elsewhere.cleared.length === 0 ? null : cellsLeftOutNote(elsewhere.cleared, source?.dataset?.name ?? null);
+      const named = stepParamsIn(definition, elsewhere.params, made, id => keptSteps(id) && tracker.steps.has(id) && isOnPath(tracker, id, tracker.headId));
       if (named.missing !== undefined) {
         const reason = `The step it names (step ${idNumber(named.missing)}) was not applied again here.`;
-        say(step, 'unmatched', (await keepUnmatched(tracker, step, reason, replayOf)).id, reason);
+        say(step, 'unmatched', (await keepUnmatched(tracker, step, reason, replayOf)).id, reason, null, note);
         continue;
       }
       const offIds = off();
       if (definition.touches.length > 0 && definition.touches.every(id => offIds.includes(id))) {
-        say(step, 'unchanged', null, `Not recorded (${definition.touches.map(domainName).join(', ').toLowerCase()} recording is off).`);
+        say(step, 'unchanged', null, `Not recorded (${definition.touches.map(domainName).join(', ').toLowerCase()} recording is off).`, null, note);
         continue;
       }
       try {
@@ -1731,14 +1737,14 @@ export function createHistory({
           origin: 'replay', internal: true, signal, replayOf, heavy: exclusiveHeavy,
         });
         names = mappingWithArrays(names, step.outcome, outcome);
-        say(step, result === null ? 'unchanged' : 'applied', result?.id ?? null);
+        say(step, result === null ? 'unchanged' : 'applied', result?.id ?? null, null, null, note);
       } catch (error) {
-        if (destroyed || signal?.aborted) { say(step, 'stopped'); continue; }
+        if (destroyed || signal?.aborted) { say(step, 'stopped', null, null, null, note); continue; }
         const reason = error?.message || String(error);
         const missing = error instanceof ActionRefused && error.missing !== null ? { ...error.missing } : null;
         // A refusal is the step's answer here; anything else (a field that could not be read) is what got in its way.
         if (!(error instanceof ActionRefused)) failures?.push({ step, error });
-        say(step, 'unmatched', (await keepUnmatched(tracker, step, reason, replayOf)).id, reason, missing);
+        say(step, 'unmatched', (await keepUnmatched(tracker, step, reason, replayOf)).id, reason, missing, note);
       }
     }
     return report;

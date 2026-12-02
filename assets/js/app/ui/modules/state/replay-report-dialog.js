@@ -238,7 +238,9 @@ export function createReplayReport({ dialog, reveal, read, again }) {
         }
         const what = doc.createElement('span');
         what.className = 'history-replay-reason';
-        what.textContent = entry.reason === null ? WORDS[entry.outcome] : `${WORDS[entry.outcome]}: ${entry.reason}`;
+        // Why it was not applied, else what it was applied with that it was not recorded with.
+        const why = entry.reason ?? entry.note;
+        what.textContent = why === null ? WORDS[entry.outcome] : `${WORDS[entry.outcome]}: ${why}`;
         item.append(mark, label, what);
         if (entry.outcome === 'unmatched' && entry.missing != null) item.append(insteadFor(entry.missing));
         return item;

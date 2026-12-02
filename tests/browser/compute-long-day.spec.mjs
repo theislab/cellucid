@@ -46,11 +46,16 @@
  * pass reads in place of the text (`data/anndata/transcode/matrix-market.js`
  * `hold`), is a kept transcode a later pass converts nothing again for.
  *
+ * A Palantir run whose shortest paths the room does not hold keeps them
+ * aside as scratch of the computed store while it runs: one stopped while it
+ * keeps them and one run whole leave no scratch in the browser's storage,
+ * nothing counted and nothing kept of the stopped one.
+ *
  * Only an engine keeps storage and its locks; the same day in a contract
  * test would hold the page's side alone.
  */
 
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -66,6 +71,7 @@ import { waitForHistory } from './helpers/state-history.mjs';
 import { PREPARE_CELLS, PREPARE_FIXTURE } from './helpers/compute-rows.mjs';
 import { readsKept, serveVersioned } from './helpers/versioned-host.mjs';
 import { openZarrFolder } from './helpers/dataset-drop.mjs';
+import { DATASETS, serveDatasets } from './helpers/datasets-host.mjs';
 
 // A file a person picks (300 cells, a latent space of 10 columns, three graphs): its results are kept for later visits.
 const FIXTURE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'data-mapping-full.h5ad');
@@ -584,4 +590,147 @@ test('a MatrixMarket folder\'s matrix share, which a pass reads in place of the 
   expect(await makeRoomFor(later, Number.MAX_SAFE_INTEGER)).toBeGreaterThanOrEqual(total(converted));
   expect(await keptOf(later, 'converted', name)).toEqual([]);
   expect((await storedOf(later, name)).filter(item => item.kind === 'converted')).toEqual([]);
+});
+
+/**
+ * Install in the page `__runScratch()`: the files of the computed store's
+ * run scratch (a spilled output stream's rows), by name.
+ */
+const installRunScratch = page => page.evaluate(() => {
+  window.__runScratch = async () => {
+    const names = [];
+    try {
+      for await (const [name] of (await (await navigator.storage.getDirectory()).getDirectoryHandle('cellucid-run-scratch')).entries()) names.push(name);
+    } catch (error) {
+      // No run ever kept scratch here.
+      if (error?.name !== 'NotFoundError') throw error;
+    }
+    return names.sort();
+  };
+});
+
+/**
+ * Dispatch `type` with `params` in the page and wait until its run keeps an
+ * array aside (a file of the run scratch); the run goes on, `endRun` ends it.
+ */
+async function startUntilScratch(page, type, params) {
+  await page.evaluate(([actionType, actionParams]) => {
+    const controller = new AbortController();
+    const run = window._cellucidActions.dispatch(actionType, actionParams, { signal: controller.signal })
+      .then(({ outcome }) => ({ ended: 'landed', arrays: outcome.arrays.map(array => `${array.slot}/${array.key}`), reached: outcome.reached }), error => ({ ended: error?.name ?? String(error) }));
+    window.__longDayRun = { controller, run };
+  }, [type, params]);
+  await expect.poll(() => page.evaluate(async () => (await window.__runScratch()).length), { message: 'the room keeps the paths aside while the run reads them', intervals: [20], timeout: 60_000 }).toBeGreaterThan(0);
+}
+
+/** How the run `startUntilScratch` started ended: stopped first, or left to land. */
+const endRun = (page, { stop }) => page.evaluate(async stopIt => {
+  const { cancelled } = await import('/assets/js/utils/abort.js');
+  const { controller, run } = window.__longDayRun;
+  if (stopIt) controller.abort(cancelled('user', 'Stopped.'));
+  return run;
+}, stop);
+
+/**
+ * `room` bytes left for the next run's chain (the rest of the allowance
+ * counted as held elsewhere), and `type` with `params` priced there: what it
+ * says, on how many workers, and why it may not finish.
+ */
+const pricedInRoom = (page, room, type, params) => page.evaluate(async ([roomBytes, actionType, actionParams]) => {
+  const { memoryReport, setWorkingSet } = await import('/assets/js/data/memory-budget.js');
+  setWorkingSet('elsewhere', 0);
+  const { allowanceBytes, workingSetBytes } = memoryReport();
+  setWorkingSet('elsewhere', Math.max(0, allowanceBytes - workingSetBytes - roomBytes));
+  const price = await window._cellucidCompute.priceRun(actionType, actionParams);
+  return { words: price.words, workers: price.workers, limit: price.limit };
+}, [room, type, params]);
+
+/**
+ * Run Palantir with `params` whole in the page's own room: the most its
+ * chain held (its part of the working set, `kernel-run.js` `COMPUTE_PART`),
+ * the waypoints it made and its cells.
+ */
+const runInRoom = (page, params) => page.evaluate(async actionParams => {
+  const { memoryReport, onMemoryChange } = await import('/assets/js/data/memory-budget.js');
+  const { COMPUTE_PART } = await import('/assets/js/app/worker-pool/kernel-run.js');
+  let most = 0;
+  const stop = onMemoryChange(() => {
+    most = Math.max(most, memoryReport().workingSet[COMPUTE_PART] ?? 0);
+  });
+  try {
+    const { outcome } = await window._cellucidActions.dispatch('compute.palantir', actionParams);
+    return { most, waypoints: outcome.waypoints, cells: outcome.cells };
+  } finally {
+    stop();
+  }
+}, params);
+
+/**
+ * Leave the page a room in which a Palantir run keeps its shortest paths
+ * aside, from what a run holds: the price plans its second part at the most
+ * waypoints a run can make and cannot know what the run will hold, which
+ * plans that part at the waypoints its first part made. The room is what a
+ * run in the page's own room held, its paths with it, less half the paths'
+ * rows (one float32 a waypoint and a cell); the price there says the run
+ * may keep them aside. Answers the price.
+ */
+async function leaveRoomThatSpills(page, params) {
+  const held = await runInRoom(page, { ...params, key_added: 'held' });
+  const room = held.most - Math.ceil((4 * held.waypoints * held.cells) / 2);
+  const priced = await pricedInRoom(page, room, 'compute.palantir', params);
+  expect(priced.words).toMatch(/\bmay keep up to [\d.]+ [KMG]?B aside in this browser's storage\b/);
+  return priced;
+}
+
+/** What of a computation the page counts, and the runs queued: the reader's maps of mounted results are no run's. */
+const computing = async page => {
+  const { parts, queue } = await counted(page);
+  return { parts: parts.filter(([part]) => !part.startsWith('computed maps')), queue };
+};
+
+test('a Palantir run whose shortest paths are kept aside: one stopped while it keeps them and one run whole leave no scratch in the browser\'s storage', async ({ page }) => {
+  test.skip(!existsSync(path.join(DATASETS, 'he.zarr')), `the datasets repository is not at ${DATASETS}`);
+  test.setTimeout(240_000);
+  const server = await serveDatasets();
+  try {
+    await openSessionSectionsOnLoad(page);
+    await page.goto(`/?sampleCatalog=${encodeURIComponent(`http://127.0.0.1:${server.address().port}/`)}&dataset=he&acceptance=compute-long-day`, { waitUntil: 'domcontentloaded' });
+    await dismissWelcome(page);
+    await expect.poll(() => page.evaluate(() => window._cellucidState?.pointCount ?? 0), { timeout: 120_000 }).toBe(71_650);
+    test.skip(!(await workersKeepFiles(page)), 'this window gives a worker no storage that lasts');
+    await waitForHistory(page);
+    await whenActionsDone(page);
+    await waitForPageAtRest(page);
+    await installRunScratch(page);
+    expect(await page.evaluate(() => window.__runScratch())).toEqual([]);
+
+    // Its own diffusion maps first, so each Palantir run below is Palantir's chain alone. The paths of this many cells
+    // are several blocks: those of a small dataset are one, which the arena holds whatever the room.
+    const params = { root: { field: 'cell_type', category: 'HSC_MPP', cell: null } };
+    expect((await act(page, 'compute.palantir-diffmap', {})).refused).toBeUndefined();
+    await leaveRoomThatSpills(page, params);
+    const results = (await names(page)).length;
+
+    // Stopped once the store keeps its paths aside: nothing lands, nothing is counted, no scratch is left.
+    await startUntilScratch(page, 'compute.palantir', params);
+    expect((await endRun(page, { stop: true })).ended).not.toBe('landed');
+    await whenActionsDone(page);
+    await expect.poll(() => page.evaluate(() => window.__runScratch())).toEqual([]);
+    await expect.poll(() => computing(page), { timeout: 60_000 }).toEqual({ parts: [], queue: 0 });
+    expect((await names(page)).length).toBe(results);
+
+    // Run whole in the same room: it keeps its paths aside while it runs, lands, and leaves no scratch.
+    await startUntilScratch(page, 'compute.palantir', params);
+    const whole = await endRun(page, { stop: false });
+    expect(whole.ended).toBe('landed');
+    expect(whole.reached).toBeGreaterThan(0);
+    expect(whole.arrays).toEqual(['obs/palantir_pseudotime', 'obs/palantir_entropy', 'obsm/palantir_fate_probabilities', 'uns/palantir_waypoints']);
+    await whenActionsDone(page);
+    await expect.poll(() => page.evaluate(() => window.__runScratch())).toEqual([]);
+    await expect.poll(() => computing(page), { timeout: 60_000 }).toEqual({ parts: [], queue: 0 });
+    expect((await names(page)).length).toBe(results + 1);
+  } finally {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  }
 });

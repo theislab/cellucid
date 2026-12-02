@@ -29,6 +29,13 @@
  *   browser does not hold it) says how to get them; and an element written
  *   only with a latent of its result (its structure's `with`: PCA's loadings
  *   and record with its `X_pca`) is not applied when that latent is not.
+ *   An element by the categories of the labeling its result read (its
+ *   structure's `follows`: a graph of groups, each group's size) is
+ *   written only where that column, as the apply leaves the object, holds
+ *   exactly those categories in order, a category the session renames (in
+ *   this apply or an earlier one) counting as itself (`followLabelings`): a grouping not applied, a
+ *   column the object lacks, or other categories (merged, another column
+ *   under the key) leave it out, with why.
  *   Everything after it is planned against the
  *   object with those elements written: a computed column renamed, relabeled
  *   or recolored in the session is, in the copy. `field-overlays`: renamed obs columns, then
@@ -126,10 +133,12 @@ import { elementKey } from '../../compute/computed-value.js';
 import { STRUCTURES } from '../../compute/structures.js';
 import { isLeftOutResult, readResultEnvelope } from '../../analysis/shared/analysis-result-session.js';
 import { RANK_GENES_GROUPS_KEY, markersComputedOn, rankGenesGroupsOf } from '../../analysis/shared/rank-genes-groups.js';
-import { ELEMENT_SLOTS, matrixRef, slotOnGeneAxis, varAxisOf } from '../../../data/anndata/element-slots.js';
+import { ELEMENT_SLOTS, matrixRef, presentedRef, slotOnGeneAxis, varAxisOf } from '../../../data/anndata/element-slots.js';
 import { MODALITY_KEY } from '../../../data/data-mapping.js';
 import { folderKey, requireElementKey } from '../../../data/anndata/write/names.js';
 import { requireUnsValue } from '../../../data/anndata/write/changes.js';
+import { requireFrameColumns } from '../../../data/kept/computed-format.js';
+import { pagaAligned } from '../../../data/anndata/paga-record.js';
 import { PLACES, placePath } from '../../../words/place-names.js';
 import { countNoun, formatCount, formatCountOf } from '../../../utils/format-units.js';
 import { requireExpressionTransform } from '../../../data/expression-transform.js';
@@ -195,6 +204,8 @@ const elementWords = ({ slot, key, modality = null }) => (modality === null ? `$
 const takenElementNote = element => `The object already has ${elementWords(element)} that Cellucid did not write; it is never replaced.`;
 const foldedElementNote = (element, held) => `The object has ${elementWords({ ...element, key: held })}, which differs only in letter case from ${elementWords(element)}; it is never replaced.`;
 const withElementNote = latent => `Written with ${elementWords(latent)}, which is not applied.`;
+const groupingNotAppliedNote = column => `Computed by the groups of ${elementWords(column)}, which is not applied.`;
+const groupingAbsentNote = column => `Computed by the groups of ${elementWords(column)}, which this object does not have.`;
 const ownedAnalysisNote = key => `An earlier apply wrote uns['${key}'] from another result; overwrite replaces it.`;
 const REPLACED_ANALYSIS_NOTE = 'Written by an earlier apply from another result; replaced.';
 const unwritableGroupNote = group => `The group "${group}" cannot be a column name in a file (a / \\ < > : " | ? *, a name a file system reserves, `
@@ -444,29 +455,22 @@ function heldKey(target, ref) {
 }
 
 /**
- * One row an element of every computed result the step mounts, in the
- * value's order, and what the object's record of computed results becomes.
+ * Each element of every computed result the step mounts, in the value's
+ * order, with its status and note decided on its own (`write`, `unchanged`,
+ * `replace`, `not-applied`), then by the `with` rule over its result's
+ * (`STRUCTURES[…].with`). The `follows` rule needs the labels plan, and is
+ * decided after it (`followLabelings`).
  *
  * @param {{results: ReadonlyArray<Object>}|null|undefined} value - The step's `computed` value
  * @param {CopyTarget} target
  * @param {boolean} overwrite
- * @returns {{rows: object[], written: object[], present: object[], left: object[], record: string|null}}
- *   `written`: the elements written or replaced; `present`: those and the ones the object holds already
- *   (`unchanged`); `left`: the elements not applied; `record`: the JSON text of
- *   `uns['cellucid']['computed']` once applied, or null when it stays as it is
+ * @returns {Array<{result: Object, decided: Array<{element: Object, ref: {slot: string, key: string, modality: string|null},
+ *   name: string, status: string, note: string|null}>}>}
  */
-function planComputed(value, target, overwrite) {
-  const earlier = computedApplied(target.cellucid);
+function decideComputed(value, target, overwrite) {
   const owner = new Map();
-  for (const entry of earlier) for (const name of entry.keys) owner.set(name, entry.id);
-  const rows = [];
-  const written = [];
-  const present = [];
-  const left = [];
-  /** id -> {method, recipe, keys} of what this apply writes. */
-  const wrote = new Map();
-  for (const result of value?.results ?? []) {
-    const scoped = result.recipe?.scope?.n ?? null;
+  for (const entry of computedApplied(target.cellucid)) for (const name of entry.keys) owner.set(name, entry.id);
+  return (value?.results ?? []).map(result => {
     // Each element's status on its own, then the `with` rule over the result's.
     const decided = result.elements.map(element => {
       const ref = { slot: element.slot, key: element.key, modality: element.modality ?? null };
@@ -495,6 +499,11 @@ function planComputed(value, target, overwrite) {
         status = 'not-applied';
         note = ownedElementNote(ref);
       }
+      if ((status === 'write' || status === 'replace') && STRUCTURES[element.structure]?.form === 'frame') {
+        // Its columns are checked where they are kept; a session file made elsewhere is checked again here, as its defect.
+        const about = element.about ?? {};
+        requireFrameColumns(about.columns, Array.isArray(about.shape) ? about.shape[1] : about.columns?.length ?? 0, `The session's ${elementWords(ref)}`);
+      }
       return { element, ref, name, status, note };
     });
     for (const entry of decided) {
@@ -506,6 +515,105 @@ function planComputed(value, target, overwrite) {
         entry.note = withElementNote(latent.ref);
       }
     }
+    return { result, decided };
+  });
+}
+
+/**
+ * The `follows` rule: an element by the categories of the labeling its
+ * result read (`STRUCTURES[…].follows === 'labeling'`: a graph of groups,
+ * each group's size) is written only where that column, as this apply
+ * leaves the object, holds exactly the categories the element records
+ * (`about.groups`, `about.categories`), in order, a category the session
+ * renames counting as itself: in this apply, or in an earlier one, whose
+ * label the column holds now. Otherwise it is not applied, with why: the
+ * grouping is a computed element this apply does not write, the object has
+ * no such column, or its categories are others (merged, added, dropped,
+ * reordered, another column under the key: `pagaAligned`, the one rule the
+ * overlay draws by). An element the object holds already (`unchanged`)
+ * stays as it is. A modality's own element is by its modality's column,
+ * which an apply never relabels: held to its categories as computed or
+ * stored.
+ *
+ * @param {ReturnType<typeof decideComputed>} results
+ * @param {{target: CopyTarget, labels: Awaited<ReturnType<typeof planLabels>>}} after - The object with the computed
+ *   columns written, and the labels plan over it
+ */
+async function followLabelings(results, { target, labels }) {
+  const decided = results.flatMap(each => each.decided);
+  /** A computed column of the step under `key`, of `modality`'s own or the dataset's. */
+  const computedGrouping = (key, modality) => decided.find(entry => entry.ref.slot === 'obs' && entry.ref.key === key && entry.ref.modality === modality);
+  const before = new Map([...labels.rename].map(([from, to]) => [to, from]));
+  for (const entry of decided) {
+    if (STRUCTURES[entry.element.structure]?.follows !== 'labeling' || (entry.status !== 'write' && entry.status !== 'replace')) continue;
+    const { groups, categories } = entry.element.about ?? {};
+    if (typeof groups !== 'string' || !Array.isArray(categories)) {
+      throw new TypeError(`The session's ${elementWords(entry.ref)} is by the categories of a labeling, and does not say which (its about's groups and categories).`);
+    }
+    const { modality } = entry.ref;
+    const column = { slot: 'obs', key: groups, modality };
+    const grouping = computedGrouping(groups, modality);
+    let note = null;
+    if (grouping !== undefined && grouping.status === 'not-applied') {
+      note = groupingNotAppliedNote(column);
+    } else if (modality !== null) {
+      // A modality's obs is never relabeled by an apply: its column, as this apply writes it or as stored, holds the
+      // categories recorded, in order, read as the page presents it (`obs['rna:cell_type']`).
+      const shown = presentedRef(column).key;
+      const written = grouping !== undefined && (grouping.status === 'write' || grouping.status === 'replace');
+      let held = null;
+      if (written) held = await target.computedColumn({ slot: 'obs', key: shown });
+      else if (target.keysOf({ slot: 'obs', modality }).includes(groups)) held = await target.column(shown);
+      const recorded = categories.map(String);
+      if (held === null) note = groupingAbsentNote(column);
+      else note = pagaAligned({ key: entry.ref.key, groups, n: recorded.length, recorded }, held.kind === 'categorical' ? held.categories.map(labelText) : null);
+    } else {
+      // The column under the key once the apply's renames are made: renamed to it, or kept under it.
+      const source = before.get(groups) ?? (labels.rename.has(groups) || !target.obsColumns.includes(groups) ? null : groups);
+      const stored = source === null ? null : await target.column(source);
+      if (stored === null) {
+        note = groupingAbsentNote(column);
+      } else if (stored.kind !== 'categorical') {
+        note = pagaAligned({ key: entry.ref.key, groups, n: categories.length }, null);
+      } else {
+        const recorded = categories.map(String);
+        // A category an earlier apply of the session renamed is the one it was renamed from.
+        const earlier = labels.restored.get(source) ?? new Map();
+        const held = stored.categories.map(labelText).map(label => earlier.get(label) ?? label);
+        const relabeled = labels.relabels.get(source) ?? null;
+        // A category renamed counts as itself; categories merged by the apply are fewer, and say so.
+        const merged = relabeled !== null && relabeled.categories.length !== held.length;
+        note = pagaAligned({ key: entry.ref.key, groups, n: recorded.length, recorded }, merged ? relabeled.categories.map(labelText) : held);
+      }
+    }
+    if (note !== null) {
+      entry.status = 'not-applied';
+      entry.note = note;
+    }
+  }
+}
+
+/**
+ * The rows of the decided elements, the elements written, held and left,
+ * and what the object's record of computed results becomes.
+ *
+ * @param {ReturnType<typeof decideComputed>} results
+ * @param {CopyTarget} target
+ * @returns {{rows: object[], written: object[], present: object[], left: object[], record: string|null}}
+ *   `written`: the elements written or replaced; `present`: those and the ones the object holds already
+ *   (`unchanged`); `left`: the elements not applied; `record`: the JSON text of
+ *   `uns['cellucid']['computed']` once applied, or null when it stays as it is
+ */
+function computedRows(results, target) {
+  const earlier = computedApplied(target.cellucid);
+  const rows = [];
+  const written = [];
+  const present = [];
+  const left = [];
+  /** id -> {method, recipe, keys} of what this apply writes. */
+  const wrote = new Map();
+  for (const { result, decided } of results) {
+    const scoped = result.recipe?.scope?.n ?? null;
     for (const { ref, name, status, note } of decided) {
       const onAxis = ELEMENT_SLOTS[ref.slot].axis !== null;
       rows.push({
@@ -783,6 +891,8 @@ function renamedText(column, renames) {
 /**
  * The renames and deletions of a `field-overlays` value as rows against the
  * dataset's obs; `earlier` lists the renames earlier applies recorded.
+ * `restored`: by the column the dataset holds, each label an earlier apply
+ * of the session gave a category, and the category it was.
  */
 async function planLabels(overlays, target, earlier) {
   const present = target.obsColumns;
@@ -797,6 +907,8 @@ async function planLabels(overlays, target, earlier) {
   const rows = [];
   const rename = new Map();
   const renamed = [];
+  // By the column the dataset holds, each label an earlier apply of the session gave a category, and that category.
+  const restored = new Map();
 
   // Columns: every applicable rename at once (two swapped names apply).
   const sources = new Set(overlays.renamedFields
@@ -870,6 +982,8 @@ async function planLabels(overlays, target, earlier) {
       rows.push(labelRow(kind, labelText(name), 'write', { column: after, from: [labelText(category)], cells: countOf(column, category) }));
     } else if (hasTo && earlierCategories.has(`${after}\u0000${labelText(category)}\u0000${labelText(name)}`)) {
       rows.push(labelRow(kind, labelText(name), 'unchanged', { column: after, from: [labelText(category)] }));
+      if (!restored.has(before)) restored.set(before, new Map());
+      restored.get(before).set(labelText(name), labelText(category));
     } else {
       rows.push(labelRow(kind, labelText(name), 'not-applied', { column: after, from: [labelText(category)], note: noCategoryNote(after, category) }));
     }
@@ -889,7 +1003,7 @@ async function planLabels(overlays, target, earlier) {
     }
   }
   for (const entry of overlays.deletedFields) rows.push(labelRow('field-deleted', entry.key, 'not-applied', { note: DELETION_NOTE }));
-  return { rows, rename, replaced, relabels, renamed };
+  return { rows, rename, replaced, relabels, renamed, restored };
 }
 
 /**
@@ -1264,12 +1378,13 @@ export function historyApplied(record) {
  * @property {(id: string) => boolean} carried - Whether the values of the computed result `id` are at hand (the
  *   browser's computed store holds it; a session file carries it)
  * @property {(element: {slot: 'obs', key: string}) => Promise<Object|null>} computedColumn - A computed obs
- *   column over every cell by original position, as `column` answers a stored one: what the labels and colors of
- *   the step are planned against once it is written
+ *   column over every cell by original position, as `column` answers a stored one (a modality's by its presented
+ *   name): what the labels and colors of the step and a graph of groups are planned against once it is written
  * @property {string[]} obsColumns - Its obs columns, in order (a MuData's global obs)
  * @property {Set<string>} modalityColumns - Columns the viewer shows from a MuData's modalities (`<modality>:<key>`)
  * @property {(name: string) => Promise<Object|null>} column - One obs column over every cell by original position,
- *   as `element-writer.js` `column()` takes one (categories as the file stores them), or null
+ *   as `element-writer.js` `column()` takes one (categories as the file stores them), or null; a modality's column by
+ *   the name the page presents it under (`rna:cell_type`)
  * @property {string[]} unsKeys - Its root `uns` keys
  * @property {(name: string) => Promise<string[]|null>} colors - An obs column's colors, `uns['<name>_colors']`,
  *   when they are text (Scanpy's form), or null
@@ -1352,13 +1467,10 @@ export async function planAnnDataCopy({ choice, valueOf, target: stored, session
   const earlierRenames = applied.flatMap(record => record.renamed);
 
   // The computed elements first: everything after is planned against the object with them written.
-  const computed = planComputed(valueOf('computed'), stored, overwrite);
-  const analyses = await planAnalyses(valueOf('analysis'), stored, {
-    overwrite,
-    matrix: valueOf('mapping')?.expression ?? 'X',
-    taken: computed.written.filter(ref => ref.slot === 'uns' && ref.modality === null).map(ref => ref.key),
-  });
-  const computedObs = new Set(computed.written.filter(ref => ref.slot === 'obs' && ref.modality === null).map(ref => ref.key));
+  const decided = decideComputed(valueOf('computed'), stored, overwrite);
+  const computedObs = new Set(decided.flatMap(each => each.decided)
+    .filter(entry => entry.ref.slot === 'obs' && entry.ref.modality === null && (entry.status === 'write' || entry.status === 'replace'))
+    .map(entry => entry.ref.key));
   const target = computedObs.size === 0 ? stored : {
     ...stored,
     obsColumns: [...stored.obsColumns.filter(name => !computedObs.has(name)), ...computedObs],
@@ -1367,6 +1479,14 @@ export async function planAnnDataCopy({ choice, valueOf, target: stored, session
 
   const overlays = valueOf('field-overlays');
   const labels = await planLabels(overlays, target, earlierRenames);
+  // An element by a labeling's categories is held to the column as the labels plan leaves it.
+  await followLabelings(decided, { target, labels });
+  const computed = computedRows(decided, stored);
+  const analyses = await planAnalyses(valueOf('analysis'), stored, {
+    overwrite,
+    matrix: valueOf('mapping')?.expression ?? 'X',
+    taken: computed.written.filter(ref => ref.slot === 'uns' && ref.modality === null).map(ref => ref.key),
+  });
   const presentAfter = new Set([...target.obsColumns.filter(name => !labels.rename.has(name)), ...labels.rename.values()]);
   const oldNameOf = new Map([...labels.rename].map(([from, to]) => [to, from]));
 

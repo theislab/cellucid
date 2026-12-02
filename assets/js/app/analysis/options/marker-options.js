@@ -3,7 +3,8 @@
  * options Differential expression shares with it.
  *
  * Context (`GenesPanelUI._getOptionsContext`):
- *   categoricalFields  [{key}] with two or more categories, in field order
+ *   categoricalFields  [{key, obsm}] with two or more categories, in field
+ *                      order (obsm null for a column of `obs`)
  *   groupsFor(entry, record)  the categories of `record.groupBy` in scope:
  *                      [{id, name, count, color}], largest first
  *   groupsKnown(record)  false while those categories are still being read:

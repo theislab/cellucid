@@ -10,12 +10,16 @@
  * each twin is made from that: the stored one places them on the file's
  * rows, with what a cell outside the scope holds (the missing category,
  * NaN, a masked value, no edge); the computed one puts the scope's cells in
- * ascending original position, as a kernel hands them over.
+ * ascending original position, as a kernel hands them over. Of every form a
+ * slot takes: a data frame of the cells and one of the genes (the stored
+ * one indexed by the names of their rows), one cell (stored as its row,
+ * as scanpy's `iroot`) and cells (stored as their names, as Palantir's
+ * waypoints); the computed ones as original positions.
  */
 
 import { priorityPositions } from '../../assets/js/data/anndata/priority-layout.js';
 import { SUBSAMPLE_SPEC_VERSION } from '../../assets/js/data/subsample.js';
-import { annData, array, categorical, dataFrame, dense, group, mapping, nullable, sparse, stringFrame, strings, zarrEntries } from './anndata-store.mjs';
+import { annData, array, categorical, dataFrame, dense, group, mapping, nullable, sparse, strings, zarrEntries } from './anndata-store.mjs';
 
 /** The genes of every twin, and of a MuData twin's second modality. */
 export const GENES = Object.freeze(['G0', 'G1', 'G2', 'G3', 'G4', 'G5']);
@@ -41,7 +45,13 @@ export const ELEMENT_VALUES = Object.freeze({
   pca: (p, column) => Math.fround(Math.cos(p + column * 0.7)),
   variable: gene => (gene % 2 === 0 ? 1 : 0),
   loading: (gene, column) => Math.fround(gene - column * 0.5),
+  fates: (p, column) => Math.fround(((p * (column + 3)) % 17) / 17),
+  trends: (gene, column) => (gene === 1 ? NaN : Math.fround(gene * 0.25 + column)),
 });
+
+/** The columns of the data frame of the cells (named as fates are: one with a space) and of the genes (a grid). */
+export const FATE_COLUMNS = Object.freeze(['Alpha', 'Beta cells', 'Delta']);
+export const TREND_COLUMNS = Object.freeze(['0.0', '0.5']);
 
 /** The neighbors of the cell at scope row `row` among `n` scope rows: a ring, symmetric, with one long edge a row. */
 function ringLines(n) {
@@ -85,13 +95,15 @@ export const RAW_GENES = Object.freeze([...GENES, 'G6', 'G7']);
  * The description of a pair of twins.
  *
  * @param {{n?: number, order?: 'original'|'priority', scope?: Uint32Array|null, modalities?: boolean,
- *   own?: 'rna'|'prot'|null, raw?: boolean}} [options] -
+ *   own?: 'rna'|'prot'|null, raw?: boolean, nullableText?: boolean}} [options] -
  *   `n`: cells; `order`: the file's row order; `scope`: the cells the elements were computed on (ascending
  *   original positions; null: every cell); `modalities`: a MuData store of two modalities (`rna` measured every
  *   cell, `prot` every other one), whose gene-axis elements are `own`'s, else `rna`'s; `own`: the modality every
  *   element is the own of but the graph (its per-cell ones on its rows, presented on the cells as
  *   `<own>:<key>`), computed on the cells of the scope it measured; `raw`: the gene-axis elements are on raw's
- *   axis (`raw.var`, `raw.varm`), whose genes are more than `var`'s
+ *   axis (`raw.var`, `raw.varm`), whose genes are more than `var`'s; `nullableText`: text is stored in pandas' own
+ *   string type (`nullable-string-array`), as anndata writes every index with pandas 3: the index of every frame, and
+ *   the categories of the file's own column (what a computed element is written as, the stored twin holds so)
  * @returns {{n: number, originals: Uint32Array, scope: Uint32Array|null, stored: Object, base: Object,
  *   elements: Array<Object>, refs: Array<{slot: string, key: string, modality: string|null}>,
  *   presented: Array<{slot: string, key: string, modality: string|null}>, at: (key: string) => string,
@@ -101,7 +113,7 @@ export const RAW_GENES = Object.freeze([...GENES, 'G6', 'G7']);
  *   `scope`: the cells computed on (null: every cell); `presented`: each element as the root presents it;
  *   `at(key)`: the name the cells are shown an element under
  */
-export function describeTwins({ n = 240, order = 'original', scope: asked = null, modalities = false, own = null, raw = false } = {}) {
+export function describeTwins({ n = 240, order = 'original', scope: asked = null, modalities = false, own = null, raw = false, nullableText = false } = {}) {
   if (own !== null && !modalities) throw new TypeError('An element is a modality\'s own in a MuData twin.');
   const originals = order === 'priority' ? priorityPositions(PRIORITY_SEED, n) : Uint32Array.from({ length: n }, (_, i) => i);
   const fileRowOf = new Int32Array(n);
@@ -140,10 +152,18 @@ export function describeTwins({ n = 240, order = 'original', scope: asked = null
   const scopeGraph = csrOf(cells.length, lines, i => i);
   const genes = own === 'prot' ? PROTEINS : raw ? RAW_GENES : GENES;
   const names = Array.from({ length: n }, (_, row) => `cell-${originals[row]}`);
+  // One cell of the scope and some others in an order of their own (a root, its waypoints): their rows are not their
+  // original positions in a priority-ordered file, nor on a modality's rows.
+  const root = cells[Math.floor((cells.length * 2) / 3)];
+  const waypoints = Uint32Array.from([cells[cells.length - 1], cells[0], cells[Math.floor(cells.length / 2)], root]);
+  const rowOfCell = position => rowOriginals.indexOf(position);
+
+  const text = values => (nullableText ? nullable('nullable-string-array', values, new Uint8Array(values.length)) : strings(values));
+  const textFrame = (frameNames, columns = {}) => dataFrame({ _index: text(frameNames), ...columns }, { columnOrder: Object.keys(columns) });
 
   // What every twin holds of its own: one stored column of each kind, an embedding, a graph.
   const ownObs = () => ({
-    batch: categorical(Int8Array.from({ length: n }, (_, row) => originals[row] % 3), ['a', 'b', 'c']),
+    batch: categorical(Int8Array.from({ length: n }, (_, row) => originals[row] % 3), text(['a', 'b', 'c'])),
     depth: array(Float32Array.from({ length: n }, (_, row) => originals[row] / 10), { dtype: '<f4' }),
     ...(order === 'priority' ? { cellucid_original_position: array(originals, { dtype: '<u4' }) } : {}),
   });
@@ -172,15 +192,23 @@ export function describeTwins({ n = 240, order = 'original', scope: asked = null
       ? array(Array.from(byRow(Uint8Array, ELEMENT_VALUES.is_root, 0), Boolean), { dtype: '|b1' })
       : nullable('nullable-boolean', Array.from(byRow(Uint8Array, ELEMENT_VALUES.is_root, 0), Boolean), outsideMask),
   };
+  // A data frame's columns, each of its rows: column `j` of rows of `width` values.
+  const frameColumns = (values, width, columns) => Object.fromEntries(columns.map((name, j) => [name, array(Float32Array.from({ length: values.length / width }, (_, row) => values[row * width + j]), { dtype: '<f4' })]));
+  const rowNames = Array.from(rowOriginals, position => `cell-${position}`);
   const storedObsm = {
     X_umap: dense(byRow(Float32Array, ELEMENT_VALUES.umap, NaN, 2), [nRows, 2]),
     X_zpca: dense(byRow(Float32Array, ELEMENT_VALUES.pca, NaN, 4), [nRows, 4]),
+    zfates: dataFrame({ _index: text(rowNames), ...frameColumns(byRow(Float32Array, ELEMENT_VALUES.fates, NaN, 3), 3, FATE_COLUMNS) }, { columnOrder: [...FATE_COLUMNS] }),
   };
   const storedObsp = {
     neighbors_graph: sparse({ ...storedGraph, shape: [n, n] }),
   };
   const storedVar = { z_variable: array(Array.from(genes, (_, gene) => Boolean(ELEMENT_VALUES.variable(gene))), { dtype: '|b1' }) };
-  const storedVarm = { zPCs: dense(Float32Array.from({ length: genes.length * 2 }, (_, i) => ELEMENT_VALUES.loading(i >> 1, i & 1)), [genes.length, 2]) };
+  const trends = Float32Array.from({ length: genes.length * 2 }, (_, i) => ELEMENT_VALUES.trends(i >> 1, i & 1));
+  const storedVarm = {
+    zPCs: dense(Float32Array.from({ length: genes.length * 2 }, (_, i) => ELEMENT_VALUES.loading(i >> 1, i & 1)), [genes.length, 2]),
+    zTrends: dataFrame({ _index: text([...genes]), ...frameColumns(trends, 2, TREND_COLUMNS) }, { columnOrder: [...TREND_COLUMNS] }),
+  };
   const unsValue = { params: { n_neighbors: 15, method: 'ring' }, connectivities_key: 'neighbors_graph' };
   const storedUns = {
     zneighbors: mapping({
@@ -190,6 +218,9 @@ export function describeTwins({ n = 240, order = 'original', scope: asked = null
         n_neighbors: array([15n], { dtype: '<i8', shape: [], attrs: { 'encoding-type': 'numeric-scalar', 'encoding-version': '0.2.0' } }),
       }),
     }),
+    // The cell as its row (the file's, or its modality's), and the cells as the names of theirs.
+    zroot: array([BigInt(rowOfCell(root))], { dtype: '<i8', shape: [], attrs: { 'encoding-type': 'numeric-scalar', 'encoding-version': '0.2.0' } }),
+    zwaypoints: strings(Array.from(waypoints, position => rowNames[rowOfCell(position)])),
   };
 
   // The same elements as a computation hands them over, on the scope's rows.
@@ -206,6 +237,10 @@ export function describeTwins({ n = 240, order = 'original', scope: asked = null
     { slot: varSlot, key: 'z_variable', modality: features, role: 'final', column: { kind: 'booleans', values: Uint8Array.from(genes, (_, gene) => ELEMENT_VALUES.variable(gene)) } },
     { slot: varmSlot, key: 'zPCs', modality: features, role: 'intermediate', array: { values: Float32Array.from({ length: genes.length * 2 }, (_, i) => ELEMENT_VALUES.loading(i >> 1, i & 1)), shape: [genes.length, 2] } },
     { slot: 'uns', key: 'zneighbors', modality: own, role: 'intermediate', value: unsValue },
+    { slot: 'obsm', key: 'zfates', modality: own, role: 'final', frame: { values: byScope(Float32Array, ELEMENT_VALUES.fates, 3), shape: [cells.length, 3], columns: [...FATE_COLUMNS] } },
+    { slot: varmSlot, key: 'zTrends', modality: features, role: 'final', frame: { values: trends, shape: [genes.length, 2], columns: [...TREND_COLUMNS] } },
+    { slot: 'uns', key: 'zroot', modality: own, role: 'final', cell: root },
+    { slot: 'uns', key: 'zwaypoints', modality: own, role: 'final', cells: waypoints },
   ];
   const refs = elements.map(element => ({ slot: element.slot, key: element.key, modality: element.modality ?? null }));
   const onCells = ref => ref.slot === 'obs' || ref.slot === 'obsm';
@@ -217,16 +252,16 @@ export function describeTwins({ n = 240, order = 'original', scope: asked = null
     const globalCells = own === null && withElements;
     const ownCells = own !== null && withElements;
     const obs = { ...ownObs(), ...(globalCells ? storedColumns : {}) };
-    const obsFrame = dataFrame({ _index: strings(names), ...obs }, { columnOrder: Object.keys(obs) });
+    const obsFrame = dataFrame({ _index: text(names), ...obs }, { columnOrder: Object.keys(obs) });
     const obsm = mapping({ ...ownObsm(), ...(globalCells ? storedObsm : {}) });
     const obsp = mapping(withElements ? storedObsp : {});
     const uns = mapping({ ...priority, ...(globalCells ? storedUns : {}) });
     const varm = mapping(withElements && !raw ? storedVarm : {});
     if (!modalities) {
       const rawGroup = !raw ? {} : {
-        raw: group({ X: expression(n, RAW_GENES.length, i => i + 1), var: stringFrame([...RAW_GENES], withElements ? storedVar : {}), varm: mapping(withElements ? storedVarm : {}) }),
+        raw: group({ X: expression(n, RAW_GENES.length, i => i + 1), var: textFrame([...RAW_GENES], withElements ? storedVar : {}), varm: mapping(withElements ? storedVarm : {}) }),
       };
-      return annData({ X: expression(n, GENES.length, i => i), obs: obsFrame, var: stringFrame([...GENES], withElements && !raw ? storedVar : {}), obsm, obsp, uns, varm, ...rawGroup });
+      return annData({ X: expression(n, GENES.length, i => i), obs: obsFrame, var: textFrame([...GENES], withElements && !raw ? storedVar : {}), obsm, obsp, uns, varm, ...rawGroup });
     }
     // A MuData store: the RNA measured on every cell, the proteins on every other one.
     const obsmap = row => (row % 2 === 0 ? row / 2 + 1 : 0);
@@ -234,7 +269,7 @@ export function describeTwins({ n = 240, order = 'original', scope: asked = null
       const rows = modalityRows[name];
       const mine = ownCells && own === name;
       const columns = mine ? storedColumns : {};
-      const frame = dataFrame({ _index: strings(Array.from(rows, row => names[row])), ...columns }, { columnOrder: Object.keys(columns) });
+      const frame = dataFrame({ _index: text(Array.from(rows, row => names[row])), ...columns }, { columnOrder: Object.keys(columns) });
       const featureNames = name === 'prot' ? PROTEINS : GENES;
       const holds = withElements && features === name;
       return annData({
@@ -242,7 +277,7 @@ export function describeTwins({ n = 240, order = 'original', scope: asked = null
           ? dense(Float32Array.from({ length: rows.length * PROTEINS.length }, (_, i) => i % 4), [rows.length, PROTEINS.length])
           : expression(n, GENES.length, i => i),
         obs: frame,
-        var: stringFrame([...featureNames], holds ? storedVar : {}),
+        var: textFrame([...featureNames], holds ? storedVar : {}),
         ...(holds || name === 'rna' ? { varm: mapping(holds ? storedVarm : {}) } : {}),
         ...(mine ? { obsm: mapping(storedObsm), uns: mapping(storedUns) } : {}),
       });

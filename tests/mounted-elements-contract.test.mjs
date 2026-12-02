@@ -34,6 +34,7 @@ import path from 'node:path';
 import test from 'node:test';
 
 import { createMappingLayoutProvider } from '../assets/js/app/state/managers/mapping-manager.js';
+import { holdSender } from '../assets/js/numerics/engine/handoff.js';
 import { AnnDataReaderClient } from '../assets/js/data/anndata-reader-client.js';
 import { createAnnDataReaderHandler } from '../assets/js/data/anndata-reader-worker.js';
 import { BaseAnnDataAdapter } from '../assets/js/data/base-anndata-adapter.js';
@@ -51,6 +52,8 @@ import { sha256Hex } from '../assets/js/utils/sha256.js';
 import { compareCopy, copyToMemory, openCopy } from './helpers/anndata-copy.mjs';
 import { AnnDataReader } from '../assets/js/data/anndata/reader.js';
 import { MUDATA_ZARR_FORMAT, muDataView } from '../assets/js/data/anndata/views/mudata.js';
+import { ZARR_FORMAT } from '../assets/js/data/anndata/elements.js';
+import { isGroup } from '../assets/js/formats/store.js';
 import { openReader, openStore } from './helpers/anndata-store.mjs';
 import { CLUSTERS, GENES, describeTwins, pickedFolder } from './helpers/mounted-twins.mjs';
 import { opfsOnDisk } from './helpers/opfs-on-disk.mjs';
@@ -95,7 +98,7 @@ async function compute(call, twins, { method = 'twin', keep = () => true } = {})
     for (const element of twins.elements.filter(keep)) elements.push(await call('computedPut', claim.write, structuredClone(element)));
     await call('computedFinish', claim.write, { recipe, method });
   }
-  return { id, scope: scopeOf(twins), elements: elements.map(({ slot, key, modality, about }) => ({ slot, key, modality, about })) };
+  return { id, scope: scopeOf(twins), elements: elements.map(({ slot, key, modality, form, about }) => ({ slot, key, modality, form, about })) };
 }
 
 /** The two twins opened in workers of their own, the computed one with its elements mounted. */
@@ -145,6 +148,9 @@ const REQUESTS = {
   computedFinish: 'writes the computed store',
   computedAbort: 'writes the computed store',
   computedRead: 'reads the computed store by result, not by element of the dataset',
+  computedSpill: 'writes a run\'s scratch to the computed store, which is no element of the dataset',
+  computedStreamSpill: 'reads a run\'s scratch back from the computed store, which is no element of the dataset',
+  computedDropSpill: 'lets a run\'s scratch go, which is no element of the dataset',
   computedRecord: 'asks the computed store whether a result is kept, and reads no element',
   computedRefer: 'records who refers to results',
   mount: 'is the mount',
@@ -173,11 +179,15 @@ const REQUESTS = {
   getMatrixColumn: { calls: () => [['X', 1], ['X', 4]] },
   readVarNames: { calls: ({ axis }) => [[axis, null]] },
   readObsNames: { calls: ({ n }) => [[null], [[0, Math.min(n, 12)]]] },
+  // The twins name their cells `cell-<original position>`.
+  findObsNames: { calls: () => [[['cell-0', 'cell-7', 'no such cell']]] },
   probeMapping: { calls: () => [[{ counts: false }], [{ counts: true }]] },
   getDatasetMetadata: { calls: () => [[]] },
-  getObsFieldKind: { calls: ({ at }) => OBS.map(key => [at(key)]) },
-  getObsFieldInfo: { calls: ({ at }) => OBS.map(key => [at(key)]) },
-  getObsField: { calls: ({ n, at }) => OBS.flatMap(key => [[at(key)], [at(key), [Math.floor(n / 5), Math.floor(n / 2)]]]) },
+  getObsFieldKind: { calls: ({ at }) => obsFields(at).map(key => [key]) },
+  getObsFieldInfo: { calls: ({ at }) => obsFields(at).map(key => [key]) },
+  getObsField: { calls: ({ n, at }) => obsFields(at).flatMap(key => [[key], [key, [Math.floor(n / 5), Math.floor(n / 2)]]]) },
+  // Which obsm columns are fields, with the person's own fields told to the reader.
+  setOwnFieldKeys: { calls: ({ at }) => [[[]], [[`${at('X_zpca')}[1]`, 'mine']], [[]]] },
   subsampleRepresentation: { calls: ({ at }) => [[at('leiden')], ['batch']] },
   readEmbedding: { calls: ({ n, at }) => [[at('X_umap'), [0, 1], true], [at('X_umap'), [1, 0], false], [at('X_zpca'), [0, 2, 3], true], [at('X_umap'), [0, 1], true, [3, Math.floor(n / 3)]]] },
   readVectorField: { calls: ({ at }) => [[at('X_zpca'), [0, 1], { key: at('X_umap'), columns: [0, 1] }, true]] },
@@ -220,7 +230,14 @@ const REQUESTS = {
       return filled;
     },
   },
-  readUns: { calls: ({ own }) => [['zneighbors'], [['zneighbors', 'params']], ['absent']].map(args => (own === null ? args : [...args, { modality: own }])) },
+  readUns: { calls: ({ own }) => [['zneighbors'], [['zneighbors', 'params']], ['absent'], ['zroot'], ['zwaypoints']].map(args => (own === null ? args : [...args, { modality: own }])) },
+  // A record of uns that is no graph of groups is read as one, with why it is none; paga-record-contract holds a graph's twins.
+  // A computed one names the cells it was computed on (its scope), which a stored one does not know: all else is alike.
+  readPaga: {
+    calls: ({ own }) => [['zneighbors'], ['absent']].map(args => (own === null ? args : [...args, { modality: own }])),
+    as: read => (read === null ? null : { ...read, cells: undefined }),
+  },
+  listAbstractions: { calls: () => [[]] },
   // A computed column of the cells at a scope's cells, as its codes or its numbers; a computed gene column's flags,
   // how many genes it marks, and the gene families of the genes it is beside.
   fillObsValues: {
@@ -260,8 +277,16 @@ const REQUESTS = {
   streamFree: 'frees the slots of a stream, which reads no element',
   streamLanded: 'says which blocks of a stream reached the gang, which reads no element',
   storedKeys: 'answers the keys the file stores, which a mounted element is never among (compute-reads-contract holds them to anndata\'s)',
+  storedElementFits: 'answers what an element the file stores is, which a mounted element is never among (paga-record-contract holds it)',
+  storedRoot: 'answers the root the file stores, which a mounted element is never (paga-record-contract holds it)',
 };
 const OBS = ['leiden', 'pseudotime', 'n_neighbors', 'is_root', 'batch', 'depth'];
+/** Columns of obsm read as fields of the cells (`reader/obsm-fields.js`): an array's, and a frame's by name. */
+const OBSM_COLUMNS = [['X_zpca', 2], ['X_umap', 0], ['zfates', 'Beta cells'], ['X_draw', 1]];
+/** The keys of the obsm column fields a listing offers, in code-point order (the file lists its own obsm by name, a mount its own after). */
+const fieldKeys = listing => listing.fields.map(field => field.key).sort();
+/** The obs fields the requests read, by the names the cells are shown them under. */
+const obsFields = at => [...OBS.map(at), ...OBSM_COLUMNS.map(([key, column]) => `${at(key)}[${column}]`)];
 
 /**
  * Hold every request of the worker to the twins: the same answer, or the
@@ -322,6 +347,8 @@ const FIXTURES = {
   'a MuData store whose elements are the own of a modality that measured every other cell': { n: N, modalities: true, own: 'prot' },
   'a MuData store whose elements are the own of a modality that measured every other cell, and a scope that leaves cells out': { n: N, modalities: true, own: 'prot', scope: twoThirds(N) },
   'a file whose gene-axis elements are on raw\'s genes': { n: N, raw: true },
+  'a file in priority order whose text is pandas\' own strings': { n: N, order: 'priority', scope: twoThirds(N), nullableText: true },
+  'a MuData store whose text is pandas\' own strings': { n: N, modalities: true, own: 'prot', scope: twoThirds(N), nullableText: true },
 };
 
 for (const [fixture, described] of Object.entries(FIXTURES)) {
@@ -331,6 +358,7 @@ for (const [fixture, described] of Object.entries(FIXTURES)) {
       const twins = describeTwins(described);
       const opened = await openTwins(t, twins, { cellSubset });
       assert.deepEqual(opened.snapshot.added, twins.presented);
+      assert.deepEqual(fieldKeys(opened.snapshot.obsmFields), fieldKeys(await opened.stored('setOwnFieldKeys', [])), 'the same columns of obsm are fields');
       assert.ok(opened.snapshot.results.every(result => result.made && result.reason === null));
       const n = (await opened.mounted('probeMapping', { counts: false })).nObs;
       await sameAnswers(t, opened, contextOf(twins, described, n));
@@ -341,6 +369,7 @@ for (const [fixture, described] of Object.entries(FIXTURES)) {
 for (const [fixture, described] of Object.entries({
   'a file in priority order': { n: N, order: 'priority', scope: twoThirds(N) },
   'a MuData store whose elements are the own of a modality that measured every other cell': { n: N, modalities: true, own: 'prot', scope: twoThirds(N) },
+  'a MuData store whose text is pandas\' own strings': { n: N, modalities: true, own: 'prot', scope: twoThirds(N), nullableText: true },
 })) {
   test(`an opening read again with other cells keeps the mount: the cells it adds are outside a scope they were not in (${fixture})`, async t => {
     storage(t);
@@ -352,6 +381,7 @@ for (const [fixture, described] of Object.entries({
       const carried = await opened.mounted('mounted');
       assert.deepEqual(carried.results.map(result => [result.id, result.made]), [[opened.request.id, true]], 'the result stays open under the new reading');
       assert.deepEqual(carried.obsKeys, (await opened.stored('getDatasetMetadata')).obs_fields.map(field => field.key));
+      assert.deepEqual(fieldKeys(carried.obsmFields), fieldKeys(await opened.stored('setOwnFieldKeys', [])));
       await sameAnswers(t, opened, contextOf(twins, described, carried.probes.nObs));
     }
   });
@@ -573,6 +603,10 @@ test('a result whose values are not here stands in from what is said of it, refu
   for (const [method, ...args] of [
     ['probeMapping', { counts: false }], ['getDatasetMetadata'], ['getObsFieldKind', 'leiden'], ['getObsFieldInfo', 'leiden'],
     ['getObsFieldKind', 'pseudotime'], ['getObsFieldKind', 'n_neighbors'], ['getObsFieldKind', 'is_root'], ['hasConnectivities', 'neighbors_graph'],
+    // A column of a data frame or of an array, offered as a field: its kind is said by what is said of its element.
+    ['getObsFieldKind', 'zfates[Beta cells]'], ['getObsFieldKind', 'X_zpca[1]'],
+    // A cell is said whole by its record: placed on the file's rows while its result is not here.
+    ['readUns', 'zroot'],
   ]) {
     assert.deepEqual(await mounted(method, ...args), await stored(method, ...args), method);
   }
@@ -583,7 +617,7 @@ test('a result whose values are not here stands in from what is said of it, refu
     ['obs', 'leiden', 'getObsField', 'leiden'], ['obs', 'pseudotime', 'getObsField', 'pseudotime'], ['obsm', 'X_umap', 'readEmbedding', 'X_umap', [0, 1], true],
     ['obsm', 'X_zpca', 'readObsmColumns', 'X_zpca', [0]], ['obsp', 'neighbors_graph', 'getConnectivityEdges', 'neighbors_graph'],
     ['obsp', 'neighbors_graph', 'getConnectivityRows', 'neighbors_graph', Uint32Array.of(2)], ['var', 'z_variable', 'readVarFlags', 'X', 'z_variable'],
-    ['var', 'z_variable', 'readVarColumn', 'X', 'z_variable'],
+    ['var', 'z_variable', 'readVarColumn', 'X', 'z_variable'], ['uns', 'zwaypoints', 'readUns', 'zwaypoints'],
   ]) {
     const error = await refusal(method, ...args);
     assert.equal(error.code, COMPUTED_NOT_MADE, `${method}: ${error.message}`);
@@ -627,6 +661,57 @@ test('a result whose values are not here stands in from what is said of it, refu
   assert.deepEqual(await mounted('getObsField', 'leiden'), await stored('getObsField', 'leiden'));
 });
 
+test('a cell and cells are kept as original positions and read as the rows and names of the object they are on; one it has no row for is refused by its position', async t => {
+  storage(t);
+  // A priority-ordered file and a scope: a cell's file row is not its original position, nor its scope row.
+  const twins = describeTwins({ n: N, order: 'priority', scope: twoThirds(N) });
+  const { stored, mounted } = await openTwins(t, twins, { cellSubset: OPENINGS['a subsample'] });
+  const root = twins.elements.find(element => element.key === 'zroot').cell;
+  const waypoints = Array.from(twins.elements.find(element => element.key === 'zwaypoints').cells);
+  const row = Number(await mounted('readUns', 'zroot'));
+  assert.notEqual(row, root, 'the fixture places the root on a row that is not its position');
+  assert.equal(twins.originals[row], root, 'the root\'s row on the file, however the open cells are ordered');
+  assert.deepEqual(await mounted('readUns', 'zwaypoints'), waypoints.map(position => `cell-${position}`), 'the names of the cells, in their kept order');
+  assert.deepEqual(await mounted('readUns', 'zwaypoints'), await stored('readUns', 'zwaypoints'));
+
+  // A modality's own cell is its row among the modality's rows; one the modality did not measure has none.
+  const mudata = describeTwins({ n: N, modalities: true });
+  const opened = worker(t);
+  await opened('open', { source: pickedFolder(mudata.base, 'computed.zarr') });
+  const recipe = { method: 'cells', params: {}, inputs: [], scope: { cells: null, n: N }, seed: 0, keys: {} };
+  const claim = await opened('computedClaim', await idOf(recipe));
+  const elements = [];
+  for (const element of [
+    { slot: 'uns', key: 'measured_root', modality: 'prot', role: 'final', cell: 6 },
+    { slot: 'uns', key: 'unmeasured_root', modality: 'prot', role: 'final', cell: 7 },
+    { slot: 'uns', key: 'some_unmeasured', modality: 'prot', role: 'final', cells: Uint32Array.of(4, 7, 9, 2) },
+    { slot: 'uns', key: 'past_the_cells', role: 'final', cell: N },
+  ]) elements.push(await opened('computedPut', claim.write, element));
+  await opened('computedFinish', claim.write, { recipe, method: 'cells' });
+  await opened('mount', [{ id: await idOf(recipe), scope: { digest: null }, elements: elements.map(({ slot, key, modality, form, about }) => ({ slot, key, modality, form, about })) }]);
+  // The proteins are measured on every other cell: the cell at position 6 is their row 3.
+  assert.equal(Number(await opened('readUns', 'measured_root', { modality: 'prot' })), 3);
+  const refused = (...args) => opened('readUns', ...args).then(() => assert.fail('answered'), error => error.message);
+  assert.match(await refused('unmeasured_root', { modality: 'prot' }), /uns\['unmeasured_root'\] names a cell modality 'prot' has no row for \(original position 7\)/);
+  assert.match(await refused('some_unmeasured', { modality: 'prot' }), /names 2 cells modality 'prot' has no row for \(the first at original position 7\)/);
+  assert.match(await refused('past_the_cells'), new RegExp(`names a cell the dataset has no row for \\(original position ${N}\\)`));
+
+  // A request that says another form than the result kept is refused before anything changes.
+  const misnamed = elements.map(({ slot, key, modality, form, about }) => ({ slot, key, modality, form: key === 'measured_root' ? 'value' : form, about }));
+  await assert.rejects(opened('mount', [{ id: await idOf(recipe), scope: { digest: null }, elements: misnamed }]), /is kept as a cell by the computed result [0-9a-f]{12}, and is mounted as a value/);
+  assert.equal(Number(await opened('readUns', 'measured_root', { modality: 'prot' })), 3, 'the mount before it stands');
+});
+
+/** Where a data frame's index keeps its names: an array, or the values and mask of pandas' own strings. */
+const indexPaths = frame => (isGroup(frame.get('_index')) ? ['_index/values', '_index/mask'] : ['_index']);
+
+/** Twins whose text is pandas' own strings, of every frame a data frame of a result is indexed by. */
+const NULLABLE_TEXT = [
+  { n: N, order: 'priority', scope: twoThirds(N), nullableText: true },
+  { n: N, modalities: true, own: 'prot', scope: twoThirds(N), nullableText: true },
+  { n: N, raw: true, nullableText: true },
+];
+
 /** A twin's tree open in a reader of this thread: a MuData store through the MuData view, as the worker opens one. */
 async function openTwin(tree, name, mudata) {
   if (!mudata) return openReader(tree, { name });
@@ -637,6 +722,67 @@ async function openTwin(tree, name, mudata) {
   return { reader, root };
 }
 
+test('a data frame is presented on the open cells as its stored twin is: its rows placed, its index the open cells\' names, a modality\'s on the cells too', async t => {
+  const disk = storage(t);
+  for (const described of [
+    { n: N, order: 'priority', scope: twoThirds(N) },
+    { n: N, modalities: true, own: 'prot', scope: twoThirds(N) },
+    { n: N, raw: true },
+    ...NULLABLE_TEXT,
+  ]) {
+    for (const [opening, cellSubset] of Object.entries(OPENINGS)) {
+      const twins = describeTwins(described);
+      const open = async (tree, name) => {
+        const { root: store } = await openStore(tree, { name });
+        const root = described.modalities === true ? await muDataView(store, { name }) : store;
+        const reader = new AnnDataReader();
+        await reader.open(root, { format: described.modalities === true ? MUDATA_ZARR_FORMAT : ZARR_FORMAT, name, cellSubset });
+        t.after(() => reader.close());
+        return reader;
+      };
+      const stored = await open(twins.stored, 'stored.zarr');
+      const base = await open(twins.base, 'computed.zarr');
+      const store = createComputedStore({ identity: { kind: 'file', name: `frames-${JSON.stringify(described)}.zarr`, size: 1, lastModified: 1 }, opening, environment: disk.environment, betweenPieces: async () => {} });
+      t.after(() => store.close());
+      base.computed = store;
+      await base.mount([await compute(Object.assign((method, ...args) => store[{ computedClaim: 'claim', computedPut: 'put', computedFinish: 'finish' }[method]](...args), {}), twins)]);
+      // Of the cells (a modality's own on its rows, and on the cells), and of the genes (a modality's own in its group).
+      const frames = twins.own === null
+        ? [`obsm/${twins.at('zfates')}`, `${twins.raw ? 'raw/' : ''}varm/zTrends`]
+        : [`obsm/${twins.at('zfates')}`, `mod/${twins.own}/obsm/zfates`, `mod/${twins.own}/varm/zTrends`];
+      for (const at of frames) {
+        for (const root of ['_root', '_fullRoot']) {
+          await stored[root].load([{ path: at, depth: 2 }]);
+          await base[root].load([{ path: at, depth: 2 }]);
+          const [expected, actual] = [stored[root].get(at), base[root].get(at)];
+          assert.ok(isGroup(expected) && isGroup(actual) && actual.attrs['encoding-type'] === 'dataframe', `${opening}, ${root}: ${at} is a data frame`);
+          assert.deepEqual(actual.attrs['column-order'], expected.attrs['column-order'], `${opening}, ${root}: ${at}`);
+          for (const name of [...indexPaths(expected), ...expected.attrs['column-order']]) {
+            assert.deepEqual(Array.from(await actual.get(name).read()), Array.from(await expected.get(name).read()), `${opening}, ${root}: ${at}/${name}`);
+          }
+        }
+      }
+      // Its result not here: the frame stands in from its record, its columns listed and its index the cells', its
+      // values refused until it is made.
+      const request = await compute(Object.assign((method, ...args) => store[{ computedClaim: 'claim', computedPut: 'put', computedFinish: 'finish' }[method]](...args), {}), twins);
+      const elsewhere = await open(twins.base, 'computed.zarr');
+      elsewhere.computed = createComputedStore({ identity: null, opening: `${opening}-elsewhere`, environment: disk.environment });
+      t.after(() => elsewhere.computed.close());
+      const standing = await elsewhere.mount([request]);
+      assert.deepEqual(standing.results.map(result => [result.made, result.reason]), [[false, 'never']]);
+      for (const at of frames) {
+        await stored._root.load([{ path: at, depth: 2 }]);
+        await elsewhere._root.load([{ path: at, depth: 2 }]);
+        const [expected, standIn] = [stored._root.get(at), elsewhere._root.get(at)];
+        assert.deepEqual(standIn.attrs['column-order'], expected.attrs['column-order'], `${opening}: ${at} lists its columns while it is not here`);
+        for (const name of indexPaths(expected)) assert.deepEqual(Array.from(await standIn.get(name).read()), Array.from(await expected.get(name).read()));
+        const refused = await standIn.get(expected.attrs['column-order'][0]).read().then(() => null, error => error);
+        assert.equal(refused?.code, COMPUTED_NOT_MADE, `${opening}: ${at}: ${refused?.message}`);
+      }
+    }
+  }
+});
+
 test('the copy of a dataset with mounted elements is the copy of its stored twin', async t => {
   const disk = storage(t);
   for (const described of [
@@ -645,6 +791,7 @@ test('the copy of a dataset with mounted elements is the copy of its stored twin
     { n: N, raw: true },
     { n: N, modalities: true, own: 'rna', scope: twoThirds(N) },
     { n: N, modalities: true, own: 'prot' },
+    ...NULLABLE_TEXT,
   ]) {
     const twins = describeTwins(described);
     const stored = await openTwin(twins.stored, 'stored.zarr', described.modalities === true);
@@ -667,10 +814,10 @@ test('the copy of a dataset with mounted elements is the copy of its stored twin
     // An element the plan does not write is left out, with nothing else moved: where it is, and where the cells are shown it.
     const own = twins.own;
     const without = base.reader.storedRoot({ without: [{ slot: 'obsm', key: 'X_umap', modality: own }, { slot: 'obs', key: 'leiden', modality: own }] });
-    assert.deepEqual(without.get('obsm').keys().filter(key => !key.endsWith(':measured')), ['X_draw', twins.at('X_zpca')]);
+    assert.deepEqual(without.get('obsm').keys().filter(key => !key.endsWith(':measured')), ['X_draw', twins.at('X_zpca'), twins.at('zfates')]);
     assert.ok(!without.get('obs').has(twins.at('leiden')) && without.get('obs').has(twins.at('pseudotime')));
     if (own !== null) {
-      assert.deepEqual(without.get(`mod/${own}/obsm`).keys(), ['X_zpca']);
+      assert.deepEqual(without.get(`mod/${own}/obsm`).keys(), ['X_zpca', 'zfates']);
       assert.ok(!without.get(`mod/${own}/obs`).has('leiden') && without.get(`mod/${own}/obs`).has('pseudotime'));
     }
     await base.reader.mount([]);
@@ -697,11 +844,30 @@ async function computeWith(client, method, elements) {
     for (const element of elements) stored.push(await client.computedPut(claim.write, element));
     await client.computedFinish(claim.write, { recipe, method });
   }
-  return { id, scope: { digest: null }, elements: stored.map(({ slot, key, modality, about }) => ({ slot, key, modality, about })) };
+  return { id, scope: { digest: null }, elements: stored.map(({ slot, key, modality, form, about }) => ({ slot, key, modality, form, about })) };
 }
 
 const clustering = n => ({ slot: 'obs', key: 'leiden', role: 'final', column: { kind: 'categorical', codes: Int32Array.from({ length: n }, (_, i) => i % 4), categories: ['a', 'b', 'c', 'd'], ordered: false } });
 const embedding = (n, key, scale = 1) => ({ slot: 'obsm', key, role: 'final', array: { values: Float32Array.from({ length: n * 2 }, (_, i) => Math.sin(i) * scale), shape: [n, 2] } });
+
+test('an array a run hands over is stored while the run\'s workers hold it: ended, its write fails at once and says so, and the reader goes on', async t => {
+  storage(t);
+  const client = await openClient(t);
+  const n = client.nObs;
+  const claim = await client.computedClaim(await idOf({ method: 'ended', params: {}, inputs: [], scope: { cells: null, n }, seed: 0, keys: {} }));
+  // A sender whose worker is gone: its end of the port says nothing.
+  const { port1, port2 } = new MessageChannel();
+  const life = new AbortController();
+  holdSender(port1, life.signal);
+  t.after(() => port2.close());
+  const write = client.computedPut(claim.write, { slot: 'obsm', key: 'X_gone', role: 'final', array: { values: { type: 'f32', length: 2 * n, row: 2, port: port1 }, shape: [n, 2] } });
+  const failed = assert.rejects(write, /the workers were ended/);
+  life.abort(new Error('the workers were ended'));
+  await failed;
+  await client.computedAbort(claim.write);
+  // Another result is stored as before.
+  assert.equal((await computeWith(client, 'after', [embedding(n, 'X_after')])).elements.length, 1);
+});
 
 test('a categorical says how many categories it has before it is read, the same stored in the file and computed', async t => {
   storage(t);
@@ -724,7 +890,7 @@ test('a categorical says how many categories it has before it is read, the same 
   };
   const said = ({ adapter }) => adapter.getMetadata().obs_fields.find(field => field.key === 'leiden').n_categories;
   // Before either is read: no category is known, and how many there are is.
-  assert.deepEqual(listed(stored), { key: 'leiden', kind: 'category', categories: null, categoryCount: CLUSTERS.length, codesDtype: null, codesMissingValue: null, palette: null, discovered: false });
+  assert.deepEqual(listed(stored), { key: 'leiden', kind: 'category', categories: null, categoryCount: CLUSTERS.length, codesDtype: null, codesMissingValue: null, palette: null, discovered: false, obsm: null });
   assert.deepEqual(listed(computed), listed(stored), 'a computed categorical is listed as the stored one');
   assert.deepEqual([said(stored), said(computed)], [CLUSTERS.length, CLUSTERS.length]);
   // Read, each lists its categories, as many as it said.
@@ -793,13 +959,16 @@ test('the page\'s side of a mount: the catalog, the fields and the layouts follo
   const before = adapter.getMappingCandidates();
   const fieldsBefore = adapter.getMetadata().obs_fields;
   const stored = adapter._obsFieldsMetadata[0];
+  const placesOf = () => Object.fromEntries(adapter.getObsFields().fields.map(field => [field.key, field.fieldIndex]));
+  const places = placesOf();
   const first = await computeWith(client, 'umap', [embedding(n, 'X_new'), clustering(n)]);
   const second = await computeWith(client, 'tsne', [embedding(n, 'X_other', 2)]);
 
   const { snapshot, changed } = await adapter.mount([second, first]);
   assert.equal(snapshot.results.length, 2);
+  // The columns of the embeddings that joined are fields that joined, as the reader lists them.
   assert.deepEqual(changed, {
-    fields: { added: ['leiden'], removed: [], replaced: [] },
+    fields: { added: ['leiden', 'X_other[0]', 'X_other[1]', 'X_new[0]', 'X_new[1]'], removed: [], replaced: [] },
     obsm: { added: ['X_other', 'X_new'], removed: [], replaced: [] },
     obsp: { added: [], removed: [], replaced: [] },
     var: { added: [], removed: [], replaced: [] },
@@ -811,6 +980,13 @@ test('the page\'s side of a mount: the catalog, the fields and the layouts follo
   assert.deepEqual(adapter.getMetadata().obs_fields.map(field => [field.key, field.kind]), [...fieldsBefore.map(field => [field.key, field.kind]), ['leiden', 'category']]);
   assert.equal(adapter._obsFieldsMetadata[0], stored, 'a stored field is the same field, with what was loaded of it');
   assert.equal(adapter.getMetadata().stats.n_obs_fields, fieldsBefore.length + 1);
+  // Listed, a column of obs stands before every column of obsm; its position follows those there were, in mount order.
+  const listed = adapter.getObsFields().fields;
+  assert.deepEqual(listed.filter(field => field.obsm === null).at(-1).key, 'leiden');
+  assert.deepEqual(listed.slice(-4).map(field => field.key), ['X_other[0]', 'X_other[1]', 'X_new[0]', 'X_new[1]']);
+  assert.deepEqual(placesOf(), {
+    ...places, ...Object.fromEntries(['X_other[0]', 'X_other[1]', 'X_new[0]', 'X_new[1]', 'leiden'].map((key, at) => [key, Object.keys(places).length + at])),
+  }, 'no field there was moves');
 
   // The layouts: bound to their arrays by key, read at the array's position now.
   const pathOf = of => provenance => {
@@ -830,6 +1006,7 @@ test('the page\'s side of a mount: the catalog, the fields and the layouts follo
   manager.setViewLayout('view-1', layoutOther);
   const afterDrop = await adapter.mount([first]);
   assert.deepEqual(afterDrop.changed.obsm, { added: [], removed: ['X_other'], replaced: [] });
+  assert.deepEqual(afterDrop.changed.fields, { added: [], removed: ['X_other[0]', 'X_other[1]'], replaced: [] }, 'its columns leave with it');
   const dropped = { provider: createMappingLayoutProvider(adapter.getMappingCandidates()), pathOf: pathOf(adapter.getMappingCandidates()), dropped: afterDrop.changed.obsm.removed, replaced: afterDrop.changed.obsm.replaced };
   assert.throws(() => manager.rebind(dropped), /plots obsm\['X_other'\], which is no longer part of the dataset, and is still shown by view "view-1"/);
   assert.equal(manager.getLayout(layoutNew).path, `obsm/${before.obsm.length + 1}/0-1`, 'nothing moved');
@@ -845,12 +1022,13 @@ test('the page\'s side of a mount: the catalog, the fields and the layouts follo
   const replacing = await computeWith(client, 'umap-2', [embedding(n, 'X_new', -1)]);
   const afterReplace = await adapter.mount([{ ...first, elements: first.elements.filter(element => element.key !== 'X_new') }, replacing]);
   assert.deepEqual(afterReplace.changed.obsm, { added: [], removed: [], replaced: ['X_new'] });
+  assert.deepEqual(afterReplace.changed.fields, { added: [], removed: [], replaced: ['X_new[0]', 'X_new[1]'] }, 'its columns are another one\'s');
   const rebound = manager.rebind({ provider: createMappingLayoutProvider(adapter.getMappingCandidates()), pathOf: pathOf(adapter.getMappingCandidates()), dropped: [], replaced: ['X_new'] });
   assert.deepEqual(rebound, { moved: [], reread: [layoutNew], unregistered: [] });
 
   // Nothing mounted: the catalog and the fields as the file gives them.
   const none = await adapter.mount([]);
-  assert.deepEqual(none.changed.fields, { added: [], removed: ['leiden'], replaced: [] });
+  assert.deepEqual(none.changed.fields, { added: [], removed: ['leiden', 'X_new[0]', 'X_new[1]'], replaced: [] });
   assert.deepEqual(adapter.getMappingCandidates().obsm, before.obsm);
   assert.deepEqual(adapter.getMetadata().obs_fields, fieldsBefore);
   assert.equal(adapter._obsFieldsMetadata[0], stored);

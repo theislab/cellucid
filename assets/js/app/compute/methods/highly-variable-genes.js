@@ -18,7 +18,8 @@ import { HIGHLY_VARIABLE_GENES_KERNEL } from '../kernels/highly-variable-genes.j
 import {
   AUTOMATIC_FLAVOR, CUTOFF_OPTIONS, HVG_FLAVORS, HVG_FLAVOR_IDS, USUAL_GENES, flavorOf, flavorRow, orderOf, statisticsWritten,
 } from '../../../numerics/programs/hvg-flavors.js';
-import { cellsCode, cellsWords, defineMethod, layerArgument, normalizedWords, pythonLiteral, targetSumArgument } from './define-method.js';
+import { cellsWords, defineMethod, normalizedWords, pythonLiteral, targetSumArgument } from './define-method.js';
+import { matrixCode } from './lines.js';
 import { MATRIX_OPTION, formReadsCounts, nonFiniteSentence, ruledOutWithoutCounts } from './shared.js';
 
 /** The cells a gene is in before it is a candidate: Best Practices' `filter_genes(min_cells=20)`. */
@@ -308,27 +309,28 @@ export const HIGHLY_VARIABLE_GENES = defineMethod({
   },
   // The lines of the recipe's flavour (a recipe never names Automatic): scry's R call for the deviance, else scanpy's
   // function with the options the flavour reads, the cut-offs when they select, and the normalisation before it.
-  code: params => {
+  code: (params, read = {}) => {
     const row = flavorRow(params.flavor);
     const { reference } = FLAVOR_SAID[row.id];
-    const cells = cellsCode(params.cells);
+    const { before, data, rows, layer } = matrixCode(params, read);
+    const batch = read.batches?.key ?? params.batch_key;
     if (reference.package === 'scry') {
       return [
-        `# R (Bioconductor scry), on the cells of ${cells}: scanpy has no deviance selection`,
-        `scry::${reference.function}(sce, assay = "counts", fam = "binomial", nkeep = ${params.n_top_genes}${params.batch_key === null ? '' : `, batch = sce$${params.batch_key}`})`,
+        `# R (Bioconductor scry): scanpy has no deviance selection. sce: ${rows}, its counts${layer.length === 0 ? '' : ` (${layer[0]})`} in the assay counts`,
+        `scry::${reference.function}(sce, assay = "counts", fam = "binomial", nkeep = ${params.n_top_genes}${batch === null ? '' : `, batch = sce[[${pythonLiteral(batch)}]]`})`,
       ].join('\n');
     }
     const args = [
-      cells, `flavor=${pythonLiteral(row.id)}`, ...(params.n_top_genes === null ? [] : [`n_top_genes=${params.n_top_genes}`]),
+      data, `flavor=${pythonLiteral(row.id)}`, ...(params.n_top_genes === null ? [] : [`n_top_genes=${params.n_top_genes}`]),
       ...argumentsOf(FLAVOR_ENTRIES.filter(entry => row.options.includes(entry.key)), params),
       ...(params.n_top_genes === null ? argumentsOf(CUTOFF_ENTRIES, params) : []),
-      ...(params.batch_key === null ? [] : [`batch_key=${pythonLiteral(params.batch_key)}`]),
-      ...layerArgument(params.matrix),
+      ...(batch === null ? [] : [`batch_key=${pythonLiteral(batch)}`]),
+      ...layer,
     ];
     // scanpy's dispersion flavours read log-normalised values (seurat takes them back through expm1), of the matrix read.
     const normalised = params.target_sum === undefined ? []
-      : [`sc.pp.normalize_total(${[cells, ...targetSumArgument(params.target_sum), ...layerArgument(params.matrix)].join(', ')})`, `sc.pp.log1p(${[cells, ...layerArgument(params.matrix)].join(', ')})`];
-    return [...normalised, `sc.${reference.function}(${args.join(', ')})`].join('\n');
+      : [`sc.pp.normalize_total(${[data, ...targetSumArgument(params.target_sum), ...layer].join(', ')})`, `sc.pp.log1p(${[data, ...layer].join(', ')})`];
+    return [...before, ...normalised, `sc.${reference.function}(${args.join(', ')})`].join('\n');
   },
   // What each flavour's row cites, of the recipes of that flavour.
   cite: HVG_FLAVOR_IDS.flatMap(id => FLAVOR_SAID[id].cite.map(entry => ({ ...entry, when: params => params.flavor === id }))),
